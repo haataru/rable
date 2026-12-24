@@ -536,3 +536,22 @@ order independent identity. Tiny reference fuel remaining on a large
 range is inconclusive, not a proof of nontermination. These finite
 comparisons are not a substitute for proving the generated loop invariant,
 measure or native compilation.
+
+## Structured loop-control cross-check
+
+Unlabeled break and continue lower to ordinary CFG edges targeting the
+nearest surrounding loop. The interpreter sees no extra source control
+operator. Independent `structured_loop_control_semantics` tests compare
+actual source-lowered while and for controls with finite mathematical
+references, including nested loops and match branches. Break preserves
+the body's current state and bypasses the normal latch; it does not
+assert an invariant that would only have held at the next header.
+Continue in a for loop takes the shared checked increment path; continue
+in a while loop takes the header, so any required invariant is checked
+again. Tests distinguish a break that may change the invariant-visible
+state from a continue that must satisfy it even after the last iteration.
+They cover u64 upper boundaries, abrupt body exits after exactly-once
+effectful range endpoints, lexical loan release for loop-body scopes
+and preservation of outer loans, plus rejected out-of-loop syntax
+lowering. These are bounded reference observations, not proof admission
+or a guarantee of generated native correctness.
