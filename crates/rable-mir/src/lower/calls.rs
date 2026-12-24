@@ -37,10 +37,37 @@ pub(super) fn array_reference(t: &ast::Type) -> Option<Ty> {
     Some(r)
 }
 
+/// Internal shared dynamic slice references use a two-word private ABI.
+pub(super) fn slice_reference(t: &ast::Type) -> Option<Ty> {
+    let ast::Type::Ref {
+        mutable: false,
+        inner,
+    } = t
+    else {
+        return None;
+    };
+    let ast::Type::Slice(elem) = inner.as_ref() else {
+        return None;
+    };
+    let r = Ty::Ref {
+        mutable: false,
+        inner: Box::new(Ty::Slice(Box::new(scalar(elem)?))),
+    };
+    r.shared_slice()?;
+    Some(r)
+}
+
+pub(super) fn reference_type(t: &ast::Type) -> Option<Ty> {
+    array_reference(t).or_else(|| slice_reference(t))
+}
+
 /// Returns the admitted parameter type and its exact flattened ABI width.
 fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
     if let Some(t) = array_reference(ty) {
         return Some((t, 1));
+    }
+    if let Some(t) = slice_reference(ty) {
+        return Some((t, 2));
     }
     if let Some(t) = scalar(ty) {
         return Some((t, 1));
@@ -98,7 +125,7 @@ pub(super) fn parameters(
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, or a shared/exclusive scalar-array reference of length <= 256",
+            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, a shared/exclusive scalar-array reference of length <= 256, or a shared scalar-slice reference",
             p.name
         )))?;
         words+=width;
@@ -165,7 +192,7 @@ impl Builder<'_> {
         let values = (|| {
             let mut values = Vec::with_capacity(args.len());
             for (arg, t) in args.iter().zip(params) {
-                if t.borrowed_array().is_some() {
+                if t.borrowed_array().is_some() || t.shared_slice().is_some() {
                     values.push(self.reference_argument(arg, &t)?);
                 } else {
                     let v = self.expr(arg, Some(&t), mode)?;

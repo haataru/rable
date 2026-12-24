@@ -55,7 +55,7 @@ impl Builder<'_> {
                     self.slice_element(s).map(|(t, _)| t).ok()
                 } else {
                     match self.hint(x)? {
-                        Ty::Array(t, _) => Some(*t),
+                        Ty::Array(t, _) | Ty::Slice(t) => Some(*t),
                         _ => None,
                     }
                 }
@@ -160,7 +160,7 @@ impl Builder<'_> {
             A::Bool(b) => boolean(*b),
             A::Var(n) => {
                 let id = self.lookup_at(n, span)?;
-                if self.f.locals[id].ty.borrowed_array().is_some() {
+                if matches!(self.f.locals[id].ty, Ty::Ref { .. }) {
                     return Err(error(
                         span,
                         "reference parameters are not first-class; dereference or forward to a matching helper parameter",
@@ -186,7 +186,7 @@ impl Builder<'_> {
                         return Err(error(span, "old expects a function parameter name"));
                     };
                     let id = self.lookup_at(name, inner.span)?;
-                    if self.f.locals[id].ty.borrowed_array().is_some() {
+                    if matches!(self.f.locals[id].ty, Ty::Ref { .. }) {
                         return Err(error(span, "old of a reference must use old(*r)"));
                     }
                     if !self.f.params.contains(&id) {
@@ -344,6 +344,8 @@ impl Builder<'_> {
             A::Index(arr, idx) => {
                 if let Some(slice) = self.slice_of(arr) {
                     self.slice_read(slice, idx, span, mode)?
+                } else if let Some(base) = self.slice_param_base(arr, mode)? {
+                    self.slice_param_read(base, idx, span, mode)?
                 } else {
                     // A direct array literal receives the expected element type
                     // from the indexing context, but an existing array value is
@@ -378,6 +380,11 @@ impl Builder<'_> {
                 if let Some(slice) = self.slice_of(a) {
                     self.slice_access(slice, false, span)?;
                     self.local(slice.len)
+                } else if let Some(base) = self.slice_param_base(a, mode)? {
+                    Expr {
+                        ty: Ty::U64,
+                        kind: ExprKind::Len(Box::new(base)),
+                    }
                 } else {
                     let a = self.expr(a, None, mode)?;
                     if !matches!(a.ty, Ty::Array(..)) {
@@ -498,6 +505,12 @@ impl Builder<'_> {
                 }
             }
         };
+        if matches!(v.ty, Ty::Slice(..)) {
+            return Err(error(
+                span,
+                "unsized slice values cannot be copied or stored; use only indexing or len",
+            ));
+        }
         if let Some(t) = expected {
             needs(&v.ty, t, span)?;
         }

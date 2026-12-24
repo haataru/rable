@@ -65,16 +65,16 @@ both direct reads and writes. `*r` accesses the target; `*r = v` and
 `(*r)[i] = v` require an exclusive loan. All loans end at the end of their
 lexical scope, not at their last use. Shadowing the loan's name does not release
 it early. No heap, destructors, raw addresses or aliasable value fields exist;
-internal shared fixed-array parameter borrowing is described separately below.
+internal array and shared-slice parameter borrowing is described separately below.
 
 The checker substitutes the exact original local ID for each admitted
 dereference. This erases the static loan *after* checking its uses; it neither
 allocates a second array nor needs backend pointer tracking for local loans.
 First-class refs, ref returns, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
-`ExprKind::Borrow/Deref` variants are emitted only at checked internal
-shared fixed-array boundaries. Unsized types, generic enums, and recursion are
-also unsupported, not ignored.
+`ExprKind::Borrow/Deref/BorrowSlice` variants are emitted only at checked
+internal reference boundaries. Unsized first-class values, generic enums,
+and recursion are unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
@@ -307,7 +307,7 @@ An exclusive fixed-array parameter `r: &mut [T; N]` permits indexed
 referent stores `(*r)[i] = value`. MIR uses the explicit
 `Place::DerefIndex` after the ordinary checked backing-array index;
 the reference parameter binding remains immutable. Whole-reference
-stores, casts, shared/exclusive coercions, slices as reference arguments,
+stores, casts, shared/exclusive coercions, slices as fixed-array reference arguments,
 reference returns, first-class pointers and external entry references
 remain unsupported. `old(*r)` denotes the entry referent snapshot while
 `(*r)[i]` denotes the current referent, including updated post-state.
@@ -328,3 +328,26 @@ parameter. Proof and reference semantics must apply those effects to the
 caller and include them in loop havoc, preserving separately the old
 entry values. Exact effects follow from the admitted callee postconditions;
 the borrow checker does not manufacture an unstated postcondition.
+
+## Internal shared slice reference parameters
+
+A total internal helper may declare an immutable parameter `r: &[T]`,
+where `T` is a fixed-width integer or bool. It consumes two words in
+the private callable ABI. Dynamic slice references are read-only and
+the inferred unsized referent itself is not a value or local slot.
+Only `(*r)[i]` (exact `u64` index) and `(*r).len()` are allowed,
+including `old(*r)` as their base inside ensures. Runtime indexing emits
+an explicit relative bound `i < Len(Deref(r))` before the cell load.
+
+Callers must use an existing checked shared lexical slice, a direct
+shared range borrow `&data[start..end]`, or forward an exact slice
+parameter. Direct bounds evaluate once left-to-right and are captured in
+immutable locals; a checked ordered extent and checked subtraction yield
+the length. The backing array is at most 256 scalar cells and the ABI
+additionally requires a proof of length <= 64 (the current proof-resource
+profile). Lexical slices outside the parameter ABI retain their existing
+range rules. The exact owner/start/length is expressed by `BorrowSlice`
+only as an immediate call argument, and its whole owner is reserved
+against mutation until the call returns. No implicit whole-array
+coercion, mutable slice parameter, reborrow, unsized copy, pointer
+operation, external entry reference, or reference result is permitted.

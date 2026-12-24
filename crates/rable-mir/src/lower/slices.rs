@@ -62,6 +62,26 @@ impl Builder<'_> {
         annotation: Option<&ast::Type>,
         span: Span,
     ) -> R<()> {
+        let s = self.capture_range(exclusive, range, annotation, span)?;
+        self.scopes.last_mut().unwrap().insert(
+            name.to_owned(),
+            Binding::Slice {
+                target: s.target,
+                exclusive: s.exclusive,
+                start: s.start,
+                len: s.len,
+            },
+        );
+        Ok(())
+    }
+
+    fn capture_range(
+        &mut self,
+        exclusive: bool,
+        range: &ast::Expr,
+        annotation: Option<&ast::Type>,
+        span: Span,
+    ) -> R<Slice> {
         let ast::ExprKind::RangeIndex { base, start, end } = &range.kind else {
             unreachable!("slice declaration requires range")
         };
@@ -129,16 +149,111 @@ impl Builder<'_> {
         let ExprKind::Local(len_id) = length.kind else {
             unreachable!("checked runtime arithmetic materializes a local")
         };
-        self.scopes.last_mut().unwrap().insert(
-            name.to_owned(),
-            Binding::Slice {
-                target,
-                exclusive,
-                start: start_id,
-                len: len_id,
+        Ok(Slice {
+            target,
+            exclusive,
+            start: start_id,
+            len: len_id,
+        })
+    }
+
+    /// The only first-class dynamic slice references are immediate internal
+    /// call actuals. Preserve exact captured start/len and reserve the whole
+    /// backing origin through evaluation of all subsequent call arguments.
+    pub(super) fn slice_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {
+        let span = arg.span;
+        let elem = expected.shared_slice().expect("checked slice ABI");
+        if let Some(id) = self.reference_param(arg) {
+            let v = self.local(id);
+            needs(&v.ty, expected, span)?;
+            self.reserve_reference(id, false, span)?;
+            return Ok(v);
+        }
+        let s = if let Some(s) = self.slice_of(arg) {
+            s
+        } else if let ast::ExprKind::Borrow {
+            mutable: false,
+            expr,
+        } = &arg.kind
+            && matches!(expr.kind, ast::ExprKind::RangeIndex { .. })
+        {
+            self.capture_range(false, expr, None, span)?
+        } else {
+            return Err(error(
+                span,
+                "shared slice argument requires an explicit shared range borrow, shared lexical slice, or exact slice reference parameter",
+            ));
+        };
+        if s.exclusive {
+            return Err(error(
+                span,
+                "exclusive lexical slice cannot be passed as a shared slice",
+            ));
+        }
+        let (actual, n) = self.slice_element(s)?;
+        needs(&actual, elem, span)?;
+        if n > 256 {
+            return Err(error(
+                span,
+                "shared slice argument backing array length exceeds 256",
+            ));
+        }
+        self.reserve_reference(s.target, false, span)?;
+        let len = self.local(s.len);
+        // Existing lexical slices may be longer than the current proof ABI
+        // profile, but entering the shared-slice ABI requires proving the cap.
+        self.check(
+            CheckKind::Bounds,
+            binary(
+                BinOp::Le,
+                len.clone(),
+                int(MAX_SHARED_SLICE_LEN as i128, Ty::U64),
+                Ty::Bool,
+            ),
+            span,
+        )?;
+        Ok(Expr {
+            ty: expected.clone(),
+            kind: ExprKind::BorrowSlice {
+                local: s.target,
+                start: Box::new(self.local(s.start)),
+                len: Box::new(len),
             },
-        );
-        Ok(())
+        })
+    }
+
+    pub(super) fn slice_param_read(
+        &mut self,
+        base: Expr,
+        index: &ast::Expr,
+        span: Span,
+        mode: Mode,
+    ) -> R<Expr> {
+        let Ty::Slice(t) = &base.ty else {
+            unreachable!("checked shared slice base")
+        };
+        let t = (**t).clone();
+        let index = self.expr(index, Some(&Ty::U64), mode)?;
+        if mode == Mode::Runtime {
+            let len = Expr {
+                ty: Ty::U64,
+                kind: ExprKind::Len(Box::new(base.clone())),
+            };
+            self.check(
+                CheckKind::Bounds,
+                binary(BinOp::Lt, index.clone(), len, Ty::Bool),
+                span,
+            )?;
+        }
+        let value = Expr {
+            ty: t,
+            kind: ExprKind::Index(Box::new(base), Box::new(index)),
+        };
+        Ok(if mode == Mode::Runtime {
+            self.materialize(value)
+        } else {
+            value
+        })
     }
     fn checked_slice_offset(
         &mut self,
