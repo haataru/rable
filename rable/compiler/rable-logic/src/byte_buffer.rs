@@ -4,7 +4,7 @@
 use crate::vec_contract::MAX_CAPACITY;
 use rable_mir::byte_buffer::{self, BufferFunction, Exit, LocalType, Op, Operand};
 use rable_mir::{BlockId, LocalId};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 const MAX_BLOCKS: usize = 256;
 const MAX_LOCALS: usize = 256;
@@ -43,6 +43,90 @@ pub enum ByteBufferError {
     NoNormalReturn,
 }
 
+/// Independent proof-side observation data. These are modeled observations,
+/// not an output trace obtained from the native operating system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProofValue {
+    Unit,
+    U8(u8),
+    U64(u64),
+    Bool(bool),
+}
+
+impl ProofValue {
+    fn from_return(value: Option<Operand>) -> Option<Self> {
+        Some(match value {
+            None => Self::Unit,
+            Some(Operand::U8(n)) => Self::U8(n),
+            Some(Operand::U64(n)) => Self::U64(n),
+            Some(Operand::Bool(b)) => Self::Bool(b),
+            Some(Operand::Local(_)) => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProofReadOutcome {
+    Byte(u8),
+    Eof,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProofWriteObservation {
+    pub byte: u8,
+    pub success: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProofNormalObservation {
+    pub return_value: ProofValue,
+    pub read: Option<ProofReadOutcome>,
+    pub write: Option<ProofWriteObservation>,
+}
+
+impl ProofNormalObservation {
+    /// Success of the modeled write is the sole source of an output byte.
+    pub fn stdout_byte(self) -> Option<u8> {
+        self.write.filter(|w| w.success).map(|w| w.byte)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationMismatch {
+    /// The reference ran out of fuel, faulted, or had no normal return.
+    Incomplete,
+    NormalPathCount {
+        proved: usize,
+        reference: usize,
+    },
+    Missing(ProofNormalObservation),
+    Unexpected(ProofNormalObservation),
+}
+
+fn reference_observation(
+    obs: rable_semantics::byte_buffer_cfg::NormalObservation,
+) -> ProofNormalObservation {
+    use rable_semantics::byte_buffer_cfg::{ReadOutcome, Value};
+    ProofNormalObservation {
+        return_value: match obs.return_value {
+            Value::Unit => ProofValue::Unit,
+            Value::U8(n) => ProofValue::U8(n),
+            Value::U64(n) => ProofValue::U64(n),
+            Value::Bool(b) => ProofValue::Bool(b),
+        },
+        read: obs.read.map(|event| match event {
+            ReadOutcome::Byte(n) => ProofReadOutcome::Byte(n),
+            ReadOutcome::Eof => ProofReadOutcome::Eof,
+            ReadOutcome::Error => ProofReadOutcome::Error,
+        }),
+        write: obs.write.map(|event| ProofWriteObservation {
+            byte: event.byte,
+            success: event.success,
+        }),
+    }
+}
+
 /// Bound to the exact checked IR and caller-provided typed return set.
 /// No public constructor. This token is distinct from VerifiedProgram;
 /// it only certifies the stated closed profile under the modeled effects.
@@ -51,6 +135,8 @@ pub struct VerifiedByteBuffer {
     function: BufferFunction,
     allowed_returns: Vec<Option<Operand>>,
     observed_returns: Vec<Option<Operand>>,
+    observations: Vec<ProofNormalObservation>,
+    normal_paths: usize,
 }
 
 impl VerifiedByteBuffer {
@@ -63,6 +149,47 @@ impl VerifiedByteBuffer {
     /// Distinct ordinary results found across all modeled allocation and I/O outcomes.
     pub fn observed_returns(&self) -> &[Option<Operand>] {
         &self.observed_returns
+    }
+
+    /// The exact correlated relation of read, write and return outcomes in
+    /// the bounded model, not just independently projected value sets.
+    pub fn observed_normal_observations(&self) -> &[ProofNormalObservation] {
+        &self.observations
+    }
+
+    pub fn normal_paths(&self) -> usize {
+        self.normal_paths
+    }
+
+    /// The reference must have explored self.function() completely. This is
+    /// a model agreement check, not an admission constructor and not a
+    /// theorem about either model's correspondence with machine code.
+    pub fn check_reference_observations(
+        &self,
+        reference: &rable_semantics::byte_buffer_cfg::Exploration,
+    ) -> Result<(), ObservationMismatch> {
+        let observations = reference
+            .complete_normal_observations()
+            .ok_or(ObservationMismatch::Incomplete)?;
+        if reference.normal_paths() != self.normal_paths {
+            return Err(ObservationMismatch::NormalPathCount {
+                proved: self.normal_paths,
+                reference: reference.normal_paths(),
+            });
+        }
+        let expected: BTreeSet<_> = self.observations.iter().copied().collect();
+        let actual: BTreeSet<_> = observations
+            .iter()
+            .copied()
+            .map(reference_observation)
+            .collect();
+        if let Some(missing) = expected.difference(&actual).next() {
+            return Err(ObservationMismatch::Missing(*missing));
+        }
+        if let Some(unexpected) = actual.difference(&expected).next() {
+            return Err(ObservationMismatch::Unexpected(*unexpected));
+        }
+        Ok(())
     }
 }
 
@@ -129,8 +256,8 @@ struct Path {
     op: usize,
     locals: Vec<Option<Operand>>,
     buffer: Option<Buffer>,
-    read_used: bool,
-    write_used: bool,
+    read: Option<ProofReadOutcome>,
+    written: Option<ProofWriteObservation>,
 }
 
 impl Path {
@@ -204,43 +331,51 @@ impl Path {
             Op::ReadStdinByte { byte, status } => {
                 // Initial profile: at most one read and one write request per
                 // execution path. These caps cover failed requests too.
-                if self.read_used || extra_budget < EXTRA_READ_OUTCOMES {
+                if self.read.is_some() || extra_budget < EXTRA_READ_OUTCOMES {
                     return Err(ByteBufferError::ResourceLimit);
                 }
                 if byte == status {
                     return Err(self.invalid());
                 }
                 self.byte(Operand::Local(byte))?;
-                self.read_used = true;
                 let mut outcomes = Vec::with_capacity(EXTRA_READ_OUTCOMES);
                 for value in 1..=u8::MAX {
                     let mut outcome = self.clone();
+                    outcome.read = Some(ProofReadOutcome::Byte(value));
                     outcome.write(byte, Operand::U8(value))?;
                     outcome.write(status, Operand::U8(0))?;
                     outcomes.push(outcome);
                 }
                 // EOF and error each replace the by-reference byte with zero.
-                for code in [1, 2] {
+                for (code, event) in [(1, ProofReadOutcome::Eof), (2, ProofReadOutcome::Error)] {
                     let mut outcome = self.clone();
+                    outcome.read = Some(event);
                     outcome.write(byte, Operand::U8(0))?;
                     outcome.write(status, Operand::U8(code))?;
                     outcomes.push(outcome);
                 }
+                self.read = Some(ProofReadOutcome::Byte(0));
                 self.write(byte, Operand::U8(0))?;
                 self.write(status, Operand::U8(0))?;
                 return Ok(outcomes);
             }
             Op::WriteStdoutByte { byte, success } => {
-                if self.write_used || extra_budget == 0 {
+                if self.written.is_some() || extra_budget == 0 {
                     return Err(ByteBufferError::ResourceLimit);
                 }
-                self.byte(byte)?;
-                self.write_used = true;
+                let value = self.byte(byte)?;
                 let mut failed = self.clone();
+                failed.written = Some(ProofWriteObservation {
+                    byte: value,
+                    success: false,
+                });
                 failed.write(success, Operand::Bool(false))?;
+                self.written = Some(ProofWriteObservation {
+                    byte: value,
+                    success: true,
+                });
                 self.write(success, Operand::Bool(true))?;
-                // No output-equivalence proof: status is modeled exactly,
-                // external observations are deliberately not authenticated.
+                // Exact logical observation, not authentication of native output.
                 return Ok(vec![failed]);
             }
             Op::Empty { owner } => {
@@ -376,12 +511,14 @@ pub fn verify_byte_buffer(
         op: 0,
         locals: vec![None; function.locals.len()],
         buffer: None,
-        read_used: false,
-        write_used: false,
+        read: None,
+        written: None,
     }];
     let mut states = 1usize;
     let mut steps = 0usize;
     let mut observed = Vec::new();
+    let mut observations = BTreeSet::new();
+    let mut normal_paths = 0usize;
     while let Some(mut path) = pending.pop() {
         loop {
             if steps >= MAX_PATH_STEPS {
@@ -423,6 +560,14 @@ pub fn verify_byte_buffer(
                             actual,
                         });
                     }
+                    let return_value =
+                        ProofValue::from_return(actual).ok_or_else(|| path.invalid())?;
+                    normal_paths += 1;
+                    observations.insert(ProofNormalObservation {
+                        return_value,
+                        read: path.read,
+                        write: path.written,
+                    });
                     if !observed.contains(&actual) {
                         observed.push(actual);
                     }
@@ -439,5 +584,7 @@ pub fn verify_byte_buffer(
         function: function.clone(),
         allowed_returns: allowed_returns.to_vec(),
         observed_returns: observed,
+        observations: observations.into_iter().collect(),
+        normal_paths,
     })
 }

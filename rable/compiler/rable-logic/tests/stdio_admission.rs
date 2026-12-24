@@ -1,25 +1,16 @@
-use rable_logic::{ByteBufferError as E, verify_byte_buffer};
+use rable_logic::{
+    ByteBufferError as E, ObservationMismatch, ProofNormalObservation, ProofReadOutcome,
+    ProofValue, ProofWriteObservation, verify_byte_buffer,
+};
 use rable_mir::byte_buffer::{Block, BufferFunction, Exit, LocalType as T, Op, Operand as V};
 
 fn independent_reference(f: &BufferFunction, allowed: &[Option<V>], normal_paths: usize) {
-    use rable_semantics::byte_buffer_cfg::{Value, explore_closed};
+    use rable_semantics::byte_buffer_cfg::explore_closed;
     let proof = verify_byte_buffer(f, allowed).unwrap();
     let reference = explore_closed(f, 65_536).unwrap();
     assert_eq!(reference.normal_paths(), normal_paths);
-    let results = reference.complete_normal_returns().unwrap();
-    let values: Vec<_> = proof
-        .observed_returns()
-        .iter()
-        .map(|ret| match ret {
-            None => Value::Unit,
-            Some(V::U8(n)) => Value::U8(*n),
-            Some(V::U64(n)) => Value::U64(*n),
-            Some(V::Bool(b)) => Value::Bool(*b),
-            _ => panic!("a proof return is a constant"),
-        })
-        .collect();
-    assert_eq!(results.len(), values.len());
-    assert!(values.iter().all(|v| results.contains(v)));
+    assert_eq!(proof.normal_paths(), normal_paths);
+    proof.check_reference_observations(&reference).unwrap();
 }
 
 fn ret(n: u8) -> Exit {
@@ -281,4 +272,145 @@ fn effect_caps_and_state_budget_fail_closed() {
         verify_byte_buffer(&f, &allowed),
         Err(E::ResourceLimit)
     ));
+}
+
+fn echo() -> BufferFunction {
+    let mut f = read();
+    f.blocks[0].ops.push(Op::Eq {
+        dest: 2,
+        left: V::Local(1),
+        right: V::U8(0),
+    });
+    f.blocks[0].exit = Exit::Branch {
+        condition: V::Local(2),
+        then_block: 1,
+        else_block: 2,
+    };
+    f.blocks.extend([
+        Block {
+            ops: vec![Op::WriteStdoutByte {
+                byte: V::Local(0),
+                success: 3,
+            }],
+            exit: Exit::Branch {
+                condition: V::Local(3),
+                then_block: 3,
+                else_block: 4,
+            },
+        },
+        Block {
+            ops: vec![],
+            exit: Exit::Return(Some(V::Local(1))),
+        },
+        Block {
+            ops: vec![],
+            exit: ret(0),
+        },
+        Block {
+            ops: vec![],
+            exit: ret(2),
+        },
+    ]);
+    f
+}
+const ECHO_ALLOWED: &[Option<V>] = &[Some(V::U8(0)), Some(V::U8(1)), Some(V::U8(2))];
+
+#[test]
+fn echo_relation_has_exact_input_output_and_return_correlation() {
+    use ProofReadOutcome as In;
+    let f = echo();
+    independent_reference(&f, ECHO_ALLOWED, 514);
+    let proof = verify_byte_buffer(&f, ECHO_ALLOWED).unwrap();
+    let relation = proof.observed_normal_observations();
+    assert_eq!(relation.len(), 514);
+    for byte in 0..=u8::MAX {
+        for success in [true, false] {
+            let obs = ProofNormalObservation {
+                read: Some(In::Byte(byte)),
+                write: Some(ProofWriteObservation { byte, success }),
+                return_value: ProofValue::U8(if success { 0 } else { 2 }),
+            };
+            assert!(relation.contains(&obs));
+            assert_eq!(obs.stdout_byte(), success.then_some(byte));
+        }
+    }
+    for (event, status) in [(In::Eof, 1), (In::Error, 2)] {
+        assert!(relation.contains(&ProofNormalObservation {
+            read: Some(event),
+            write: None,
+            return_value: ProofValue::U8(status)
+        }));
+    }
+}
+
+#[test]
+fn same_marginal_sets_and_path_count_do_not_hide_wrong_correlation() {
+    use rable_semantics::byte_buffer_cfg::explore_closed;
+    let f = echo();
+    let proof = verify_byte_buffer(&f, ECHO_ALLOWED).unwrap();
+    let correct = explore_closed(&f, 65_536).unwrap();
+    proof.check_reference_observations(&correct).unwrap();
+    let mut wrong = f.clone();
+    // Exactly the same possible inputs, attempted bytes, status flags,
+    // scalar return set and number of paths, but return the opposite
+    // scalar result when the write succeeds.
+    wrong.blocks[3].exit = ret(2);
+    wrong.blocks[4].exit = ret(0);
+    let incorrect = explore_closed(&wrong, 65_536).unwrap();
+    assert_eq!(correct.normal_paths(), incorrect.normal_paths());
+    assert!(
+        correct
+            .complete_normal_returns()
+            .unwrap()
+            .iter()
+            .all(|r| incorrect.complete_normal_returns().unwrap().contains(r))
+    );
+    assert!(matches!(
+        proof.check_reference_observations(&incorrect),
+        Err(ObservationMismatch::Missing(_))
+    ));
+    // Matching some outcomes or just the return set after fuel exhaustion
+    // cannot satisfy the comparator.
+    let partial = explore_closed(&f, 10).unwrap();
+    assert_eq!(
+        proof.check_reference_observations(&partial),
+        Err(ObservationMismatch::Incomplete)
+    );
+}
+
+#[test]
+fn unattempted_and_failed_write_are_not_interchangeable() {
+    use ProofReadOutcome as In;
+    let proof = verify_byte_buffer(&echo(), ECHO_ALLOWED).unwrap();
+    let relation = proof.observed_normal_observations();
+    let eof = ProofNormalObservation {
+        read: Some(In::Eof),
+        write: None,
+        return_value: ProofValue::U8(1),
+    };
+    assert!(relation.contains(&eof));
+    assert!(!relation.contains(&ProofNormalObservation {
+        write: Some(ProofWriteObservation {
+            byte: 0,
+            success: false
+        }),
+        ..eof
+    }));
+    // Failed writes carry the actual attempted byte, including nonzero.
+    assert!(relation.contains(&ProofNormalObservation {
+        read: Some(In::Byte(193)),
+        write: Some(ProofWriteObservation {
+            byte: 193,
+            success: false
+        }),
+        return_value: ProofValue::U8(2)
+    }));
+    assert!(!relation.contains(&ProofNormalObservation {
+        read: Some(In::Byte(193)),
+        write: Some(ProofWriteObservation {
+            byte: 0,
+            success: false
+        }),
+        return_value: ProofValue::U8(2)
+    }));
 }

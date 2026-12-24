@@ -42,6 +42,15 @@ than assuming any status. These outcomes compose with all allocation outcomes.
 The verifier checks only the ordinary-return contract, bounds and owner
 cleanup, not stdout contents or host termination.
 
+The proof token exposes the complete modeled normal-observation relation
+and path count. The consumer may compare it against a complete independent
+reference exploration of the same CFG with check_reference_observations.
+The comparison checks the full tuple relation and exact path count,
+rather than comparing return sets or separately projected byte sets.
+A partial/faulting reference report cannot pass. This does not claim
+ordering of host events, actual stdout contents, or verified native
+machine correspondence.
+
 Every ordinary return must release the owner and produce a member of its
 allowed set. At least one normal return is required. A concrete bad index
 or result is a refutation; resource exhaustion is an inconclusive
