@@ -518,3 +518,21 @@ record arrays, a 32-word exact capacity boundary, cross-module import
 aliases, malformed/oversized capacity arguments, and composition with
 generic owned sums and active payload contracts. A false source contract
 is still rejected by reference execution at its concrete instance.
+
+## Checked half-open range loop cross-check
+
+Range loops lower to existing typed CFG blocks and proof cutpoints.
+The interpreter does not introduce a separate counter or collection
+runtime. Independent `range_loop_semantics` tests compare actual
+source-lowered ranges with manually written checked while loops:
+left-to-right once-only endpoint evaluation (including nested effects),
+ordered/equal invariant entry and reversed bypass, half-open iteration,
+immutable source binders and lexical shadowing, captured mutable endpoints,
+nested loops and early return. A range whose upper endpoint is
+`u64::MAX` increments its last valid iteration from `MAX-1` to `MAX`,
+never past it. Relative endpoint and invariant behavior is checked against
+typed return values and traps, with canonical MIR roundtrips and module
+order independent identity. Tiny reference fuel remaining on a large
+range is inconclusive, not a proof of nontermination. These finite
+comparisons are not a substitute for proving the generated loop invariant,
+measure or native compilation.
