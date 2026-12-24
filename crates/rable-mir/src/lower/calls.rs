@@ -68,10 +68,21 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
     if let Some(t) = scalar(ty) {
         return Some((t, 1));
     }
-    if let ast::Type::Array(elem, n) = ty
-        && *n <= MAX_ARRAY_ELEMENTS
-    {
-        return scalar(elem).map(|t| (Ty::Array(Box::new(t), *n), *n));
+    if let ast::Type::Array(elem, n) = ty {
+        if let Some(t) = scalar(elem) {
+            return (*n <= MAX_ARRAY_ELEMENTS).then(|| (Ty::Array(Box::new(t), *n), *n));
+        }
+        if let ast::Type::Named(name, args) = elem.as_ref()
+            && args.is_empty()
+        {
+            let t = nominals.get(name)?;
+            if matches!(t, Ty::Record { .. }) {
+                let t = Ty::Array(Box::new(t.clone()), *n);
+                let layout = t.owned_record_array_layout()?;
+                return Some((t, layout.words));
+            }
+        }
+        return None;
     }
     if let ast::Type::Named(name, args) = ty
         && args.is_empty()
@@ -121,7 +132,7 @@ pub(super) fn parameters(
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a bounded owned record or scalar sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, a shared/exclusive scalar-array reference of length <= 256, or a shared/exclusive scalar-slice reference",
+            "callee parameter '{}' must be scalar integer, bool or enum, a bounded owned record or scalar sum, a scalar array with length <= {MAX_ARRAY_ELEMENTS} or a bounded owned record array, a shared/exclusive scalar-array reference of length <= 256, or a shared/exclusive scalar-slice reference",
             p.name
         )))?;
         words+=width;
@@ -169,7 +180,7 @@ impl Builder<'_> {
             return Err(error(span, "generic calls are not supported"));
         }
         let ret = result_type(&f.ret,self.nominals)
-            .ok_or_else(|| error(span, "callee result must be unit, scalar integer, bool or enum, a bounded owned record or scalar sum, or one-dimensional scalar array of length <= 16"))?;
+            .ok_or_else(|| error(span, "callee result must be unit, scalar integer, bool or enum, a bounded owned record or scalar sum, or one-dimensional scalar array of length <= 16 or bounded owned record array"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,

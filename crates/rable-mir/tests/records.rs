@@ -141,9 +141,9 @@ fn unsupported_record_abi_and_mutation_paths_rejected() {
         "struct A{x:i8} fn f(mut a:A){}",
         "record parameters must be immutable",
     );
-    fail("struct A{x:i8} fn f(a:[A;1]){}", "arrays of records");
+    fail("struct A{x:i8} fn f(a:[[A;1];1]){}", "arrays of records");
     fail(
-        "struct A{x:i8} fn f(){let a=[new A{x:0}];}",
+        "struct A{x:i8} fn f(){let a=[[new A{x:0}]];}",
         "arrays of records",
     );
     fail(

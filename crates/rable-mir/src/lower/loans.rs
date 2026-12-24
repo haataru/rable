@@ -74,7 +74,9 @@ impl Builder<'_> {
                 "shared reference parameter cannot be reborrowed",
             ));
         }
-        if matches!(self.f.locals[id].ty, Ty::Record { .. }) {
+        if matches!(self.f.locals[id].ty, Ty::Record { .. })
+            || self.f.locals[id].ty.owned_record_array_layout().is_some()
+        {
             return Err(error(value.span, "record references are not supported"));
         }
         if matches!(self.f.locals[id].ty, Ty::Enum { .. } | Ty::Sum { .. }) {

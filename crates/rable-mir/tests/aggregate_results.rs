@@ -132,7 +132,7 @@ fn unsupported_aggregate_results_and_signature_constraints_reject() {
         "aggregate result must",
     );
     fail(
-        "struct P{x:i8} #[total] fn f()->[P;1]{return [new P{x:0}];}",
+        "struct P{x:i8} #[total] fn f()->[[P;1];1]{return [[new P{x:0}]];}",
         "arrays of records",
     );
     fail("#[total] fn f()->&i64{return 0;}", "references");

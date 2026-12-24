@@ -400,15 +400,15 @@ impl Builder<'_> {
                 if xs.is_empty() && elem.is_none() {
                     return Err(error(span, "empty array requires an explicit element type"));
                 }
+                if let Some(t) = &elem {
+                    checked_array_type(t.clone(), xs.len(), span)?;
+                }
                 let mut out = Vec::with_capacity(xs.len());
                 let mut t = elem;
                 for x in xs {
                     let v = self.expr(x, t.as_ref(), mode)?;
-                    if matches!(v.ty, Ty::Record { .. }) {
-                        return Err(error(x.span, "arrays of records are not supported"));
-                    }
-                    if matches!(v.ty, Ty::Enum { .. } | Ty::Sum { .. }) {
-                        return Err(error(x.span, "arrays of enums are not supported"));
+                    if t.is_none() {
+                        checked_array_type(v.ty.clone(), xs.len(), span)?;
                     }
                     t = Some(v.ty.clone());
                     // Complete each element's value before the next element
@@ -421,7 +421,7 @@ impl Builder<'_> {
                     out.push(v);
                 }
                 Expr {
-                    ty: Ty::Array(Box::new(t.expect("known array element type")), xs.len()),
+                    ty: checked_array_type(t.expect("known array element type"), xs.len(), span)?,
                     kind: ExprKind::Array(out),
                 }
             }

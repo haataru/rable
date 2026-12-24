@@ -99,13 +99,7 @@ fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {
                 ));
             }
             let elem = ty(elem, span, nominals)?;
-            if matches!(elem, Ty::Record { .. }) {
-                return Err(error(span, "arrays of records are not supported"));
-            }
-            if matches!(elem, Ty::Enum { .. } | Ty::Sum { .. }) {
-                return Err(error(span, "arrays of enums are not supported"));
-            }
-            Ty::Array(Box::new(elem), *n)
+            checked_array_type(elem, *n, span)?
         }
         ast::Type::ArrayConst(..) => return Err(error(span, "unlowered named array capacity")),
         ast::Type::Ref { .. } | ast::Type::Slice(_) => {
@@ -124,6 +118,38 @@ fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {
                 .ok_or_else(|| error(span, format!("unknown nominal type '{name}'")))?
         }
     })
+}
+
+/// Existing nested scalar arrays remain available as local values. Owned
+/// record arrays are strictly one-dimensional; never hide a record under
+/// an intermediate array layer.
+fn contains_record_array(t: &Ty) -> bool {
+    let mut current = t;
+    while let Ty::Array(elem, ..) = current {
+        if matches!(elem.as_ref(), Ty::Record { .. }) {
+            return true;
+        }
+        current = elem;
+    }
+    false
+}
+fn checked_array_type(elem: Ty, n: usize, span: Span) -> R<Ty> {
+    if matches!(elem, Ty::Enum { .. } | Ty::Sum { .. }) {
+        return Err(error(span, "arrays of enums are not supported"));
+    }
+    if contains_record_array(&elem) {
+        return Err(error(span, "nested arrays of records are not supported"));
+    }
+    let a = Ty::Array(Box::new(elem), n);
+    if matches!(&a,Ty::Array(elem,..) if matches!(elem.as_ref(),Ty::Record{..}))
+        && a.owned_record_array_layout().is_none()
+    {
+        return Err(error(
+            span,
+            "owned record array exceeds bounded element, depth or 32-word layout",
+        ));
+    }
+    Ok(a)
 }
 
 fn needs(found: &Ty, expected: &Ty, span: Span) -> R<()> {
@@ -240,7 +266,7 @@ impl<'a> Builder<'a> {
             if calls::result_type(&src.ret, nominals).is_none() {
                 return Err(error(
                     src.span,
-                    "aggregate result must be a bounded owned record or scalar sum, or one-dimensional scalar array of length <= 16",
+                    "aggregate result must be a bounded owned record or scalar sum, a scalar array of length <= 16, or a bounded owned record array",
                 ));
             }
             // Validate the entire signature even when no source call site
@@ -307,7 +333,10 @@ impl<'a> Builder<'a> {
             } else {
                 ty(&p.ty, p.span, nominals)?
             };
-            if p.mutable && matches!(t, Ty::Record { .. } | Ty::Sum { .. }) {
+            if p.mutable
+                && (matches!(t, Ty::Record { .. } | Ty::Sum { .. })
+                    || t.owned_record_array_layout().is_some())
+            {
                 return Err(error(
                     p.span,
                     "record parameters must be immutable; sum parameters must also be immutable",

@@ -83,7 +83,8 @@ Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 Named helper calls may target functions declared anywhere in the same
 source program. Parameters must be immutable and passed by value, either
 scalar fixed-width integer/bool/unit-enum, bounded owned records, or one-dimensional
-arrays of those scalars (0 to 16 elements inclusive). The signature is capped at 32 flattened ABI words
+arrays of those scalars (0 to 16 elements inclusive), or bounded arrays
+of owned records. The signature is capped at 32 flattened ABI words
 (one word per scalar, array element, or flattened scalar record leaf). Results may be scalar
 or a supported aggregate; an aggregate result counts one additional hidden
 ABI word. A called helper must explicitly declare `#[total]`; the verifier must
@@ -123,7 +124,8 @@ integer widths; array indices still require i64 or u64.
 ## Nominal owned records
 
 Concrete structs declare one to sixteen distinct fields, each a scalar
-integer/bool, fixed scalar array (0..32 elements), or a named owned record. The declaration graph is resolved
+integer/bool, fixed scalar array (0..32 elements), fixed record array of
+bounded flattened width, or a named owned record. The declaration graph is resolved
 before lowering, including unused definitions; cycles and unsupported
 fields are rejected. There are at most 1024 concrete nominal declarations,
 eight record nodes per nesting path and 1..32 flattened scalar words per
@@ -158,9 +160,8 @@ scalar/subrecord RHS is snapshotted into a fresh immutable temporary before
 the store, including when it reads another field of the same root.
 `Ty::record_field_path()` validates the complete record tree and nonempty
 path and returns its checked word offset and terminal type; the helper
-does not confer permission to mutate a place. No arrays of records, nested arrays inside fields,
-contained sums/references, whole-record equality or raw pointer writes
-are admitted.
+does not confer permission to mutate a place. No arrays of arrays inside fields, contained sums/references,
+whole-record equality or raw pointer writes are admitted.
 
 Scalar array fields participate in the same exact static paths and value
 snapshots. Their whole-field replacement uses ordinary `Place::Field`;
@@ -515,3 +516,37 @@ named capacities into existing fixed-array types before verification.
 Constants are not themselves first-class runtime storage: assignment,
 borrowing and addressing are unsupported. No new canonical MIR artifact
 tag or proof assumption is needed.
+
+## Bounded owned record arrays
+
+A one-dimensional `[Slot; CAP]` stores exact owned nominal record elements,
+including an explicitly specialized scalar-generic record. Arrays may be
+standalone values or fields of another owned record, and records within
+an array can themselves contain bounded record arrays through the same
+nonrecursive nominal DAG. `Ty::owned_record_array_layout()` returns the
+exact length, element stride in private ABI words, total checked product
+and record depth. Length and flattened width are each at most 32; every
+element layout is checked even when the length is zero, and record depth
+is at most eight. Every nonempty record still requires at least one stored
+word. Expanded nominal type metadata is independently capped at 16,384
+structural nodes per layout and 200,000 total resolved catalog nodes to
+bound zero-width declaration expansion before cloning child trees.
+
+Element reads yield independent owned record snapshots. A whole element
+store `slots[i] = replacement;` or
+`table.slots[i] = replacement;` uses the ordinary checked
+`Place::Index` or `Place::FieldIndex`, exact nominal type and a complete
+RHS snapshot before the relative array index is evaluated. The explicit
+bound is against array length, not physical parent words; the proof and
+native backend must separately preserve the exact element stride/frame.
+Whole array copies and exact by-value helper ABI arguments/results are
+admitted, including empty arrays with valid element types. The existing
+32-word callable limit includes the hidden aggregate result word, and
+the prior scalar-array argument cap is unchanged.
+
+Record-array parameters are immutable, including standalone declarations;
+create a mutable owned local copy to update elements. No references or
+slices of record elements, nested arrays of record arrays, arrays of sums,
+array equality, or partial dynamic field assignment such as
+`slots[i].value = v;` are admitted. Existing nested local scalar arrays
+retain their previous restrictions. No new MIR artifact tags are needed.

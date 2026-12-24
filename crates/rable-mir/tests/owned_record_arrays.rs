@@ -101,7 +101,7 @@ fn malformed_layouts_and_large_zero_field_trees() {
         ),
         rec(
             "RecordArray",
-            vec![("x", arr(rec("Leaf", vec![("x", Ty::U8)]), 1))],
+            vec![("x", arr(arr(rec("Leaf", vec![("x", Ty::U8)]), 1), 1))],
         ),
         rec(
             "BadChild",
@@ -302,7 +302,7 @@ fn queue_shape_error_paths_and_relative_zero_guard() {
         ("struct A{x:[();0],y:u8}", "flat scalar array element"),
         ("struct A{x:[&i64;1]}", "flat scalar array element"),
         (
-            "struct L{x:u8} struct A{x:[L;1]}",
+            "struct L{x:u8} struct A{x:[[L;1];1]}",
             "flat scalar array element",
         ),
         (

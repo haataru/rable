@@ -8,6 +8,9 @@ pub const MAX_RECORD_DEPTH: usize = 8;
 pub const MAX_RECORD_WORDS: usize = 32;
 pub const MAX_RECORD_FIELDS: usize = 16;
 pub const MAX_RECORD_ARRAY_ELEMENTS: usize = MAX_RECORD_WORDS;
+/// Even a zero-length array has an exact element type. Bound expanded
+/// metadata independently from actual stored words.
+pub const MAX_RECORD_LAYOUT_NODES: usize = 16_384;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordFieldLayout {
@@ -23,6 +26,15 @@ pub struct RecordLayout {
     pub depth: usize,
     /// Immediate declaration-order fields, not flattened leaf indices.
     pub fields: Vec<RecordFieldLayout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordArrayLayout {
+    pub length: usize,
+    pub element_words: usize,
+    pub words: usize,
+    /// Number of record nodes on the longest element path.
+    pub depth: usize,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -43,21 +55,26 @@ impl Ty {
     /// descriptor. Distinct nominal identities are not interchangeable
     /// merely because their layouts coincide.
     pub fn record_layout(&self) -> Option<RecordLayout> {
-        let mut checker = Checker {
-            // Every record has at least one stored word, so the expanded
-            // tree has at most MAX_RECORD_WORDS * MAX_RECORD_DEPTH record
-            // nodes. Each can also carry zero-width array fields (one array
-            // type node plus one scalar element type), so bound those too.
-            remaining: MAX_RECORD_WORDS * MAX_RECORD_DEPTH * (1 + 2 * MAX_RECORD_FIELDS),
-            active: BTreeSet::new(),
-            known: BTreeMap::new(),
-        };
-        checker.record(self, 1)
+        self.record_layout_stats().map(|(layout, _)| layout)
+    }
+
+    pub(crate) fn record_layout_stats(&self) -> Option<(RecordLayout, usize)> {
+        let mut checker = Checker::new();
+        let layout = checker.record(self, 1)?;
+        Some((layout, MAX_RECORD_LAYOUT_NODES - checker.remaining))
+    }
+
+    /// Exact owned one-dimensional array of nominal records. The record
+    /// element's full layout is checked even when the element count is zero.
+    /// The array itself contributes no record depth.
+    pub fn owned_record_array_layout(&self) -> Option<RecordArrayLayout> {
+        let mut checker = Checker::new();
+        checker.record_array(self, 1)
     }
 
     /// Resolve a nonempty declaration-index path within an already owned
     /// record. Returns its checked word offset and the exact terminal type.
-    /// Scalar leaves, owned scalar array fields and nested record targets are legal.
+    /// Scalar leaves, owned array fields and nested record targets are legal.
     /// This describes layout only; it confers no write/borrow permission.
     pub fn record_field_path(&self, path: &[usize]) -> Option<(usize, &Ty)> {
         if path.is_empty() || path.len() > MAX_RECORD_DEPTH {
@@ -94,9 +111,34 @@ struct Checker<'a> {
     known: BTreeMap<&'a str, &'a Ty>,
 }
 impl<'a> Checker<'a> {
+    fn new() -> Self {
+        Self {
+            remaining: MAX_RECORD_LAYOUT_NODES,
+            active: BTreeSet::new(),
+            known: BTreeMap::new(),
+        }
+    }
     fn visit(&mut self) -> Option<()> {
         self.remaining = self.remaining.checked_sub(1)?;
         Some(())
+    }
+    fn record_array(&mut self, t: &'a Ty, element_level: usize) -> Option<RecordArrayLayout> {
+        self.visit()?;
+        let Ty::Array(elem, n) = t else { return None };
+        if *n > MAX_RECORD_ARRAY_ELEMENTS {
+            return None;
+        }
+        let element = self.record(elem, element_level)?;
+        let words = element.words.checked_mul(*n)?;
+        if words > MAX_RECORD_WORDS {
+            return None;
+        }
+        Some(RecordArrayLayout {
+            length: *n,
+            element_words: element.words,
+            words,
+            depth: element.depth,
+        })
     }
     fn record(&mut self, t: &'a Ty, level: usize) -> Option<RecordLayout> {
         self.visit()?;
@@ -124,12 +166,18 @@ impl<'a> Checker<'a> {
                 self.visit()?;
                 1
             } else if let Ty::Array(elem, n) = ty {
-                self.visit()?;
-                self.visit()?;
-                if *n > MAX_RECORD_ARRAY_ELEMENTS || !(elem.is_integer() || **elem == Ty::Bool) {
-                    return None;
+                if elem.is_integer() || **elem == Ty::Bool {
+                    self.visit()?;
+                    self.visit()?;
+                    if *n > MAX_RECORD_ARRAY_ELEMENTS {
+                        return None;
+                    }
+                    *n
+                } else {
+                    let array = self.record_array(ty, level + 1)?;
+                    depth = depth.max(array.depth.checked_add(1)?);
+                    array.words
                 }
-                *n
             } else {
                 let child = self.record(ty, level + 1)?;
                 depth = depth.max(child.depth.checked_add(1)?);

@@ -289,7 +289,7 @@ fn unused_invalid_declaration_graphs_and_unsupported_shapes_rejected() {
             "struct A{x:i8} struct G<T>{a:A,v:T}",
             "generic record field",
         ),
-        ("struct A{x:i8} fn f(a:[A;1]){}", "arrays of records"),
+        ("struct A{x:i8} fn f(a:[[A;1];1]){}", "arrays of records"),
         (
             "struct A{x:i8} struct B{a:A} fn f(){let mut b=new B{a:new A{x:0}};b.a.x.y=1;}",
             "non-record value",
