@@ -28,7 +28,9 @@ bash rable/tests/integration/check-bounded-stream-source.sh /absolute/path/to/ra
 ```
 
 The acceptance suite derives bounds 0 and 3 from the same invariant
-schema and checks actual static x86-64 Linux ELFs. Inputs include every
+schema and checks actual static x86-64 Linux ELFs. The N=64 caller is
+also inspected for one native read reference and a backward machine branch,
+rather than a literal duplication of the loop. Inputs include every
 individual byte value, arbitrary non-UTF-8 data, EOF, exact-bound and
 over-bound streams, and a real wrong-direction stdin descriptor.
 For regular input files the parent observes the shared file offset:

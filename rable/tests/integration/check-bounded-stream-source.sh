@@ -34,6 +34,29 @@ PY
         exit 1
     fi
     test -z "$(nm --format=posix --undefined-only "$tmp/$name")"
+    if [[ "$name" == main ]]; then
+        # The 64-byte program must have a real machine back edge and a
+        # single read call site, not 64 literal copies of the body.
+        nm --format=posix --defined-only "$tmp/$name" > "$tmp/symbols"
+        objdump -d --disassemble=rable_main "$tmp/$name" > "$tmp/caller"
+        python3 - "$tmp/symbols" "$tmp/caller" <<'PY'
+import re
+import sys
+from pathlib import Path
+lines = [line.split() for line in Path(sys.argv[1]).read_text().splitlines()]
+reads = [int(fields[2], 16) for fields in lines
+         if len(fields) >= 3 and fields[0] == "rable_io_read_byte"]
+assert len(reads) == 1, reads
+caller = Path(sys.argv[2]).read_text()
+assert "<rable_main>:" in caller, caller
+addresses = [int(value, 16) for value in re.findall(r"movabs\s+\$0x([0-9a-f]+)", caller)]
+direct = re.findall(r"call\w*\s+[0-9a-f]+ <rable_io_read_byte>", caller)
+assert addresses.count(reads[0]) + len(direct) == 1, caller
+branches = re.findall(r"^\s*([0-9a-f]+):.*\bj\w*\s+([0-9a-f]+)\s+<", caller, re.M)
+assert any(int(target, 16) < int(origin, 16) for origin, target in branches), caller
+print("Single native read reference and a machine back edge in N=64.")
+PY
+    fi
     if [[ "$mode" == validate ]]; then
         "$driver" validate "$file"
     fi
