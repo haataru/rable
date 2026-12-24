@@ -31,6 +31,7 @@ pub enum VecOp {
     Push(Place, u8),
     Len(Place),
     At(Place, u64),
+    Utf8Valid(Place),
     Drop(Place, ReleaseOutcome),
 }
 
@@ -63,6 +64,7 @@ pub enum Inconclusive {
     Reservation,
     Release,
     IdentityBudget,
+    MemoryBudget,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +210,25 @@ impl ByteFrame {
                     Err(error) => Err(step_error(error)),
                     Ok(_) => Err(Stop::Fault(Fault::UnexpectedEvent)),
                 }
+            }
+            VecOp::Utf8Valid(p) => {
+                self.check(p)?;
+                let initialized = self.live(p)?.initialized;
+                // The independent standard-library decoder sees exactly the
+                // initialized prefix, never logical capacity or unused slack.
+                // A failed model scratch allocation is inconclusive, not
+                // evidence that the program's bytes are ill-formed.
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(initialized.len())
+                    .map_err(|_| Stop::Inconclusive(Inconclusive::MemoryBudget))?;
+                for &cell in initialized {
+                    match cell {
+                        Cell::Byte(byte) => bytes.push(byte),
+                        _ => return Err(Stop::Fault(Fault::ModelMismatch(Error::WrongType))),
+                    }
+                }
+                Ok(Value::Bool(std::str::from_utf8(&bytes).is_ok()))
             }
             VecOp::Drop(p, outcome) => {
                 self.check(p)?;
