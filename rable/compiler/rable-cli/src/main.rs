@@ -1,5 +1,6 @@
 //! Driver for the checked compiler pipeline. Only a proof-admitted module can
 //! reach native code generation; "unknown" is not a request to run unchecked.
+mod bulk_stream_cli;
 mod byte_buffer_cli;
 mod linear_file;
 mod mir_file;
@@ -574,6 +575,9 @@ fn build_object(
 }
 
 fn dispatch(i: Invocation) -> Result<u8, String> {
+    if let Some(result) = bulk_stream_cli::dispatch(&i) {
+        return result;
+    }
     if let Some(result) = stream_loop_cli::dispatch(&i) {
         return result;
     }

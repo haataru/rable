@@ -63,7 +63,7 @@ fn publish(proof: &VerifiedStreamLoop, output: &Path) -> Result<(), String> {
     fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
 }
 
-fn child_exit(mut child: Child) -> Result<u8, String> {
+pub(super) fn child_exit(mut child: Child) -> Result<u8, String> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -115,7 +115,7 @@ fn run(proof: &VerifiedStreamLoop) -> Result<u8, String> {
 /// descriptor shares the cursor with the child's stdin, so over-reading is
 /// observable separately from the result count. The caller's streams are
 /// never consumed by validation.
-fn native_stream_case(
+pub(super) fn native_stream_case(
     exe: &Path,
     dir: &Path,
     bytes: &[u8],

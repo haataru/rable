@@ -144,6 +144,78 @@ pub(crate) fn load_stream(
     )
 }
 
+fn bulk_hint_expr(e: &rable_syntax::Expr) -> bool {
+    use rable_syntax::ExprKind;
+    match &e.kind {
+        ExprKind::Call(name, args) => {
+            name == "io_read_into"
+                || name == "proof_read_byte_count"
+                || args.iter().any(bulk_hint_expr)
+        }
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => bulk_hint_expr(a) || bulk_hint_expr(b),
+        ExprKind::Unary(_, value)
+        | ExprKind::Old(value)
+        | ExprKind::Len(value)
+        | ExprKind::Field(value, _) => bulk_hint_expr(value),
+        ExprKind::Borrow { expr, .. } => bulk_hint_expr(expr),
+        _ => false,
+    }
+}
+
+fn bulk_hint(body: &[rable_syntax::Stmt]) -> bool {
+    use rable_syntax::StmtKind;
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Let { value, .. }
+        | StmtKind::Assign { value, .. }
+        | StmtKind::Expr(value)
+        | StmtKind::Assert(value) => bulk_hint_expr(value),
+        StmtKind::If {
+            condition,
+            then_body,
+            else_body,
+        } => bulk_hint_expr(condition) || bulk_hint(then_body) || bulk_hint(else_body),
+        StmtKind::While {
+            condition,
+            invariants,
+            body,
+            ..
+        } => bulk_hint_expr(condition) || invariants.iter().any(bulk_hint_expr) || bulk_hint(body),
+        StmtKind::ForRange { body, .. } => bulk_hint(body),
+        StmtKind::Match { arms, .. } => arms.iter().any(|arm| bulk_hint(&arm.body)),
+        StmtKind::Return(Some(value)) => bulk_hint_expr(value),
+        _ => false,
+    })
+}
+
+/// The bulk pilot has a distinct typed plan and proof token. A malformed
+/// candidate mentioning the bulk operation/property cannot fall back to a
+/// weaker effect profile. This is parsed AST routing, not source matching.
+pub(crate) fn load_bulk_stream(
+    path: &Path,
+) -> Option<Result<rable_mir::bulk_stream_loop::BulkStreamPlan, FrontEndFailure>> {
+    let loader = load_sources(path).ok()?;
+    let root = loader.units.first()?;
+    if !root.file.program.functions.iter().any(|f| {
+        !f.effects.is_empty()
+            && contains_while(&f.body)
+            && (f.ensures.iter().any(bulk_hint_expr) || bulk_hint(&f.body))
+    }) {
+        return None;
+    }
+    if loader.units.len() != 1
+        || !root.file.modules.is_empty()
+        || !root.file.imports.is_empty()
+        || !root.file.public.is_empty()
+    {
+        return Some(Err(FrontEndFailure::message_at("bounded-bulk-stream", path, "bounded bulk stream profile requires a closed standalone source file without modules, imports or visibility markers".into())));
+    }
+    Some(
+        rable_mir::bulk_stream_loop::lower_source(&root.file.program).map_err(|e| {
+            FrontEndFailure::diagnostics("bounded-bulk-stream", &loader.sources.files, e)
+        }),
+    )
+}
+
 impl Loader {
     fn declaration_error(&self, span: Span, message: impl Into<String>) -> FrontEndFailure {
         FrontEndFailure::diagnostics(
