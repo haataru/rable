@@ -272,12 +272,11 @@ fn function_arguments_obey_the_ordinary_owned_abi_even_when_phantom() {
           #[total] fn sample()->B{return id::<A>(new B{x:1});}",
         "expected",
     );
-    // Monomorphic record templates still require scalar parameters (no panic
-    // or coercion when an owned function argument flows into such a position).
+    // A nominal sum is not an owned record field (including via substitution).
     fail(
-        "struct B<U>{x:U} struct A{x:u8} #[total] fn wrap<T>(v:T)->B<T>{return new B<T>{x:v};}
-          fn main()->u8{let x=wrap::<A>(new A{x:1});return 0;}",
-        "generic record arguments",
+        "struct B<U>{x:U} enum A{Some(u8)} #[total] fn wrap<T>(v:T)->B<T>{return new B<T>{x:v};}
+          fn main()->u8{let x=wrap::<A>(A::Some(1));return 0;}",
+        "record field",
     );
     fail(
         "#[total] fn id<T>(v:T,other:T)->T{return v;}

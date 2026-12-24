@@ -39,6 +39,7 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let concrete = mono::preprocess(program).map_err(|e| vec![e])?;
     lower_concrete(
         &concrete.program,
+        &concrete.record_arguments,
         &concrete.sum_arguments,
         &concrete.function_arguments,
     )
@@ -46,6 +47,7 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
 
 fn lower_concrete(
     program: &ast::Program,
+    record_arguments: &[(ast::Type, Span)],
     sum_arguments: &[(ast::Type, Span)],
     function_arguments: &[(ast::Type, Span)],
 ) -> Result<Program, Vec<Diagnostic>> {
@@ -76,6 +78,14 @@ fn lower_concrete(
     };
     // Phantom type arguments must be valid owned layouts too. The nominal
     // record catalog is already resolved, including every unused DAG edge.
+    for (argument, span) in record_arguments {
+        if enums::payload_type(argument, &nominals).is_none() {
+            return Err(vec![error(
+                *span,
+                "generic record argument has invalid bounded owned layout",
+            )]);
+        }
+    }
     for (argument, span) in sum_arguments {
         if enums::payload_type(argument, &nominals).is_none() {
             return Err(vec![error(

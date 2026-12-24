@@ -84,6 +84,7 @@ fn instance_name(kind: &str, name: &str, args: &[Type], span: Span) -> R<String>
 /// phantom arguments that never appear in a payload. Not executable MIR.
 pub(super) struct Concrete {
     pub program: ast::Program,
+    pub record_arguments: Vec<(Type, Span)>,
     pub sum_arguments: Vec<(Type, Span)>,
     pub function_arguments: Vec<(Type, Span)>,
 }
@@ -137,6 +138,7 @@ struct Mono<'a> {
     names: BTreeSet<&'a str>,
     instances: BTreeMap<String, ast::StructDecl>,
     enum_instances: BTreeMap<String, ast::EnumDecl>,
+    record_arguments: Vec<(Type, Span)>,
     sum_arguments: Vec<(Type, Span)>,
     function_arguments: Vec<(Type, Span)>,
     remaining: usize,
@@ -185,26 +187,6 @@ impl<'a> Mono<'a> {
             return Err(error(span, format!("duplicate local '{n}' in this scope")));
         }
         Ok(())
-    }
-    fn scalar_arg(&mut self, t: &Type, span: Span, depth: usize) -> R<Type> {
-        self.visit(depth, span)?;
-        if let Type::Named(n, args) = t {
-            user_name(n, span)?;
-            if args.is_empty()
-                && let Some(bound) = self.substitution.get(n)
-                && scalar_token(bound).is_some()
-            {
-                return Ok(bound.clone());
-            }
-        }
-        if scalar_token(t).is_some() {
-            Ok(t.clone())
-        } else {
-            Err(error(
-                span,
-                "generic arguments must be concrete scalar integer or bool types, or exact bound scalar parameters",
-            ))
-        }
     }
     fn array_capacity(&self, name: &str, span: Span) -> R<usize> {
         array_capacity(&self.constants, name, span)
@@ -256,6 +238,7 @@ impl<'a> Mono<'a> {
         let child = self
             .structs
             .get(name.as_str())
+            .copied()
             .ok_or_else(|| error(span, "unknown concrete owned record field"))?;
         if !child.const_generics.is_empty() {
             return Err(error(
@@ -278,12 +261,12 @@ impl<'a> Mono<'a> {
             };
             scalar_args.push(concrete);
         }
-        // Any caller type parameter sharing the source spelling of this
-        // definition's child must not capture the declaration's record name.
-        let saved = std::mem::take(&mut self.substitution);
-        let result = self.named(name, &scalar_args, span, false, depth + 1);
-        self.substitution = saved;
-        Ok(Type::Named(result?, vec![]))
+        let result = if child.generics.is_empty() {
+            name.clone()
+        } else {
+            self.record_instance(child, &scalar_args, &[], span, depth + 1)?
+        };
+        Ok(Type::Named(result, vec![]))
     }
 
     fn record_template_field(
@@ -600,9 +583,9 @@ impl<'a> Mono<'a> {
             let const_count = template.const_generics.len();
             if args.len() != type_count + const_count {
                 let detail = if const_count == 0 {
-                    format!("{type_count} explicit scalar type arguments")
+                    format!("{type_count} explicit owned type arguments")
                 } else {
-                    format!("{type_count} explicit scalar type and {const_count} const arguments")
+                    format!("{type_count} explicit owned type and {const_count} const arguments")
                 };
                 return Err(error(
                     span,
@@ -612,94 +595,23 @@ impl<'a> Mono<'a> {
                     ),
                 ));
             }
-            if const_count != 0 && name.len() > MAX_AGGREGATE_NAME_BYTES {
-                return Err(error(span, "const generic record name exceeds 4096 bytes"));
-            }
-            let mut mangled = if const_count == 0 {
-                format!("{PREFIX}{}_{name}", name.len())
-            } else {
-                format!("{PREFIX}record_const_{}_{name}_{}", name.len(), args.len())
-            };
-            let mut concrete_args = vec![];
-            for arg in &args[..type_count] {
-                let t = self.scalar_arg(arg, span, depth + 1).map_err(|e| {
-                    error(
-                        e.span,
-                        e.message
-                            .replace("generic arguments", "generic record arguments"),
-                    )
-                })?;
-                mangled.push('_');
-                if const_count != 0 {
-                    mangled.push('t');
-                }
-                mangled.push_str(scalar_token(&t).expect("scalar argument"));
-                concrete_args.push(t);
-            }
-            let mut const_args = vec![];
-            for arg in &args[type_count..] {
-                let n = self.bounded_const_arg(arg, span, depth + 1)?;
-                mangled.push_str(&format!("_c{n}"));
-                const_args.push(n);
-            }
-            if const_count != 0 && mangled.len() > MAX_AGGREGATE_NAME_BYTES {
-                return Err(error(
-                    span,
-                    "const generic record instance name exceeds 4096 bytes",
-                ));
-            }
-            if !self.validation_only && !self.instances.contains_key(&mangled) {
-                if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
-                    return Err(error(
-                        span,
-                        format!("generic record monomorphization limit {MAX_INSTANCES} exceeded"),
-                    ));
-                }
-                let mapping: BTreeMap<&str, &Type> = template
-                    .generics
-                    .iter()
-                    .map(String::as_str)
-                    .zip(&concrete_args)
-                    .collect();
-                let capacities: BTreeMap<&str, usize> = template
-                    .const_generics
-                    .iter()
-                    .map(String::as_str)
-                    .zip(const_args)
-                    .collect();
-                let mut fields = Vec::with_capacity(template.fields.len());
-                for field in &template.fields {
-                    self.visit(depth + 1, field.span)?;
-                    let mut concrete = field.clone();
-                    concrete.ty = self.record_template_field(
-                        &field.ty,
-                        &mapping,
-                        &capacities,
-                        field.span,
-                        depth + 1,
-                    )?;
-                    fields.push(concrete);
-                }
-                // A const generic may specialize a scalar generic child.
-                // Recheck the shared cap after recursive child discovery.
-                if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
-                    return Err(error(
-                        span,
-                        format!("generic record monomorphization limit {MAX_INSTANCES} exceeded"),
-                    ));
-                }
-                self.instances.insert(
-                    mangled.clone(),
-                    ast::StructDecl {
-                        name: mangled.clone(),
-                        generics: vec![],
-                        const_generics: vec![],
-                        fields,
-                        span: template.span,
-                    },
-                );
-            }
-            Ok(mangled)
+            let concrete_args = args[..type_count]
+                .iter()
+                .map(|arg| {
+                    self.sum_arg(arg, span, depth + 1, true).map_err(|e| {
+                        error(
+                            e.span,
+                            e.message
+                                .replace("generic sum arguments", "generic record arguments"),
+                        )
+                    })
+                })
+                .collect::<R<Vec<_>>>()?;
+            let const_args = args[type_count..]
+                .iter()
+                .map(|arg| self.bounded_const_arg(arg, span, depth + 1))
+                .collect::<R<Vec<_>>>()?;
+            self.record_instance(template, &concrete_args, &const_args, span, depth + 1)
         } else {
             if !self.names.contains(name) {
                 return Err(error(
@@ -719,6 +631,108 @@ impl<'a> Mono<'a> {
             }
             Ok(name.to_owned())
         }
+    }
+    fn record_instance(
+        &mut self,
+        template: &'a ast::StructDecl,
+        concrete_args: &[Type],
+        const_args: &[usize],
+        span: Span,
+        depth: usize,
+    ) -> R<String> {
+        self.visit(depth, span)?;
+        let name = &template.name;
+        let aggregate = concrete_args.iter().any(|t| scalar_token(t).is_none());
+        let mut mangled = if aggregate {
+            instance_name("record", name, concrete_args, span)?
+        } else if const_args.is_empty() {
+            format!("{PREFIX}{}_{name}", name.len())
+        } else {
+            format!(
+                "{PREFIX}record_const_{}_{name}_{}",
+                name.len(),
+                concrete_args.len() + const_args.len()
+            )
+        };
+        if !aggregate {
+            for t in concrete_args {
+                mangled.push('_');
+                if !const_args.is_empty() {
+                    mangled.push('t');
+                }
+                mangled.push_str(scalar_token(t).expect("scalar argument"));
+            }
+        }
+        // Each closed argument token is self-delimiting. Const arguments are
+        // ordered decimal capacities, not strings from the original source.
+        for n in const_args {
+            mangled.push_str(&format!("_c{n}"));
+        }
+        if (aggregate || !const_args.is_empty()) && mangled.len() > MAX_AGGREGATE_NAME_BYTES {
+            return Err(error(
+                span,
+                "generic record instance name exceeds 4096 bytes",
+            ));
+        }
+        if !self.validation_only && !self.instances.contains_key(&mangled) {
+            if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
+                return Err(error(
+                    span,
+                    format!("generic record monomorphization limit {MAX_INSTANCES} exceeded"),
+                ));
+            }
+            let mapping: BTreeMap<&str, &Type> = template
+                .generics
+                .iter()
+                .map(String::as_str)
+                .zip(concrete_args)
+                .collect();
+            let capacities: BTreeMap<&str, usize> = template
+                .const_generics
+                .iter()
+                .map(String::as_str)
+                .zip(const_args.iter().copied())
+                .collect();
+            let mut fields = Vec::with_capacity(template.fields.len());
+            for field in &template.fields {
+                self.visit(depth + 1, field.span)?;
+                let mut concrete = field.clone();
+                concrete.ty = self.record_template_field(
+                    &field.ty,
+                    &mapping,
+                    &capacities,
+                    field.span,
+                    depth + 1,
+                )?;
+                fields.push(concrete);
+            }
+            // A const generic may specialize a scalar generic child.
+            // Recheck the shared cap after recursive child discovery.
+            if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
+                return Err(error(
+                    span,
+                    format!("generic record monomorphization limit {MAX_INSTANCES} exceeded"),
+                ));
+            }
+            self.record_arguments.extend(
+                concrete_args
+                    .iter()
+                    .filter(|t| scalar_token(t).is_none())
+                    .cloned()
+                    .map(|t| (t, span)),
+            );
+            self.instances.insert(
+                mangled.clone(),
+                ast::StructDecl {
+                    name: mangled.clone(),
+                    generics: vec![],
+                    const_generics: vec![],
+                    fields,
+                    span: template.span,
+                },
+            );
+        }
+        Ok(mangled)
     }
     fn ty(&mut self, t: &Type, span: Span, depth: usize) -> R<Type> {
         self.visit(depth, span)?;
@@ -1521,6 +1535,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         names: BTreeSet::new(),
         instances: BTreeMap::new(),
         enum_instances: BTreeMap::new(),
+        record_arguments: vec![],
         sum_arguments: vec![],
         function_arguments: vec![],
         remaining: MAX_NODES,
@@ -1659,6 +1674,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
     out.enums.extend(m.enum_instances.into_values());
     Ok(Concrete {
         program: out,
+        record_arguments: m.record_arguments,
         sum_arguments: m.sum_arguments,
         function_arguments: m.function_arguments,
     })

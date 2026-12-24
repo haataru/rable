@@ -1165,6 +1165,7 @@ fn linear_certification_supports_simple_payload_sums() {
 #[test]
 fn explicit_generic_record_instances_match_native_model() {
     for (name, expected, bits) in [
+        ("owned_nested_values", 42, "0x000000000000002a"),
         ("boxes", 127, "0x000000000000007f"),
         ("pair_copy", 19, "0x0000000000000013"),
         ("mixed_instances", 249, "0xfffffffffffffff9"),

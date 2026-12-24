@@ -1,4 +1,9 @@
-# Phase 13: explicit scalar generic record monomorphization
+# Bounded owned generic record specialization
+
+Stage 1 extends a closed record type parameter to bounded owned records and one-dimensional arrays of scalars or records, checked by the existing concrete layout catalog. Scalar instance names remain unchanged; aggregate keys are length-delimited exact argument identities, with resolved const capacities and a 4096-byte name cap. Even phantom types must pass the owned-layout domain. Record templates still do not admit references, sums, nested array layouts or recursive fields. The original structural restrictions on template declarations remain: non-const fields are scalars or bound parameters; const-bearing declarations support the existing one-dimensional field arrays and direct record child templates. A closed nested argument such as `Box<Box<u8>>` now specializes both ordinary nominal layouts. Generic MIR and ABI are unchanged.
+
+## Historical scalar design
+
 
 Enable `struct Box<T> { value:T }`, `struct Pair<A,B> { left:A, right:B }` with 1..4 distinct generic parameters. Parameter substitution limited to concrete fixed-width integer/bool types. Template fields remain flat scalar types: a builtin scalar or exact bound type parameter; no generic nested record, arrays, refs, recursion, enum fields, unknown type names. Generic enum/functions remain unsupported until separate phases. Generic templates are validated structurally at declaration even when unused; no uninstantiated template treated as executable.
 

@@ -224,7 +224,7 @@ list(X)          = [nonempty-list(X)] ;
   preserved and no type arguments are inferred from initializer values.
   A constructor without type arguments is parsed as an ordinary record
   constructor; MIR rejects using it for a generic template.
-  Scalar-only generic record templates have integer/bool and bound scalar
+  Non-const generic record templates have integer/bool and bound type
   fields. A record may additionally declare const u64 capacity parameters,
   e.g. `struct Buffer<T, const N: u64> { data: [T; N], count: u64 }`.
   Type binders precede const binders. Concrete uses must specify the kind:

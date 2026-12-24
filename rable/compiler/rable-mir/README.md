@@ -194,7 +194,7 @@ eight record nodes per nesting path and 1..32 flattened scalar words per
 record. Zero-length array fields have zero words and are permitted only
 inside a record with other stored words. Named layouts remain distinct even if their field names and types
 match. A non-generic record may contain an exact concrete specialization of a
-scalar or const generic record. Scalar-only templates retain their scalar-field
+type- or const-generic record. Non-const templates retain their direct-parameter-field
 restriction.
 A constructor `new Name { field: value, ... }` must initialize each declared
 field exactly once. Field expressions get their declared type context;
@@ -348,6 +348,8 @@ bounded preprocessing traversal depth/nodes and normal nominal layout
 limits. The existing typed MIR, proof and codegen stages see only these
 ordinary concrete records; there is no unchecked generic representation.
 
+Concrete record arguments may also be bounded owned record instances or one-dimensional scalar/record arrays. Each argument, including phantom parameters, must satisfy the ordinary record layout domain; nested arrays, sums, references and recursive records are rejected. Length-delimited aggregate instance names preserve exact nominal identity. Scalar-only names are unchanged.
+
 A record template may also declare explicit u64 const capacity parameters
 after the scalar type parameters, with at most four parameters total:
 `struct Buffer<T, const N:u64>{data:[T;N],count:u64}`. Uses are
@@ -366,7 +368,7 @@ not runtime local variables. Module resolution alpha-renames const binders
 and resolves global constant aliases before specialization. Const-bearing
 templates may contain supported scalar fields, ordinary owned records or
 one-dimensional arrays of scalar/bound or concrete owned record elements.
-A scalar-generic record child may use scalar template type parameters.
+A type-generic record child may use closed owned template type parameters.
 Nested const-bearing template applications *within* const-generic
 template fields remain unsupported, as do recursive layouts, references,
 const arithmetic in argument lists, implicit inference and runtime lengths.

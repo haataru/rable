@@ -106,14 +106,14 @@ fn validates_unused_templates_and_namespaces() {
     fail("enum E<T>{A([T;2])}", "generic enum payload");
 }
 #[test]
-fn explicit_arity_scalar_only_and_dead_syntax_validation() {
+fn explicit_owned_argument_arity_and_dead_syntax_validation() {
     fail(
         "struct B<T>{v:T} fn f(x:B){}",
-        "requires 1 explicit scalar type arguments",
+        "requires 1 explicit owned type arguments",
     );
     fail(
         "struct B<T>{v:T} fn f(){let x=new B{v:0};}",
-        "requires 1 explicit scalar type arguments",
+        "requires 1 explicit owned type arguments",
     );
     fail("struct B<T>{v:T} fn f(x:B<i8,u8>){}", "requires 1 explicit");
     fail(
@@ -126,31 +126,31 @@ fn explicit_arity_scalar_only_and_dead_syntax_validation() {
     );
     fail(
         "struct B<T>{v:T} fn f(x:B<()>){}",
-        "concrete scalar integer or bool",
+        "generic record arguments",
     );
     fail(
-        "struct B<T>{v:T} fn f(x:B<[i8;1]>){}",
-        "concrete scalar integer or bool",
+        "struct B<T>{v:T} fn f(x:B<[[i8;1];1]>){}",
+        "generic record arguments",
     );
     fail(
-        "struct B<T>{v:T} fn f(x:B<B<i8>>){}",
-        "concrete scalar integer or bool",
+        "struct B<T>{v:T} fn f(x:B<B<&i8>>){}",
+        "generic record arguments",
     );
     fail(
         "struct B<T>{v:T} enum E{A} fn f(x:B<E>){}",
-        "concrete scalar integer or bool",
+        "generic record arguments",
     );
     fail(
         "struct B<T>{v:T} fn f(){if false{let x=new B<()>{v:0};}}",
-        "concrete scalar integer or bool",
+        "generic record arguments",
     );
     fail(
         "struct B<T>{v:T} fn f()->bool ensures {true||new B<()>{v:0}.v==0}{return true;}",
-        "concrete scalar integer or bool",
+        "generic record arguments",
     );
     fail(
         "struct B<T>{v:T} fn f(){return;let x=new B<()>{v:0};}",
-        "concrete scalar integer or bool",
+        "generic record arguments",
     );
     fail(
         "struct B<T>{v:T} fn f(x:i8)->i8{return cast::<B<i8>>(x).v;}",
@@ -224,4 +224,69 @@ fn bounded_distinct_instances_and_reuse() {
     assert_eq!(p.functions.len(), 257);
     source.push_str("fn excess(x:G<i64,u8,u8>){}");
     fail(&source, "monomorphization limit 256");
+}
+
+#[test]
+fn aggregate_argument_names_and_layouts_are_closed_even_when_phantom() {
+    let source = "struct A{x:u8} struct B{x:u8} struct G<T>{n:bool} const CAP:u64=0;
+        fn f(a:G<[A;CAP]>,b:G<[A;0]>,c:G<[B;0]>,d:G<G<A>>,e:G<G<B>>){}";
+    let p = lower_src(source).unwrap();
+    let f = &p.functions[0];
+    let types = f
+        .params
+        .iter()
+        .map(|id| &f.locals[*id].ty)
+        .collect::<Vec<_>>();
+    assert_eq!(types[0], types[1]);
+    assert_ne!(types[0], types[2]);
+    assert_ne!(types[3], types[4]);
+    assert_eq!(p, decode_program(&encode_program(&p).unwrap()).unwrap());
+    assert_eq!(p, lower_src(source).unwrap());
+    fail(
+        "struct A{x:u8} struct B{x:u8} struct G<T>{n:bool}
+          fn f(a:G<A>,b:G<B>){let mut c=a;c=b;}",
+        "expected Record",
+    );
+    fail(
+        "struct R{x:u8,y:u8} struct G<T>{n:bool} fn f(a:G<[R;32]>){}",
+        "invalid bounded owned layout",
+    );
+    fail(
+        "struct G<T>{n:bool} fn f(a:G<[u8;33]>){}",
+        "length exceeds 32",
+    );
+    fail(
+        "struct G<T>{value:T} enum E{A} fn f(a:G<E>){}",
+        "generic record arguments",
+    );
+    fail(
+        "struct G<T>{n:bool} struct R{p:R} fn f(a:G<R>){}",
+        "recursive",
+    );
+}
+#[test]
+fn aggregate_field_shape_depth_and_width_limits_still_apply() {
+    let base = "struct Box<T>{value:T} struct With<T>{values:T,extra:u8}";
+    fail(&format!("{base} fn f(x:With<[u8;32]>){{}}"), "32");
+    let mut name = "u8".to_owned();
+    for _ in 0..8 {
+        name = format!("Box<{name}>");
+    }
+    lower_src(&format!("{base} fn f(a:{name}){{}}")).unwrap();
+    fail(&format!("{base} fn f(a:Box<{name}>){{}}"), "depth");
+    fail(
+        "struct R<T,const N:u64>{arr:[T;N]} fn f(a:R<[u8;1],const 1>){}",
+        "record field",
+    );
+    // Preserve declaration-owned type identity when a same-spelled generic
+    // argument occurs in the caller's lexical binding environment.
+    let p = lower_src(
+        "struct Leaf{x:u8} struct Box<T>{v:T}
+        struct Buffer<T,const N:u64>{meta:Box<T>, data:[T;N]}
+        #[total] fn consume<Leaf>(x:Leaf)->Buffer<Leaf,const 1>{
+            return new Buffer<Leaf,const 1>{meta:new Box<Leaf>{v:x}, data:[x]};}
+        #[total] fn f(x:Leaf)->Buffer<Leaf,const 1>{return consume::<Leaf>(x);}",
+    )
+    .unwrap();
+    assert_eq!(p.functions[0].ret, p.functions[1].ret);
 }

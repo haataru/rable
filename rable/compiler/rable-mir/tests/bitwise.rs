@@ -403,15 +403,10 @@ fn parsed_contextual_complement_and_generic_closers() {
         }
     )));
     // Adjacent generic closers are parsed as type delimiters, and the
-    // existing scalar-only generic specialization policy rejects nested
-    // nominal arguments during lowering, not syntax parsing.
+    // concrete specialization policy validates nested nominal arguments
+    // during lowering, not syntax parsing.
     let parsed = ast::parse("struct Wrap<T>{x:T} fn f(v:Wrap<Wrap<i64>>){}").unwrap();
-    let errors = lower(&parsed).unwrap_err();
-    assert!(
-        errors
-            .iter()
-            .any(|d| d.message.contains("concrete scalar integer or bool"))
-    );
+    assert!(lower(&parsed).is_ok());
 }
 #[test]
 fn parsed_type_error_and_nonadjacent_angle_rejections() {

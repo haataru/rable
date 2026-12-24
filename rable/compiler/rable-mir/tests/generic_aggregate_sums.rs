@@ -187,7 +187,7 @@ fn wrong_kind_nominal_and_width_or_phantom_layout_rejected() {
             "exceeds 32 flattened ABI words",
         ),
         (
-            "enum O<T>{Some(T)} struct R{x:u8} struct G<T>{value:T} fn f(x:G<R>){}",
+            "enum O<T>{Some(T)} struct R{x:u8} struct G<T>{value:T} fn f(x:G<O<R>>){}",
             "generic record arguments",
         ),
         (
