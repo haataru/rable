@@ -228,3 +228,20 @@ fn reusing_one_owner_does_not_change_other_owner_or_revive_old_bytes() {
         Err(E::OutOfBounds { initialized: 0, .. })
     ));
 }
+#[test]
+fn independent_reference_agrees_on_four_owner_paths_and_deterministic_denial() {
+    use rable_semantics::byte_buffer_cfg::explore_closed_multi;
+    let mut f = four();
+    let proof = verify_byte_buffer_multi(&f, EXPECTED).unwrap();
+    let reference = explore_closed_multi(&f, 65_536).unwrap();
+    assert_eq!(reference.normal_paths(), 16);
+    proof.check_reference_observations(&reference).unwrap();
+
+    // Owner 1 cannot reserve an over-profile capacity; remaining owners
+    // retain both outcomes, so exact path count halves to eight.
+    f.blocks[0].ops[4] = reserve(1, u64::MAX, 5);
+    let proof = verify_byte_buffer_multi(&f, EXPECTED).unwrap();
+    let reference = explore_closed_multi(&f, 65_536).unwrap();
+    assert_eq!(proof.normal_paths(), 8);
+    proof.check_reference_observations(&reference).unwrap();
+}
