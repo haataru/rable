@@ -1,6 +1,6 @@
 //! SAT does not by itself establish the existence of an executable witness.
 //! Decode every typed parameter and replay it through the independent MIR model.
-use rable_mir::{Function, Program, Ty};
+use rable_mir::{Function, MAX_SHARED_SLICE_LEN, Program, Ty};
 use rable_semantics::{Outcome, Value, execute};
 use std::collections::BTreeMap;
 
@@ -60,6 +60,18 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                 .map(|(field, t)| decode(t, &format!("{name}.{field}"), values))
                 .collect::<Option<_>>()?,
         },
+        Ty::Ref { .. } if ty.shared_slice().is_some() => {
+            let elem = ty.shared_slice()?;
+            let n = values.get(&format!("{name}.len"))?.parse::<usize>().ok()?;
+            if n > MAX_SHARED_SLICE_LEN {
+                return None;
+            }
+            Value::SharedSlice(
+                (0..n)
+                    .map(|i| decode(elem, &format!("{name}[{i}]"), values))
+                    .collect::<Option<_>>()?,
+            )
+        }
         Ty::Ref { .. } => {
             let (elem, n, exclusive) = ty.borrowed_array()?;
             let cells = (0..n)
@@ -104,6 +116,18 @@ pub(super) fn display(f: &Function, model: &[(String, String)]) -> Option<Vec<(S
             Ty::Record { fields, .. } => {
                 for (field, t) in fields {
                     show(t, &format!("{name}.{field}"), values, out)?;
+                }
+            }
+            Ty::Ref { .. } if ty.shared_slice().is_some() => {
+                let elem = ty.shared_slice()?;
+                let label = format!("{name}.len");
+                let n = values.get(label.as_str())?.parse::<usize>().ok()?;
+                if n > MAX_SHARED_SLICE_LEN {
+                    return None;
+                }
+                out.push((label, n.to_string()));
+                for i in 0..n {
+                    show(elem, &format!("{name}[{i}]"), values, out)?;
                 }
             }
             Ty::Ref { .. } => {
@@ -201,6 +225,9 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "cast target out of range"
                 | "sum payload variant mismatch"
                 | "slice index out of bounds"
+                | "shared slice index out of bounds"
+                | "shared slice borrow extent out of bounds"
+                | "shared slice length exceeds cap"
                 | "expression type mismatch or machine integer overflow"
         );
     }

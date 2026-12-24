@@ -2,7 +2,7 @@
 //! representation constraints at every executable operation. Fixed arrays are
 //! represented extensionally (including zero-length arrays), never via an
 //! unconstrained "out of bounds" value usable on an executable path.
-use rable_mir::{BinOp as B, Expr, ExprKind as E, Local, Ty, UnOp};
+use rable_mir::{BinOp as B, Expr, ExprKind as E, Local, MAX_SHARED_SLICE_LEN, Ty, UnOp};
 pub(super) type Res<T> = Result<T, String>;
 pub(super) const MAX_CELLS: usize = 256;
 const MAX_TERM: usize = 128 * 1024;
@@ -12,8 +12,16 @@ pub(super) enum Repr {
     Unit,
     Array(Vec<Term>),
     BorrowedArray(Box<Term>),
+    Slice {
+        backing: Box<Term>,
+        start: Box<Term>,
+        len: Box<Term>,
+    },
     Record(Vec<Term>),
-    Sum { tag: Box<Term>, slots: Vec<Term> },
+    Sum {
+        tag: Box<Term>,
+        slots: Vec<Term>,
+    },
 }
 #[derive(Clone, Debug)]
 pub(super) struct Term {
@@ -152,6 +160,21 @@ pub(super) fn valid_index(i: &Term, n: usize) -> Res<String> {
     let s = i.atom()?;
     Ok(format!("(and (<= 0 {s}) (< {s} {n}))"))
 }
+fn offset(start: &str, index: &str) -> String {
+    if start == "0" {
+        return index.to_owned();
+    }
+    if index == "0" {
+        return start.to_owned();
+    }
+    if let (Ok(s), Ok(i)) = (start.parse::<u128>(), index.parse::<u128>())
+        && let Some(sum) = s.checked_add(i)
+    {
+        return sum.to_string();
+    }
+    format!("(+ {start} {index})")
+}
+
 /// Select a finite backing array element in the mathematical model. Its
 /// caller must separately establish the domain of the index before this
 /// conditional term is used. Even the empty-array default is unreachable
@@ -163,6 +186,14 @@ fn select_at(a: &Term, index: &str) -> Res<Term> {
     };
     if values.len() != *n {
         return Err("array symbolic shape mismatch".into());
+    }
+    // Select a concrete in-range cell directly. For an out-of-range
+    // literal retain the guarded fallback, so the caller still produces
+    // an actual failed bound obligation rather than an early Unknown.
+    if let Ok(index) = index.parse::<usize>()
+        && let Some(value) = values.get(index)
+    {
+        return value.clone().checked(elem);
     }
     let mut value = values
         .last()
@@ -404,7 +435,14 @@ impl Eval<'_> {
             }
             E::Len(a) => {
                 let a = sub(a, g)?;
-                Term::a(Ty::U64, a.array()?.len().to_string())
+                if let Repr::Slice { len, .. } = &a.repr {
+                    if !matches!(a.ty, Ty::Slice(_)) {
+                        return Err("length requires dereferenced slice".into());
+                    }
+                    len.as_ref().clone().checked(&Ty::U64)?
+                } else {
+                    Term::a(Ty::U64, a.array()?.len().to_string())
+                }
             }
             E::Borrow { mutable, local } => {
                 if mode != Mode::Exec {
@@ -429,6 +467,53 @@ impl Eval<'_> {
                 Term {
                     ty: e.ty.clone(),
                     repr: Repr::BorrowedArray(Box::new(owner)),
+                }
+            }
+            E::BorrowSlice { local, start, len } => {
+                if mode != Mode::Exec {
+                    return Err("slice borrow only allowed in executable call argument".into());
+                }
+                let elem = e.ty.shared_slice().ok_or("invalid shared slice type")?;
+                let backing = self
+                    .current
+                    .get(*local)
+                    .and_then(Option::as_ref)
+                    .ok_or("uninitialized borrowed slice owner")?
+                    .clone();
+                let Ty::Array(t, n) = &backing.ty else {
+                    return Err("slice requires fixed array backing".into());
+                };
+                if elem != t.as_ref() || *n > MAX_CELLS || backing.array()?.len() != *n {
+                    return Err("slice backing element or shape mismatch".into());
+                }
+                let start = sub(start, g)?.checked(&Ty::U64)?;
+                let len = sub(len, g)?.checked(&Ty::U64)?;
+                let (s, l) = (start.atom()?, len.atom()?);
+                g.push(format!("(and (<= 0 {s}) (<= 0 {l}) (<= {l} {MAX_SHARED_SLICE_LEN}) (<= (+ {s} {l}) {n}))"));
+                Term {
+                    ty: e.ty.clone(),
+                    repr: Repr::Slice {
+                        backing: Box::new(backing),
+                        start: Box::new(start),
+                        len: Box::new(len),
+                    },
+                }
+            }
+            E::Deref(reference) if reference.ty.shared_slice().is_some() => {
+                let elem = reference
+                    .ty
+                    .shared_slice()
+                    .ok_or("invalid slice reference")?;
+                if !matches!(&e.ty, Ty::Slice(t) if t.as_ref()==elem) {
+                    return Err("slice dereference element mismatch".into());
+                }
+                let x = sub(reference, g)?;
+                let Repr::Slice { .. } = &x.repr else {
+                    return Err("invalid slice view".into());
+                };
+                Term {
+                    ty: e.ty.clone(),
+                    repr: x.repr,
                 }
             }
             E::Deref(reference) => {
@@ -470,16 +555,41 @@ impl Eval<'_> {
                 // specifications are unbounded. Check nonnegativity as well
                 // as the complete borrow interval, relative slice index and
                 // physical backing bound. The sum is mathematical, not wrap.
-                let at = format!("(+ {s} {i})");
+                let at = offset(s, i);
                 g.push(format!("(and (<= 0 {s}) (<= 0 {l}) (<= 0 {i}) (<= (+ {s} {l}) {n}) (< {i} {l}) (< {at} {n}))"));
                 select_at(&backing, &at)?
             }
             E::Index(a, i) => {
                 let a = sub(a, g)?;
                 let i = sub(i, g)?;
-                let vs = a.array()?;
-                g.push(valid_index(&i, vs.len())?);
-                select_at(&a, i.atom()?)?
+                if let Repr::Slice {
+                    backing,
+                    start,
+                    len,
+                } = &a.repr
+                {
+                    let Ty::Slice(elem) = &a.ty else {
+                        return Err("index requires dereferenced slice".into());
+                    };
+                    let Ty::Array(t, n) = &backing.ty else {
+                        return Err("invalid slice backing".into());
+                    };
+                    if elem != t
+                        || elem.as_ref() != &e.ty
+                        || i.ty != Ty::U64
+                        || backing.array()?.len() != *n
+                    {
+                        return Err("slice index shape mismatch".into());
+                    }
+                    let (s, l, i) = (start.atom()?, len.atom()?, i.atom()?);
+                    let at = offset(s, i);
+                    g.push(format!("(and (<= 0 {s}) (<= 0 {l}) (<= {l} {MAX_SHARED_SLICE_LEN}) (<= (+ {s} {l}) {n}) (<= 0 {i}) (< {i} {l}) (< {at} {n}))"));
+                    select_at(backing, &at)?
+                } else {
+                    let vs = a.array()?;
+                    g.push(valid_index(&i, vs.len())?);
+                    select_at(&a, i.atom()?)?
+                }
             }
             E::Cast(value) => {
                 // Both machine and mathematical explicit casts are partial:

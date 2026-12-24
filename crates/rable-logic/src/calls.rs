@@ -121,11 +121,18 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } => sum_words(ty),
         Ty::Ref { .. } if ty.borrowed_array().is_some() => Some(1),
+        Ty::Ref { .. } if ty.shared_slice().is_some() => Some(2),
         _ => None,
     }
 }
 /// Caller slots are disjoint owned places or immutable parameter bindings.
 pub(super) fn reference_origin(arg: &Expr) -> Option<(usize, bool)> {
+    if arg.ty.shared_slice().is_some() {
+        return match &arg.kind {
+            ExprKind::BorrowSlice { local, .. } | ExprKind::Local(local) => Some((*local, false)),
+            _ => None,
+        };
+    }
     let (_, _, exclusive) = arg.ty.borrowed_array()?;
     match &arg.kind {
         ExprKind::Borrow { local, mutable } if *mutable == exclusive => Some((*local, exclusive)),
@@ -399,13 +406,18 @@ fn validate_nominals<'a>(
                     }
                 }
                 Ty::Array(inner, _) => self.ty(inner, true, depth + 1)?,
+                Ty::Slice(_) => return Err("unsized slice cannot be a value type".into()),
                 Ty::Ref { inner, .. } => {
-                    if nested || ty.borrowed_array().is_none() {
-                        return Err(
-                            "only a flat borrowed fixed-array reference is supported".into()
-                        );
+                    if nested {
+                        return Err("nested references are unsupported".into());
                     }
-                    self.ty(inner, true, depth + 1)?;
+                    if let Some(elem) = ty.shared_slice() {
+                        self.ty(elem, true, depth + 1)?;
+                    } else if ty.borrowed_array().is_some() {
+                        self.ty(inner, true, depth + 1)?;
+                    } else {
+                        return Err("invalid fixed-array or shared slice reference".into());
+                    }
                 }
                 _ => {}
             }
@@ -424,9 +436,9 @@ fn validate_nominals<'a>(
         ) -> Result<(), String> {
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
-            let (elem, n, exclusive) =
-                e.ty.borrowed_array()
-                    .ok_or("invalid borrowed array reference operand")?;
+            if e.ty.borrowed_array().is_none() && e.ty.shared_slice().is_none() {
+                return Err("invalid reference operand".into());
+            }
             match &e.kind {
                 ExprKind::Local(id) | ExprKind::Old(id)
                     if matches!(e.kind, ExprKind::Local(_)) || allow_old =>
@@ -436,17 +448,51 @@ fn validate_nominals<'a>(
                         return Err("reference binding must be an immutable parameter".into());
                     }
                 }
-                ExprKind::Borrow { mutable, local } if allow_borrow && *mutable == exclusive => {
+                ExprKind::Borrow { mutable, local } if allow_borrow => {
+                    let (elem, n, exclusive) = e.ty.borrowed_array()
+                        .ok_or("invalid fixed-array reference operand")?;
                     let owner = f.locals.get(*local).ok_or("invalid borrowed array owner")?;
-                    if !matches!(&owner.ty, Ty::Array(t, len) if t.as_ref() == elem && *len == n) || (exclusive && !owner.mutable) {
-                        return Err("borrowed owner has wrong array type".into());
+                    if *mutable != exclusive || !matches!(&owner.ty, Ty::Array(t, len) if t.as_ref() == elem && *len == n) || (exclusive && !owner.mutable) {
+                        return Err("borrowed owner has wrong array type or mode".into());
                     }
+                }
+                ExprKind::BorrowSlice { local, start, len } if allow_borrow => {
+                    let elem = e.ty.shared_slice().ok_or("invalid shared slice reference operand")?;
+                    let owner = f.locals.get(*local).ok_or("invalid borrowed slice owner")?;
+                    if !matches!(&owner.ty, Ty::Array(t, n) if t.as_ref() == elem && *n <= crate::term::MAX_CELLS)
+                        || start.ty != Ty::U64 || len.ty != Ty::U64 {
+                        return Err("borrowed slice owner or extent type mismatch".into());
+                    }
+                    self.expr(f, start, depth + 1, false)?;
+                    self.expr(f, len, depth + 1, false)?;
                 }
                 _ => return Err(
                     "reference may only be forwarded, borrowed at call, or dereferenced from a parameter".into(),
                 ),
             }
             Ok(())
+        }
+        // A slice is an unsized view, never an ordinary MIR value. Only
+        // Len and Index may consume a direct dereference of a shared slice
+        // parameter (including old in postconditions).
+        fn slice_operand(
+            &mut self,
+            f: &'a Function,
+            e: &'a Expr,
+            depth: usize,
+            math: bool,
+        ) -> Result<(), String> {
+            self.tick(depth)?;
+            let Ty::Slice(elem) = &e.ty else {
+                return Err("expected slice operand".into());
+            };
+            let ExprKind::Deref(reference) = &e.kind else {
+                return Err("slice operand must dereference an exact parameter".into());
+            };
+            if reference.ty.shared_slice() != Some(elem.as_ref()) {
+                return Err("slice dereference element mismatch".into());
+            }
+            self.ref_operand(f, reference, depth + 1, math && self.allow_old_ref, false)
         }
         fn expr(
             &mut self,
@@ -571,7 +617,14 @@ fn validate_nominals<'a>(
                     if tagged_type(&a.ty) || tagged_type(&b.ty) {
                         return Err("enum indexing is unsupported".into());
                     }
-                    self.expr(f, a, depth + 1, math)?;
+                    if let Ty::Slice(elem) = &a.ty {
+                        if elem.as_ref() != &e.ty || b.ty != Ty::U64 {
+                            return Err("slice index element or index type mismatch".into());
+                        }
+                        self.slice_operand(f, a, depth + 1, math)?;
+                    } else {
+                        self.expr(f, a, depth + 1, math)?;
+                    }
                     self.expr(f, b, depth + 1, math)?;
                 }
                 Deref(a) => {
@@ -582,6 +635,12 @@ fn validate_nominals<'a>(
                         return Err("dereference result type mismatch".into());
                     }
                     self.ref_operand(f, a, depth + 1, math && self.allow_old_ref, false)?;
+                }
+                Len(a) if matches!(a.ty, Ty::Slice(_)) => {
+                    if e.ty != Ty::U64 {
+                        return Err("slice length must be u64".into());
+                    }
+                    self.slice_operand(f, a, depth + 1, math)?;
                 }
                 Unary(_, a) | Cast(a) | Len(a) => {
                     if tagged_type(&a.ty) {
@@ -665,7 +724,10 @@ fn validate_nominals<'a>(
             let mut has_ref = false;
             for (id, l) in f.locals.iter().enumerate() {
                 if matches!(l.ty, Ty::Ref { .. }) {
-                    if !f.params.contains(&id) || l.mutable || l.ty.borrowed_array().is_none() {
+                    if !f.params.contains(&id)
+                        || l.mutable
+                        || (l.ty.borrowed_array().is_none() && l.ty.shared_slice().is_none())
+                    {
                         return Err(
                             "references only permitted as immutable array reference parameter bindings".into(),
                         );
