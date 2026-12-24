@@ -579,7 +579,7 @@ fn run()->u64
     for source in [
         "struct S{x:i64} fn run(mut slots:[S;1])->i64{slots[0]=new S{x:7};return 0;}",
         "struct S{x:i64} fn run()->i64{let mut slots:[S;1]=[new S{x:0}];slots[0].x=7;return 0;}",
-        "struct S{x:i64} fn run()->i64{let slots:[S;1]=[new S{x:0}];let r=&slots;return 0;}",
+        "struct S{x:i64} fn run()->i64{let mut slots:[S;1]=[new S{x:0}];let r=&slots;slots[0]=new S{x:7};return 0;}",
         "struct S{x:i64} fn run()->i64{let slots:[S;1]=[new S{x:0}];if slots==slots{return 1;}return 0;}",
     ] {
         let ast = rable_syntax::parse(source).unwrap();
