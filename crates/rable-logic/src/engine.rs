@@ -600,6 +600,9 @@ impl Engine<'_, '_, '_> {
                             }
                             s.env[*l] = Some(v);
                         }
+                        Place::DerefIndex { .. } => {
+                            return Err("exclusive stores not implemented".into());
+                        }
                         Place::Index { local, index } => {
                             let a = s
                                 .env
@@ -696,7 +699,9 @@ impl Engine<'_, '_, '_> {
                 match st {
                     Statement::Assign { place, .. } => {
                         kill.insert(match place {
-                            Place::Local(l) | Place::Index { local: l, .. } => *l,
+                            Place::Local(l)
+                            | Place::Index { local: l, .. }
+                            | Place::DerefIndex { local: l, .. } => *l,
                         });
                     }
                     Statement::Call { dest, .. } => {

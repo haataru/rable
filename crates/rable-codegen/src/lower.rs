@@ -484,6 +484,9 @@ impl State<'_, '_> {
                 }
                 self.initialized[*n] = true;
             }
+            Place::DerefIndex { .. } => {
+                return Err("exclusive native stores not implemented".into());
+            }
             Place::Index { local, index } => {
                 self.read(*local)?;
                 if !matches!(self.ty(*local)?,Ty::Array(elem,_) if elem.as_ref()==&value.ty) {

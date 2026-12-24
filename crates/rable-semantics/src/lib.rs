@@ -22,6 +22,8 @@ pub enum Value {
     Array(Vec<Value>),
     /// Abstract read-only array referent; never a host address.
     SharedArray(Vec<Value>),
+    /// Abstract exclusively borrowed array referent; never a host address.
+    ExclusiveArray(Vec<Value>),
     Enum {
         name: String,
         variant: String,

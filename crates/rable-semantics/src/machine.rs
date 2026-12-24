@@ -875,6 +875,7 @@ impl Frame<'_, '_> {
                 }
                 self.slots[*id] = Some(v);
             }
+            Place::DerefIndex { .. } => return trap("exclusive reference stores not implemented"),
             Place::Index { local, index } => {
                 if !valid_index(&index.ty) {
                     return trap("index expression type mismatch");
@@ -933,7 +934,10 @@ fn immutable_parameters(f: &Function) -> Result<()> {
     for st in f.blocks.iter().flat_map(|b| &b.statements) {
         let write = match st {
             Statement::Assign {
-                place: Place::Local(id) | Place::Index { local: id, .. },
+                place:
+                    Place::Local(id)
+                    | Place::Index { local: id, .. }
+                    | Place::DerefIndex { local: id, .. },
                 ..
             }
             | Statement::Call { dest: id, .. } => Some(*id),
@@ -1125,7 +1129,7 @@ fn scan_nominal_annotations<'a>(
                 ),
                 Statement::Assign { place, value } => {
                     work.push((value, Mode::Machine, RefContext::Ordinary));
-                    if let Place::Index { index, .. } = place {
+                    if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place {
                         work.push((index, Mode::Machine, RefContext::Ordinary));
                     }
                 }

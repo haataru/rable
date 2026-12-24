@@ -64,7 +64,7 @@ pub(super) fn validate(p: &Program) -> Result<(), String> {
                     Statement::Assign { place, value } => {
                         let n = match place {
                             Place::Local(n) => *n,
-                            Place::Index { local, index } => {
+                            Place::Index { local, index } | Place::DerefIndex { local, index } => {
                                 roots.push((index, Use::Value, false));
                                 *local
                             }

@@ -273,7 +273,10 @@ impl<'a> Graph<'a> {
                 for s in &block.statements {
                     let dest = match s {
                         Statement::Assign {
-                            place: Place::Local(l) | Place::Index { local: l, .. },
+                            place:
+                                Place::Local(l)
+                                | Place::Index { local: l, .. }
+                                | Place::DerefIndex { local: l, .. },
                             ..
                         } => Some(*l),
                         Statement::Call { dest, .. } => Some(*dest),
@@ -691,7 +694,9 @@ fn validate_nominals<'a>(
                     match st {
                         Statement::Assign { place, value } => {
                             let local = match place {
-                                Place::Local(l) | Place::Index { local: l, .. } => *l,
+                                Place::Local(l)
+                                | Place::Index { local: l, .. }
+                                | Place::DerefIndex { local: l, .. } => *l,
                             };
                             if f.locals
                                 .get(local)
@@ -707,7 +712,9 @@ fn validate_nominals<'a>(
                             {
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }
-                            if let Place::Index { index, .. } = place {
+                            if let Place::Index { index, .. } | Place::DerefIndex { index, .. } =
+                                place
+                            {
                                 self.expr(f, index, 0, false)?;
                             }
                             self.expr(f, value, 0, false)?;

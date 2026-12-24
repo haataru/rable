@@ -277,7 +277,8 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 match stmt {
                     Statement::Call { args, .. } => roots.extend(args),
                     Statement::Assign { place, value } => {
-                        if let Place::Index { index, .. } = place {
+                        if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place
+                        {
                             roots.push(index);
                         }
                         roots.push(value);
@@ -489,7 +490,10 @@ fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
         for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
             let dest = match stmt {
                 Statement::Assign {
-                    place: Place::Local(n) | Place::Index { local: n, .. },
+                    place:
+                        Place::Local(n)
+                        | Place::Index { local: n, .. }
+                        | Place::DerefIndex { local: n, .. },
                     ..
                 }
                 | Statement::Call { dest: n, .. } => Some(n),
