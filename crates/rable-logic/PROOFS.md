@@ -539,9 +539,11 @@ A finite bitwise expression is distinct from unbounded mathematical
 specification arithmetic. For each admitted integer width 8/16/32/64,
 the exact mathematical operand must satisfy its declared signed/unsigned
 representation bounds in both Math and Exec modes before conversion to
-the declared finite bitvector (`int2bv(width)`). Same-type bitwise binary
-operations and complement use SMT `bvand`, `bvor`, `bvxor`, `bvnot`.
-Shifts require an exactly typed u64 count and independently prove
+the declared finite bitvector (`int2bv(width)`) when a nontrivial
+bitvector operation is needed. Same-type bitwise binary operations use
+SMT `bvand`, `bvor`, `bvxor`. Complement has the exact arithmetic
+identity -1-x for a signed representable word and (2^width-1)-x for an
+unsigned representable word. Shifts require an exactly typed u64 count and independently prove
 0 <= count < width before conversion and `bvshl`, `bvashr` or `bvlshr`.
 Converting that proven count to the left word cannot lose bits, and no
 proof relies on a processor masking an excessive shift count.
@@ -551,8 +553,14 @@ domain: unsigned uses `bv2int`; signed tests the high bit and subtracts
 2^width exactly when it is set. Consequently left shift truncates the
 word, signed right shift extends its sign, unsigned right shift fills
 with zero, and no ordinary checked arithmetic overflow rule is relaxed.
-These domain/shift guards participate in lazy Boolean and quantified
-definedness exactly like existing partial mathematical operations. A
+The translator also uses exact same-word identities for literal zero,
+literal all-ones, syntactically identical operands, and a literal zero
+shift; these identities are applied only after emitting every operand
+and count guard, including those for logically eliminated operands.
+There is no speculative equivalence, ordinary overflow relaxation or
+nontrivial shift rewrite. These domain/shift guards participate in lazy
+Boolean and quantified definedness exactly like existing partial
+mathematical operations. A
 failed count or representation obligation is refuted only by genuine
 typed independent reference replay. Mixed width/signedness, noninteger
 operands and mismatched result/count annotations reject even in dead MIR.

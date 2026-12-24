@@ -215,3 +215,54 @@ fn linear_profile_rejects_even_unobserved_or_dead_finite_operations() {
         Err(rable_logic::linear::LinearError::Unsupported(_))
     ));
 }
+
+#[test]
+fn exact_symbolic_word_identities_do_not_need_mixed_theory_search() {
+    for (ty, _, _, _) in SIGNED {
+        for body in ["x|0", "x^0", "x&(-1)", "x|x", "x&x", "~~x", "x<<0", "x>>0"] {
+            good(&format!(
+                "fn f(x:{ty})->{ty} ensures{{result==x}}{{return {body};}}"
+            ));
+        }
+        good(&format!(
+            "fn f(x:{ty})->{ty} ensures{{result==0}}{{return x^x;}}"
+        ));
+        good(&format!(
+            "fn f(x:{ty})->{ty} ensures{{result==(-1)-x}}{{return x^(-1);}}"
+        ));
+    }
+    for (ty, max, _) in UNSIGNED {
+        for body in ["x|0", "x^0", "x|x", "x&x", "~~x", "x<<0", "x>>0"] {
+            good(&format!(
+                "fn f(x:{ty})->{ty} ensures{{result==x}}{{return {body};}}"
+            ));
+        }
+        good(&format!(
+            "fn f(x:{ty})->{ty} ensures{{result==x}}{{return x&{max};}}"
+        ));
+        good(&format!(
+            "fn f(x:{ty})->{ty} ensures{{result=={max}-x}}{{return x^{max};}}"
+        ));
+        good(&format!(
+            "fn f(x:{ty})->{ty} ensures{{result==0}}{{return x^x;}}"
+        ));
+    }
+}
+
+#[test]
+fn exact_identity_rewrites_cannot_hide_undefined_mathematical_operands() {
+    for expr in ["(x+1)|0", "(x+1)&0", "(x+1)^(x+1)", "(x+1)<<0", "~(x+1)"] {
+        let src =
+            format!("fn f(x:u8)->bool requires{{x==255}} ensures{{({expr})==0}}{{return true;}}");
+        let r = check(&src);
+        assert!(r.verified.is_none());
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f.verdict == Verdict::Refuted && f.obligation.contains("definedness")),
+            "{src}
+{:?}",
+            r.findings
+        );
+    }
+}
