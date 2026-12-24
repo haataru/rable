@@ -117,6 +117,8 @@ jobs:
         run: bash tests/integration/check-stdlib-wide-decimal.sh target/debug/rable
       - name: Validate source library text functions
         run: bash tests/integration/check-stdlib-text.sh target/debug/rable
+      - name: Verify pure Unicode cursor and byte sequence contracts
+        run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
       - name: Compare native buffer runtime and reference model
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
@@ -184,6 +186,7 @@ jobs:
           bash formal/lean/check-bounded-stream-loop.sh
           bash formal/lean/check-bulk-stream-loop.sh
           bash formal/lean/check-shared-slice-refs.sh
+          bash formal/lean/check-shared-subslice.sh
           bash formal/lean/check-source-modules.sh
           bash formal/lean/check-generic-sums.sh
           bash formal/lean/check-exclusive-slice-refs.sh
