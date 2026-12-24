@@ -220,7 +220,7 @@ fn enum_helpers_contracts_and_abi() {
 #[test]
 fn invalid_enum_declarations_and_nesting_rejected() {
     fail("enum S{}", "unit variants");
-    fail("enum S<T>{A}", "generic enums");
+    fail("enum S<T>{A(S<T>)}", "generic enum payload");
     fail("enum S{A([i64;2])}", "payload-bearing");
     fail("enum S{A,A}", "duplicate enum variant");
     fail("enum S{A} enum S{B}", "conflicting enum name");

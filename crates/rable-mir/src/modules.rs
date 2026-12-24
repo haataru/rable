@@ -253,7 +253,7 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
         let mut rewrite = Rewrite {
             scope,
             offset: unit.offset,
-            bound: BTreeSet::new(),
+            bound: BTreeMap::new(),
             budget: &mut budget,
         };
         for f in &unit.file.program.functions {
@@ -272,7 +272,7 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
 struct Rewrite<'a> {
     scope: Namespace,
     offset: usize,
-    bound: BTreeSet<String>,
+    bound: BTreeMap<String, String>,
     budget: &'a mut usize,
 }
 impl Rewrite<'_> {
@@ -311,15 +311,34 @@ impl Rewrite<'_> {
         }
         Ok(sym.name.clone())
     }
+    // Flat root nominal names can equal a generic binder's source spelling.
+    // Rename binders before rewriting aliases so a root declaration reached
+    // through an import can never become an accidental type substitution.
+    // Child declaration encodings begin with a numeric length; this reserved
+    // discriminator cannot collide with them or any user-written identifier.
     fn generic_names(&mut self, names: &[String], span: Span) -> R<Vec<String>> {
         self.bound.clear();
-        for name in names {
+        let mut renamed = Vec::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
             user_name(name, span)?;
-            if !self.bound.insert(name.clone()) {
+            let binder = format!("{PREFIX}binder_{i}_{name}");
+            if self.bound.insert(name.clone(), binder.clone()).is_some() {
                 return Err(error(span, format!("duplicate type parameter '{name}'")));
             }
+            renamed.push(binder);
         }
-        Ok(names.to_vec())
+        Ok(renamed)
+    }
+    fn nominal(&self, name: &str, kind: Kind, span: Span) -> R<String> {
+        if self.bound.contains_key(name) {
+            return Err(error(
+                span,
+                format!(
+                    "bound scalar type parameter '{name}' cannot name a nominal constructor or enum path"
+                ),
+            ));
+        }
+        self.lookup(name, &[kind], span)
     }
     fn typ(&mut self, t: &ast::Type, span: Span, depth: usize) -> R<ast::Type> {
         self.visit(depth, span)?;
@@ -332,8 +351,8 @@ impl Rewrite<'_> {
                 inner: Box::new(self.typ(inner, span, depth + 1)?),
             },
             T::Named(n, args) => {
-                let name = if self.bound.contains(n) {
-                    self.name(n, span)?
+                let name = if let Some(binder) = self.bound.get(n) {
+                    binder.clone()
                 } else {
                     self.lookup(n, &[Kind::Struct, Kind::Enum], span)?
                 };
@@ -432,7 +451,7 @@ impl Rewrite<'_> {
                 let name = if let Some((head, variant)) = name.split_once("::") {
                     format!(
                         "{}::{}",
-                        self.lookup(head, &[Kind::Enum], span)?,
+                        self.nominal(head, Kind::Enum, span)?,
                         self.name(variant, span)?
                     )
                 } else {
@@ -457,46 +476,56 @@ impl Rewrite<'_> {
                 name,
                 type_args,
                 fields,
-            } => {
-                if self.bound.contains(name) {
-                    return Err(error(
-                        span,
-                        format!(
-                            "bound scalar type parameter '{name}' cannot name a record constructor"
-                        ),
-                    ));
-                }
-                E::Record {
-                    name: self.lookup(name, &[Kind::Struct], span)?,
-                    type_args: self.types(type_args, span, d)?,
-                    fields: fields
-                        .iter()
-                        .map(|(n, x)| Ok((self.name(n, span)?, self.expr(x, d)?)))
-                        .collect::<R<_>>()?,
-                }
-            }
+            } => E::Record {
+                name: self.nominal(name, Kind::Struct, span)?,
+                type_args: self.types(type_args, span, d)?,
+                fields: fields
+                    .iter()
+                    .map(|(n, x)| Ok((self.name(n, span)?, self.expr(x, d)?)))
+                    .collect::<R<_>>()?,
+            },
             E::Field(base, name) => E::Field(Box::new(self.expr(base, d)?), self.name(name, span)?),
-            E::EnumVariant { name, variant } => E::EnumVariant {
-                name: self.lookup(name, &[Kind::Enum], span)?,
+            E::EnumVariant {
+                name,
+                type_args,
+                variant,
+            } => E::EnumVariant {
+                name: self.nominal(name, Kind::Enum, span)?,
+                type_args: self.types(type_args, span, d)?,
                 variant: self.name(variant, span)?,
+            },
+            E::EnumConstruct {
+                name,
+                type_args,
+                variant,
+                args,
+            } => E::EnumConstruct {
+                name: self.nominal(name, Kind::Enum, span)?,
+                type_args: self.types(type_args, span, d)?,
+                variant: self.name(variant, span)?,
+                args: self.exprs(args, d)?,
             },
             E::IsVariant {
                 value,
                 enum_name,
+                type_args,
                 variant,
             } => E::IsVariant {
                 value: Box::new(self.expr(value, d)?),
-                enum_name: self.lookup(enum_name, &[Kind::Enum], span)?,
+                enum_name: self.nominal(enum_name, Kind::Enum, span)?,
+                type_args: self.types(type_args, span, d)?,
                 variant: self.name(variant, span)?,
             },
             E::Payload {
                 value,
                 enum_name,
+                type_args,
                 variant,
                 index,
             } => E::Payload {
                 value: Box::new(self.expr(value, d)?),
-                enum_name: self.lookup(enum_name, &[Kind::Enum], span)?,
+                enum_name: self.nominal(enum_name, Kind::Enum, span)?,
+                type_args: self.types(type_args, span, d)?,
                 variant: self.name(variant, span)?,
                 index: *index,
             },
@@ -581,7 +610,8 @@ impl Rewrite<'_> {
         let span = self.span(a.span)?;
         self.visit(depth, span)?;
         Ok(ast::MatchArm {
-            enum_name: self.lookup(&a.enum_name, &[Kind::Enum], span)?,
+            enum_name: self.nominal(&a.enum_name, Kind::Enum, span)?,
+            type_args: self.types(&a.type_args, span, depth + 1)?,
             variant: self.name(&a.variant, span)?,
             bindings: a
                 .bindings
