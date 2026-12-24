@@ -45,3 +45,7 @@ A long-term target is writing ordinary applications and freestanding system soft
 5. A freestanding standard library (integer primitives, collections, checked slices, synchronization, memory utilities) and ordinary userspace APIs. Preserve a clear distinction between verified safe code and the target-specific trusted computing base.
 
 These are staged requirements, not implemented capabilities of the current Linux prototype. No operational claims about a kernel are made before the relevant code is built and validated in a real test environment.
+
+## Final MVP hardening
+
+After the functional MVP stabilizes, switch to the [dedicated hardening gate](mvp-hardening-plan.md): six parallel critical-subsystem workstreams, bounded chaos and seeded generated tests, exact regressions, independent review and fresh integration CI before release. Ordinary modules retain the standard suite.
