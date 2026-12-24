@@ -41,11 +41,17 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp {
     Not,
     Neg,
+    BitNot,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expr {
