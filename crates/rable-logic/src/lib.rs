@@ -4,6 +4,7 @@ mod engine;
 mod replay;
 mod solver;
 mod term;
+pub mod portable;
 use rable_mir::{CheckId, Program};
 use std::collections::BTreeSet;
 #[derive(Clone, Debug, PartialEq, Eq)]
