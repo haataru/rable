@@ -4082,6 +4082,267 @@ fn direct_slice_program(start: i128, len: i128, index: Option<i128>) -> Program 
     }
 }
 
+fn borrow_shared_subslice(ty: &Ty, parent: usize, start: i128, len: i128) -> Expr {
+    expr(
+        ty.clone(),
+        ExprKind::BorrowSharedSubslice {
+            parent,
+            start: Box::new(integer(&Ty::U64, start)),
+            len: Box::new(integer(&Ty::U64, len)),
+        },
+    )
+}
+
+fn direct_shared_subslice_program(
+    parent_start: i128,
+    parent_len: i128,
+    start: i128,
+    len: i128,
+    index: Option<i128>,
+) -> Program {
+    let mut p = direct_slice_program(parent_start, parent_len, index);
+    let reference = p.functions[1].locals[0].ty.clone();
+    let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[0] else {
+        unreachable!()
+    };
+    args[0] = borrow_shared_subslice(&reference, 0, start, len);
+    p
+}
+
+fn nested_shared_subslice_program() -> Program {
+    let mut p = direct_shared_subslice_program(5, 12, 3, 8, Some(3));
+    let mut relay = p.functions[1].clone();
+    relay.name = "nested".into();
+    let reference = relay.locals[0].ty.clone();
+    let Statement::Call { args, .. } = &mut relay.blocks[0].statements[0] else {
+        unreachable!()
+    };
+    args[0] = borrow_shared_subslice(&reference, 0, 2, 4);
+    let Statement::Call { function, .. } = &mut p.functions[1].blocks[0].statements[0] else {
+        unreachable!()
+    };
+    *function = relay.name.clone();
+    p.functions.push(relay);
+    p
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn shared_subslice_native_checked_parent_relative_extent() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Only private compiler-created stack views are involved. Full
+    // decoded return words compare actual nested offsets, not just exit bytes.
+    for (name, parent_start, parent_len, start, len, index, want) in [
+        ("suffix", 16, 64, 61, 3, Some(2), (-301i64) as u64),
+        ("whole", 16, 64, 0, 64, Some(63), (-301i64) as u64),
+        ("end_empty", 16, 64, 64, 0, None, 0),
+        ("empty_parent", 80, 0, 0, 0, None, 0),
+        ("interior", 7, 3, 1, 2, Some(1), 9),
+    ] {
+        let p = direct_shared_subslice_program(parent_start, parent_len, start, len, index);
+        assert_eq!(signature_words(&p.functions[1]).unwrap(), 2);
+        let file = tmp.path().join(name);
+        link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        assert_eq!(model.exit_arg, want, "{name}");
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32),
+            "{name}"
+        );
+    }
+    let file = tmp.path().join("nested");
+    let p = nested_shared_subslice_program();
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, 13);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(13));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn shared_subslice_native_rejects_bad_relative_extent_before_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The test-only raw typed MIR entry has no source proof evidence.
+    // These are defensive guards on compiler-created views; no arbitrary
+    // native address can be supplied by a source program.
+    for (name, start, len, index) in [
+        ("start_outside", 4, 0, None),
+        ("extent_outside", 2, 2, None),
+        ("huge_start", u64::MAX as i128, 1, None),
+        ("huge_extent", 1, u64::MAX as i128, None),
+        ("child_relative_oob", 1, 1, Some(1)),
+        ("empty_read", 3, 0, Some(0)),
+    ] {
+        let p = direct_shared_subslice_program(7, 3, start, len, index);
+        let file = tmp.path().join(name);
+        link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+        assert!(
+            Command::new(&file).status().unwrap().code().is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn shared_subslice_native_admission_rejects_malformed_and_escaping_nodes() {
+    let p = direct_shared_subslice_program(7, 3, 1, 2, Some(1));
+    let reference = p.functions[1].locals[0].ty.clone();
+    let with_child = |child: Expr| {
+        let mut bad = p.clone();
+        let Statement::Call { args, .. } = &mut bad.functions[1].blocks[0].statements[0] else {
+            unreachable!()
+        };
+        args[0] = child;
+        bad
+    };
+    assert!(graph(&p).is_ok());
+    let child = borrow_shared_subslice(&reference, 0, 1, 2);
+    let parent = local(0, reference.clone());
+    assert!(shared_ref::validate_aliases(&p.functions[1], &[child.clone(), parent]).is_ok());
+    assert!(shared_ref::validate_aliases(&p.functions[1], &[child.clone(), child.clone()]).is_ok());
+    assert!(graph(&with_child(borrow_shared_subslice(&reference, 1, 1, 2))).is_err());
+    assert!(
+        graph(&with_child(borrow_shared_subslice(
+            &reference,
+            usize::MAX,
+            1,
+            2
+        )))
+        .is_err()
+    );
+    assert!(
+        graph(&with_child(borrow_shared_subslice(
+            &slice_ty(Ty::U16),
+            0,
+            1,
+            2
+        )))
+        .is_err()
+    );
+    let exclusive = Ty::Ref {
+        mutable: true,
+        inner: Box::new(Ty::Slice(Box::new(Ty::I16))),
+    };
+    assert!(graph(&with_child(borrow_shared_subslice(&exclusive, 0, 1, 2))).is_err());
+    assert!(graph(&with_child(borrow_shared_subslice(&Ty::U64, 0, 1, 2))).is_err());
+    assert!(
+        shared_ref::validate_aliases(
+            &p.functions[1],
+            &[child.clone(), local(0, exclusive.clone()),]
+        )
+        .is_err()
+    );
+    for bad_start in [
+        integer(&Ty::I64, 1),
+        integer(&Ty::U64, -1),
+        integer(&Ty::U64, u64::MAX as i128 + 1),
+        bin(
+            BinOp::Add,
+            integer(&Ty::U64, 0),
+            integer(&Ty::U64, 1),
+            Ty::U64,
+        ),
+    ] {
+        let mut malformed = child.clone();
+        let ExprKind::BorrowSharedSubslice { start, .. } = &mut malformed.kind else {
+            unreachable!()
+        };
+        **start = bad_start;
+        assert!(graph(&with_child(malformed)).is_err());
+    }
+    let mut bad = p.clone();
+    bad.functions[1].locals[0].mutable = true;
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[1].locals[0].ty = exclusive;
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[1].requires.push(child.clone());
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[1].blocks[0].terminator = Terminator::Return(child.clone());
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[1].blocks.push(bb(
+        vec![Statement::Call {
+            dest: 1,
+            function: "read".into(),
+            args: vec![borrow_shared_subslice(&reference, usize::MAX, 0, 0)],
+        }],
+        Terminator::Return(local(1, Ty::I16)),
+    ));
+    assert!(graph(&bad).is_err(), "even an unreferenced malformed block");
+    let mut uncaptured = child.clone();
+    if let ExprKind::BorrowSharedSubslice { start, .. } = &mut uncaptured.kind {
+        **start = local(2, Ty::U64);
+    }
+    let mut bad = with_child(uncaptured);
+    bad.functions[1].locals.push(decl(Ty::U64));
+    assert!(graph(&bad).is_err(), "mutable coordinate is not a capture");
+    bad.functions[1].locals[2].mutable = false;
+    assert!(
+        object_program(&bad, |_, _| false).is_err(),
+        "uninitialized capture"
+    );
+    bad.functions[1].blocks[0]
+        .statements
+        .insert(0, assign(2, integer(&Ty::U64, 1)));
+    assert!(graph(&bad).is_ok());
+    assert!(
+        object_program(&bad, |_, _| false).is_ok(),
+        "initialized immutable capture"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn shared_subslice_native_same_origin_and_private_abi_word_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = direct_shared_subslice_program(7, 3, 1, 2, None);
+    let reference = p.functions[1].locals[0].ty.clone();
+    p.functions[2].locals = (0..16)
+        .map(|i| Local {
+            name: format!("view{i}"),
+            ty: reference.clone(),
+            mutable: false,
+        })
+        .collect();
+    p.functions[2].params = (0..16).collect();
+    let view = deref_slice(local(15, reference.clone()));
+    p.functions[2].blocks[0].terminator =
+        Terminator::Return(expr(Ty::U64, ExprKind::Len(Box::new(view))));
+    let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[0] else {
+        unreachable!()
+    };
+    // Parent forwarding and repeated shared descendants all have the
+    // same origin and require no writeback. Sixteen two-word actuals
+    // occupy all 32 private argument words.
+    *args = vec![local(0, reference.clone())];
+    args.extend((0..15).map(|_| borrow_shared_subslice(&reference, 0, 1, 2)));
+    assert_eq!(signature_words(&p.functions[2]).unwrap(), 32);
+    let file = tmp.path().join("full_word_budget");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, 2);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(2));
+    let new_param = Local {
+        name: "extra".into(),
+        ty: reference.clone(),
+        mutable: false,
+    };
+    p.functions[2].locals.push(new_param);
+    p.functions[2].params.push(16);
+    let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[0] else {
+        unreachable!()
+    };
+    args.push(borrow_shared_subslice(&reference, 0, 3, 0));
+    assert!(
+        graph(&p).is_err(),
+        "even an empty extra child consumes two words"
+    );
+}
+
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn direct_dynamic_slice_native_extent_and_relative_index() {

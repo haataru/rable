@@ -943,6 +943,40 @@ impl State<'_, '_> {
                 let ptr = self.b.ins().iadd(base, offset);
                 Ok((ptr, len))
             }
+            ExprKind::BorrowSharedSubslice { parent, start, len } => {
+                super::shared_ref::validate_shared_subslice(self.f, &e.ty, *parent, start, len)?;
+                let (base, parent_len) = self.slice_param(e, *parent)?;
+                let start = self.value(start)?;
+                let len = self.value(len)?;
+                // Independently check the active parent's logical extent.
+                // Compare without start+len: oversized inputs cannot wrap
+                // into a valid child. No pointer offset is formed until
+                // the parent cap, start and remaining extent all hold.
+                let cap_ok = self.b.ins().icmp_imm(
+                    IntCC::UnsignedLessThanOrEqual,
+                    parent_len,
+                    rable_mir::MAX_SHARED_SLICE_LEN as i64,
+                );
+                self.b.ins().trapz(cap_ok, TRAP);
+                let start_ok = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThanOrEqual, start, parent_len);
+                self.b.ins().trapz(start_ok, TRAP);
+                let remaining = self.b.ins().isub(parent_len, start);
+                let len_ok = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThanOrEqual, len, remaining);
+                self.b.ins().trapz(len_ok, TRAP);
+                // The parent is a private stack-backed slice parameter,
+                // and start <= parent_len <= the checked slice cap. An
+                // end-empty child may point one past, but this operation
+                // neither loads nor stores any cell.
+                let offset = self.b.ins().ishl_imm(start, 3);
+                let ptr = self.b.ins().iadd(base, offset);
+                Ok((ptr, len))
+            }
             ExprKind::Local(n) => self.slice_param(e, *n),
             _ => Err("native slice argument must be borrow or exact forwarded parameter".into()),
         }

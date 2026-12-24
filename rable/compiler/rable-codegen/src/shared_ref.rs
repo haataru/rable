@@ -32,6 +32,43 @@ fn array_matches(reference: &Ty, array: &Ty) -> bool {
     )
 }
 
+/// The pure subslice profile consumes only captured immutable u64
+/// coordinates (or canonical u64 literals in a concrete MIR program).
+fn captured_extent(f: &Function, e: &Expr) -> bool {
+    e.ty == Ty::U64
+        && match &e.kind {
+            ExprKind::Local(id) => f
+                .locals
+                .get(*id)
+                .is_some_and(|l| l.ty == Ty::U64 && !l.mutable),
+            ExprKind::Int(n) => u64::try_from(*n).is_ok(),
+            _ => false,
+        }
+}
+
+/// The child has the exact type and origin of a live shared dynamic
+/// slice parameter. No owned-array slot, exclusive parameter or merely
+/// descriptor-shaped local can serve as its parent.
+pub(super) fn validate_shared_subslice(
+    f: &Function,
+    ty: &Ty,
+    parent: usize,
+    start: &Expr,
+    len: &Expr,
+) -> Result<(), String> {
+    if ty.shared_slice().is_none()
+        || !f.params.contains(&parent)
+        || f.locals
+            .get(parent)
+            .is_none_or(|l| &l.ty != ty || l.mutable)
+        || !captured_extent(f, start)
+        || !captured_extent(f, len)
+    {
+        return Err("native shared subslice requires an exact immutable shared parameter and captured u64 extent".into());
+    }
+    Ok(())
+}
+
 /// Validate explicit pointer expressions even in dead MIR. Every external
 /// entry is separately restricted to a closed, parameterless scalar function.
 pub(super) fn validate(p: &Program) -> Result<(), String> {
@@ -182,6 +219,10 @@ pub(super) fn validate_aliases(f: &Function, args: &[Expr]) -> Result<(), String
                 }
                 *local
             }
+            ExprKind::BorrowSharedSubslice { parent, start, len } => {
+                validate_shared_subslice(f, &arg.ty, *parent, start, len)?;
+                *parent
+            }
             ExprKind::Local(n)
                 if f.params.contains(n)
                     && f.locals
@@ -209,9 +250,6 @@ fn validate_node<'a>(
     roots: &mut Vec<Node<'a>>,
 ) -> Result<(), String> {
     use ExprKind as E;
-    if matches!(e.kind, E::BorrowSharedSubslice { .. }) {
-        return Err("shared subslice native lowering not admitted yet".into());
-    }
     if matches!(e.ty, Ty::Ref { .. }) {
         if !is_reference(&e.ty) {
             return Err("unsupported native reference shape".into());
@@ -235,6 +273,9 @@ fn validate_node<'a>(
                         "native slice borrow requires exact owned array and u64 extent".into(),
                     );
                 }
+            }
+            (E::BorrowSharedSubslice { parent, start, len }, Use::Call) if !spec => {
+                validate_shared_subslice(f, &e.ty, *parent, start, len)?;
             }
             (E::Local(n), Use::Call | Use::Deref) | (E::Old(n), Use::Deref)
                 if matches!(e.kind, E::Local(_)) || spec =>
@@ -261,7 +302,9 @@ fn validate_node<'a>(
     }
     let mut child = |x: &'a Expr| roots.push((x, Use::Value, spec));
     match &e.kind {
-        E::Borrow { .. } | E::BorrowSlice { .. } if !matches!(e.ty, Ty::Ref { .. }) => {
+        E::Borrow { .. } | E::BorrowSlice { .. } | E::BorrowSharedSubslice { .. }
+            if !matches!(e.ty, Ty::Ref { .. }) =>
+        {
             return Err("native borrow requires a reference type".into());
         }
         E::Local(n) | E::Old(n)
@@ -279,7 +322,7 @@ fn validate_node<'a>(
             }
             roots.push((x, Use::Deref, spec));
         }
-        E::BorrowSlice { start, len, .. } => {
+        E::BorrowSlice { start, len, .. } | E::BorrowSharedSubslice { start, len, .. } => {
             child(start);
             child(len);
         }

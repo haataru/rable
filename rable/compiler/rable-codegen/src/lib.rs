@@ -623,10 +623,8 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     }
                     roots.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]);
                 }
-                ExprKind::BorrowSharedSubslice { .. } => {
-                    return Err("shared subslice native lowering not admitted yet".into());
-                }
-                ExprKind::BorrowSlice { start, len, .. } => {
+                ExprKind::BorrowSlice { start, len, .. }
+                | ExprKind::BorrowSharedSubslice { start, len, .. } => {
                     roots.extend([start.as_ref(), len.as_ref()])
                 }
                 ExprKind::Binary(
