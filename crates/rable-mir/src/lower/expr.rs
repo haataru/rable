@@ -42,10 +42,22 @@ impl Builder<'_> {
                     .cloned(),
                 _ => None,
             },
-            A::Old(x) | A::Unary(UnOp::Neg, x) => self.hint(x),
-            A::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
-                self.hint(a).or_else(|| self.hint(b))
-            }
+            A::Old(x) | A::Unary(UnOp::Neg | UnOp::BitNot, x) => self.hint(x),
+            A::Binary(
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor,
+                a,
+                b,
+            ) => self.hint(a).or_else(|| self.hint(b)),
+            // A shift count's fixed u64 type does not determine the type of
+            // an unsuffixed left operand or its result.
+            A::Binary(BinOp::Shl | BinOp::Shr, a, _) => self.hint(a),
             A::Binary(..) | A::Bool(_) | A::Quantifier { .. } | A::Unary(UnOp::Not, _) => {
                 Some(Ty::Bool)
             }
@@ -204,6 +216,28 @@ impl Builder<'_> {
             A::Unary(UnOp::Not, x) => {
                 unary(UnOp::Not, self.expr(x, Some(&Ty::Bool), mode)?, Ty::Bool)
             }
+            A::Unary(UnOp::BitNot, x) => {
+                let t = expected
+                    .cloned()
+                    .or_else(|| self.hint(x))
+                    .unwrap_or(Ty::I64);
+                if !t.is_integer() {
+                    return Err(error(
+                        span,
+                        format!("bitwise complement requires a fixed-width integer, not {t:?}"),
+                    ));
+                }
+                let operand = self.expr(x, Some(&t), mode)?;
+                let value = unary(UnOp::BitNot, operand, t);
+                // Bitwise complement is a finite-word operation, not
+                // checked mathematical subtraction. Specs retain the term
+                // for the proof engine's separate representability guard.
+                if mode == Mode::Runtime {
+                    self.materialize(value)
+                } else {
+                    value
+                }
+            }
             A::Unary(UnOp::Neg, x) => {
                 // A minimum signed literal can fit the target type even
                 // though its positive magnitude cannot. No widening or
@@ -232,6 +266,53 @@ impl Builder<'_> {
                     let a = self.expr(a, Some(&Ty::Bool), mode)?;
                     let b = self.expr(b, Some(&Ty::Bool), mode)?;
                     binary(*op, a, b, Ty::Bool)
+                }
+            }
+            A::Binary(
+                op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),
+                a,
+                b,
+            ) => {
+                let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+                let operand = expected
+                    .cloned()
+                    .or_else(|| self.hint(a))
+                    .or_else(|| if shift { None } else { self.hint(b) })
+                    .unwrap_or(Ty::I64);
+                let Some(width) = operand.integer_width() else {
+                    return Err(error(
+                        span,
+                        format!(
+                            "bitwise or shift operation requires a fixed-width integer, not {operand:?}"
+                        ),
+                    ));
+                };
+                let left = self.expr(a, Some(&operand), mode)?;
+                let left = if mode == Mode::Runtime {
+                    self.snapshot_value(left)
+                } else {
+                    left
+                };
+                let right_ty = if shift { &Ty::U64 } else { &operand };
+                let right = self.expr(b, Some(right_ty), mode)?;
+                if shift && mode == Mode::Runtime {
+                    // A well-typed executable u64 count is nonnegative.
+                    // Check the *declared* word width before any backend
+                    // instruction can mask the count. No arithmetic Fits
+                    // check applies to this explicitly truncating operation.
+                    let predicate = binary(
+                        BinOp::Lt,
+                        right.clone(),
+                        int(i128::from(width), Ty::U64),
+                        Ty::Bool,
+                    );
+                    self.check(CheckKind::Shift, predicate, span)?;
+                }
+                let value = binary(*op, left, right, operand);
+                if mode == Mode::Runtime {
+                    self.materialize(value)
+                } else {
+                    value
                 }
             }
             A::Binary(op, a, b) => {
