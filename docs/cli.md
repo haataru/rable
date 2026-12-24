@@ -268,3 +268,19 @@ rable build-object examples/shared-refs/freestanding/entry.rb --entry boot_value
 ```
 
 The bounds failure example reports a concrete `i=4` and referent values such as `r[0]=7`. Refuted postconditions use the same exact referent-index witness format. Writes through shared parameters, escaping/reborrowing/materializing reference values, explicit mutable-reference arguments, incompatible shapes and calls crossing the purity/totality boundary fail closed.
+
+
+## Exclusive fixed-array effects
+
+Use a `&mut [T; N]` parameter for an exclusive reference to a caller-owned fixed scalar array. The reference binding is immutable, but the verified helper may assign `(*r)[i]` after proving the index. In the postcondition `old(*r)` observes entry state and `(*r)` observes the updated referent. Caller proofs discard prior current-value facts about modified owners and may assume only proved callee contracts. A missing effect postcondition can therefore leave a correct caller's obligation unknown.
+
+```sh
+rable validate examples/exclusive-refs/value_snapshot.rb
+rable validate examples/exclusive-refs/loop_effect.rb
+rable verify --json examples/exclusive-refs/negative/false_contract.rb
+rable build-object examples/exclusive-refs/freestanding/entry.rb --entry boot_value -o out/exclusive.o
+```
+
+Duplicate shared reference arguments are allowed, but a mutable argument cannot alias any other shared/exclusive argument to the same owner. Reference reservations apply throughout argument evaluation and nested calls. Scalars and aggregate values are snapshotted at their source argument evaluation before later mutating calls, which preserves evaluation order in compiled code and verification. Writes through shared references, reborrow/escape, invalid shapes, immutable owners, incompatible or aliased reference arguments and invalid index operations are rejected.
+
+Refuted effect postconditions report concrete entry referent values such as `r[0]=7`. A stale post-state or an insufficient frame contract cannot be used to admit code. The exclusive ABI uses a caller-owned internal pointer, not an external input interface. It does not authorize raw pointer arithmetic or concurrent mutation.

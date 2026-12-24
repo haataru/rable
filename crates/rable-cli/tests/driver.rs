@@ -1692,3 +1692,103 @@ fn shared_reference_freestanding_entry_emits_relocatable_object() {
     assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
     assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn exclusive_references_apply_verified_effects_to_native_callers() {
+    for (name, expected, bits) in [
+        ("set_value", 42, "0x000000000000002a"),
+        ("forward_distinct", 42, "0x000000000000002a"),
+        ("value_snapshot", 49, "0x0000000000000031"),
+        ("shared_and_exclusive", 42, "0x000000000000002a"),
+        ("loop_effect", 5, "0x0000000000000005"),
+        ("nested_distinct_effects", 42, "0x000000000000002a"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("exclusive-refs/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn exclusive_reference_aliases_escapes_and_invalid_effects_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("exclusive-refs/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if matches!(
+            name.as_ref(),
+            "false_contract" | "out_of_bounds_write" | "stale_postcondition"
+        ) {
+            "refuted"
+        } else if matches!(
+            name.as_ref(),
+            "unproved_caller_assumption" | "weak_loop_effect"
+        ) {
+            "unknown"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        let witness: &[(&str, &str)] = match name.as_ref() {
+            "false_contract" => &[("r[0]", "7")],
+            "out_of_bounds_write" => &[("r[0]", "7"), ("i", "2")],
+            _ => &[],
+        };
+        for (binding, value) in witness {
+            assert!(
+                json.contains(&format!("{{\"name\":\"{binding}\",\"value\":\"{value}\"}}")),
+                "{name}: {json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid exclusive-reference program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn exclusive_reference_freestanding_entry_emits_relocatable_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("exclusive.o");
+    let o = rable()
+        .arg("build-object")
+        .arg(example("exclusive-refs/freestanding/entry.rb"))
+        .args(["--entry", "boot_value", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    let bytes = fs::read(out).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
+    assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+}
