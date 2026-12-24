@@ -63,3 +63,29 @@ From `rable/` run:
 ```sh
 cargo test --locked -p rable-semantics --test memory_reference
 ```
+
+## Differential checks against the safe Rust buffer
+
+The [runtime correspondence tests](../compiler/rable-semantics/tests/buffer_runtime_correspondence.rs)
+run the model beside the host-side OwnedBuffer implementation for byte, word,
+and zero-sized unit values. For each type, 32 deterministic seeds each drive 384
+operation-selection rounds: 36,864 rounds in total, including multi-step loan
+observations. After each round the live capacity and initialized values must
+match. Failure states are compared to the pre-operation model; the runtime
+must retain the corresponding observed state. Owner transfer preserves model
+identity. Overlapping shared slice reads and disjoint exclusive slice writes
+are compared while both views are live.
+
+This common domain has at most one live owner, to make the runtime per-buffer
+and model global-byte quotas equivalent. Safe Rust's slice get/get_mut reports
+None for both uninitialized and out-of-capacity indices; these observations
+are compared without requiring distinct diagnostics. Layout and deterministic
+quota errors are compared; actual allocator failure is not induced here.
+Rust's borrow checker prevents expressing invalid cross-loan operations in
+these tests. Those are model-only checks, not runtime rejection claims.
+
+```sh
+cargo test --locked -p rable-semantics --test buffer_runtime_correspondence
+```
+
+This is bounded host differential evidence, not a Rable MIR or native ELF run.

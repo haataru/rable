@@ -11,3 +11,4 @@ rable-x86-model = { path = "../../../x86-model" }
 
 [dev-dependencies]
 rable-syntax = { path = "../rable-syntax" }
+rable-runtime = { path = "../rable-runtime" }
