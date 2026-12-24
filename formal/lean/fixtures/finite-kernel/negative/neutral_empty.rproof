@@ -1,0 +1,3 @@
+(theorem neutral_empty
+  (pi empty (eq bool (empty-elim (lam empty bool) (var 0)) false))
+  (lam empty (refl bool false)))

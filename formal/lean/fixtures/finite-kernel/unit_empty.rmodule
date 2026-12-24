@@ -1,0 +1,27 @@
+(module unitEmpty
+  (theorem unitEtaReverse
+    (pi u unit (eq unit star u))
+    (lam u unit (unit-elim (lam k unit (eq unit star k)) (refl unit star) u)))
+
+  (def unitWitness
+    (pi u unit (sigma v unit (eq unit v u)))
+    (lam u unit
+      (pair (sigma v unit (eq unit v u)) u (refl unit u))))
+
+  (theorem unitWitnessProjection
+    (pi u unit (eq unit star (fst (app unitWitness u))))
+    (lam u unit (app unitEtaReverse u)))
+
+  (def Guard (pi b bool (sort 0))
+    (lam b bool (bool-elim (lam k bool (sort 0)) unit empty b)))
+
+  (def falseNotTrue (pi e (eq bool false true) empty)
+    (lam e (eq bool false true) (transport bool false true Guard e star)))
+
+  (def falseTrueImpossiblePair (pi e (eq bool false true) (sigma n nat (eq nat n n)))
+    (lam e (eq bool false true)
+      (empty-elim (lam z empty (sigma n nat (eq nat n n))) (app falseNotTrue e))))
+
+  (def emptyDependentPair (pi e empty (sigma b bool (eq empty e e)))
+    (lam e empty
+      (empty-elim (lam z empty (sigma b bool (eq empty z z))) e))))

@@ -431,7 +431,7 @@ fn wrong_specializations_and_unused_malformed_templates_reject_before_execution(
         "enum Broken<T>{Same,Same(T)} fn main()->i64{return 42;}",
         "enum Broken<T>{Wrong(Unknown)} fn main()->i64{return 42;}",
         "enum Broken<T>{Nested(Broken<T>)} fn main()->i64{return 42;}",
-        "enum Boxed<T>{Data(T)} fn main()->i64{let bad:Boxed<[i64;2]> = Boxed::<[i64;2]>::Data([1,2]);return 0;}",
+        "enum Boxed<T>{Data(T)} fn main()->i64{let bad:Boxed<[[i64;2];2]> = Boxed::<[[i64;2];2]>::Data([[1,2],[3,4]]);return 0;}",
     ] {
         let ast = parse(source).unwrap_or_else(|e| panic!("fixture syntax {source}: {e:?}"));
         assert!(
@@ -439,6 +439,17 @@ fn wrong_specializations_and_unused_malformed_templates_reject_before_execution(
             "admitted malformed generic sum: {source}"
         );
     }
+}
+
+#[test]
+fn newly_supported_owned_array_specialization_executes() {
+    let p = source(
+        "enum Boxed<T>{Data(T)} fn main()->i64{let x:Boxed<[i64;2]> = Boxed::<[i64;2]>::Data([1,42]);match x{Boxed::<[i64;2]>::Data(a)=>{return a[1];},}}",
+    );
+    assert_eq!(
+        execute(&p, "main", &[], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
 }
 
 #[test]

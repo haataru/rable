@@ -1,0 +1,4 @@
+(module discardedDefinition
+  (def wrong (pi b bool nat)
+    (lam b bool (bool-elim (lam k bool nat) zero star b)))
+  (theorem unused nat zero))
