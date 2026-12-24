@@ -1,8 +1,8 @@
 //! Validate the closed call graph and compute a deterministic dependency order.
 //! All syntactic call edges participate, even those later proved unreachable.
 use crate::{Finding, Verdict};
-use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
-use std::collections::{BTreeMap, BTreeSet};
+use rable_mir::{Expr, ExprKind, Function, Local, Place, Program, Statement, Terminator, Ty};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) struct Graph<'a> {
     functions: BTreeMap<&'a str, &'a Function>,
@@ -130,6 +130,7 @@ pub(super) fn reference_origin(arg: &Expr) -> Option<(usize, bool)> {
             ExprKind::BorrowSlice { local, .. } | ExprKind::Local(local) => {
                 Some((*local, exclusive))
             }
+            ExprKind::BorrowSharedSubslice { parent, .. } if !exclusive => Some((*parent, false)),
             _ => None,
         };
     }
@@ -487,7 +488,17 @@ fn validate_nominals<'a>(
                         return Err("borrowed owner has wrong array type or mode".into());
                     }
                 }
-                ExprKind::BorrowSharedSubslice { .. } => return Err("shared subslice proof not admitted yet".into()),
+                ExprKind::BorrowSharedSubslice { parent, start, len } if allow_borrow => {
+                    let owner = f.locals.get(*parent).ok_or("invalid shared subslice parent")?;
+                    if e.ty.shared_slice().is_none() || owner.ty != e.ty
+                        || owner.mutable || !f.params.contains(parent)
+                        || !captured_u64(&f.locals, start) || !captured_u64(&f.locals, len)
+                    {
+                        return Err("shared subslice requires immutable shared parameter and captured u64 coordinates".into());
+                    }
+                    self.expr(f, start, depth + 1, false)?;
+                    self.expr(f, len, depth + 1, false)?;
+                }
                 ExprKind::BorrowSlice { local, start, len } if allow_borrow => {
                     let (elem, exclusive) = e.ty.borrowed_slice().ok_or("invalid slice reference operand")?;
                     let owner = f.locals.get(*local).ok_or("invalid borrowed slice owner")?;
@@ -848,6 +859,7 @@ fn validate_nominals<'a>(
             Ok(())
         }
         fn function(&mut self, f: &'a Function) -> Result<(), String> {
+            let mut captures = BTreeSet::new();
             let aggregate = matches!(f.ret, Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. });
             if enum_type(&f.ret) && f.name == "main" {
                 return Err("main cannot return enum".into());
@@ -1042,6 +1054,15 @@ fn validate_nominals<'a>(
                             for x in args {
                                 if matches!(x.ty, Ty::Ref { .. }) {
                                     self.ref_operand(f, x, 0, false, true)?;
+                                    if let ExprKind::BorrowSharedSubslice { start, len, .. } =
+                                        &x.kind
+                                    {
+                                        for coordinate in [start, len] {
+                                            if let ExprKind::Local(id) = coordinate.kind {
+                                                captures.insert(id);
+                                            }
+                                        }
+                                    }
                                     let (origin, exclusive) = reference_origin(x)
                                         .ok_or("invalid reference call origin")?;
                                     if let Some(prior) = origins.insert(origin, exclusive)
@@ -1074,7 +1095,7 @@ fn validate_nominals<'a>(
                     _ => {}
                 }
             }
-            Ok(())
+            check_subslice_captures(f, &captures, &mut self.work)
         }
     }
     let mut scan = Scanner {
@@ -1088,4 +1109,163 @@ fn validate_nominals<'a>(
         scan.function(f).map_err(|why| unknown(&f.name, why))?;
     }
     Ok(scan.uses_finite_words)
+}
+
+/// Shared subslice coordinates are either literal u64s or immutable typed
+/// snapshots. No deferred expression evaluation, stale old() or reference
+///-valued operand is admitted.
+pub(super) fn captured_u64(locals: &[Local], e: &Expr) -> bool {
+    if e.ty != Ty::U64 {
+        return false;
+    }
+    match e.kind {
+        ExprKind::Int(n) => u64::try_from(n).is_ok(),
+        ExprKind::Local(id) => locals
+            .get(id)
+            .is_some_and(|l| l.ty == Ty::U64 && !l.mutable),
+        _ => false,
+    }
+}
+
+fn capture_assignment(st: &Statement) -> Option<usize> {
+    match st {
+        Statement::Assign {
+            place: Place::Local(id),
+            ..
+        }
+        | Statement::Call { dest: id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+/// Definite initialization only for the new captured coordinates. All
+/// syntactic predecessor edges count, independent of SMT path pruning.
+/// The state is a must-set of initialized scalar locals; no loan states
+/// or existing proof semantics are broadened.
+fn check_subslice_captures(
+    f: &Function,
+    tracked: &BTreeSet<usize>,
+    work: &mut usize,
+) -> Result<(), String> {
+    if tracked.is_empty() {
+        return Ok(());
+    }
+    fn charge(work: &mut usize, amount: usize) -> Result<(), String> {
+        *work = work
+            .checked_sub(amount)
+            .ok_or("shared subslice capture flow limit")?;
+        Ok(())
+    }
+    if f.entry >= f.blocks.len() {
+        return Err("invalid shared subslice entry".into());
+    }
+    charge(work, f.blocks.len())?;
+    let entry: BTreeSet<_> = f
+        .params
+        .iter()
+        .copied()
+        .filter(|id| tracked.contains(id))
+        .collect();
+    let mut generated = Vec::with_capacity(f.blocks.len());
+    for block in &f.blocks {
+        charge(work, block.statements.len())?;
+        generated.push(
+            block
+                .statements
+                .iter()
+                .filter_map(capture_assignment)
+                .filter(|id| tracked.contains(id))
+                .collect::<BTreeSet<_>>(),
+        );
+    }
+    let mut incoming = vec![None; f.blocks.len()];
+    incoming[f.entry] = Some(entry.clone());
+    let mut queue = VecDeque::from([f.entry]);
+    let mut queued = vec![false; f.blocks.len()];
+    queued[f.entry] = true;
+    while let Some(index) = queue.pop_front() {
+        queued[index] = false;
+        let prior = incoming[index]
+            .as_ref()
+            .ok_or("missing capture flow state")?;
+        charge(
+            work,
+            prior
+                .len()
+                .checked_add(generated[index].len())
+                .and_then(|n| n.checked_add(1))
+                .ok_or("shared subslice capture flow limit")?,
+        )?;
+        let mut out = prior.clone();
+        out.extend(&generated[index]);
+        let successors = match f.blocks[index].terminator {
+            Terminator::Goto(next) => [Some(next), None],
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => [Some(then_block), Some(else_block)],
+            Terminator::Return(_) | Terminator::Unreachable => [None, None],
+        };
+        for next in successors.into_iter().flatten() {
+            let slot = incoming
+                .get_mut(next)
+                .ok_or("invalid shared subslice flow edge")?;
+            charge(
+                work,
+                out.len()
+                    .checked_add(slot.as_ref().map_or(0, BTreeSet::len))
+                    .and_then(|n| n.checked_add(1))
+                    .ok_or("shared subslice capture flow limit")?,
+            )?;
+            let changed = if let Some(previous) = slot {
+                let before = previous.len();
+                previous.retain(|id| out.contains(id));
+                previous.len() != before
+            } else {
+                *slot = Some(out.clone());
+                true
+            };
+            if changed && !queued[next] {
+                queued[next] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    for (index, block) in f.blocks.iter().enumerate() {
+        // A structurally unreachable block cannot claim an arbitrary
+        // uninitialized local as a coordinate. It can still use a typed
+        // parameter or an explicit local initialization before the use.
+        let prior = incoming[index].as_ref().unwrap_or(&entry);
+        charge(
+            work,
+            prior
+                .len()
+                .checked_add(block.statements.len())
+                .ok_or("shared subslice capture flow limit")?,
+        )?;
+        let mut initialized = prior.clone();
+        for st in &block.statements {
+            if let Statement::Call { args, .. } = st {
+                charge(work, args.len())?;
+                for arg in args {
+                    if let ExprKind::BorrowSharedSubslice { start, len, .. } = &arg.kind {
+                        for coordinate in [start, len] {
+                            if let ExprKind::Local(id) = coordinate.kind
+                                && !initialized.contains(&id)
+                            {
+                                return Err("uninitialized shared subslice coordinate".into());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = capture_assignment(st)
+                && tracked.contains(&id)
+            {
+                initialized.insert(id);
+            }
+        }
+    }
+    Ok(())
 }

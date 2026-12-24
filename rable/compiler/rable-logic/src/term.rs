@@ -816,8 +816,67 @@ impl Eval<'_> {
                     repr: Repr::BorrowedArray(Box::new(owner)),
                 }
             }
-            E::BorrowSharedSubslice { .. } => {
-                return Err("shared subslice proof not admitted yet".into());
+            E::BorrowSharedSubslice { parent, start, len } => {
+                if mode != Mode::Exec {
+                    return Err("shared subslice only allowed as executable call argument".into());
+                }
+                let elem = e.ty.shared_slice().ok_or("invalid shared subslice type")?;
+                if self
+                    .locals
+                    .get(*parent)
+                    .is_none_or(|decl| decl.mutable || decl.ty != e.ty)
+                    || !crate::calls::captured_u64(self.locals, start)
+                    || !crate::calls::captured_u64(self.locals, len)
+                {
+                    return Err("invalid shared subslice parent or captured coordinate".into());
+                }
+                let parent = self
+                    .current
+                    .get(*parent)
+                    .and_then(Option::as_ref)
+                    .ok_or("uninitialized shared subslice parent")?
+                    .clone()
+                    .checked(&e.ty)?;
+                let Repr::Slice {
+                    backing,
+                    start: parent_start,
+                    len: parent_len,
+                } = parent.repr
+                else {
+                    return Err("shared subslice parent has no slice view".into());
+                };
+                let Ty::Array(t, n) = &backing.ty else {
+                    return Err("shared subslice parent has no array backing".into());
+                };
+                if elem != t.as_ref()
+                    || *n > MAX_CELLS
+                    || backing.array()?.len() != *n
+                    || parent_start.ty != Ty::U64
+                    || parent_len.ty != Ty::U64
+                {
+                    return Err("shared subslice parent shape mismatch".into());
+                }
+                let start = sub(start, g)?.checked(&Ty::U64)?;
+                let len = sub(len, g)?.checked(&Ty::U64)?;
+                let (s, p, a, l) = (
+                    parent_start.atom()?,
+                    parent_len.atom()?,
+                    start.atom()?,
+                    len.atom()?,
+                );
+                // The relative bound is against the *active parent extent*,
+                // not its physical backing. Absolute offsets are mathematical
+                // sums, with fit established by the finite backing extent.
+                let absolute = offset(s, a);
+                g.push(format!("(and (<= 0 {s}) (<= 0 {p}) (<= {p} {MAX_SHARED_SLICE_LEN}) (<= (+ {s} {p}) {n}) (<= 0 {a}) (<= 0 {l}) (<= {l} {MAX_SHARED_SLICE_LEN}) (<= (+ {a} {l}) {p}) (<= {absolute} {n}) (<= (+ {absolute} {l}) {n}))"));
+                Term {
+                    ty: e.ty.clone(),
+                    repr: Repr::Slice {
+                        backing,
+                        start: Box::new(Term::a(Ty::U64, absolute)),
+                        len: Box::new(len),
+                    },
+                }
             }
             E::BorrowSlice { local, start, len } => {
                 if mode != Mode::Exec {

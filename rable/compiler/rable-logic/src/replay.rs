@@ -253,6 +253,8 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "shared slice index out of bounds"
                 | "shared slice borrow extent out of bounds"
                 | "shared slice length exceeds cap"
+                | "shared subslice extent out of bounds"
+                | "shared subslice length exceeds cap"
                 | "exclusive slice index out of bounds"
                 | "exclusive slice borrow extent out of bounds"
                 | "exclusive slice length exceeds cap"
