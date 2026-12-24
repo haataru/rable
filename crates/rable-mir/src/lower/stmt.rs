@@ -1,6 +1,16 @@
 use super::*;
 use ast::{ExprKind as A, StmtKind as S};
 
+struct RangeSource<'a> {
+    name: &'a str,
+    induction_ty: &'a ast::Type,
+    start: &'a ast::Expr,
+    end: &'a ast::Expr,
+    invariants: &'a [ast::Expr],
+    body: &'a [ast::Stmt],
+    span: Span,
+}
+
 impl Builder<'_> {
     pub(super) fn body(&mut self, xs: &[ast::Stmt]) -> R<()> {
         self.scopes.push(BTreeMap::new());
@@ -143,6 +153,92 @@ impl Builder<'_> {
         });
         Ok(())
     }
+    /// Lower a bounded half-open range using the ordinary loop proof
+    /// cutpoint. Start/end are snapshotted exactly once before introducing
+    /// the binding. Reversed ranges bypass the header (and its invariants),
+    /// while ordered ranges including equal endpoints enter the header.
+    fn range_loop(&mut self, source: RangeSource<'_>) -> R<()> {
+        let RangeSource {
+            name,
+            induction_ty,
+            start,
+            end,
+            invariants,
+            body,
+            span,
+        } = source;
+        if ty(induction_ty, span, self.nominals)? != Ty::U64 {
+            return Err(error(span, "range loop induction type must be exactly u64"));
+        }
+        let start_value = self.expr(start, Some(&Ty::U64), Mode::Runtime)?;
+        let start = self.materialize(start_value);
+        let end_value = self.expr(end, Some(&Ty::U64), Mode::Runtime)?;
+        let end = self.materialize(end_value);
+        self.scopes.push(BTreeMap::new());
+        let index = self.reserve(
+            format!("$range{}_{}", self.f.locals.len(), name),
+            Ty::U64,
+            true,
+        );
+        self.scopes
+            .last_mut()
+            .expect("range scope")
+            .insert(name.to_owned(), Binding::Value(index));
+        self.range_indices.insert(index);
+        self.emit(Statement::Assign {
+            place: Place::Local(index),
+            value: start.clone(),
+        });
+
+        let header = self.block();
+        let body_id = self.block();
+        let exit = self.block();
+        self.finish(Terminator::Branch {
+            condition: binary(BinOp::Le, start.clone(), end.clone(), Ty::Bool),
+            then_block: header,
+            else_block: exit,
+        });
+        self.current = Some(header);
+        let current = self.local(index);
+        // Generated facts are obligations, not assumptions. The ordinary
+        // engine proves both on entry and every backedge before induction.
+        let mut facts = vec![
+            binary(BinOp::Le, start, current.clone(), Ty::Bool),
+            binary(BinOp::Le, current.clone(), end.clone(), Ty::Bool),
+        ];
+        facts.extend(self.formulas(invariants, Mode::Invariant)?);
+        self.f.blocks[header].invariants = facts;
+        self.f.blocks[header].decreases =
+            Some(binary(BinOp::Sub, end.clone(), current.clone(), Ty::U64));
+        self.finish(Terminator::Branch {
+            condition: binary(BinOp::Lt, current.clone(), end, Ty::Bool),
+            then_block: body_id,
+            else_block: exit,
+        });
+        self.current = Some(body_id);
+        // Body declarations share the binder's lexical scope, just like
+        // match payload bindings. An inner block may shadow it normally.
+        self.body_in_scope(body)?;
+        self.scopes.pop();
+        if self.current.is_some() {
+            // current < end <= u64::MAX at a live body. The source cannot
+            // mutate the induction local, so the exact checked successor
+            // is representable and decreases the mathematical difference.
+            let increment = self.checked_arith(
+                binary(BinOp::Add, current, int(1, Ty::U64), Ty::U64),
+                Mode::Runtime,
+                span,
+            )?;
+            self.emit(Statement::Assign {
+                place: Place::Local(index),
+                value: increment,
+            });
+            self.finish(Terminator::Goto(header));
+        }
+        self.current = Some(exit);
+        Ok(())
+    }
+
     fn statement(&mut self, s: &ast::Stmt) -> R<()> {
         match &s.kind {
             S::Let {
@@ -300,7 +396,24 @@ impl Builder<'_> {
                 }
                 self.current = Some(exit);
             }
-            S::ForRange { .. } => return Err(error(s.span, "range loop lowering not admitted")),
+            S::ForRange {
+                name,
+                ty: induction_ty,
+                start,
+                end,
+                invariants,
+                body,
+            } => {
+                self.range_loop(RangeSource {
+                    name,
+                    induction_ty,
+                    start,
+                    end,
+                    invariants,
+                    body,
+                    span: s.span,
+                })?;
+            }
             S::Match { scrutinee, arms } => self.match_statement(scrutinee, arms, s.span)?,
             S::Return(x) => {
                 let t = self.f.ret.clone();

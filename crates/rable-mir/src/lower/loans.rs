@@ -23,6 +23,9 @@ impl Builder<'_> {
     // Includes loans whose binding names are temporarily shadowed. Those
     // names can be used again after the inner scope exits: hiding != dropping.
     pub(super) fn direct_access(&self, id: LocalId, write: bool, span: Span) -> R<()> {
+        if write && self.range_indices.contains(&id) {
+            return Err(error(span, "cannot mutate immutable range loop binding"));
+        }
         self.transient_access(id, write, span)?;
         for b in self.scopes.iter().flat_map(|s| s.values()) {
             if let Binding::Loan { target, exclusive }

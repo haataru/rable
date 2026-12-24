@@ -721,7 +721,31 @@ impl Rewrite<'_> {
                 decreases: decreases.as_ref().map(|x| self.expr(x, d)).transpose()?,
                 body: self.scoped_stmts(body, d)?,
             },
-            S::ForRange { .. } => return Err(error(span, "range loop lowering not admitted")),
+            S::ForRange {
+                name,
+                ty,
+                start,
+                end,
+                invariants,
+                body,
+            } => {
+                let name = self.name(name, span)?;
+                let ty = self.typ(ty, span, d)?;
+                let start = self.expr(start, d)?;
+                let end = self.expr(end, d)?;
+                self.values.push(BTreeSet::from([name.clone()]));
+                let invariants = self.exprs(invariants, d)?;
+                let body = self.stmts(body, d)?;
+                self.values.pop();
+                S::ForRange {
+                    name,
+                    ty,
+                    start,
+                    end,
+                    invariants,
+                    body,
+                }
+            }
             S::Match { scrutinee, arms } => S::Match {
                 scrutinee: self.expr(scrutinee, d)?,
                 arms: arms.iter().map(|a| self.arm(a, d)).collect::<R<_>>()?,

@@ -242,6 +242,8 @@ struct Builder<'a> {
     current: Option<BlockId>,
     next_check: CheckId,
     call_loans: Vec<(LocalId, bool)>,
+    // Compiler-controlled mutable counters, read-only via source bindings.
+    range_indices: BTreeSet<LocalId>,
 }
 
 impl<'a> Builder<'a> {
@@ -342,6 +344,7 @@ impl<'a> Builder<'a> {
             current: Some(0),
             next_check: 0,
             call_loans: vec![],
+            range_indices: BTreeSet::new(),
         };
         for p in &src.params {
             let t = if let Some(t) = calls::reference_type(&p.ty) {

@@ -20,8 +20,9 @@ function's contracts and its output is not authorization to omit a check.
   leak to the continuation. There are no uninitialized declarations.
 * Blocks have one terminator. Conditionals stitch only live exits to a join.
   Loop backedges enter the annotated header; a condition may itself introduce
-  blocks for short-circuit evaluation. A loop in a `#[total]` function must
-  declare an integer measure. Lowering does **not** prove the measure.
+  blocks for short-circuit evaluation. A while loop in a `#[total]` function must
+  declare an integer measure. A checked range loop generates its measure.
+  Lowering does **not** prove either.
 * Ordinary subexpressions evaluate left-to-right. `&&` and `||` execute the
   right operand only when necessary. Earlier by-value operands and array
   elements are completed before later potentially mutating expressions.
@@ -30,6 +31,38 @@ function's contracts and its output is not authorization to omit a check.
   copying the whole owner. Assignments place resulting values into local IDs,
   not names.
   This stage is **not SSA**. Downstream passes may translate to SSA.
+
+### Checked half-open ranges
+
+`for i:u64 in start..end invariant { P } { body }` is a bounded range,
+not implicit iterator dispatch. The exact u64 endpoint expressions execute
+left-to-right once, with each result copied into its own immutable
+compiler-private local before the next expression is evaluated. Then a
+compiler-controlled mutable u64 counter is initialized from the saved start.
+Only the range scope sees the source induction binding; it is read-only
+and cannot be exclusively borrowed or redeclared in that same scope.
+Nonescaping shared lexical loans remain allowed inside the body and end
+before increment. Nested scopes may shadow the induction name; endpoints
+use the surrounding scope.
+
+The preheader branches on `saved_start <= saved_end`. A reversed range
+bypasses the loop and does not check or assume user invariants. Ordered
+ranges (including equal endpoints) enter a header with ordinary proof
+obligations `saved_start <= i`, `i <= saved_end`, followed by each user
+invariant. This header additionally carries the mathematical decreasing
+measure `saved_end - i` and branches to the body only if `i < saved_end`.
+Thus equal endpoints still require the initialization proof but execute
+no body. No generated bound is assumed without the verifier's normal
+invariant initialization and preservation checks.
+
+A live body continuation computes the checked u64 successor, emits the
+explicit overflow `Fits` check, assigns the private counter, and returns to
+the header. Since the counter is source-immutable and the body entered with
+`i < saved_end <= U64_MAX`, the maximum value itself is never incremented.
+A source `return` exits the function directly (no synthesized increment);
+ordinary function postcondition proof still applies. There is no hidden
+cast, wrapping operation, runtime invariant instruction, break/continue
+edge, or new MIR/codec representation. Ordinary while loops are unchanged.
 
 ## Numeric and specification semantics
 

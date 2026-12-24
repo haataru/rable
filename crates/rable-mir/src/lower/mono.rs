@@ -1082,7 +1082,39 @@ impl<'a> Mono<'a> {
                     body: self.body(body, d)?,
                 }
             }
-            S::ForRange { .. } => return Err(error(span, "range loop lowering not admitted")),
+            S::ForRange {
+                name,
+                ty,
+                start,
+                end,
+                invariants,
+                body,
+            } => {
+                user_name(name, span)?;
+                let ty = self.ty(ty, span, d)?;
+                // Endpoints are outer-scope executable expressions; only
+                // the following invariants and body see the induction name.
+                let start = self.expr(start, d)?;
+                let end = self.expr(end, d)?;
+                self.scopes.push(BTreeSet::new());
+                self.bind(name, span)?;
+                self.in_spec = true;
+                let invariants = self.exprs(invariants, d)?;
+                self.in_spec = false;
+                let body = body
+                    .iter()
+                    .map(|stmt| self.stmt(stmt, d))
+                    .collect::<R<Vec<_>>>()?;
+                self.scopes.pop();
+                S::ForRange {
+                    name: name.clone(),
+                    ty,
+                    start,
+                    end,
+                    invariants,
+                    body,
+                }
+            }
             S::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(scrutinee, d)?;
                 if self.validation_only {

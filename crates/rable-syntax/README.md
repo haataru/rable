@@ -42,6 +42,8 @@ block         = "{", {stmt}, "}" ;
 stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
               | "return", [expr], ";" | "assert", "(", expr, ")", ";"
               | if-stmt | "while", expr, {loop-clause}, block
+              | "for", ident, ":", type, "in", expr, "..", expr,
+                { "invariant", braced-expr }, block
               | "match", expr, "{", list(match-arm), "}"
               | expr, ["=", expr], ";" ;
 if-stmt       = "if", expr, block, ["else", (block | if-stmt)] ;
@@ -187,6 +189,17 @@ list(X)          = [nonempty-list(X)] ;
   actual scalar type-argument domains, arity, instantiation, signatures,
   preconditions, termination and expression evaluation order are checked
   downstream, not by syntax.
+- Explicit bounded range loops use `for i: u64 in start..end invariant {...} {...}`.
+  The induction type must resolve to exactly u64, with no implicit conversion.
+  Endpoints are executable expressions evaluated once, start then end,
+  before the induction name enters scope. The range is half-open; reversed
+  ranges are empty and bypass the loop proof header. Equal endpoints enter
+  the header (so initialization invariants must still hold) but execute no
+  body. Invariants are pure expressions at the header and every backedge;
+  an explicit `decreases` clause is rejected because MIR generates the
+  mathematical measure `end-i`. The binder is read-only throughout the
+  invariant/body scope; no same-scope redeclaration, mutable borrow, iterator
+  dispatch, inclusive `..=`, `break` or `continue` is supported.
 - Nominal value records use `struct Point { x: i32, y: i32 }`,
   `let p: Point = new Point { y: 2, x: 1 };`, and `p.x`.
   The `new` keyword explicitly introduces a constructor; an ordinary
