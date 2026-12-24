@@ -76,8 +76,8 @@ positive dynamic_range 30
 positive alias_forward 30
 positive empty 0
 positive maximum_length 65
-negative relative_bounds 'refuted|unknown' 'bounds'
-negative oversized 'refuted|unknown|MIR' 'cap|length|bounds|64'
+negative relative_bounds 'refuted' 'bounds' 'r.len=2' 'i=2'
+negative oversized 'refuted' 'bounds'
 negative implicit_coercion 'MIR' 'slice|shape|type|array|argument'
 negative exclusive_slice 'MIR' 'slice|shared|exclusive|mutable|argument'
 negative reserved_mutation 'MIR' 'alias|borrow|exclusive|reserved|access|loan'
