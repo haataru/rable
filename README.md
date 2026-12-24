@@ -39,6 +39,32 @@ target/debug/rable verify --json examples/negative/off_by_one.rb
 * `run` interprets MIR with a step budget, emits a fresh ELF, executes it with a deadline, and compares the exit status. On agreement it returns the program's exit status, which need not be zero. A `return 300;` is externally observable as exit code 44, not 300.
 * `validate` additionally decodes and executes that same ELF with an independent, partial x86 model. It returns zero only when the full 64-bit exit argument in the model agrees with MIR and the OS-visible exit byte agrees with the real process. An unsupported instruction or exhausted model budget is **inconclusive**, not proof of a mismatch or success.
 
+## Freestanding object target
+
+`build-object` emits a verified static x86-64 ELF relocatable object (`ET_REL`) for embedding in an independently supplied application or freestanding runtime. Unlike ordinary Linux ELF build, it has no Linux `_start` wrapper, process exit syscall, libc startup or linker invocation. A source module need not declare `main`.
+
+```rust
+#[verified]
+#[total]
+fn boot_value() -> i64
+    ensures { result == 42 }
+{
+    return 42;
+}
+```
+
+```sh
+mkdir -p out
+target/debug/rable build-object examples/freestanding/entry.rb --entry boot_value -o out/compute.o
+target/debug/rable build-linear-object examples/freestanding/entry.rb --entry boot_value -o out/compute-linear.o
+readelf -h out/compute.o
+nm -g out/compute.o
+```
+
+Both the selected entry and output path are mandatory. The object contains one exported fixed symbol, `rable_entry`; reachable verified helpers are private. The selected source entry must explicitly bear `#[verified]` and `#[total]`, accept no arguments, return an integer/bool/unit, and have no preconditions other than literal true. The verifier still checks every function in the source module. `build-linear-object` additionally requires independent linear certificates and never falls back to ordinary verification.
+
+The output uses a private x86-64 System V integer calling convention and requires an external caller providing a valid, correctly aligned stack. It does not initialize memory, configure a boot environment, install interrupt handlers, or provide an allocator. This is a freestanding *computation object*, not a bootable kernel, an external arbitrary-input ABI, or proof of interrupt/concurrency safety. The Linux `run` and `validate` commands still apply to sources with the usual closed `main` and do not run this object file. See [freestanding target design](docs/freestanding-design.md) for the boundary and hosted harness verification.
+
 ## Verification diagnostics
 
 ```sh
