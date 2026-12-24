@@ -377,7 +377,7 @@ The failing example reports a concrete `state=Ready` input. Linear certification
 
 ## Payload-bearing sums
 
-A nominal enum may contain unit and scalar-payload variants. Construct with `Maybe::Some(value)` or `Maybe::None`; match with an exhaustive list of variant arms and their exact payload binding counts. Bindings are immutable, and the scrutinee is evaluated once. Test a variant with `is_variant(value, Enum::Variant)`, or access one of its typed scalar fields with `payload(value, Enum::Variant, INDEX_LITERAL)`. The accessor requires the named variant actually to be active, including in specifications. The verifier checks this obligation, its reference interpreter enforces it, and native lowering retains an explicit tag trap on each payload read.
+A nominal enum may contain unit and bounded owned payload variants, including integer/bool fields, owned records and bounded scalar/record arrays. Construct with `Maybe::Some(value)` or `Maybe::None`; match with an exhaustive list of variant arms and their exact payload binding counts. Bindings are immutable, and the scrutinee is evaluated once. Test a variant with `is_variant(value, Enum::Variant)`, or access one of its typed fields with `payload(value, Enum::Variant, INDEX_LITERAL)`. The accessor requires the named variant actually to be active, including in specifications. The verifier checks this obligation, its reference interpreter enforces it, and native lowering retains an explicit tag trap on each payload read.
 
 An invalid or unproved access prevents native compilation. A replayed violation of a payload contract names both the active variant and its fields. For example, the negative fixture reports `m=Some` and `m.Some.0=7`. These names and exact values use ordinary JSON counterexample pairs; inactive slots are not reported as user inputs.
 
@@ -388,7 +388,8 @@ rable verify --json examples/sums/negative/wrong_spec_variant.rb
 rable build-linear examples/sums/linear_sum.rb -o out/sum
 ```
 
-A payload sum has up to 16 total variants and up to 15 scalar payload slots across all variants. The internal representation uses one tag word plus those slots, with all inactive slots canonicalized to zero/false. A helper argument copies the entire value; a helper return uses the hidden caller-owned result slot, counting its pointer against the 32-word signature bound. Bounded owned record and one-dimensional array payload fields are additionally admitted under a 32-word total layout limit including the tag; whole-value equality for aggregate sums remains unsupported. Process entry payload results, nested sums, recursive layouts and reference payload fields are rejected. Raw tag values are not source-visible. Ordinary verification can check more payload contracts than independent linear certification, which rejects unsupported actual query shapes instead of falling back.
+A payload sum has up to 16 variants, 15 declared logical payload fields and 32 flattened words including the tag. Scalar-only sums retain the 16-word limit. Inactive scalar leaves are canonical zero/false; only scalar-only sums admit same-nominal equality. A helper argument copies the entire value; a helper return uses the hidden caller-owned result slot, counting its pointer against the 32-word signature bound. Process entry payload results, nested/recursive sums, references and nested arrays are rejected. Raw tag values are not source-visible. Ordinary verification can check more payload contracts than independent linear certification, which rejects unsupported actual query shapes instead of falling back.
+
 
 
 ## Explicit generic scalar record instances
