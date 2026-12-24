@@ -396,3 +396,71 @@ fn inc_preserves_carry_and_sbb_self_needs_no_initial_operand() {
     let output = rable_x86_model::model_linux_byte_buffer_elf(&image, 64, 0).unwrap();
     assert_eq!(output.exit_arg, u32::MAX as u64);
 }
+
+#[test]
+fn byte_profile_register_call_requires_known_executable_target() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    fn trace(target: u64) -> Vec<u8> {
+        let mut code = vec![0x49, 0xba]; // movabs r10,target
+        code.extend_from_slice(&target.to_le_bytes());
+        code.extend([
+            0x41, 0xff, 0xd2, // call r10
+            0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, // exit(rax)
+            0xb8, 42, 0, 0, 0, 0xc3,
+        ]); // function exactly at +23
+        elf(&code)
+    }
+    let good = trace(BASE + 128 + 23);
+    assert!(model_linux_elf(&good, 64).unwrap_err().contains("indirect"));
+    assert_eq!(
+        model_linux_byte_buffer_elf(&good, 64, 0).unwrap().exit_arg,
+        42
+    );
+    assert!(
+        model_linux_byte_buffer_elf(&trace(BASE + 0x100000), 64, 0)
+            .unwrap_err()
+            .contains("outside executable bytes")
+    );
+    let unknown = elf(&[0x41, 0xff, 0xd2]);
+    assert!(
+        model_linux_byte_buffer_elf(&unknown, 64, 0)
+            .unwrap_err()
+            .contains("unspecified register")
+    );
+    // Memory-indirect calls and indirect jumps remain unsupported.
+    for code in [[0xff, 0x10], [0xff, 0xe0]] {
+        assert!(
+            model_linux_byte_buffer_elf(&elf(&code), 64, 0)
+                .unwrap_err()
+                .contains("indirect")
+        );
+    }
+}
+
+#[test]
+fn byte_profile_register_copy_preserves_unspecified_high_bits() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    let copy = [
+        0x41, 0xb3, 42, // mov r11b,42
+        0x4c, 0x89, 0xdf,
+    ]; // mov rdi,r11
+    let exit = [0xb8, 60, 0, 0, 0, 0x0f, 0x05];
+    let mut trace = copy.to_vec();
+    trace.extend(exit);
+    // The full exit argument still has unknown bits.
+    assert!(
+        model_linux_byte_buffer_elf(&elf(&trace), 64, 0)
+            .unwrap_err()
+            .contains("unspecified")
+    );
+    let mut trace = copy.to_vec();
+    trace.extend([0x40, 0x0f, 0xb6, 0xff]); // movzx edi,dil
+    trace.extend(exit);
+    assert_eq!(
+        model_linux_byte_buffer_elf(&elf(&trace), 64, 0)
+            .unwrap()
+            .exit_arg,
+        42
+    );
+    assert!(model_linux_elf(&elf(&trace), 64).is_err());
+}

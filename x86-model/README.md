@@ -87,3 +87,24 @@ cargo test --locked --test byte_runtime -- --ignored --nocapture
 This test is not a source-to-machine proof or general Linux loader. The
 ordinary `rable validate` path is not widened by this component. New compiler
 emission patterns must be checked explicitly before claiming model support.
+
+The profile additionally supports Cranelift's static runtime import sequence:
+64-bit register-indirect CALL requires a fully specified target in the
+file-backed executable bytes, and the return address is pushed onto the
+modeled stack. It does not support memory-indirect CALL or indirect JMP.
+Register-to-register MOV preserves per-bit knowledge, including unknown high
+bits following SETcc, rather than inventing a full register value. The
+ordinary scalar path remains unchanged.
+
+To inspect the actual compiler-generated `owned-byte-buffer/main.rb` fixture,
+build it using the documented command in `rable/examples/owned-byte-buffer/`.
+Then, from `x86-model/`, independently observe each modeled allocation policy:
+
+```sh
+cargo run --locked --example observe_byte_buffer -- /tmp/rable-byte-example 100000 1048576
+cargo run --locked --example observe_byte_buffer -- /tmp/rable-byte-example 100000 0
+```
+
+The expected full exit arguments for this fixture are 42 and 0, respectively.
+The example performs no host execution. A successful result is a concrete
+observation of this profile, not a proof of all Cranelift emissions.
