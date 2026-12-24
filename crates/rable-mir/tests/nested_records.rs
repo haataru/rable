@@ -288,8 +288,8 @@ fn unused_invalid_declaration_graphs_and_unsupported_shapes_rejected() {
         ),
         ("struct A{x:i8} fn f(a:[A;1]){}", "arrays of records"),
         (
-            "struct A{x:i8} struct B{a:A} fn f(){let mut b=new B{a:new A{x:0}};b.a.x=1;}",
-            "in-place field assignment",
+            "struct A{x:i8} struct B{a:A} fn f(){let mut b=new B{a:new A{x:0}};b.a.x.y=1;}",
+            "non-record value",
         ),
         (
             "struct A{x:i8} struct B{a:A} fn f(x:B)->bool{return x==x;}",

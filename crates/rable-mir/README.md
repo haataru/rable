@@ -139,15 +139,27 @@ layout order. Projection `value.field` is read-only and carries the checked
 field index and exact type into MIR; contracts may project `old(param).field`.
 
 Record storage is by value, so a mutable whole-local replacement changes
-neither its previously copied locals nor helper parameters. No in-place
-field writes, record arrays, contained sums/references, or whole-record
-equality are admitted. Nested read-only projections such as
-`old(param).inner.x` remain exact typed declaration-index projections.
-Helpers may receive immutable records, counted recursively as one ABI
-word per scalar leaf within the existing 32-word limit. No implicit layout
-or type conversion exists. The shared `Ty::record_layout()` descriptor
-reports checked immediate field offsets and widths, total word count and
-depth; offsets are in private ABI words, not bytes or host C layout.
+neither its previously copied locals nor helper parameters. Nested
+projections such as `old(param).inner.x` remain exact typed
+declaration-index projections. Helpers may receive immutable records,
+counted recursively as one ABI word per scalar leaf within the existing
+32-word limit. No implicit layout or type conversion exists. The shared
+`Ty::record_layout()` descriptor reports checked immediate field offsets
+and widths, total word count and depth; offsets are in private ABI words,
+not bytes or host C layout.
+
+For an initialized mutable owned record local, `state.meta.cursor = next;`
+and exact subrecord replacement `state.meta = copy;` lower to
+`Place::Field { local, path }`, where path contains declaration-order
+field indices. Only direct local roots are admitted, never parameters,
+borrowed, dereferenced, indexed, or computed bases. The complete exact
+scalar/subrecord RHS is snapshotted into a fresh immutable temporary before
+the store, including when it reads another field of the same root.
+`Ty::record_field_path()` validates the complete record tree and nonempty
+path and returns its checked word offset and terminal type; the helper
+does not confer permission to mutate a place. No record arrays,
+contained sums/references, whole-record equality or raw pointer writes
+are admitted.
 
 
 ## Aggregate helper results
