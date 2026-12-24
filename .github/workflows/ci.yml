@@ -74,3 +74,4 @@ jobs:
           bash formal/lean/check-owned-record-arrays.sh
           bash formal/lean/check-fixed-bitwise.sh
           bash formal/lean/check-canonical-mir.sh
+          bash formal/lean/check-portable-proof.sh
