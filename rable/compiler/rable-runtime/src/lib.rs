@@ -1,8 +1,9 @@
-//! Host-side backing for owned allocations and ordinary file capabilities.
+//! Host-side backing for owned allocations, text, and ordinary file capabilities.
 //! Not yet linked into generated Rable executables.
 #![forbid(unsafe_code)]
 
 pub mod file;
+pub mod text;
 
 use std::alloc::Layout;
 
