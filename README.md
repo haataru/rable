@@ -43,6 +43,8 @@ The compiler translates each function into typed control-flow blocks (MIR). It c
 
 - **[Bounded stream](rable/examples/bounded-stream/).** A canonical invariant-checked loop reads arbitrary bytes into reserved storage and returns the successful byte count. Its symbolic proof checks the initialized prefix and dynamic request bound without enumerating input streams. Native code contains a real backedge; validation compares deterministic modeled and native read/exit observations.
 
+- **[Bulk stream](rable/examples/bulk-stream/).** The bounded induction rule supports partial reads into reserved spare capacity up to 4096 bytes, preserving the exact initialized sequence. Full decoded return, requested and actual read sizes, and controlled native file consumption are checked independently.
+
 - **[Binary search](rable/examples/binary_search.rb).** For any four sorted integers, including repeats, the result partitions the array around a search key. The postcondition describes both sides of that partition; the loop's measure proves termination.
 - **[Proof terms](tessera/).** Tessera checks explicit terms for dependent functions and pairs, induction on natural numbers, and equality transport. Its kernel is separate from the compiler: a theorem checked by Tessera cannot by itself authorize an executable.
 - **[Translation checks](x86-model/).** `rable validate` compares the MIR interpreter with a separately decoded execution of a generated binary and the real Linux process. These are observations of that program, not a proof of the backend for every program.
