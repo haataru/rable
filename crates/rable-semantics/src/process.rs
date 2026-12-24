@@ -503,6 +503,47 @@ impl Cpu<'_> {
                 }
             }
             M::Test | M::Xor | M::And | M::Or => self.bitop(i)?,
+            M::Shl | M::Shr | M::Sar if matches!(Self::width(i, 0)?, 4 | 8) => {
+                let w = Self::width(i, 0)?;
+                let width = w * 8;
+                let mask = mask(w)?;
+                let sign = 1u64 << (width - 1);
+                let a = self.read(i, 0)? & mask;
+                let count = self.read(i, 1)? & (width as u64 - 1);
+                // The hardware masks scalar counts. Rable's guard is separate
+                // and must reject a source count outside the source word width.
+                // Zero count preserves all flags.
+                if count == 0 {
+                    self.write(i, 0, a)?;
+                } else {
+                    let (v, cf) = match m {
+                        M::Shl => ((a << count) & mask, (a >> (width as u64 - count)) & 1 != 0),
+                        M::Shr => (a >> count, (a >> (count - 1)) & 1 != 0),
+                        M::Sar => {
+                            let shift = 64 - width;
+                            let signed = ((a << shift) as i64) >> shift;
+                            (
+                                ((signed >> count) as u64) & mask,
+                                (a >> (count - 1)) & 1 != 0,
+                            )
+                        }
+                        _ => return err("invalid shift instruction"),
+                    };
+                    let of = (count == 1).then_some(match m {
+                        M::Shl => (v & sign != 0) != cf,
+                        M::Shr => a & sign != 0,
+                        M::Sar => false,
+                        _ => return err("invalid shift instruction"),
+                    });
+                    self.flags = Flags {
+                        cf: Some(cf),
+                        of,
+                        zf: Some(v == 0),
+                        sf: Some(v & sign != 0),
+                    };
+                    self.write(i, 0, v)?;
+                }
+            }
             M::Add | M::Sub | M::Cmp => {
                 let w = Self::width(i, 0)?;
                 let mask = mask(w)?;

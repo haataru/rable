@@ -64,6 +64,45 @@ fn fits(n: &BigInt, ty: &Ty) -> bool {
     ty.integer_bounds()
         .is_some_and(|(lo, hi)| n >= &BigInt::from(lo) && n <= &BigInt::from(hi))
 }
+fn bitwise_shape(op: B, result: &Ty, left: &Ty, right: &Ty) -> Result<()> {
+    if !numeric(left)
+        || result != left
+        || if matches!(op, B::Shl | B::Shr) {
+            right != &Ty::U64
+        } else {
+            right != left
+        }
+    {
+        return trap("bitwise operand type mismatch");
+    }
+    Ok(())
+}
+fn finite_word(value: BigInt, ty: &Ty) -> Result<u64> {
+    if !fits(&value, ty) {
+        return trap("bitwise operand out of range");
+    }
+    if ty.is_signed_integer() {
+        Ok(value
+            .to_i64()
+            .ok_or_else(|| Stop::Trap("bitwise operand out of range".into()))? as u64)
+    } else {
+        value
+            .to_u64()
+            .ok_or_else(|| Stop::Trap("bitwise operand out of range".into()))
+    }
+}
+fn interpret_word(word: u64, ty: &Ty) -> Result<Data> {
+    let width = ty
+        .integer_width()
+        .ok_or_else(|| Stop::Trap("bitwise operand type mismatch".into()))?;
+    let shift = 64 - width;
+    let value = if ty.is_signed_integer() {
+        BigInt::from(((word << shift) as i64) >> shift)
+    } else {
+        BigInt::from((word << shift) >> shift)
+    };
+    Ok(Data::Int(value))
+}
 fn valid_index(ty: &Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::U64)
 }
@@ -1043,6 +1082,9 @@ impl Frame<'_, '_> {
                 match op {
                     UnOp::Neg if x.ty == e.ty && e.ty.is_signed_integer() => Data::Int(-d.int()?),
                     UnOp::Not if x.ty == Ty::Bool && e.ty == Ty::Bool => Data::Bool(!d.boolean()?),
+                    UnOp::BitNot if x.ty == e.ty && numeric(&x.ty) => {
+                        interpret_word(!finite_word(d.int()?, &x.ty)?, &e.ty)?
+                    }
                     _ => return trap("unary operand type mismatch"),
                 }
             }
@@ -1057,6 +1099,39 @@ impl Frame<'_, '_> {
                         }
                         let eq = left == self.eval(y, mode)?;
                         Data::Bool(if *op == B::Eq { eq } else { !eq })
+                    }
+                    B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr => {
+                        bitwise_shape(*op, &e.ty, &x.ty, &y.ty)?;
+                        let a = finite_word(left.int()?, &x.ty)?;
+                        let right = self.eval(y, mode)?.int()?;
+                        let word = match op {
+                            B::Shl | B::Shr => {
+                                let width = x.ty.integer_width().ok_or_else(|| {
+                                    Stop::Trap("bitwise operand type mismatch".into())
+                                })?;
+                                let count = right
+                                    .to_u32()
+                                    .filter(|n| *n < width)
+                                    .ok_or_else(|| Stop::Trap("shift count out of range".into()))?;
+                                if *op == B::Shl {
+                                    a << count
+                                } else if x.ty.is_signed_integer() {
+                                    ((a as i64) >> count) as u64
+                                } else {
+                                    a >> count
+                                }
+                            }
+                            _ => {
+                                let b = finite_word(right, &y.ty)?;
+                                match op {
+                                    B::BitAnd => a & b,
+                                    B::BitOr => a | b,
+                                    B::BitXor => a ^ b,
+                                    _ => return trap("invalid bitwise operator"),
+                                }
+                            }
+                        };
+                        interpret_word(word, &e.ty)?
                     }
                     _ => {
                         if x.ty != y.ty || !numeric(&x.ty) {
@@ -1170,6 +1245,36 @@ impl Frame<'_, '_> {
                 // record or a sibling projection.
                 replace_record_path(root, &expected, path, v)?;
             }
+            Place::FieldIndex { local, path, index } => {
+                let extent =
+                    validate_owned_field_index(self.f, *local, path, &index.ty, &value.ty)?;
+                // RHS v is already completely evaluated. Relative index
+                // evaluation precedes loading the current owned field.
+                let ix = self
+                    .eval(index, Mode::Machine)?
+                    .int()?
+                    .to_usize()
+                    .filter(|i| *i < extent)
+                    .ok_or_else(|| Stop::Trap("record array field index out of bounds".into()))?;
+                let expected = self.local_ty(*local)?.clone();
+                let Some(root) = self.slots.get_mut(*local).and_then(Option::as_mut) else {
+                    return trap("uninitialized record field owner");
+                };
+                if !check_sort(root, &expected, Mode::Machine) {
+                    return trap("record field owner value type mismatch");
+                }
+                let child = record_path_mut(root, &expected, path)?;
+                let Data::Array(cells) = child else {
+                    return trap("record array field value type mismatch");
+                };
+                if cells.len() != extent {
+                    return trap("record array field value type mismatch");
+                }
+                *cells
+                    .get_mut(ix)
+                    .ok_or_else(|| Stop::Trap("record array field index out of bounds".into()))? =
+                    v;
+            }
             Place::DerefIndex { local, index } => {
                 self.validate_exclusive_store(*local, &index.ty, &value.ty)?;
                 let expected = self.local_ty(*local)?.clone();
@@ -1261,12 +1366,7 @@ fn called_result(ty: &Ty) -> bool {
 /// Validate only the source-level owned mutable place. The shared layout
 /// helper establishes the exact terminal type; the interpreter does not
 /// use its flattened offset to access a value tree.
-fn validate_owned_field_store(
-    f: &Function,
-    local: usize,
-    path: &[usize],
-    value: &Ty,
-) -> Result<()> {
+fn owned_field_terminal<'a>(f: &'a Function, local: usize, path: &[usize]) -> Result<&'a Ty> {
     let Some(owner) = f.locals.get(local) else {
         return trap("record field assignment root out of range");
     };
@@ -1276,22 +1376,43 @@ fn validate_owned_field_store(
     let Some((_, terminal)) = owner.ty.record_field_path(path) else {
         return trap("record field assignment path invalid");
     };
-    if terminal != value {
+    Ok(terminal)
+}
+fn validate_owned_field_store(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    value: &Ty,
+) -> Result<()> {
+    if owned_field_terminal(f, local, path)? != value {
         return trap("record field assignment type mismatch");
     }
     Ok(())
 }
-/// Replace exactly one declaration-order path in a validated, owned record
-/// value. Every visited node has its declared nominal type; disjoint fields
-/// and all independent snapshots remain unchanged. No flattened addresses,
-/// pointers or mutable reference values participate in this operation.
-fn replace_record_path(data: &mut Data, ty: &Ty, path: &[usize], value: Data) -> Result<()> {
+fn validate_owned_field_index(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    index: &Ty,
+    value: &Ty,
+) -> Result<usize> {
+    let Ty::Array(element, extent) = owned_field_terminal(f, local, path)? else {
+        return trap("record array field index type mismatch");
+    };
+    if !valid_index(index)
+        || element.as_ref() != value
+        || !aggregate_scalar(element)
+        || *extent > rable_mir::MAX_RECORD_ARRAY_ELEMENTS
+    {
+        return trap("record array field index type mismatch");
+    }
+    Ok(*extent)
+}
+/// Traverse immediate declaration indices, retaining the actual nested value
+/// tree, rather than adding flattened word offsets or using host addresses.
+fn record_path_mut<'a>(data: &'a mut Data, ty: &Ty, path: &[usize]) -> Result<&'a mut Data> {
     let Some((&index, rest)) = path.split_first() else {
-        if !check_sort(&value, ty, Mode::Machine) {
-            return trap("record field assignment type mismatch");
-        }
-        *data = value;
-        return Ok(());
+        return Ok(data);
     };
     let Some((_, layout)) = record_fields(ty) else {
         return trap("record field assignment path invalid");
@@ -1308,7 +1429,21 @@ fn replace_record_path(data: &mut Data, ty: &Ty, path: &[usize], value: Data) ->
     let child = fields
         .get_mut(index)
         .ok_or_else(|| Stop::Trap("record field assignment path invalid".into()))?;
-    replace_record_path(child, child_ty, rest, value)
+    record_path_mut(child, child_ty, rest)
+}
+/// Replace exactly one declaration-order path in a validated, owned record
+/// value. Every visited node has its declared nominal type; disjoint fields
+/// and all independent snapshots remain unchanged. No flattened addresses,
+/// pointers or mutable reference values participate in this operation.
+fn replace_record_path(data: &mut Data, ty: &Ty, path: &[usize], value: Data) -> Result<()> {
+    let Some((_, terminal)) = ty.record_field_path(path) else {
+        return trap("record field assignment path invalid");
+    };
+    if !check_sort(&value, terminal, Mode::Machine) {
+        return trap("record field assignment type mismatch");
+    }
+    *record_path_mut(data, ty, path)? = value;
+    Ok(())
 }
 
 fn is_exclusive(ty: &Ty) -> bool {
@@ -1442,7 +1577,10 @@ fn immutable_parameters(f: &Function) -> Result<()> {
         let write = match st {
             Statement::Assign {
                 place:
-                    Place::Local(id) | Place::Index { local: id, .. } | Place::Field { local: id, .. },
+                    Place::Local(id)
+                    | Place::Index { local: id, .. }
+                    | Place::Field { local: id, .. }
+                    | Place::FieldIndex { local: id, .. },
                 ..
             }
             | Statement::Call { dest: id, .. } => Some(*id),
@@ -1695,8 +1833,14 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                     if let Place::Field { local, path } = place {
                         validate_owned_field_store(f, *local, path, &value.ty)?;
                     }
+                    if let Place::FieldIndex { local, path, index } = place {
+                        validate_owned_field_index(f, *local, path, &index.ty, &value.ty)?;
+                    }
                     work.push((value, Mode::Machine, RefContext::Ordinary));
-                    if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place {
+                    if let Place::Index { index, .. }
+                    | Place::DerefIndex { index, .. }
+                    | Place::FieldIndex { index, .. } = place
+                    {
                         work.push((index, Mode::Machine, RefContext::Ordinary));
                     }
                 }
@@ -1731,10 +1875,28 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
             {
                 return trap("record local type mismatch");
             }
+            E::Local(id) | E::Old(id)
+                if (matches!(expr.ty, Ty::Array(..))
+                    || f.locals
+                        .get(*id)
+                        .is_some_and(|l| matches!(l.ty, Ty::Array(..))))
+                    && f.locals.get(*id).is_none_or(|l| l.ty != expr.ty) =>
+            {
+                return trap("local type mismatch");
+            }
             E::Result
-                if (contains_record(&expr.ty) || contains_record(&f.ret))
+                if (contains_record(&expr.ty)
+                    || contains_record(&f.ret)
+                    || matches!(expr.ty, Ty::Array(..))
+                    || matches!(f.ret, Ty::Array(..)))
                     && (expr.ty != f.ret || mode != Mode::Spec) =>
             {
+                return trap("invalid result expression");
+            }
+            E::Local(id) | E::Old(id) if f.locals.get(*id).is_none_or(|l| l.ty != expr.ty) => {
+                return trap("local type mismatch");
+            }
+            E::Result if expr.ty != f.ret || mode != Mode::Spec => {
                 return trap("invalid result expression");
             }
             E::EnumVariant(tag) => {
@@ -1790,6 +1952,9 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 );
             }
             E::Binary(op, a, b) => {
+                if matches!(op, B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr) {
+                    bitwise_shape(*op, &expr.ty, &a.ty, &b.ty)?;
+                }
                 if matches!(op, B::Eq | B::Ne) && (contains_record(&a.ty) || contains_record(&b.ty))
                 {
                     return trap("equality type mismatch");
@@ -1802,6 +1967,11 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                     validate_slice_index(&expr.ty, a, b)?;
                     RefContext::SliceBase
                 } else {
+                    if !valid_index(&b.ty)
+                        || !matches!(&a.ty, Ty::Array(elem,_) if elem.as_ref()==&expr.ty)
+                    {
+                        return trap("index expression type mismatch");
+                    }
                     RefContext::Ordinary
                 };
                 work.push((a.as_ref(), mode, usage));
@@ -1842,6 +2012,9 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                     }
                     RefContext::SliceBase
                 } else {
+                    if expr.ty != Ty::U64 || !matches!(a.ty, Ty::Array(..)) {
+                        return trap("length of non-array");
+                    }
                     RefContext::Ordinary
                 };
                 work.push((a.as_ref(), mode, usage));
@@ -1868,8 +2041,28 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 }
                 work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)));
             }
-            E::Unary(_, a) | E::Cast(a) => work.push((a.as_ref(), mode, RefContext::Ordinary)),
-            E::Array(xs) => work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary))),
+            E::Unary(op, a) => {
+                if *op == UnOp::BitNot && (!numeric(&a.ty) || expr.ty != a.ty) {
+                    return trap("bitwise operand type mismatch");
+                }
+                work.push((a.as_ref(), mode, RefContext::Ordinary));
+            }
+            E::Cast(a) => work.push((a.as_ref(), mode, RefContext::Ordinary)),
+            E::Array(xs) => {
+                let Ty::Array(elem, n) = &expr.ty else {
+                    return trap("array expression type mismatch");
+                };
+                if contains_record(elem)
+                    || contains_enum(elem)
+                    || contains_ref(elem)
+                    || contains_slice(elem)
+                    || *n != xs.len()
+                    || xs.iter().any(|x| &x.ty != elem.as_ref())
+                {
+                    return trap("expression type mismatch");
+                }
+                work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)));
+            }
             E::Quantifier {
                 lower, upper, body, ..
             } => {
@@ -2120,6 +2313,7 @@ fn invoke(
                         CheckKind::Bounds => "bounds",
                         CheckKind::Overflow => "overflow",
                         CheckKind::Division => "division",
+                        CheckKind::Shift => "shift",
                         CheckKind::Assertion => "assertion",
                     };
                     if !frame.eval(predicate, Mode::Spec)?.boolean()? {

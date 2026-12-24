@@ -344,3 +344,48 @@ fn dynamic_exclusive_slice_nested_store_changes_exact_caller_cell() {
     trace[len] = 0;
     assert!(model_linux_elf(&elf(&trace), 100).is_err());
 }
+
+#[test]
+fn scalar_shift_uses_machine_width_and_signed_arithmetic() {
+    let suffix = [0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]; // RDI=RAX; exit
+    for (opcode, result) in [
+        (0xe0, 0xffff_ffff_ffff_fffc),
+        (0xe8, 0x7fff_ffff_ffff_ffff),
+        (0xf8, u64::MAX),
+    ] {
+        let mut bytes = vec![
+            0x48, 0xb8, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // RAX=-2
+            0xb1, 1, 0x48, 0xd3, opcode,
+        ]; // CL=1; SHL/SHR/SAR RAX,CL
+        bytes.extend(suffix);
+        assert_eq!(model_linux_elf(&elf(&bytes), 32).unwrap().exit_arg, result);
+        bytes[11] = 64; // masked zero *native* count, not a valid Rable source count
+        assert_eq!(
+            model_linux_elf(&elf(&bytes), 32).unwrap().exit_arg,
+            (-2i64) as u64
+        );
+    }
+    let mut bytes = vec![
+        0xb8, 0, 0, 0, 0x80, // EAX=0x80000000
+        0xc1, 0xf8, 31,
+    ]; // SAR EAX,31 (not a signed narrow ABI return yet)
+    bytes.extend(suffix);
+    assert_eq!(
+        model_linux_elf(&elf(&bytes), 32).unwrap().exit_arg,
+        u32::MAX as u64
+    );
+}
+
+#[test]
+fn scalar_shift_flags_zero_preserves_and_multibit_overflow_unknown() {
+    let mut bytes = vec![
+        0xb8, 0, 0, 0, 0x80, 0xd1, 0xe0, // SHL EAX,1 => zero, CF=OF=1
+        0xc1, 0xe0, 0, // SHL EAX,0 => preserves flags
+        0x40, 0x0f, 0x90, 0xc7, // SETO DIL
+        0x40, 0x0f, 0xb6, 0xff, // MOVZX EDI,DIL
+        0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ];
+    assert_eq!(model_linux_elf(&elf(&bytes), 32).unwrap().exit_arg, 1);
+    bytes[9] = 2; // OF is undefined for a multi-bit shift; no false observation
+    assert!(model_linux_elf(&elf(&bytes), 32).is_err());
+}
