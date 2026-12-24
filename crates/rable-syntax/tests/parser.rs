@@ -2117,7 +2117,7 @@ fn shared_slice_parameter_uses_unsized_type_and_exact_contract_projection() {
 
 #[test]
 fn shared_range_argument_and_forwarding_preserve_argument_order() {
-    let source = "fn f(r:&[i64], data:[i64;4],lo:u64,hi:u64)->i64 {return use(r,&data[lo..hi],mutate(&mut data));}";
+    let source = "fn f(r:&[i64], data:[i64;4],lo:u64,hi:u64)->i64 {return consume(r,&data[lo..hi],mutate(&mut data));}";
     let f = parse(source).unwrap().functions.remove(0);
     let StmtKind::Return(Some(e)) = &f.body[0].kind else {
         panic!()
@@ -2125,7 +2125,7 @@ fn shared_range_argument_and_forwarding_preserve_argument_order() {
     let ExprKind::Call(name, args) = &e.kind else {
         panic!()
     };
-    assert_eq!(name, "use");
+    assert_eq!(name, "consume");
     assert_eq!(args[0].kind, ExprKind::Var("r".into()));
     assert!(
         matches!(&args[1].kind,ExprKind::Borrow{mutable:false,expr} if matches!(&expr.kind,ExprKind::RangeIndex{base,start,end} if base.kind==ExprKind::Var("data".into()) && start.kind==ExprKind::Var("lo".into()) && end.kind==ExprKind::Var("hi".into())))

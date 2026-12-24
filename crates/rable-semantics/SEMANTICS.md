@@ -287,3 +287,19 @@ Unit and integration tests cover old array snapshots, contract failures,
 mathematical overflows beyond i128, signed remainders, quantifier scope and fuel,
 distinguishing equal low bytes, signed versus unsigned x86 branches, and
 rejection of truncated ELF images. The CLI exercises freshly linked artifacts.
+
+## Source module integration
+
+The interpreter has no separate module namespace or filesystem loader. Module
+resolution produces ordinary flat syntax declarations, which lowering turns
+into typed MIR with uniquely named internal functions and nominal layouts.
+Visibility and name resolution are compile-time responsibilities, before any
+reference execution. The `source_modules` integration tests compare an
+explicit multi-file module tree with an independently written, manually
+flattened source program across its admitted finite input domain, preserving
+old/result contracts, bounded loops, generic specialization, private
+same-named helpers, nominal data, and exclusive-reference effects. They also
+check deterministic input-order independence, lexical binders, private
+visibility, distinct nominal identities, and child file span offsets. This
+is a finite semantic cross-check, not a proof of all namespace rewrites or
+of the native compiler.
