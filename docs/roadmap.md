@@ -14,7 +14,13 @@ Rable is an original Rust implementation inspired by the public architectural co
 - Bounded compositional owned records with exact nominal identities, recursive field projections, precisely typed mutable field paths, scalar-array fields and checked indexed places, and flattened private ABI. A bounded FIFO artifact verifies and executes wrap-around/full/empty behavior with exact frame and order.
 - Checked external scalar freestanding ABI with actual hosted C/assembly full-word arguments, separate status/value return convention, canonical validation and unchanged closed-entry mode.
 - Independent Lean 4 model and original theorem cross-checks (formal artifacts are separate from implementation proofs).
-- Explicit dependent Pi/Sigma/Nat/transport proof kernel and sequential named modules; independent linear arithmetic certificates on actual UNSAT scripts, with a stricter native build mode.
+- Explicit dependent Pi/Sigma/Nat, Bool/Unit/Empty and equality/transport proof kernel and sequential named modules. Independent Lean/Rable theorem counterparts are checked by both engines, separately from executable MIR.
+- Canonical typed MIR identity artifacts, and independent portable linear proof replay of the exact ordered regenerated queries including complete SAT witnesses and checked UNSAT certificates. This is a bounded fragment, not general proof of the compiler.
+- Explicit finite-width word operations and checked shift counts, with native/model/C metadata codec observations. Ordinary checked arithmetic remains unchanged.
+- Typed immutable compile-time constants and const-generic record capacities, normalized aliases and exact bounded layouts; owned arrays of nominal records, aggregate payload sums and explicit aggregate Option/Result specializations.
+- Verified in-memory owned resource arena with explicit local identity, nonwrapping generation, initializedness and state-transition frames; not a heap allocator or global capability guarantee.
+- Explicit half-open range loops with one-time ordered endpoint captures, exact checked increments and well-founded proof measures. A bounded record codec verifies ordinary format checks, checksum, roundtrip and copy frames in actual native execution.
+- Native emission preserves independent evidence for genuinely unreachable control-flow blocks: trap at such blocks and never manufacture a proof for an absent check. Missing proof in a visited block denies emission.
 
 ## Functional expansion (each stage needs documentation, negative tests, review, and passing CI)
 
