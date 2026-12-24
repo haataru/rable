@@ -203,10 +203,8 @@ mod tests {
     }
 }
 
-pub mod kernel;
-
-/// Named proof module front end.
-pub mod surface;
+/// Compatibility facade for the independent Tessera proof assistant.
+pub use tessera::{document, kernel, surface};
 
 /// Solver-independent linear contradiction certificates.
 pub mod linear;

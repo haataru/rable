@@ -1,0 +1,3 @@
+(theorem wrong_refl
+  (eq nat zero (succ zero))
+  (refl nat zero))

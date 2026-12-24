@@ -3,6 +3,7 @@ name = "rable-logic"
 version.workspace = true
 edition.workspace = true
 [dependencies]
+tessera = { path = "../../tessera" }
 rable-mir = { path = "../rable-mir" }
 rable-semantics = { path = "../rable-semantics" }
 

@@ -1,0 +1,3 @@
+(theorem identity_nat
+  (pi nat nat)
+  (lam nat (var 0)))

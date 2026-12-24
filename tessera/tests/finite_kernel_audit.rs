@@ -1,7 +1,7 @@
 //! Independent finite inductive kernel audit. These tests use the public
 //! checker on explicit raw or named terms, not internal normalization.
-use rable_logic::kernel::{KernelError, Limits, Term, check_closed, infer_closed, parse_theorem};
-use rable_logic::surface::check_module;
+use tessera::kernel::{KernelError, Limits, Term, check_closed, infer_closed, parse_theorem};
+use tessera::surface::check_module;
 
 fn check_raw(source: &str) {
     let theorem = parse_theorem(source, Limits::default())

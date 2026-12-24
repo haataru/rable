@@ -1,0 +1,10 @@
+[package]
+name = "tessera"
+version = "0.1.0"
+edition = "2024"
+description = "A small checker for explicit dependent proofs and named proof modules"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+resolver = "2"

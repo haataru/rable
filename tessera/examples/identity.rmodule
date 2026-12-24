@@ -1,0 +1,7 @@
+(module basics
+  (def identity
+    (pi A (sort 0) (pi x A A))
+    (lam A (sort 0) (lam x A x)))
+  (theorem zeroIdentity
+    (eq nat (app (app identity nat) zero) zero)
+    (refl nat zero)))

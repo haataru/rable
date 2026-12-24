@@ -1,7 +1,7 @@
 //! Independent integration tests of named modules, elaborated closed terms,
 //! and the proof-kernel trust boundary.
-use rable_logic::kernel::{KernelError, Limits, Term, check_closed};
-use rable_logic::surface::{CheckedModule, check_module};
+use tessera::kernel::{KernelError, Limits, Term, check_closed};
+use tessera::surface::{CheckedModule, check_module};
 
 fn check(source: &str) -> CheckedModule {
     let checked = check_module(source, Limits::default())

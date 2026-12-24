@@ -1,0 +1,47 @@
+# Tessera
+
+Tessera checks explicit proofs in a small dependent type theory. Give it a
+statement and a proof term; it checks that the term has the stated type. It
+does not invent proofs, call an SMT solver or compile programs.
+
+## Check a proof
+
+From this directory, with a Rust toolchain supporting edition 2024:
+
+```sh
+cargo build --locked
+cargo run --locked -- check examples/identity.rproof
+cargo run --locked -- check examples/identity.rmodule
+cargo test --locked
+```
+
+The crate uses only the Rust standard library. The checker reads UTF-8 input;
+it exits successfully only if the entire theorem or module checks. To see the
+difference between parsing a claim and proving it, run:
+
+```sh
+cargo run --locked -- check examples/wrong_refl.rproof
+```
+
+The theorem claims that zero equals its successor. Reflexivity at zero proves
+that zero equals **zero**, so checking fails.
+
+## Two forms, one kernel
+
+| Input | Meaning |
+| --- | --- |
+| [Explicit theorem](examples/identity.rproof) (`.rproof`) | A closed type and its proof, with de Bruijn indices for bound variables. |
+| [Named module](examples/identity.rmodule) (`.rmodule`) | A sequence of named definitions and theorems. Names resolve to binders or earlier checked declarations. |
+
+The [kernel](src/kernel/) checks predicative universes, dependent functions
+and pairs, natural numbers, booleans, unit, the empty type, homogeneous
+equality and transport. Definitional equality uses normalization. The
+[named front end](src/surface/) elaborates each declaration to a closed term
+and sends it to the same kernel before making it available for reuse. There
+are no unchecked declarations or proof holes.
+
+Tessera is an experimental checker, not AnTT. Resource exhaustion is reported
+as inconclusive, never as acceptance. A checked proof establishes a judgment
+in this calculus: it does not certify a Rable program, an SMT answer or a
+native executable. The Rable commands `prove` and `prove-module` use this
+same checker; Tessera itself has no dependency on Rable.

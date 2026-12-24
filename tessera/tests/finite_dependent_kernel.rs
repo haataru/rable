@@ -1,7 +1,7 @@
 //! Explicit closed finite-inductive proofs; the checker, not automation, is
 //! the authority. All terms below are original constructions.
-use rable_logic::kernel::{KernelError, Limits, Term, check_closed, infer_closed, parse_theorem};
-use rable_logic::surface::check_module;
+use tessera::kernel::{KernelError, Limits, Term, check_closed, infer_closed, parse_theorem};
+use tessera::surface::check_module;
 fn valid(source: &str) {
     let t = parse_theorem(source, Limits::default()).expect("valid theorem syntax");
     check_closed(&t.proof, &t.ty, Limits::default()).unwrap_or_else(|e| panic!("{}: {e}", t.name));

@@ -1,0 +1,49 @@
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn check(example: &str) -> Output {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join(example);
+    Command::new(env!("CARGO_BIN_EXE_tessera"))
+        .arg("check")
+        .arg(path)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn explicit_and_named_examples_use_their_respective_checkers() {
+    let theorem = check("identity.rproof");
+    assert!(theorem.status.success());
+    assert!(String::from_utf8_lossy(&theorem.stdout).contains(": identity_nat"));
+    let module = check("identity.rmodule");
+    assert!(module.status.success());
+    assert!(String::from_utf8_lossy(&module.stdout).contains(": basics (2 declarations)"));
+}
+
+#[test]
+fn invalid_proof_is_not_reported_as_success() {
+    let invalid = check("wrong_refl.rproof");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid proof term"));
+}
+
+#[test]
+fn invalid_paths_and_arguments_return_failure_without_accepting_anything() {
+    let missing = check("missing.rproof");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing.rproof"));
+    let unknown = check("identity.rb");
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("expected a .rproof or .rmodule"));
+    for args in [vec![], vec!["check"], vec!["check", "a.rproof", "b.rproof"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tessera"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+}

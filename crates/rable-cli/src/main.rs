@@ -11,7 +11,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{Read, Write as IoWrite};
+use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -510,51 +510,10 @@ fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
     Ok(0)
 }
 
-fn read_proof_source(path: &Path) -> Result<String, String> {
-    // Bound the file read as well as parser work. The core parser's independent
-    // input cap is 8 MiB; fetching one extra byte distinguishes an oversized
-    // source from one that ends exactly at the limit.
-    const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|f| f.take(MAX_SOURCE_BYTES as u64 + 1).read_to_end(&mut bytes))
+fn check_proof_document(path: &Path, kind: rable_logic::document::Kind) -> Result<u8, String> {
+    let checked = rable_logic::document::check_file(path, kind)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(format!(
-            "{}: proof checking inconclusive: source byte budget exceeded",
-            path.display()
-        ));
-    }
-    String::from_utf8(bytes).map_err(|_| {
-        format!(
-            "{}: invalid proof term: source must be UTF-8",
-            path.display()
-        )
-    })
-}
-
-fn prove(path: &Path) -> Result<u8, String> {
-    use rable_logic::kernel::{Limits, check_closed, parse_theorem};
-    let text = read_proof_source(path)?;
-    let theorem =
-        parse_theorem(&text, Limits::default()).map_err(|e| format!("{}: {e}", path.display()))?;
-    check_closed(&theorem.proof, &theorem.ty, Limits::default())
-        .map_err(|e| format!("{}: {}: {e}", path.display(), theorem.name))?;
-    println!("proved {}: {}", path.display(), theorem.name);
-    Ok(0)
-}
-
-fn prove_module(path: &Path) -> Result<u8, String> {
-    use rable_logic::{kernel::Limits, surface::check_module};
-    let text = read_proof_source(path)?;
-    let module =
-        check_module(&text, Limits::default()).map_err(|e| format!("{}: {e}", path.display()))?;
-    println!(
-        "proved module {}: {} ({} declarations)",
-        path.display(),
-        module.name,
-        module.declarations.len()
-    );
+    println!("{}", checked.describe(path));
     Ok(0)
 }
 
@@ -623,8 +582,8 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::BuildPortable { artifact, output } => {
             portable_commands::build(path, &artifact, &output)
         }
-        Action::Prove => prove(path),
-        Action::ProveModule => prove_module(path),
+        Action::Prove => check_proof_document(path, rable_logic::document::Kind::Theorem),
+        Action::ProveModule => check_proof_document(path, rable_logic::document::Kind::Module),
         Action::CertifyLinear { certificates } => {
             certify_program(path, certificates.as_deref(), None)
         }

@@ -1,6 +1,6 @@
 //! Independent closed-term examples for the auxiliary dependent kernel.
 //! These use explicit de Bruijn indices and do not call the normalizer.
-use rable_logic::kernel::{KernelError, Limits, Term, check_closed, infer_closed, parse_theorem};
+use tessera::kernel::{KernelError, Limits, Term, check_closed, infer_closed, parse_theorem};
 
 fn v(i: u32) -> Term {
     Term::Var(i)

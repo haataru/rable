@@ -1,4 +1,4 @@
-use rable_logic::kernel::{KernelError, Limits, Term, parse_theorem};
+use tessera::kernel::{KernelError, Limits, Term, parse_theorem};
 
 fn parse(source: &str) -> Term {
     parse_theorem(source, Limits::default()).unwrap().proof
