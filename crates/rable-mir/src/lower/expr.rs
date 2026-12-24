@@ -354,7 +354,10 @@ impl Builder<'_> {
                         (A::Array(xs), Some(t)) => Some(Ty::Array(Box::new(t.clone()), xs.len())),
                         _ => None,
                     };
-                    let a = self.expr(arr, array_hint.as_ref(), mode)?;
+                    let a = match self.direct_field_base(arr, mode)? {
+                        Some(place) => place,
+                        None => self.expr(arr, array_hint.as_ref(), mode)?,
+                    };
                     let Ty::Array(elem, n) = &a.ty else {
                         return Err(error(arr.span, "indexing requires a fixed-size array"));
                     };
@@ -386,7 +389,10 @@ impl Builder<'_> {
                         kind: ExprKind::Len(Box::new(base)),
                     }
                 } else {
-                    let a = self.expr(a, None, mode)?;
+                    let a = match self.direct_field_base(a, mode)? {
+                        Some(place) => place,
+                        None => self.expr(a, None, mode)?,
+                    };
                     if !matches!(a.ty, Ty::Array(..)) {
                         return Err(error(span, "len requires a fixed-size array"));
                     }
