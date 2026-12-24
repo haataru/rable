@@ -136,12 +136,18 @@ backing-array bound. Only an exact admitted backing-array bound can remove
 its guard; an unrelated relative bound cannot. The partial logical
 `SliceIndex` expression is shape-checked but never executable natively.
 
-Immutable shared whole-array parameters (fixed scalar arrays of 0–256
+Shared and exclusive whole-array parameters (fixed scalar arrays of 0–256
 elements) are the sole source-level reference shape admitted across internal
 helpers. A private argument occupies one canonical pointer word obtained only
-from an initialized compiler-owned stack slot or a forwarded shared
-parameter. The dedicated pointer location cannot be read as a scalar,
-assigned, returned or written through. Direct indexing of a dereferenced
+from an initialized compiler-owned stack slot or a forwarded reference parameter of the same type and mode. An exclusive
+borrow requires a mutable owner; any repeated call origin involving an exclusive
+argument is rejected, including when nested helpers forward parameters.
+The dedicated pointer location cannot be read as a scalar, reassigned or
+returned. Only an explicit exclusive-reference indexed store may modify a
+referent, using the same physical bounds guard as owned-array indexing.
+Each call and indexed write kills all prior check facts; caller-owned array
+bytes are updated in place. The hidden aggregate-result scratch slot cannot
+alias source-owned slots. Direct indexing of a dereferenced
 parameter computes a checked index offset and loads **one cell**, not the
 whole array; explicit by-value copies load the cells, while length reads the
 static shape without copying. The native graph validates reference types,

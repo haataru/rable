@@ -3320,7 +3320,7 @@ fn direct_malformed_shared_reference_cannot_escape_or_cross_wrong_owner_shape() 
         shared_array_ty(Ty::I16, 257),
         Ty::Ref {
             mutable: true,
-            inner: Box::new(Ty::Array(Box::new(Ty::I16), 20)),
+            inner: Box::new(Ty::I16),
         },
     ] {
         assert!(argument_words(&invalid).is_err());
@@ -3580,4 +3580,294 @@ fn shared_reference_out_of_bounds_is_refuted_and_never_admitted() {
         "{:?}",
         report.findings
     );
+}
+
+fn exclusive_array_ty(element: Ty, len: usize) -> Ty {
+    Ty::Ref {
+        mutable: true,
+        inner: Box::new(Ty::Array(Box::new(element), len)),
+    }
+}
+fn exclusive_borrow(ty: &Ty, owner: usize) -> Expr {
+    expr(
+        ty.clone(),
+        ExprKind::Borrow {
+            mutable: true,
+            local: owner,
+        },
+    )
+}
+fn direct_exclusive_program(index: i128) -> Program {
+    let mut p = direct_shared_program(19);
+    let reference = exclusive_array_ty(Ty::I16, 20);
+    p.functions[1].locals[0].ty = reference.clone();
+    p.functions[1].blocks[0].statements = vec![Statement::Assign {
+        place: Place::DerefIndex {
+            local: 0,
+            index: integer(&Ty::U64, index),
+        },
+        value: integer(&Ty::I16, -1001),
+    }];
+    p.functions[1].blocks[0].terminator = Terminator::Return(integer(&Ty::I16, -7));
+    if let Statement::Call { args, .. } = &mut p.functions[0].blocks[0].statements[1] {
+        args[0] = exclusive_borrow(&reference, 0);
+    }
+    p.functions[0].blocks[0].terminator = Terminator::Return(expr(
+        Ty::I16,
+        ExprKind::Index(
+            Box::new(local(0, Ty::Array(Box::new(Ty::I16), 20))),
+            Box::new(integer(&Ty::U64, 19)),
+        ),
+    ));
+    p
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_exclusive_store_updates_actual_owner_and_checks_physical_bounds() {
+    let p = direct_exclusive_program(19);
+    assert_eq!(signature_words(&p.functions[1]).unwrap(), 1);
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, (-1001i64) as u64);
+    assert_eq!(
+        Command::new(&file).status().unwrap().code(),
+        Some((-1001i64) as u8 as i32)
+    );
+
+    let p = direct_exclusive_program(20);
+    let file = tmp.path().join("bad");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    assert!(Command::new(&file).status().unwrap().code().is_none());
+}
+
+#[test]
+fn exclusive_store_requires_exact_bound_and_clears_check_after_write() {
+    let mut f = direct_exclusive_program(19).functions.pop().unwrap();
+    let index = integer(&Ty::U64, 19);
+    let bound = |n| {
+        bin(
+            BinOp::And,
+            bin(BinOp::Ge, index.clone(), integer(&Ty::U64, 0), Ty::Bool),
+            bin(BinOp::Lt, index.clone(), integer(&Ty::U64, n), Ty::Bool),
+            Ty::Bool,
+        )
+    };
+    let store = f.blocks[0].statements[0].clone();
+    let lower = |f: &Function, proved: bool| -> Result<String, String> {
+        let mut func = ir::Function::new();
+        func.signature
+            .params
+            .push(ir::AbiParam::new(ir::types::I64));
+        func.signature
+            .returns
+            .push(ir::AbiParam::new(ir::types::I64));
+        let mut ctx = FunctionBuilderContext::new();
+        lower::function(
+            FunctionBuilder::new(&mut func, &mut ctx),
+            f,
+            |id| proved && id == 7,
+            &std::collections::BTreeMap::new(),
+        )?;
+        Ok(func.display().to_string())
+    };
+    assert!(lower(&f, false).unwrap().contains("trapz"));
+    f.blocks[0].statements = vec![chk(7, CheckKind::Bounds, bound(20)), store.clone()];
+    assert!(lower(&f, false).is_err());
+    let text = lower(&f, true).unwrap();
+    assert!(text.contains("store") && !text.contains("trapz"), "{text}");
+    f.blocks[0].statements.push(store.clone());
+    let text = lower(&f, true).unwrap();
+    assert_eq!(text.matches("trapz").count(), 1, "{text}");
+    f.blocks[0].statements = vec![chk(7, CheckKind::Bounds, bound(21)), store];
+    assert!(lower(&f, true).unwrap().contains("trapz"));
+}
+
+#[test]
+fn exclusive_native_graph_rejects_wrong_mode_owner_and_alias_in_dead_calls() {
+    let p = direct_exclusive_program(19);
+    assert!(graph(&p).is_ok());
+    let reference = p.functions[1].locals[0].ty.clone();
+    let shared = shared_array_ty(Ty::I16, 20);
+    let mut bad = p.clone();
+    bad.functions[0].locals[0].mutable = false;
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[1].locals[0].ty = shared.clone();
+    if let Statement::Call { args, .. } = &mut bad.functions[0].blocks[0].statements[1] {
+        args[0] = shared_borrow(&shared, 0);
+    }
+    assert!(graph(&bad).is_err(), "shared-reference store");
+    let mut bad = p.clone();
+    let mut extra = bad.functions[1].locals[0].clone();
+    extra.name = "other".into();
+    bad.functions[1].locals.push(extra);
+    bad.functions[1].params.push(1);
+    let mut dead = bad.functions[0].blocks[0].clone();
+    if let Statement::Call { args, .. } = &mut dead.statements[1] {
+        args.push(exclusive_borrow(&reference, 0));
+    }
+    // Both calls must have valid arity to isolate the alias error to dead MIR.
+    bad.functions[0]
+        .locals
+        .push(decl(Ty::Array(Box::new(Ty::I16), 20)));
+    if let Statement::Call { args, .. } = &mut bad.functions[0].blocks[0].statements[1] {
+        args.push(exclusive_borrow(&reference, 2));
+    }
+    bad.functions[0].blocks.push(dead);
+    let err = graph(&bad).err().unwrap();
+    assert!(err.contains("aliased exclusive"), "{err}");
+    // Same origin forwarded twice is rejected independently.
+    let f = &p.functions[1];
+    let forwarded = local(0, reference.clone());
+    assert!(shared_ref::validate_aliases(f, &[forwarded.clone(), forwarded]).is_err());
+    let f = &p.functions[0];
+    assert!(
+        shared_ref::validate_aliases(
+            f,
+            &[shared_borrow(&shared, 0), exclusive_borrow(&reference, 0)]
+        )
+        .is_err()
+    );
+    assert!(
+        shared_ref::validate_aliases(f, &[shared_borrow(&shared, 0), shared_borrow(&shared, 0)])
+            .is_ok()
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_exclusive_reference_calls_preserve_old_copies_and_update_disjoint_owners() {
+    // The old values are copied before mutation, including the value result
+    // of an internal call carried in the separate hidden result buffer.
+    let source = "
+        #[total] fn update(r:&mut [i16;2])->[i16;2]
+          ensures{result[0]==old(*r)[0] && result[1]==old(*r)[1]
+               && (*r)[0]==-1001 && (*r)[1]==old(*r)[1]}
+        {let copy:[i16;2]=*r; (*r)[0]=-1001; return copy;}
+        #[total] fn relay(a:&mut [i16;2], b:&mut [i16;2])->[i16;2]
+          ensures{result[0]==old(*a)[0] && result[1]==old(*a)[1]
+               && (*a)[0]==-1001 && (*a)[1]==old(*a)[1]
+               && (*b)[0]==-302 && (*b)[1]==old(*b)[1]}
+        {let copy:[i16;2]=update(a); (*b)[0]=-302; return copy;}
+        fn main()->i64 ensures{result==-997} {
+          let mut a:[i16;2]=[303,4]; let mut b:[i16;2]=[5,6];
+          let original:[i16;2]=relay(&mut a,&mut b);
+          return (a[0] as i64)+(b[0] as i64)+(original[0] as i64)+(original[1] as i64)-1;
+        }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-997i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn exclusive_freestanding_entry_updates_private_stack_array() {
+    let source = "
+      #[total] fn set(r:&mut [i64;2])->i64
+        ensures{(*r)[1]==-1001 && result==old(*r)[1]}
+      {let before:i64=(*r)[1]; (*r)[1]=-1001; return before;}
+      #[verified] #[total] fn selected()->i64 ensures{result==-1001} {
+        let mut a:[i64;2]=[1,2]; let before:i64=set(&mut a);
+        return a[1];
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("entry.o");
+    emit_freestanding_object(&sealed, "selected", &output).unwrap();
+    freestanding::validate(&fs::read(&output).unwrap()).unwrap();
+    let exports = Command::new("nm")
+        .args(["-g", "--defined-only"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(exports.status.success());
+    assert_eq!(String::from_utf8_lossy(&exports.stdout).lines().count(), 1);
+    let imports = Command::new("nm").arg("-u").arg(&output).output().unwrap();
+    assert!(imports.status.success() && imports.stdout.is_empty());
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-1001i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn exclusive_source_refutes_wrong_effect_and_out_of_bound_store() {
+    let sources = [
+        "#[total] fn set(r:&mut [i64;1])->i64 ensures{(*r)[0]==old(*r)[0]} {(*r)[0]=42;return 0;}",
+        "#[total] fn set(r:&mut [i64;1],i:u64)->i64 requires{i==1} {(*r)[i]=42;return 0;}",
+    ];
+    for source in sources {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        assert!(report.verified.is_none());
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.verdict == rable_logic::Verdict::Refuted),
+            "{:?}",
+            report.findings
+        );
+    }
 }

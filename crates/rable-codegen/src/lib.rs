@@ -169,7 +169,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
         Ty::Array(element, len) if field_scalar(element) && *len <= 16 => Ok(*len),
         Ty::Record { .. } => Ok(record_fields(t)?.len()),
         Ty::Sum { .. } => sum_words(t),
-        t if t.shared_array().is_some() => Ok(1),
+        t if t.borrowed_array().is_some() => Ok(1),
         _ => Err("unsupported native argument type or array length (maximum 16 by value)".into()),
     }
 }
@@ -243,8 +243,8 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 return Ok(());
             }
             Ty::Ref { .. } => {
-                if ty.shared_array().is_none() {
-                    return Err("unsupported native shared reference shape".into());
+                if ty.borrowed_array().is_none() {
+                    return Err("unsupported native array reference shape".into());
                 }
                 return Ok(());
             }
@@ -490,10 +490,7 @@ fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
         for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
             let dest = match stmt {
                 Statement::Assign {
-                    place:
-                        Place::Local(n)
-                        | Place::Index { local: n, .. }
-                        | Place::DerefIndex { local: n, .. },
+                    place: Place::Local(n) | Place::Index { local: n, .. },
                     ..
                 }
                 | Statement::Call { dest: n, .. } => Some(n),
