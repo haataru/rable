@@ -646,7 +646,64 @@ impl Frame<'_, '_> {
         }
         Ok((data, s, l))
     }
+    /// A shared child is a call-only denotational view of the parent's
+    /// active sequence, never the owner's full backing extent. It has no
+    /// writeback. Evaluate the immutable captured coordinates exactly once.
+    fn borrow_shared_subslice(
+        &mut self,
+        ty: &Ty,
+        parent: usize,
+        start: &Expr,
+        len: &Expr,
+    ) -> Result<Data> {
+        validate_shared_subslice(self.f, ty, parent, start, len)?;
+        let start = self.eval(start, Mode::Machine)?.int()?;
+        let len = self.eval(len, Mode::Machine)?.int()?;
+        let Some(Data::SliceReference {
+            ty: parent_ty,
+            elements,
+        }) = self.slots.get(parent).and_then(Option::as_ref)
+        else {
+            return trap("uninitialized shared subslice parent");
+        };
+        if parent_ty != ty || elements.len() > MAX_SHARED_SLICE_LEN {
+            return trap("shared subslice parent type mismatch");
+        }
+        let zero = BigInt::zero();
+        if start < zero || len < zero || &start + &len > BigInt::from(elements.len()) {
+            return trap("shared subslice extent out of bounds");
+        }
+        if len > BigInt::from(MAX_SHARED_SLICE_LEN) {
+            return trap("shared subslice length exceeds cap");
+        }
+        let s = start
+            .to_usize()
+            .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?;
+        let n = len
+            .to_usize()
+            .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?;
+        let end = s
+            .checked_add(n)
+            .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?;
+        let child = Data::SliceReference {
+            ty: ty.clone(),
+            elements: elements
+                .get(s..end)
+                .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?
+                .to_vec(),
+        };
+        if !check_sort(&child, ty, Mode::Machine) {
+            return trap("shared subslice element type mismatch");
+        }
+        Ok(child)
+    }
+
     fn eval_call_arg(&mut self, arg: &Expr) -> Result<(Value, Option<CallWriteback>)> {
+        if let E::BorrowSharedSubslice { parent, start, len } = &arg.kind {
+            self.tick()?;
+            let child = self.borrow_shared_subslice(&arg.ty, *parent, start, len)?;
+            return Ok((child.export(&arg.ty)?, None));
+        }
         // BorrowSlice is evaluated exactly once, including its endpoint
         // expressions, and the same fuel tick as normal expression eval.
         if let E::BorrowSlice { local, start, len } = &arg.kind {
@@ -761,7 +818,7 @@ impl Frame<'_, '_> {
         self.tick()?;
         let data = match &e.kind {
             E::BorrowSharedSubslice { .. } => {
-                return trap("shared subslice reference not admitted yet");
+                return trap("shared subslice outside executable direct call");
             }
             E::BorrowSlice { local, start, len } => {
                 if mode != Mode::Machine {
@@ -1533,6 +1590,157 @@ fn validate_slice_borrow(
     }
     Ok(*n)
 }
+fn validate_shared_subslice(
+    f: &Function,
+    reference: &Ty,
+    parent: usize,
+    start: &Expr,
+    len: &Expr,
+) -> Result<()> {
+    let Some(element) = reference.shared_slice() else {
+        return trap("shared subslice child type mismatch");
+    };
+    if !aggregate_scalar(element)
+        || !f.params.contains(&parent)
+        || f.locals
+            .get(parent)
+            .is_none_or(|p| p.mutable || &p.ty != reference)
+    {
+        return trap("shared subslice parent must be an immutable shared slice parameter");
+    }
+    for endpoint in [start, len] {
+        if endpoint.ty != Ty::U64 {
+            return trap("shared subslice endpoint must be u64");
+        }
+        match endpoint.kind {
+            E::Int(value) if (0..=u64::MAX as i128).contains(&value) => {}
+            E::Local(id)
+                if f.locals
+                    .get(id)
+                    .is_some_and(|l| !l.mutable && l.ty == Ty::U64) => {}
+            _ => return trap("shared subslice endpoint must be an immutable u64 capture"),
+        }
+    }
+    Ok(())
+}
+
+/// Narrow must-initialization check for the immutable endpoint locals
+/// required by subslice arguments. This is not a general borrow checker.
+/// Each reachable join intersects facts from every predecessor; dead
+/// blocks receive only parameters and assignments within that block.
+fn validate_subslice_captures(f: &Function) -> Result<()> {
+    fn endpoints(statement: &Statement) -> impl Iterator<Item = usize> + '_ {
+        let args: &[Expr] = match statement {
+            Statement::Call { args, .. } => args,
+            _ => &[],
+        };
+        args.iter().flat_map(|arg| {
+            let pair = match &arg.kind {
+                E::BorrowSharedSubslice { start, len, .. } => {
+                    [Some(start.as_ref()), Some(len.as_ref())]
+                }
+                _ => [None, None],
+            };
+            pair.into_iter()
+                .flatten()
+                .filter_map(|endpoint| match endpoint.kind {
+                    E::Local(id) => Some(id),
+                    _ => None,
+                })
+        })
+    }
+
+    fn destination(statement: &Statement) -> Option<usize> {
+        match statement {
+            Statement::Assign {
+                place: Place::Local(id),
+                ..
+            }
+            | Statement::Call { dest: id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    let captures: BTreeSet<_> = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .flat_map(endpoints)
+        .collect();
+    if captures.is_empty() {
+        return Ok(());
+    }
+    const MAX_CAPTURE_FLOW_CELLS: usize = 1_000_000;
+    if f.blocks
+        .len()
+        .checked_mul(captures.len())
+        .is_none_or(|n| n > MAX_CAPTURE_FLOW_CELLS)
+    {
+        return Err(Stop::Limit);
+    }
+    if f.entry >= f.blocks.len() {
+        return trap("invalid shared subslice capture graph entry");
+    }
+    let initial: BTreeSet<_> = f
+        .params
+        .iter()
+        .copied()
+        .filter(|p| captures.contains(p))
+        .collect();
+    let mut incoming = vec![None; f.blocks.len()];
+    incoming[f.entry] = Some(initial.clone());
+    let mut pending = VecDeque::from([f.entry]);
+
+    while let Some(block_id) = pending.pop_front() {
+        let block = &f.blocks[block_id];
+        let mut out = incoming[block_id]
+            .clone()
+            .ok_or_else(|| Stop::Trap("missing shared subslice capture state".into()))?;
+        for statement in &block.statements {
+            if let Some(id) = destination(statement).filter(|id| captures.contains(id)) {
+                out.insert(id);
+            }
+        }
+        let targets = match block.terminator {
+            Terminator::Goto(id) => [Some(id), None],
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => [Some(then_block), Some(else_block)],
+            _ => [None, None],
+        };
+        for target in targets.into_iter().flatten() {
+            let slot = incoming
+                .get_mut(target)
+                .ok_or_else(|| Stop::Trap("invalid shared subslice capture edge".into()))?;
+            let merged: BTreeSet<_> = match slot {
+                Some(previous) => previous.intersection(&out).copied().collect(),
+                None => out.clone(),
+            };
+            if slot.as_ref() != Some(&merged) {
+                *slot = Some(merged);
+                pending.push_back(target);
+            }
+        }
+    }
+
+    for (block, state) in f.blocks.iter().zip(incoming) {
+        let mut initialized = state.unwrap_or_else(|| initial.clone());
+        for statement in &block.statements {
+            for id in endpoints(statement) {
+                if !initialized.contains(&id) {
+                    return trap("shared subslice capture is not definitely initialized");
+                }
+            }
+            if let Some(id) = destination(statement).filter(|id| captures.contains(id)) {
+                initialized.insert(id);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_slice_index(result: &Ty, base: &Expr, index: &Expr) -> Result<()> {
     if !matches!(&base.ty, Ty::Slice(elem) if elem.as_ref() == result && aggregate_scalar(elem))
         || index.ty != Ty::U64
@@ -1577,6 +1785,11 @@ fn validate_call_aliases(args: &[Expr]) -> Result<()> {
                 local
             }
             E::BorrowSlice { local, .. } if arg.ty.borrowed_slice().is_some() => local,
+            E::BorrowSharedSubslice { parent, .. }
+                if !mutable && arg.ty.shared_slice().is_some() =>
+            {
+                parent
+            }
             E::Local(local) => local,
             _ => return trap("invalid reference call provenance"),
         };
@@ -1706,8 +1919,11 @@ enum RefContext {
 /// Only a direct immutable param expression, old(param) under a logical
 /// dereference, or a fresh call-only borrow may carry a reference type.
 fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefContext) -> Result<()> {
-    if matches!(e.kind, E::BorrowSharedSubslice { .. }) {
-        return trap("shared subslice reference not admitted yet");
+    if let E::BorrowSharedSubslice { parent, start, len } = &e.kind {
+        if context != RefContext::CallArgument || mode != Mode::Machine {
+            return trap("shared subslice outside executable direct call");
+        }
+        return validate_shared_subslice(f, &e.ty, *parent, start, len);
     }
     if matches!(&e.ty, Ty::Slice(_)) {
         if context != RefContext::SliceBase || !matches!(e.kind, E::Deref(_)) {
@@ -2038,8 +2254,13 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 work.push((a.as_ref(), mode, usage));
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
             }
-            E::BorrowSharedSubslice { .. } => {
-                return trap("shared subslice reference not admitted yet");
+            E::BorrowSharedSubslice { parent, start, len } => {
+                if context != RefContext::CallArgument || mode != Mode::Machine {
+                    return trap("shared subslice outside executable direct call");
+                }
+                validate_shared_subslice(f, &expr.ty, *parent, start, len)?;
+                work.push((start.as_ref(), mode, RefContext::Ordinary));
+                work.push((len.as_ref(), mode, RefContext::Ordinary));
             }
             E::BorrowSlice { local, start, len } => {
                 if context != RefContext::CallArgument || mode != Mode::Machine {
@@ -2173,6 +2394,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
         }
         validate_reference_parameters(f)?;
         scan_nominal_annotations(f, &mut nominal_types)?;
+        validate_subslice_captures(f)?;
         if names.insert(&f.name, f).is_some() {
             return trap("duplicate function name");
         }
