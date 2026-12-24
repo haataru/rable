@@ -7,6 +7,50 @@ use crate::{ExprKind, Function, Program, Ty};
 /// function. Object emission must independently require an admitted
 /// `VerifiedProgram` and preserve its proof gates.
 pub fn freestanding_entry<'a>(program: &'a Program, name: &str) -> Result<&'a Function, String> {
+    let entry = select_entry(program, name)?;
+    if !entry.params.is_empty() {
+        return Err("freestanding entry must be parameterless".into());
+    }
+    validate_entry_result(entry)
+}
+
+/// Select a closed, explicitly verified total freestanding scalar entry.
+///
+/// The order of `entry.params` determines external scalar word positions.
+/// All inputs are immutable scalar integer or Boolean values and at most
+/// eight inputs are admitted. This is signature selection only, not proof
+/// admission or validation/decoding of the external machine-word transport.
+/// Object emission must independently use an admitted verified program.
+pub fn freestanding_scalar_entry<'a>(
+    program: &'a Program,
+    name: &str,
+) -> Result<&'a Function, String> {
+    let entry = select_entry(program, name)?;
+    if entry.params.len() > 8 {
+        return Err("scalar freestanding entry accepts at most 8 parameters".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for &id in &entry.params {
+        let local = entry
+            .locals
+            .get(id)
+            .ok_or("scalar freestanding entry parameter local index is out of range")?;
+        if !seen.insert(id) {
+            return Err("scalar freestanding entry has a duplicate parameter local index".into());
+        }
+        if local.mutable {
+            return Err("scalar freestanding entry parameter must be immutable".into());
+        }
+        if !(local.ty.is_integer() || local.ty == Ty::Bool) {
+            return Err(
+                "scalar freestanding entry parameter must be scalar integer or bool".into(),
+            );
+        }
+    }
+    validate_entry_result(entry)
+}
+
+fn select_entry<'a>(program: &'a Program, name: &str) -> Result<&'a Function, String> {
     let mut chars = name.bytes();
     if !chars
         .next()
@@ -28,9 +72,10 @@ pub fn freestanding_entry<'a>(program: &'a Program, name: &str) -> Result<&'a Fu
     if !entry.total || !entry.verified {
         return Err("freestanding entry requires explicit #[total] and #[verified]".into());
     }
-    if !entry.params.is_empty() {
-        return Err("freestanding entry must be parameterless".into());
-    }
+    Ok(entry)
+}
+
+fn validate_entry_result(entry: &Function) -> Result<&Function, String> {
     if !(entry.ret.is_integer() || matches!(entry.ret, Ty::Bool | Ty::Unit)) {
         return Err(
             "unsupported freestanding entry result type; expected scalar integer, bool or unit"
