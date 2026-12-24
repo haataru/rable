@@ -668,3 +668,45 @@ capacities, wrong argument kind/type, runtime capacity, unsupported const
 function binder, excessive extent or layout width, and refuted bounds/frame
 contracts. This is a fixed-capacity owned value library, not a heap allocator
 or a public aggregate memory ABI.
+
+
+## Explicit initializedness arena
+
+`examples/owned-arena` is a concrete owned region resource API with
+`Arena<const CAP>` state, typed `Result<Handle,bool>` selection, and
+`Option<u16>` read. Allocation picks the first available non-exhausted
+generation; reserve verifies identity, range, dead slot and exact next
+generation against the current state. Write verifies identity, range,
+liveness and generation and sets initializedness. Read additionally checks
+initializedness. Release requires live matching generation, clears the value
+and flags, and never wraps the generation. Failed mutations return the
+original owned state; their postconditions and successful mutation frames
+name all relevant fields and every unrelated slot.
+
+The consumer proves and exercises full/empty, double reserve/release, invalid
+index, stale generation and distinct explicit identities, plus independent
+owned copies. A separate program reaches generation 65535, releases it, and
+rejects attempted reuse/wrap. Public record fields and caller-supplied handle
+values remain ordinary language values; this API does not provide opacity,
+global unique identities, shared mutable regions or general use-after-free
+protection. The checked scalar external wrapper transports no raw pointers or
+aggregate layout.
+
+```sh
+rable validate examples/owned-arena/main.rb
+rable validate examples/owned-arena/wide.rb
+rable validate examples/owned-arena/generation_limit.rb
+rable verify --json examples/owned-arena/invalid_uninitialized_claim.rb
+rable verify --json examples/owned-arena/invalid_uninitialized_read.rb
+rable build-scalar-object examples/owned-arena/main.rb --entry exercise -o out/arena.o
+bash scripts/check-owned-arena.sh target/debug/rable
+```
+
+Counterexamples to false API claims include `a.slots[0].initialized=false`,
+`h.arena_id=4` against identity 3, and a stale generation 1 against generation
+2; other negatives cover bounds, accidental initializedness frame changes
+and generation overflow. A direct uninitialized payload read may be
+inconclusive when the verifier cannot independently replay a failure
+through an abstract call; it is still rejected, with no executable emitted.
+The separate false-variant claim yields a concrete witness. This distinction
+keeps ordinary verification and concrete translation validation honest.
