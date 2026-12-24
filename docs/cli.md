@@ -59,7 +59,7 @@ hidden result pointers against the 32-word signature cap. The example
 `examples/nested-records/word_cap.rb` exercises exactly 32 argument words
 with a scalar result and 31 argument words plus a hidden result slot; the corresponding 32-word aggregate-return negative is rejected.
 Cyclic definitions, oversized/deep trees, wrong nominal children, malformed
-field paths and contained arrays/sums/references are outside this profile. Direct nested field assignment is described below.
+field paths and contained sums/references are outside this profile. Bounded scalar-array fields are described below. Direct nested field assignment is described below.
 
 ```sh
 rable validate examples/nested-records/storage_state/main.rb
@@ -80,8 +80,7 @@ owned subrecord via a direct declaration path, such as
 The RHS runs before replacement of the selected typed field span, preserving
 every other field and any prior owned copy. An immutable root, incompatible
 nominal/type, missing path, borrowed root or escaped reference cannot acquire
-write permission through a nested path. No dynamic field or array place path
-is part of this milestone.
+write permission through a nested path. Dynamic indexed scalar-array fields are described in the next section.
 
 ```sh
 rable validate examples/nested-records/storage_state/mutable_main.rb
@@ -92,6 +91,30 @@ rable verify --json examples/record-fields/negative/stale_old.rb
 The [mutable metadata state example](owned-record-field-state.md) includes
 a bounded update loop with exact full-root frame invariants and an independent
 scalar C observation. The runtime entry remains scalar-only.
+
+## Bounded owned scalar-array fields
+
+A named owned record may have fixed scalar array fields, including under
+nested record paths. An initialized mutable root can replace an exact array
+field or write `state.storage.data[i]` with a checked relative index. Its
+RHS is evaluated and snapshotted before the indexed store, and all unrelated
+cells/fields and prior copies remain independent. Projecting `state.data`
+by value makes an owned array snapshot. Array field sizes are 0–32 inside
+the existing bounded flattened record layout; an entirely zero-word record
+is rejected.
+
+```sh
+rable validate examples/owned-queue/main.rb
+rable validate examples/owned-queue/field_index_order.rb
+rable validate examples/owned-queue/empty_field.rb
+rable verify --json examples/owned-queue/negative/out_of_bounds.rb
+```
+
+The [owned queue artifact](owned-queue-artifact.md) implements a four-cell
+FIFO with typed success flags, exact relative index/frame contracts,
+wrap/full/empty behavior and an independent scalar native C observation.
+Arrays of records, nested arrays, reference/sum fields, arbitrary external
+addresses and general dynamic allocation remain excluded.
 
 ## External scalar object entry
 
