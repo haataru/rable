@@ -46,10 +46,14 @@ expr          = disjunction ;
 disjunction   = conjunction, {"||", conjunction} ;
 conjunction   = equality, {"&&", equality} ;
 equality      = relation, {("==" | "!="), relation} ;
-relation      = sum, {("<" | "<=" | ">" | ">="), sum} ;
+relation      = bit-or, {("<" | "<=" | ">" | ">="), bit-or} ;
+bit-or        = bit-xor, {"|", bit-xor} ;
+bit-xor       = bit-and, {"^", bit-and} ;
+bit-and       = shift, {"&", shift} ;
+shift         = sum, {("<<" | ">>"), sum} ;
 sum           = product, {("+" | "-"), product} ;
 product       = prefix, {("*" | "/" | "%"), prefix} ;
-prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
+prefix        = ("!" | "~" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
 postfix       = atom, { "[", expr, ["..", expr], "]"
                        | ".", field-ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
@@ -85,6 +89,16 @@ list(X)          = [nonempty-list(X)] ;
   `/* ... */` comments; text in comments may use any Unicode. For example,
   write `Box<T> = ...` with a space so the lexer does not form `>=`. Likewise,
   a nested reference is written `& &T` to distinguish it from the `&&` operator.
+- Bitwise operators are `&`, `|`, `^` and prefix `~`; `!` is Boolean
+  negation. Shift operators `<<` and `>>` require **adjacent** angle tokens
+  in an infix expression position, so `Outer<Inner<u8>>` and explicit generic
+  enum paths retain their existing type-argument meanings. Whitespace or a
+  comment between the two angle tokens does not produce a shift. Prefix `&`
+  remains a borrow; `&&` and `||` remain distinct logical operators.
+  Tightest to loosest, precedence is prefix, multiplicative, additive,
+  shift, bitwise AND, XOR, OR, relational, equality, logical AND, OR.
+  Types, exact operand widths, explicit u64 shift counts and range
+  obligations are checked downstream, not inferred by parsing.
 - All binary operators associate left. Logical comparison chains are not
   mathematical sugar: `a < b < c` parses as `(a < b) < c`. Grouping parentheses
   extend the expression span without inserting a semantic node.
