@@ -23,6 +23,20 @@ def main():
     else:
         raise AssertionError("malformed fixture unexpectedly decoded")
 
+    # A companion releases a nonempty String directly instead of reversing
+    # the conversion. Preserve the same frame checks and denial cleanup.
+    start = source.index("        // Transfer the same storage back")
+    end = source.index("    vec_drop(bytes);", start)
+    direct_drop = (
+        source[:start]
+        + "        string_drop(text);\n"
+          "        if size_ok { if frame_ok { return 42; } }\n"
+          "        return 99;\n"
+          "    }\n"
+        + source[end:]
+    )
+    (directory / "direct-drop.rb").write_text(direct_drop, encoding="utf-8")
+
     malformed = replace_once(
         source,
         "let _push2: bool = vec_try_push(&mut bytes, 162);",

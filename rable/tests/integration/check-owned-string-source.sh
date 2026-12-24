@@ -76,6 +76,15 @@ prlimit --as=524288:524288 -- "$tmp/program" || status=$?
 "$driver" validate "$source"
 
 python3 examples/owned-string/variants.py "$source" "$tmp"
+# Exercise actual release while a nonempty allocation is still typed String.
+"$driver" verify "$tmp/direct-drop.rb"
+"$driver" build "$tmp/direct-drop.rb" -o "$tmp/direct-drop"
+status=0
+"$tmp/direct-drop" || status=$?
+[[ $status == 42 ]]
+status=0
+prlimit --as=524288:524288 -- "$tmp/direct-drop" || status=$?
+[[ $status == 20 ]]
 for name in malformed-conversion old-byte-owner raw-push-on-string old-string-owner dropped-string; do
     file="$tmp/$name.rb"
     if "$driver" verify "$file" --json > "$tmp/$name.json" 2> "$tmp/$name.log"; then
