@@ -46,7 +46,7 @@ entry contracts must be empty or literally true; otherwise a vacuous proof
 could be applied outside its preconditions.
 
 Verified helpers may receive scalar parameters, one-dimensional arrays of
-i8/i16/i32/i64, u8/u16/u32/u64 or bool (length 0–16), or nominal flat records
+i8/i16/i32/i64, u8/u16/u32/u64 or bool (length 0–16), or nominal bounded nested records
 of 1–16 scalar fields by value. Arrays contribute their elements in order
 (zero words for an empty array); records contribute fields in declaration
 order to the internal System V ABI, with a maximum of 32 machine words total
@@ -116,10 +116,18 @@ where the target range contains the source range need no conversion guard.
 Other casts require the exact dominating admitted Fits fact for the target
 and operand, or retain range guards comparing in source signedness.
 Local arrays and records use fixed-size slots with eight-byte cells and
-by-value copy semantics. A record field projection is a statically typed
-offset read; the entire nominal shape and field index/type must agree.
+by-value copy semantics. Named records can recursively contain other owned
+records or integer/bool leaves, bounded by 8 levels, 16 immediate fields and
+32 flattened scalar words. The shared MIR layout descriptor supplies checked
+declaration-order word offsets and child widths; native validation registers
+nested nominal identities across the complete program and rejects conflicting
+child definitions, malformed layout trees, contained references, arrays,
+sums and unsupported whole-record operators. A nested field projection
+follows exact declaration indices, loading only its requested flattened
+subtree from a matching initialized stack slot. The whole value still
+uses a deep snapshot; no C layout or source-visible pointer is introduced.
 MIR materializes source initializer evaluations before arranging field cells
-in declaration order. The backend rejects nested aggregates, executable
+in declaration order. The backend rejects unsupported nested aggregates, executable
 references and unlowered operators, and caps aggregate slots (including result scratch slots) at 256 KiB combined. Native checked
 arithmetic and indexing retain a trap unless the immediately applicable,
 numbered proof concerns exactly this expression and type/array length.

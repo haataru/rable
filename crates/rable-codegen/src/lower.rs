@@ -88,7 +88,7 @@ pub(super) fn function(
                 )
             }
             Ty::Record { .. } => {
-                let n = super::record_fields(&l.ty)?.len();
+                let n = super::record_words(&l.ty)?;
                 let size = n * 8;
                 frame = frame
                     .checked_add(size)
@@ -748,6 +748,78 @@ impl State<'_, '_> {
         Ok(self.b.ins().iadd(ptr, offset))
     }
 
+    /// Follow a typed declaration-index projection chain directly into the
+    /// owner's flattened stack slot. The validated record depth bounds this
+    /// traversal. Return None for a by-value literal rather than a local.
+    fn record_storage(&self, e: &Expr) -> R<Option<(StackSlot, usize, usize)>> {
+        match &e.kind {
+            ExprKind::Local(n) if matches!(e.ty, Ty::Record { .. }) => {
+                if self.ty(*n)? != &e.ty {
+                    return Err("native record local nominal mismatch".into());
+                }
+                self.read(*n)?;
+                let Location::Record(slot, words) = self.loc(*n)? else {
+                    return Err("native record storage missing".into());
+                };
+                if words != super::record_words(&e.ty)? {
+                    return Err("native record storage width mismatch".into());
+                }
+                Ok(Some((slot, 0, words)))
+            }
+            ExprKind::Field(base, index) => {
+                let (offset, words, ty) = super::record_field(&base.ty, *index)?;
+                if ty != &e.ty {
+                    return Err("native record field nominal/type mismatch".into());
+                }
+                if let Some((slot, parent_start, parent_words)) = self.record_storage(base)? {
+                    if offset
+                        .checked_add(words)
+                        .is_none_or(|end| end > parent_words)
+                    {
+                        return Err("native record field exceeds parent storage".into());
+                    }
+                    let start = parent_start
+                        .checked_add(offset)
+                        .ok_or("native record field offset overflow")?;
+                    Ok(Some((slot, start, words)))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn record_projection(&mut self, e: &Expr) -> R<Vec<Value>> {
+        let ExprKind::Field(base, index) = &e.kind else {
+            return Err("native record projection expected".into());
+        };
+        let (offset, words, ty) = super::record_field(&base.ty, *index)?;
+        if ty != &e.ty {
+            return Err("native record field nominal/type mismatch".into());
+        }
+        if let Some((slot, start, width)) = self.record_storage(e)? {
+            if width != words {
+                return Err("native record projection storage mismatch".into());
+            }
+            // Load only the requested subtree, including a one-word leaf.
+            Ok((start..start + width)
+                .map(|i| self.b.ins().stack_load(I64, slot, (8 * i) as i32))
+                .collect())
+        } else {
+            // A literal is evaluated as a deep by-value snapshot before
+            // selecting its child. No source-visible pointer or alias.
+            let cells = self.aggregate(base)?;
+            if cells.len() != super::record_words(&base.ty)? {
+                return Err("native record projection base width mismatch".into());
+            }
+            cells
+                .get(offset..offset + words)
+                .map(|slice| slice.to_vec())
+                .ok_or("native record projection outside value".into())
+        }
+    }
+
     fn aggregate(&mut self, e: &Expr) -> R<Vec<Value>> {
         // MIR record elements are already laid out in declaration order;
         // source evaluation ordering is established by scalar temporaries
@@ -775,8 +847,31 @@ impl State<'_, '_> {
                 {
                     return Err("native record literal does not match declared field layout".into());
                 }
-                xs.iter().map(|x| self.value(x)).collect()
+                let layout = super::record_layout(&e.ty)?;
+                let mut words = Vec::with_capacity(layout.words);
+                for (value, field) in xs.iter().zip(&layout.fields) {
+                    if words.len() != field.offset {
+                        return Err("native record constructor offset mismatch".into());
+                    }
+                    if super::field_scalar(&value.ty) {
+                        if field.words != 1 {
+                            return Err("native scalar field width mismatch".into());
+                        }
+                        words.push(self.value(value)?);
+                    } else {
+                        let child = self.aggregate(value)?;
+                        if child.len() != field.words {
+                            return Err("native nested field width mismatch".into());
+                        }
+                        words.extend(child);
+                    }
+                }
+                if words.len() != layout.words {
+                    return Err("native record constructor word count mismatch".into());
+                }
+                Ok(words)
             }
+            (Ty::Record { .. }, E::Field(..)) => self.record_projection(e),
             (Ty::Sum { .. }, E::SumVariant { variant, fields }) => {
                 let variants = super::sum_variants(&e.ty)?;
                 let active = &variants
@@ -816,7 +911,7 @@ impl State<'_, '_> {
                         (slot, n)
                     }
                     (Location::Record(slot, n), Ty::Record { .. })
-                        if n == super::record_fields(&e.ty)?.len() =>
+                        if n == super::record_words(&e.ty)? =>
                     {
                         (slot, n)
                     }
@@ -972,30 +1067,15 @@ impl State<'_, '_> {
                         .ok_or("native sum payload missing".into())
                 }
             }
-            E::Field(base, index) => {
-                let fields = super::record_fields(&base.ty)?;
-                if fields.get(*index).is_none_or(|(_, t)| *t != e.ty) {
-                    return Err("native record field index/type mismatch".into());
+            E::Field(..) => {
+                if !super::field_scalar(&e.ty) {
+                    return Err("native scalar projection requires a scalar leaf field".into());
                 }
-                if let E::Local(local) = base.kind {
-                    if self.ty(local)? != &base.ty {
-                        return Err("native record field base type mismatch".into());
-                    }
-                    self.read(local)?;
-                    let Location::Record(slot, n) = self.loc(local)? else {
-                        return Err("native field base is not record storage".into());
-                    };
-                    if n != fields.len() {
-                        return Err("native record field storage mismatch".into());
-                    }
-                    Ok(self.b.ins().stack_load(I64, slot, (*index * 8) as i32))
-                } else {
-                    let values = self.aggregate(base)?;
-                    values
-                        .get(*index)
-                        .copied()
-                        .ok_or("native record field missing".into())
+                let cells = self.record_projection(e)?;
+                if cells.len() != 1 {
+                    return Err("native scalar projection width mismatch".into());
                 }
+                Ok(cells[0])
             }
             // Runtime lexical slices must already be lowered to a checked
             // backing-array access. The logical accessor is not a request to

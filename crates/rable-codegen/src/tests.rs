@@ -1116,7 +1116,10 @@ fn rejects_malformed_record_layout_and_projection_before_emitting_object() {
         record_ty("Empty", &[]),
         record_ty("Dup", &[("x", Ty::I64), ("x", Ty::Bool)]),
         record_ty("Bad", &[("unit", Ty::Unit)]),
-        record_ty("Nested", &[("record", ty.clone())]),
+        record_ty(
+            "NestedInvalid",
+            &[("record", record_ty("BadInner", &[("unit", Ty::Unit)]))],
+        ),
         record_ty("NestedArray", &[("array", Ty::Array(Box::new(Ty::I64), 1))]),
         record_ty("BadName", &[("not-valid", Ty::I64)]),
         Ty::Array(Box::new(ty.clone()), 1),
@@ -4681,4 +4684,484 @@ fn exclusive_dynamic_slice_verifier_rejects_bad_effects_and_relative_write() {
             report.findings
         );
     }
+}
+
+fn nested_fixture() -> (Ty, Ty, Ty, Expr) {
+    let pair = record_ty("NestedPair", &[("small", Ty::I16), ("high", Ty::U64)]);
+    let outer = record_ty(
+        "Outer",
+        &[
+            ("ready", Ty::Bool),
+            ("pair", pair.clone()),
+            ("tail", Ty::I64),
+        ],
+    );
+    let top = record_ty(
+        "Top",
+        &[
+            ("pad", Ty::U8),
+            ("outer", outer.clone()),
+            ("done", Ty::Bool),
+        ],
+    );
+    let value = record(
+        &top,
+        vec![
+            integer(&Ty::U8, 17),
+            record(
+                &outer,
+                vec![
+                    pred(true),
+                    record(
+                        &pair,
+                        vec![integer(&Ty::I16, -301), integer(&Ty::U64, u64::MAX as i128)],
+                    ),
+                    num(-9),
+                ],
+            ),
+            pred(false),
+        ],
+    );
+    (pair, outer, top, value)
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_nested_record_abi_and_deep_value_projection_preserve_full_bits() {
+    let (pair, outer, top, value) = nested_fixture();
+    assert_eq!(record_words(&top).unwrap(), 6);
+    let mut helper = main_return(local(0, top.clone()));
+    helper.name = "copy".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "v".into(),
+        ty: top.clone(),
+        mutable: false,
+    }];
+    assert_eq!(
+        signature_words(&helper).unwrap(),
+        7,
+        "hidden pointer + six owned words"
+    );
+    let mut main = main_return(field(
+        &Ty::U64,
+        field(&pair, field(&outer, local(1, top.clone()), 1), 1),
+        1,
+    ));
+    main.locals = vec![decl(top.clone()), decl(top.clone()), decl(pair.clone())];
+    main.blocks[0].statements = vec![
+        assign(0, value.clone()),
+        Statement::Call {
+            dest: 1,
+            function: "copy".into(),
+            args: vec![local(0, top.clone())],
+        },
+        assign(2, field(&pair, field(&outer, local(1, top.clone()), 1), 1)),
+        // Replace the caller-owned values after copying out their nested field.
+        assign(
+            0,
+            record(
+                &top,
+                vec![
+                    integer(&Ty::U8, 8),
+                    record(
+                        &outer,
+                        vec![
+                            pred(false),
+                            record(&pair, vec![integer(&Ty::I16, 9), integer(&Ty::U64, 10)]),
+                            num(11),
+                        ],
+                    ),
+                    pred(true),
+                ],
+            ),
+        ),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Program {
+        functions: vec![main.clone(), helper.clone()],
+    };
+    let native = tmp.path().join("high");
+    link(&object_program(&p, |_, _| false).unwrap(), &native).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&native).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    assert_eq!(Command::new(&native).status().unwrap().code(), Some(255));
+    main.ret = Ty::I16;
+    main.blocks[0].terminator = Terminator::Return(field(&Ty::I16, local(2, pair.clone()), 0));
+    // Replace the returned top as well: child value is an owned snapshot.
+    main.blocks[0]
+        .statements
+        .push(assign(1, local(0, top.clone())));
+    let p = Program {
+        functions: vec![main, helper],
+    };
+    let native = tmp.path().join("small");
+    link(&object_program(&p, |_, _| false).unwrap(), &native).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&native).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    assert_eq!(
+        Command::new(&native).status().unwrap().code(),
+        Some((-301i64) as u8 as i32)
+    );
+
+    // Direct leaf projection on a value literal checks the same declaration
+    // path as a stack-local projection, without inventing a native pointer.
+    let f = main_return(field(&Ty::U64, field(&pair, field(&outer, value, 1), 1), 1));
+    let native = tmp.path().join("literal");
+    link(&object(&f, |_| false).unwrap(), &native).unwrap();
+    assert_eq!(
+        rable_semantics::model_linux_elf(&fs::read(&native).unwrap(), 100000)
+            .unwrap()
+            .exit_arg,
+        u64::MAX
+    );
+}
+
+#[test]
+fn nested_record_leaf_projection_loads_only_selected_stack_cell() {
+    let (pair, outer, top, value) = nested_fixture();
+    let mut f = main_return(field(
+        &Ty::U64,
+        field(&pair, field(&outer, local(0, top.clone()), 1), 1),
+        1,
+    ));
+    f.locals = vec![decl(top)];
+    f.blocks[0].statements = vec![assign(0, value)];
+    let text = ir(&f, |_| false).unwrap();
+    assert_eq!(text.matches("stack_load.i64").count(), 1, "{text}");
+    assert!(text.contains("+24"), "{text}");
+}
+
+#[test]
+fn native_nested_record_layout_rejects_conflicting_children_and_bad_dead_projections() {
+    let (pair, outer, top, value) = nested_fixture();
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(top.clone())];
+    f.blocks[0].statements = vec![assign(0, value)];
+    assert!(
+        graph(&Program {
+            functions: vec![f.clone()]
+        })
+        .is_ok()
+    );
+    // Each outer tree is individually valid, but the child nominal must
+    // retain exactly one identity across the complete program.
+    let other_pair = record_ty("NestedPair", &[("small", Ty::U16), ("high", Ty::U64)]);
+    let other_outer = record_ty("OtherOuter", &[("child", other_pair.clone())]);
+    assert!(other_outer.record_layout().is_some());
+    let mut bad = f.clone();
+    bad.locals.push(decl(other_outer));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err()
+    );
+    let unrelated = record_ty("OtherPair", &[("small", Ty::I16), ("high", Ty::U64)]);
+    let mut bad = f.clone();
+    bad.blocks.push(bb(
+        vec![],
+        Terminator::Return(field(
+            &Ty::I64,
+            field(&unrelated, field(&outer, local(0, top.clone()), 1), 1),
+            0,
+        )),
+    ));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err(),
+        "dead nested nominal projection"
+    );
+    let mut bad = f.clone();
+    bad.blocks.push(bb(
+        vec![assign(
+            0,
+            record(
+                &top,
+                vec![
+                    integer(&Ty::U8, 17),
+                    record(
+                        &outer,
+                        vec![
+                            pred(true),
+                            record(
+                                &unrelated,
+                                vec![integer(&Ty::I16, -301), integer(&Ty::U64, 1)],
+                            ),
+                            num(-9),
+                        ],
+                    ),
+                    pred(false),
+                ],
+            ),
+        )],
+        Terminator::Return(num(0)),
+    ));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err(),
+        "dead nested constructor nominal mismatch"
+    );
+    let mut bad = f.clone();
+    bad.blocks.push(bb(
+        vec![],
+        Terminator::Branch {
+            condition: bin(BinOp::Eq, local(0, top.clone()), local(0, top), Ty::Bool),
+            then_block: 0,
+            else_block: 0,
+        },
+    ));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err(),
+        "whole-record equality remains unsupported"
+    );
+    let mut bad = f;
+    bad.locals.push(decl(record_ty(
+        "Recursive",
+        &[("child", record_ty("Recursive", &[("leaf", Ty::I64)]))],
+    )));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err()
+    );
+    assert_eq!(record_words(&pair).unwrap(), 2);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn native_nested_record_private_hidden_result_exact_32_words() {
+    let left = Ty::Record {
+        name: "Left15".into(),
+        fields: (0..15).map(|i| (format!("x{i}"), Ty::U64)).collect(),
+    };
+    let right = Ty::Record {
+        name: "Right16".into(),
+        fields: (0..16).map(|i| (format!("x{i}"), Ty::U64)).collect(),
+    };
+    let total = record_ty(
+        "Total31",
+        &[("left", left.clone()), ("right", right.clone())],
+    );
+    assert_eq!(record_words(&total).unwrap(), 31);
+    let value = record(
+        &total,
+        vec![
+            record(&left, (0..15).map(|i| integer(&Ty::U64, i)).collect()),
+            record(
+                &right,
+                (0..16)
+                    .map(|i| integer(&Ty::U64, if i == 15 { u64::MAX as i128 } else { i }))
+                    .collect(),
+            ),
+        ],
+    );
+    let mut helper = main_return(local(0, total.clone()));
+    helper.name = "copy".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "v".into(),
+        ty: total.clone(),
+        mutable: false,
+    }];
+    assert_eq!(signature_words(&helper).unwrap(), 32);
+    let mut main = main_return(field(
+        &Ty::U64,
+        field(&right, local(0, total.clone()), 1),
+        15,
+    ));
+    main.locals = vec![decl(total.clone())];
+    main.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "copy".into(),
+        args: vec![value],
+    }];
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    link(
+        &object_program(
+            &Program {
+                functions: vec![main, helper.clone()],
+            },
+            |_, _| false,
+        )
+        .unwrap(),
+        &target,
+    )
+    .unwrap();
+    assert_eq!(
+        rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000)
+            .unwrap()
+            .exit_arg,
+        u64::MAX
+    );
+    assert_eq!(Command::new(&target).status().unwrap().code(), Some(255));
+    let full = record_ty("Full32", &[("left", right.clone()), ("right", right)]);
+    assert_eq!(record_words(&full).unwrap(), 32);
+    helper.locals[0].ty = full.clone();
+    helper.ret = full;
+    assert!(
+        signature_words(&helper).is_err(),
+        "32 owned words plus hidden pointer exceeds ABI"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_nested_records_across_modules_and_generic_children_reach_native_and_freestanding() {
+    let types = "
+      pub struct Pair{x:i64,ready:bool}
+      pub struct Box<T>{value:T}
+      pub struct Outer{head:Pair,tail:Box<u64>}
+    ";
+    let ops="
+      use crate::types::Pair;
+      use crate::types::Box;
+      use crate::types::Outer;
+      #[total] pub fn make(x:i64)->Outer
+        ensures{result.head.x==x && result.head.ready && result.tail.value==18446744073709551615}
+      {return new Outer{tail:new Box<u64>{value:18446744073709551615},head:new Pair{x:x,ready:true}};}
+      #[total] pub fn copy(v:Outer)->Outer
+        ensures{result.head.x==old(v).head.x && result.head.ready==old(v).head.ready && result.tail.value==old(v).tail.value}
+      {return v;}
+    ";
+    let root="
+      mod types;mod ops;
+      use crate::types::Pair as Inner;
+      use crate::types::Outer as State;
+      use crate::ops::make;
+      use crate::ops::copy;
+      #[total] fn workflow()->u64 ensures{result==18446744073709551615} {
+        let mut a:State=make(-301);
+        let b:State=copy(a);
+        let snapshot:Inner=b.head;
+        a=make(7);
+        if snapshot.x==-301 && b.head.ready && a.head.x==7 {return b.tail.value;}
+        return 0;
+      }
+      fn main()->u64 ensures{result==18446744073709551615}{return workflow();}
+      #[verified] #[total] fn selected()->u64 ensures{result==18446744073709551615}{return workflow();}
+    ";
+    let mut offset = 0;
+    let mut units = Vec::new();
+    for (name, source) in [("", root), ("types", types), ("ops", ops)] {
+        units.push(rable_mir::ModuleUnit {
+            path: if name.is_empty() {
+                vec![]
+            } else {
+                vec![name.to_owned()]
+            },
+            file: rable_syntax::parse_module(source).unwrap(),
+            offset,
+        });
+        offset += source.len() + 1;
+    }
+    let p = rable_mir::lower(&rable_mir::resolve_modules(&units).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+    let out = tmp.path().join("entry.o");
+    emit_freestanding_object(&sealed, "selected", &out).unwrap();
+    freestanding::validate(&fs::read(&out).unwrap()).unwrap();
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_nested_constructor_captures_earlier_value_before_mutating_argument() {
+    let source = "
+      struct Inner{x:i64}
+      struct Outer{before:Inner,after:i64}
+      #[total] fn snapshot(a:&[i64;2])->Inner ensures{result.x==old(*a)[0]}
+      {return new Inner{x:(*a)[0]};}
+      #[total] fn change(a:&mut [i64;2])->i64 ensures{(*a)[0]==7 && result==7}
+      {(*a)[0]=7;return 7;}
+      fn main()->i64 ensures{result==-301} {
+        let mut a:[i64;2]=[-301,8];
+        let value:Outer=new Outer{before:snapshot(&a),after:change(&mut a)};
+        assert(a[0]==7 && value.after==7);
+        return value.before.x;
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&sealed, &target).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&target).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
 }
