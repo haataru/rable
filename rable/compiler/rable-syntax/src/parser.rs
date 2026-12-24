@@ -30,7 +30,6 @@ const KEYWORDS: &[&str] = &[
     "in",
     "requires",
     "ensures",
-    "effects",
     "decreases",
     "invariant",
     "assert",

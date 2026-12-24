@@ -15,3 +15,10 @@ fn effect_declarations_are_explicit_and_unambiguous() {
         assert!(parse(input).is_err(), "{input}");
     }
 }
+
+#[test]
+fn effects_is_contextual_and_preserves_existing_module_names() {
+    let source = rable_syntax::parse_module("mod effects; fn effects() effects [] {}").unwrap();
+    assert_eq!(source.modules[0].name, "effects");
+    assert_eq!(source.program.functions[0].name, "effects");
+}
