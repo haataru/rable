@@ -78,3 +78,4 @@ jobs:
           bash formal/lean/check-canonical-mir.sh
           bash formal/lean/check-portable-proof.sh
           bash formal/lean/check-typed-constants.sh
+          bash formal/lean/check-owned-record-tables.sh
