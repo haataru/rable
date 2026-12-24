@@ -472,3 +472,12 @@ not emit unrelated arithmetic overflow checks; ordinary addition,
 subtraction, multiplication, division and casts retain their existing
 checked behavior. Earlier by-value operands are materialized as needed
 before later effectful expressions.
+
+## Canonical MIR artifacts
+
+`encode_program(&Program)` and `decode_program(&[u8])` expose the
+bounded version-1 structural codec documented in [ARTIFACT.md](ARTIFACT.md).
+The exact ordered program, types, expressions, places, checks and spans
+roundtrip without relying on Debug or host enum layout. Decoding is not
+proof admission; all executable use must independently verify the decoded
+program. No admitted verifier token is serialized.

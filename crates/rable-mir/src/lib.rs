@@ -278,3 +278,10 @@ pub use record_layout::{
     MAX_RECORD_ARRAY_ELEMENTS, MAX_RECORD_DEPTH, MAX_RECORD_FIELDS, MAX_RECORD_WORDS,
     RecordFieldLayout, RecordLayout,
 };
+
+mod artifact;
+pub use artifact::{
+    ARTIFACT_VERSION, EncodingError, EncodingErrorKind, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_DEPTH,
+    MAX_ARTIFACT_FUNCTIONS, MAX_ARTIFACT_NODES, MAX_ARTIFACT_STRING_BYTES, decode_program,
+    encode_program,
+};
