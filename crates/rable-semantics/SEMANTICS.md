@@ -327,3 +327,25 @@ check deterministic input-order independence, lexical binders, private
 visibility, distinct nominal identities, and child file span offsets. This
 is a finite semantic cross-check, not a proof of all namespace rewrites or
 of the native compiler.
+
+## Checked external scalar transport
+
+The independent `execute_scalar_entry(program, entry, words, fuel)` model
+selects a closed source-level verified/total scalar entry according to the
+shared ABI policy, then decodes the exact supplied 64-bit words. Its result
+`ScalarObservation { status, value }` represents both full return words,
+not the eight-bit Linux process status. Narrow signed inputs must round-trip
+as sign-extended words; narrow unsigned inputs as zero-extended words.
+A Boolean input is exactly zero or one; all full-width signed and unsigned
+words are canonical in their selected type. Invalid transport returns
+`{status:1,value:0}` without invoking the interpreter or spending body
+fuel, including invalid later arguments. On valid input the model executes
+the selected ordinary MIR function, encoding its exact scalar result or
+zero for unit as `{status:0,value:canonical}`. A trap, resource limit,
+incorrect model word count, or policy rejection is an error, not status
+one; actual native functions have a fixed entry signature, no arity word.
+Object emission separately requires verified-program admission; this
+reference model is not a proof of admission, foreign calling conventions,
+external memory, hardware execution, or native rollback. Hosted C/assembly
+differential checks of the actual two-word return are separate from this
+model. No source or native pointer values enter this scalar transport.
