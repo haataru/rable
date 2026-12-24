@@ -436,7 +436,7 @@ fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
         }
     });
     let export = if let Some(output) = vcs {
-        write_artifact(output, &report_json::trace_document(path, &result, &trace))
+        write_artifact(output, report_json::trace_document(path, &result, &trace))
     } else {
         Ok(())
     };
@@ -512,7 +512,7 @@ fn certify_program(path: &Path, artifact: Option<&Path>, out: Option<&Path>) -> 
     let certified =
         rable_logic::certify_linear(&mir).map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(output) = artifact {
-        write_artifact(output, &linear_file::export_program(path, &certified))?;
+        write_artifact(output, linear_file::export_program(path, &certified))?;
     }
     if let Some(output) = out {
         build(certified.verified(), output)?;
