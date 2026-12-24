@@ -331,7 +331,7 @@ The [enum examples](examples/enums) exercise calls returning enum values, exhaus
 
 ### Payload-bearing sum types
 
-A flat nominal enum can carry scalar payloads, such as `enum Maybe { None, Some(i64) }`. Use a qualified constructor for a payload variant, `Maybe::Some(value)`, and a bare constructor for its unit variant, `Maybe::None`. Each exhaustive match arm has exactly the declared number of unique, immutable payload bindings; no wildcard or partial pattern is accepted.
+A nominal enum can carry bounded owned payloads, including scalar payloads such as `enum Maybe { None, Some(i64) }`. Use a qualified constructor for a payload variant, `Maybe::Some(value)`, and a bare constructor for its unit variant, `Maybe::None`. Each exhaustive match arm has exactly the declared number of unique, immutable payload bindings; no wildcard or partial pattern is accepted.
 
 ```rust
 enum Maybe { None, Some(i64) }
@@ -351,7 +351,8 @@ fn value(m: Maybe) -> i64
 
 Outside matching, `is_variant(value, E::V)` tests the selected variant and `payload(value, E::V, INDEX_LITERAL)` reads a typed field. The latter is partial: the current variant must match, even in a contract. The logic and interpreter enforce this definedness, and native code retains a tag trap on payload reads. A correct short-circuit guard makes the access safe without exposing raw tags.
 
-Payload sums have at most 16 variants and at most 15 total scalar payload slots across all variants. The internal representation stores one canonical tag followed by all variant payload slots in declaration order, with inactive slots defaulted to zero/false. Scalar-payload sum equality and inequality compare values of the same nominal type; canonical inactive slots ensure equality reflects the selected variant and its active payload. Aggregate sum comparisons use explicit guarded field projections, not whole-value equality. Arguments and results are value copies. A sum result uses the same hidden-result-slot ABI as arrays/records, counting its extra word toward the 32-word argument limit. The bounded owned aggregate extension additionally permits record and one-dimensional array payloads, under a 32-word total limit including the tag. Nested sums, references, recursive layouts and process entry sum results remain unsupported.
+Payload sums have at most 16 variants and at most 15 declared logical payload fields across all variants. Concrete fields may be scalar integer/bool, bounded owned records or bounded owned scalar/record arrays. The representation stores one canonical tag followed by flattened variant fields in declaration order: at most 32 words including the tag, with each inactive scalar leaf canonicalized to zero/false. Scalar-only sums retain their prior 16-word limit and same-nominal equality/inequality; equality for an aggregate-payload sum is not admitted. Arguments and results are value copies. A sum result uses the hidden-result-slot ABI, counting its extra pointer toward the 32-word argument limit. Recursive sum payloads, references, arrays of arrays and process entry sum results remain unsupported.
+
 
 ```sh
 target/debug/rable validate examples/sums/maybe.rb
