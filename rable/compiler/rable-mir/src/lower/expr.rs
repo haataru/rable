@@ -10,7 +10,11 @@ impl Builder<'_> {
             A::ConstValue { ty, .. } => calls::scalar(ty),
             A::Var(n) => self.lookup(n).map(|id| self.f.locals[id].ty.clone()),
             A::Deref(e) => self.deref_hint(e),
-            A::Result => Some(self.f.ret.clone()),
+            A::Result => Some(if self.exclusive_owned_target.is_some() {
+                Ty::Unit
+            } else {
+                self.f.ret.clone()
+            }),
             A::Record { name, .. } | A::EnumVariant { name, .. } => {
                 self.nominals.get(name).cloned()
             }
@@ -190,7 +194,8 @@ impl Builder<'_> {
                 self.direct_access(id, false, span)?;
                 self.local(id)
             }
-            A::Deref(e) => self.read_deref(e)?,
+            A::Deref(e) => self.read_deref(e, mode)?,
+            A::Result if mode == Mode::Ensures && self.exclusive_owned_target.is_some() => unit(),
             A::Result if mode == Mode::Ensures => Expr {
                 ty: self.f.ret.clone(),
                 kind: ExprKind::Result,

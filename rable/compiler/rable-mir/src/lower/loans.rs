@@ -9,6 +9,10 @@ pub(super) enum Binding {
     Value(LocalId),
     /// Immutable private value parameter representing a source shared borrow.
     SnapshotRef(LocalId),
+    ExclusiveOwnedRef {
+        input: LocalId,
+        target: LocalId,
+    },
     Loan {
         target: LocalId,
         exclusive: bool,
@@ -131,6 +135,10 @@ impl Builder<'_> {
             ));
         };
         match self.binding(name) {
+            Some(Binding::ExclusiveOwnedRef { target, .. }) => {
+                self.transient_access(target, write, reference.span)?;
+                Ok(target)
+            }
             Some(Binding::SnapshotRef(id)) if !write => Ok(id),
             Some(Binding::SnapshotRef(_)) => Err(error(
                 reference.span,

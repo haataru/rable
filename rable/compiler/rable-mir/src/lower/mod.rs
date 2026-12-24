@@ -284,6 +284,8 @@ struct Builder<'a> {
     call_loans: Vec<(LocalId, bool)>,
     // Source scalar reference parameters, distinct from source &[T;1].
     scalar_ref_params: BTreeSet<LocalId>,
+    // One exclusive aggregate in/out cell: internal owned local, not source return.
+    exclusive_owned_target: Option<LocalId>,
     // Compiler-controlled mutable counters, read-only via source bindings.
     range_indices: BTreeSet<LocalId>,
     loop_targets: Vec<LoopTarget>,
@@ -307,11 +309,15 @@ impl<'a> Builder<'a> {
                 "function-level decreases is not supported; recursive calls are not supported",
             ));
         }
-        let ret = ty(&src.ret, src.span, nominals)?;
+        let source_ret = ty(&src.ret, src.span, nominals)?;
+        let exclusive_owned = calls::exclusive_owned_result(src, nominals)?;
+        let ret = exclusive_owned.clone().unwrap_or(source_ret.clone());
         if src.name == "main" && matches!(ret, Ty::Enum { .. }) {
             return Err(error(src.span, "process entrypoint cannot return an enum"));
         }
-        if matches!(ret, Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. }) {
+        if exclusive_owned.is_none()
+            && matches!(ret, Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. })
+        {
             if src.name == "main" {
                 return Err(error(
                     src.span,
@@ -390,6 +396,7 @@ impl<'a> Builder<'a> {
             next_check: 0,
             call_loans: vec![],
             scalar_ref_params: BTreeSet::new(),
+            exclusive_owned_target: None,
             range_indices: BTreeSet::new(),
             loop_targets: vec![],
         };
@@ -418,12 +425,32 @@ impl<'a> Builder<'a> {
                     .expect("parameter scope")
                     .insert(p.name.clone(), Binding::SnapshotRef(id));
             }
+            if calls::exclusive_owned_reference(&p.ty, nominals).is_some() {
+                let target = b.reserve(
+                    format!("$owned{}", b.f.locals.len()),
+                    b.f.locals[id].ty.clone(),
+                    true,
+                );
+                b.exclusive_owned_target = Some(target);
+                b.scopes.last_mut().expect("parameter scope").insert(
+                    p.name.clone(),
+                    Binding::ExclusiveOwnedRef { input: id, target },
+                );
+                b.emit(Statement::Assign {
+                    place: Place::Local(target),
+                    value: b.local(id),
+                });
+            }
             b.f.params.push(id);
         }
         b.f.requires = b.formulas(&src.requires, Mode::Requires)?;
         b.f.ensures = b.formulas(&src.ensures, Mode::Ensures)?;
         b.body(&src.body)?;
         if b.current.is_some() {
+            if let Some(target) = b.exclusive_owned_target {
+                b.finish(Terminator::Return(b.local(target)));
+                return Ok(b.f);
+            }
             if b.f.ret != Ty::Unit {
                 return Err(error(
                     src.span,
@@ -446,13 +473,16 @@ impl<'a> Builder<'a> {
     fn lookup(&self, name: &str) -> Option<LocalId> {
         match self.binding(name)? {
             Binding::Value(id) => Some(id),
-            Binding::Loan { .. } | Binding::Slice { .. } | Binding::SnapshotRef(_) => None,
+            Binding::Loan { .. }
+            | Binding::Slice { .. }
+            | Binding::SnapshotRef(_)
+            | Binding::ExclusiveOwnedRef { .. } => None,
         }
     }
     fn lookup_at(&self, name: &str, span: Span) -> R<LocalId> {
         match self.binding(name) {
             Some(Binding::Value(id)) => Ok(id),
-            Some(Binding::SnapshotRef(_)) => Err(error(
+            Some(Binding::SnapshotRef(_) | Binding::ExclusiveOwnedRef { .. }) => Err(error(
                 span,
                 "reference parameters are not first-class; explicitly dereference or forward them",
             )),

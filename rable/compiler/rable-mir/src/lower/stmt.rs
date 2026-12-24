@@ -67,13 +67,18 @@ impl Builder<'_> {
             names.push(name.as_str());
             root = base;
         }
-        let A::Var(owner) = &root.kind else {
-            return Err(error(
-                root.span,
-                "record field assignment requires a direct owned local path; no dereference, index or temporary base",
-            ));
+        let id = match &root.kind {
+            A::Var(owner) => self.writable(owner, root.span)?,
+            A::Deref(reference) if matches!(&reference.kind,A::Var(name) if matches!(self.binding(name),Some(Binding::ExclusiveOwnedRef{..}))) => {
+                self.loan_target(reference, true)?
+            }
+            _ => {
+                return Err(error(
+                    root.span,
+                    "record field assignment requires a direct owned local path; no dereference, index or temporary base",
+                ));
+            }
         };
-        let id = self.writable(owner, root.span)?;
         if self.f.params.contains(&id) {
             return Err(error(
                 root.span,
@@ -472,6 +477,13 @@ impl Builder<'_> {
                 self.finish(Terminator::Goto(target));
             }
             S::Return(x) => {
+                if let Some(target) = self.exclusive_owned_target {
+                    if let Some(x) = x {
+                        self.expr(x, Some(&Ty::Unit), Mode::Runtime)?;
+                    }
+                    self.finish(Terminator::Return(self.local(target)));
+                    return Ok(());
+                }
                 let t = self.f.ret.clone();
                 let v = if let Some(x) = x {
                     self.expr(x, Some(&t), Mode::Runtime)?

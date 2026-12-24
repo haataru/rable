@@ -718,3 +718,34 @@ value ABI width checks, old-value semantics, call admission and native
 value copies apply unchanged. No general lifetime inference, exclusive
 record-reference ABI, pointer identity, escape, reborrow, heap references
 or external raw pointer access are implemented by this normalization.
+
+## Exclusive owned reference procedures
+
+The pure frontend supports a restricted in/out procedure: a total helper
+with source result unit and exactly one reference parameter of type
+`&mut Record` or `&mut [Record; N]`; all other parameters are owned values.
+It normalizes that parameter into a checked immutable input and a
+mutable internal local, with the final complete local as a hidden owned
+result. Source `requires` reads the input; `old(*p)` selects the entry
+snapshot; `ensures` reads the hidden result at each normal return.
+The ordinary aggregate-result proof and private ABI (including the hidden
+result word) check this lowered signature. The original source result
+remains unit, not the aggregate.
+
+The caller supplies an explicit mutable whole-local borrow or forwards
+the exact exclusive procedure parameter. Reserve the actual source
+owner before evaluating later arguments, take its immutable input
+snapshot, and write the complete certified owned output back before the
+next source expression. Shared loans, direct reads through the reserved
+place, conflicting nested calls and mismatched nominal types are
+rejected. Field and record-array element **updates through the admitted
+parameter** can use existing typed local paths, not arbitrary pointers.
+Return, forward calls and fallthrough restore the same source owner;
+proof admission uses ordinary concrete contract checking, so an
+unproved preservation claim cannot authorize emission.
+
+No arbitrary output tuple, two mutable aggregates, other simultaneous
+reference parameters, exclusive lexical aggregate loans, reborrowing,
+field references, pointer identity, external ABI, heap or unwinding is
+admitted by this profile. Copy-in/copy-out relies on the isolated pure
+source semantics, not unrestricted Rust reference equivalence.

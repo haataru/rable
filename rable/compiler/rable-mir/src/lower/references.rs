@@ -80,7 +80,20 @@ impl Builder<'_> {
         }
     }
 
-    pub(super) fn read_deref(&self, e: &ast::Expr) -> R<Expr> {
+    pub(super) fn read_deref(&self, e: &ast::Expr, mode: Mode) -> R<Expr> {
+        if let ast::ExprKind::Var(name) = &e.kind
+            && let Some(Binding::ExclusiveOwnedRef { input, .. }) = self.binding(name)
+        {
+            if mode == Mode::Ensures {
+                return Ok(Expr {
+                    ty: self.f.ret.clone(),
+                    kind: ExprKind::Result,
+                });
+            }
+            if mode == Mode::Requires {
+                return Ok(self.local(input));
+            }
+        }
         if let Some(id) = self.reference_param(e) {
             self.transient_access(id, false, e.span)?;
             return Ok(self.logical_deref(id, self.local(id)));
@@ -89,7 +102,8 @@ impl Builder<'_> {
     }
     pub(super) fn old_reference_deref(&self, e: &ast::Expr, span: Span) -> R<Expr> {
         if let ast::ExprKind::Var(name) = &e.kind
-            && let Some(Binding::SnapshotRef(id)) = self.binding(name)
+            && let Some(Binding::SnapshotRef(id) | Binding::ExclusiveOwnedRef { input: id, .. }) =
+                self.binding(name)
         {
             return Ok(Expr {
                 ty: self.f.locals[id].ty.clone(),
@@ -128,8 +142,55 @@ impl Builder<'_> {
             }
             Ok(Some(self.old_reference_deref(reference, base.span)?))
         } else {
-            Ok(Some(self.read_deref(reference)?))
+            Ok(Some(self.read_deref(reference, mode)?))
         }
+    }
+
+    pub(super) fn exclusive_owned_argument(
+        &mut self,
+        arg: &ast::Expr,
+        expected: &Ty,
+    ) -> R<(LocalId, Expr)> {
+        let id = match &arg.kind {
+            ast::ExprKind::Var(name) => match self.binding(name) {
+                Some(Binding::ExclusiveOwnedRef { target, .. }) => target,
+                _ => {
+                    return Err(error(
+                        arg.span,
+                        "exclusive owned argument requires a whole mutable owner or exact exclusive procedure parameter",
+                    ));
+                }
+            },
+            ast::ExprKind::Borrow {
+                mutable: true,
+                expr,
+            } => {
+                let ast::ExprKind::Var(name) = &expr.kind else {
+                    return Err(error(
+                        arg.span,
+                        "exclusive owned argument requires a whole mutable owner",
+                    ));
+                };
+                let id = self.lookup_at(name, arg.span)?;
+                if !self.f.locals[id].mutable {
+                    return Err(error(
+                        arg.span,
+                        "cannot exclusively borrow immutable aggregate owner",
+                    ));
+                }
+                self.direct_access(id, true, arg.span)?;
+                id
+            }
+            _ => {
+                return Err(error(
+                    arg.span,
+                    "exclusive owned argument requires an explicit mutable borrow",
+                ));
+            }
+        };
+        needs(&self.f.locals[id].ty, expected, arg.span)?;
+        self.reserve_reference(id, true, arg.span)?;
+        Ok((id, self.materialize(self.local(id))))
     }
 
     pub(super) fn shared_owned_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {

@@ -356,7 +356,7 @@ fn wrong_nominal_shape_and_dynamic_partial_mutation_or_loan_rejected() {
     }
     fail(
         &format!("{prefix} #[total] fn f(r:&mut [X;1])->i64{{return (*r)[0].x;}}"),
-        "only shared or exclusive",
+        "exclusive owned procedure",
     );
     fail(
         &format!("{prefix} fn f(mut a:[X;1]){{}}"),

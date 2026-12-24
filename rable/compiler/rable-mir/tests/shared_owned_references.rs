@@ -59,7 +59,10 @@ fn reference_values_do_not_escape_or_masquerade_as_owned_locals() {
             "#[total] fn bad(p:&R<u8>){*p=new R<u8>{v:1};}",
             "shared record reference",
         ),
-        ("#[total] fn bad(p:&mut R<u8>){}", "references"),
+        (
+            "#[total] fn bad(p:&mut R<u8>)->u8{return 0;}",
+            "exclusive owned procedure",
+        ),
         ("#[total] fn bad(p:&[R<u8>;33]){}", "references"),
         ("fn main(p:&R<u8>)->u8{return (*p).v;}", "entrypoint"),
         ("fn not_total(p:&R<u8>){}", "#[total]"),

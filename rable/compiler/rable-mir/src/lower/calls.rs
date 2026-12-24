@@ -91,16 +91,59 @@ pub(super) fn shared_owned_reference(t: &ast::Type, nominals: &Nominals) -> Opti
         .then_some((ty, width))
 }
 
+pub(super) fn exclusive_owned_reference(t: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
+    let ast::Type::Ref {
+        mutable: true,
+        inner,
+    } = t
+    else {
+        return None;
+    };
+    if !matches!(inner.as_ref(), ast::Type::Named(..) | ast::Type::Array(..)) {
+        return None;
+    }
+    let (ty, width) = parameter_type(inner, nominals)?;
+    (ty.record_layout().is_some() || ty.owned_record_array_layout().is_some())
+        .then_some((ty, width))
+}
+
+/// A pure unit-return procedure may normalize exactly one exclusive aggregate
+/// place to an owned result. No other reference parameter can alias its cell.
+pub(super) fn exclusive_owned_result(f: &ast::Function, nominals: &Nominals) -> R<Option<Ty>> {
+    let mut places = f
+        .params
+        .iter()
+        .filter_map(|p| exclusive_owned_reference(&p.ty, nominals));
+    let Some((ty, _)) = places.next() else {
+        return Ok(None);
+    };
+    let ref_count = f
+        .params
+        .iter()
+        .filter(|p| matches!(p.ty, ast::Type::Ref { .. }))
+        .count();
+    if places.next().is_some() || ref_count != 1 || !matches!(f.ret, ast::Type::Unit) {
+        return Err(error(
+            f.span,
+            "exclusive owned procedure requires unit result and exactly one reference parameter",
+        ));
+    }
+    Ok(Some(ty))
+}
+
 pub(super) fn reference_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
     scalar_cell_reference(t)
         .or_else(|| array_reference(t))
         .or_else(|| slice_reference(t))
         .or_else(|| shared_owned_reference(t, nominals).map(|(ty, _)| ty))
+        .or_else(|| exclusive_owned_reference(t, nominals).map(|(ty, _)| ty))
 }
 
 /// Returns the admitted parameter type and its exact flattened ABI width.
 fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
-    if let Some(t) = shared_owned_reference(ty, nominals) {
+    if let Some(t) =
+        shared_owned_reference(ty, nominals).or_else(|| exclusive_owned_reference(ty, nominals))
+    {
         return Some(t);
     }
     if let Some(t) = scalar_cell_reference(ty).or_else(|| array_reference(ty)) {
@@ -220,7 +263,8 @@ impl Builder<'_> {
         if !f.generics.is_empty() {
             return Err(error(span, "generic calls are not supported"));
         }
-        let ret = result_type(&f.ret,self.nominals)
+        let owned_result = exclusive_owned_result(f, self.nominals)?;
+        let ret = owned_result.clone().or_else(||result_type(&f.ret,self.nominals))
             .ok_or_else(|| error(span, "callee result must be unit, scalar integer, bool or enum, a bounded owned record or sum, or one-dimensional scalar array of length <= 16 or bounded owned record array"))?;
         if args.len() != f.params.len() {
             return Err(error(
@@ -235,13 +279,18 @@ impl Builder<'_> {
         let params = parameters(f, &ret, self.nominals, span)?;
         let marker = self.call_loans.len();
         let mut writebacks = Vec::new();
+        let mut owned_writeback = None;
         // Keep earlier reference actuals reserved while evaluating later
         // values, including any nested calls in those expressions. Every
         // ordinary actual is independently materialized before the next.
         let values = (|| {
             let mut values = Vec::with_capacity(args.len());
             for ((arg, t), param) in args.iter().zip(params).zip(&f.params) {
-                if shared_owned_reference(&param.ty, self.nominals).is_some() {
+                if exclusive_owned_reference(&param.ty, self.nominals).is_some() {
+                    let (owner, value) = self.exclusive_owned_argument(arg, &t)?;
+                    owned_writeback = Some(owner);
+                    values.push(value);
+                } else if shared_owned_reference(&param.ty, self.nominals).is_some() {
                     values.push(self.shared_owned_argument(arg, &t)?);
                 } else if t.borrowed_array().is_some() || t.borrowed_slice().is_some() {
                     values.push(self.reference_argument(
@@ -278,8 +327,18 @@ impl Builder<'_> {
                 value,
             });
         }
+        if let Some(owner) = owned_writeback {
+            self.emit(Statement::Assign {
+                place: Place::Local(owner),
+                value: self.local(dest),
+            });
+        }
         self.call_loans.truncate(marker);
-        Ok(self.local(dest))
+        Ok(if owned_result.is_some() {
+            unit()
+        } else {
+            self.local(dest)
+        })
     }
 }
 
