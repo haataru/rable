@@ -4,7 +4,7 @@
 use crate::vec_contract::MAX_CAPACITY;
 use rable_mir::byte_buffer::{self, BufferFunction, Exit, LocalType, Op, Operand};
 use rable_mir::{BlockId, LocalId};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_BLOCKS: usize = 256;
 const MAX_LOCALS: usize = 256;
@@ -245,7 +245,9 @@ fn acyclic(function: &BufferFunction) -> bool {
 
 #[derive(Clone, Debug)]
 struct Buffer {
-    owner: LocalId,
+    // Abstract identity, assigned once at Empty and never forwarded to native
+    // code. The empty sentinel is a live logical owner even without a token.
+    identity: u64,
     capacity: u64,
     bytes: Vec<u8>,
 }
@@ -255,7 +257,9 @@ struct Path {
     block: BlockId,
     op: usize,
     locals: Vec<Option<Operand>>,
-    buffer: Option<Buffer>,
+    buffers: BTreeMap<LocalId, Buffer>,
+    next_identity: u64,
+    owner_limit: usize,
     read: Option<ProofReadOutcome>,
     written: Option<ProofWriteObservation>,
 }
@@ -303,14 +307,17 @@ impl Path {
         Ok(())
     }
     fn buffer(&self, owner: LocalId) -> Result<&Buffer, ByteBufferError> {
-        self.buffer
-            .as_ref()
-            .filter(|b| b.owner == owner)
+        self.buffers
+            .get(&owner)
+            .filter(|b| b.identity < self.next_identity)
             .ok_or_else(|| self.invalid())
     }
     fn buffer_mut(&mut self, owner: LocalId) -> Result<&mut Buffer, ByteBufferError> {
         let e = self.invalid();
-        self.buffer.as_mut().filter(|b| b.owner == owner).ok_or(e)
+        self.buffers
+            .get_mut(&owner)
+            .filter(|b| b.identity < self.next_identity)
+            .ok_or(e)
     }
 
     /// Take one normal operation and return each other modeled ordinary
@@ -379,14 +386,21 @@ impl Path {
                 return Ok(vec![failed]);
             }
             Op::Empty { owner } => {
-                if self.buffer.is_some() {
+                if self.buffers.contains_key(&owner) || self.buffers.len() >= self.owner_limit {
                     return Err(self.invalid());
                 }
-                self.buffer = Some(Buffer {
+                let identity = self.next_identity;
+                self.next_identity = identity
+                    .checked_add(1)
+                    .ok_or(ByteBufferError::ResourceLimit)?;
+                self.buffers.insert(
                     owner,
-                    capacity: 0,
-                    bytes: Vec::new(),
-                });
+                    Buffer {
+                        identity,
+                        capacity: 0,
+                        bytes: Vec::new(),
+                    },
+                );
             }
             Op::ReserveTo {
                 owner,
@@ -400,8 +414,8 @@ impl Path {
                 } else if target > MAX_CAPACITY {
                     self.write(success, Operand::Bool(false))?;
                 } else {
-                    // Failure preserves the entire buffer, contents and
-                    // unrelated scalars; only the result destination changes.
+                    // Failure preserves ALL live buffers, logical identities,
+                    // bytes and unrelated scalars; only the result destination changes.
                     if extra_budget == 0 {
                         return Err(ByteBufferError::ResourceLimit);
                     }
@@ -445,7 +459,7 @@ impl Path {
             }
             Op::Drop { owner } => {
                 self.buffer(owner)?;
-                self.buffer = None;
+                self.buffers.remove(&owner);
             }
         }
         Ok(Vec::new())
@@ -468,6 +482,24 @@ impl Path {
 pub fn verify_byte_buffer(
     function: &BufferFunction,
     allowed_returns: &[Option<Operand>],
+) -> Result<VerifiedByteBuffer, ByteBufferError> {
+    verify_profile(function, allowed_returns, 1)
+}
+
+/// Explicit opt-in admission for up to MAX_OWNERS distinct typed owner
+/// locals. The original source/native pipeline gate stays single-owner
+/// until the caller deliberately uses this entry point.
+pub fn verify_byte_buffer_multi(
+    function: &BufferFunction,
+    allowed_returns: &[Option<Operand>],
+) -> Result<VerifiedByteBuffer, ByteBufferError> {
+    verify_profile(function, allowed_returns, byte_buffer::MAX_OWNERS)
+}
+
+fn verify_profile(
+    function: &BufferFunction,
+    allowed_returns: &[Option<Operand>],
+    owner_limit: usize,
 ) -> Result<VerifiedByteBuffer, ByteBufferError> {
     use ByteBufferError::*;
     if !function.params.is_empty() {
@@ -497,7 +529,12 @@ pub fn verify_byte_buffer(
     {
         return Err(InvalidAllowedReturns);
     }
-    byte_buffer::check(function).map_err(|diagnostic| match diagnostic.issue {
+    let structure = if owner_limit == 1 {
+        byte_buffer::check(function)
+    } else {
+        byte_buffer::check_multi(function)
+    };
+    structure.map_err(|diagnostic| match diagnostic.issue {
         byte_buffer::Issue::IoOperationCount => ResourceLimit,
         byte_buffer::Issue::IoCycle => Cycle,
         _ => Structural(diagnostic),
@@ -510,7 +547,9 @@ pub fn verify_byte_buffer(
         block: function.entry,
         op: 0,
         locals: vec![None; function.locals.len()],
-        buffer: None,
+        buffers: BTreeMap::new(),
+        next_identity: 0,
+        owner_limit,
         read: None,
         written: None,
     }];
@@ -550,7 +589,7 @@ pub fn verify_byte_buffer(
                     }
                 }
                 Exit::Return(ret) => {
-                    if path.buffer.is_some() {
+                    if !path.buffers.is_empty() {
                         return Err(LiveOwnerAtReturn { block: path.block });
                     }
                     let actual = ret.map(|op| path.value(op)).transpose()?;

@@ -2,7 +2,7 @@
 mod byte_buffer;
 pub use byte_buffer::{
     ByteBufferError, ObservationMismatch, ProofNormalObservation, ProofReadOutcome, ProofValue,
-    ProofWriteObservation, VerifiedByteBuffer, verify_byte_buffer,
+    ProofWriteObservation, VerifiedByteBuffer, verify_byte_buffer, verify_byte_buffer_multi,
 };
 mod calls;
 mod engine;
