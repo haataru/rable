@@ -7,6 +7,7 @@ impl Builder<'_> {
     fn hint(&self, x: &ast::Expr) -> Option<Ty> {
         match &x.kind {
             A::Int(_) => None,
+            A::ConstValue { ty, .. } => calls::scalar(ty),
             A::Var(n) => self.lookup(n).map(|id| self.f.locals[id].ty.clone()),
             A::Deref(e) => self.deref_hint(e),
             A::Result => Some(self.f.ret.clone()),
@@ -170,6 +171,14 @@ impl Builder<'_> {
         let v = match &x.kind {
             A::Int(n) => self.literal(*n, expected, span)?,
             A::Bool(b) => boolean(*b),
+            A::ConstValue { ty, value } => {
+                constants::validated(ty, *value, span)?;
+                let t = calls::scalar(ty).expect("validated constant type");
+                match value {
+                    ast::ConstScalar::Int(n) => int(*n, t),
+                    ast::ConstScalar::Bool(b) => boolean(*b),
+                }
+            }
             A::Var(n) => {
                 let id = self.lookup_at(n, span)?;
                 if matches!(self.f.locals[id].ty, Ty::Ref { .. }) {

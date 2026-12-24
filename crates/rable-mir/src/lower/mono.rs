@@ -71,6 +71,7 @@ struct Mono<'a> {
     in_spec: bool,
     in_ensures: bool,
     scopes: Vec<BTreeSet<String>>,
+    constants: constants::Constants,
 }
 impl<'a> Mono<'a> {
     fn visit(&mut self, depth: usize, span: Span) -> R<()> {
@@ -95,13 +96,12 @@ impl<'a> Mono<'a> {
         Ok(())
     }
     fn bind(&mut self, n: &str, span: Span) -> R<()> {
-        if self.validation_only
-            && !self
-                .scopes
-                .last_mut()
-                .expect("template scope")
-                .insert(n.to_owned())
-        {
+        let inserted = self
+            .scopes
+            .last_mut()
+            .expect("lexical scope")
+            .insert(n.to_owned());
+        if self.validation_only && !inserted {
             return Err(error(span, format!("duplicate local '{n}' in this scope")));
         }
         Ok(())
@@ -432,6 +432,25 @@ impl<'a> Mono<'a> {
                 }
             }
             Type::Array(elem, n) => Type::Array(Box::new(self.ty(elem, span, depth + 1)?), *n),
+            Type::ArrayConst(elem, name) => {
+                user_name(name, span)?;
+                let value = self.constants.get(name).ok_or_else(|| {
+                    error(span, format!("unknown array capacity constant '{name}'"))
+                })?;
+                let (Type::U64, ast::ConstScalar::Int(n)) = (&value.ty, value.value) else {
+                    return Err(error(
+                        span,
+                        format!("array capacity constant '{name}' must have exact u64 type"),
+                    ));
+                };
+                let n = usize::try_from(n).map_err(|_| {
+                    error(
+                        span,
+                        format!("array capacity '{name}' exceeds the host index range"),
+                    )
+                })?;
+                Type::Array(Box::new(self.ty(elem, span, depth + 1)?), n)
+            }
             Type::Slice(elem) => Type::Slice(Box::new(self.ty(elem, span, depth + 1)?)),
             Type::Ref { mutable, inner } => Type::Ref {
                 mutable: *mutable,
@@ -457,6 +476,13 @@ impl<'a> Mono<'a> {
         let kind = match &e.kind {
             E::Int(n) => E::Int(*n),
             E::Bool(v) => E::Bool(*v),
+            E::ConstValue { ty, value } => {
+                constants::validated(ty, *value, span)?;
+                E::ConstValue {
+                    ty: ty.clone(),
+                    value: *value,
+                }
+            }
             E::Result => {
                 if self.validation_only && !self.in_ensures {
                     return Err(error(span, "result is only valid in a postcondition"));
@@ -465,14 +491,21 @@ impl<'a> Mono<'a> {
             }
             E::Var(n) => {
                 user_name(n, span)?;
-                if self.validation_only && !self.scopes.iter().rev().any(|scope| scope.contains(n))
-                {
-                    return Err(error(
-                        span,
-                        format!("unknown local '{n}' in generic template"),
-                    ));
+                let bound = self.scopes.iter().rev().any(|scope| scope.contains(n));
+                if !bound && let Some(v) = self.constants.get(n) {
+                    E::ConstValue {
+                        ty: v.ty.clone(),
+                        value: v.value,
+                    }
+                } else {
+                    if self.validation_only && !bound {
+                        return Err(error(
+                            span,
+                            format!("unknown local '{n}' in generic template"),
+                        ));
+                    }
+                    E::Var(n.clone())
                 }
-                E::Var(n.clone())
             }
             E::Old(x) => {
                 if self.validation_only {
@@ -1052,6 +1085,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
         in_spec: false,
         in_ensures: false,
         scopes: vec![],
+        constants: constants::evaluate(program)?,
     };
     // Validate all source declarations, including unused templates, before
     // introducing compiler-owned names. Function names participate in the

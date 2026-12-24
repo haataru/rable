@@ -76,11 +76,26 @@ fn symbol_name(path: &[String], name: &str) -> String {
     out
 }
 
+// Constants have no external entry name. Even a root constant gets an
+// internal identity distinct from every lexical source identifier, so
+// importing it under an alias cannot accidentally capture a local with
+// the original root declaration's spelling during constant substitution.
+fn const_name(path: &[String], name: &str) -> String {
+    let mut out = format!("{PREFIX}const_");
+    for component in path.iter().map(String::as_str).chain(std::iter::once(name)) {
+        use std::fmt::Write;
+        write!(&mut out, "{}_{component}_", component.len()).expect("write to string");
+    }
+    out.pop();
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Function,
     Struct,
     Enum,
+    Const,
 }
 
 #[derive(Clone)]
@@ -111,7 +126,8 @@ fn collect(unit: &ModuleUnit) -> R<(Namespace, BTreeSet<String>)> {
         .iter()
         .map(|f| (&f.name, f.span, Kind::Function))
         .chain(p.structs.iter().map(|s| (&s.name, s.span, Kind::Struct)))
-        .chain(p.enums.iter().map(|e| (&e.name, e.span, Kind::Enum)));
+        .chain(p.enums.iter().map(|e| (&e.name, e.span, Kind::Enum)))
+        .chain(p.constants.iter().map(|c| (&c.name, c.span, Kind::Const)));
     for (name, span, kind) in items {
         let span = shift(span, unit.offset)?;
         user_name(name, span)?;
@@ -124,7 +140,11 @@ fn collect(unit: &ModuleUnit) -> R<(Namespace, BTreeSet<String>)> {
         local.insert(
             name.clone(),
             Symbol {
-                name: symbol_name(&unit.path, name),
+                name: if kind == Kind::Const {
+                    const_name(&unit.path, name)
+                } else {
+                    symbol_name(&unit.path, name)
+                },
                 kind,
                 public: unit.file.public.contains(name),
             },
@@ -254,8 +274,12 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
             scope,
             offset: unit.offset,
             bound: BTreeMap::new(),
+            values: vec![],
             budget: &mut budget,
         };
+        for c in &unit.file.program.constants {
+            out.constants.push(rewrite.constant(c)?);
+        }
         for f in &unit.file.program.functions {
             out.functions.push(rewrite.function(f)?);
         }
@@ -273,6 +297,7 @@ struct Rewrite<'a> {
     scope: Namespace,
     offset: usize,
     bound: BTreeMap<String, String>,
+    values: Vec<BTreeSet<String>>,
     budget: &'a mut usize,
 }
 impl Rewrite<'_> {
@@ -345,6 +370,10 @@ impl Rewrite<'_> {
         use ast::Type as T;
         Ok(match t {
             T::Array(elem, n) => T::Array(Box::new(self.typ(elem, span, depth + 1)?), *n),
+            T::ArrayConst(elem, name) => T::ArrayConst(
+                Box::new(self.typ(elem, span, depth + 1)?),
+                self.lookup(name, &[Kind::Const], span)?,
+            ),
             T::Slice(elem) => T::Slice(Box::new(self.typ(elem, span, depth + 1)?)),
             T::Ref { mutable, inner } => T::Ref {
                 mutable: *mutable,
@@ -374,23 +403,46 @@ impl Rewrite<'_> {
             span,
         })
     }
+    fn constant(&mut self, c: &ast::ConstDecl) -> R<ast::ConstDecl> {
+        let span = self.span(c.span)?;
+        self.visit(0, span)?;
+        self.bound.clear();
+        self.values.clear();
+        Ok(ast::ConstDecl {
+            name: self.lookup(&c.name, &[Kind::Const], span)?,
+            ty: self.typ(&c.ty, span, 1)?,
+            value: self.expr(&c.value, 1)?,
+            span,
+        })
+    }
     fn function(&mut self, f: &ast::Function) -> R<ast::Function> {
         let span = self.span(f.span)?;
         self.visit(0, span)?;
         let generics = self.generic_names(&f.generics, span)?;
-        Ok(ast::Function {
+        self.values = vec![BTreeSet::new()];
+        let params = f
+            .params
+            .iter()
+            .map(|p| self.param(p))
+            .collect::<R<Vec<_>>>()?;
+        for p in &params {
+            self.values[0].insert(p.name.clone());
+        }
+        let result = ast::Function {
             name: self.lookup(&f.name, &[Kind::Function], span)?,
             generics,
-            params: f.params.iter().map(|p| self.param(p)).collect::<R<_>>()?,
+            params,
             ret: self.typ(&f.ret, span, 1)?,
             total: f.total,
             verified: f.verified,
             requires: self.exprs(&f.requires, 1)?,
             ensures: self.exprs(&f.ensures, 1)?,
             decreases: f.decreases.as_ref().map(|e| self.expr(e, 1)).transpose()?,
-            body: self.stmts(&f.body, 1)?,
+            body: self.scoped_stmts(&f.body, 1)?,
             span,
-        })
+        };
+        self.values.clear();
+        Ok(result)
     }
     fn structure(&mut self, s: &ast::StructDecl) -> R<ast::StructDecl> {
         let span = self.span(s.span)?;
@@ -429,8 +481,24 @@ impl Rewrite<'_> {
         let kind = match &e.kind {
             E::Int(n) => E::Int(*n),
             E::Bool(b) => E::Bool(*b),
+            E::ConstValue { ty, value } => E::ConstValue {
+                ty: self.typ(ty, span, d)?,
+                value: *value,
+            },
             E::Result => E::Result,
-            E::Var(name) => E::Var(self.name(name, span)?),
+            E::Var(name) => {
+                user_name(name, span)?;
+                let bound = self.values.iter().rev().any(|scope| scope.contains(name));
+                let resolved = if !bound {
+                    self.scope
+                        .get(name)
+                        .filter(|s| s.kind == Kind::Const)
+                        .map(|s| s.name.clone())
+                } else {
+                    None
+                };
+                E::Var(resolved.unwrap_or_else(|| name.clone()))
+            }
             E::Old(x) => E::Old(Box::new(self.expr(x, d)?)),
             E::Binary(op, l, r) => {
                 E::Binary(*op, Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?))
@@ -541,19 +609,34 @@ impl Rewrite<'_> {
                 lower,
                 upper,
                 body,
-            } => E::Quantifier {
-                universal: *universal,
-                name: self.name(name, span)?,
-                ty: self.typ(ty, span, d)?,
-                lower: Box::new(self.expr(lower, d)?),
-                upper: Box::new(self.expr(upper, d)?),
-                body: Box::new(self.expr(body, d)?),
-            },
+            } => {
+                let name = self.name(name, span)?;
+                let ty = self.typ(ty, span, d)?;
+                let lower = Box::new(self.expr(lower, d)?);
+                let upper = Box::new(self.expr(upper, d)?);
+                self.values.push(BTreeSet::from([name.clone()]));
+                let body = self.expr(body, d).map(Box::new);
+                self.values.pop();
+                E::Quantifier {
+                    universal: *universal,
+                    name,
+                    ty,
+                    lower,
+                    upper,
+                    body: body?,
+                }
+            }
         };
         Ok(ast::Expr { kind, span })
     }
     fn stmts(&mut self, xs: &[ast::Stmt], depth: usize) -> R<Vec<ast::Stmt>> {
         xs.iter().map(|s| self.stmt(s, depth)).collect()
+    }
+    fn scoped_stmts(&mut self, xs: &[ast::Stmt], depth: usize) -> R<Vec<ast::Stmt>> {
+        self.values.push(BTreeSet::new());
+        let result = self.stmts(xs, depth);
+        self.values.pop();
+        result
     }
     fn stmt(&mut self, s: &ast::Stmt, depth: usize) -> R<ast::Stmt> {
         use ast::StmtKind as S;
@@ -566,12 +649,21 @@ impl Rewrite<'_> {
                 ty,
                 mutable,
                 value,
-            } => S::Let {
-                name: self.name(name, span)?,
-                ty: ty.as_ref().map(|t| self.typ(t, span, d)).transpose()?,
-                mutable: *mutable,
-                value: self.expr(value, d)?,
-            },
+            } => {
+                let name = self.name(name, span)?;
+                let ty = ty.as_ref().map(|t| self.typ(t, span, d)).transpose()?;
+                let value = self.expr(value, d)?;
+                self.values
+                    .last_mut()
+                    .expect("statement lexical scope")
+                    .insert(name.clone());
+                S::Let {
+                    name,
+                    ty,
+                    mutable: *mutable,
+                    value,
+                }
+            }
             S::Assign { target, value } => S::Assign {
                 target: self.expr(target, d)?,
                 value: self.expr(value, d)?,
@@ -582,8 +674,8 @@ impl Rewrite<'_> {
                 else_body,
             } => S::If {
                 condition: self.expr(condition, d)?,
-                then_body: self.stmts(then_body, d)?,
-                else_body: self.stmts(else_body, d)?,
+                then_body: self.scoped_stmts(then_body, d)?,
+                else_body: self.scoped_stmts(else_body, d)?,
             },
             S::While {
                 condition,
@@ -594,7 +686,7 @@ impl Rewrite<'_> {
                 condition: self.expr(condition, d)?,
                 invariants: self.exprs(invariants, d)?,
                 decreases: decreases.as_ref().map(|x| self.expr(x, d)).transpose()?,
-                body: self.stmts(body, d)?,
+                body: self.scoped_stmts(body, d)?,
             },
             S::Match { scrutinee, arms } => S::Match {
                 scrutinee: self.expr(scrutinee, d)?,
@@ -609,16 +701,22 @@ impl Rewrite<'_> {
     fn arm(&mut self, a: &ast::MatchArm, depth: usize) -> R<ast::MatchArm> {
         let span = self.span(a.span)?;
         self.visit(depth, span)?;
+        let enum_name = self.nominal(&a.enum_name, Kind::Enum, span)?;
+        let variant = self.name(&a.variant, span)?;
+        let bindings = a
+            .bindings
+            .iter()
+            .map(|n| self.name(n, span))
+            .collect::<R<Vec<_>>>()?;
+        self.values.push(bindings.iter().cloned().collect());
+        let body = self.stmts(&a.body, depth + 1);
+        self.values.pop();
         Ok(ast::MatchArm {
-            enum_name: self.nominal(&a.enum_name, Kind::Enum, span)?,
+            enum_name,
             type_args: self.types(&a.type_args, span, depth + 1)?,
-            variant: self.name(&a.variant, span)?,
-            bindings: a
-                .bindings
-                .iter()
-                .map(|n| self.name(n, span))
-                .collect::<R<_>>()?,
-            body: self.stmts(&a.body, depth + 1)?,
+            variant,
+            bindings,
+            body: body?,
             span,
         })
     }

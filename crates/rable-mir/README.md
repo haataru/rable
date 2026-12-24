@@ -481,3 +481,37 @@ The exact ordered program, types, expressions, places, checks and spans
 roundtrip without relying on Debug or host enum layout. Decoding is not
 proof admission; all executable use must independently verify the decoded
 program. No admitted verifier token is serialized.
+
+## Typed compile-time constants and named capacities
+
+A top-level `const CAPACITY:u64 = 8;` names an immutable scalar integer
+or bool value, not a local storage slot, pointer or mutable global.
+References to constants in expressions have the exact declared type;
+there is no implicit width conversion. All declarations, including
+unused ones, are evaluated in a deterministic bounded dependency graph.
+Forward references are admitted and cycles rejected, including a
+reference occurring only in an inactive Boolean arm. Inactive arms are
+still type checked and their referenced declarations evaluated, but
+partial operations in the arm itself are not executed.
+
+Compile-time arithmetic uses the same checked fixed-width runtime
+semantics, including overflow, division/remainder guards, checked
+integer casts, finite-word bitwise operators and exact u64 shift counts.
+There are at most 4096 declarations, 200,000 evaluation/hint nodes and
+128 combined expression/dependency depth. All constant expression
+diagnostics identify the declaration and retain the offending source span.
+
+Lexical value bindings shadow a constant in ordinary expressions,
+including parameters, match and quantified binders; let initializers
+see the previous scope. Named length syntax `[T; CAPACITY]` instead
+always resolves in the constant namespace and requires an exact u64
+value convertible to a host length before applying existing array/layout
+bounds. Module constants participate in ordinary declaration/import
+visibility and conflicts; even root constant identities are compiler
+renamed to avoid capture when imported under an alias.
+
+Typed constant values are substituted into existing literal MIR and
+named capacities into existing fixed-array types before verification.
+Constants are not themselves first-class runtime storage: assignment,
+borrowing and addressing are unsupported. No new canonical MIR artifact
+tag or proof assumption is needed.

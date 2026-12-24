@@ -6,6 +6,7 @@ use super::*;
 use rable_syntax as ast;
 
 mod calls;
+mod constants;
 mod enums;
 mod expr;
 mod loans;
@@ -106,6 +107,7 @@ fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {
             }
             Ty::Array(Box::new(elem), *n)
         }
+        ast::Type::ArrayConst(..) => return Err(error(span, "unlowered named array capacity")),
         ast::Type::Ref { .. } | ast::Type::Slice(_) => {
             return Err(error(
                 span,
