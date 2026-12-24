@@ -135,9 +135,15 @@ fn append_growth_forks_exact_success_and_denial_while_fit_is_infallible() {
         let fit = fixture(2, text);
         let proof = verify_byte_buffer_multi(&fit, ALLOWED).unwrap();
         assert_eq!(proof.normal_paths(), 8);
+        let reference =
+            rable_semantics::byte_buffer_cfg::explore_closed_multi(&fit, 65_536).unwrap();
+        proof.check_reference_observations(&reference).unwrap();
         let grow = fixture(1, text);
         let proof = verify_byte_buffer_multi(&grow, ALLOWED).unwrap();
         assert_eq!(proof.normal_paths(), 9);
+        let reference =
+            rable_semantics::byte_buffer_cfg::explore_closed_multi(&grow, 65_536).unwrap();
+        proof.check_reference_observations(&reference).unwrap();
         // Falsifying the failure branch must be detected for growth.
         // The entirely same branch remains impossible when capacity fits.
         let mut wrong = grow;
@@ -215,12 +221,10 @@ fn empty_source_is_true_without_allocating_or_changing_capacity() {
                 block(drops, ret(99)),
             ],
         };
-        assert_eq!(
-            verify_byte_buffer_multi(&f, &[Some(V::U8(0))])
-                .unwrap()
-                .normal_paths(),
-            2
-        );
+        let proof = verify_byte_buffer_multi(&f, &[Some(V::U8(0))]).unwrap();
+        assert_eq!(proof.normal_paths(), 2);
+        let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+        proof.check_reference_observations(&reference).unwrap();
     }
 }
 
@@ -365,12 +369,10 @@ fn text_append_joins_complete_multibyte_scalars_and_retains_validity() {
             block(drops, ret(99)),
         ],
     };
-    assert_eq!(
-        verify_byte_buffer_multi(&f, ALLOWED)
-            .unwrap()
-            .normal_paths(),
-        5
-    );
+    let proof = verify_byte_buffer_multi(&f, ALLOWED).unwrap();
+    assert_eq!(proof.normal_paths(), 5);
+    let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+    proof.check_reference_observations(&reference).unwrap();
 }
 #[test]
 fn append_growth_sets_exact_capacity_not_a_geometric_reservation() {
@@ -416,10 +418,8 @@ fn append_growth_sets_exact_capacity_not_a_geometric_reservation() {
     // Three initial reservation-denial combinations, first append denied,
     // second append denied, and both appends accepted. A geometric growth
     // of capacity from 1 to 4 would incorrectly suppress the last fork.
-    assert_eq!(
-        verify_byte_buffer_multi(&f, ALLOWED)
-            .unwrap()
-            .normal_paths(),
-        6
-    );
+    let proof = verify_byte_buffer_multi(&f, ALLOWED).unwrap();
+    assert_eq!(proof.normal_paths(), 6);
+    let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+    proof.check_reference_observations(&reference).unwrap();
 }
