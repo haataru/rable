@@ -242,7 +242,7 @@ fn confirmed_shared_array_out_of_bounds_witness_uses_cells_not_pointer() {
 #[test]
 fn shared_parameter_length_is_linear_certifiable() {
     let p = mir(
-        "#[total] fn len(r:&[i64;20])->u64 ensures{result==20}{return (*r).len();} fn f(a:[i64;20])->u64 ensures{result==20}{return len(&a);}",
+        "#[total] fn array_length(r:&[i64;20])->u64 ensures{result==20}{return (*r).len();} fn f(a:[i64;20])->u64 ensures{result==20}{return array_length(&a);}",
     );
     let c = certify_linear(&p).expect("linear immutable array length contract");
     assert!(!c.certificates().is_empty());
