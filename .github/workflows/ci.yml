@@ -101,6 +101,14 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-byte-buffer-source.sh target/debug/rable
       - name: Verify native one-byte standard I/O source
         run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-stdio-source.sh target/debug/rable
+      - name: Validate decoded and native controlled standard I/O observations
+        run: |
+          target/debug/rable validate examples/stdio-byte/main.rb
+          target/debug/rable validate examples/workspace-command/main.rb
+      - name: Validate native mixed workspace command
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-workspace-command.sh target/debug/rable
+      - name: Validate consuming owner binding
+        run: target/debug/rable validate compiler/rable-mir/tests/fixtures/byte-buffer/moved-owner.rb
       - name: Validate standalone Linux byte I/O runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-byte-io.sh
       - name: Validate wide decimal parsing and formatting

@@ -3,7 +3,7 @@ fn main() -> u8 effects [Alloc]
 ensures { result == 42 || result == 0 }
 {
     let mut v: Vec<u8> = vec_empty::<u8>();
-    let reserved: bool = vec_try_reserve(&mut v, 4);
+    let reserved: bool = vec_try_reserve(&mut v, 1048576);
     let mut last: u8 = 0;
     if reserved {
         for i: u64 in 0..4 {

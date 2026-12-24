@@ -1,9 +1,13 @@
 //! CLI route for the deliberately closed, acyclic, allocation/stdio profile.
 //! Every native emission consumes the separate unforgeable admission token.
 use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
-use rable_logic::{ByteBufferError, VerifiedByteBuffer, verify_byte_buffer};
+use rable_logic::{
+    ByteBufferError, ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation,
+    VerifiedByteBuffer, verify_byte_buffer,
+};
 use rable_mir::byte_buffer::{Op, Operand};
 use rable_semantics::byte_buffer_cfg::explore_closed;
+use rable_semantics::{ElfStdioObservation, Stdin, StdioPolicy, Stdout, model_linux_stdio_elf};
 use std::{
     fs,
     path::Path,
@@ -148,6 +152,164 @@ fn return_bits(value: Option<Operand>) -> Option<u64> {
     }
 }
 
+/// Compare full exit arguments and the correlated read/write events, not just
+/// their projections. Each proof observation has the source result type.
+fn matches_stdio(proof: &ProofNormalObservation, model: &ElfStdioObservation) -> bool {
+    let bits = match proof.return_value {
+        ProofValue::Unit => 0,
+        ProofValue::Bool(v) => u64::from(v),
+        ProofValue::U8(v) => u64::from(v),
+        ProofValue::U64(v) => v,
+    };
+    let read = model.stdin.map(|r| match r {
+        Stdin::Byte(b) => ProofReadOutcome::Byte(b),
+        Stdin::Eof => ProofReadOutcome::Eof,
+        Stdin::Error => ProofReadOutcome::Error,
+    });
+    let write = model.stdout.map(|w| ProofWriteObservation {
+        byte: w.byte,
+        success: w.outcome == Stdout::Success,
+    });
+    bits == model.elf.exit_arg && proof.read == read && proof.write == write
+}
+
+/// The validator supplies its own private file descriptors: no user stream is
+/// consumed or modified and the model itself never performs host I/O.
+fn native_stdio_case(
+    exe: &Path,
+    dir: &Path,
+    input: Stdin,
+    output: Stdout,
+) -> Result<(u8, Vec<u8>), String> {
+    let preparation = || -> std::io::Result<(fs::File, fs::File, std::path::PathBuf)> {
+        let in_path = dir.join("input");
+        let out_path = dir.join("output");
+        let bytes = match input {
+            Stdin::Byte(b) => vec![b],
+            _ => vec![],
+        };
+        fs::write(&in_path, bytes)?;
+        fs::write(&out_path, [])?;
+        let stdin = match input {
+            Stdin::Error => fs::OpenOptions::new().write(true).open(in_path)?,
+            _ => fs::File::open(in_path)?,
+        };
+        let stdout = match output {
+            Stdout::Success => fs::OpenOptions::new().write(true).open(&out_path)?,
+            Stdout::Error => fs::File::open(&out_path)?,
+        };
+        Ok((stdin, stdout, out_path))
+    };
+    let (stdin, stdout, path) =
+        preparation().map_err(|e| format!("preparing controlled standard I/O: {e}"))?;
+    let mut child = Command::new(exe)
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("starting controlled native case: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status
+                    .code()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or_else(|| {
+                        format!("controlled native case terminated abnormally ({status})")
+                    })?;
+                if fs::metadata(&path)
+                    .map_err(|e| format!("reading controlled output metadata: {e}"))?
+                    .len()
+                    > 1
+                {
+                    return Err("native standard I/O output exceeded the one-byte profile".into());
+                }
+                let bytes =
+                    fs::read(&path).map_err(|e| format!("reading controlled output: {e}"))?;
+                return Ok((code, bytes));
+            }
+            Ok(None) if start.elapsed() < NATIVE_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "controlled native case did not complete: {other:?}"
+                ));
+            }
+        }
+    }
+}
+
+fn validate_stdio(proof: &VerifiedByteBuffer, exe: &Path, dir: &Path) -> Result<u8, String> {
+    let has_owner = proof
+        .function()
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|op| matches!(op, Op::Empty { .. }));
+    let binary = fs::read(exe).map_err(|e| format!("reading emitted ELF: {e}"))?;
+    let limits: &[Option<u64>] = if has_owner {
+        &[Some(0), Some(1024 * 1024)]
+    } else {
+        &[None]
+    };
+    let mut inputs: Vec<_> = (0..=255).map(Stdin::Byte).collect();
+    inputs.extend([Stdin::Eof, Stdin::Error]);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut model_count = 0;
+    let mut native_count = 0;
+    let proved = proof.observed_normal_observations();
+    for input in inputs {
+        for output in [Stdout::Success, Stdout::Error] {
+            let mut candidates = Vec::new();
+            for &limit in limits {
+                let policy = StdioPolicy {
+                    stdin: input,
+                    stdout: output,
+                    allow_mmap_at_most: limit,
+                };
+                let observation =
+                    model_linux_stdio_elf(&binary, 5_000_000, policy).map_err(|e| {
+                        format!("decoded ELF standard I/O policy {policy:?} inconclusive: {e}")
+                    })?;
+                let index = proved.iter().position(|p| matches_stdio(p, &observation))
+                    .ok_or_else(|| format!("decoded policy {policy:?} produced observation outside proof/reference relation: {observation:?}"))?;
+                seen.insert(index);
+                candidates.push((
+                    observation.elf.exit,
+                    observation.stdout_byte().into_iter().collect::<Vec<_>>(),
+                ));
+                model_count += 1;
+            }
+            let native = native_stdio_case(exe, dir, input, output)?;
+            if !candidates.contains(&native) {
+                return Err(format!(
+                    "controlled native I/O {input:?}/{output:?} has {native:?}, not observed in the decoded policies: {candidates:?}"
+                ));
+            }
+            native_count += 1;
+        }
+    }
+    if !has_owner && seen.len() != proved.len() {
+        return Err("decoded standard I/O relation omits proof/reference observations".into());
+    }
+    eprintln!(
+        "Decoded {model_count} deterministic I/O policies matched the correlated proof/reference relation; {native_count} controlled native exit/output observations matched decoded policies"
+    );
+    if has_owner {
+        eprintln!(
+            "Mixed allocation outcomes beyond the two deterministic limits are not covered by the decoded policies."
+        );
+    }
+    eprintln!(
+        "Ordinary controlled cases only; no claim about arbitrary host I/O, signals, or termination."
+    );
+    Ok(0)
+}
+
 fn run(proof: &VerifiedByteBuffer, validate: bool) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("byte-buffer native run requires Linux x86-64".into());
@@ -158,12 +320,12 @@ fn run(proof: &VerifiedByteBuffer, validate: bool) -> Result<u8, String> {
         .iter()
         .flat_map(|block| &block.ops)
         .any(|op| matches!(op, Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. }));
-    if validate && uses_io {
-        return Err("decoded ELF validation of stdio effects is unsupported: it needs a modeled external input/output environment".into());
-    }
     let tmp = tempfile::tempdir().map_err(|e| format!("temporary directory: {e}"))?;
     let exe = tmp.path().join("program");
     rable_codegen::emit_byte_buffer_elf(proof, &exe).map_err(|e| format!("codegen: {e}"))?;
+    if validate && uses_io {
+        return validate_stdio(proof, &exe, tmp.path());
+    }
     let mut modeled = Vec::new();
     if validate {
         let bytes = fs::read(&exe).map_err(|e| format!("reading emitted ELF: {e}"))?;

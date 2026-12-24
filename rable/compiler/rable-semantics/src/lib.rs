@@ -6,7 +6,10 @@ pub mod memory_model;
 mod observation;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
-pub use rable_x86_model::{ElfObservation, model_linux_byte_buffer_elf, model_linux_elf};
+pub use rable_x86_model::{
+    ElfObservation, ElfStdioObservation, Stdin, StdioPolicy, Stdout, model_linux_byte_buffer_elf,
+    model_linux_elf, model_linux_stdio_elf,
+};
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;

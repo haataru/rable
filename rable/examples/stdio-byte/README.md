@@ -26,3 +26,5 @@ contains the byte-I/O runtime but no heap runtime symbols, and checks
 that CLI run preserves stream routing. Negative fixtures must be
 rejected before generating any executable. These are native observations
 under bounded test conditions, not a proof of all host behavior.
+
+`rable validate examples/stdio-byte/main.rb` additionally compares the decoded ELF's full return and correlated I/O events against the proof/reference relation for all 516 deterministic policies, and checks native exit/output with private controlled descriptors. No actual user input is consumed. This does not establish a general theorem about host I/O or termination.
