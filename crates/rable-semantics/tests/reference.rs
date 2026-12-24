@@ -1175,10 +1175,17 @@ fn malformed_record_projection_and_annotation_cannot_type_confuse() {
     );
     let mut bad = record_copy_fixture();
     bad.functions[1].locals[0].ty = reading_ty("Unrelated");
-    // update typed argument annotation consistently with caller but not callee
+    // Update every caller-side use consistently; the call's declared
+    // argument type must still disagree with the actual callee signature.
     if let Statement::Call { args, .. } = &mut bad.functions[1].blocks[0].statements[0] {
         args[0].ty = reading_ty("Unrelated");
     }
+    bad.functions[1].blocks[0].terminator = Terminator::Return(op(
+        Ty::U32,
+        BinOp::Add,
+        e(Ty::U32, E::Local(1)),
+        reading_field(&reading_ty("Unrelated"), E::Local(0), 1),
+    ));
     trapped(
         execute(&bad, "run", &[reading_value("Unrelated", 17, true)], 1000),
         "call argument type mismatch",
@@ -1197,9 +1204,11 @@ fn malformed_record_layouts_and_record_result_abi_fail_closed() {
             name: "Dup".into(),
             fields: vec![("same".into(), Ty::I8), ("same".into(), Ty::U8)],
         },
+        // A recursive nominal-by-value identity is invalid even if
+        // hand-built as a finite, contradictory nested type tree.
         Ty::Record {
-            name: "Nested".into(),
-            fields: vec![("nested".into(), good.clone())],
+            name: "Reading".into(),
+            fields: vec![("recursive".into(), good.clone())],
         },
         Ty::Record {
             name: "ArrayField".into(),
