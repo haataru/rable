@@ -197,7 +197,7 @@ fn unsupported_forms_fail_closed() {
     fail("struct Node {x:[[i64;1];2]}", "record fields");
     fail("enum E{A([[i64;2];2]),B}", "payload-bearing");
     fail("fn g<T>(x:Unknown){}", "unknown nominal type");
-    fail("fn f(x:&i64){}", "references");
+    fail("fn f(x:&i64){}", "#[total]");
 }
 
 #[test]

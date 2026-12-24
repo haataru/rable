@@ -53,13 +53,34 @@ pub(super) fn slice_reference(t: &ast::Type) -> Option<Ty> {
     Some(r)
 }
 
+/// The source scalar reference is not interchangeable with an array
+/// reference. Only its private MIR representation is a one-element cell.
+pub(super) fn scalar_referent(t: &ast::Type) -> Option<Ty> {
+    let ast::Type::Ref { inner, .. } = t else {
+        return None;
+    };
+    scalar(inner)
+}
+
+fn scalar_cell_reference(t: &ast::Type) -> Option<Ty> {
+    let ast::Type::Ref { mutable, .. } = t else {
+        return None;
+    };
+    Some(Ty::Ref {
+        mutable: *mutable,
+        inner: Box::new(Ty::Array(Box::new(scalar_referent(t)?), 1)),
+    })
+}
+
 pub(super) fn reference_type(t: &ast::Type) -> Option<Ty> {
-    array_reference(t).or_else(|| slice_reference(t))
+    scalar_cell_reference(t)
+        .or_else(|| array_reference(t))
+        .or_else(|| slice_reference(t))
 }
 
 /// Returns the admitted parameter type and its exact flattened ABI width.
 fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
-    if let Some(t) = array_reference(ty) {
+    if let Some(t) = scalar_cell_reference(ty).or_else(|| array_reference(ty)) {
         return Some((t, 1));
     }
     if let Some(t) = slice_reference(ty) {
@@ -126,7 +147,7 @@ pub(super) fn parameters(
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a bounded owned record or sum, a scalar array with length <= {MAX_ARRAY_ELEMENTS} or a bounded owned record array, a shared/exclusive scalar-array reference of length <= 256, or a shared/exclusive scalar-slice reference",
+            "callee parameter '{}' must be scalar integer, bool or enum, a scalar reference, a bounded owned record or sum, a scalar array with length <= {MAX_ARRAY_ELEMENTS} or a bounded owned record array, a shared/exclusive scalar-array reference of length <= 256, or a shared/exclusive scalar-slice reference",
             p.name
         )))?;
         words+=width;
@@ -187,14 +208,20 @@ impl Builder<'_> {
         }
         let params = parameters(f, &ret, self.nominals, span)?;
         let marker = self.call_loans.len();
+        let mut writebacks = Vec::new();
         // Keep earlier reference actuals reserved while evaluating later
         // values, including any nested calls in those expressions. Every
         // ordinary actual is independently materialized before the next.
         let values = (|| {
             let mut values = Vec::with_capacity(args.len());
-            for (arg, t) in args.iter().zip(params) {
+            for ((arg, t), param) in args.iter().zip(params).zip(&f.params) {
                 if t.borrowed_array().is_some() || t.borrowed_slice().is_some() {
-                    values.push(self.reference_argument(arg, &t)?);
+                    values.push(self.reference_argument(
+                        arg,
+                        &t,
+                        scalar_referent(&param.ty),
+                        &mut writebacks,
+                    )?);
                 } else {
                     let v = self.expr(arg, Some(&t), mode)?;
                     values.push(self.materialize(v));
@@ -214,6 +241,15 @@ impl Builder<'_> {
             function: name.to_owned(),
             args: values,
         });
+        // Commit exclusive scalar outputs before the next source expression.
+        // Multiple writebacks have distinct source owners by reservation.
+        for (owner, cell) in writebacks {
+            let value = Self::cell_element(self.local(cell));
+            self.emit(Statement::Assign {
+                place: Place::Local(owner),
+                value,
+            });
+        }
         self.call_loans.truncate(marker);
         Ok(self.local(dest))
     }

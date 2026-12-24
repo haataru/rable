@@ -538,6 +538,30 @@ target/debug/rable build-object examples/shared-refs/freestanding/entry.rb --ent
 
 The [shared-reference examples](../examples/shared-refs) test direct and lexical shared borrows, forwarding, same-owner aliasing, a 20-element referenced array, an empty array, and an independent aggregate copy returned by a helper. Bounds and false contracts can report exact referent inputs such as `r[0]=7, i=4`. This remains a restricted internal borrowing model rather than a full lifetime system or proof of arbitrary external memory.
 
+### Nonescaping scalar reference parameters
+
+An explicitly total helper may accept `&T` or `&mut T` for a fixed-width
+integer or bool. Use `*p` to read, `*p = value;` to write through an exclusive
+reference, and `old(*p)` in a postcondition for the pointee's entry value.
+A caller can borrow a whole scalar local, use its matching lexical loan, or
+forward a reference parameter with the exact same element type and mutability.
+No reference can escape as a return value, field or exported C parameter.
+
+Arguments evaluate left-to-right. A borrow reserves its original place while
+later arguments are evaluated. Shared borrows may coexist; an exclusive borrow
+conflicts with reading or borrowing that place again. By-value arguments evaluated
+before a later mutation keep their earlier values. Exclusive effects are visible
+when the call returns, before the next expression is evaluated. A scalar
+reference and a reference to a one-element array are *different* source types.
+
+Internally a scalar reference uses the checked one-element array reference ABI.
+Only the frontend knows the source distinction. Forwarding passes the same cell;
+for a local, the caller snapshots a cell and writes an exclusive result back on
+normal return. There is no observable address, pointer arithmetic, heap reference,
+unwinding or external pointer interface here. This reuses the bounded array
+MIR, verification and execution machinery; it is not a proof of correctness
+for the frontend translation. [Executable examples](../examples/scalar-reference-calls).
+
 ### Exclusive fixed-array helper references and write effects
 
 Verified internal total helpers may also take an exclusive `&mut [T; N]` parameter and update the underlying owned array. The reference binding itself cannot be reassigned or returned. Its referent may be written using `(*r)[i] = value` when the index is proved safe.

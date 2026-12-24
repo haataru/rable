@@ -272,6 +272,8 @@ struct Builder<'a> {
     current: Option<BlockId>,
     next_check: CheckId,
     call_loans: Vec<(LocalId, bool)>,
+    // Source scalar reference parameters, distinct from source &[T;1].
+    scalar_ref_params: BTreeSet<LocalId>,
     // Compiler-controlled mutable counters, read-only via source bindings.
     range_indices: BTreeSet<LocalId>,
     loop_targets: Vec<LoopTarget>,
@@ -332,7 +334,7 @@ impl<'a> Builder<'a> {
                 if matches!(p.ty, ast::Type::Ref { .. }) && calls::reference_type(&p.ty).is_none() {
                     return Err(error(
                         p.span,
-                        "only shared or exclusive references to fixed scalar arrays of length 0..=256, or shared/exclusive scalar slices are supported as parameters",
+                        "only shared or exclusive references to scalars, fixed scalar arrays of length 0..=256, or shared/exclusive scalar slices are supported as parameters",
                     ));
                 }
             }
@@ -345,7 +347,7 @@ impl<'a> Builder<'a> {
             if !src.total {
                 return Err(error(
                     src.span,
-                    "functions with array reference parameters must be explicitly #[total]",
+                    "functions with reference parameters must be explicitly #[total]",
                 ));
             }
             if calls::result_type(&src.ret, nominals).is_none() {
@@ -375,6 +377,7 @@ impl<'a> Builder<'a> {
             current: Some(0),
             next_check: 0,
             call_loans: vec![],
+            scalar_ref_params: BTreeSet::new(),
             range_indices: BTreeSet::new(),
             loop_targets: vec![],
         };
@@ -394,6 +397,9 @@ impl<'a> Builder<'a> {
                 ));
             }
             let id = b.declare(&p.name, t, p.mutable, p.span)?;
+            if calls::scalar_referent(&p.ty).is_some() {
+                b.scalar_ref_params.insert(id);
+            }
             b.f.params.push(id);
         }
         b.f.requires = b.formulas(&src.requires, Mode::Requires)?;
