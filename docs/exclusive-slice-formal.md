@@ -53,7 +53,7 @@ cases require bounds and cap refutations, a refuted stale-old contract,
 and rejection of reserved-owner mutation, overlapping owner loans and
 implicit exclusive-to-shared conversion.
 
-The standalone `--lean-only` check passes before compiler integration.
-The syntax crate parses all eleven source fixtures. The full source
-verification and native execution check remains pending integration
-of the MIR, logic and runtime changes.
+The full integrated check passes: 27 Lean theorems, five verified native
+and decoded-ELF fixtures, and six expected rejections. The additional
+page-buffer and full-capacity integration fixtures prove exact frame
+contracts using bounded quantifier translation with a symbolic fallback.
