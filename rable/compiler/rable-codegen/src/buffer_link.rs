@@ -82,13 +82,30 @@ pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
     compile_support_object(RUNTIME_SOURCE, &FUNCTIONS.map(|(name, _)| name).into())
 }
 
+pub(super) const UTF8_FUNCTION: (&str, usize) = ("rable_buffer_utf8_valid", 1);
+
+pub(super) fn compile_utf8_runtime() -> Result<Vec<u8>, String> {
+    let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
+    exports.insert(UTF8_FUNCTION.0);
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, true)
+}
+
 pub(super) fn compile_support_object(
     source: &str,
     exports: &BTreeSet<&str>,
 ) -> Result<Vec<u8>, String> {
+    compile_support_object_configured(source, exports, false)
+}
+
+fn compile_support_object_configured(
+    source: &str,
+    exports: &BTreeSet<&str>,
+    utf8: bool,
+) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), source).map_err(|e| e.to_string())?;
-    run(Command::new("rustc").current_dir(tmp.path()).args([
+    let mut compiler = Command::new("rustc");
+    compiler.current_dir(tmp.path()).args([
         "--edition",
         "2024",
         "--target",
@@ -104,10 +121,12 @@ pub(super) fn compile_support_object(
         "relocation-model=static",
         "-D",
         "warnings",
-        "runtime.rs",
-        "-o",
-        "runtime.o",
-    ]))?;
+    ]);
+    if utf8 {
+        // Only a compiler-owned operation selects this fixed configuration.
+        compiler.args(["--cfg", "rable_buffer_utf8"]);
+    }
+    run(compiler.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
     validate_object(&bytes, &BTreeSet::new(), exports)?;
     Ok(bytes)

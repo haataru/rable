@@ -28,13 +28,6 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
-    if f.blocks
-        .iter()
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op, Op::Utf8Valid { .. }))
-    {
-        return Err("unsupported staged UTF-8 operation".into());
-    }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
     byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
@@ -83,11 +76,14 @@ const CAP: usize = 6;
 const RELEASE: usize = 7;
 const READ_STDIN: usize = 8;
 const WRITE_STDOUT: usize = 9;
-const FUNCTION_COUNT: usize = 10;
+const UTF8: usize = 10;
+const FUNCTION_COUNT: usize = 11;
 
 fn runtime_function(id: usize) -> (&'static str, usize) {
     if id < READ_STDIN {
         buffer_link::FUNCTIONS[id]
+    } else if id == UTF8 {
+        buffer_link::UTF8_FUNCTION
     } else {
         io_link::IO_FUNCTIONS[id - READ_STDIN]
     }
@@ -101,9 +97,7 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::ReserveTo { .. } => &[NEW, GROW, CAP][..],
                 Op::Push { .. } => &[PUSH],
                 Op::Len { .. } => &[LEN],
-                Op::Utf8Valid { .. } => {
-                    unreachable!("staged UTF-8 operation rejected before emission")
-                }
+                Op::Utf8Valid { .. } => &[UTF8],
                 Op::At { .. } => &[READ],
                 Op::Drop { .. } => &[RELEASE],
                 Op::ReadStdinByte { .. } => &[READ_STDIN],
@@ -328,7 +322,26 @@ impl Lower<'_, '_> {
                     },
                 );
             }
-            Op::Utf8Valid { .. } => unreachable!("staged UTF-8 operation rejected before emission"),
+            Op::Utf8Valid { owner, dest } => {
+                let token = self.get(owner);
+                let empty = self.eq(token, 0);
+                // The logical source sentinel denotes a live empty owner,
+                // but is not a token the native table can resolve.
+                self.either(
+                    empty,
+                    |s| s.constant(dest, 1),
+                    |s| {
+                        let result = s.call(UTF8, &[token]);
+                        // Native validity is canonical 0/1; -1 is an invalid
+                        // token and must not become an ordinary false result.
+                        let known =
+                            s.b.ins()
+                                .icmp_imm(IntCC::UnsignedLessThanOrEqual, result, 1);
+                        s.require(known);
+                        s.put(dest, result);
+                    },
+                );
+            }
             Op::At { owner, index, dest } => {
                 let token = self.get(owner);
                 let index = self.value(index);
@@ -358,7 +371,7 @@ impl Lower<'_, '_> {
     }
 }
 
-fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool), String> {
+fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool, bool), String> {
     let order = order(f)?;
     let needed = imports(f, &order);
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -444,21 +457,28 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool), String> {
         return Err("byte-buffer frame exceeds native budget".into());
     }
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
-    let needs_runtime = needed.iter().any(|&i| i < READ_STDIN);
-    let needs_io = needed.iter().any(|&i| i >= READ_STDIN);
+    let needs_utf8 = needed.contains(&UTF8);
+    let needs_runtime = needs_utf8 || needed.iter().any(|&i| i < READ_STDIN);
+    let needs_io = needed
+        .iter()
+        .any(|&i| (READ_STDIN..=WRITE_STDOUT).contains(&i));
     let names = needed.into_iter().map(|i| runtime_function(i).0).collect();
     buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
-    Ok((bytes, needs_runtime, needs_io))
+    Ok((bytes, needs_runtime, needs_io, needs_utf8))
 }
 
 pub(super) fn emit(
     verified: &rable_logic::VerifiedByteBuffer,
     output: &Path,
 ) -> Result<(), String> {
-    let (caller, needs_runtime, needs_io) = object(verified.function())?;
-    let runtime = needs_runtime
-        .then(buffer_link::compile_runtime)
-        .transpose()?;
+    let (caller, needs_runtime, needs_io, needs_utf8) = object(verified.function())?;
+    let runtime = if needs_utf8 {
+        Some(buffer_link::compile_utf8_runtime()?)
+    } else if needs_runtime {
+        Some(buffer_link::compile_runtime()?)
+    } else {
+        None
+    };
     let io = needs_io.then(io_link::compile_runtime).transpose()?;
     link_parts(&caller, runtime.as_deref(), io.as_deref(), output)
 }
@@ -718,7 +738,8 @@ mod tests {
         };
         let allowed = [0, 1, 2, 3].map(|v| Some(Operand::U8(v)));
         let verified = rable_logic::verify_byte_buffer(&f, &allowed).unwrap();
-        let (_, runtime, io) = object(&f).unwrap();
+        let (_, runtime, io, utf8) = object(&f).unwrap();
+        assert!(!utf8);
         assert!(!runtime && io);
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("admitted-io");
@@ -824,7 +845,8 @@ mod tests {
         };
         let allowed = [0, 1, 2].map(|v| Some(Operand::U8(v)));
         let verified = rable_logic::verify_byte_buffer(&f, &allowed).unwrap();
-        let (_, runtime, io) = object(&f).unwrap();
+        let (_, runtime, io, utf8) = object(&f).unwrap();
+        assert!(!utf8);
         assert!(runtime && io);
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("mixed");
@@ -1100,7 +1122,8 @@ mod tests {
                 exit: Exit::Return(Some(Operand::Bool(true))),
             }],
         };
-        let (_, runtime, io) = object(&f).unwrap();
+        let (_, runtime, io, utf8) = object(&f).unwrap();
+        assert!(!utf8);
         assert!(!runtime && !io);
         let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::Bool(true))]).unwrap();
         let temp = tempfile::tempdir().unwrap();

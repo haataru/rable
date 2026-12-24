@@ -28,10 +28,13 @@ prefix is borrowed as a slice only under the existing runtime's private
 mapping, initializedness and serialized-entry invariants; no pointer
 escapes the native boundary.
 
-This observation is **not admitted by the compiler or exposed in Rable
-source**. It is included only by the explicit standalone Rust build
-option `--cfg rable_buffer_utf8`; the ordinary runtime retains exactly
-the previous eight exports. The bulk-operation opt-in is separate.
+The distinct closed byte-buffer proof admission path supports this observation
+as `vec_utf8_valid(&v)`. The emitter selects the private Rust configuration
+`--cfg rable_buffer_utf8` only when a reachable admitted operation needs it;
+otherwise the runtime retains exactly the previous eight exports. The
+source sentinel is handled before native invocation (it is valid empty text),
+and any native status other than 0 or 1 traps rather than manufacturing an
+ordinary boolean result. The bulk-operation opt-in is separate.
 
 ## Real native differential test
 
@@ -56,3 +59,18 @@ and invalid appended continuation bytes. The base and opt-in static
 runtime objects must have precisely their respective export sets and
 no undefined symbols. Native tests exercise the implementation, not a
 general proof of its equivalence or source admission.
+
+The source-driven code generator acceptance test verifies the source contract,
+emits its static ELF and compares actual process exits for empty text, valid
+two-/four-byte encodings, truncated/overlong/surrogate prefixes, and actual
+allocation denial under Linux RLIMIT_AS 512 KiB. It also checks that a
+previous ordinary four-owner heap example does not link the UTF-8 symbol:
+
+```sh
+cd rable
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test initialized_utf8_native
+```
+
+These native observations alone are not translation validation for the
+new scanner. Decoded machine validation requires independent support for the
+actual emitted runtime instructions and must reject unsupported execution.
