@@ -82,7 +82,7 @@ pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFa
         .program
         .functions
         .iter()
-        .any(|f| f.effects.contains(&rable_syntax::Effect::Alloc))
+        .any(|f| !f.effects.is_empty())
     {
         return None;
     }

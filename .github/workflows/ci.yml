@@ -99,6 +99,10 @@ jobs:
         run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
       - name: Verify and execute the closed owned byte-buffer source profile
         run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-byte-buffer-source.sh target/debug/rable
+      - name: Verify native one-byte standard I/O source
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-stdio-source.sh target/debug/rable
+      - name: Validate standalone Linux byte I/O runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-byte-io.sh
       - name: Validate wide decimal parsing and formatting
         run: bash ../src/scripts/check-stdlib-wide-decimal.sh target/debug/rable
       - name: Validate source library text functions

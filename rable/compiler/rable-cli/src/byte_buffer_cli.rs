@@ -1,8 +1,8 @@
-//! CLI route for the deliberately closed, acyclic, allocation-only profile.
+//! CLI route for the deliberately closed, acyclic, allocation/stdio profile.
 //! Every native emission consumes the separate unforgeable admission token.
 use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
 use rable_logic::{ByteBufferError, VerifiedByteBuffer, verify_byte_buffer};
-use rable_mir::byte_buffer::Operand;
+use rable_mir::byte_buffer::{Op, Operand};
 use rable_semantics::byte_buffer_cfg::{Value, explore_closed};
 use std::{
     fs,
@@ -68,8 +68,7 @@ impl Failure {
 }
 
 fn verify_json(path: &Path, result: &Result<VerifiedByteBuffer, Failure>) -> String {
-    let mut out =
-        String::from("{\"schema_version\":1,\"profile\":\"closed-byte-buffer\",\"file\":");
+    let mut out = String::from("{\"schema_version\":1,\"profile\":\"closed-effect-cfg\",\"file\":");
     report_json::quoted(&mut out, &path.to_string_lossy());
     out.push_str(",\"status\":");
     report_json::quoted(
@@ -89,7 +88,7 @@ fn verify_json(path: &Path, result: &Result<VerifiedByteBuffer, Failure>) -> Str
     );
     let description = match result {
         Ok(proof) => format!(
-            "closed typed byte-buffer CFG: every modeled ordinary allocation outcome meets the return contract; observed returns {:?}",
+            "closed typed effect CFG: every modeled ordinary allocation and I/O outcome meets the return contract; observed returns {:?}",
             proof.observed_returns()
         ),
         Err(e) => e.describe(),
@@ -171,6 +170,15 @@ fn run(proof: &VerifiedByteBuffer, validate: bool) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("byte-buffer native run requires Linux x86-64".into());
     }
+    let uses_io = proof
+        .function()
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .any(|op| matches!(op, Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. }));
+    if validate && uses_io {
+        return Err("decoded ELF validation of stdio effects is unsupported: it needs a modeled external input/output environment".into());
+    }
     let tmp = tempfile::tempdir().map_err(|e| format!("temporary directory: {e}"))?;
     let exe = tmp.path().join("program");
     rable_codegen::emit_byte_buffer_elf(proof, &exe).map_err(|e| format!("codegen: {e}"))?;
@@ -201,9 +209,21 @@ fn run(proof: &VerifiedByteBuffer, validate: bool) -> Result<u8, String> {
         }
     }
     let mut child = Command::new(&exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdin(if uses_io {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .stdout(if uses_io {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .stderr(if uses_io {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .map_err(|e| format!("cannot run generated ELF: {e}"))?;
     let start = Instant::now();
@@ -270,9 +290,7 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
             }
         };
         if matches!(&i.action, Action::Verify { vcs: Some(_), .. }) {
-            return Err(
-                "SMT query export is unsupported for the closed byte-buffer profile".into(),
-            );
+            return Err("SMT query export is unsupported for the closed effect profile".into());
         }
         let checked = checked(source);
         if matches!(&i.action, Action::Verify { json: true, .. }) {
@@ -284,7 +302,7 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
         match &i.action {
             Action::Verify { .. } => {
                 println!(
-                    "verified {}: closed byte-buffer profile; modeled ordinary returns {:?}",
+                    "verified {}: closed effect profile; modeled ordinary returns {:?}",
                     i.input.display(),
                     proof.observed_returns()
                 );
