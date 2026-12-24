@@ -51,6 +51,8 @@ fn conversion_without_a_prior_query_proves_exact_prefix_on_each_path() {
         let f = convert(seq);
         let token = verify_byte_buffer(&f, OK).unwrap();
         assert_eq!(token.normal_paths(), 2);
+        let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+        token.check_reference_observations(&reference).unwrap();
     }
     for seq in [
         &[0x80][..],
@@ -113,6 +115,8 @@ fn conditional_conversion_is_admitted_only_for_its_feasible_valid_branch() {
     let proof = verify_byte_buffer(&f, &allowed).unwrap();
     assert_eq!(proof.normal_paths(), 2);
     assert_eq!(proof.observed_returns().len(), 2);
+    let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+    proof.check_reference_observations(&reference).unwrap();
     // Taking the false UTF-8 branch into conversion must refute it.
     f.blocks[2].ops.insert(0, Op::IntoText { owner: 0 });
     assert!(matches!(
@@ -240,6 +244,8 @@ fn two_owners_and_roundtrip_keep_exact_identity_bytes_capacity_and_peers() {
     };
     let proof = verify_byte_buffer_multi(&f, OK).unwrap();
     assert_eq!(proof.normal_paths(), 4);
+    let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+    proof.check_reference_observations(&reference).unwrap();
     // Replacing roundtrip ASCII by invalid continuation makes the next
     // conversion fail exactly on successful reserve of owner 0.
     f.blocks[3].ops[1] = push(0, 0x80, 4);
@@ -289,4 +295,21 @@ fn incompatible_text_byte_join_is_structurally_rejected() {
         ],
     };
     assert!(matches!(verify_byte_buffer(&f, OK), Err(E::Structural(_))));
+}
+#[test]
+fn independent_partial_observation_of_empty_denial_does_not_hide_invalid_retag() {
+    use rable_semantics::byte_buffer_cfg::{Fault, Stop, explore_closed_multi};
+    let f = convert(&[0xed, 0xa0, 0x80]);
+    assert!(matches!(
+        verify_byte_buffer(&f, OK),
+        Err(E::InvalidUtf8 { owner: 0, .. })
+    ));
+    let report = explore_closed_multi(&f, 65_536).unwrap();
+    assert_eq!(report.normal_paths(), 1);
+    assert_eq!(report.complete_normal_observations(), None);
+    assert_eq!(report.stopped().len(), 1);
+    assert_eq!(
+        report.stopped()[0].reason,
+        Stop::Fault(Fault::Memory(rable_semantics::byte_vec::Fault::InvalidUtf8))
+    );
 }
