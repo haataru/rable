@@ -30,6 +30,11 @@ fn no_cycles(f: &BufferFunction) {
                 else_block,
                 ..
             } => succ[id].extend([then_block, else_block]),
+            Exit::TryIntoText {
+                ok_block,
+                err_block,
+                ..
+            } => succ[id].extend([ok_block, err_block]),
             Exit::Return(_) => (),
         }
         for &to in &succ[id] {

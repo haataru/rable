@@ -380,8 +380,144 @@ impl Builder {
         Ok(())
     }
 
+    fn result_args(args: &[Type]) -> bool {
+        args == &[
+            Type::Named("String".into(), vec![]),
+            Type::Named("Vec".into(), vec![Type::U8]),
+        ]
+    }
+
+    fn try_owner(&mut self, expr: &Expr) -> Result<LocalId> {
+        let ExprKind::Call(name, args) = &expr.kind else {
+            return Err(error(
+                expr.span,
+                "expected direct string_try_from_utf8(owner)",
+            ));
+        };
+        let [source] = args.as_slice() else {
+            return Err(error(expr.span, "expected string_try_from_utf8(owner)"));
+        };
+        if name != "string_try_from_utf8" {
+            return Err(error(expr.span, "expected string_try_from_utf8(owner)"));
+        }
+        if self.loop_depth != 0 {
+            return Err(error(
+                expr.span,
+                "owning Result inside effect ranges is unsupported",
+            ));
+        }
+        Ok(self
+            .consume_name(source, Availability::Moved, OwnerKind::Bytes)?
+            .id)
+    }
+
+    fn payload_body(&mut self, arm: &ast::MatchArm, owner: LocalId, kind: OwnerKind) -> Result<()> {
+        if self.scopes.len() >= MAX_SCOPE_DEPTH {
+            return Err(error(arm.span, "byte-buffer scope limit exceeded"));
+        }
+        self.scopes.push(BTreeMap::from([(
+            arm.bindings[0].clone(),
+            Binding {
+                id: owner,
+                ty: LocalType::Owner,
+                mutable: false,
+                availability: Availability::Available,
+                kind: Some(kind),
+            },
+        )]));
+        self.body(&arm.body)?;
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn join_arms(
+        &mut self,
+        then_end: Option<BlockId>,
+        then_scopes: Vec<BTreeMap<String, Binding>>,
+        else_end: Option<BlockId>,
+        span: Span,
+    ) {
+        if else_end.is_none() {
+            self.scopes = then_scopes;
+        } else if then_end.is_some() {
+            for (left, right) in then_scopes.iter().zip(&mut self.scopes) {
+                for (name, binding) in right {
+                    let old = left.get(name).expect("same outer lexical scope");
+                    if old.availability != binding.availability {
+                        binding.availability = Availability::Conditional;
+                    }
+                }
+            }
+        }
+        if then_end.is_some() || else_end.is_some() {
+            let join = self.block();
+            for end in [then_end, else_end].into_iter().flatten() {
+                self.at = Some(end);
+                self.terminate(Exit::Goto(join), span);
+            }
+            self.at = Some(join);
+        }
+    }
+
+    fn owning_match(&mut self, owner: LocalId, arms: &[ast::MatchArm], span: Span) -> Result<()> {
+        if arms.len() != 2 {
+            return Err(error(
+                span,
+                "owning Result requires exhaustive Ok and Err arms",
+            ));
+        }
+        let mut ok = None;
+        let mut err = None;
+        for arm in arms {
+            if arm.enum_name != "Result"
+                || !Self::result_args(&arm.type_args)
+                || arm.bindings.len() != 1
+            {
+                return Err(error(
+                    arm.span,
+                    "expected exact Result<String, Vec<u8>> variant with one payload binder",
+                ));
+            }
+            let target = match arm.variant.as_str() {
+                "Ok" => &mut ok,
+                "Err" => &mut err,
+                _ => return Err(error(arm.span, "expected Ok or Err variant")),
+            };
+            if target.replace(arm).is_some() {
+                return Err(error(arm.span, "duplicate owning Result match arm"));
+            }
+        }
+        let (Some(ok), Some(err)) = (ok, err) else {
+            return Err(error(
+                span,
+                "owning Result requires exhaustive Ok and Err arms",
+            ));
+        };
+        let ok_block = self.block();
+        let err_block = self.block();
+        self.terminate(
+            Exit::TryIntoText {
+                owner,
+                ok_block,
+                err_block,
+            },
+            span,
+        );
+        let incoming_scopes = self.scopes.clone();
+        self.at = Some(ok_block);
+        self.payload_body(ok, owner, OwnerKind::Text)?;
+        let ok_end = self.at;
+        let ok_scopes = std::mem::replace(&mut self.scopes, incoming_scopes);
+        self.at = Some(err_block);
+        self.payload_body(err, owner, OwnerKind::Bytes)?;
+        let err_end = self.at;
+        self.join_arms(ok_end, ok_scopes, err_end, span);
+        Ok(())
+    }
+
     fn body(&mut self, stmts: &[Stmt]) -> Result<()> {
-        for stmt in stmts {
+        let mut iter = stmts.iter();
+        while let Some(stmt) = iter.next() {
             if self.at.is_none() {
                 return Err(error(
                     stmt.span,
@@ -389,12 +525,63 @@ impl Builder {
                 ));
             }
             self.charge(stmt.span)?;
-            self.statement(stmt)?;
+            if let StmtKind::Let {
+                name,
+                ty: Some(Type::Named(result, args)),
+                mutable,
+                value,
+            } = &stmt.kind
+                && result == "Result"
+            {
+                if *mutable || !Self::result_args(args) {
+                    return Err(error(
+                        stmt.span,
+                        "expected immutable Result<String, Vec<u8>> binding",
+                    ));
+                }
+                if self.scopes.last().expect("scope").contains_key(name) {
+                    return Err(error(stmt.span, format!("duplicate local '{name}'")));
+                }
+                let next = iter.next().ok_or_else(|| {
+                    error(
+                        stmt.span,
+                        "owning Result requires immediate consuming match",
+                    )
+                })?;
+                let StmtKind::Match { scrutinee, arms } = &next.kind else {
+                    return Err(error(
+                        next.span,
+                        "owning Result requires immediate consuming match",
+                    ));
+                };
+                if !matches!(&scrutinee.kind,ExprKind::Var(n) if n==name) {
+                    return Err(error(
+                        scrutinee.span,
+                        "match must consume the exact owning Result binding",
+                    ));
+                }
+                let owner = self.try_owner(value)?;
+                // The wrapper has no physical payload slot. Retain its consumed
+                // lexical name to reject reuse and prevent shadow resurrection.
+                self.scopes.last_mut().expect("scope").insert(
+                    name.clone(),
+                    Binding {
+                        id: owner,
+                        ty: LocalType::Owner,
+                        mutable: false,
+                        availability: Availability::Moved,
+                        kind: None,
+                    },
+                );
+                self.charge(next.span)?;
+                self.owning_match(owner, arms, next.span)?;
+            } else {
+                self.statement(stmt)?;
+            }
             self.check_limits(stmt.span)?;
         }
         Ok(())
     }
-
     fn scoped_body(&mut self, stmts: &[Stmt]) -> Result<()> {
         if self.scopes.len() >= MAX_SCOPE_DEPTH {
             return Err(error(
@@ -649,6 +836,10 @@ impl Builder {
                 };
                 self.terminate(Exit::Return(operand), stmt.span);
             }
+            StmtKind::Match { scrutinee, arms } => {
+                let owner = self.try_owner(scrutinee)?;
+                self.owning_match(owner, arms, stmt.span)?;
+            }
             StmtKind::ForRange { .. } => self.range(stmt)?,
             StmtKind::If {
                 condition,
@@ -674,28 +865,7 @@ impl Builder {
                 self.at = Some(else_block);
                 self.scoped_body(else_body)?;
                 let else_end = self.at;
-                if else_end.is_none() {
-                    self.scopes = then_scopes;
-                } else if then_end.is_some() {
-                    // Only bindings available on all reaching predecessors
-                    // can designate the physical owner after the join.
-                    for (left, right) in then_scopes.iter().zip(&mut self.scopes) {
-                        for (name, binding) in right {
-                            let old = left.get(name).expect("same outer lexical scope");
-                            if old.availability != binding.availability {
-                                binding.availability = Availability::Conditional;
-                            }
-                        }
-                    }
-                }
-                if then_end.is_some() || else_end.is_some() {
-                    let join = self.block();
-                    for end in [then_end, else_end].into_iter().flatten() {
-                        self.at = Some(end);
-                        self.terminate(Exit::Goto(join), stmt.span);
-                    }
-                    self.at = Some(join);
-                }
+                self.join_arms(then_end, then_scopes, else_end, stmt.span);
             }
             _ => {
                 return Err(error(

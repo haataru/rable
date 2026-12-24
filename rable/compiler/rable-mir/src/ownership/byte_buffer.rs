@@ -122,6 +122,13 @@ pub enum Exit {
         then_block: BlockId,
         else_block: BlockId,
     },
+    /// Consuming UTF-8 test: same live owner becomes Text on the Ok edge,
+    /// remains Bytes on Err, with identical initialized prefix and identity.
+    TryIntoText {
+        owner: LocalId,
+        ok_block: BlockId,
+        err_block: BlockId,
+    },
     Return(Option<Operand>),
 }
 
@@ -158,8 +165,10 @@ pub enum Issue {
     UninitializedScalar,
     AliasedReadOutputs,
     AliasedOwners,
+    AliasedSuccessors,
     IoOperationCount,
     IoCycle,
+    OwningResultCycle,
 }
 
 impl From<OwnershipIssue> for Issue {
@@ -285,6 +294,17 @@ impl BufferFunction {
     fn check_exit(&self, exit: &Exit) -> Result<()> {
         match *exit {
             Exit::Branch { condition, .. } => self.expect_operand(condition, LocalType::Bool),
+            Exit::TryIntoText {
+                owner,
+                ok_block,
+                err_block,
+            } => {
+                self.expect_local(owner, LocalType::Owner)?;
+                if ok_block == err_block {
+                    return Err(Issue::AliasedSuccessors);
+                }
+                Ok(())
+            }
             Exit::Return(value) => {
                 if value.map(|v| self.operand_type(v)).transpose()? != self.return_type {
                     return Err(Issue::InvalidReturn);
@@ -304,6 +324,11 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
+        Exit::TryIntoText {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -484,6 +509,7 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
     }
     let mut reads = 0;
     let mut writes = 0;
+    let mut has_try = false;
     for (block, b) in function.blocks.iter().enumerate() {
         for (index, op) in b.ops.iter().enumerate() {
             if matches!(op, Op::ReadStdinByte { .. }) {
@@ -502,6 +528,7 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
                 .check_op(op)
                 .map_err(|e| diag(Location::Event { block, index }, e))?;
         }
+        has_try |= matches!(b.exit, Exit::TryIntoText { .. });
         function
             .check_exit(&b.exit)
             .map_err(|e| diag(Location::Terminator(block), e))?;
@@ -515,7 +542,7 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
         }
     }
 
-    if reads + writes > 0 {
+    if reads + writes > 0 || has_try {
         // The first stream profile is acyclic, not just one static I/O site:
         // a cyclic edge could execute a single read/write site repeatedly.
         // Check all structural edges (including unreachable ones).
@@ -537,7 +564,11 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
             }
         }
         if visited != n {
-            return Err(setup(Issue::IoCycle));
+            return Err(setup(if has_try {
+                Issue::OwningResultCycle
+            } else {
+                Issue::IoCycle
+            }));
         }
     }
 
@@ -589,18 +620,34 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
                 }
                 state.owner.finish().map_err(|e| diag(at, Issue::from(e)))?;
             }
+            Exit::TryIntoText { owner, .. } => {
+                state
+                    .access(owner, Access::Exclusive)
+                    .map_err(|e| diag(at, e))?;
+                state
+                    .require_kind(owner, OwnerKind::Bytes)
+                    .map_err(|e| diag(at, e))?;
+            }
             Exit::Goto(_) => (),
         }
         // Both structural successors are considered, including the zero-
         // iteration loop exit. Owner joins are finite; scalar intersection
         // can only discard initializedness, so every node eventually stabilizes.
         for to in successors(&b.exit).into_iter().flatten() {
+            let mut edge = state.clone();
+            if let Exit::TryIntoText {
+                owner, ok_block, ..
+            } = b.exit
+                && to == ok_block
+            {
+                edge.kinds.insert(owner, OwnerKind::Text);
+            }
             let changed = match &mut incoming[to] {
                 Some(prev) => prev
-                    .propagate(&state)
+                    .propagate(&edge)
                     .map_err(|e| diag(Location::Edge { from: block, to }, e))?,
                 vacant @ None => {
-                    *vacant = Some(state.clone());
+                    *vacant = Some(edge);
                     true
                 }
             };

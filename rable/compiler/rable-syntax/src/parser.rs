@@ -73,6 +73,7 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
         i: 0,
         depth: 0,
         expr_start: None,
+        pending_eq: false,
     };
     let mut file = ModuleFile::default();
     while p.peek().kind != Kind::End {
@@ -146,11 +147,25 @@ struct Parser<'s, 't> {
     i: usize,
     depth: usize,
     expr_start: Option<usize>,
+    pending_eq: bool,
 }
 
 impl<'s> Parser<'s, '_> {
     fn peek(&self) -> Token<'s> {
-        self.tokens[self.i]
+        let t = self.tokens[self.i];
+        if self.pending_eq {
+            // A type-list closer consumed only the leading '>' of '>='.
+            Token {
+                kind: Kind::Symbol,
+                text: "=",
+                span: Span {
+                    start: t.span.start + 1,
+                    end: t.span.end,
+                },
+            }
+        } else {
+            t
+        }
     }
     fn start(&self) -> usize {
         self.peek().span.start
@@ -158,7 +173,11 @@ impl<'s> Parser<'s, '_> {
     fn span(&self, start: usize) -> Span {
         Span {
             start,
-            end: self.tokens[self.i - 1].span.end,
+            end: if self.pending_eq {
+                self.peek().span.start
+            } else {
+                self.tokens[self.i - 1].span.end
+            },
         }
     }
     fn err(&self, s: &str) -> Diagnostic {
@@ -172,6 +191,7 @@ impl<'s> Parser<'s, '_> {
     }
     fn eat(&mut self, s: &str) -> bool {
         if self.at(s) {
+            self.pending_eq = false;
             self.i += 1;
             true
         } else {
@@ -245,17 +265,28 @@ impl<'s> Parser<'s, '_> {
         self.depth -= 1;
         result
     }
+    // The lexer preserves >= for expressions. When a generic/type list
+    // expects a closing >, consume just that character and expose '='.
+    // In particular Result<String,Vec<u8>>=... closes both lists.
+    fn eat_list_end(&mut self, end: &str) -> bool {
+        if end == ">" && self.at(">=") {
+            self.pending_eq = true;
+            return true;
+        }
+        self.eat(end)
+    }
+
     // Caller consumes opening delimiter; trailing commas are permitted.
     fn list<T>(&mut self, end: &str, mut element: impl FnMut(&mut Self) -> P<T>) -> P<Vec<T>> {
         let mut v = vec![];
-        if !self.eat(end) {
+        if !self.eat_list_end(end) {
             loop {
                 v.push(element(self)?);
-                if self.eat(end) {
+                if self.eat_list_end(end) {
                     break;
                 }
                 self.need(",")?;
-                if self.eat(end) {
+                if self.eat_list_end(end) {
                     break;
                 }
             }
@@ -266,7 +297,7 @@ impl<'s> Parser<'s, '_> {
         if !self.eat("<") {
             return Ok(vec![]);
         }
-        if self.at(">") {
+        if self.at(">") || self.at(">=") {
             return Err(self.err("empty generic parameter list"));
         }
         self.list(">", Self::ident)
@@ -275,7 +306,7 @@ impl<'s> Parser<'s, '_> {
         if !self.eat("<") {
             return Ok((vec![], vec![]));
         }
-        if self.at(">") {
+        if self.at(">") || self.at(">=") {
             return Err(self.err("empty generic parameter list"));
         }
         let (mut types, mut constants) = (vec![], vec![]);
@@ -317,7 +348,7 @@ impl<'s> Parser<'s, '_> {
         if !self.eat("<") {
             return Ok(vec![]);
         }
-        if self.at(">") {
+        if self.at(">") || self.at(">=") {
             return Err(self.err("empty type argument list"));
         }
         self.list(">", Self::generic_argument)

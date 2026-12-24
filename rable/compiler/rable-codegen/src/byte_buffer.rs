@@ -18,6 +18,11 @@ fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
+        Exit::TryIntoText {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     };
     targets.into_iter().flatten()
@@ -30,6 +35,12 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
         || f.blocks.iter().map(|b| b.ops.len()).sum::<usize>() > 4096
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
+    }
+    if f.blocks
+        .iter()
+        .any(|b| matches!(b.exit, Exit::TryIntoText { .. }))
+    {
+        return Err("unsupported staged owning Result edge".into());
     }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
@@ -519,6 +530,7 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
                     &[],
                 );
             }
+            Exit::TryIntoText { .. } => return Err("unsupported staged owning Result edge".into()),
             Exit::Return(value) => {
                 let value = match value {
                     Some(v) => lower.value(v),

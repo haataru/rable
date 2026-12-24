@@ -112,6 +112,9 @@ fn stream_object(plan: &StreamLoopPlan) -> Result<Vec<u8>, String> {
                     .ins()
                     .brif(condition, blocks[then_block], &[], blocks[else_block], &[]);
             }
+            Exit::TryIntoText { .. } => {
+                return Err("owning Result outside checked stream-loop profile".into());
+            }
             Exit::Return(value) => {
                 let Some(value) = value else {
                     return Err("stream-loop return must be an unsigned word".into());

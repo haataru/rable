@@ -10,6 +10,7 @@ use rable_mir::ownership::cfg::Location;
 pub enum Rejected {
     Structural(Diagnostic),
     OpenFunction,
+    UnsupportedOperation,
     Cyclic,
     MemoryProfile(byte_vec::Stop),
 }
@@ -121,6 +122,11 @@ fn acyclic(f: &BufferFunction) -> bool {
                 else_block,
                 ..
             } => [Some(then_block), Some(else_block)],
+            Exit::TryIntoText {
+                ok_block,
+                err_block,
+                ..
+            } => [Some(ok_block), Some(err_block)],
             Exit::Return(_) => [None, None],
         }
     }
@@ -368,6 +374,12 @@ pub fn explore_closed_multi(f: &BufferFunction, fuel: usize) -> Result<Explorati
 }
 
 fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
+    if f.blocks
+        .iter()
+        .any(|b| matches!(b.exit, Exit::TryIntoText { .. }))
+    {
+        return Err(Rejected::UnsupportedOperation);
+    }
     if !f.params.is_empty() {
         return Err(Rejected::OpenFunction);
     }
@@ -524,6 +536,7 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                     }
                     Err(reason) => record(&mut result, &s, location, reason),
                 },
+                Exit::TryIntoText { .. } => return Err(Rejected::UnsupportedOperation),
                 Exit::Return(operand) => {
                     let returned = s
                         .buffer

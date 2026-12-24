@@ -219,6 +219,11 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
+        Exit::TryIntoText {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -678,12 +683,18 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for block in &function.blocks {
+    for (id, block) in function.blocks.iter().enumerate() {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
+        }
+        if matches!(block.exit, Exit::TryIntoText { .. }) {
+            return Err(UnsupportedOperation {
+                block: id,
+                op: block.ops.len(),
+            });
         }
     }
     if allowed_returns.is_empty()
@@ -758,6 +769,12 @@ fn verify_profile(
                     } else {
                         else_block
                     }
+                }
+                Exit::TryIntoText { .. } => {
+                    return Err(UnsupportedOperation {
+                        block: path.block,
+                        op: path.op,
+                    });
                 }
                 Exit::Return(ret) => {
                     if !path.buffers.is_empty() {
