@@ -78,4 +78,5 @@ bash formal/lean/check-utf8-ownership.sh
 The second command checks the official Lean 4.19.0 theorem reports and excludes
 unfinished proofs and custom axioms. The last additionally invokes the two
 existing source/native suites (including malformed conversions and old-owner
-use). Set `LEAN` and `RABLE` for alternate installed paths.
+use), and validates the owned-string fixture against decoded ELF success and
+allocation-denial policies and the ordinary native exit observation. Set `LEAN` and `RABLE` for alternate installed paths.
