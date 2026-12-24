@@ -88,7 +88,7 @@ fn actual_module_project_emits_identical_bytes_across_output_and_root_paths() {
     let bytes = fs::read(&a).unwrap();
     assert_eq!(bytes, fs::read(&b).unwrap());
     assert_eq!(&bytes[..8], b"RABLEMIR");
-    assert_eq!(&bytes[8..10], &[1, 0]);
+    assert_eq!(&bytes[8..10], &[2, 0]);
 
     let relocated = dir.path().join("relocated");
     copy_tree(real_source.parent().unwrap(), &relocated);
