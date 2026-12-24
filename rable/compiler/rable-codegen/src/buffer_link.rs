@@ -1,0 +1,263 @@
+//! Experimental compiler-private buffer linkage.
+//! Only fixed test fixtures can reach this module; source compilation cannot.
+use super::*;
+use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
+use cranelift_object::object::{
+    Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
+    read::elf::ElfFile64,
+};
+
+const RUNTIME_SOURCE: &str = include_str!("../../rable-runtime/native/linux-buffer.rs");
+
+const FUNCTIONS: [(&str, usize); 8] = [
+    ("rable_buffer_new", 1),
+    ("rable_buffer_grow", 2),
+    ("rable_buffer_push", 2),
+    ("rable_buffer_read", 2),
+    ("rable_buffer_write", 3),
+    ("rable_buffer_len", 1),
+    ("rable_buffer_cap", 1),
+    ("rable_buffer_release", 1),
+];
+
+fn validate_object(
+    bytes: &[u8],
+    imports: &BTreeSet<&str>,
+    exports: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+        .map_err(|e| format!("invalid buffer ELF: {e}"))?;
+    if file.kind() != ObjectKind::Relocatable
+        || file.architecture() != Architecture::X86_64
+        || !file.is_64()
+        || !file.is_little_endian()
+        || file.dynamic_symbols().next().is_some()
+    {
+        return Err("buffer object must be static x86-64 ELF64 ET_REL".into());
+    }
+    for section in file.sections() {
+        let name = section.name().map_err(|e| e.to_string())?;
+        if matches!(name, ".interp" | ".dynamic" | ".dynsym" | ".dynstr") {
+            return Err("buffer object has a dynamic section".into());
+        }
+    }
+
+    let mut actual_imports = BTreeSet::new();
+    let mut actual_exports = BTreeSet::new();
+    for symbol in file.symbols() {
+        let name = symbol.name().map_err(|e| e.to_string())?;
+        if symbol.is_weak() {
+            return Err(format!("weak buffer symbol: {name}"));
+        }
+        if symbol.is_undefined() {
+            if symbol.index().0 == 0 && name.is_empty() {
+                continue;
+            }
+            if !imports.contains(name) || !actual_imports.insert(name) {
+                return Err(format!("unexpected or repeated buffer import: {name}"));
+            }
+        } else if symbol.is_global() {
+            let code_section = symbol
+                .section_index()
+                .and_then(|index| file.section_by_index(index).ok())
+                .is_some_and(|s| s.kind() == SectionKind::Text);
+            if !code_section
+                || !exports.contains(name)
+                || !symbol.is_definition()
+                || symbol.kind() != SymbolKind::Text
+                || !actual_exports.insert(name)
+            {
+                return Err(format!("unexpected or repeated buffer export: {name}"));
+            }
+        }
+    }
+    if &actual_imports != imports || &actual_exports != exports {
+        return Err("buffer object symbol set differs from fixed ABI".into());
+    }
+    Ok(())
+}
+
+fn compile_runtime() -> Result<Vec<u8>, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;
+    run(Command::new("rustc").current_dir(tmp.path()).args([
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--crate-type",
+        "lib",
+        "--emit=obj",
+        "-C",
+        "opt-level=2",
+        "-C",
+        "panic=abort",
+        "-C",
+        "relocation-model=static",
+        "-D",
+        "warnings",
+        "runtime.rs",
+        "-o",
+        "runtime.o",
+    ]))?;
+    let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
+    validate_object(
+        &bytes,
+        &BTreeSet::new(),
+        &FUNCTIONS.map(|(name, _)| name).into(),
+    )?;
+    Ok(bytes)
+}
+
+fn call(
+    module: &mut ObjectModule,
+    builder: &mut FunctionBuilder<'_>,
+    functions: &[cranelift_module::FuncId],
+    index: usize,
+    args: &[ir::Value],
+) -> ir::Value {
+    let reference = module.declare_func_in_func(functions[index], builder.func);
+    let inst = builder.ins().call(reference, args);
+    builder.inst_results(inst)[0]
+}
+
+// Return a distinct error code if an observed result is wrong. Every success
+// takes the next edge, avoiding the use of uninitialized or failed handles.
+fn check(
+    builder: &mut FunctionBuilder<'_>,
+    value: ir::Value,
+    cc: IntCC,
+    expected: i64,
+    failure: i64,
+) {
+    let passed = builder.create_block();
+    let failed = builder.create_block();
+    let cond = builder.ins().icmp_imm(cc, value, expected);
+    builder.ins().brif(cond, passed, &[], failed, &[]);
+    builder.switch_to_block(failed);
+    let status = builder.ins().iconst(ir::types::I64, failure);
+    builder.ins().return_(&[status]);
+    builder.switch_to_block(passed);
+}
+
+fn fixture(denied: bool) -> Result<Vec<u8>, String> {
+    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+        .map_err(|e| e.to_string())?
+        .finish(settings::Flags::new(settings::builder()))
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(
+        ObjectBuilder::new(isa, "rable-buffer-fixture", default_libcall_names())
+            .map_err(|e| e.to_string())?,
+    );
+    let mut funcs = Vec::new();
+    for (name, nargs) in FUNCTIONS {
+        let mut signature = ir::Signature::new(isa::CallConv::SystemV);
+        signature.params = vec![ir::AbiParam::new(ir::types::I64); nargs];
+        signature.returns.push(ir::AbiParam::new(ir::types::I64));
+        funcs.push(
+            module
+                .declare_function(name, Linkage::Import, &signature)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let mut context = module.make_context();
+    context.func.signature = ir::Signature::new(isa::CallConv::SystemV);
+    context
+        .func
+        .signature
+        .returns
+        .push(ir::AbiParam::new(ir::types::I64));
+    let entry = module
+        .declare_function("rable_main", Linkage::Export, &context.func.signature)
+        .map_err(|e| e.to_string())?;
+    let mut fb_context = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut context.func, &mut fb_context);
+    let block = b.create_block();
+    b.switch_to_block(block);
+    let zero = b.ins().iconst(ir::types::I64, 0);
+    let one = b.ins().iconst(ir::types::I64, 1);
+    let two = b.ins().iconst(ir::types::I64, 2);
+    let byte = b.ins().iconst(ir::types::I64, 203);
+    let replacement = b.ins().iconst(ir::types::I64, 255);
+    let maximum = b.ins().iconst(ir::types::I64, 1024 * 1024);
+    let handle = call(&mut module, &mut b, &funcs, 0, &[one]);
+    check(&mut b, handle, IntCC::SignedGreaterThan, 0, 1);
+
+    macro_rules! expect {
+        ($index:expr, [$($arg:expr),*], $value:expr, $error:expr) => {{
+            let actual = call(&mut module, &mut b, &funcs, $index, &[$($arg),*]);
+            check(&mut b, actual, IntCC::Equal, $value, $error);
+        }};
+    }
+    expect!(2, [handle, byte], 0, 2);
+    expect!(
+        1,
+        [handle, if denied { maximum } else { two }],
+        if denied { -7 } else { 0 },
+        3
+    );
+    expect!(5, [handle], 1, 4);
+    expect!(6, [handle], if denied { 1 } else { 2 }, 5);
+    expect!(3, [handle, zero], 203, 6);
+    expect!(3, [handle, one], -5, 7);
+    expect!(4, [handle, zero, replacement], 0, 8);
+    expect!(3, [handle, zero], 255, 9);
+    expect!(7, [handle], 0, 10);
+    expect!(5, [handle], -2, 11);
+    b.ins().return_(&[zero]);
+    b.seal_all_blocks();
+    b.finalize();
+    module
+        .define_function(entry, &mut context)
+        .map_err(|e| e.to_string())?;
+    module.finish().emit().map_err(|e| e.to_string())
+}
+
+fn link_fixture(denied: bool, output: &Path) -> Result<(), String> {
+    let object = fixture(denied)?;
+    validate_object(
+        &object,
+        &FUNCTIONS.map(|(name, _)| name).into(),
+        &["rable_main"].into(),
+    )?;
+    let runtime = compile_runtime()?;
+    link_parts(&object, Some(&runtime), output)
+}
+
+#[test]
+fn rejects_unexpected_loader_symbols() {
+    let fixture = fixture(false).unwrap();
+    // A runtime object cannot be substituted for an admitted caller. Nor can
+    // extra arbitrary import names extend the fixed allowlist.
+    assert!(validate_object(&fixture, &BTreeSet::new(), &["rable_main"].into()).is_err());
+    let mut imports: BTreeSet<&str> = FUNCTIONS.map(|(name, _)| name).into();
+    imports.insert("unexpected");
+    assert!(validate_object(&fixture, &imports, &["rable_main"].into()).is_err());
+}
+
+#[test]
+fn private_buffer_elf_observes_normal_and_denied_growth() {
+    let work = tempfile::tempdir().unwrap();
+    for denied in [false, true] {
+        let image = work.path().join(if denied { "denied" } else { "normal" });
+        link_fixture(denied, &image).unwrap();
+        let image_bytes = fs::read(&image).unwrap();
+        let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(&*image_bytes).unwrap();
+        assert_eq!(elf.kind(), ObjectKind::Executable);
+        assert_eq!(elf.architecture(), Architecture::X86_64);
+        assert!(elf.dynamic_symbols().next().is_none());
+        assert!(elf.section_by_name(".interp").is_none());
+        let status = if denied {
+            // Fixed shell command; the private temporary executable is a
+            // positional argument, never interpolated into shell source.
+            Command::new("bash")
+                .args(["-c", "ulimit -v 512 && exec \"$1\"", "rable-buffer-test"])
+                .arg(&image)
+                .status()
+                .unwrap()
+        } else {
+            Command::new(&image).status().unwrap()
+        };
+        assert!(status.success(), "denied={denied}, status={status}");
+    }
+}
