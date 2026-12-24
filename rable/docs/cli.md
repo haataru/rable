@@ -811,3 +811,40 @@ remain distinct from universal codegen correctness.
 ## Experimental resource proof-only checker
 
 `rable verify-resource FILE.rb [--json]` checks the standalone compositional byte-owner profile independently of the executable compiler. Success proves the abstract ordinary resource contracts; it does not authorize an ELF, `run`, or ordinary `build`. JSON reports `proof_verified` separately from `admitted` and `execution_supported`, with the latter two false. Unsupported obligations and unvalidated countermodels remain `unknown`. See [record-builder acceptance](resource-record-builder-acceptance.md).
+
+## Experimental initialized-value sequence checker
+
+`rable verify-sequence FILE.rb [--json]` is an explicit proof-only entry point for the
+closed, acyclic, one-frame owned sequence source profile. It parses and typechecks
+the actual standalone source, resolves concrete scalar and bounded record/array
+element types, checks exact initialized prefixes, and enumerates every modeled
+ordinary reserve outcome. Its return relation is the declared finite set of
+complete typed literals; it is not inferred from observed execution.
+
+The profile currently accepts a single closed annotated main with explicit
+Alloc effect, concrete initialized `Vec<T>` element types, direct sequence
+operations, branches, owner moves, and explicit cleanup. It requires a literal
+return relation (or literal true for unit). The capacity bound is in elements,
+with a separate logical cell cost derived from the exact element shape. See
+[the source design](owned-sequence-source-design.md) for precise restrictions.
+
+A valid proof exits 0. A source/structural error, a modeled counterexample
+(return outside the allowed relation or access beyond initialized length), or
+an inconclusive proof exits 1; CLI usage errors exit 2. A capacity request
+outside the checked profile or exhausted proof work is `unknown`, not modeled
+allocation denial. Error output does not invent a concrete allocation schedule.
+
+With `--json`, the schema version is 1 and profile
+`closed-initialized-sequence-proof-only`. `status` distinguishes
+`verified`, `refuted`, `unknown`, and `error`. Both `admitted` and
+`execution_supported` are always false, and `proof_verified` is true only
+for a completed proof. On success the report includes the number of complete
+modeled normal paths, distinct observed returns, charged proof work, and
+structural peak owners and logical cells; these statistics are null on failure.
+Source failures retain the ordinary diagnostic spans.
+
+The command does not create an executable, call a native allocator or change
+the behavior of ordinary verification, build, run, validation or portable
+proof commands. No automatic fallback exists between this abstract sequence
+profile and the existing executable byte-buffer or ordinary pure MIR profiles.
+A source program accepted here is not thereby admitted for execution.

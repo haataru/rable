@@ -148,31 +148,20 @@ fn status(v: &Verdict) -> &'static str {
     }
 }
 
-pub fn document(path: &Path, result: &Result<Report, FrontEndFailure>) -> String {
-    let mut out = String::from("{\"schema_version\":1,\"file\":");
-    quoted(&mut out, &path.to_string_lossy());
-    let is_admitted = result.as_ref().is_ok_and(admitted);
-    let overall = match result {
-        Err(_) => "error",
-        Ok(_) if is_admitted => "verified",
-        Ok(r) if r.findings.iter().any(|f| f.verdict == Verdict::Refuted) => "refuted",
-        Ok(_) => "unknown",
-    };
-    out.push_str(",\"status\":");
-    quoted(&mut out, overall);
-    let _ = write!(out, ",\"admitted\":{is_admitted},\"diagnostics\":[");
-    if let Err(f) = result {
+/// Write diagnostic entries into an already open JSON array.
+pub(crate) fn diagnostics(out: &mut String, failure: Option<&FrontEndFailure>) {
+    if let Some(f) = failure {
         for (i, d) in f.entries.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             out.push_str("{\"stage\":");
-            quoted(&mut out, f.stage);
+            quoted(out, f.stage);
             out.push_str(",\"message\":");
-            quoted(&mut out, &d.message);
+            quoted(out, &d.message);
             if let Some(file) = &d.file {
                 out.push_str(",\"file\":");
-                quoted(&mut out, &file.to_string_lossy());
+                quoted(out, &file.to_string_lossy());
             }
             out.push_str(",\"location\":");
             match &d.location {
@@ -188,6 +177,22 @@ pub fn document(path: &Path, result: &Result<Report, FrontEndFailure>) -> String
             out.push('}');
         }
     }
+}
+
+pub fn document(path: &Path, result: &Result<Report, FrontEndFailure>) -> String {
+    let mut out = String::from("{\"schema_version\":1,\"file\":");
+    quoted(&mut out, &path.to_string_lossy());
+    let is_admitted = result.as_ref().is_ok_and(admitted);
+    let overall = match result {
+        Err(_) => "error",
+        Ok(_) if is_admitted => "verified",
+        Ok(r) if r.findings.iter().any(|f| f.verdict == Verdict::Refuted) => "refuted",
+        Ok(_) => "unknown",
+    };
+    out.push_str(",\"status\":");
+    quoted(&mut out, overall);
+    let _ = write!(out, ",\"admitted\":{is_admitted},\"diagnostics\":[");
+    diagnostics(&mut out, result.as_ref().err());
     out.push_str("],\"findings\":[");
     if let Ok(r) = result {
         for (i, f) in r.findings.iter().enumerate() {
