@@ -350,3 +350,22 @@ cd rable
 RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --lib byte_buffer::bulk_stream_lower::tests
 RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test bulk_stream_loop_native
 ```
+
+## Consuming UTF-8 Result
+
+The checked acyclic profile also supports a consuming UTF-8 conversion
+terminator. Its two successor edges use the same physical owner slot,
+as a String on success or the original Vec<u8> on failure. Native lowering
+does not allocate, copy or retag storage. A zero token selects success
+without a call; a positive token invokes the existing private initialized
+prefix checker once. Exactly 1 selects success, 0 selects failure and
+other values trap rather than masquerading as a valid result. A reachable
+conversion terminator enables the same optional UTF-8 runtime export as
+an explicit validity check; unrelated profiles keep the old ABI.
+
+The native test executes all 256 one-byte input cases, compares the owned
+payload on each branch, checks real EOF and host I/O error, and checks both
+allocated and allocation-denied empty owners. It also checks that a false
+postcondition and use of a consumed source cannot produce an ELF artifact.
+These are native behavioral tests of the separately admitted profile,
+not an end-to-end machine-code proof.

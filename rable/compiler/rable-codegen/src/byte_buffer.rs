@@ -36,12 +36,6 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
-    if f.blocks
-        .iter()
-        .any(|b| matches!(b.exit, Exit::TryIntoText { .. }))
-    {
-        return Err("unsupported staged owning Result edge".into());
-    }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
     byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
@@ -112,6 +106,9 @@ fn runtime_function(id: usize) -> (&'static str, usize) {
 fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
     let mut set = BTreeSet::new();
     for &block in order {
+        if matches!(f.blocks[block].exit, Exit::TryIntoText { .. }) {
+            set.insert(UTF8);
+        }
         for op in &f.blocks[block].ops {
             set.extend(match op {
                 Op::ReserveTo { .. } => &[NEW, GROW, CAP][..],
@@ -530,7 +527,33 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
                     &[],
                 );
             }
-            Exit::TryIntoText { .. } => return Err("unsupported staged owning Result edge".into()),
+            Exit::TryIntoText {
+                owner,
+                ok_block,
+                err_block,
+            } => {
+                // The proof token checks both typed owner edges. The slot is
+                // unchanged: only the current initialized prefix selects its
+                // next type. A zero token denotes valid, empty text.
+                let token = lower.get(owner);
+                let empty = lower.eq(token, 0);
+                let query = lower.b.create_block();
+                lower
+                    .b
+                    .ins()
+                    .brif(empty, blocks[&ok_block], &[], query, &[]);
+                lower.b.switch_to_block(query);
+                let result = lower.call(UTF8, &[token]);
+                let known = lower
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThanOrEqual, result, 1);
+                lower.require(known);
+                lower
+                    .b
+                    .ins()
+                    .brif(result, blocks[&ok_block], &[], blocks[&err_block], &[]);
+            }
             Exit::Return(value) => {
                 let value = match value {
                     Some(v) => lower.value(v),
