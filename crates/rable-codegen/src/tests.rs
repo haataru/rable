@@ -1927,7 +1927,10 @@ fn rejects_malformed_sum_layouts_constructors_and_nominal_operations() {
         sum_ty("UnitOnly", &[("A", vec![])]),
         sum_ty("Dup", &[("A", vec![Ty::I64]), ("A", vec![])]),
         sum_ty("TooWide", &[("A", vec![Ty::I64; 16])]),
-        sum_ty("Nested", &[("A", vec![Ty::Array(Box::new(Ty::I64), 1)])]),
+        sum_ty(
+            "TooWideArray",
+            &[("A", vec![Ty::Array(Box::new(Ty::I64), 32)])],
+        ),
         sum_ty("Nested", &[("A", vec![ty.clone()])]),
         sum_ty("Nested", &[("A", vec![enumeration("State", &["A", "B"])])]),
         Ty::Array(Box::new(ty.clone()), 1),
@@ -6514,4 +6517,213 @@ fn owned_record_array_native_layout_nominal_and_word_cap_are_exact() {
     f = main_return(num(0));
     f.locals = vec![decl(array), decl(Ty::Array(Box::new(conflicting), 0))];
     assert!(object(&f, |_| false).is_err());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn owned_aggregate_sum_payload_snapshots_and_guards_preserve_full_words() {
+    let cell = record_ty(
+        "SumCell",
+        &[("signed", Ty::I16), ("mark", Ty::U64), ("ready", Ty::Bool)],
+    );
+    let cells = Ty::Array(Box::new(cell.clone()), 2);
+    let empty = Ty::Array(Box::new(cell.clone()), 0);
+    let bytes = Ty::Array(Box::new(Ty::U16), 2);
+    let ty = sum_ty(
+        "AggregateReply",
+        &[
+            ("Empty", vec![]),
+            ("Data", vec![cells.clone(), bytes.clone(), empty.clone()]),
+            ("Error", vec![cell.clone()]),
+        ],
+    );
+    let data = sum_variant(
+        &ty,
+        1,
+        vec![
+            expr(
+                cells.clone(),
+                ExprKind::Array(vec![
+                    owned_record_cell(&cell, -301, u64::MAX as i128, true),
+                    owned_record_cell(&cell, 99, 42, false),
+                ]),
+            ),
+            expr(
+                bytes.clone(),
+                ExprKind::Array(vec![integer(&Ty::U16, 65535), integer(&Ty::U16, 7)]),
+            ),
+            expr(empty.clone(), ExprKind::Array(vec![])),
+        ],
+    );
+    let err = sum_variant(&ty, 2, vec![owned_record_cell(&cell, -32768, 123, true)]);
+    assert_eq!(sum_words(&ty), Ok(12));
+    assert_eq!(sum_field(&ty, 1, 0).unwrap().0, 1);
+    assert_eq!(sum_field(&ty, 1, 1).unwrap().0, 7);
+    assert_eq!(sum_field(&ty, 1, 2).unwrap().1, 0);
+    assert_eq!(sum_field(&ty, 2, 0).unwrap().0, 9);
+    let mut f = main_return(num(0));
+    f.locals = vec![
+        decl(ty.clone()),
+        decl(cells.clone()),
+        decl(bytes.clone()),
+        decl(empty.clone()),
+    ];
+    f.blocks[0].statements = vec![
+        assign(0, data.clone()),
+        assign(1, sum_payload(&cells, local(0, ty.clone()), 1, 0)),
+        assign(2, sum_payload(&bytes, local(0, ty.clone()), 1, 1)),
+        assign(3, sum_payload(&empty, local(0, ty.clone()), 1, 2)),
+        assign(0, err),
+    ];
+    let cases = [
+        (
+            "saved signed",
+            field(
+                &Ty::I16,
+                cell_index(&cell, local(1, cells.clone()), num(0)),
+                0,
+            ),
+            (-301i64) as u64,
+        ),
+        (
+            "saved mark",
+            field(
+                &Ty::U64,
+                cell_index(&cell, local(1, cells.clone()), num(0)),
+                1,
+            ),
+            u64::MAX,
+        ),
+        (
+            "saved flag",
+            field(
+                &Ty::Bool,
+                cell_index(&cell, local(1, cells.clone()), num(0)),
+                2,
+            ),
+            1,
+        ),
+        (
+            "saved later",
+            field(
+                &Ty::U64,
+                cell_index(&cell, local(1, cells.clone()), num(1)),
+                1,
+            ),
+            42,
+        ),
+        (
+            "array payload",
+            expr(
+                Ty::U16,
+                ExprKind::Index(Box::new(local(2, bytes)), Box::new(num(0))),
+            ),
+            65535,
+        ),
+        (
+            "empty payload",
+            expr(Ty::U64, ExprKind::Len(Box::new(local(3, empty.clone())))),
+            0,
+        ),
+        (
+            "active signed",
+            field(&Ty::I16, sum_payload(&cell, local(0, ty.clone()), 2, 0), 0),
+            (-32768i64) as u64,
+        ),
+        ("active tag", sum_tag(local(0, ty.clone())), 2),
+        (
+            "literal projection",
+            field(
+                &Ty::U64,
+                cell_index(&cell, sum_payload(&cells, data, 1, 0), num(0)),
+                1,
+            ),
+            u64::MAX,
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (name, result, want) in cases {
+        f.ret = result.ty.clone();
+        f.blocks[0].terminator = Terminator::Return(result);
+        let file = dir.path().join(name);
+        link(&object(&f, |_| false).unwrap(), &file).unwrap();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000)
+                .unwrap()
+                .exit_arg,
+            want,
+            "{name}"
+        );
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32)
+        );
+    }
+    // The inactive empty aggregate has no words, but evaluation still traps,
+    // rather than treating its known static length as authority to skip tag.
+    f.ret = Ty::U64;
+    f.blocks[0].terminator = Terminator::Return(expr(
+        Ty::U64,
+        ExprKind::Len(Box::new(sum_payload(&empty, local(0, ty.clone()), 1, 2))),
+    ));
+    assert!(ir(&f, |_| false).unwrap().contains("trapz"));
+    assert!(!run_main(&f, |_| false).status.success());
+}
+
+#[test]
+fn aggregate_sum_layout_cap_and_nominal_checks_do_not_widen_equality() {
+    let record = record_ty("Payload", &[("x", Ty::I64)]);
+    let array = Ty::Array(Box::new(record.clone()), 30);
+    let sum = sum_ty(
+        "Reply",
+        &[("Ready", vec![array.clone()]), ("Empty", vec![])],
+    );
+    assert_eq!(sum_words(&sum), Ok(31));
+    let mut helper = main_return(local(0, sum.clone()));
+    helper.name = "pass".into();
+    helper.total = true;
+    helper.locals = vec![Local {
+        name: "value".into(),
+        ty: sum.clone(),
+        mutable: false,
+    }];
+    helper.params = vec![0];
+    assert_eq!(signature_words(&helper), Ok(32));
+    helper.locals.push(Local {
+        name: "extra".into(),
+        ty: Ty::U8,
+        mutable: false,
+    });
+    helper.params.push(1);
+    assert!(signature_words(&helper).is_err());
+    let value = sum_variant(&sum, 1, vec![]);
+    assert!(
+        object(
+            &main_return(bin(BinOp::Eq, value.clone(), value, Ty::Bool)),
+            |_| false
+        )
+        .is_err()
+    );
+    let conflict = record_ty("Payload", &[("x", Ty::U64)]);
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(sum), decl(Ty::Array(Box::new(conflict), 0))];
+    assert!(object(&f, |_| false).is_err());
+    for ty in [
+        sum_ty(
+            "TooLarge",
+            &[("Data", vec![Ty::Array(Box::new(record.clone()), 32)])],
+        ),
+        sum_ty(
+            "Nested",
+            &[(
+                "Data",
+                vec![Ty::Ref {
+                    mutable: false,
+                    inner: Box::new(Ty::Array(Box::new(Ty::I64), 1)),
+                }],
+            )],
+        ),
+    ] {
+        assert!(sum_words(&ty).is_err());
+    }
 }

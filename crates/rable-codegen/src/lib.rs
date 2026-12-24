@@ -232,55 +232,43 @@ fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     Ok(variants)
 }
 
+fn sum_layout(ty: &Ty) -> Result<rable_mir::SumLayout, String> {
+    ty.sum_layout()
+        .ok_or("unsupported native bounded owned sum layout".into())
+}
 fn sum_variants(ty: &Ty) -> Result<&[(String, Vec<Ty>)], String> {
-    let Ty::Sum { name, variants } = ty else {
+    let Ty::Sum { variants, .. } = ty else {
         return Err("native sum type expected".into());
     };
-    if !identifier(name) || variants.is_empty() || variants.len() > 16 {
-        return Err("unsupported native sum name or variant count (1..=16)".into());
-    }
-    let mut total = 0usize;
-    let mut seen = BTreeSet::new();
-    for (name, fields) in variants {
-        if !identifier(name) || !seen.insert(name) || !fields.iter().all(field_scalar) {
-            return Err(
-                "native sum variants require distinct names and integer/bool payloads".into(),
-            );
-        }
-        total = total
-            .checked_add(fields.len())
-            .filter(|n| *n <= 15)
-            .ok_or("native sum payload slot limit (15)")?;
-    }
-    if total == 0 {
-        return Err("unit-only sum must use the native enum representation".into());
-    }
+    sum_layout(ty)?;
     Ok(variants)
 }
-
 fn sum_words(ty: &Ty) -> Result<usize, String> {
-    Ok(1 + sum_variants(ty)?
-        .iter()
-        .map(|(_, fields)| fields.len())
-        .sum::<usize>())
+    Ok(sum_layout(ty)?.words)
 }
-
-fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, &Ty), String> {
+fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty), String> {
+    let layout = sum_layout(ty)?;
     let variants = sum_variants(ty)?;
-    let fields = &variants
+    let item = layout
+        .variants
         .get(variant)
-        .ok_or("native sum variant index outside declaration")?
-        .1;
-    let ty = fields
-        .get(field)
-        .ok_or("native sum payload index outside variant")?;
-    let slot = 1
-        + variants[..variant]
-            .iter()
-            .map(|(_, xs)| xs.len())
-            .sum::<usize>()
-        + field;
-    Ok((slot, ty))
+        .and_then(|v| v.fields.get(field))
+        .ok_or("native sum payload index outside declaration")?;
+    let field_ty = variants
+        .get(variant)
+        .and_then(|v| v.1.get(field))
+        .ok_or("native sum payload type missing")?;
+    let expected = record_field_words(field_ty)?;
+    if item.offset == 0
+        || item.words != expected
+        || item
+            .offset
+            .checked_add(item.words)
+            .is_none_or(|end| end > layout.words)
+    {
+        return Err("native sum field layout mismatch".into());
+    }
+    Ok((item.offset, item.words, field_ty))
 }
 
 /// Source-level argument shape, not a pointer ABI.
@@ -366,7 +354,10 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 name
             }
             Ty::Sum { name, .. } => {
-                sum_variants(ty)?;
+                sum_layout(ty)?;
+                *type_budget = type_budget
+                    .checked_sub(1 + rable_mir::MAX_SUM_WORDS)
+                    .ok_or("native sum layout work budget")?;
                 name
             }
             Ty::Array(inner, _) if record_array(ty) => {
@@ -416,11 +407,23 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
             return Err("native nominal declaration budget exceeded".into());
         }
         let already = layouts.insert(name, ty).is_some();
-        if !already && let Ty::Record { fields, .. } = ty {
-            for (_, child) in fields {
-                if record_or_array(child) {
-                    register(child, names, layouts, type_budget)?;
+        if !already {
+            match ty {
+                Ty::Record { fields, .. } => {
+                    for (_, child) in fields {
+                        if record_or_array(child) {
+                            register(child, names, layouts, type_budget)?;
+                        }
+                    }
                 }
+                Ty::Sum { variants, .. } => {
+                    for child in variants.iter().flat_map(|(_, fields)| fields) {
+                        if record_or_array(child) {
+                            register(child, names, layouts, type_budget)?;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -587,7 +590,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     variant,
                     field,
                 } => {
-                    let (_, ty) = sum_field(&base.ty, *variant, *field)?;
+                    let (_, _, ty) = sum_field(&base.ty, *variant, *field)?;
                     if *ty != e.ty {
                         return Err("native sum payload type mismatch".into());
                     }
@@ -638,6 +641,21 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                         );
                     }
                     roots.push(operand);
+                }
+                ExprKind::Binary(op, a, b)
+                    if matches!(a.ty, Ty::Sum { .. }) || matches!(b.ty, Ty::Sum { .. }) =>
+                {
+                    if a.ty != b.ty
+                        || e.ty != Ty::Bool
+                        || !matches!(op, rable_mir::BinOp::Eq | rable_mir::BinOp::Ne)
+                        || !sum_layout(&a.ty)?.scalar_only
+                    {
+                        return Err(
+                            "native sum equality requires identical scalar-only nominal sums"
+                                .into(),
+                        );
+                    }
+                    roots.extend([a.as_ref(), b.as_ref()]);
                 }
                 ExprKind::Binary(_, a, b) if record_or_array(&a.ty) || record_or_array(&b.ty) => {
                     return Err("native whole-record operators are not supported".into());

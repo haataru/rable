@@ -1039,6 +1039,49 @@ impl State<'_, '_> {
         }
     }
 
+    /// Read tag before any selected payload load, including an empty field.
+    fn sum_projection(
+        &mut self,
+        base: &Expr,
+        variant: usize,
+        field: usize,
+        result: &Ty,
+    ) -> R<Vec<Value>> {
+        let (offset, width, ty) = super::sum_field(&base.ty, variant, field)?;
+        let words = super::sum_words(&base.ty)?;
+        if ty != result {
+            return Err("native sum payload type mismatch".into());
+        }
+        if let ExprKind::Local(local) = base.kind {
+            if self.ty(local)? != &base.ty {
+                return Err("native sum payload base type mismatch".into());
+            }
+            self.read(local)?;
+            let Location::Sum(slot, n) = self.loc(local)? else {
+                return Err("native payload base is not sum storage".into());
+            };
+            if n != words {
+                return Err("native sum storage mismatch".into());
+            }
+            let tag = self.b.ins().stack_load(I64, slot, 0);
+            self.guard_sum_tag(tag, variant);
+            Ok((offset..offset + width)
+                .map(|w| self.b.ins().stack_load(I64, slot, (8 * w) as i32))
+                .collect())
+        } else {
+            let cells = self.aggregate(base)?;
+            if cells.len() != words {
+                return Err("native sum payload base width mismatch".into());
+            }
+            let tag = *cells.first().ok_or("native sum tag missing")?;
+            self.guard_sum_tag(tag, variant);
+            cells
+                .get(offset..offset + width)
+                .map(|v| v.to_vec())
+                .ok_or("native sum payload missing".into())
+        }
+    }
+
     fn aggregate(&mut self, e: &Expr) -> R<Vec<Value>> {
         // MIR record elements are already laid out in declaration order;
         // source evaluation ordering is established by scalar temporaries
@@ -1114,6 +1157,7 @@ impl State<'_, '_> {
             (Ty::Record { .. } | Ty::Array(..), E::Field(..)) => self.record_projection(e),
             (Ty::Sum { .. }, E::SumVariant { variant, fields }) => {
                 let variants = super::sum_variants(&e.ty)?;
+                let layout = super::sum_layout(&e.ty)?;
                 let active = &variants
                     .get(*variant)
                     .ok_or("native sum constructor tag outside declaration")?
@@ -1123,23 +1167,43 @@ impl State<'_, '_> {
                 {
                     return Err("native sum constructor payload shape mismatch".into());
                 }
-                let active_values = fields
-                    .iter()
-                    .map(|e| self.value(e))
-                    .collect::<R<Vec<_>>>()?;
-                let tag = self.b.ins().iconst(I64, *variant as i64);
-                let mut words = vec![tag];
-                for (i, (_, tys)) in variants.iter().enumerate() {
-                    if i == *variant {
-                        words.extend(&active_values);
-                    } else {
-                        for _ in tys {
-                            words.push(self.b.ins().iconst(I64, 0));
+                let mut words = vec![self.b.ins().iconst(I64, *variant as i64)];
+                for (idx, variant_layout) in layout.variants.iter().enumerate() {
+                    for (field_no, field_layout) in variant_layout.fields.iter().enumerate() {
+                        if words.len() != field_layout.offset {
+                            return Err("native sum constructor offset mismatch".into());
+                        }
+                        if idx == *variant {
+                            let v = &fields[field_no];
+                            let cells = if super::field_scalar(&v.ty) {
+                                vec![self.value(v)?]
+                            } else {
+                                self.aggregate(v)?
+                            };
+                            if cells.len() != field_layout.words {
+                                return Err("native sum constructor field width mismatch".into());
+                            }
+                            words.extend(cells);
+                        } else {
+                            words.extend(
+                                (0..field_layout.words).map(|_| self.b.ins().iconst(I64, 0)),
+                            );
                         }
                     }
                 }
+                if words.len() != layout.words {
+                    return Err("native sum constructor layout width mismatch".into());
+                }
                 Ok(words)
             }
+            (
+                Ty::Record { .. } | Ty::Array(..),
+                E::SumField {
+                    base,
+                    variant,
+                    field,
+                },
+            ) => self.sum_projection(base, *variant, *field, &e.ty),
             (Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. }, E::Local(id))
                 if self.ty(*id)? == &e.ty =>
             {
@@ -1281,36 +1345,14 @@ impl State<'_, '_> {
                 variant,
                 field,
             } => {
-                let (offset, ty) = super::sum_field(&base.ty, *variant, *field)?;
-                let words = super::sum_words(&base.ty)?;
-                if e.ty != *ty {
-                    return Err("native sum payload type mismatch".into());
+                if !super::field_scalar(&e.ty) {
+                    return Err("native scalar payload access requires scalar field".into());
                 }
-                if let E::Local(local) = base.kind {
-                    if self.ty(local)? != &base.ty {
-                        return Err("native sum payload base type mismatch".into());
-                    }
-                    self.read(local)?;
-                    let Location::Sum(slot, n) = self.loc(local)? else {
-                        return Err("native payload base is not sum storage".into());
-                    };
-                    if n != words {
-                        return Err("native sum storage mismatch".into());
-                    }
-                    let tag = self.b.ins().stack_load(I64, slot, 0);
-                    self.guard_sum_tag(tag, *variant);
-                    // The tag guard is mandatory even if MIR verification
-                    // established the same active variant at this point.
-                    Ok(self.b.ins().stack_load(I64, slot, (offset * 8) as i32))
-                } else {
-                    let cells = self.aggregate(base)?;
-                    let tag = *cells.first().ok_or("native sum tag missing")?;
-                    self.guard_sum_tag(tag, *variant);
-                    cells
-                        .get(offset)
-                        .copied()
-                        .ok_or("native sum payload missing".into())
+                let values = self.sum_projection(base, *variant, *field, &e.ty)?;
+                if values.len() != 1 {
+                    return Err("native scalar sum field width mismatch".into());
                 }
+                Ok(values[0])
             }
             E::Field(..) => {
                 if !super::field_scalar(&e.ty) {
@@ -1527,7 +1569,8 @@ impl State<'_, '_> {
             return Err("runtime logical operator was not lowered to short-circuit CFG".into());
         }
         if matches!(x.ty, Ty::Sum { .. }) {
-            if !matches!(op, Eq | Ne) || e.ty != Ty::Bool {
+            if !matches!(op, Eq | Ne) || e.ty != Ty::Bool || !super::sum_layout(&x.ty)?.scalar_only
+            {
                 return Err("native sums support only exact nominal equality/inequality".into());
             }
             let lhs = self.aggregate(x)?;
