@@ -28,13 +28,6 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
-    if f.blocks
-        .iter()
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op, Op::AppendOwner { .. }))
-    {
-        return Err("unsupported staged owner append".into());
-    }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
     byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
@@ -84,13 +77,16 @@ const RELEASE: usize = 7;
 const READ_STDIN: usize = 8;
 const WRITE_STDOUT: usize = 9;
 const UTF8: usize = 10;
-const FUNCTION_COUNT: usize = 11;
+const APPEND: usize = 11;
+const FUNCTION_COUNT: usize = 12;
 
 fn runtime_function(id: usize) -> (&'static str, usize) {
     if id < READ_STDIN {
         buffer_link::FUNCTIONS[id]
     } else if id == UTF8 {
         buffer_link::UTF8_FUNCTION
+    } else if id == APPEND {
+        buffer_link::APPEND_FUNCTION
     } else {
         io_link::IO_FUNCTIONS[id - READ_STDIN]
     }
@@ -105,7 +101,7 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::Push { .. } => &[PUSH],
                 Op::Len { .. } => &[LEN],
                 Op::IntoText { .. } | Op::IntoBytes { .. } => &[],
-                Op::AppendOwner { .. } => unreachable!("staged append rejected before emission"),
+                Op::AppendOwner { .. } => &[NEW, LEN, APPEND],
                 Op::Utf8Valid { .. } => &[UTF8],
                 Op::At { .. } => &[READ],
                 Op::Drop { .. } => &[RELEASE],
@@ -246,6 +242,66 @@ impl Lower<'_, '_> {
         );
     }
 
+    fn append(&mut self, dst: usize, src: usize, success: usize) {
+        let source = self.get(src);
+        let source_sentinel = self.eq(source, 0);
+        self.either(
+            source_sentinel,
+            |s| s.constant(success, 1),
+            |s| {
+                let count = s.call(LEN, &[source]);
+                let valid =
+                    s.b.ins()
+                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, count, 1024 * 1024);
+                s.require(valid);
+                let empty = s.eq(count, 0);
+                s.either(
+                    empty,
+                    |s| s.constant(success, 1),
+                    |s| {
+                        let target = s.get(dst);
+                        let target_sentinel = s.eq(target, 0);
+                        s.either(
+                            target_sentinel,
+                            |s| {
+                                // A nonempty append into the source-level sentinel
+                                // needs one new token of exactly the source length.
+                                // Failed allocation leaves the old sentinel untouched.
+                                let token = s.call(NEW, &[count]);
+                                let ok = s.b.ins().icmp_imm(IntCC::SignedGreaterThan, token, 0);
+                                s.reserve_result(token, ok);
+                                s.either(
+                                    ok,
+                                    |s| {
+                                        let start = s.b.ins().iconst(I64, 0);
+                                        let copied = s.call(APPEND, &[token, source, start, count]);
+                                        // Fresh distinct target has exact spare capacity and
+                                        // cannot need another allocation. Any failure here
+                                        // breaks a trusted runtime invariant; trap early.
+                                        let known = s.eq(copied, 0);
+                                        s.require(known);
+                                        s.put(dst, token);
+                                        s.constant(success, 1);
+                                    },
+                                    |s| s.constant(success, 0),
+                                );
+                            },
+                            |s| {
+                                let start = s.b.ins().iconst(I64, 0);
+                                let copied = s.call(APPEND, &[target, source, start, count]);
+                                let ok = s.eq(copied, 0);
+                                // Only the two documented resource denials are ordinary
+                                // false. Unknown, stale/alias, invalid range, release
+                                // errors are not allowed to manufacture a false result.
+                                s.reserve_result(copied, ok);
+                                s.put_bool(success, ok);
+                            },
+                        );
+                    },
+                );
+            },
+        );
+    }
     fn op(&mut self, op: &Op) {
         match *op {
             Op::Assign { dest, value } => {
@@ -335,7 +391,7 @@ impl Lower<'_, '_> {
             // source owner mode. Each consuming conversion retains the same
             // physical LocalId and opaque native token; no runtime effect.
             Op::IntoText { .. } | Op::IntoBytes { .. } => {}
-            Op::AppendOwner { .. } => unreachable!("staged append rejected before emission"),
+            Op::AppendOwner { dst, src, success } => self.append(dst, src, success),
             Op::Utf8Valid { owner, dest } => {
                 let token = self.get(owner);
                 let empty = self.eq(token, 0);
@@ -385,7 +441,15 @@ impl Lower<'_, '_> {
     }
 }
 
-fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool, bool), String> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RuntimeNeeds {
+    buffer: bool,
+    io: bool,
+    utf8: bool,
+    bulk: bool,
+}
+
+fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
     let order = order(f)?;
     let needed = imports(f, &order);
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -471,29 +535,31 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool, bool), String> {
         return Err("byte-buffer frame exceeds native budget".into());
     }
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
-    let needs_utf8 = needed.contains(&UTF8);
-    let needs_runtime = needs_utf8 || needed.iter().any(|&i| i < READ_STDIN);
-    let needs_io = needed
-        .iter()
-        .any(|&i| (READ_STDIN..=WRITE_STDOUT).contains(&i));
+    let utf8 = needed.contains(&UTF8);
+    let bulk = needed.contains(&APPEND);
+    let needs = RuntimeNeeds {
+        buffer: utf8 || bulk || needed.iter().any(|&i| i < READ_STDIN),
+        io: needed
+            .iter()
+            .any(|&i| (READ_STDIN..=WRITE_STDOUT).contains(&i)),
+        utf8,
+        bulk,
+    };
     let names = needed.into_iter().map(|i| runtime_function(i).0).collect();
     buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
-    Ok((bytes, needs_runtime, needs_io, needs_utf8))
+    Ok((bytes, needs))
 }
 
 pub(super) fn emit(
     verified: &rable_logic::VerifiedByteBuffer,
     output: &Path,
 ) -> Result<(), String> {
-    let (caller, needs_runtime, needs_io, needs_utf8) = object(verified.function())?;
-    let runtime = if needs_utf8 {
-        Some(buffer_link::compile_utf8_runtime()?)
-    } else if needs_runtime {
-        Some(buffer_link::compile_runtime()?)
-    } else {
-        None
-    };
-    let io = needs_io.then(io_link::compile_runtime).transpose()?;
+    let (caller, needs) = object(verified.function())?;
+    let runtime = needs
+        .buffer
+        .then(|| buffer_link::compile_buffer_runtime(needs.utf8, needs.bulk))
+        .transpose()?;
+    let io = needs.io.then(io_link::compile_runtime).transpose()?;
     link_parts(&caller, runtime.as_deref(), io.as_deref(), output)
 }
 
@@ -752,9 +818,9 @@ mod tests {
         };
         let allowed = [0, 1, 2, 3].map(|v| Some(Operand::U8(v)));
         let verified = rable_logic::verify_byte_buffer(&f, &allowed).unwrap();
-        let (_, runtime, io, utf8) = object(&f).unwrap();
-        assert!(!utf8);
-        assert!(!runtime && io);
+        let (_, needs) = object(&f).unwrap();
+        assert!(!needs.utf8 && !needs.bulk);
+        assert!(!needs.buffer && needs.io);
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("admitted-io");
         emit_byte_buffer_elf(&verified, &output).unwrap();
@@ -859,9 +925,9 @@ mod tests {
         };
         let allowed = [0, 1, 2].map(|v| Some(Operand::U8(v)));
         let verified = rable_logic::verify_byte_buffer(&f, &allowed).unwrap();
-        let (_, runtime, io, utf8) = object(&f).unwrap();
-        assert!(!utf8);
-        assert!(runtime && io);
+        let (_, needs) = object(&f).unwrap();
+        assert!(!needs.utf8 && !needs.bulk);
+        assert!(needs.buffer && needs.io);
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("mixed");
         emit_byte_buffer_elf(&verified, &output).unwrap();
@@ -1166,7 +1232,7 @@ mod tests {
             .retain(|op| !matches!(op, Op::IntoText { .. } | Op::IntoBytes { .. }));
         let verified_erased = rable_logic::verify_byte_buffer_multi(&erased, &allowed).unwrap();
         assert_eq!(actual, object(verified_erased.function()).unwrap());
-        assert!(!actual.3); // no native UTF-8 query selected
+        assert!(!actual.1.utf8 && !actual.1.bulk); // no native UTF-8 query selected
     }
     #[test]
     fn scalar_closed_cfg_does_not_link_runtime() {
@@ -1180,9 +1246,9 @@ mod tests {
                 exit: Exit::Return(Some(Operand::Bool(true))),
             }],
         };
-        let (_, runtime, io, utf8) = object(&f).unwrap();
-        assert!(!utf8);
-        assert!(!runtime && !io);
+        let (_, needs) = object(&f).unwrap();
+        assert!(!needs.utf8 && !needs.bulk);
+        assert!(!needs.buffer && !needs.io);
         let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::Bool(true))]).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("scalar");

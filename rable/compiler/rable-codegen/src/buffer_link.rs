@@ -78,29 +78,38 @@ pub(super) fn validate_object(
     Ok(())
 }
 
-pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
-    compile_support_object(RUNTIME_SOURCE, &FUNCTIONS.map(|(name, _)| name).into())
+#[cfg(test)]
+fn compile_runtime() -> Result<Vec<u8>, String> {
+    compile_buffer_runtime(false, false)
 }
 
 pub(super) const UTF8_FUNCTION: (&str, usize) = ("rable_buffer_utf8_valid", 1);
+pub(super) const APPEND_FUNCTION: (&str, usize) = ("rable_buffer_append_from", 4);
 
-pub(super) fn compile_utf8_runtime() -> Result<Vec<u8>, String> {
+pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
-    exports.insert(UTF8_FUNCTION.0);
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, true)
+    if utf8 {
+        exports.insert(UTF8_FUNCTION.0);
+    }
+    if bulk {
+        exports.insert("rable_buffer_reserve_additional");
+        exports.insert(APPEND_FUNCTION.0);
+    }
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk)
 }
 
 pub(super) fn compile_support_object(
     source: &str,
     exports: &BTreeSet<&str>,
 ) -> Result<Vec<u8>, String> {
-    compile_support_object_configured(source, exports, false)
+    compile_support_object_configured(source, exports, false, false)
 }
 
 fn compile_support_object_configured(
     source: &str,
     exports: &BTreeSet<&str>,
     utf8: bool,
+    bulk: bool,
 ) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), source).map_err(|e| e.to_string())?;
@@ -125,6 +134,9 @@ fn compile_support_object_configured(
     if utf8 {
         // Only a compiler-owned operation selects this fixed configuration.
         compiler.args(["--cfg", "rable_buffer_utf8"]);
+    }
+    if bulk {
+        compiler.args(["--cfg", "rable_buffer_bulk"]);
     }
     run(compiler.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
