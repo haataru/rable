@@ -75,39 +75,27 @@ pub(super) fn sum_type(ty: &Ty) -> bool {
 pub(super) fn tagged_type(ty: &Ty) -> bool {
     enum_type(ty) || sum_type(ty)
 }
-/// At least one payload-bearing variant distinguishes a sum from a unit
-/// enum. All fields are flat integer/bool and total slot count is <=15.
+/// Validate the complete shared flattened sum layout even for unused variants.
+/// Symbolic slots have one logical term per declared payload field; flattened
+/// ABI words are counted independently (zero-width fields still have identity).
 pub(super) fn sum_variants(ty: &Ty) -> Option<&[(String, Vec<Ty>)]> {
     let Ty::Sum { name, variants } = ty else {
         return None;
     };
-    if !identifier(name) || variants.is_empty() || variants.len() > 16 {
+    ty.sum_layout()?;
+    if !identifier(name) || variants.iter().any(|(n, _)| !identifier(n)) {
         return None;
     }
-    let mut names = BTreeSet::new();
-    let mut slots = 0usize;
-    for (name, fields) in variants {
-        if !identifier(name) || !names.insert(name.as_str()) || fields.iter().any(|t| !scalar(t)) {
-            return None;
-        }
-        slots = slots.checked_add(fields.len())?;
-        if slots > 15 {
-            return None;
-        }
-    }
-    (slots > 0).then_some(variants)
+    Some(variants)
 }
 pub(super) fn sum_words(ty: &Ty) -> Option<usize> {
-    Some(
-        1 + sum_variants(ty)?
-            .iter()
-            .map(|(_, f)| f.len())
-            .sum::<usize>(),
-    )
+    sum_variants(ty)?;
+    Some(ty.sum_layout()?.words)
 }
 pub(super) fn sum_field(ty: &Ty, variant: usize, field: usize) -> Option<(usize, &Ty)> {
     let variants = sum_variants(ty)?;
     let fields = &variants.get(variant)?.1;
+    // This is a logical symbolic slot index, not an ABI word offset.
     let offset = variants
         .iter()
         .take(variant)
@@ -426,7 +414,7 @@ fn validate_nominals<'a>(
                     if nested {
                         return Err("nested sum type is unsupported".into());
                     }
-                    sum_variants(ty).ok_or("invalid nominal sum layout")?;
+                    let variants = sum_variants(ty).ok_or("invalid nominal sum layout")?;
                     if self.functions.contains_key(name.as_str()) {
                         return Err("nominal sum name conflicts with function".into());
                     }
@@ -434,6 +422,11 @@ fn validate_nominals<'a>(
                         && prior != ty
                     {
                         return Err("conflicting layouts for nominal sum name".into());
+                    }
+                    for (_, fields) in variants {
+                        for child in fields {
+                            self.ty(child, false, depth + 1)?;
+                        }
                     }
                 }
                 Ty::Array(inner, _) if matches!(inner.as_ref(), Ty::Record { .. }) => {
@@ -563,14 +556,23 @@ fn validate_nominals<'a>(
             if matches!(e.ty, Ty::Record { .. })
                 && !matches!(
                     &e.kind,
-                    Record(_) | Field(..) | Index(..) | Local(_) | Old(_) | Result
+                    Record(_)
+                        | Field(..)
+                        | Index(..)
+                        | SumField { .. }
+                        | Local(_)
+                        | Old(_)
+                        | Result
                 )
             {
                 return Err("invalid expression of nominal record type".into());
             }
             if matches!(e.ty, Ty::Array(..))
                 && record_value(&e.ty)
-                && !matches!(&e.kind, Array(_) | Field(..) | Local(_) | Old(_) | Result)
+                && !matches!(
+                    &e.kind,
+                    Array(_) | Field(..) | SumField { .. } | Local(_) | Old(_) | Result
+                )
             {
                 return Err("invalid expression of owned record array type".into());
             }
@@ -685,6 +687,12 @@ fn validate_nominals<'a>(
                             "whole-record and record-array binary operations are unsupported"
                                 .into(),
                         );
+                    }
+                    if [&a.ty, &b.ty]
+                        .iter()
+                        .any(|t| sum_type(t) && t.sum_layout().is_none_or(|l| !l.scalar_only))
+                    {
+                        return Err("aggregate sum equality is unsupported".into());
                     }
                     if (tagged_type(&a.ty) || tagged_type(&b.ty))
                         && (!matches!(op, rable_mir::BinOp::Eq | rable_mir::BinOp::Ne)
@@ -814,7 +822,9 @@ fn validate_nominals<'a>(
                     if local.is_some_and(|l| matches!(l.ty, Ty::Ref { .. })) {
                         return Err("forged reference local annotation or escaped reference".into());
                     }
-                    if (record_value(&e.ty) || local.is_some_and(|l| record_value(&l.ty)))
+                    if (record_value(&e.ty)
+                        || tagged_type(&e.ty)
+                        || local.is_some_and(|l| record_value(&l.ty) || tagged_type(&l.ty)))
                         && (local.is_none_or(|l| l.ty != e.ty)
                             || (matches!(e.kind, Old(_))
                                 && (!math || !self.allow_old_ref || !f.params.contains(id))))
@@ -823,7 +833,10 @@ fn validate_nominals<'a>(
                     }
                 }
                 Result => {
-                    if (record_value(&f.ret) || record_value(&e.ty))
+                    if (record_value(&f.ret)
+                        || record_value(&e.ty)
+                        || tagged_type(&f.ret)
+                        || tagged_type(&e.ty))
                         && (f.ret != e.ty || !math || !self.allow_old_ref)
                     {
                         return Err("record result annotation mismatch".into());
@@ -951,7 +964,10 @@ fn validate_nominals<'a>(
                                 {
                                     return Err("record array cell update requires mutable owned nonparameter root and exact element/index type".into());
                                 }
-                            } else if (record_value(&decl.ty) || record_value(&value.ty))
+                            } else if (record_value(&decl.ty)
+                                || record_value(&value.ty)
+                                || tagged_type(&decl.ty)
+                                || tagged_type(&value.ty))
                                 && (!matches!(place, Place::Local(_)) || decl.ty != value.ty)
                             {
                                 return Err(
@@ -1006,7 +1022,9 @@ fn validate_nominals<'a>(
                                 return Err("reference call result destination forbidden".into());
                             }
                             if (aggregate
-                                || f.locals.get(*dest).is_some_and(|l| record_value(&l.ty)))
+                                || f.locals
+                                    .get(*dest)
+                                    .is_some_and(|l| record_value(&l.ty) || tagged_type(&l.ty)))
                                 && f.params.contains(dest)
                             {
                                 return Err(

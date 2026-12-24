@@ -248,19 +248,23 @@ variant name, never an unlabeled or invented tag.
 
 ### Payload sums
 
-A nominal payload sum uses one mathematical tag and a flattened tuple of
-typed scalar payload slots in declaration order (all variants' slots, not
-just the active variant). A valid layout has 1..16 distinct variants and
-1..15 total scalar payload slots; unit-only enum stays a different type.
-Every fresh symbolic sum has tag in 0..variant_count, type-range
-constraints on all slots, and for each variant slot a disjunction
-(tag == variant || slot == default). Defaults are zero or false. Thus
-inactive slots are canonical even under loop havoc and abstract returned
-values. Constructor terms independently fill non-active slots with the
-same defaults. Equality/inequality compare tag and all slots on identical
-nominal types, exactly representing active-value equality. Sum values
-are not integers and cannot be cast, indexed, nested in existing aggregates
-or used in arithmetic.
+A nominal payload sum uses one mathematical tag and a declaration-order tuple
+of logical payload fields (all variants' fields, not just the active variant).
+Each field is a scalar or an exact bounded owned record/array term, including
+zero-sized arrays. A valid layout has 1..16 distinct variants, 1..15 declared
+payload fields, at most 32 flattened words including the tag, with the original
+16-word cap retained for scalar-only sums. The symbolic slot index counts
+logical fields, not ABI word offsets. Every fresh symbolic sum has tag in
+0..variant_count, range constraints on every scalar leaf, and for each leaf of
+a variant's owned field a disjunction (tag == variant || leaf == default).
+Defaults are zero or false; even zero-length element nominal identities are
+checked separately. Constructor terms independently fill non-active slots with
+these recursive defaults. Inactive slots remain canonical under loop havoc and
+abstract returned values. Equality/inequality compare tag and all slots only
+on identical scalar-only nominal sum types. Aggregate sum equality is not a
+language operation; the internal default predicates do not introduce general
+aggregate equality. Sums are not integers and cannot be cast, indexed,
+nested in other sums or existing aggregates, or used in arithmetic.
 
 The typed internal tag projection has type u64. Payload projection is
 partial in both executable and mathematical contexts: it creates a
@@ -277,7 +281,7 @@ Raw SAT input witnesses contain a numeric tag and all slots. Replay verifies
 the complete typed model including zero/false inactive fields, reconstructs
 only the active nominal payload in the reference interpreter, and after a
 confirmed failure renders the variant name and active labels such as
-arg.Some.0. Inactive slots do not appear in reports. Simple scalar tag and
+arg.Some.0 or arg.Some.0[1].field. Inactive slots do not appear in reports. Simple scalar tag and
 payload formulas can be independently linearly certified; guarded/quantified
 obligations outside that fragment remain unsupported by the certificate path
 but may be proved by ordinary verification.

@@ -63,7 +63,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         Ty::Bool | Ty::Unit => Some(1),
         t if integer(t) => Some(1),
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
-        Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
+        Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty),
         Ty::Record { .. } if depth == 0 => ty.record_layout().map(|l| l.words),
         Ty::Ref { .. } if depth == 0 && ty.borrowed_slice().is_some() => {
             Some(MAX_SHARED_SLICE_LEN + 3)
@@ -151,14 +151,15 @@ impl Engine<'_, '_, '_, '_> {
                     for (field, ty) in fields.iter().enumerate() {
                         let value = self
                             .fresh(ty, input.as_ref().map(|s| format!("{s}.{variant}.{field}")))?;
-                        let default = default_term(ty)?;
-                        // Inactive fields are exactly the canonical scalar
-                        // default, not arbitrary ghost payload values.
-                        self.domain_constraints.push(format!(
-                            "(or (= {name} {i}) (= {} {}))",
-                            value.atom()?,
-                            default.atom()?
-                        ));
+                        // Every inactive payload leaf has its exact canonical
+                        // value. This does not grant aggregate source equality.
+                        inactive_default_constraints(
+                            &value,
+                            ty,
+                            &name,
+                            i,
+                            &mut self.domain_constraints,
+                        )?;
                         slots.push(value);
                     }
                 }

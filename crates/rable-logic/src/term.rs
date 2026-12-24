@@ -283,6 +283,9 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
         (Repr::Sum { tag: ta, slots: sa }, Repr::Sum { tag: tb, slots: sb })
             if sa.len() == sb.len() =>
         {
+            if a.ty.sum_layout().is_none_or(|layout| !layout.scalar_only) {
+                return Err("aggregate sum equality is unsupported".into());
+            }
             let mut eqs = vec![scalar_eq(ta, tb)?];
             for (x, y) in sa.iter().zip(sb) {
                 eqs.push(scalar_eq(x, y)?);
@@ -517,6 +520,52 @@ pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
         ty: a.ty.clone(),
         repr: Repr::Array(xs),
     })
+}
+/// Internal representation predicate for inactive sum payloads only. This is
+/// intentionally not a language-level aggregate equality operation. Recurse
+/// over exactly the declared owned tree, checking shape/type at every node.
+pub(super) fn inactive_default_constraints(
+    value: &Term,
+    expected: &Ty,
+    tag: &str,
+    variant: usize,
+    out: &mut Vec<String>,
+) -> Res<()> {
+    if &value.ty != expected {
+        return Err("inactive payload type mismatch".into());
+    }
+    match expected {
+        t if crate::calls::scalar(t) => {
+            let zero = default_term(t)?;
+            out.push(format!(
+                "(or (= {tag} {variant}) (= {} {}))",
+                value.atom()?,
+                zero.atom()?
+            ));
+        }
+        Ty::Record { .. } => {
+            let fields =
+                crate::calls::record_fields(expected).ok_or("invalid inactive record layout")?;
+            let vals = value.record()?;
+            if vals.len() != fields.len() {
+                return Err("inactive record shape mismatch".into());
+            }
+            for (v, (_, t)) in vals.iter().zip(fields) {
+                inactive_default_constraints(v, t, tag, variant, out)?;
+            }
+        }
+        Ty::Array(elem, n) if crate::calls::record_field_array(expected) => {
+            let vals = value.array()?;
+            if vals.len() != *n {
+                return Err("inactive array shape mismatch".into());
+            }
+            for v in vals {
+                inactive_default_constraints(v, elem, tag, variant, out)?;
+            }
+        }
+        _ => return Err("unsupported inactive payload type".into()),
+    }
+    Ok(())
 }
 pub(super) fn default_term(ty: &Ty) -> Res<Term> {
     match ty {

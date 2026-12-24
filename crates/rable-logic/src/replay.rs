@@ -4,6 +4,24 @@ use rable_mir::{Function, MAX_SHARED_SLICE_LEN, Program, Ty};
 use rable_semantics::{Outcome, Value, execute};
 use std::collections::BTreeMap;
 
+/// Replay admits only complete typed canonical inactive payloads. Deep arrays
+/// and records are checked recursively; no hidden scalar slot or padding is
+/// used as the value of an inactive field.
+fn is_zero(v: &Value) -> bool {
+    match v {
+        Value::I8(0)
+        | Value::I16(0)
+        | Value::I32(0)
+        | Value::I64(0)
+        | Value::U8(0)
+        | Value::U16(0)
+        | Value::U32(0)
+        | Value::U64(0)
+        | Value::Bool(false) => true,
+        Value::Array(xs) | Value::Record { fields: xs, .. } => xs.iter().all(is_zero),
+        _ => false,
+    }
+}
 fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Value> {
     Some(match ty {
         Ty::Slice(_) => return None,
@@ -39,7 +57,7 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                     let value = decode(t, &label, values)?;
                     if index == tag {
                         active.push(value);
-                    } else if *values.get(&label)? != (if *t == Ty::Bool { "false" } else { "0" }) {
+                    } else if !is_zero(&value) {
                         return None; // a noncanonical model is not a replay candidate
                     }
                 }

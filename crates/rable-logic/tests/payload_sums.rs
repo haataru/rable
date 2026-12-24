@@ -267,7 +267,7 @@ fn sum_layouts_reject_nested_or_empty_payload_and_oversized_storage() {
         },
         Ty::Sum {
             name: "Bad".into(),
-            variants: vec![("V".into(), vec![Ty::Array(Box::new(Ty::I8), 1)])],
+            variants: vec![("V".into(), vec![Ty::Array(Box::new(Ty::I8), 32)])],
         },
         Ty::Array(
             Box::new(Ty::Sum {
