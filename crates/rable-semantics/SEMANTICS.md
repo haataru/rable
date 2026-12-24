@@ -192,6 +192,18 @@ captured immediately. There are no host pointers in this state.
   current tag and active field values only. Sums are copied by value, may
   pass and return through internal helpers with the same aggregate ABI,
   and cannot be nested, cast, used as integers or returned from `main`.
+* Generic scalar-payload enums arrive in MIR as ordinary concrete nominal
+  enum/sum types. The interpreter retains the full specialized nominal
+  name and exact declared layout, including type arguments which do not
+  change any physical field (phantom parameters). Distinct specializations
+  therefore cannot share a public `Value::Enum` or `Value::Sum`, even when
+  their tags and payload types coincide. There is no runtime type
+  instantiation, implicit conversion, inactive payload value, or generic
+  wildcard. The independent `generic_sum_semantics` fixture compares active
+  tags, width-extreme scalar payloads, old/result contracts and exhaustive
+  matches against hand-specialized equivalent source; it also checks
+  module aliases and nominal/shape rejection. This is a finite reference
+  cross-check, not a proof of all generic specialization or compiler ABI.
 
 ## Linux observable and x86 subset
 
