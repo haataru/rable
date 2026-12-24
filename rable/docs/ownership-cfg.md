@@ -1,0 +1,18 @@
+# Control-flow ownership plans
+
+The static ownership state described in [ownership-state.md](ownership-state.md) now supports a forward CFG analysis in `rable_mir::ownership::cfg`. It checks a separate, explicit stream of ownership events, keyed by real MIR local and block IDs. It does **not** yet check whether those events faithfully describe the executable MIR statements.
+
+`check(function, plan)` takes an existing MIR function and an `OwnershipPlan` with a sparse set of tracked locals and exactly one vector of events per block. Untracked locals retain their usual types and behavior; a plan cannot refer to them. The plan's event order must eventually be generated alongside lowering, including effects of terminators, with edge-specific cleanup represented by dedicated blocks.
+
+- Every tracked parameter starts open and initialized. Nonparameters start closed. `Open` opens empty storage; `Initialize` creates a fresh value within it; `Move` transfers existing live leaves. All referenced places must be open.
+- `Drop` consumes a live value and `Close` closes definitely empty storage. They are separate events; neither synthesizes an implicit or conditional destructor. Any possibly live owner or loan, or any still-open storage, rejects ordinary return. Owned return transfers and unwinding are not represented.
+- `Borrow` names a unique static loan site, reused at runtime only after its preceding lifetime ends. `EndLoan` requires a definitely active loan. Reads and writes require ownership or an appropriate live loan. Storage cannot be closed with outstanding loans.
+- Every incoming edge must agree on which storage scopes are open. Branch-local cleanup must therefore complete before a join. Slots and loans join using the conservative least upper bounds: maybe-live is neither live nor empty, maybe-active grants no permission but still blocks conflict. Back edges use the same joins as forward edges; a loop is not assumed to execute at least once.
+
+The FIFO worklist starts at the function entry, follows both structural successors of each branch regardless of condition, and reprocesses a block whenever a join weakens its input. There is no arbitrary iteration bound: only finitely many leaf states can become maybe and finitely many static loan sites can enter a state or lose definiteness. Different storage scopes reject rather than enlarge that domain. No successful check of an earlier path allows later edges to evade validation. Structural successor IDs and static place references are checked even in unreachable plans. A reachable `Unreachable` terminator is rejected, since no trap/unwinding cleanup policy is defined.
+
+Diagnostics identify setup, block/event ordinal, terminator, or the specific incoming edge. FIFO traversal with then/else ordering gives deterministic first failure, not a complete list of failed paths. See `ownership_cfg.rs` integration tests for branching initialization, partial moves, conditional loans, loop reprocessing, nested iteration lifetimes, sparse locals, and balanced scope cleanup.
+
+## Future integration
+
+A lowering consumer should construct the tracked set once known, generate events at explicit ownership-relevant operations, split edges for branch exits, and check the complete plan after the CFG is finalized. Before this can become an admission gate, the compiler must establish correspondence of those events with every relevant typed MIR operation, represent owner-return transfer and allocation errors, and connect allocation identities and initialized extents to the verifier, reference evaluator and native backend. Do not construct an empty plan or ignore missing events as an ownership proof. Existing copy-valued programs and lexical loans are unchanged.

@@ -5,7 +5,9 @@
 //! chosen by its caller. No pointer, index, sum payload or dereference projects
 //! a slot. Arrays are indivisible. See `docs/ownership-state.md`.
 use crate::{Local, LocalId, Ty};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub mod cfg;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnedPlace {
@@ -89,6 +91,7 @@ type Result<T> = std::result::Result<T, OwnershipError>;
 pub struct Frame<'a> {
     locals: &'a [Local],
     leaves: Vec<OwnedPlace>,
+    tracked: BTreeSet<LocalId>,
 }
 
 fn owned_type(ty: &Ty) -> bool {
@@ -112,6 +115,12 @@ fn owned_type(ty: &Ty) -> bool {
 
 impl<'a> Frame<'a> {
     pub fn new(locals: &'a [Local]) -> Result<Self> {
+        Self::selected(locals, (0..locals.len()).collect())
+    }
+
+    /// Keep real MIR LocalId numbering even when some locals are ordinary
+    /// copy values or non-owning references outside this analysis.
+    pub fn selected(locals: &'a [Local], tracked: BTreeSet<LocalId>) -> Result<Self> {
         fn collect(ty: &Ty, at: OwnedPlace, out: &mut Vec<OwnedPlace>) {
             match ty {
                 Ty::Record { fields, .. } if !fields.is_empty() => {
@@ -123,16 +132,24 @@ impl<'a> Frame<'a> {
             }
         }
         let mut leaves = Vec::new();
-        for (i, local) in locals.iter().enumerate() {
+        for &i in &tracked {
+            let local = locals.get(i).ok_or(OwnershipError::UnknownLocal)?;
             if !owned_type(&local.ty) {
                 return Err(OwnershipError::UnsupportedType);
             }
             collect(&local.ty, OwnedPlace::local(i), &mut leaves);
         }
-        Ok(Self { locals, leaves })
+        Ok(Self {
+            locals,
+            leaves,
+            tracked,
+        })
     }
 
     pub fn ty(&self, p: &OwnedPlace) -> Result<&Ty> {
+        if !self.tracked.contains(&p.local) {
+            return Err(OwnershipError::UnknownLocal);
+        }
         let local = self
             .locals
             .get(p.local)
