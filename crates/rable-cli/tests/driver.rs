@@ -1553,6 +1553,9 @@ fn invalid_slice_bounds_and_lexical_escapes_block_emission() {
             json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
             "{name}: {json}"
         );
+        if name == "shadowed_loan" {
+            assert!(json.contains("has a live exclusive loan"), "{json}");
+        }
         let witness: &[(&str, &str)] = match name.as_ref() {
             "invalid_interval" => &[("start", "3"), ("end", "2")],
             "outside_owner" => &[("end", "5")],
