@@ -313,3 +313,7 @@ This sequence gives small meaningful library affordances early, while
 preserving the boundary that mathematical resources and composable
 verified contracts are the source of correctness, not a convenient
 surface syntax.
+The independent [Lean byte API model](../formal/lean/COMPOSITIONAL-BYTE-API.md)
+proves these abstract reserve, push, read, bound/status and provenance
+relations. It neither admits a source function nor substitutes for the
+interprocedural summary and resource-peak proof.
