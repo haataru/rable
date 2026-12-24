@@ -68,3 +68,18 @@ All variables are zero-based de Bruijn indices: `(var 0)` refers to the nearest 
 See [the dependent kernel design](dependent-kernel-design.md) for precise typing and equality rules. The name is diagnostic only; there are no global theorem declarations, recursive definitions, imported axioms, tactics or inference holes. Default limits include 8 MiB input, depth 128, 100000 structural nodes, a 200000-step budget per checking invocation and universe bound 16. The parser and checker enforce their own resource limits independently. These bounds are implementation constraints, not theoretical restrictions on the mathematics.
 
 Proof documents are not compiler certificates: they carry no relationship to any specific `.rb` source, MIR, native ELF, or SMT-LIB query. The `prove` command neither calls Z3 nor grants an admission witness for codegen. See [the proof fixtures](../examples/proofs/) and [independent Lean models](../formal/lean/) for comparisons.
+
+## Named proof modules
+
+`rable prove-module FILE.rmodule` accepts a single named module with one or more definitions and theorems. All declarations are checked in sequence; any failure rejects the module without printing partial success. On success stdout is `proved module PATH: NAME (N declarations)` and the exit status is 0. Invalid terms, invalid names, unresolved or duplicate declarations, resource exhaustion or unreadable sources result in exit status 1 and a diagnostic on stderr. A resource-limited result is explicitly inconclusive. Invalid invocations return 2.
+
+A module uses `(module NAME DECLARATION...)`, with declarations `(def NAME TYPE VALUE)` and `(theorem NAME TYPE PROOF)`. The distinction is a label, not a way to bypass type checking. Names resolve to the nearest lexical binder or a prior fully checked closed declaration; recursive and forward references are rejected. The term grammar is the same explicit calculus as `.rproof` except that binders have the form `(pi NAME DOMAIN BODY)`, `(lam NAME DOMAIN BODY)`, or `(sigma NAME DOMAIN BODY)` and references use scoped identifiers rather than numeric de Bruijn indices. A binder is not in scope in its own domain. Shadowing is legal, but using a shadowed name at the old binding's type can fail. The atoms are case-sensitive `nat` and `zero`.
+
+```sh
+rable prove-module examples/proof-modules/functions.rmodule
+rable prove-module examples/proof-modules/naturals.rmodule
+rable prove-module examples/proof-modules/dependent_pairs.rmodule
+rable prove-module examples/proof-modules/negative/shadowed_function.rmodule
+```
+
+The named front end is bounded and fail-closed. It has no imports, I/O, arbitrary axioms, proof search or fallback to Z3; every successful named declaration is checked by the existing term kernel. It is not a compiler certificate mechanism. The proof source input cap is 8 MiB. See [the module grammar and elaboration rules](named-proof-modules.md).

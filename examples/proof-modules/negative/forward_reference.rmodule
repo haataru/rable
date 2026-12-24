@@ -1,0 +1,3 @@
+(module forwardReference
+  (def x nat y)
+  (def y nat zero))

@@ -1,0 +1,3 @@
+(module duplicate
+  (def x nat zero)
+  (def x nat zero))

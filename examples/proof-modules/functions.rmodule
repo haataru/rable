@@ -1,0 +1,66 @@
+(module functions
+  (def identity
+    (pi A (sort 0) (pi x A A))
+    (lam A (sort 0) (lam x A x)))
+
+  (def depIdentity
+    (pi A (sort 0)
+      (pi B (pi x A (sort 0))
+        (pi x A (pi b (app B x) (app B x)))))
+    (lam A (sort 0)
+      (lam B (pi x A (sort 0))
+        (lam x A (lam b (app B x) b)))))
+
+  (def dependentCompose
+    (pi A (sort 0)
+      (pi B (pi x A (sort 0))
+        (pi C (pi x A (sort 0))
+          (pi D (pi x A (sort 0))
+            (pi f (pi x A (pi b (app B x) (app C x)))
+              (pi g (pi x A (pi c (app C x) (app D x)))
+                (pi x A (pi b (app B x) (app D x)))))))))
+    (lam A (sort 0)
+      (lam B (pi x A (sort 0))
+        (lam C (pi x A (sort 0))
+          (lam D (pi x A (sort 0))
+            (lam f (pi x A (pi b (app B x) (app C x)))
+              (lam g (pi x A (pi c (app C x) (app D x)))
+                (lam x A (lam b (app B x)
+                  (app (app g x) (app (app f x) b)))))))))))
+
+  (def constantNatFamily
+    (pi x nat (sort 0))
+    (lam x nat nat))
+
+  (def familyIdentity
+    (pi x nat (pi b nat nat))
+    (app (app depIdentity nat) constantNatFamily))
+
+  (def composedIdentity
+    (pi x nat (pi b nat nat))
+    (app
+      (app
+        (app
+          (app
+            (app (app dependentCompose nat)
+              constantNatFamily)
+            constantNatFamily)
+          constantNatFamily)
+        familyIdentity)
+      familyIdentity))
+
+  (theorem compositionAtZero
+    (eq nat (app (app composedIdentity zero) zero) zero)
+    (refl nat zero))
+
+  (theorem zeroIdentity
+    (eq nat (app (app identity nat) zero) zero)
+    (refl nat zero))
+
+  (theorem reuse
+    (eq nat (app (app identity nat) zero) zero)
+    zeroIdentity)
+
+  (def shadowIdentity
+    (pi identity nat nat)
+    (lam identity nat identity)))

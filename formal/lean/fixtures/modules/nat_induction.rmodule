@@ -1,0 +1,23 @@
+(module inductionChain
+  (def addRight (pi a nat (pi b nat nat))
+    (lam a nat (lam b nat
+      (nat-elim (lam n nat nat) a (lam n nat (lam ih nat (succ ih))) b))))
+  (theorem rightZero (pi a nat (eq nat (app (app addRight a) zero) a))
+    (lam a nat (refl nat a)))
+  (theorem leftZero (pi n nat (eq nat (app (app addRight zero) n) n))
+    (lam n nat
+      (nat-elim
+        (lam k nat (eq nat (app (app addRight zero) k) k))
+        (refl nat zero)
+        (lam k nat
+          (lam ih (eq nat (app (app addRight zero) k) k)
+            (transport nat (app (app addRight zero) k) k
+              (lam y nat (eq nat (succ (app (app addRight zero) k)) (succ y)))
+              ih
+              (refl nat (succ (app (app addRight zero) k))))))
+        n)))
+  (def two nat (succ (succ zero)))
+  (theorem useInduction (eq nat (app (app addRight zero) two) two)
+    (app leftZero two))
+  (theorem useRightZero (eq nat (app (app addRight two) zero) two)
+    (app rightZero two)))

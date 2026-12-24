@@ -157,3 +157,6 @@ mod tests {
 }
 
 pub mod kernel;
+
+/// Named proof module front end.
+pub mod surface;

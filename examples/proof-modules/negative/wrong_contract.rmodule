@@ -1,0 +1,3 @@
+(module wrongContract
+  (def x nat (succ zero))
+  (theorem wrong (eq nat x zero) (refl nat zero)))

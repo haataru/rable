@@ -1,0 +1,28 @@
+(module dependentPairs
+  (def pack
+    (pi A (sort 0) (pi B (pi x A (sort 0))
+      (pi a A (pi b (app B a) (sigma x A (app B x))))))
+    (lam A (sort 0) (lam B (pi x A (sort 0))
+      (lam a A (lam b (app B a)
+        (pair (sigma x A (app B x)) a b))))))
+  (def selectSecond
+    (pi A (sort 0) (pi B (pi x A (sort 0))
+      (pi p (sigma x A (app B x)) (app B (fst p)))))
+    (lam A (sort 0) (lam B (pi x A (sort 0))
+      (lam p (sigma x A (app B x)) (snd p)))))
+  (theorem sigmaReuse
+    (pi A (sort 0) (pi B (pi x A (sort 0))
+      (pi a A (pi b (app B a)
+        (eq (app B a)
+          (app (app (app selectSecond A) B)
+            (app (app (app (app pack A) B) a) b))
+          b)))))
+    (lam A (sort 0) (lam B (pi x A (sort 0))
+      (lam a A (lam b (app B a) (refl (app B a) b))))))
+  (def constFamily (pi x nat (sort 0)) (lam x nat nat))
+  (def packet (sigma x nat (app constFamily x))
+    (app (app (app (app pack nat) constFamily) (succ zero)) zero))
+  (def packetPayload nat
+    (app (app (app selectSecond nat) constFamily) packet))
+  (theorem packetProjection (eq nat packetPayload zero)
+    (app (app (app (app sigmaReuse nat) constFamily) (succ zero)) zero)))

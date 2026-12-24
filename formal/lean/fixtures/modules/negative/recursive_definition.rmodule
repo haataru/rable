@@ -1,0 +1,2 @@
+(module recursiveDefinition
+  (def self nat self))

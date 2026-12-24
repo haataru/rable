@@ -1,0 +1,32 @@
+(module naturals
+  (def add
+    (pi a nat (pi b nat nat))
+    (lam a nat
+      (lam b nat
+        (nat-elim
+          (lam k nat nat)
+          a
+          (lam k nat (lam ih nat (succ ih)))
+          b))))
+
+  (theorem addZero
+    (pi n nat (eq nat (app (app add n) zero) n))
+    (lam n nat (refl nat n)))
+
+  (theorem zeroAdd
+    (pi n nat (eq nat (app (app add zero) n) n))
+    (lam n nat
+      (nat-elim
+        (lam k nat (eq nat (app (app add zero) k) k))
+        (refl nat zero)
+        (lam k nat
+          (lam ih (eq nat (app (app add zero) k) k)
+            (transport nat (app (app add zero) k) k
+              (lam j nat (eq nat (succ (app (app add zero) k)) (succ j)))
+              ih
+              (refl nat (succ (app (app add zero) k))))))
+        n)))
+
+  (theorem zeroAddThree
+    (eq nat (app (app add zero) (succ (succ (succ zero)))) (succ (succ (succ zero))))
+    (app zeroAdd (succ (succ (succ zero))))))

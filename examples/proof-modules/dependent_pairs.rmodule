@@ -1,0 +1,40 @@
+(module dependentPairs
+  (def dependentSnd
+    (pi A (sort 0)
+      (pi B (pi x A (sort 0))
+        (pi p (sigma x A (app B x)) (app B (fst p)))))
+    (lam A (sort 0)
+      (lam B (pi x A (sort 0))
+        (lam p (sigma x A (app B x)) (snd p)))))
+
+  (theorem projection
+    (pi A (sort 0)
+      (pi B (pi x A (sort 0))
+        (pi x A (pi b (app B x)
+          (eq (app B x)
+            (snd (pair (sigma y A (app B y)) x b))
+            b)))))
+    (lam A (sort 0)
+      (lam B (pi x A (sort 0))
+        (lam x A (lam b (app B x) (refl (app B x) b))))))
+
+  (def dependentTransport
+    (pi A (sort 0)
+      (pi B (pi x A (sort 0))
+        (pi a A (pi b A
+          (pi equality (eq A a b)
+            (pi value (app B a) (app B b)))))))
+    (lam A (sort 0)
+      (lam B (pi x A (sort 0))
+        (lam a A (lam b A
+          (lam equality (eq A a b)
+            (lam value (app B a)
+              (transport A a b B equality value))))))))
+
+  (theorem indexRefl
+    (pi A (sort 0)
+      (pi B (pi x A (sort 0))
+        (pi x A (pi b (app B x) (eq (app B x) b b)))))
+    (lam A (sort 0)
+      (lam B (pi x A (sort 0))
+        (lam x A (lam b (app B x) (refl (app B x) b)))))))

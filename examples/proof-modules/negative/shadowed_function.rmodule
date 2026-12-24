@@ -1,0 +1,4 @@
+(module shadowedFunction
+  (def identity (pi x nat nat) (lam x nat x))
+  (def invalid (pi identity nat nat)
+    (lam identity nat (app identity zero))))

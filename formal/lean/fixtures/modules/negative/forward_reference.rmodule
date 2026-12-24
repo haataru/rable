@@ -1,0 +1,3 @@
+(module forwardReference
+  (def early nat later)
+  (def later nat zero))

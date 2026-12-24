@@ -438,3 +438,58 @@ fn exhausted_proof_resource_limit_is_inconclusive() {
     assert!(o.stdout.is_empty());
     assert!(errors(&o).contains("inconclusive"), "{}", errors(&o));
 }
+
+#[test]
+fn named_proof_modules_check_every_declaration() {
+    for (name, module, count) in [
+        ("functions", "functions", 10),
+        ("naturals", "naturals", 4),
+        ("dependent_pairs", "dependentPairs", 4),
+    ] {
+        let o = rable()
+            .arg("prove-module")
+            .arg(example(&format!("proof-modules/{name}.rmodule")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        let out = String::from_utf8(o.stdout).unwrap();
+        assert!(out.starts_with("proved module "));
+        assert!(out.ends_with(&format!(": {module} ({count} declarations)\n")));
+    }
+}
+
+#[test]
+fn invalid_named_modules_never_report_partial_success() {
+    for name in [
+        "duplicate",
+        "forward_reference",
+        "wrong_contract",
+        "shadowed_function",
+        "recursive",
+    ] {
+        let o = rable()
+            .arg("prove-module")
+            .arg(example(&format!("proof-modules/negative/{name}.rmodule")))
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1), "{name}: {}", errors(&o));
+        assert!(o.stdout.is_empty(), "{name}: partial success printed");
+        assert!(
+            errors(&o).contains("invalid proof term"),
+            "{name}: {}",
+            errors(&o)
+        );
+    }
+}
+
+#[test]
+fn exhausted_module_resource_limit_is_inconclusive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.rmodule");
+    let term = format!("{}zero{}", "(succ ".repeat(200), ")".repeat(200));
+    fs::write(&path, format!("(module too_deep (def a nat {term}))")).unwrap();
+    let o = rable().arg("prove-module").arg(path).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+    assert!(errors(&o).contains("inconclusive"), "{}", errors(&o));
+}

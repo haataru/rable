@@ -1,0 +1,3 @@
+(module escapedBinder
+  (def identity (pi x nat nat) (lam x nat x))
+  (def escaped nat x))

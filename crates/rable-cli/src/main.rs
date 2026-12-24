@@ -18,6 +18,7 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable run FILE.rb
        rable validate FILE.rb
        rable prove FILE.rproof
+       rable prove-module FILE.rmodule
 
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
 build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
@@ -27,6 +28,7 @@ run     Compare MIR and native process exit values for main() on Linux x86-64.
 validate  Require the decoded ELF model, MIR and actual ELF to agree for this run.
           Unsupported instructions are inconclusive, never a successful validation.
 prove   Check a closed explicit dependent proof term. No SMT fallback or proof search.
+prove-module  Check all declarations of a closed named proof module in order.
 ";
 const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,6 +39,7 @@ enum Action {
     Run,
     Validate,
     Prove,
+    ProveModule,
 }
 struct Invocation {
     action: Action,
@@ -84,6 +87,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         Action::Validate
     } else if cmd == "prove" {
         Action::Prove
+    } else if cmd == "prove-module" {
+        Action::ProveModule
     } else if cmd == "build" {
         let out = match args.next() {
             None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
@@ -301,8 +306,7 @@ fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
     Ok(0)
 }
 
-fn prove(path: &Path) -> Result<u8, String> {
-    use rable_logic::kernel::{Limits, check_closed, parse_theorem};
+fn read_proof_source(path: &Path) -> Result<String, String> {
     // Bound the file read as well as parser work. The core parser's independent
     // input cap is 8 MiB; fetching one extra byte distinguishes an oversized
     // source from one that ends exactly at the limit.
@@ -317,17 +321,36 @@ fn prove(path: &Path) -> Result<u8, String> {
             path.display()
         ));
     }
-    let text = String::from_utf8(bytes).map_err(|_| {
+    String::from_utf8(bytes).map_err(|_| {
         format!(
             "{}: invalid proof term: source must be UTF-8",
             path.display()
         )
-    })?;
+    })
+}
+
+fn prove(path: &Path) -> Result<u8, String> {
+    use rable_logic::kernel::{Limits, check_closed, parse_theorem};
+    let text = read_proof_source(path)?;
     let theorem =
         parse_theorem(&text, Limits::default()).map_err(|e| format!("{}: {e}", path.display()))?;
     check_closed(&theorem.proof, &theorem.ty, Limits::default())
         .map_err(|e| format!("{}: {}: {e}", path.display(), theorem.name))?;
     println!("proved {}: {}", path.display(), theorem.name);
+    Ok(0)
+}
+
+fn prove_module(path: &Path) -> Result<u8, String> {
+    use rable_logic::{kernel::Limits, surface::check_module};
+    let text = read_proof_source(path)?;
+    let module =
+        check_module(&text, Limits::default()).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!(
+        "proved module {}: {} ({} declarations)",
+        path.display(),
+        module.name,
+        module.declarations.len()
+    );
     Ok(0)
 }
 
@@ -338,9 +361,12 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
     if matches!(i.action, Action::Prove) {
         return prove(&i.input);
     }
+    if matches!(i.action, Action::ProveModule) {
+        return prove_module(&i.input);
+    }
     let p = checked(&i.input)?;
     match i.action {
-        Action::Verify { .. } | Action::Prove => unreachable!(),
+        Action::Verify { .. } | Action::Prove | Action::ProveModule => unreachable!(),
         Action::Build(out) => {
             build(&p, &out)?;
             println!("built {}", out.display());

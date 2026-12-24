@@ -68,6 +68,28 @@ The mathematical fragment includes [dependent composition](examples/proofs/depen
 
 For comparison, [independent Lean models](formal/lean/) formalize mathematical properties and corresponding theorem statements. Neither the Lean model nor this dependent-term kernel establishes the correctness of the Rust compiler as a whole. In particular `rable prove` does **not** certify MIR, generate an executable, or certify solver answers. It is an exploratory dependent-calculus fragment, not an implementation of AnTT.
 
+### Named proof modules
+
+For larger explicit proofs, named modules (`.rmodule`) offer readable binders and sequential declaration reuse:
+
+```lisp
+(module basics
+  (def identity (pi A (sort 0) (pi x A A))
+    (lam A (sort 0) (lam x A x)))
+  (theorem zeroIdentity (eq nat (app (app identity nat) zero) zero)
+    (refl nat zero))
+  (theorem reuse (eq nat (app (app identity nat) zero) zero)
+    zeroIdentity))
+```
+
+```sh
+target/debug/rable prove-module examples/proof-modules/functions.rmodule
+target/debug/rable prove-module examples/proof-modules/naturals.rmodule
+target/debug/rable prove-module examples/proof-modules/dependent_pairs.rmodule
+```
+
+The elaborator resolves each name to its nearest lexical binder or a previously checked closed declaration, then checks the resulting de Bruijn term with the same dependent kernel. Both `def` and `theorem` require explicit types and values; declaration reuse is transparent, not an unchecked assumption. Duplicates, forward references, recursive definitions and holes are rejected. Success means every declaration in that module was checked. The proof subsystem remains separate from executable MIR verification: see [named module design](docs/named-proof-modules.md).
+
 ## Examples to inspect
 
 | Program | What the proof checks | Native fixture exit |
@@ -90,7 +112,7 @@ Modules can contain both a parameterized function checked for all legal inputs a
 | --- | --- |
 | [rable-syntax](crates/rable-syntax) | Parse declarations, checked expressions, contracts, finite-range quantifiers and loop annotations with source spans. |
 | [rable-mir](crates/rable-mir) | Typecheck and lower the supported subset to basic blocks with typed locals, branches and explicit safety checks. MIR is an explicit-local CFG, not a claim that the input is SSA. |
-| [rable-logic](crates/rable-logic) | Produce solver obligations and keep the exact admitted MIR with its checks. Independently check explicit dependent proof terms for the auxiliary `prove` command. |
+| [rable-logic](crates/rable-logic) | Produce solver obligations and keep the exact admitted MIR with its checks. Independently elaborate and check explicit dependent proof terms and named modules for the auxiliary `prove` and `prove-module` commands. |
 | [rable-codegen](crates/rable-codegen) | Lower the admitted entry and its reachable callees via Cranelift; assemble the fixed Linux process entry stub and link a static ELF. No allocator, C startup or GC in the generated image. |
 | [rable-semantics](crates/rable-semantics) | Execute checked MIR and a bounded subset of decoded x86-64 machine instructions independently of Cranelift. |
 | [rable-cli](crates/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |

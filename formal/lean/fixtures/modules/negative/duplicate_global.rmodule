@@ -1,0 +1,3 @@
+(module duplicateGlobal
+  (def repeat nat zero)
+  (def repeat nat (succ zero)))

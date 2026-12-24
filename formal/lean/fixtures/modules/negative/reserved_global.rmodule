@@ -1,0 +1,2 @@
+(module reservedGlobal
+  (def succ nat zero))

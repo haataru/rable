@@ -1,0 +1,4 @@
+(module falseReuse
+  (def one nat (succ zero))
+  (theorem falseEquality (eq nat zero one) (refl nat zero))
+  (theorem reuse (eq nat zero one) falseEquality))
