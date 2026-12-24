@@ -146,30 +146,19 @@ fn enum_variants(ty: &Ty) -> Option<(&str, &[String])> {
     }
     Some((name.as_str(), variants.as_slice()))
 }
-type SumLayout = [(String, Vec<Ty>)];
-fn sum_layout(ty: &Ty) -> Option<(&str, &SumLayout, usize)> {
+type SumVariants = [(String, Vec<Ty>)];
+fn sum_layout(ty: &Ty) -> Option<(&str, &SumVariants, usize)> {
     let Ty::Sum { name, variants } = ty else {
         return None;
     };
-    if name.is_empty() || variants.is_empty() || variants.len() > 16 {
-        return None;
-    }
-    let mut names = BTreeSet::new();
-    let mut words = 1usize;
-    for (name, fields) in variants {
-        if name.is_empty() || !names.insert(name) || fields.iter().any(|t| !aggregate_scalar(t)) {
-            return None;
-        }
-        words = words.checked_add(fields.len())?;
-        if words > 16 {
-            return None;
-        }
-    }
-    // A unit-only declaration has a separate scalar Enum representation.
-    if words == 1 {
-        return None;
-    }
-    Some((name.as_str(), variants.as_slice(), words))
+    // Shared layout validates every declared payload, including inactive
+    // and zero-word owned arrays. The reference value keeps only the
+    // selected variant's recursively typed, independently copied values.
+    let layout = ty.sum_layout()?;
+    Some((name.as_str(), variants.as_slice(), layout.words))
+}
+fn aggregate_sum(ty: &Ty) -> bool {
+    matches!(ty, Ty::Sum { .. }) && ty.sum_layout().is_none_or(|layout| !layout.scalar_only)
 }
 fn sum_payload_types(ty: &Ty, tag: usize) -> Result<&[Ty]> {
     let Some((_, variants, _)) = sum_layout(ty) else {
@@ -1081,7 +1070,11 @@ impl Frame<'_, '_> {
                     B::And => Data::Bool(left.boolean()? && self.eval(y, mode)?.boolean()?),
                     B::Or => Data::Bool(left.boolean()? || self.eval(y, mode)?.boolean()?),
                     B::Eq | B::Ne => {
-                        if x.ty != y.ty || contains_record(&x.ty) || contains_ref(&x.ty) {
+                        if x.ty != y.ty
+                            || contains_record(&x.ty)
+                            || contains_ref(&x.ty)
+                            || aggregate_sum(&x.ty)
+                        {
                             return trap("equality type mismatch");
                         }
                         let eq = left == self.eval(y, mode)?;
@@ -1821,6 +1814,16 @@ impl<'a> NominalRegistry<'a> {
                     self.register(child)?;
                 }
             }
+        } else if let Ty::Sum { variants, .. } = ty {
+            // Nominal declaration identity is a whole-program property,
+            // not conditional on the variant reached during execution.
+            for (_, fields) in variants {
+                for child in fields {
+                    if contains_record(child) {
+                        self.register(child)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2003,7 +2006,11 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 if matches!(op, B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr) {
                     bitwise_shape(*op, &expr.ty, &a.ty, &b.ty)?;
                 }
-                if matches!(op, B::Eq | B::Ne) && (contains_record(&a.ty) || contains_record(&b.ty))
+                if matches!(op, B::Eq | B::Ne)
+                    && (contains_record(&a.ty)
+                        || contains_record(&b.ty)
+                        || aggregate_sum(&a.ty)
+                        || aggregate_sum(&b.ty))
                 {
                     return trap("equality type mismatch");
                 }

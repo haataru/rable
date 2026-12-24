@@ -244,8 +244,9 @@ captured immediately. There are no host pointers in this state.
   is intrinsically partial: it must match the value's actual variant.
   An inactive projection traps with `sum payload variant mismatch`, both in
   executable code and in a mathematical contract. A lazy Boolean guard can
-  therefore protect a valid read. Equality compares the nominal type,
-  current tag and active field values only. Sums are copied by value, may
+  therefore protect a valid read. Scalar-only equality compares the nominal
+  type, current tag and active field values only; sums with owned aggregate
+  payloads do not admit equality. Sums are copied by value, may
   pass and return through internal helpers with the same aggregate ABI,
   and cannot be nested, cast, used as integers or returned from `main`.
 * Generic scalar-payload enums arrive in MIR as ordinary concrete nominal
@@ -281,9 +282,10 @@ entry. The decoded model follows actual initialized stack memory through
 nested calls; it does not establish a general pointer lifetime/provenance
 or hardware memory theorem. A nominal unit enum travels as one canonical 64-bit
 declaration-order tag, without exposing tags to source arithmetic. A payload
-sum travels as the tag followed by all variants' scalar slots in declaration
-order; inactive words are canonical zero/false, so equality of those ABI
-words is equivalent to equality of tag and active payload fields. All slots
+sum travels as the tag followed by all variants' owned flattened slots in
+declaration order; inactive words are canonical zero/false. For admitted
+scalar-only equality, equality of those ABI words is equivalent to equality of
+tag and active scalar payload fields. All slots
 count toward the fixed 32-word call bound, even for an active unit variant.
 Unlike this native representation, the interpreter retains no inactive
 payload values and never fabricates a default for a wrong-variant read. Native
@@ -456,3 +458,30 @@ and implicit layout conversions remain unsupported. Independent tests
 compare a nested slot table with a hand-flattened scalar table and check
 exact old snapshots, empty/relative bounds, same-shape nominal mismatch,
 typed dead MIR, and actual argument-evaluation order.
+
+
+## Owned aggregate sum payloads
+
+A sum's active variant can now carry exact owned records, one-dimensional
+scalar arrays and arrays of owned records in addition to scalar fields.
+The checked shared layout bounds the tag plus all declared flattened
+payload slots to 32 ABI words (at most 15 logical payload fields in
+1..16 variants; zero-sized fields count toward the logical bound).
+The reference value remains an active-only recursive tree: even a
+zero-length array is one typed payload field, distinct from a unit
+variant. Every variant's declared layout and nested nominal identities
+are validated throughout the program, irrespective of active tag or
+whether a payload array is empty. Input/export checks exact nominal
+name, current tag, payload arity and recursive element types.
+A projection first demands the active tag, then returns an independent
+owned copy. Inactive aggregate fields cannot be observed in machine or
+specification evaluation; lazy guards remain the supported way to
+test a tag before projection. Native canonical inactive slots are an
+ABI convention, not a way to expose defaults to source code or this
+reference model. Equality remains limited to scalar-only sums: even
+a zero-word aggregate field excludes sum equality. Nested sum payloads,
+reference payloads, arrays of sums and whole-process aggregate return
+remain unsupported. Tests cover exact recursive nominal imports,
+zero-sized payloads, inactive layout conflicts, all active variants
+and hidden-result limits, active payload copy and independent old
+snapshots, tag guards, malformed dead nodes and canonical MIR identity.
