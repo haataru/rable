@@ -204,6 +204,19 @@ impl ByteFrame {
         Ok(std::str::from_utf8(&bytes).is_ok())
     }
 
+    /// Owning fallible conversion. On success retag the existing owner;
+    /// on invalid UTF-8 return false and leave the entire frame untouched.
+    /// No reservation, identity allocation or payload copy occurs in the
+    /// logical transition. Scratch failures remain inconclusive.
+    pub fn try_into_text(&mut self, place: Place) -> Result<bool, Stop> {
+        let slot = self.require(place, OwnerKind::Bytes)?;
+        if !self.utf8_valid(place)? {
+            return Ok(false);
+        }
+        self.owners[slot].live_kind = Some(OwnerKind::Text);
+        Ok(true)
+    }
+
     fn done(&mut self, op: Op) -> Result<(), Stop> {
         match self.memory.step(&op).map_err(step_error)? {
             Event::Done => Ok(()),
@@ -291,14 +304,12 @@ impl ByteFrame {
                 Ok(Value::Bool(self.utf8_valid(p)?))
             }
             VecOp::IntoText(p) => {
-                let slot = self.require(p, OwnerKind::Bytes)?;
                 // Proof-side permission cannot substitute for this concrete
                 // observation. Recheck the exact initialized prefix now;
                 // an older successful query need not describe current bytes.
-                if !self.utf8_valid(p)? {
+                if !self.try_into_text(p)? {
                     return Err(Stop::Fault(Fault::InvalidUtf8));
                 }
-                self.owners[slot].live_kind = Some(OwnerKind::Text);
                 Ok(Value::Unit)
             }
             VecOp::IntoBytes(p) => {

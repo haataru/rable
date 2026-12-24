@@ -10,7 +10,6 @@ use rable_mir::ownership::cfg::Location;
 pub enum Rejected {
     Structural(Diagnostic),
     OpenFunction,
-    UnsupportedOperation,
     Cyclic,
     MemoryProfile(byte_vec::Stop),
 }
@@ -374,12 +373,6 @@ pub fn explore_closed_multi(f: &BufferFunction, fuel: usize) -> Result<Explorati
 }
 
 fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
-    if f.blocks
-        .iter()
-        .any(|b| matches!(b.exit, Exit::TryIntoText { .. }))
-    {
-        return Err(Rejected::UnsupportedOperation);
-    }
     if !f.params.is_empty() {
         return Err(Rejected::OpenFunction);
     }
@@ -536,7 +529,23 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                     }
                     Err(reason) => record(&mut result, &s, location, reason),
                 },
-                Exit::TryIntoText { .. } => return Err(Rejected::UnsupportedOperation),
+                Exit::TryIntoText {
+                    owner,
+                    ok_block,
+                    err_block,
+                } => match s
+                    .owner_place(owner)
+                    .and_then(|p| s.buffer.try_into_text(p).map_err(Stop::from))
+                {
+                    Ok(valid) => {
+                        // This edge is determined by the actual prefix, not
+                        // nondeterministic proof status or a host response.
+                        s.block = if valid { ok_block } else { err_block };
+                        s.index = 0;
+                        pending.push(Work::Visit(s));
+                    }
+                    Err(reason) => record(&mut result, &s, location, reason),
+                },
                 Exit::Return(operand) => {
                     let returned = s
                         .buffer
