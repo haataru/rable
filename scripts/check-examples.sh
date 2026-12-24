@@ -16,3 +16,17 @@ for source in examples/negative/*.rb examples/numeric/negative/*.rb examples/cas
         exit 1
     fi
 done
+
+# Multi-file in-place page initialization and bounded exclusive slice effects.
+for source in examples/exclusive-slices/page_buffer/main.rb examples/exclusive-slices/*.rb; do
+    printf '\n== %s ==\n' "$source"
+    "$driver" verify "$source"
+    "$driver" validate "$source"
+done
+for source in examples/exclusive-slices/negative/*.rb; do
+    printf '\n== expected rejection: %s ==\n' "$source"
+    if "$driver" verify "$source"; then
+        printf 'unexpected verification success: %s\n' "$source" >&2
+        exit 1
+    fi
+done

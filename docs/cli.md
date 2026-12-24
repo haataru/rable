@@ -307,6 +307,33 @@ rable build-object examples/shared-slices/freestanding/entry.rb --entry boot_val
 ```
 
 A replayed false contract or bounds violation can include `r.len` and active cells such as `r[0]` as exact input values. The proof-resource cap and immutable internal pointer/length boundary are limitations of this experimental implementation; no general dynamic external ABI or independently certified linear proof for all such queries is implied.
+## Exclusive dynamic-slice helper effects
+
+`&mut [T]` is the mutable counterpart to the checked shared-slice ABI.
+A total internal procedure may write `(*r)[i]` relative to the captured
+logical extent, forward the same exclusive view to another exact mutable
+parameter, and state old/current referent and length effects in its contract.
+The caller derives its new active cells only from admitted postconditions;
+physical backing cells outside the actual view remain unchanged. The
+conservative ownership reservation covers the whole backing owner, so even
+disjoint mutable ranges of one owner cannot be passed simultaneously.
+Separate shared and mutable owners may be mixed; no mutable-to-shared
+coercion or reborrow is implicit.
+
+```sh
+rable validate examples/exclusive-slices/page_buffer/main.rb
+rable validate examples/exclusive-slices/mixed_widths.rb
+rable validate examples/exclusive-slices/boundary_extent.rb
+rable verify --json examples/exclusive-slices/negative/false_frame.rb
+rable build-object examples/exclusive-slices/page_buffer/main.rb --entry main -o out/page-buffer.o
+```
+
+See the [page artifact](exclusive-slice-artifact.md) for the modular
+initializer/readback, native boundary observations and explicitly rejected
+cases. The same 256-cell backing / 64-cell logical cap applies. Failure
+diagnostics distinguish concrete false effects from insufficient frame facts;
+unsupported proof queries never reach native emission.
+
 ## Local multi-file source projects
 
 All source compilation commands take the entry `.rb` file. Explicit `mod name;`
