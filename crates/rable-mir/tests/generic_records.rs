@@ -103,7 +103,7 @@ fn validates_unused_templates_and_namespaces() {
     fail("struct B<T>{value:T} enum B{A}", "conflicting enum name");
     fail("struct B<T>{value:T} fn B(){}", "conflicting record name");
     fail("fn f<T>(x:Unknown){}", "unknown nominal type");
-    fail("enum E<T>{A}", "generic enums");
+    fail("enum E<T>{A([T;2])}", "generic enum payload");
 }
 #[test]
 fn explicit_arity_scalar_only_and_dead_syntax_validation() {
