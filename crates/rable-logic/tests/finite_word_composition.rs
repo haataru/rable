@@ -85,3 +85,34 @@ fn dynamic_store_does_not_reuse_stale_word_metadata() {
         );
     }
 }
+
+#[test]
+fn conditional_record_array_word_equality_keeps_exact_integer_interpretation() {
+    let source = r#"
+        struct Buffer { data: [u16; 4] }
+        #[total] fn update(s: Buffer, i: u64, count: u64, mask: u16) -> Buffer
+            requires { i == 1 && count == 3 }
+            ensures { result.data[i] == (old(s).data[i] ^ (mask << count)) }
+            ensures { result.data[0] == old(s).data[0] }
+        {
+            let mut next: Buffer = s;
+            next.data[i] = next.data[i] ^ (mask << count);
+            return next;
+        }
+    "#;
+    let report = verify(&mir(source));
+    assert!(report.verified.is_some(), "{:?}", report.findings);
+    // Exact equality must not degrade to a modular comparator or assume
+    // the selected old value survived a dynamic store.
+    let wrong = source.replace("(old(s).data[i] ^ (mask << count))", "old(s).data[i]");
+    let report = verify(&mir(&wrong));
+    assert!(report.verified.is_none());
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.verdict == Verdict::Refuted),
+        "{:?}",
+        report.findings
+    );
+}
