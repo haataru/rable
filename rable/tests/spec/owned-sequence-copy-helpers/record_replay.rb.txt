@@ -1,0 +1,70 @@
+// Proposed closed copy-helper sequence module, not executable source.
+struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
+
+#[verified]
+fn save_sample(value:Sample<i16,const 2>) -> Sample<i16,const 2> effects [Alloc]
+ensures {
+    result == value ||
+    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]}
+}
+{
+    let mut saved:Vec<Sample<i16,const 2>> = vec_empty::<Sample<i16,const 2>>();
+    let ready:bool = vec_try_reserve(&mut saved,1);
+    if ready {} else {
+        vec_drop(saved);
+        return new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]};
+    }
+    let pushed:bool = vec_try_push(&mut saved,value);
+    if pushed {} else {
+        vec_drop(saved);
+        return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+    }
+    match vec_try_pop(&mut saved) {
+        Option::<Sample<i16,const 2>>::Some(previous) => {
+            vec_drop(saved);
+            return previous;
+        },
+        Option::<Sample<i16,const 2>>::None => {
+            vec_drop(saved);
+            return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+        },
+    }
+}
+
+#[verified]
+fn replay_sample(value:Sample<i16,const 2>) -> Sample<i16,const 2> effects [Alloc]
+ensures {
+    result == value ||
+    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]}
+}
+{
+    // Each call creates and explicitly retires its own local owner.
+    let mut next:Sample<i16,const 2> = save_sample(value);
+    // Capture the actual before writing the caller's result destination.
+    next = save_sample(next);
+    return next;
+}
+
+#[verified]
+fn main() -> Sample<i16,const 2> effects [Alloc]
+ensures {
+    result == new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]} ||
+    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]}
+}
+{
+    let mut anchor:Vec<u16> = vec_empty::<u16>();
+    let reserved:bool = vec_try_reserve(&mut anchor,1);
+    if reserved {
+        let added:bool = vec_try_push(&mut anchor,65535);
+        if added {} else {
+            vec_drop(anchor);
+            return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+        }
+    } else {}
+    let input:Sample<i16,const 2> = new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]};
+    // The caller's owner stays live and unchanged across both nested calls.
+    let output:Sample<i16,const 2> = replay_sample(input);
+    let anchor_count:u64 = vec_len(&anchor);
+    vec_drop(anchor);
+    return output;
+}

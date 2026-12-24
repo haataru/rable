@@ -1,0 +1,58 @@
+// Proposed copy-only helper and unit-call source; no physical allocation.
+#[verified]
+fn echo_empty(value:[u8;0]) -> [u8;0] effects []
+    ensures { result == value }
+{
+    return value;
+}
+
+#[verified]
+fn visit_empty(value:[u8;0]) effects [Alloc]
+    ensures { true }
+{
+    let copied:[u8;0] = echo_empty(value);
+    let mut scratch:Vec<[u8;0]> = vec_empty::<[u8;0]>();
+    let ready:bool = vec_try_reserve(&mut scratch,1);
+    if ready {
+        let added:bool = vec_try_push(&mut scratch,copied);
+        match vec_try_pop(&mut scratch) {
+            Option::<[u8;0]>::Some(observed) => {
+                vec_drop(scratch);
+                return;
+            },
+            Option::<[u8;0]>::None => {
+                vec_drop(scratch);
+                return;
+            },
+        }
+    } else {
+        vec_drop(scratch);
+        return;
+    }
+}
+
+#[verified]
+fn save_scalar(value:i16) -> i16 effects [Alloc]
+    ensures { result == value || result == -1 }
+{
+    let mut scratch:Vec<i16> = vec_empty::<i16>();
+    let ready:bool = vec_try_reserve(&mut scratch,1);
+    if ready {} else { vec_drop(scratch); return -1; }
+    let pushed:bool = vec_try_push(&mut scratch,value);
+    if pushed {} else { vec_drop(scratch); return 0; }
+    match vec_try_pop(&mut scratch) {
+        Option::<i16>::Some(previous) => { vec_drop(scratch); return previous; },
+        Option::<i16>::None => { vec_drop(scratch); return 0; },
+    }
+}
+
+#[verified]
+fn main() -> i16 effects [Alloc]
+    ensures { result == -32768 || result == -1 }
+{
+    let empty:[u8;0] = [];
+    visit_empty(empty);
+    let input:i16 = -32768;
+    let answer:i16 = save_scalar(input);
+    return answer;
+}
