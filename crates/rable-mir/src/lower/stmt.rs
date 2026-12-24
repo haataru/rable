@@ -81,6 +81,9 @@ impl Builder<'_> {
                     });
                 }
                 A::Index(base, index) => {
+                    if let Some(slice) = self.slice_of(base) {
+                        return self.slice_write(slice, index, value, target.span);
+                    }
                     let id = self.write_target(base)?;
                     let Ty::Array(elem, n) = self.f.locals[id].ty.clone() else {
                         return Err(error(

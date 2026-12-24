@@ -1,4 +1,4 @@
-//! Nonescaping lexical loans. A loan designates one *whole*, preexisting
+//! Nonescaping lexical loans, including bounded slices. A loan reserves one whole, preexisting
 //! location for its entire life; there are no reference-valued runtime slots.
 //! Thus every admitted dereference can be replaced by its target local after
 //! checking conflicts. No pointer alias assumptions are delegated to codegen.
@@ -7,7 +7,16 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Value(LocalId),
-    Loan { target: LocalId, exclusive: bool },
+    Loan {
+        target: LocalId,
+        exclusive: bool,
+    },
+    Slice {
+        target: LocalId,
+        exclusive: bool,
+        start: LocalId,
+        len: LocalId,
+    },
 }
 
 impl Builder<'_> {
@@ -15,7 +24,10 @@ impl Builder<'_> {
     // names can be used again after the inner scope exits: hiding != dropping.
     pub(super) fn direct_access(&self, id: LocalId, write: bool, span: Span) -> R<()> {
         for b in self.scopes.iter().flat_map(|s| s.values()) {
-            if let Binding::Loan { target, exclusive } = *b
+            if let Binding::Loan { target, exclusive }
+            | Binding::Slice {
+                target, exclusive, ..
+            } = *b
                 && target == id
                 && (exclusive || write)
             {
@@ -44,6 +56,9 @@ impl Builder<'_> {
                 span,
                 format!("duplicate local '{name}' in this scope"),
             ));
+        }
+        if matches!(value.kind, ast::ExprKind::RangeIndex { .. }) {
+            return self.declare_slice(name, exclusive, value, annotation, span);
         }
         let ast::ExprKind::Var(owner) = &value.kind else {
             return Err(error(

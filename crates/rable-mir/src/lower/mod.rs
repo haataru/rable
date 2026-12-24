@@ -11,6 +11,7 @@ mod expr;
 mod loans;
 mod mono;
 mod records;
+mod slices;
 use loans::Binding;
 use records::Nominals;
 mod stmt;
@@ -293,7 +294,7 @@ impl<'a> Builder<'a> {
     fn lookup(&self, name: &str) -> Option<LocalId> {
         match self.binding(name)? {
             Binding::Value(id) => Some(id),
-            Binding::Loan { .. } => None,
+            Binding::Loan { .. } | Binding::Slice { .. } => None,
         }
     }
     fn lookup_at(&self, name: &str, span: Span) -> R<LocalId> {
@@ -302,6 +303,10 @@ impl<'a> Builder<'a> {
             Some(Binding::Loan { .. }) => Err(error(
                 span,
                 "lexical loans are not first-class values; explicitly dereference the loan",
+            )),
+            Some(Binding::Slice { .. }) => Err(error(
+                span,
+                "lexical slices are not first-class values; use only slice indexing or len",
             )),
             None => Err(error(span, format!("unknown local '{name}'"))),
         }
