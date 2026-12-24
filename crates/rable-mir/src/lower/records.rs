@@ -1,10 +1,10 @@
-//! Nominal scalar records. No dynamic layout, pointer fields, nested aggregate
-//! fields, implicit conversions or field-level update places.
+//! Nominal owned records with bounded recursive scalar layout. No dynamic
+//! fields, references, arrays, sums, conversions or field-level update places.
 use super::*;
 
 pub(super) type Nominals = BTreeMap<String, Ty>;
-const MAX_FIELDS: usize = 16;
 const MAX_RECORDS: usize = 1024;
+
 pub(super) fn collect(
     items: &[ast::StructDecl],
     functions: &BTreeMap<&str, &ast::Function>,
@@ -15,58 +15,147 @@ pub(super) fn collect(
             format!("record declaration limit {MAX_RECORDS} exceeded"),
         )]);
     }
-    let mut out = Nominals::new();
-    let mut names = BTreeSet::new();
-    let mut errors = vec![];
+    let mut catalog = BTreeMap::new();
     for item in items {
-        if !names.insert(&item.name) || functions.contains_key(item.name.as_str()) {
-            errors.push(error(
+        if catalog.insert(item.name.as_str(), item).is_some()
+            || functions.contains_key(item.name.as_str())
+        {
+            return Err(vec![error(
                 item.span,
                 format!("duplicate or conflicting record name '{}'", item.name),
-            ));
-            continue;
+            )]);
         }
-        match layout(item) {
-            Ok(t) => {
-                out.insert(item.name.clone(), t);
+        if !item.generics.is_empty() {
+            return Err(vec![error(item.span, "unlowered generic record")]);
+        }
+        if !(1..=MAX_RECORD_FIELDS).contains(&item.fields.len()) {
+            return Err(vec![error(
+                item.span,
+                format!("record requires 1..={MAX_RECORD_FIELDS} fields"),
+            )]);
+        }
+        let mut names = BTreeSet::new();
+        for f in &item.fields {
+            if !names.insert(&f.name) {
+                return Err(vec![error(
+                    f.span,
+                    format!("duplicate record field '{}'", f.name),
+                )]);
             }
-            Err(e) => errors.push(e),
         }
     }
-    if errors.is_empty() {
-        Ok(out)
-    } else {
-        Err(errors)
+
+    // Resolve every nominal declaration, including unused definitions, in
+    // stable name order. Cached children are already finite concrete trees.
+    let mut out = Nominals::new();
+    let mut active = BTreeSet::new();
+    for &name in catalog.keys() {
+        resolve(name, &catalog, &mut out, &mut active, 1).map_err(|e| vec![e])?;
     }
+    Ok(out)
 }
-fn layout(item: &ast::StructDecl) -> R<Ty> {
-    if !item.generics.is_empty() {
-        return Err(error(item.span, "generic records are not supported"));
+
+fn resolve<'a>(
+    name: &'a str,
+    catalog: &BTreeMap<&'a str, &'a ast::StructDecl>,
+    out: &mut Nominals,
+    active: &mut BTreeSet<&'a str>,
+    level: usize,
+) -> R<()> {
+    if out.contains_key(name) {
+        return Ok(());
     }
-    if !(1..=MAX_FIELDS).contains(&item.fields.len()) {
+    let item = catalog[name];
+    if !active.insert(name) {
         return Err(error(
             item.span,
-            format!("record requires 1..={MAX_FIELDS} scalar fields"),
+            format!("recursive record layout involving '{name}'"),
         ));
     }
-    let mut names = BTreeSet::new();
+    if level > MAX_RECORD_DEPTH {
+        return Err(error(
+            item.span,
+            format!("record layout exceeds depth {MAX_RECORD_DEPTH}"),
+        ));
+    }
+    let mut words = 0usize;
+    let mut depth = 1usize;
     let mut fields = Vec::with_capacity(item.fields.len());
     for f in &item.fields {
-        if !names.insert(&f.name) {
+        if f.mutable {
             return Err(error(
                 f.span,
-                format!("duplicate record field '{}'", f.name),
+                "record fields must be immutable owned scalar or record values",
             ));
         }
-        let t = calls::scalar(&f.ty)
-            .filter(|_| !f.mutable)
-            .ok_or_else(|| error(f.span, "record fields must be scalar integer or bool"))?;
-        fields.push((f.name.clone(), t));
+        let field_ty;
+        let width;
+        if let Some(scalar) = calls::scalar(&f.ty) {
+            field_ty = scalar;
+            width = 1;
+        } else if let ast::Type::Named(child, args) = &f.ty
+            && args.is_empty()
+            && catalog.contains_key(child.as_str())
+        {
+            resolve(child, catalog, out, active, level + 1)?;
+            let child_ty = &out[child];
+            let layout = child_ty
+                .record_layout()
+                .ok_or_else(|| error(f.span, "invalid nested record layout"))?;
+            depth = depth.max(
+                layout
+                    .depth
+                    .checked_add(1)
+                    .ok_or_else(|| error(f.span, "record depth overflow"))?,
+            );
+            width = layout.words;
+            // Do not expand an over-budget tree, even temporarily.
+            if depth > MAX_RECORD_DEPTH {
+                return Err(error(
+                    f.span,
+                    format!("record layout exceeds depth {MAX_RECORD_DEPTH}"),
+                ));
+            }
+            if words
+                .checked_add(width)
+                .is_none_or(|n| n > MAX_RECORD_WORDS)
+            {
+                return Err(error(
+                    f.span,
+                    format!("record layout exceeds {MAX_RECORD_WORDS} flattened scalar words"),
+                ));
+            }
+            field_ty = child_ty.clone();
+        } else {
+            return Err(error(
+                f.span,
+                "record fields must be scalar integer or bool or a known owned record",
+            ));
+        }
+        words = words
+            .checked_add(width)
+            .ok_or_else(|| error(f.span, "record layout word count overflow"))?;
+        if words > MAX_RECORD_WORDS {
+            return Err(error(
+                f.span,
+                format!("record layout exceeds {MAX_RECORD_WORDS} flattened scalar words"),
+            ));
+        }
+        fields.push((f.name.clone(), field_ty));
     }
-    Ok(Ty::Record {
+    let t = Ty::Record {
         name: item.name.clone(),
         fields,
-    })
+    };
+    let layout = t
+        .record_layout()
+        .ok_or_else(|| error(item.span, "invalid record layout"))?;
+    if layout.words != words || layout.depth != depth {
+        return Err(error(item.span, "invalid record layout accounting"));
+    }
+    active.remove(name);
+    out.insert(item.name.clone(), t);
+    Ok(())
 }
 impl Builder<'_> {
     pub(super) fn record(

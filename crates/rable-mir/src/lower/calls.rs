@@ -81,8 +81,8 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
         && args.is_empty()
     {
         let t = nominals.get(name)?;
-        if let Ty::Record { fields, .. } = t {
-            return Some((t.clone(), fields.len()));
+        if matches!(t, Ty::Record { .. }) {
+            return Some((t.clone(), t.record_layout()?.words));
         }
         if let Ty::Sum { variants, .. } = t {
             return Some((
@@ -100,7 +100,7 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
     None
 }
 
-/// Aggregate ABI results share the same closed, flat shape restrictions as
+/// Aggregate ABI results share the same closed, bounded shape restrictions as
 /// arguments. An aggregate result pointer is a private backend convention;
 /// no pointer is present in the returned MIR type or local.
 pub(super) fn result_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
@@ -125,7 +125,7 @@ pub(super) fn parameters(
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, a shared/exclusive scalar-array reference of length <= 256, or a shared scalar-slice reference",
+            "callee parameter '{}' must be scalar integer, bool or enum, a bounded owned record or scalar sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, a shared/exclusive scalar-array reference of length <= 256, or a shared scalar-slice reference",
             p.name
         )))?;
         words+=width;
@@ -173,7 +173,7 @@ impl Builder<'_> {
             return Err(error(span, "generic calls are not supported"));
         }
         let ret = result_type(&f.ret,self.nominals)
-            .ok_or_else(|| error(span, "callee result must be unit, scalar integer, bool or enum, a flat record or sum, or one-dimensional scalar array of length <= 16"))?;
+            .ok_or_else(|| error(span, "callee result must be unit, scalar integer, bool or enum, a bounded owned record or scalar sum, or one-dimensional scalar array of length <= 16"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,
