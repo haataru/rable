@@ -1,5 +1,5 @@
 [workspace]
-members = ["compiler/rable-syntax","compiler/rable-mir","compiler/rable-logic","compiler/rable-codegen","compiler/rable-semantics","compiler/rable-cli"]
+members = ["compiler/rable-syntax","compiler/rable-mir","compiler/rable-logic","compiler/rable-codegen","compiler/rable-semantics","compiler/rable-cli","compiler/rable-runtime"]
 resolver = "2"
 [workspace.package]
 version = "0.1.0"
