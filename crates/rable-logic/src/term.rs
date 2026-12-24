@@ -255,6 +255,44 @@ fn select_at(a: &Term, index: &str) -> Res<Term> {
     }
     value.checked(elem)
 }
+/// Replace one exact owned nominal field path. The path consists of
+/// declaration indices, not flattened ABI offsets. The shared layout
+/// helper establishes its bounded shape and terminal type; the recursive
+/// value update replaces only the selected immediate child at each level.
+pub(super) fn replace_record_field(root: &Term, path: &[usize], value: &Term) -> Res<Term> {
+    let (_, terminal) = root
+        .ty
+        .record_field_path(path)
+        .ok_or("invalid record field update path")?;
+    if terminal != &value.ty {
+        return Err("record field update type mismatch".into());
+    }
+    fn update(current: &Term, path: &[usize], value: &Term) -> Res<Term> {
+        let (&first, rest) = path.split_first().ok_or("empty record field update path")?;
+        let fields =
+            crate::calls::record_fields(&current.ty).ok_or("invalid record update layout")?;
+        let mut values = current.record()?.to_vec();
+        if fields.len() != values.len()
+            || fields.iter().zip(&values).any(|((_, ty), v)| ty != &v.ty)
+        {
+            return Err("record update value shape mismatch".into());
+        }
+        let (_, expected) = fields
+            .get(first)
+            .ok_or("record update field index out of range")?;
+        let child = values.get_mut(first).ok_or("record update field missing")?;
+        *child = if rest.is_empty() {
+            value.clone().checked(expected)?
+        } else {
+            update(child, rest, value)?.checked(expected)?
+        };
+        Ok(Term {
+            ty: current.ty.clone(),
+            repr: Repr::Record(values),
+        })
+    }
+    update(root, path, value)
+}
 pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
     let Ty::Array(ty, _) = &a.ty else {
         return Err("expected array".into());

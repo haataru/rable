@@ -288,7 +288,10 @@ impl<'a> Graph<'a> {
                 for s in &block.statements {
                     let dest = match s {
                         Statement::Assign {
-                            place: Place::Local(l) | Place::Index { local: l, .. },
+                            place:
+                                Place::Local(l)
+                                | Place::Index { local: l, .. }
+                                | Place::Field { local: l, .. },
                             ..
                         } => Some(*l),
                         Statement::Call { dest, .. } => Some(*dest),
@@ -810,10 +813,25 @@ fn validate_nominals<'a>(
                             let local = match place {
                                 Place::Local(l)
                                 | Place::Index { local: l, .. }
-                                | Place::DerefIndex { local: l, .. } => *l,
+                                | Place::DerefIndex { local: l, .. }
+                                | Place::Field { local: l, .. } => *l,
                             };
                             let decl = f.locals.get(local).ok_or("invalid assignment local")?;
-                            if (matches!(decl.ty, Ty::Record { .. })
+                            if let Place::Field { path, .. } = place {
+                                if !decl.mutable || f.params.contains(&local) {
+                                    return Err("record field update requires mutable owned nonparameter root".into());
+                                }
+                                let (_, terminal) = decl
+                                    .ty
+                                    .record_field_path(path)
+                                    .ok_or("invalid record field assignment path")?;
+                                if terminal != &value.ty {
+                                    return Err(
+                                        "record field update requires exact nominal terminal type"
+                                            .into(),
+                                    );
+                                }
+                            } else if (matches!(decl.ty, Ty::Record { .. })
                                 || matches!(value.ty, Ty::Record { .. }))
                                 && (!matches!(place, Place::Local(_)) || decl.ty != value.ty)
                             {
