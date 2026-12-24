@@ -1,5 +1,6 @@
 //! An executable small-step CFG semantics. See SEMANTICS.md for the model's boundaries.
 mod machine;
+pub mod memory_model;
 mod observation;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
