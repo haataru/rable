@@ -17,10 +17,6 @@ const EXTRA_READ_OUTCOMES: usize = 257;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ByteBufferError {
     UnsupportedParameters,
-    UnsupportedOperation {
-        block: BlockId,
-        op: usize,
-    },
     InvalidAllowedReturns,
     InvalidUtf8 {
         owner: LocalId,
@@ -683,18 +679,12 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for (id, block) in function.blocks.iter().enumerate() {
+    for block in &function.blocks {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
-        }
-        if matches!(block.exit, Exit::TryIntoText { .. }) {
-            return Err(UnsupportedOperation {
-                block: id,
-                op: block.ops.len(),
-            });
         }
     }
     if allowed_returns.is_empty()
@@ -770,11 +760,29 @@ fn verify_profile(
                         else_block
                     }
                 }
-                Exit::TryIntoText { .. } => {
-                    return Err(UnsupportedOperation {
-                        block: path.block,
-                        op: path.op,
-                    });
+                Exit::TryIntoText {
+                    owner,
+                    ok_block,
+                    err_block,
+                } => {
+                    // This is a consuming result, not a second nondeterministic
+                    // host outcome. Recompute the exact initialized predicate,
+                    // charging the scan even when no conversion is possible.
+                    path.require_kind(owner, BufferKind::Bytes)?;
+                    steps = steps
+                        .checked_add(path.buffer(owner)?.bytes.len())
+                        .ok_or(ResourceLimit)?;
+                    if steps > MAX_PATH_STEPS {
+                        return Err(ResourceLimit);
+                    }
+                    if crate::byte_utf8::valid_utf8(&path.buffer(owner)?.bytes) {
+                        // Only the kind changes. Identity, capacity, bytes,
+                        // scalars and all other owners keep their frame.
+                        path.buffer_mut(owner)?.kind = BufferKind::Text;
+                        ok_block
+                    } else {
+                        err_block
+                    }
                 }
                 Exit::Return(ret) => {
                     if !path.buffers.is_empty() {
