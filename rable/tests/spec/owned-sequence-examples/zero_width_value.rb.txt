@@ -1,4 +1,4 @@
-// Proposed proof-only complete zero-width ordinary value; not an owner element.
+// Proof-only complete zero-width ordinary value; not an owner element.
 #[verified]
 fn main() -> bool effects [Alloc]
     ensures { result == true }

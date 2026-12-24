@@ -1,0 +1,43 @@
+C	record-incomplete-result	record_samples	return
+R	    result == new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]} ||\n	~
+X
+C	record-spare-read	record_samples	bounds
+R	    if grown {\n	    if grown {\n        let inaccessible:Sample<i16,const 2> = vec_at(&samples,2);\n
+X
+C	record-cap-beyond-profile	record_samples	profile
+R	vec_try_reserve(&mut samples,2)	vec_try_reserve(&mut samples,17)
+X
+C	record-moved-source	record_samples	typed
+R	vec_at(&moved,0)	vec_at(&samples,0)
+X
+C	record-leaked-denial	record_samples	typed
+R	        vec_drop(samples);\n        return new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]};	        return new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]};
+X
+C	record-nominal-mismatch	record_samples	typed
+R	struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }	struct Foreign<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }\nstruct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
+R	let first:Sample<i16,const 2> = new Sample<i16,const 2>	let first:Foreign<i16,const 2> = new Foreign<i16,const 2>
+X
+C	record-copy-shape-mismatch	record_samples	typed
+R	copied = new Sample<i16,const 2>{tick:88,reading:-1,tags:[9,9]};	copied = new Sample<i16,const 3>{tick:88,reading:-1,tags:[9,9,9]};
+X
+C	record-incomplete-array	record_samples	typed
+R	let first:Sample<i16,const 2> = new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]};	let first:Sample<i16,const 2> = new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1]};
+X
+C	record-unadmitted-projection	record_samples	typed
+R	let saved:Sample<i16,const 2> = vec_at(&samples,0);	let tick:u64 = vec_at(&samples,0).tick;\n    let saved:Sample<i16,const 2> = vec_at(&samples,0);
+X
+C	scalar-incomplete-result	signed_scalar	return
+R	ensures { result == -1 || result == -32768 }	ensures { result == -32768 }
+X
+C	scalar-out-of-width	signed_scalar	typed
+R	let item:i16 = -32768;	let item:i16 = -32769;
+X
+C	scalar-extra-contract	signed_scalar	typed
+R	ensures { result == -1 || result == -32768 }	ensures { result == -1 || result == -32768 }\n    ensures {true}
+X
+C	mixed-wrong-type-move	mixed_lengths	typed
+R	let moved:Vec<u16> = values;	let moved:Vec<bool> = values;
+X
+C	zero-width-cap-beyond-profile	zero_width_value	profile
+R	vec_try_reserve(&mut values,1)	vec_try_reserve(&mut values,65)
+X

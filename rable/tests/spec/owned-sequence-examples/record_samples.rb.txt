@@ -1,4 +1,4 @@
-// Proposed proof-only owned-sequence source. No executable allocator.
+// Proof-only owned-sequence source. No executable allocator.
 struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
 
 #[verified]

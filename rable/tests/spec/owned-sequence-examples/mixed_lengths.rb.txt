@@ -1,4 +1,4 @@
-// Proposed proof-only two typed peer owners; return one observed length.
+// Proof-only two typed peer owners; return one observed length.
 #[verified]
 fn main() -> u64 effects [Alloc]
     ensures { result == 0 || result == 1 || result == 2 }

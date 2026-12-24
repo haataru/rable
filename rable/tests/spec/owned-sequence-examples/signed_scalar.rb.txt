@@ -1,4 +1,4 @@
-// Proposed proof-only scalar sequence, with exact signed minimum.
+// Proof-only scalar sequence, with exact signed minimum.
 #[verified]
 fn main() -> i16 effects [Alloc]
     ensures { result == -1 || result == -32768 }
