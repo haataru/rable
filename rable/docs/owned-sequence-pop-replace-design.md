@@ -1,24 +1,24 @@
 # Typed pop and replace outcomes for closed owned sequences
 
-Status: design proposal, documentation only. The bounded typed
+Status: implemented in the bounded typed sequence proof-only source profile
+(`rable verify-sequence`) with an independent reference model. No executable
+admission. The bounded typed
 owned-sequence source profile now constructs exact closed Vec<T>
 graphs and verifies every modeled reserve-response path against
 a finite declared normal result set. Its initialized-prefix ops
 currently include Empty, ReserveTo, Push, Len, At, Move and Drop.
-This proposal extends the same abstract ordinary graph with useful
-removal and replacement of complete initialized values.
+The graph now includes `TryPop` and `TryReplace` for removal and
+replacement of complete initialized values.
 
 ## Choose a typed conditional result, not a fabricated payload
 
 An unsuccessful pop has no T value. Returning a bool and writing
 a default T into a second destination would invent a value of an
 arbitrary record or array type and make definite initialization
-depend on convention. The first implementation should instead
-expose a precise conditional result, consumed immediately by
-an exhaustive match.
+depend on convention. The implementation exposes a precise conditional result,
+consumed immediately by an exhaustive match.
 
-Proposed source (one standalone verified finite profile; not
-yet admitted):
+Supported source (one standalone verified finite profile; proof only):
 
 ~~~rb
 struct Sample { tick:u64, reading:i32 }
@@ -53,8 +53,8 @@ Use `match vec_try_pop(&mut v)` with the same exact two arm
 forms for removal. The grammar for `Option::<T>::Some(name)` and
 `Option::<T>::None` already exists in the pure generic sum parser
 and tests, including specialization over fixed arrays and concrete
-records (e.g. `generic_aggregate_sums.rs`). This does not imply
-the new combined source forms already lower.
+records (e.g. `generic_aggregate_sums.rs`). The owned-sequence
+lowerer resolves these immediate matches to typed abstract terminators.
 
 In this particular resource profile, reserve Option only as the
 immediate typed outcome marker for these two primitives, not as a
@@ -113,8 +113,8 @@ make Some indistinguishable from None.
 
 ## Minimal conditional graph extension
 
-Add explicit typed branching terminators to the existing acyclic
-SequenceProgram rather than a separate status variable convention:
+The graph uses explicit typed branching terminators in the existing acyclic
+`SequenceProgram` rather than a separate status variable convention:
 
 ```
 Exit::TryPop {
@@ -137,8 +137,7 @@ No other operation or branch can initialize that payload slot,
 and its prestate is vacant. Malformed static shapes and producer
 reuse reject before proof on every graph component.
 
-Structural flow now needs distinct outgoing states for these
-terminators:
+Structural flow distinguishes outgoing states for these terminators:
 
 * Require live owner, exact type/mode, defined input operands and
   not-yet-initialized destination, just as ordinary typed operations
@@ -173,7 +172,7 @@ from the actual executed path.
 
 ## Source and finite proof consumers
 
-A future restricted source lowering accepts only immediate
+The restricted source lowering accepts only immediate
 two-arm exhaustive match on `vec_try_pop` / `vec_try_replace`,
 with direct `&mut owner` and complete typed operands. Resolve the
 Some/None pattern's concrete T through the same shared
@@ -182,8 +181,8 @@ Option::<T> marker must refer to the exact owner element type;
 reject wrong nominal specialization, missing/duplicate/mixed
 arms, incorrect payload count or stored result wrapper. Existing
 `Mono::stmt` sum handling resolves names through declared enum
-templates; add a **profile-limited** immediate-match rewrite
-for this reserved outcome marker, not a general enum bypass.
+templates; the **profile-limited** immediate-match rewrite resolves
+this reserved outcome marker, not a general enum bypass.
 Retain real AST spans, arm order/name resolution, and complete
 typed source body lowering. The Some arm introduces its lexical
 value binding in the existing arm scope, while the None arm
@@ -196,7 +195,7 @@ owner. Use actual graph branches, not canned sequence patterns.
 The existing finite proof enumerates reserve choices, keeps
 exact concrete values and complete initialized prefixes at each
 path, and independently checks the finite allowed normal result
-set. Add the two deterministic transitions over this state:
+set. The two deterministic transitions over this state
 snapshot selected old T only on Some; update the exact sequence
 then install Some's value and choose its successor. On None no
 mutation or payload write; no reserve response cursor movement.
@@ -235,5 +234,5 @@ typing, graph lowering or compiler implementation by themselves.
 Keep the initial implementation in the closed finite proof-only
 sequence profile. General owning sums, lexical resource loans,
 loops, reusable borrowed functions and broader collection operations
-remain distinct milestones. This proposal changes no executable
+remain distinct milestones. These proof-only operations change no executable
 interface or ordinary allocation behavior.

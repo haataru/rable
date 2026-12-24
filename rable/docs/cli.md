@@ -823,10 +823,34 @@ complete typed literals; it is not inferred from observed execution.
 
 The profile currently accepts a single closed annotated main with explicit
 Alloc effect, concrete initialized `Vec<T>` element types, direct sequence
-operations, branches, owner moves, and explicit cleanup. It requires a literal
+operations, branches, owner moves, immediate typed conditional-result matches,
+and explicit cleanup. It requires a literal
 return relation (or literal true for unit). The capacity bound is in elements,
 with a separate logical cell cost derived from the exact element shape. See
 [the source design](owned-sequence-source-design.md) for precise restrictions.
+
+Two mutating operations return an immediate conditional copy result:
+
+~~~rb
+match vec_try_replace(&mut values, 0, replacement) {
+    Option::<Sample<u16>>::Some(previous) => { /* use the old value */ },
+    Option::<Sample<u16>>::None => { /* no payload */ },
+}
+~~~
+
+Here `values` must be a live mutable `Vec<Sample<u16>>`; `replacement`
+is a complete literal or known copy local of that exact element type.
+`vec_try_replace` returns the old complete element and overwrites just that
+initialized index. It returns None, without any change, if the index is
+outside the initialized prefix (including spare capacity). Use the same
+two-arm syntax with `match vec_try_pop(&mut values)` to return and remove
+the last initialized element, or None if empty. Both preserve capacity and
+owner identity, consume no reserve response, and bind a fresh immutable
+copy only in Some's lexical scope. Some and None arms may appear in either
+order, but both must be present once with exactly the owning element type.
+Option here is only the immediate match marker: no stored wrapper, general
+sum declaration, deferred payload, returned Option, implicit allocation or
+default value on failure. See the [conditional outcome design](owned-sequence-pop-replace-design.md).
 
 A valid proof exits 0. A source/structural error, a modeled counterexample
 (return outside the allowed relation or access beyond initialized length), or

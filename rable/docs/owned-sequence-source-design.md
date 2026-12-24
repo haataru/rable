@@ -1,7 +1,8 @@
 # Source boundary for bounded typed owned sequences
 
-Status: implemented as a library source-to-typed-graph boundary; no CLI or execution admission. At the integrated typed
-sequence and finite-proof milestone, `owned_sequence::SequenceProgram`
+Status: implemented source-to-typed-graph boundary with an explicit
+`rable verify-sequence` proof-only CLI; no execution admission. At the
+integrated typed sequence and finite-proof milestone, `owned_sequence::SequenceProgram`
 is an independent closed, acyclic, one-frame graph. It admits fully
 initialized values of exact concrete scalar/record/array shape, and
 `verify_owned_sequence` checks all modeled abstract reserve outcomes
@@ -56,13 +57,12 @@ Concrete grammar evidence already in the test suite:
 | `rable-mir/tests/const_generic_functions.rs` const specialization | bounded explicit `const` arguments, named capacities and arrays of concrete specialized shapes |
 | `rable-mir/tests/resource_program_source.rs` contract examples | `ensures {result==0||result==1}`, ordinary bool branch and explicit returns |
 
-These establish the component grammar and existing code paths, not
-that the combined new Vec<Sample<u16>> source already lowers. That
-combined example must get its own parser and typed-source test.
+These establish the component grammar and shared code paths. The combined
+`Vec<Sample<u16>>` source has separate typed-source and proof/reference tests.
 
 ## Separate explicit source profile
 
-Expose a new independent source API (illustrative name):
+The independent source API is:
 
 ```
 owned_sequence::lower_source(&ast::Program)
@@ -72,7 +72,7 @@ owned_sequence::lower_source(&ast::Program)
 The pair is the precisely derived typed graph and finite allowed
 result set. An admission consumer supplies this exact pair to
 `verify_owned_sequence`; source lowering alone does not grant a
-token. The future CLI route should be explicit opt-in proof-only,
+token. The `rable verify-sequence` CLI route is explicit opt-in proof-only,
 not selected automatically from a Vec type name or a failed attempt
 at a different verifier. Existing byte profiles accept Vec<u8> syntax
 and already impose their own exact contracts. A source containing
@@ -81,7 +81,7 @@ never change the existing route's interpretation. No run/build
 command, fallback, executable admission or effect weakening follows
 from this API.
 
-The grammar gate is deliberately narrow: one standalone non-generic,
+The grammar gate remains deliberately narrow: one standalone non-generic,
 parameterless `#[verified] fn main` with exactly `effects [Alloc]`,
 not `#[total]`, no decreases, no other callable functions. Alloc
 here is the existing abstract resource effect vocabulary, not an
@@ -112,6 +112,14 @@ Support these typed source forms:
   Mutation requires mutable owning binding; borrow must be a direct
   exact whole-owner actual, no stored lexical loan. Every other
   operand is a complete supported literal or typed copy local.
+* Immediate exhaustive matches on `vec_try_pop(&mut v)` or
+  `vec_try_replace(&mut v, index, complete_value)` with exactly
+  `Option::<T>::Some(previous) => { ... }` and
+  `Option::<T>::None => { ... }` arms (either order). The specialization
+  must resolve to the owner's exact T, and Some binds one fresh immutable
+  copy of the complete old value, only within its arm. No stored outcome
+  wrapper or fabricated default on None. See the [conditional outcome
+  design](owned-sequence-pop-replace-design.md) for precise semantics.
 * `vec_drop(v);` consumes that exact live owner. Explicit owner cleanup
   on every ordinary exit, including early-return branches.
 * `if` condition bool literal or bool copy local only (no executable
@@ -122,7 +130,7 @@ Support these typed source forms:
   transfer under the admitted rules. Standalone resource blocks and
   loops remain rejected until their own typed scope/flow rules exist.
 
-Since the executable graph does not yet support ordinary arithmetic,
+Since the abstract graph does not yet support ordinary arithmetic,
 projection/indexing of copied aggregates, mixed dynamic record
 construction, general user calls, nested primitive calls, Bool
 operators, owning results or borrowed formals, reject those forms
@@ -204,8 +212,7 @@ Bind exactly one explicit ensures to the current proof interface:
 * for unit, exactly `ensures {true}`, allowed result list [None];
 * for non-unit, a single literal equality
   `result == <complete T literal>` or a finite OR tree of such
-  equalities. Optionally accept reversed equality with the same exact
-  operands; choose one spelling consistently. No general logical
+  equalities. `result` must be on the left. No general logical
   predicates, arithmetic bounds, implicit true, nested negation,
   old(), quantified contracts or variable result specifications.
 

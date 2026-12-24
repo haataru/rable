@@ -155,3 +155,75 @@ fn json_frontend_failure_and_usage_are_fail_closed() {
             .contains("verify-sequence FILE.rb [--json]")
     );
 }
+
+#[test]
+fn immediate_option_payload_is_exact_old_t_not_replacement_or_default() {
+    // The replace Some payload and the following pop Some payload are
+    // different whole values of the same concrete nominal specialization.
+    // A denied reserve returns the explicitly declared fallback.
+    let old = r#"
+struct Sample<T> { tick:u64, reading:T }
+#[verified]
+fn main() -> Sample<u16> effects [Alloc]
+ensures {
+    result == new Sample<u16>{tick:9,reading:7} ||
+    result == new Sample<u16>{tick:0,reading:0}
+}
+{
+    let mut v:Vec<Sample<u16>> = vec_empty::<Sample<u16>>();
+    let ready:bool = vec_try_reserve(&mut v,1);
+    if ready {} else {vec_drop(v);return new Sample<u16>{tick:0,reading:0};}
+    let pushed:bool = vec_try_push(&mut v,new Sample<u16>{tick:9,reading:7});
+    match vec_try_replace(&mut v,0,new Sample<u16>{tick:10,reading:8}) {
+        Option::<Sample<u16>>::Some(previous) => {
+            match vec_try_pop(&mut v) {
+                Option::<Sample<u16>>::Some(removed) => {vec_drop(v);return previous;},
+                Option::<Sample<u16>>::None => {vec_drop(v);return new Sample<u16>{tick:0,reading:0};},
+            }
+        },
+        Option::<Sample<u16>>::None => {vec_drop(v);return new Sample<u16>{tick:0,reading:0};},
+    }
+}
+"#;
+    let new = old.replace("return previous;", "return removed;");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("conditional.rb");
+    let report = json(&path, old, "verified", true);
+    assert!(
+        report.contains("\"normal_paths\":2,\"observed_return_count\":2"),
+        "{report}"
+    );
+    // Only alter the first ensures literal; the body's actual old value
+    // stays the same. The two profiles must not conflate old and new.
+    let wrong = old.replacen(
+        "result == new Sample<u16>{tick:9,reading:7}",
+        "result == new Sample<u16>{tick:10,reading:8}",
+        1,
+    );
+    let report = json(&path, &wrong, "refuted", false);
+    assert!(
+        report.contains("UnexpectedReturn") && report.contains("fields: [U64(9), U16(7)]"),
+        "{report}"
+    );
+    let report = json(&path, &new, "refuted", false);
+    assert!(
+        report.contains("UnexpectedReturn") && report.contains("fields: [U64(10), U16(8)]"),
+        "{report}"
+    );
+    let new_contract = new.replacen(
+        "result == new Sample<u16>{tick:9,reading:7}",
+        "result == new Sample<u16>{tick:10,reading:8}",
+        1,
+    );
+    let report = json(&path, &new_contract, "verified", true);
+    assert!(
+        report.contains("\"normal_paths\":2,\"observed_return_count\":2"),
+        "{report}"
+    );
+    let incorrect_pattern = old.replace(
+        "Option::<Sample<u16>>::Some(previous)",
+        "Option::<Sample<i16>>::Some(previous)",
+    );
+    let report = json(&path, &incorrect_pattern, "error", false);
+    assert!(report.contains("exact owner element type"), "{report}");
+}
