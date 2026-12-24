@@ -29,7 +29,8 @@ bash rable/tests/integration/check-owned-utf8-source.sh /absolute/path/to/rable
 
 The acceptance test derives four alternate malformed-prefix cases from this
 source: overlong, truncated, invalid continuation and isolated continuation.
-Each actual static ELF must return 42 normally and 20 under a real Linux
+The expected grammar classifications are checked by Python's strict UTF-8
+decoder. Each actual static ELF must return 42 normally and 20 under a real Linux
 512 KiB address-space restriction. Negative mutations claim a well-formed
 second buffer is malformed, corrupt the first, observe the wrong owner,
 exclude allocation denial, or validate a consumed owner. Both false
