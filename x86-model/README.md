@@ -43,3 +43,47 @@ exit=42 exit_arg=298 instructions=9
 The example accepts trusted fixtures up to 16 MiB; the caller sets the
 instruction budget. Its process status reports inspection success or failure,
 not the modeled program's exit code.
+
+## Experimental byte-buffer runtime profile
+
+The existing `model_linux_elf` API retains its scalar/static profile. A
+separate opt-in `model_linux_byte_buffer_elf(bytes, fuel, allow_mmap_at_most)`
+models the bounded native byte-buffer fixture. It accepts a static ELF of at
+most 16 MiB and fuel of at most 5 million instructions; the aggregate writable
+static segments are limited to 64 KiB, initialized from file bytes with a
+zero-filled memory tail. A deterministic reserved address arena is kept
+separate from all ELF load segments and the stack. It is not host memory.
+
+Only the exact Linux x86-64 anonymous private read/write mmap argument tuple
+used by the runtime, whole-mapping munmap with the original requested length,
+and exit are modeled. Mapping lengths are restricted to 1 MiB. Requests
+larger than `allow_mmap_at_most` (0..=1 MiB) return a modeled ENOMEM. Up to 17
+maps may be live (16 runtime slots and one replacement during growth); mapping
+attempts are limited to 512 per observation. Exceeding these model bounds is
+inconclusive, not simulated allocation denial. Fresh page-aligned model
+addresses are never reused; only the requested bytes are accessible, not
+Linux's page-rounded tail. Release discards the associated region. Other
+syscalls, mapping flags, partial releases, arbitrary execution state,
+concurrency, signals, and host hardware events are unsupported.
+
+The opt-in instruction increment is intentionally small: integer INC, SBB,
+SETS; self-XORPS to obtain a known zero XMM register; 16-byte MOVUPS store
+from a known XMM register into modeled writable memory; and ENDBR64 in the
+no-CET/direct-branch profile. It is not general SIMD or CET emulation.
+Unspecified data, unsupported instructions and unsupported memory operations
+still reject. Linux syscall clobbers are treated conservatively (RCX set to
+the next instruction, R11 and arithmetic flags unspecified).
+
+The explicit integration test uses the repository's own trusted freestanding
+Rust runtime and C fixture, compiles static ELF binaries locally, and compares
+modeled and actual Linux exit with both ordinary allocation and constrained
+allocation-denial cases. It requires the pinned Rust compiler, a C compiler,
+and binutils. The machine model itself never executes the input binary.
+
+```sh
+cargo test --locked --test byte_runtime -- --ignored --nocapture
+```
+
+This test is not a source-to-machine proof or general Linux loader. The
+ordinary `rable validate` path is not widened by this component. New compiler
+emission patterns must be checked explicitly before claiming model support.

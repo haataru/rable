@@ -329,3 +329,70 @@ fn scalar_shift_flags_zero_preserves_and_multibit_overflow_unknown() {
     bytes[9] = 2; // OF is undefined for a multi-bit shift; no false observation
     assert!(model_linux_elf(&elf(&bytes), 32).is_err());
 }
+
+#[test]
+fn writable_segment_is_zero_filled_and_profile_opt_in_only() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    fn with_static(code: &[u8], flags: u64, memsz: u64) -> Vec<u8> {
+        let mut b = elf(&[0; 64]); // room for the second program header
+        b.extend_from_slice(code);
+        let end = b.len();
+        b.push(19); // one file-backed byte, remainder is zero-tail
+        put(&mut b, 24, 8, BASE + 192);
+        put(&mut b, 56, 2, 2);
+        put(&mut b, 96, 8, end as u64);
+        put(&mut b, 104, 8, end as u64);
+        put(&mut b, 120, 4, 1);
+        put(&mut b, 124, 4, flags);
+        put(&mut b, 128, 8, end as u64);
+        put(&mut b, 136, 8, 0x500000);
+        put(&mut b, 144, 8, 0x500000);
+        put(&mut b, 152, 8, 1);
+        put(&mut b, 160, 8, memsz);
+        put(&mut b, 168, 8, 1);
+        b
+    }
+    let mut code = vec![
+        0xb8, 0, 0, 0x50, 0, // mov eax,0x500000
+        0x0f, 0xb6, 0x38, // movzx edi,byte ptr [rax]
+        0x0f, 0xb6, 0x48, 1, // movzx ecx,byte ptr [rax+1]
+        0x01, 0xcf, // add edi,ecx
+    ];
+    let tail = [0xb8, 60, 0, 0, 0, 0x0f, 0x05];
+    let mut first = code.clone();
+    first.extend(tail);
+    let image = with_static(&first, 6, 16);
+    assert!(model_linux_elf(&image, 64).is_err());
+    assert_eq!(
+        model_linux_byte_buffer_elf(&image, 64, 0).unwrap().exit_arg,
+        19
+    );
+    code.extend([
+        0xc6, 0x40, 1, 23, // mov byte ptr [rax+1],23
+        0x0f, 0xb6, 0x48, 1, 0x01, 0xcf,
+    ]); // reread and add
+    code.extend(tail);
+    assert_eq!(
+        model_linux_byte_buffer_elf(&with_static(&code, 6, 16), 64, 0)
+            .unwrap()
+            .exit_arg,
+        42
+    );
+    assert!(model_linux_byte_buffer_elf(&with_static(&code, 7, 16), 64, 0).is_err());
+    assert!(model_linux_byte_buffer_elf(&with_static(&code, 6, 1), 64, 0).is_err());
+    assert!(model_linux_byte_buffer_elf(&with_static(&code, 6, 65537), 64, 0).is_err());
+}
+
+#[test]
+fn inc_preserves_carry_and_sbb_self_needs_no_initial_operand() {
+    let image = elf(&[
+        0x31, 0xc0, // xor eax,eax
+        0x83, 0xf8, 1, // cmp eax,1 -> CF=1
+        0xff, 0xc0, // inc eax (CF unchanged)
+        0x19, 0xff, // sbb edi,edi -> 0xffffffff
+        0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ]);
+    assert!(model_linux_elf(&image, 64).is_err());
+    let output = rable_x86_model::model_linux_byte_buffer_elf(&image, 64, 0).unwrap();
+    assert_eq!(output.exit_arg, u32::MAX as u64);
+}

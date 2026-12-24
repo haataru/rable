@@ -4,6 +4,7 @@
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
+mod byte_memory;
 
 /// Result of reaching the modeled Linux exit syscall.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +39,7 @@ struct Image<'a> {
 }
 
 impl<'a> Image<'a> {
-    fn new(b: &'a [u8]) -> Result<Self, String> {
+    fn new(b: &'a [u8], mut memory: Option<&mut byte_memory::Memory>) -> Result<Self, String> {
         if b.get(..7) != Some(b"\x7fELF\x02\x01\x01")
             || word(b, 16, 2)? != 2
             || word(b, 18, 2)? != 62
@@ -77,6 +78,9 @@ impl<'a> Image<'a> {
             {
                 return err("invalid or overlapping segment");
             }
+            if memory.is_some() && addr < byte_memory::ARENA_END && byte_memory::ARENA_START < end {
+                return err("segment overlaps byte-buffer mapping arena");
+            }
             ranges.push((addr, end));
             let stop = offset.checked_add(filesz).ok_or("file segment overflow")?;
             let data = b
@@ -85,6 +89,14 @@ impl<'a> Image<'a> {
                         ..usize::try_from(stop).map_err(|_| "offset out of range")?,
                 )
                 .ok_or("invalid file segment")?;
+            if let Some(memory) = memory.as_deref_mut()
+                && flags & 2 != 0
+            {
+                if flags != 6 {
+                    return err("unsupported writable segment permissions");
+                }
+                memory.static_segment(addr, data, memsz)?;
+            }
             if flags & 6 == 4 {
                 readonly.push(Load { addr, data });
             }
@@ -163,6 +175,8 @@ struct Cpu<'a> {
     image: Image<'a>,
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
+    memory: Option<byte_memory::Memory>,
+    xmm: [Option<[u8; 16]>; 16],
     flags: Flags,
     ip: u64,
 }
@@ -287,6 +301,14 @@ impl Cpu<'_> {
     }
     fn mem(&self, a: u64, w: usize) -> Result<u64, String> {
         mask(w)?;
+        let mut bytes = [0; 8];
+        if self
+            .memory
+            .as_ref()
+            .is_some_and(|m| m.read(a, &mut bytes[..w]))
+        {
+            return Ok(u64::from_le_bytes(bytes));
+        }
         for seg in &self.image.readonly {
             if let Some(off) = a
                 .checked_sub(seg.addr)
@@ -307,6 +329,14 @@ impl Cpu<'_> {
         Ok(u64::from_le_bytes(b))
     }
     fn setmem(&mut self, a: u64, w: usize, v: u64) -> Result<(), String> {
+        mask(w)?;
+        if self
+            .memory
+            .as_mut()
+            .is_some_and(|m| m.write(a, &v.to_le_bytes()[..w]))
+        {
+            return Ok(());
+        }
         Self::stack_range(a, w)?;
         for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
             self.stack.insert(a + j as u64, *b);
@@ -375,6 +405,7 @@ impl Cpu<'_> {
             M::Ja | M::Seta | M::Cmova => !get(f.cf)? && !get(f.zf)?,
             M::Jo | M::Seto | M::Cmovo => get(f.of)?,
             M::Jno | M::Setno | M::Cmovno => !get(f.of)?,
+            M::Sets if self.memory.is_some() => get(f.sf)?,
             _ => return err("unsupported condition"),
         })
     }
@@ -383,6 +414,8 @@ impl Cpu<'_> {
         let m = i.mnemonic();
         match m {
             M::Nop => {}
+            // No indirect branches or CET state in this profile.
+            M::Endbr64 if self.memory.is_some() => {}
             M::Mov | M::Movzx | M::Movsx | M::Movsxd => {
                 let mut v = self.read(i, 1)?;
                 if matches!(m, M::Movsx | M::Movsxd) {
@@ -438,7 +471,8 @@ impl Cpu<'_> {
             | M::Setbe
             | M::Seta
             | M::Seto
-            | M::Setno => {
+            | M::Setno
+            | M::Sets => {
                 let v = u64::from(self.conditional(m)?);
                 self.write(i, 0, v)?;
             }
@@ -534,6 +568,65 @@ impl Cpu<'_> {
                     self.write(i, 0, v)?;
                 }
             }
+            M::Sbb if self.memory.is_some() => {
+                let w = Self::width(i, 0)?;
+                let m = mask(w)?;
+                let carry = self.flags.cf.ok_or("unknown carry for sbb")? as u64;
+                let same = i.op0_kind() == K::Register
+                    && i.op1_kind() == K::Register
+                    && i.op0_register() == i.op1_register();
+                let (a, b) = if same {
+                    (0, 0)
+                } else {
+                    (self.read(i, 0)? & m, self.read(i, 1)? & m)
+                };
+                let v = a.wrapping_sub(b).wrapping_sub(carry) & m;
+                let shift = 64 - w * 8;
+                let signed = |x: u64| (((x << shift) as i64) >> shift) as i128;
+                let exact = signed(a) - signed(b) - carry as i128;
+                let sign = 1i128 << (w * 8 - 1);
+                self.flags = Flags {
+                    cf: Some((a as u128) < b as u128 + carry as u128),
+                    of: Some(exact < -sign || exact >= sign),
+                    sf: Some(v as i128 & sign != 0),
+                    zf: Some(v == 0),
+                };
+                self.write(i, 0, v)?;
+            }
+            M::Inc if self.memory.is_some() => {
+                let w = Self::width(i, 0)?;
+                let mask = mask(w)?;
+                let sign = 1u64 << (w * 8 - 1);
+                let a = self.read(i, 0)? & mask;
+                let v = a.wrapping_add(1) & mask;
+                self.flags.zf = Some(v == 0);
+                self.flags.sf = Some(v & sign != 0);
+                self.flags.of = Some(a == sign - 1);
+                // INC does not modify CF.
+                self.write(i, 0, v)?;
+            }
+            M::Xorps
+                if self.memory.is_some()
+                    && i.op0_kind() == K::Register
+                    && i.op1_kind() == K::Register
+                    && i.op0_register() == i.op1_register() =>
+            {
+                let dst = xmm_index(i.op0_register())?;
+                self.xmm[dst] = Some([0; 16]);
+            }
+            M::Movups
+                if self.memory.is_some()
+                    && i.op0_kind() == K::Memory
+                    && i.op1_kind() == K::Register
+                    && i.memory_size().size() == 16 =>
+            {
+                let val = self.xmm[xmm_index(i.op1_register())?]
+                    .ok_or("read of unspecified vector register")?;
+                let addr = self.addr(i)?;
+                if !self.memory.as_mut().unwrap().write(addr, &val) {
+                    return err("vector store outside modeled writable memory");
+                }
+            }
             M::Neg | M::Not => {
                 let w = Self::width(i, 0)?;
                 let width = mask(w)?;
@@ -599,10 +692,36 @@ impl Cpu<'_> {
                 };
             }
             M::Syscall => {
-                if self.reg(R::RAX)? != 60 {
+                let number = self.reg(R::RAX)?;
+                if number == 60 {
+                    return Ok(Some(self.reg(R::RDI)?));
+                }
+                if self.memory.is_none() {
                     return err("unsupported Linux syscall");
                 }
-                return Ok(Some(self.reg(R::RDI)?));
+                let value = match number {
+                    9 => {
+                        let args = [
+                            self.reg(R::RDI)?,
+                            self.reg(R::RSI)?,
+                            self.reg(R::RDX)?,
+                            self.reg(R::R10)?,
+                            self.reg(R::R8)?,
+                            self.reg(R::R9)?,
+                        ];
+                        self.memory.as_mut().unwrap().map(args)?
+                    }
+                    11 => {
+                        let (addr, len) = (self.reg(R::RDI)?, self.reg(R::RSI)?);
+                        self.memory.as_mut().unwrap().unmap(addr, len)?
+                    }
+                    _ => return err("unsupported Linux syscall"),
+                };
+                self.setreg(R::RAX, value)?;
+                self.setreg(R::RCX, self.ip)?;
+                // Do not assume values of R11 or arithmetic flags on return.
+                self.r[gpr(R::R11)?.0] = Reg::default();
+                self.flags = Flags::default();
             }
             _ => {
                 return Err(format!(
@@ -618,10 +737,47 @@ impl Cpu<'_> {
 /// Decode and execute actual file-backed ELF instructions, without invoking
 /// the host kernel. This is a bounded concrete experiment for one initial state.
 pub fn model_linux_elf(bytes: &[u8], fuel: u64) -> Result<ElfObservation, String> {
-    let image = Image::new(bytes)?;
+    model(bytes, fuel, None)
+}
+
+/// Opt-in interpreter for ordinary single-threaded byte-buffer runtime
+/// fixtures. Allocation responses deterministically deny any request larger
+/// than `allow_mmap_at_most` (0..=1 MiB); bounds outside this declared profile
+/// are inconclusive. The default scalar model does not gain these capabilities.
+pub fn model_linux_byte_buffer_elf(
+    bytes: &[u8],
+    fuel: u64,
+    allow_mmap_at_most: u64,
+) -> Result<ElfObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("byte-buffer model budget exceeded (inconclusive)");
+    }
+    model(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(allow_mmap_at_most)?),
+    )
+}
+
+fn xmm_index(r: R) -> Result<usize, String> {
+    if r >= R::XMM0 && r <= R::XMM15 {
+        Ok(r as usize - R::XMM0 as usize)
+    } else {
+        err("unsupported vector register")
+    }
+}
+
+fn model(
+    bytes: &[u8],
+    fuel: u64,
+    mut memory: Option<byte_memory::Memory>,
+) -> Result<ElfObservation, String> {
+    let image = Image::new(bytes, memory.as_mut())?;
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
+        memory,
+        xmm: [None; 16],
         flags: Flags::default(),
         ip: image.entry,
         image,
