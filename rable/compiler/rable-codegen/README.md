@@ -270,3 +270,40 @@ are re-canonicalized with sign extension or an unsigned width mask. These
 are deliberate finite-word operations, not implicit wrapping ordinary
 arithmetic or casts. Checked addition, subtraction, multiplication and
 division retain their separate overflow rules.
+
+## Separately admitted bounded stream loop
+
+The first stream-loop pilot is a distinct typed cyclic plan, not an extension
+of the acyclic byte-buffer admission token. Its Linux x86-64 native emitter
+accepts only `VerifiedStreamLoop`, and independently rechecks the exact
+canonical plan before machine code emission. The plan has one owner and
+one scalar input request site, requests at most N bytes (0 <= N <= 64),
+and returns the initialized length. The earlier finite effect profile
+continues to require its own acyclic proof token.
+
+Each canonical plan block is emitted once into Cranelift; the unique latch
+jumps back to the already emitted header, with the attempts scalar carried
+by SSA. The checked increment retains a native overflow trap. Although the
+canonical source contains a false-push handler, the proof makes that edge
+infeasible after positive pre-reservation; an unexpected runtime violation
+traps before taking an ordinary return. Reservation denial drops the empty
+owner and performs no read. EOF or host error stops the loop and returns
+the current initialized length after cleanup; reaching N leaves additional
+input unread. N=0 executes no read. The full scalar result uses the ordinary
+native entry convention (the entire bound fits in the observed exit byte).
+
+Only the existing private byte-buffer and scalar stdin objects are linked;
+the optional bulk I/O, bulk append or UTF-8 exports are absent. Tests check
+one static read relocation even at N=64, rejection of a changed latch,
+controlled file input and exact file position after normal execution,
+zero/one bounds, EOF, closed input and EAGAIN after data, and an actual
+kernel reservation failure under a calibrated address-space limit.
+A separate decoded machine-model observation is required before claiming
+translation agreement; native outcomes and symbolic admission are
+independent evidence, not a proof of the Cranelift backend.
+
+```sh
+cd rable
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --lib byte_buffer::stream_lower::tests
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test stream_loop_native
+```

@@ -7,6 +7,8 @@ use rable_mir::ownership::byte_buffer::{self, BufferFunction, Exit, Op, Operand}
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 
+mod stream_lower;
+
 fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
     let targets = match *exit {
         Exit::Goto(next) => [Some(next), None],
@@ -563,6 +565,12 @@ pub(super) fn emit(
     link_parts(&caller, runtime.as_deref(), io.as_deref(), output)
 }
 
+pub(super) fn emit_stream(
+    verified: &rable_logic::VerifiedStreamLoop,
+    output: &Path,
+) -> Result<(), String> {
+    stream_lower::emit(verified, output)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
