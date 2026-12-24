@@ -60,17 +60,20 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                 .map(|(field, t)| decode(t, &format!("{name}.{field}"), values))
                 .collect::<Option<_>>()?,
         },
-        Ty::Ref { .. } if ty.shared_slice().is_some() => {
-            let elem = ty.shared_slice()?;
+        Ty::Ref { .. } if ty.borrowed_slice().is_some() => {
+            let (elem, exclusive) = ty.borrowed_slice()?;
             let n = values.get(&format!("{name}.len"))?.parse::<usize>().ok()?;
             if n > MAX_SHARED_SLICE_LEN {
                 return None;
             }
-            Value::SharedSlice(
-                (0..n)
-                    .map(|i| decode(elem, &format!("{name}[{i}]"), values))
-                    .collect::<Option<_>>()?,
-            )
+            let cells = (0..n)
+                .map(|i| decode(elem, &format!("{name}[{i}]"), values))
+                .collect::<Option<_>>()?;
+            if exclusive {
+                Value::ExclusiveSlice(cells)
+            } else {
+                Value::SharedSlice(cells)
+            }
         }
         Ty::Ref { .. } => {
             let (elem, n, exclusive) = ty.borrowed_array()?;
@@ -118,8 +121,8 @@ pub(super) fn display(f: &Function, model: &[(String, String)]) -> Option<Vec<(S
                     show(t, &format!("{name}.{field}"), values, out)?;
                 }
             }
-            Ty::Ref { .. } if ty.shared_slice().is_some() => {
-                let elem = ty.shared_slice()?;
+            Ty::Ref { .. } if ty.borrowed_slice().is_some() => {
+                let (elem, _) = ty.borrowed_slice()?;
                 let label = format!("{name}.len");
                 let n = values.get(label.as_str())?.parse::<usize>().ok()?;
                 if n > MAX_SHARED_SLICE_LEN {
@@ -228,6 +231,9 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "shared slice index out of bounds"
                 | "shared slice borrow extent out of bounds"
                 | "shared slice length exceeds cap"
+                | "exclusive slice index out of bounds"
+                | "exclusive slice borrow extent out of bounds"
+                | "exclusive slice length exceeds cap"
                 | "expression type mismatch or machine integer overflow"
         );
     }
@@ -247,7 +253,9 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
         return reason == "unreachable executed";
     }
     if why.ends_with(" store bounds") {
-        return reason == "index out of bounds" || reason == "index out of range";
+        return reason == "index out of bounds"
+            || reason == "index out of range"
+            || reason == "exclusive slice index out of bounds";
     }
     false
 }

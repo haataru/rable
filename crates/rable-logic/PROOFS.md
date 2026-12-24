@@ -467,3 +467,46 @@ not assert hardware pointer provenance or guarantee unrestricted slice
 size. The 64-cell limit is a current proof profile; dynamic selections
 often fall outside the independent linear certificate grammar, while
 length-only contracts and some constant selections remain certifiable.
+
+
+### Exclusive dynamic slice effects
+
+An exclusive `&mut [T]` shares the finite view representation of a
+shared slice but is a distinct immutable parameter capability. Only
+this mode can target a dereferenced relative indexed assignment. The
+verifier proves the full view extent, relative index bound and resulting
+physical index independently, and updates exactly that backing cell.
+The view's start and length remain unchanged; an old view continues
+to denote its original backing values. No whole-reference assignment,
+mutable slice coercion or escape is admitted.
+
+At a modular call the caller's exact old view passes to the verified
+callee's preconditions. For each exclusive actual, the post-state view
+retains its immutable start and length. Every physical cell j becomes
+a fresh typed scalar if start <= j < start + length, otherwise exactly
+the previous cell. This mathematical piecewise update represents all
+possible within-view contents while preserving the outside interval
+even if the callee has no postcondition; an empty view admits no changes
+at all. No unproved frame condition is assumed for active cells. The
+admitted callee's postconditions constrain the fresh current view and
+return value with the original old view. A direct borrow writes the
+whole logical backing update to the original owner, a forwarded parameter
+receives exactly the new view, and unrelated owners are unchanged. The
+whole-owner alias restriction still forbids any repeated origin involving
+exclusive mode, even apparently disjoint intervals.
+
+Loop abstraction tracks both direct relative stores and every exclusive
+mutation origin. Havoc of a mutable view preserves its extent and outside
+frame by the same piecewise update, while conservatively forgetting active
+cells. An owned backing-array origin may be wholly havoced in a loop and
+thus can require an explicit frame invariant. Formulas use mathematical
+offsets and retain the independent bounds obligations; no arithmetic
+wrap or reliance on a physical bound in place of a relative bound.
+If the resulting formulas exceed the proof engine's finite resource
+limits, admission remains inconclusive. The independent linear
+certificate fragment can cover literal geometry and length-only cases;
+variable interval selection/ite formulas can remain unsupported.
+ExclusiveSlice replay reconstructs actual active typed cells and length,
+never exposes the inactive symbolic capacity, and requires concrete
+interpreter reproduction of a claimed failure. This model does not itself
+prove the compiler's native pointer or borrow-checking implementation.
