@@ -65,11 +65,20 @@ fn contract(expr: &Expr, ty: LocalType, out: &mut Vec<Option<Operand>>) -> Resul
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Availability {
+    Available,
+    Moved,
+    Dropped,
+    Conditional,
+}
+
 #[derive(Clone, Copy)]
 struct Binding {
     id: LocalId,
     ty: LocalType,
     mutable: bool,
+    availability: Availability,
 }
 
 #[derive(Clone, Default)]
@@ -106,11 +115,45 @@ impl Builder {
     }
 
     fn lookup(&self, name: &str, span: Span) -> Result<Binding> {
-        self.scopes
+        let binding = self
+            .scopes
             .iter()
             .rev()
             .find_map(|s| s.get(name).copied())
-            .ok_or_else(|| error(span, format!("unknown local '{name}'")))
+            .ok_or_else(|| error(span, format!("unknown local '{name}'")))?;
+        match binding.availability {
+            Availability::Available => Ok(binding),
+            Availability::Moved => Err(error(
+                span,
+                format!("UseAfterMove: owner '{name}' was moved"),
+            )),
+            Availability::Dropped => Err(error(
+                span,
+                format!("ClosedStorage: owner '{name}' was dropped"),
+            )),
+            Availability::Conditional => Err(error(
+                span,
+                format!("owner '{name}' is not available on all incoming paths"),
+            )),
+        }
+    }
+
+    fn consume_name(&mut self, expr: &Expr, state: Availability) -> Result<Binding> {
+        let binding = self.direct(expr)?;
+        if binding.ty != LocalType::Owner {
+            return Err(error(expr.span, "expected Vec<u8> owner"));
+        }
+        let ExprKind::Var(name) = &expr.kind else {
+            unreachable!("direct binding")
+        };
+        let source = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find_map(|s| s.get_mut(name))
+            .expect("resolved binding in scope");
+        source.availability = state;
+        Ok(binding)
     }
 
     fn direct(&self, expr: &Expr) -> Result<Binding> {
@@ -345,6 +388,7 @@ impl Builder {
                 id,
                 ty: LocalType::U64,
                 mutable: false,
+                availability: Availability::Available,
             },
         )]));
         self.loop_depth += 1;
@@ -425,10 +469,11 @@ impl Builder {
                         .ok_or_else(|| error(stmt.span, "explicit local type required"))?,
                     stmt.span,
                 )?;
-                let dest = Binding {
+                let mut dest = Binding {
                     id: self.locals.len(),
                     ty,
                     mutable: *mutable,
+                    availability: Availability::Available,
                 };
                 if ty == LocalType::Owner {
                     if self.loop_depth != 0 {
@@ -436,6 +481,17 @@ impl Builder {
                             stmt.span,
                             "owner declarations inside effect ranges are unsupported",
                         ));
+                    }
+                    if matches!(value.kind, ExprKind::Var(_)) {
+                        // This admission profile has one physical owner slot.
+                        // A source move changes the only usable lexical name,
+                        // not the allocation identity or the native slot.
+                        dest.id = self.consume_name(value, Availability::Moved)?.id;
+                        self.scopes
+                            .last_mut()
+                            .expect("lexical scope")
+                            .insert(name.clone(), dest);
+                        return Ok(());
                     }
                     if !mutable
                         || !matches!(&value.kind, ExprKind::GenericCall { name, type_args, args }
@@ -482,12 +538,8 @@ impl Builder {
                 if name != "vec_drop" {
                     return Err(error(expr.span, "expected vec_drop(owner)"));
                 }
-                self.emit(
-                    Op::Drop {
-                        owner: self.owner(arg, None)?,
-                    },
-                    stmt.span,
-                );
+                let owner = self.consume_name(arg, Availability::Dropped)?.id;
+                self.emit(Op::Drop { owner }, stmt.span);
             }
             StmtKind::Return(value) => {
                 let operand = match (value, self.return_type) {
@@ -519,12 +571,28 @@ impl Builder {
                     },
                     condition.span,
                 );
+                let incoming_scopes = self.scopes.clone();
                 self.at = Some(then_block);
                 self.scoped_body(then_body)?;
                 let then_end = self.at;
+                let then_scopes = std::mem::replace(&mut self.scopes, incoming_scopes);
                 self.at = Some(else_block);
                 self.scoped_body(else_body)?;
                 let else_end = self.at;
+                if else_end.is_none() {
+                    self.scopes = then_scopes;
+                } else if then_end.is_some() {
+                    // Only bindings available on all reaching predecessors
+                    // can designate the physical owner after the join.
+                    for (left, right) in then_scopes.iter().zip(&mut self.scopes) {
+                        for (name, binding) in right {
+                            let old = left.get(name).expect("same outer lexical scope");
+                            if old.availability != binding.availability {
+                                binding.availability = Availability::Conditional;
+                            }
+                        }
+                    }
+                }
                 if then_end.is_some() || else_end.is_some() {
                     let join = self.block();
                     for end in [then_end, else_end].into_iter().flatten() {
