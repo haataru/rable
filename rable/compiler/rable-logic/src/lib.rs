@@ -21,6 +21,11 @@ pub use byte_buffer::{
 mod calls;
 mod engine;
 pub mod owned;
+mod owned_sequence;
+pub use owned_sequence::{
+    OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome,
+    SequenceNormalObservation, SequenceSite, VerifiedOwnedSequence, verify_owned_sequence,
+};
 pub mod portable;
 pub mod read_prefix_rule;
 mod replay;

@@ -1,0 +1,975 @@
+//! Finite proof of the closed, acyclic, initialized owned-value sequence
+//! profile. Every admissible abstract growth outcome is enumerated. This is
+//! not general compositional contract proving, physical storage refinement,
+//! or admission to a source, host or native execution route.
+use rable_mir::owned_sequence::{
+    self as ir, CheckedSequence, Diagnostic, Exit, LocalKind, Op, Operand, SequenceProgram,
+    ShapeId, Value,
+};
+use rable_mir::{BlockId, LocalId, Ty};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_PATHS: usize = 8192;
+const MAX_STEPS: usize = 65_536;
+const MAX_PROOF_WORK: usize = 65_536;
+const MAX_ALLOWED_RETURNS: usize = 256;
+type Identity = u64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SequenceSite {
+    pub block: BlockId,
+    /// None denotes a block exit.
+    pub op: Option<usize>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OwnedSequenceProofError {
+    Structural(Diagnostic),
+    InvalidAllowedReturns,
+    InvalidState(SequenceSite),
+    /// Outside the modeled proof domain. Never an ordinary denial response.
+    OutsideProfile {
+        site: SequenceSite,
+        requested: u64,
+        maximum: u64,
+    },
+    OutOfBounds {
+        site: SequenceSite,
+        index: u64,
+        initialized: u64,
+    },
+    UnexpectedReturn {
+        site: SequenceSite,
+        actual: Option<Value>,
+    },
+    LiveOwnerAtReturn(SequenceSite),
+    NoNormalReturn,
+    /// Inconclusive, not successful admission.
+    ResourceLimit,
+}
+type Result<T> = std::result::Result<T, OwnedSequenceProofError>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SequenceGrowthOutcome {
+    Available,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SequenceGrowthDecision {
+    pub site: SequenceSite,
+    pub outcome: SequenceGrowthOutcome,
+}
+
+/// Exact modeled ordinary outcome, including the actual consumed growth
+/// decisions in order. A successful no-op reserve does not consume one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SequenceNormalObservation {
+    pub growth: Vec<SequenceGrowthDecision>,
+    pub return_value: Option<Value>,
+}
+
+/// Immutable token for precisely this closed graph and allowed return set.
+/// It licenses no other proof or execution interface.
+#[derive(Debug)]
+pub struct VerifiedOwnedSequence {
+    program: SequenceProgram,
+    checked: CheckedSequence,
+    allowed_returns: Vec<Option<Value>>,
+    observed_returns: Vec<Option<Value>>,
+    observations: Vec<SequenceNormalObservation>,
+    proof_work: usize,
+}
+
+impl VerifiedOwnedSequence {
+    pub fn program(&self) -> &SequenceProgram {
+        &self.program
+    }
+    pub fn bounds(&self) -> &CheckedSequence {
+        &self.checked
+    }
+    pub fn allowed_returns(&self) -> &[Option<Value>] {
+        &self.allowed_returns
+    }
+    pub fn observed_returns(&self) -> &[Option<Value>] {
+        &self.observed_returns
+    }
+    pub fn observations(&self) -> &[SequenceNormalObservation] {
+        &self.observations
+    }
+    pub fn normal_paths(&self) -> usize {
+        self.observations.len()
+    }
+    pub fn proof_work(&self) -> usize {
+        self.proof_work
+    }
+}
+
+fn charge(work: &mut usize, amount: usize) -> Result<()> {
+    *work = work
+        .checked_sub(amount)
+        .ok_or(OwnedSequenceProofError::ResourceLimit)?;
+    Ok(())
+}
+
+fn value_work(value: &Value, work: &mut usize) -> Result<()> {
+    // The provided allowed relation is untrusted until type validation.
+    // Avoid recursion on a malformed excessively deep value tree.
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        charge(work, 1)?;
+        if let Value::Record { name, .. } = value {
+            charge(work, name.len())?;
+        }
+        match value {
+            Value::Array(values) | Value::Record { fields: values, .. } => {
+                if pending
+                    .len()
+                    .checked_add(values.len())
+                    .is_none_or(|n| n > *work)
+                {
+                    return Err(OwnedSequenceProofError::ResourceLimit);
+                }
+                pending.extend(values);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// The shape table has already passed complete bounded structural
+// validation. Check each concrete value independently against its exact
+// declared type without repeatedly walking unrelated layout metadata.
+fn exact_value(ty: &Ty, value: &Value, work: &mut usize) -> Result<bool> {
+    let mut pending = vec![(ty, value)];
+    while let Some((ty, value)) = pending.pop() {
+        charge(work, 1)?;
+        match (ty, value) {
+            (Ty::I8, Value::I8(_))
+            | (Ty::I16, Value::I16(_))
+            | (Ty::I32, Value::I32(_))
+            | (Ty::I64, Value::I64(_))
+            | (Ty::U8, Value::U8(_))
+            | (Ty::U16, Value::U16(_))
+            | (Ty::U32, Value::U32(_))
+            | (Ty::U64, Value::U64(_))
+            | (Ty::Bool, Value::Bool(_)) => {}
+            (
+                Ty::Record { name, fields },
+                Value::Record {
+                    name: actual,
+                    fields: values,
+                },
+            ) => {
+                charge(
+                    work,
+                    name.len()
+                        .checked_add(actual.len())
+                        .ok_or(OwnedSequenceProofError::ResourceLimit)?,
+                )?;
+                if name != actual || fields.len() != values.len() {
+                    return Ok(false);
+                }
+                if pending
+                    .len()
+                    .checked_add(fields.len())
+                    .is_none_or(|n| n > *work)
+                {
+                    return Err(OwnedSequenceProofError::ResourceLimit);
+                }
+                pending.extend(fields.iter().zip(values).map(|((_, ty), v)| (ty, v)));
+            }
+            (Ty::Array(elem, n), Value::Array(items)) => {
+                if items.len() != *n {
+                    return Ok(false);
+                }
+                if pending
+                    .len()
+                    .checked_add(items.len())
+                    .is_none_or(|n| n > *work)
+                {
+                    return Err(OwnedSequenceProofError::ResourceLimit);
+                }
+                pending.extend(items.iter().map(|v| (elem.as_ref(), v)));
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TypedValue {
+    shape: ShapeId,
+    value: Value,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Slot {
+    Value(TypedValue),
+    Owner(Identity),
+    // A consumed binding is not an uninitialized destination.
+    Spent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Buffer {
+    shape: ShapeId,
+    capacity: u64,
+    prefix: Vec<Value>,
+}
+
+#[derive(Clone)]
+struct State {
+    slots: Vec<Option<Slot>>,
+    live: BTreeMap<Identity, Buffer>,
+    next_id: Identity,
+    growth: Vec<SequenceGrowthDecision>,
+}
+
+struct Context<'a> {
+    program: &'a SequenceProgram,
+    checked: &'a CheckedSequence,
+    work: usize,
+}
+
+impl Context<'_> {
+    fn ty(&self, shape: ShapeId, site: SequenceSite) -> Result<&Ty> {
+        self.program
+            .shapes
+            .get(shape)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))
+    }
+
+    fn max_capacity(&self, shape: ShapeId, site: SequenceSite) -> Result<u64> {
+        self.checked
+            .shapes
+            .get(shape)
+            .map(|s| s.cap)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))
+    }
+
+    fn validate_value(&mut self, shape: ShapeId, value: &Value, site: SequenceSite) -> Result<()> {
+        let ty = self
+            .program
+            .shapes
+            .get(shape)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        if !exact_value(ty, value, &mut self.work)? {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        Ok(())
+    }
+
+    fn value(
+        &mut self,
+        state: &State,
+        operand: &Operand,
+        site: SequenceSite,
+    ) -> Result<TypedValue> {
+        let v = match operand {
+            Operand::Local(local) => {
+                let Some(Slot::Value(v)) = state.slots.get(*local).and_then(Option::as_ref) else {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                };
+                v
+            }
+            Operand::Literal { shape, value } => {
+                self.validate_value(*shape, value, site)?;
+                value_work(value, &mut self.work)?;
+                return Ok(TypedValue {
+                    shape: *shape,
+                    value: value.clone(),
+                });
+            }
+        };
+        self.validate_value(v.shape, &v.value, site)?;
+        value_work(&v.value, &mut self.work)?;
+        Ok(v.clone())
+    }
+
+    fn u64(&mut self, state: &State, operand: &Operand, site: SequenceSite) -> Result<u64> {
+        let v = self.value(state, operand, site)?;
+        if self.ty(v.shape, site)? != &Ty::U64 {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        match v.value {
+            Value::U64(n) => Ok(n),
+            _ => Err(OwnedSequenceProofError::InvalidState(site)),
+        }
+    }
+
+    fn boolean(&mut self, state: &State, operand: &Operand, site: SequenceSite) -> Result<bool> {
+        let v = self.value(state, operand, site)?;
+        if self.ty(v.shape, site)? != &Ty::Bool {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        match v.value {
+            Value::Bool(n) => Ok(n),
+            _ => Err(OwnedSequenceProofError::InvalidState(site)),
+        }
+    }
+
+    fn owner_shape(&self, local: LocalId, mutation: bool, site: SequenceSite) -> Result<ShapeId> {
+        let Some(decl) = self.program.locals.get(local) else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        if mutation && !decl.mutable {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        match decl.kind {
+            LocalKind::Owner(shape) => Ok(shape),
+            _ => Err(OwnedSequenceProofError::InvalidState(site)),
+        }
+    }
+
+    fn owner(
+        &self,
+        state: &State,
+        local: LocalId,
+        mutation: bool,
+        site: SequenceSite,
+    ) -> Result<Identity> {
+        let shape = self.owner_shape(local, mutation, site)?;
+        let Some(Slot::Owner(id)) = state.slots.get(local).and_then(Option::as_ref) else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        if state.live.get(id).is_none_or(|b| b.shape != shape) {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        Ok(*id)
+    }
+
+    fn write(
+        &mut self,
+        state: &mut State,
+        local: LocalId,
+        v: TypedValue,
+        site: SequenceSite,
+    ) -> Result<()> {
+        let Some(decl) = self.program.locals.get(local) else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        if decl.kind != LocalKind::Value(v.shape) || (!decl.mutable && state.slots[local].is_some())
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        self.validate_value(v.shape, &v.value, site)?;
+        state.slots[local] = Some(Slot::Value(v));
+        Ok(())
+    }
+
+    fn scalar(
+        &mut self,
+        state: &mut State,
+        local: LocalId,
+        ty: Ty,
+        value: Value,
+        site: SequenceSite,
+    ) -> Result<()> {
+        let Some(LocalKind::Value(shape)) = self.program.locals.get(local).map(|l| l.kind) else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        if self.ty(shape, site)? != &ty {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        self.write(state, local, TypedValue { shape, value }, site)
+    }
+
+    // Re-establish the complete abstract state invariant at every modeled
+    // transition. The structural checker and this dynamic check are
+    // complementary: no metadata assertion creates authority.
+    fn invariant(&mut self, state: &State, site: SequenceSite) -> Result<()> {
+        if state.slots.len() != self.program.locals.len()
+            || state.live.len() > self.checked.peak_owners
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        charge(&mut self.work, state.slots.len())?;
+        let mut identities = BTreeSet::new();
+        for (local, slot) in state.slots.iter().enumerate() {
+            match slot {
+                None => {}
+                Some(Slot::Spent) => {
+                    self.owner_shape(local, false, site)?;
+                }
+                Some(Slot::Value(v)) => {
+                    if self.program.locals[local].kind != LocalKind::Value(v.shape) {
+                        return Err(OwnedSequenceProofError::InvalidState(site));
+                    }
+                    self.validate_value(v.shape, &v.value, site)?;
+                }
+                Some(Slot::Owner(id)) => {
+                    let shape = self.owner_shape(local, false, site)?;
+                    if !identities.insert(*id)
+                        || *id >= state.next_id
+                        || state.live.get(id).is_none_or(|b| b.shape != shape)
+                    {
+                        return Err(OwnedSequenceProofError::InvalidState(site));
+                    }
+                }
+            }
+        }
+        if identities.len() != state.live.len() {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        let mut peak_cells = 0usize;
+        for b in state.live.values() {
+            charge(&mut self.work, 1)?;
+            if b.prefix.len() as u64 > b.capacity
+                || b.capacity > self.max_capacity(b.shape, site)?
+            {
+                return Err(OwnedSequenceProofError::InvalidState(site));
+            }
+            let cost = self.checked.shapes[b.shape].cost;
+            peak_cells = peak_cells
+                .checked_add(
+                    (b.capacity as usize)
+                        .checked_mul(cost)
+                        .ok_or(OwnedSequenceProofError::ResourceLimit)?,
+                )
+                .ok_or(OwnedSequenceProofError::ResourceLimit)?;
+            for value in &b.prefix {
+                self.validate_value(b.shape, value, site)?;
+            }
+        }
+        if peak_cells > self.checked.peak_cells {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        Ok(())
+    }
+
+    fn charge_clone(&mut self, state: &State) -> Result<()> {
+        charge(
+            &mut self.work,
+            state.slots.len() + state.live.len() + state.growth.len(),
+        )?;
+        for slot in state.slots.iter().flatten() {
+            if let Slot::Value(v) = slot {
+                value_work(&v.value, &mut self.work)?;
+            }
+        }
+        for b in state.live.values() {
+            for value in &b.prefix {
+                value_work(value, &mut self.work)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, state: &mut State, op: &Op, site: SequenceSite) -> Result<Option<State>> {
+        match op {
+            Op::Copy { dest, value } => {
+                let v = self.value(state, value, site)?;
+                self.write(state, *dest, v, site)?;
+            }
+            Op::Empty { owner } => {
+                let shape = self.owner_shape(*owner, false, site)?;
+                if state.slots[*owner].is_some() {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                }
+                let id = state.next_id;
+                state.next_id = id
+                    .checked_add(1)
+                    .ok_or(OwnedSequenceProofError::ResourceLimit)?;
+                if state
+                    .live
+                    .insert(
+                        id,
+                        Buffer {
+                            shape,
+                            capacity: 0,
+                            prefix: vec![],
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                }
+                state.slots[*owner] = Some(Slot::Owner(id));
+            }
+            Op::Move { source, dest } => {
+                let id = self.owner(state, *source, false, site)?;
+                if self.owner_shape(*dest, false, site)? != state.live[&id].shape
+                    || state.slots[*dest].is_some()
+                {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                }
+                // Transfer the sole binding, never clone a resource.
+                state.slots[*source] = Some(Slot::Spent);
+                state.slots[*dest] = Some(Slot::Owner(id));
+            }
+            Op::Drop { owner } => {
+                let id = self.owner(state, *owner, false, site)?;
+                state.slots[*owner] = Some(Slot::Spent);
+                state
+                    .live
+                    .remove(&id)
+                    .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+            }
+            Op::ReserveTo {
+                owner,
+                target,
+                success,
+            } => {
+                let id = self.owner(state, *owner, true, site)?;
+                let target = self.u64(state, target, site)?;
+                let current = &state.live[&id];
+                let maximum = self.max_capacity(current.shape, site)?;
+                if target > maximum {
+                    return Err(OwnedSequenceProofError::OutsideProfile {
+                        site,
+                        requested: target,
+                        maximum,
+                    });
+                }
+                if target <= current.capacity {
+                    self.scalar(state, *success, Ty::Bool, Value::Bool(true), site)?;
+                } else {
+                    // Both legitimate growth outcomes share exactly this prior
+                    // owner identity, type, initialized sequence and peer state.
+                    self.charge_clone(state)?;
+                    let mut denied = state.clone();
+                    charge(&mut self.work, 2)?;
+                    denied.growth.push(SequenceGrowthDecision {
+                        site,
+                        outcome: SequenceGrowthOutcome::Denied,
+                    });
+                    state.growth.push(SequenceGrowthDecision {
+                        site,
+                        outcome: SequenceGrowthOutcome::Available,
+                    });
+                    self.scalar(&mut denied, *success, Ty::Bool, Value::Bool(false), site)?;
+                    state
+                        .live
+                        .get_mut(&id)
+                        .ok_or(OwnedSequenceProofError::InvalidState(site))?
+                        .capacity = target;
+                    self.scalar(state, *success, Ty::Bool, Value::Bool(true), site)?;
+                    self.invariant(&denied, site)?;
+                    self.invariant(state, site)?;
+                    return Ok(Some(denied));
+                }
+            }
+            Op::Push {
+                owner,
+                value,
+                success,
+            } => {
+                let id = self.owner(state, *owner, true, site)?;
+                let v = self.value(state, value, site)?;
+                let b = state
+                    .live
+                    .get_mut(&id)
+                    .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+                if b.shape != v.shape {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                }
+                let room = (b.prefix.len() as u64) < b.capacity;
+                if room {
+                    b.prefix.push(v.value);
+                }
+                self.scalar(state, *success, Ty::Bool, Value::Bool(room), site)?;
+            }
+            Op::At { owner, index, dest } => {
+                let id = self.owner(state, *owner, false, site)?;
+                let i = self.u64(state, index, site)?;
+                let b = &state.live[&id];
+                if i >= b.prefix.len() as u64 {
+                    return Err(OwnedSequenceProofError::OutOfBounds {
+                        site,
+                        index: i,
+                        initialized: b.prefix.len() as u64,
+                    });
+                }
+                let value = &b.prefix[i as usize];
+                value_work(value, &mut self.work)?;
+                let v = TypedValue {
+                    shape: b.shape,
+                    value: value.clone(),
+                };
+                self.write(state, *dest, v, site)?;
+            }
+            Op::Len { owner, dest } => {
+                let id = self.owner(state, *owner, false, site)?;
+                let len = state.live[&id].prefix.len() as u64;
+                self.scalar(state, *dest, Ty::U64, Value::U64(len), site)?;
+            }
+        }
+        self.invariant(state, site)?;
+        Ok(None)
+    }
+}
+
+fn return_matches(
+    ctx: &mut Context<'_>,
+    value: &Option<Value>,
+    allowed: &[Option<Value>],
+) -> Result<bool> {
+    for candidate in allowed {
+        charge(&mut ctx.work, 1)?;
+        if let Some(value) = value {
+            value_work(value, &mut ctx.work)?;
+        }
+        if let Some(candidate) = candidate {
+            value_work(candidate, &mut ctx.work)?;
+        }
+        if candidate == value {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Exhaust all ordinary abstract reserve outcomes of the structurally
+/// checked closed graph. Every normal path must retire all owners and
+/// return one exact value in the explicit typed allowed relation.
+pub fn verify_owned_sequence(
+    program: &SequenceProgram,
+    allowed_returns: &[Option<Value>],
+) -> Result<VerifiedOwnedSequence> {
+    let checked = ir::check(program).map_err(OwnedSequenceProofError::Structural)?;
+    if allowed_returns.is_empty() || allowed_returns.len() > MAX_ALLOWED_RETURNS {
+        return Err(OwnedSequenceProofError::InvalidAllowedReturns);
+    }
+    let mut ctx = Context {
+        program,
+        checked: &checked,
+        work: MAX_PROOF_WORK,
+    };
+    for v in allowed_returns {
+        charge(&mut ctx.work, 1)?;
+        match (program.result, v) {
+            (None, None) => {}
+            (Some(shape), Some(value)) => {
+                let Some(ty) = program.shapes.get(shape) else {
+                    return Err(OwnedSequenceProofError::InvalidAllowedReturns);
+                };
+                if !exact_value(ty, value, &mut ctx.work)? {
+                    return Err(OwnedSequenceProofError::InvalidAllowedReturns);
+                }
+                // The exact allowed relation is cloned into the token.
+                value_work(value, &mut ctx.work)?;
+            }
+            _ => return Err(OwnedSequenceProofError::InvalidAllowedReturns),
+        }
+    }
+    let state = State {
+        slots: vec![None; program.locals.len()],
+        live: BTreeMap::new(),
+        next_id: 0,
+        growth: vec![],
+    };
+    ctx.invariant(
+        &state,
+        SequenceSite {
+            block: program.entry,
+            op: None,
+        },
+    )?;
+    // Each pending work item resumes the next instruction after a fork;
+    // no already executed primitive or consumed response is repeated.
+    let mut pending = vec![(program.entry, 0usize, state)];
+    let mut paths = 1usize;
+    let mut steps = 0usize;
+    let mut observations = Vec::new();
+    let mut observed_returns = Vec::new();
+    while let Some((mut block, mut index, mut state)) = pending.pop() {
+        loop {
+            charge(&mut ctx.work, 1)?;
+            steps += 1;
+            if steps > MAX_STEPS {
+                return Err(OwnedSequenceProofError::ResourceLimit);
+            }
+            let b = program
+                .blocks
+                .get(block)
+                .ok_or(OwnedSequenceProofError::InvalidState(SequenceSite {
+                    block,
+                    op: None,
+                }))?;
+            if let Some(op) = b.ops.get(index) {
+                let site = SequenceSite {
+                    block,
+                    op: Some(index),
+                };
+                if let Some(denied) = ctx.apply(&mut state, op, site)? {
+                    paths += 1;
+                    if paths > MAX_PATHS {
+                        return Err(OwnedSequenceProofError::ResourceLimit);
+                    }
+                    pending.push((block, index + 1, denied));
+                }
+                index += 1;
+                continue;
+            }
+            let site = SequenceSite { block, op: None };
+            match &b.exit {
+                Exit::Goto(next) => {
+                    block = *next;
+                    index = 0;
+                }
+                Exit::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    block = if ctx.boolean(&state, condition, site)? {
+                        *then_block
+                    } else {
+                        *else_block
+                    };
+                    index = 0;
+                }
+                Exit::Return(value) => {
+                    ctx.invariant(&state, site)?;
+                    if !state.live.is_empty() {
+                        return Err(OwnedSequenceProofError::LiveOwnerAtReturn(site));
+                    }
+                    let result = match (program.result, value) {
+                        (None, None) => None,
+                        (Some(expected), Some(value)) => {
+                            let actual = ctx.value(&state, value, site)?;
+                            if actual.shape != expected {
+                                return Err(OwnedSequenceProofError::InvalidState(site));
+                            }
+                            Some(actual.value)
+                        }
+                        _ => return Err(OwnedSequenceProofError::InvalidState(site)),
+                    };
+                    if !return_matches(&mut ctx, &result, allowed_returns)? {
+                        return Err(OwnedSequenceProofError::UnexpectedReturn {
+                            site,
+                            actual: result,
+                        });
+                    }
+                    if !return_matches(&mut ctx, &result, &observed_returns)? {
+                        if let Some(v) = &result {
+                            value_work(v, &mut ctx.work)?;
+                        }
+                        observed_returns.push(result.clone());
+                    }
+                    charge(&mut ctx.work, state.growth.len() + 1)?;
+                    observations.push(SequenceNormalObservation {
+                        growth: state.growth,
+                        return_value: result,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    if observations.is_empty() {
+        return Err(OwnedSequenceProofError::NoNormalReturn);
+    }
+    // A normal outcome must account for each enumerated path exactly
+    // once. No successful result is published after partial exploration.
+    if observations.len() != paths {
+        return Err(OwnedSequenceProofError::ResourceLimit);
+    }
+    let proof_work = MAX_PROOF_WORK - ctx.work;
+    Ok(VerifiedOwnedSequence {
+        program: program.clone(),
+        checked,
+        allowed_returns: allowed_returns.to_vec(),
+        observed_returns,
+        observations,
+        proof_work,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ir::{Block, LocalDecl};
+
+    fn element(n: u8, flag: bool) -> Value {
+        Value::Record {
+            name: "Outer".into(),
+            fields: vec![
+                Value::Record {
+                    name: "Inner".into(),
+                    fields: vec![Value::U8(n), Value::Bool(flag)],
+                },
+                Value::Array(vec![Value::U8(n), Value::U8(0)]),
+            ],
+        }
+    }
+
+    fn literal(shape: ShapeId, value: Value) -> Operand {
+        Operand::Literal { shape, value }
+    }
+
+    fn reserve(owner: LocalId, target: u64) -> Op {
+        Op::ReserveTo {
+            owner,
+            target: literal(1, Value::U64(target)),
+            success: 3,
+        }
+    }
+
+    #[test]
+    fn exact_identity_prefix_snapshot_and_peer_frames_on_each_transition() {
+        let x = element(7, true);
+        let y = element(255, false);
+        let ty = Ty::Record {
+            name: "Outer".into(),
+            fields: vec![
+                (
+                    "inner".into(),
+                    Ty::Record {
+                        name: "Inner".into(),
+                        fields: vec![("v".into(), Ty::U8), ("flag".into(), Ty::Bool)],
+                    },
+                ),
+                ("bytes".into(), Ty::Array(Box::new(Ty::U8), 2)),
+            ],
+        };
+        let push = |owner, value| Op::Push {
+            owner,
+            value: literal(0, value),
+            success: 3,
+        };
+        let p = SequenceProgram {
+            shapes: vec![ty, Ty::U64, Ty::Bool],
+            locals: vec![
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(2),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(0),
+                    mutable: false,
+                },
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+            ],
+            entry: 0,
+            result: Some(0),
+            blocks: vec![Block {
+                ops: vec![
+                    Op::Empty { owner: 0 }, // 0
+                    Op::Empty { owner: 1 }, // 1
+                    reserve(0, 1),          // 2
+                    reserve(1, 1),          // 3
+                    push(0, x.clone()),     // 4
+                    push(1, x.clone()),     // 5
+                    Op::At {
+                        owner: 0,
+                        index: literal(1, Value::U64(0)),
+                        dest: 4,
+                    }, // 6
+                    push(0, y.clone()),     // 7 full, unchanged
+                    reserve(0, 0),          // 8 no-op, no response
+                    Op::Move { source: 0, dest: 2 }, // 9 same identity
+                    reserve(2, 2),          // 10 exact growth or denial frame
+                    push(2, y.clone()),     // 11 exact append
+                    Op::Drop { owner: 1 },  // 12
+                    Op::Drop { owner: 2 },  // 13
+                    Op::Empty { owner: 5 }, // 14 fresh generation
+                    Op::Drop { owner: 5 },  // 15
+                ],
+                exit: Exit::Return(Some(Operand::Local(4))),
+            }],
+        };
+        let checked = ir::check(&p).unwrap();
+        let mut ctx = Context {
+            program: &p,
+            checked: &checked,
+            work: MAX_PROOF_WORK,
+        };
+        let mut state = State {
+            slots: vec![None; p.locals.len()],
+            live: BTreeMap::new(),
+            next_id: 0,
+            growth: vec![],
+        };
+        for (index, op) in p.blocks[0].ops.iter().enumerate() {
+            let before = state.clone();
+            let site = SequenceSite {
+                block: 0,
+                op: Some(index),
+            };
+            let denied = ctx.apply(&mut state, op, site).unwrap();
+            if let Some(denied) = denied {
+                assert_eq!(
+                    denied.live, before.live,
+                    "denial preserves every prior owner exactly"
+                );
+                assert_eq!(denied.next_id, before.next_id);
+                assert_eq!(denied.growth.len(), before.growth.len() + 1);
+                assert_eq!(
+                    denied.slots[3],
+                    Some(Slot::Value(TypedValue {
+                        shape: 2,
+                        value: Value::Bool(false)
+                    }))
+                );
+                let id = match op {
+                    Op::ReserveTo { owner, .. } => ctx.owner(&before, *owner, true, site).unwrap(),
+                    _ => panic!("only growth forks"),
+                };
+                for (other, old) in &before.live {
+                    let actual = &state.live[other];
+                    if *other == id {
+                        assert_eq!(actual.shape, old.shape);
+                        assert_eq!(actual.prefix, old.prefix);
+                    } else {
+                        assert_eq!(actual, old);
+                    }
+                }
+            } else {
+                assert_eq!(state.growth, before.growth);
+            }
+            match index {
+                1 => {
+                    assert_eq!(state.next_id, 2);
+                    assert_ne!(state.slots[0], state.slots[1]);
+                }
+                5 => {
+                    assert_eq!(state.live[&0], state.live[&1]);
+                    assert_ne!(state.slots[0], state.slots[1]);
+                }
+                7 | 8 => {
+                    assert_eq!(state.live, before.live);
+                }
+                9 => {
+                    assert_eq!(state.slots[0], Some(Slot::Spent));
+                    assert_eq!(state.slots[2], before.slots[0]);
+                    assert_eq!(state.live, before.live);
+                }
+                11 => {
+                    assert_eq!(state.live[&0].prefix, [x.clone(), y.clone()]);
+                    assert_eq!(state.live[&1].prefix.as_slice(), std::slice::from_ref(&x));
+                    assert_eq!(
+                        state.slots[4],
+                        Some(Slot::Value(TypedValue {
+                            shape: 0,
+                            value: x.clone()
+                        }))
+                    );
+                }
+                14 => {
+                    assert_eq!(state.slots[5], Some(Slot::Owner(2)));
+                    assert_eq!(state.next_id, 3);
+                }
+                _ => {}
+            }
+        }
+        assert!(state.live.is_empty());
+    }
+}
