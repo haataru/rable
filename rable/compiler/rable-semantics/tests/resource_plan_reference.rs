@@ -511,3 +511,134 @@ ensures { result == 0 }
         actual::Completion::Fault(actual::Fault::Arithmetic)
     );
 }
+
+#[test]
+fn mixed_packet_retires_first_take_and_returns_second_without_changing_shared_peer() {
+    let source = r#"
+#[verified] fn make() -> Vec<u8> effects [Alloc]
+ensures { proof_fresh_owner(result) }
+ensures { proof_len(result)==0 && proof_cap(result)==0 }
+{let v:Vec<u8>=vec_empty::<u8>();return v;}
+#[verified] fn select(a:Vec<u8>,b:Vec<u8>,s:&Vec<u8>,t:&Vec<u8>,m:&mut Vec<u8>)->Vec<u8> effects [Alloc]
+ensures { proof_same_owner(result,old(b)) }
+ensures { proof_len(result)==proof_len(old(b)) }
+ensures { proof_len(s)==proof_len(old(s)) && proof_len(t)==proof_len(old(t)) }
+{
+ vec_drop(a);
+ let scratch:Vec<u8>=make();
+ vec_drop(scratch);
+ let grown:bool=vec_try_reserve(m,1);
+ let pushed:bool=vec_try_push(m,99);
+ let l:u64=vec_len(s);
+ let n:u64=vec_len(t);
+ return b;
+}
+#[verified] fn main()->u64 effects [Alloc] ensures {result<=2}
+{
+ let a:Vec<u8>=make();
+ let mut b:Vec<u8>=make();
+ let cap:bool=vec_try_reserve(&mut b,1);
+ let ok:bool=vec_try_push(&mut b,7);
+ let s:Vec<u8>=make();
+ let mut m:Vec<u8>=make();
+ let chosen:Vec<u8>=select(a,b,&s,&s,&mut m);
+ let len_b:u64=vec_len(&chosen);
+ let len_m:u64=vec_len(&m);
+ vec_drop(chosen);
+ vec_drop(s);
+ vec_drop(m);
+ return len_b+len_m;
+}
+"#;
+    let p = lower(source);
+    for a in [R::Available, R::Denied] {
+        for b in [R::Available, R::Denied] {
+            let got = compare(&p, &[a, b]);
+            let (activation, first, second, shared, mutated) = got
+                .events
+                .iter()
+                .find_map(|e| match e {
+                    actual::Event::Enter {
+                        activation,
+                        function: 1,
+                        arguments,
+                        ..
+                    } => {
+                        let [
+                            actual::Argument::Take(first),
+                            actual::Argument::Take(second),
+                            actual::Argument::Borrow(Role::Shared, s),
+                            actual::Argument::Borrow(Role::Shared, t),
+                            actual::Argument::Borrow(Role::Exclusive, m),
+                        ] = arguments.as_slice()
+                        else {
+                            panic!("wrong packet")
+                        };
+                        assert_eq!(s.id, t.id);
+                        Some((*activation, first, second, s, m))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_ne!(first.id, second.id);
+            assert_ne!(shared.id, mutated.id);
+            let accepted = got
+                .events
+                .iter()
+                .find_map(|e| match e {
+                    actual::Event::AcceptReturn {
+                        activation: frame,
+                        owner,
+                        ..
+                    } if *frame == activation => Some(owner),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(accepted.id, second.id);
+            assert_eq!(
+                (accepted.capacity, accepted.bytes.as_slice()),
+                if a == R::Available {
+                    (1, &[7][..])
+                } else {
+                    (0, &[][..])
+                }
+            );
+            assert!(
+                got.events
+                    .iter()
+                    .any(|e| matches!(e,actual::Event::Drop(s) if s.id==first.id))
+            );
+            let exit = got
+                .events
+                .iter()
+                .find_map(|e| match e {
+                    actual::Event::Return {
+                        activation: frame,
+                        state,
+                        ..
+                    } if *frame == activation => Some(state),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(exit.iter().all(|s| s.id != first.id));
+            let peer = exit.iter().find(|s| s.id == shared.id).unwrap();
+            assert_eq!(
+                (peer.capacity, peer.bytes.as_slice()),
+                (shared.capacity, shared.bytes.as_slice())
+            );
+            assert!(peer.loans.is_empty());
+            let m = exit.iter().find(|s| s.id == mutated.id).unwrap();
+            assert_eq!(
+                (m.capacity, m.bytes.as_slice()),
+                if b == R::Available {
+                    (1, &[99][..])
+                } else {
+                    (0, &[][..])
+                }
+            );
+            assert!(m.loans.is_empty());
+            assert_eq!(got.peak_owners, 4);
+            assert_eq!(got.reserves_consumed, 2);
+        }
+    }
+}
