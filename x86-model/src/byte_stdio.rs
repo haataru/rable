@@ -1,0 +1,94 @@
+//! Deterministic ordinary responses for the one-byte stdio profile.
+//! Never accesses a host file descriptor.
+use crate::ElfObservation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stdin {
+    Byte(u8),
+    Eof,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stdout {
+    Success,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StdioPolicy {
+    pub stdin: Stdin,
+    pub stdout: Stdout,
+    /// None prohibits mapping syscalls. Some means the bounded byte-buffer
+    /// mmap profile with the specified largest allowed allocation.
+    pub allow_mmap_at_most: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteObservation {
+    pub byte: u8,
+    pub outcome: Stdout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElfStdioObservation {
+    pub elf: ElfObservation,
+    /// None means no read syscall was performed.
+    pub stdin: Option<Stdin>,
+    /// None means no write syscall was performed.
+    pub stdout: Option<WriteObservation>,
+}
+
+impl ElfStdioObservation {
+    /// Exactly the byte produced by a successful modeled write, otherwise none.
+    pub fn stdout_byte(&self) -> Option<u8> {
+        self.stdout
+            .filter(|w| w.outcome == Stdout::Success)
+            .map(|w| w.byte)
+    }
+}
+
+pub(super) struct Environment {
+    pub(super) policy: StdioPolicy,
+    pub(super) read: Option<Stdin>,
+    pub(super) write: Option<WriteObservation>,
+}
+
+// A representative closed-descriptor error. The runtime projects any
+// negative result to one ordinary I/O error status.
+const EBADF: u64 = (-9i64) as u64;
+
+impl Environment {
+    pub(super) fn new(policy: StdioPolicy) -> Self {
+        Self {
+            policy,
+            read: None,
+            write: None,
+        }
+    }
+
+    pub(super) fn read(&mut self) -> Result<(u64, Option<u8>), String> {
+        if self.read.is_some() {
+            return Err("repeated stdin operation outside one-byte profile".into());
+        }
+        let outcome = self.policy.stdin;
+        self.read = Some(outcome);
+        Ok(match outcome {
+            Stdin::Byte(byte) => (1, Some(byte)),
+            Stdin::Eof => (0, None),
+            Stdin::Error => (EBADF, None),
+        })
+    }
+
+    pub(super) fn write(&mut self, byte: u8) -> Result<u64, String> {
+        if self.write.is_some() {
+            return Err("repeated stdout operation outside one-byte profile".into());
+        }
+        let outcome = self.policy.stdout;
+        self.write = Some(WriteObservation { byte, outcome });
+        Ok(match outcome {
+            Stdout::Success => 1,
+            Stdout::Error => EBADF,
+        })
+    }
+}

@@ -108,3 +108,45 @@ cargo run --locked --example observe_byte_buffer -- /tmp/rable-byte-example 1000
 The expected full exit arguments for this fixture are 42 and 0, respectively.
 The example performs no host execution. A successful result is a concrete
 observation of this profile, not a proof of all Cranelift emissions.
+
+## Experimental one-byte standard I/O profile
+
+`model_linux_stdio_elf(bytes, fuel, StdioPolicy { stdin, stdout,
+allow_mmap_at_most })` selects one deterministic environment. `stdin` is
+`Stdin::Byte(u8)`, `Stdin::Eof` or `Stdin::Error`. `stdout` is
+`Stdout::Success` or `Stdout::Error`. `allow_mmap_at_most` is `None` for
+an I/O-only image, rejecting mapping syscalls, or `Some(limit)` to opt in to
+the bounded anonymous memory arena above. The scalar and byte-buffer APIs
+still reject stdio syscalls.
+
+The supported syscall requests are precisely read(0, scratch, 1) and
+write(1, scratch, 1) with a known initialized stack byte at RSP-1 (the
+pinned native runtime's red-zone scratch byte). No other file descriptors,
+addresses, counts, or repeated read/write operations are accepted. The
+modeled successful read replaces that byte and returns one; EOF returns
+zero and leaves it unchanged; error returns a representative negative EBADF
+and leaves it unchanged. The write reads that initialized byte, returns one
+on success or EBADF on error. No bytes leave the model's abstract state.
+The model does not read host stdin, write host stdout, or open host files.
+
+An `ElfStdioObservation` records the full `ElfObservation`, optional attempted
+read outcome and optional attempted write (byte and response). `stdout_byte()`
+projects the output only for a successful write. An unsupported instruction,
+request or exhausted budget is an error, never a successful exit observation.
+The bounded model says nothing about blocking, signals, partial multi-byte
+operations, unrelated OS behavior or the correctness of arbitrary emitted
+code. This component does not widen `rable validate` automatically.
+
+For the repository's actual generated one-byte echo example, build the trusted
+fixture as described in `rable/examples/stdio-byte/README.md` and run:
+
+```sh
+cargo run --locked --example check_stdio_echo -- /tmp/rable-echo-byte
+```
+
+This explicit oracle checks all 516 combinations of 258 input choices and two
+write policies, including when a write is never attempted, with exact full
+exit arguments and output bytes. It does not execute the ELF. On the pinned
+Linux x86-64 build the separate native fixture observations agreed for all
+516 representative byte/EOF/closed-descriptor policies. That is finite
+comparison evidence, not an end-to-end equivalence theorem.

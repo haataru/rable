@@ -1,7 +1,9 @@
 //! Trusted local fixtures for the opt-in byte-buffer machine profile.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use rable_x86_model::{model_linux_byte_buffer_elf, model_linux_elf};
+use rable_x86_model::{
+    Stdin, StdioPolicy, Stdout, model_linux_byte_buffer_elf, model_linux_elf, model_linux_stdio_elf,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -102,6 +104,17 @@ fn actual_byte_buffer_runtime() {
         assert!(model_linux_elf(&elf, 100_000).is_err());
         let observation = model_linux_byte_buffer_elf(&elf, 100_000, allow).unwrap();
         assert_eq!(observation.exit_arg, 0, "{mode}");
+        let mut policy = StdioPolicy {
+            stdin: Stdin::Eof,
+            stdout: Stdout::Error,
+            allow_mmap_at_most: None,
+        };
+        assert!(model_linux_stdio_elf(&elf, 100_000, policy).is_err());
+        policy.allow_mmap_at_most = Some(allow);
+        let combined = model_linux_stdio_elf(&elf, 100_000, policy).unwrap();
+        assert_eq!(combined.elf, observation);
+        assert_eq!(combined.stdin, None);
+        assert_eq!(combined.stdout, None);
         println!("{mode}: {observation:?}");
         // Run only the locally compiled trusted runtime fixtures above.
         if mode == "regular" {

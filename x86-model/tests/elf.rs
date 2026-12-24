@@ -464,3 +464,154 @@ fn byte_profile_register_copy_preserves_unspecified_high_bits() {
     );
     assert!(model_linux_elf(&elf(&trace), 64).is_err());
 }
+
+fn stdio_scratch() -> Vec<u8> {
+    vec![
+        0xc6, 0x44, 0x24, 0xff, 17, // mov byte ptr [rsp-1],17
+        0x48, 0x8d, 0x74, 0x24, 0xff, // lea rsi,[rsp-1]
+        0xba, 1, 0, 0, 0,
+    ] // mov edx,1
+}
+fn read_byte() -> [u8; 6] {
+    [0x31, 0xc0, 0x31, 0xff, 0x0f, 0x05]
+}
+fn write_byte() -> [u8; 12] {
+    [0xb8, 1, 0, 0, 0, 0xbf, 1, 0, 0, 0, 0x0f, 0x05]
+}
+fn exit_rax() -> [u8; 10] {
+    [0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]
+}
+
+#[test]
+fn stdio_observes_data_and_preserves_scratch_on_eof_or_error() {
+    use rable_x86_model::{
+        Stdin, StdioPolicy, Stdout, WriteObservation, model_linux_byte_buffer_elf,
+        model_linux_stdio_elf,
+    };
+    let mut trace = stdio_scratch();
+    trace.extend(read_byte());
+    trace.extend(write_byte());
+    trace.extend(exit_rax());
+    let image = elf(&trace);
+    // The existing scalar and byte-buffer models do not gain stdio.
+    assert!(model_linux_elf(&image, 64).is_err());
+    assert!(model_linux_byte_buffer_elf(&image, 64, 0).is_err());
+    for (stdin, byte) in [
+        (Stdin::Byte(0), 0),
+        (Stdin::Byte(255), 255),
+        (Stdin::Eof, 17),
+        (Stdin::Error, 17),
+    ] {
+        for stdout in [Stdout::Success, Stdout::Error] {
+            let obs = model_linux_stdio_elf(
+                &image,
+                64,
+                StdioPolicy {
+                    stdin,
+                    stdout,
+                    allow_mmap_at_most: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(obs.stdin, Some(stdin));
+            assert_eq!(
+                obs.stdout,
+                Some(WriteObservation {
+                    byte,
+                    outcome: stdout
+                })
+            );
+            assert_eq!(
+                obs.stdout_byte(),
+                (stdout == Stdout::Success).then_some(byte)
+            );
+            assert_eq!(
+                obs.elf.exit_arg,
+                if stdout == Stdout::Success {
+                    1
+                } else {
+                    (-9i64) as u64
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn stdio_rejects_nonprofile_descriptors_counts_addresses_and_repetition() {
+    use rable_x86_model::{Stdin, StdioPolicy, Stdout, model_linux_stdio_elf};
+    let policy = StdioPolicy {
+        stdin: Stdin::Byte(7),
+        stdout: Stdout::Success,
+        allow_mmap_at_most: None,
+    };
+    let mut invalid_count = stdio_scratch();
+    invalid_count[11] = 2;
+    invalid_count.extend(read_byte());
+    let mut invalid_address = stdio_scratch();
+    invalid_address[9] = 0xfe;
+    invalid_address.extend(read_byte());
+    let mut unspecified = stdio_scratch();
+    unspecified.drain(..5);
+    unspecified.extend(read_byte());
+    let mut invalid_fd = stdio_scratch();
+    invalid_fd.extend([0x31, 0xc0, 0xbf, 2, 0, 0, 0, 0x0f, 0x05]);
+    for trace in [invalid_count, invalid_address, invalid_fd] {
+        assert!(
+            model_linux_stdio_elf(&elf(&trace), 64, policy)
+                .unwrap_err()
+                .contains("unsupported one-byte")
+        );
+    }
+    assert!(
+        model_linux_stdio_elf(&elf(&unspecified), 64, policy)
+            .unwrap_err()
+            .contains("scratch byte is unspecified")
+    );
+    let mut repeated = stdio_scratch();
+    repeated.extend(read_byte());
+    repeated.extend(read_byte());
+    assert!(
+        model_linux_stdio_elf(&elf(&repeated), 64, policy)
+            .unwrap_err()
+            .contains("repeated stdin")
+    );
+    let mut repeated = stdio_scratch();
+    repeated.extend(write_byte());
+    repeated.extend(write_byte());
+    assert!(
+        model_linux_stdio_elf(&elf(&repeated), 64, policy)
+            .unwrap_err()
+            .contains("repeated stdout")
+    );
+    // An Io-only policy never enables mmap or other syscalls.
+    for number in [9, 11, 39] {
+        assert!(
+            model_linux_stdio_elf(&elf(&[0xb8, number, 0, 0, 0, 0x0f, 0x05]), 64, policy)
+                .unwrap_err()
+                .contains("unsupported Linux syscall")
+        );
+    }
+}
+
+#[test]
+fn stdio_profile_never_reports_exit_on_exhausted_fuel() {
+    use rable_x86_model::{Stdin, StdioPolicy, Stdout, model_linux_stdio_elf};
+    let mut trace = stdio_scratch();
+    trace.extend(write_byte());
+    trace.extend(exit_rax());
+    let policy = StdioPolicy {
+        stdin: Stdin::Eof,
+        stdout: Stdout::Success,
+        allow_mmap_at_most: None,
+    };
+    let image = elf(&trace);
+    let obs = model_linux_stdio_elf(&image, 64, policy).unwrap();
+    assert_eq!(obs.stdin, None);
+    assert_eq!(obs.stdout_byte(), Some(17));
+    assert!(
+        model_linux_stdio_elf(&image, obs.elf.instructions - 1, policy)
+            .unwrap_err()
+            .contains("budget exhausted")
+    );
+}

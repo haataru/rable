@@ -5,6 +5,8 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod byte_memory;
+mod byte_stdio;
+pub use byte_stdio::{ElfStdioObservation, Stdin, StdioPolicy, Stdout, WriteObservation};
 
 /// Result of reaching the modeled Linux exit syscall.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +178,7 @@ struct Cpu<'a> {
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
     memory: Option<byte_memory::Memory>,
+    stdio: Option<byte_stdio::Environment>,
     xmm: [Option<[u8; 16]>; 16],
     flags: Flags,
     ip: u64,
@@ -734,7 +737,38 @@ impl Cpu<'_> {
                     return err("unsupported Linux syscall");
                 }
                 let value = match number {
-                    9 => {
+                    0 | 1 if self.stdio.is_some() => {
+                        let (fd, addr, len) =
+                            (self.reg(R::RDI)?, self.reg(R::RSI)?, self.reg(R::RDX)?);
+                        // The pinned private runtime's asm uses one initialized
+                        // scratch byte in the red zone at RSP-1. Do not model
+                        // other addresses, descriptors or lengths as syscalls.
+                        if fd != number
+                            || len != 1
+                            || self.reg(R::RSP)?.checked_sub(1) != Some(addr)
+                        {
+                            return err("unsupported one-byte stdio request");
+                        }
+                        Self::stack_range(addr, 1)?;
+                        let byte = *self
+                            .stack
+                            .get(&addr)
+                            .ok_or("stdio scratch byte is unspecified")?;
+                        if number == 0 {
+                            let (value, stored) = self.stdio.as_mut().unwrap().read()?;
+                            if let Some(byte) = stored {
+                                self.stack.insert(addr, byte);
+                            }
+                            value
+                        } else {
+                            self.stdio.as_mut().unwrap().write(byte)?
+                        }
+                    }
+                    9 if !self
+                        .stdio
+                        .as_ref()
+                        .is_some_and(|env| env.policy.allow_mmap_at_most.is_none()) =>
+                    {
                         let args = [
                             self.reg(R::RDI)?,
                             self.reg(R::RSI)?,
@@ -745,7 +779,11 @@ impl Cpu<'_> {
                         ];
                         self.memory.as_mut().unwrap().map(args)?
                     }
-                    11 => {
+                    11 if !self
+                        .stdio
+                        .as_ref()
+                        .is_some_and(|env| env.policy.allow_mmap_at_most.is_none()) =>
+                    {
                         let (addr, len) = (self.reg(R::RDI)?, self.reg(R::RSI)?);
                         self.memory.as_mut().unwrap().unmap(addr, len)?
                     }
@@ -771,7 +809,7 @@ impl Cpu<'_> {
 /// Decode and execute actual file-backed ELF instructions, without invoking
 /// the host kernel. This is a bounded concrete experiment for one initial state.
 pub fn model_linux_elf(bytes: &[u8], fuel: u64) -> Result<ElfObservation, String> {
-    model(bytes, fuel, None)
+    model(bytes, fuel, None, None).map(|(elf, _)| elf)
 }
 
 /// Opt-in interpreter for ordinary single-threaded byte-buffer runtime
@@ -790,7 +828,36 @@ pub fn model_linux_byte_buffer_elf(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(allow_mmap_at_most)?),
+        None,
     )
+    .map(|(elf, _)| elf)
+}
+
+/// Opt-in one-byte stdio model, with the same finite ELF/fuel bounds as the
+/// byte-buffer profile. A read or write is deterministic under this policy;
+/// executing the model never consults actual standard input or output.
+pub fn model_linux_stdio_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: StdioPolicy,
+) -> Result<ElfStdioObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("stdio model budget exceeded (inconclusive)");
+    }
+    let (elf, environment) = model(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(
+            policy.allow_mmap_at_most.unwrap_or(0),
+        )?),
+        Some(byte_stdio::Environment::new(policy)),
+    )?;
+    let environment = environment.ok_or("missing stdio observation")?;
+    Ok(ElfStdioObservation {
+        elf,
+        stdin: environment.read,
+        stdout: environment.write,
+    })
 }
 
 fn xmm_index(r: R) -> Result<usize, String> {
@@ -805,12 +872,14 @@ fn model(
     bytes: &[u8],
     fuel: u64,
     mut memory: Option<byte_memory::Memory>,
-) -> Result<ElfObservation, String> {
+    stdio: Option<byte_stdio::Environment>,
+) -> Result<(ElfObservation, Option<byte_stdio::Environment>), String> {
     let image = Image::new(bytes, memory.as_mut())?;
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
         memory,
+        stdio,
         xmm: [None; 16],
         flags: Flags::default(),
         ip: image.entry,
@@ -827,11 +896,14 @@ fn model(
             .step(&i)
             .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
         {
-            return Ok(ElfObservation {
-                exit: exit_arg as u8,
-                exit_arg,
-                instructions: steps + 1,
-            });
+            return Ok((
+                ElfObservation {
+                    exit: exit_arg as u8,
+                    exit_arg,
+                    instructions: steps + 1,
+                },
+                cpu.stdio,
+            ));
         }
     }
     err("x86 instruction budget exhausted (inconclusive)")
