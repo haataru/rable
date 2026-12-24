@@ -89,12 +89,19 @@ fn diagnostic(location: Location, issue: impl Into<Issue>) -> Diagnostic {
 }
 
 #[derive(Clone)]
-struct FlowState<'a> {
+pub(super) struct FlowState<'a> {
     state: State<'a>,
     open: BTreeSet<LocalId>,
 }
 
-impl FlowState<'_> {
+impl<'a> FlowState<'a> {
+    pub(super) fn empty(frame: &'a Frame<'a>) -> Self {
+        Self {
+            state: frame.empty(),
+            open: BTreeSet::new(),
+        }
+    }
+
     fn need_open(&self, place: &OwnedPlace) -> Result<()> {
         self.state.frame.ty(place)?;
         if !self.open.contains(&place.local) {
@@ -103,7 +110,7 @@ impl FlowState<'_> {
         Ok(())
     }
 
-    fn step(&mut self, event: &Event) -> Result<()> {
+    pub(super) fn step(&mut self, event: &Event) -> Result<()> {
         match event {
             Event::Open(id) => {
                 let p = OwnedPlace::local(*id);
@@ -152,7 +159,7 @@ impl FlowState<'_> {
 
     /// The scope structure itself must agree across incoming paths. Slot and
     /// loan information may be weakened, never strengthened, at a merge.
-    fn propagate(&mut self, edge: &Self) -> Result<bool> {
+    pub(super) fn propagate(&mut self, edge: &Self) -> Result<bool> {
         if self.open != edge.open {
             return Err(Issue::DifferentScopes);
         }
@@ -162,7 +169,7 @@ impl FlowState<'_> {
         Ok(changed)
     }
 
-    fn finish(&self) -> Result<()> {
+    pub(super) fn finish(&self) -> Result<()> {
         self.state.finish()?;
         if !self.open.is_empty() {
             return Err(Issue::OpenStorageAtReturn);

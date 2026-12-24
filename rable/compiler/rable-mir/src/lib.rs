@@ -6,6 +6,7 @@
 //! This is a CFG with mutable locations; it is deliberately not labelled SSA.
 //! See this crate's README for the implemented subset and exact semantics.
 pub mod ownership;
+pub use ownership::byte_buffer;
 pub use rable_syntax::{BinOp, Diagnostic, Span, UnOp};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {

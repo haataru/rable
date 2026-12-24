@@ -1,0 +1,418 @@
+//! Typed operation IR for the first single-owner byte-buffer profile.
+//!
+//! This is an independent, staged CFG. It has no source lowering, executable
+//! MIR representation, encoder, or native admission. Structural checking
+//! generates ownership events directly from operations; it is NOT VC checking.
+use super::cfg::{Event, FlowState, Issue as OwnershipIssue, Location};
+use super::{Access, Frame, OwnedPlace};
+use crate::{BlockId, Local, LocalId, Ty};
+use std::collections::{BTreeSet, VecDeque};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalType {
+    Owner,
+    U8,
+    U64,
+    Bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operand {
+    Local(LocalId),
+    U8(u8),
+    U64(u64),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Op {
+    Assign {
+        dest: LocalId,
+        value: Operand,
+    },
+    /// Creates a logically empty live owner without native allocation.
+    Empty {
+        owner: LocalId,
+    },
+    /// Absolute capacity request: <= current cap succeeds unchanged.
+    ReserveTo {
+        owner: LocalId,
+        capacity: Operand,
+        success: LocalId,
+    },
+    /// Appends into reserved capacity; full means false, unchanged.
+    Push {
+        owner: LocalId,
+        byte: Operand,
+        success: LocalId,
+    },
+    Len {
+        owner: LocalId,
+        dest: LocalId,
+    },
+    /// Requires a separate proof of index < initialized length.
+    At {
+        owner: LocalId,
+        index: Operand,
+        dest: LocalId,
+    },
+    /// Consumes the live owner; a host release failure has no normal successor.
+    Drop {
+        owner: LocalId,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Exit {
+    Goto(BlockId),
+    Branch {
+        condition: Operand,
+        then_block: BlockId,
+        else_block: BlockId,
+    },
+    Return(Option<Operand>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Block {
+    pub ops: Vec<Op>,
+    pub exit: Exit,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BufferFunction {
+    /// At most one Owner local. Neither parameters nor return may own a buffer.
+    pub locals: Vec<LocalType>,
+    pub params: Vec<LocalId>,
+    /// None denotes a unit return.
+    pub return_type: Option<LocalType>,
+    pub entry: BlockId,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Issue {
+    Ownership(OwnershipIssue),
+    OwnerCount,
+    InvalidLocal,
+    OwnerOperand,
+    WrongType,
+    InvalidParameter,
+    InvalidReturn,
+    InvalidEntry,
+    InvalidSuccessor,
+    UninitializedScalar,
+}
+
+impl From<OwnershipIssue> for Issue {
+    fn from(issue: OwnershipIssue) -> Self {
+        Self::Ownership(issue)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Diagnostic {
+    pub location: Location,
+    pub issue: Issue,
+}
+
+type Result<T> = std::result::Result<T, Issue>;
+type CheckResult<T> = std::result::Result<T, Diagnostic>;
+
+fn diag(location: Location, issue: impl Into<Issue>) -> Diagnostic {
+    Diagnostic {
+        location,
+        issue: issue.into(),
+    }
+}
+
+impl BufferFunction {
+    fn local_type(&self, id: LocalId) -> Result<LocalType> {
+        self.locals.get(id).copied().ok_or(Issue::InvalidLocal)
+    }
+
+    fn operand_type(&self, operand: Operand) -> Result<LocalType> {
+        let ty = match operand {
+            Operand::Local(id) => self.local_type(id)?,
+            Operand::U8(_) => LocalType::U8,
+            Operand::U64(_) => LocalType::U64,
+            Operand::Bool(_) => LocalType::Bool,
+        };
+        if ty == LocalType::Owner {
+            return Err(Issue::OwnerOperand);
+        }
+        Ok(ty)
+    }
+
+    fn expect_local(&self, local: LocalId, ty: LocalType) -> Result<()> {
+        if self.local_type(local)? != ty {
+            return Err(Issue::WrongType);
+        }
+        Ok(())
+    }
+
+    fn expect_operand(&self, op: Operand, ty: LocalType) -> Result<()> {
+        if self.operand_type(op)? != ty {
+            return Err(Issue::WrongType);
+        }
+        Ok(())
+    }
+
+    fn check_op(&self, op: &Op) -> Result<()> {
+        match *op {
+            Op::Assign { dest, value } => self.expect_local(dest, self.operand_type(value)?),
+            Op::Empty { owner } | Op::Drop { owner } => self.expect_local(owner, LocalType::Owner),
+            Op::ReserveTo {
+                owner,
+                capacity,
+                success,
+            } => {
+                self.expect_local(owner, LocalType::Owner)?;
+                self.expect_operand(capacity, LocalType::U64)?;
+                self.expect_local(success, LocalType::Bool)
+            }
+            Op::Push {
+                owner,
+                byte,
+                success,
+            } => {
+                self.expect_local(owner, LocalType::Owner)?;
+                self.expect_operand(byte, LocalType::U8)?;
+                self.expect_local(success, LocalType::Bool)
+            }
+            Op::Len { owner, dest } => {
+                self.expect_local(owner, LocalType::Owner)?;
+                self.expect_local(dest, LocalType::U64)
+            }
+            Op::At { owner, index, dest } => {
+                self.expect_local(owner, LocalType::Owner)?;
+                self.expect_operand(index, LocalType::U64)?;
+                self.expect_local(dest, LocalType::U8)
+            }
+        }
+    }
+
+    fn check_exit(&self, exit: &Exit) -> Result<()> {
+        match *exit {
+            Exit::Branch { condition, .. } => self.expect_operand(condition, LocalType::Bool),
+            Exit::Return(value) => {
+                if value.map(|v| self.operand_type(v)).transpose()? != self.return_type {
+                    return Err(Issue::InvalidReturn);
+                }
+                Ok(())
+            }
+            Exit::Goto(_) => Ok(()),
+        }
+    }
+}
+
+fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
+    match *exit {
+        Exit::Goto(to) => [Some(to), None],
+        Exit::Branch {
+            then_block,
+            else_block,
+            ..
+        } => [Some(then_block), Some(else_block)],
+        Exit::Return(_) => [None, None],
+    }
+}
+
+#[derive(Clone)]
+struct Flow<'a> {
+    owner: FlowState<'a>,
+    scalars: BTreeSet<LocalId>,
+}
+
+impl Flow<'_> {
+    fn read(&self, value: Operand) -> Result<()> {
+        if let Operand::Local(id) = value
+            && !self.scalars.contains(&id)
+        {
+            return Err(Issue::UninitializedScalar);
+        }
+        Ok(())
+    }
+
+    fn access(&mut self, local: LocalId, mode: Access) -> Result<()> {
+        self.owner.step(&Event::Access {
+            place: OwnedPlace::local(local),
+            mode,
+        })?;
+        Ok(())
+    }
+
+    /// The ownership trace is derived here, not passed as an untrusted
+    /// sidecar. Status/destination writes occur on every normal successor.
+    fn apply(&mut self, op: &Op) -> Result<()> {
+        match *op {
+            Op::Assign { dest, value } => {
+                self.read(value)?;
+                self.scalars.insert(dest);
+            }
+            Op::Empty { owner } => {
+                self.owner.step(&Event::Open(owner))?;
+                self.owner
+                    .step(&Event::Initialize(OwnedPlace::local(owner)))?;
+            }
+            Op::ReserveTo {
+                owner,
+                capacity,
+                success,
+            } => {
+                self.read(capacity)?;
+                self.access(owner, Access::Exclusive)?;
+                self.scalars.insert(success);
+            }
+            Op::Push {
+                owner,
+                byte,
+                success,
+            } => {
+                self.read(byte)?;
+                self.access(owner, Access::Exclusive)?;
+                self.scalars.insert(success);
+            }
+            Op::Len { owner, dest } => {
+                self.access(owner, Access::Shared)?;
+                self.scalars.insert(dest);
+            }
+            Op::At { owner, index, dest } => {
+                self.read(index)?;
+                self.access(owner, Access::Shared)?;
+                self.scalars.insert(dest);
+            }
+            Op::Drop { owner } => {
+                self.owner.step(&Event::Drop(OwnedPlace::local(owner)))?;
+                self.owner.step(&Event::Close(owner))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn propagate(&mut self, edge: &Self) -> Result<bool> {
+        let owner_changed = self.owner.propagate(&edge.owner)?;
+        let before = self.scalars.len();
+        self.scalars.retain(|id| edge.scalars.contains(id));
+        Ok(owner_changed || before != self.scalars.len())
+    }
+}
+
+/// Check static local types, all structural edges and definite
+/// initialization plus balanced ownership on reachable normal exits.
+/// The IR is not executable based on this check: it has not proved At's
+/// bounds, a resource/host contract, or behavior of emitted machine code.
+pub fn check(function: &BufferFunction) -> CheckResult<()> {
+    let n = function.blocks.len();
+    let setup = |issue| diag(Location::Setup, issue);
+    let tracked: BTreeSet<_> = function
+        .locals
+        .iter()
+        .enumerate()
+        .filter_map(|(id, ty)| (*ty == LocalType::Owner).then_some(id))
+        .collect();
+    if tracked.len() > 1 {
+        return Err(setup(Issue::OwnerCount));
+    }
+    if function.return_type == Some(LocalType::Owner) {
+        return Err(setup(Issue::InvalidReturn));
+    }
+    if function.entry >= n {
+        return Err(setup(Issue::InvalidEntry));
+    }
+
+    let mut params = BTreeSet::new();
+    for &id in &function.params {
+        if id >= function.locals.len() || tracked.contains(&id) || !params.insert(id) {
+            return Err(setup(Issue::InvalidParameter));
+        }
+    }
+    for (block, b) in function.blocks.iter().enumerate() {
+        for (index, op) in b.ops.iter().enumerate() {
+            function
+                .check_op(op)
+                .map_err(|e| diag(Location::Event { block, index }, e))?;
+        }
+        function
+            .check_exit(&b.exit)
+            .map_err(|e| diag(Location::Terminator(block), e))?;
+        for to in successors(&b.exit).into_iter().flatten() {
+            if to >= n {
+                return Err(diag(
+                    Location::Edge { from: block, to },
+                    Issue::InvalidSuccessor,
+                ));
+            }
+        }
+    }
+
+    // Only the owner participates in the existing linear-slot analysis.
+    // Unit is an internal leaf marker for that analysis, not a Rable
+    // value/ABI representation and not the type presented to operands.
+    let locals: Vec<_> = function
+        .locals
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| Local {
+            name: format!("v{i}"),
+            ty: match ty {
+                LocalType::Owner => Ty::Unit,
+                LocalType::U8 => Ty::U8,
+                LocalType::U64 => Ty::U64,
+                LocalType::Bool => Ty::Bool,
+            },
+            mutable: true,
+        })
+        .collect();
+    let frame = Frame::selected(&locals, tracked).map_err(|e| setup(Issue::Ownership(e.into())))?;
+    let mut incoming = vec![None; n];
+    incoming[function.entry] = Some(Flow {
+        owner: FlowState::empty(&frame),
+        scalars: params,
+    });
+    let mut queue = VecDeque::from([function.entry]);
+    let mut queued = vec![false; n];
+    queued[function.entry] = true;
+    while let Some(block) = queue.pop_front() {
+        queued[block] = false;
+        let mut state = incoming[block]
+            .clone()
+            .expect("queued blocks have incoming state");
+        let b = &function.blocks[block];
+        for (index, op) in b.ops.iter().enumerate() {
+            state
+                .apply(op)
+                .map_err(|e| diag(Location::Event { block, index }, e))?;
+        }
+        let at = Location::Terminator(block);
+        match b.exit {
+            Exit::Branch { condition, .. } => state.read(condition).map_err(|e| diag(at, e))?,
+            Exit::Return(value) => {
+                if let Some(value) = value {
+                    state.read(value).map_err(|e| diag(at, e))?;
+                }
+                state.owner.finish().map_err(|e| diag(at, Issue::from(e)))?;
+            }
+            Exit::Goto(_) => (),
+        }
+        // Both structural successors are considered, including the zero-
+        // iteration loop exit. Owner joins are finite; scalar intersection
+        // can only discard initializedness, so every node eventually stabilizes.
+        for to in successors(&b.exit).into_iter().flatten() {
+            let changed = match &mut incoming[to] {
+                Some(prev) => prev
+                    .propagate(&state)
+                    .map_err(|e| diag(Location::Edge { from: block, to }, e))?,
+                vacant @ None => {
+                    *vacant = Some(state.clone());
+                    true
+                }
+            };
+            if changed && !queued[to] {
+                queued[to] = true;
+                queue.push_back(to);
+            }
+        }
+    }
+    Ok(())
+}

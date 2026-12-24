@@ -7,6 +7,7 @@
 use crate::{Local, LocalId, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod byte_buffer;
 pub mod cfg;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
