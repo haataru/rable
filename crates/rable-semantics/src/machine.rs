@@ -25,6 +25,10 @@ enum Data {
     Bool(bool),
     Unit,
     Array(Vec<Data>),
+    SharedArray {
+        ty: Ty,
+        elements: Vec<Data>,
+    },
     Record {
         ty: Ty,
         fields: Vec<Data>,
@@ -158,10 +162,42 @@ fn slice_backing_length(
     }
     Ok(*n)
 }
+fn contains_ref(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { .. } => true,
+        Ty::Array(elem, _) => contains_ref(elem),
+        Ty::Record { fields, .. } => fields.iter().any(|(_, field)| contains_ref(field)),
+        Ty::Sum { variants, .. } => variants
+            .iter()
+            .any(|(_, fields)| fields.iter().any(contains_ref)),
+        _ => false,
+    }
+}
+/// Return the exact array inner type only for an ABI-admissible immutable
+/// shared reference. No pointer-shaped host value is ever constructed.
+fn shared_inner(ty: &Ty) -> Option<&Ty> {
+    ty.shared_array()?;
+    match ty {
+        Ty::Ref { inner, .. } => Some(inner),
+        _ => None,
+    }
+}
 fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
     match (d, ty) {
         (Data::Int(n), t) if numeric(t) => mode == Mode::Spec || fits(n, t),
         (Data::Bool(_), Ty::Bool) | (Data::Unit, Ty::Unit) => true,
+        (
+            Data::SharedArray {
+                ty: stored,
+                elements,
+            },
+            Ty::Ref { .. },
+        ) if stored == ty => ty.shared_array().is_some_and(|(element, n)| {
+            elements.len() == n
+                && elements
+                    .iter()
+                    .all(|v| check_sort(v, element, Mode::Machine))
+        }),
         (Data::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == ty => {
             enum_variants(ty).is_some_and(|(_, variants)| *tag < variants.len())
         }
@@ -191,6 +227,7 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
         (Data::Array(v), Ty::Array(t, n)) => {
             !contains_record(t)
                 && !contains_enum(t)
+                && !contains_ref(t)
                 && v.len() == *n
                 && v.iter().all(|i| check_sort(i, t, mode))
         }
@@ -227,6 +264,21 @@ impl Data {
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
+            (Value::SharedArray(a), Ty::Ref { .. }) => {
+                let Some((element, n)) = ty.shared_array() else {
+                    return trap("unsupported shared reference shape");
+                };
+                if a.len() != n {
+                    return trap("shared array argument shape mismatch");
+                }
+                Self::SharedArray {
+                    ty: ty.clone(),
+                    elements: a
+                        .iter()
+                        .map(|x| Self::import(x, element))
+                        .collect::<Result<_>>()?,
+                }
+            }
             (Value::Enum { name, variant }, Ty::Enum { .. }) => {
                 let Some((expected, variants)) = enum_variants(ty) else {
                     return trap("invalid enum layout");
@@ -290,7 +342,10 @@ impl Data {
                 }
             }
             (Value::Array(a), Ty::Array(t, n))
-                if a.len() == *n && !contains_record(t) && !contains_enum(t) =>
+                if a.len() == *n
+                    && !contains_record(t)
+                    && !contains_enum(t)
+                    && !contains_ref(t) =>
             {
                 Self::Array(
                     a.iter()
@@ -337,6 +392,29 @@ impl Data {
             ),
             (Self::Bool(b), Ty::Bool) => Value::Bool(b),
             (Self::Unit, Ty::Unit) => Value::Unit,
+            // This representation exists only to pass an immutable value
+            // snapshot into another frame (or replay a parameter). The
+            // program result policy separately rejects reference returns.
+            (
+                Self::SharedArray {
+                    ty: stored,
+                    elements,
+                },
+                Ty::Ref { .. },
+            ) if stored == *ty => {
+                let Some((element, n)) = ty.shared_array() else {
+                    return trap("unsupported shared reference shape");
+                };
+                if elements.len() != n {
+                    return trap("shared array argument shape mismatch");
+                }
+                Value::SharedArray(
+                    elements
+                        .into_iter()
+                        .map(|x| x.export(element))
+                        .collect::<Result<_>>()?,
+                )
+            }
             (Self::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == *ty => {
                 let Some((name, variants)) = enum_variants(ty) else {
                     return trap("invalid enum layout");
@@ -393,7 +471,10 @@ impl Data {
                 }
             }
             (Self::Array(a), Ty::Array(t, n))
-                if a.len() == *n && !contains_record(t) && !contains_enum(t) =>
+                if a.len() == *n
+                    && !contains_record(t)
+                    && !contains_enum(t)
+                    && !contains_ref(t) =>
             {
                 Value::Array(a.into_iter().map(|x| x.export(t)).collect::<Result<_>>()?)
             }
@@ -563,6 +644,7 @@ impl Frame<'_, '_> {
                 };
                 if contains_record(elem)
                     || contains_enum(elem)
+                    || contains_ref(elem)
                     || *n != xs.len()
                     || xs.iter().any(|x| &x.ty != elem.as_ref())
                 {
@@ -633,7 +715,34 @@ impl Frame<'_, '_> {
                     _ => return trap("index of non-array"),
                 }
             }
-            E::Borrow { .. } | E::Deref(_) => return trap("reference semantics unsupported"),
+            E::Borrow { mutable, local } => {
+                if mode != Mode::Machine
+                    || *mutable
+                    || shared_inner(&e.ty) != Some(self.local_ty(*local)?)
+                {
+                    return trap("invalid shared array borrow");
+                }
+                let Some(Data::Array(elements)) = self.slots.get(*local).and_then(Option::as_ref)
+                else {
+                    return trap("uninitialized shared array owner");
+                };
+                Data::SharedArray {
+                    ty: e.ty.clone(),
+                    elements: elements.clone(),
+                }
+            }
+            E::Deref(base) => {
+                if shared_inner(&base.ty) != Some(&e.ty) {
+                    return trap("shared array dereference type mismatch");
+                }
+                let Data::SharedArray { ty, elements } = self.eval(base, mode)? else {
+                    return trap("invalid shared array dereference");
+                };
+                if ty != base.ty {
+                    return trap("shared array dereference type mismatch");
+                }
+                Data::Array(elements)
+            }
             E::Cast(operand) => {
                 if !numeric(&operand.ty) || !numeric(&e.ty) {
                     return trap("integer cast type mismatch");
@@ -668,7 +777,7 @@ impl Frame<'_, '_> {
                     B::And => Data::Bool(left.boolean()? && self.eval(y, mode)?.boolean()?),
                     B::Or => Data::Bool(left.boolean()? || self.eval(y, mode)?.boolean()?),
                     B::Eq | B::Ne => {
-                        if x.ty != y.ty || contains_record(&x.ty) {
+                        if x.ty != y.ty || contains_record(&x.ty) || contains_ref(&x.ty) {
                             return trap("equality type mismatch");
                         }
                         let eq = left == self.eval(y, mode)?;
@@ -761,7 +870,7 @@ impl Frame<'_, '_> {
         let v = self.eval(value, Mode::Machine)?;
         match place {
             Place::Local(id) => {
-                if self.local_ty(*id)? != &value.ty {
+                if contains_ref(&value.ty) || self.local_ty(*id)? != &value.ty {
                     return trap("assignment type mismatch");
                 }
                 self.slots[*id] = Some(v);
@@ -799,7 +908,7 @@ fn call_scalar(t: &Ty) -> bool {
 }
 
 fn argument_words(ty: &Ty) -> Option<usize> {
-    if call_scalar(ty) {
+    if call_scalar(ty) || ty.shared_array().is_some() {
         return Some(1);
     }
     match ty {
@@ -879,6 +988,75 @@ fn validate_aggregate_result(f: &Function) -> Result<()> {
     }
     immutable_parameters(f)
 }
+fn validate_reference_parameters(f: &Function) -> Result<()> {
+    let mut has_ref = false;
+    for (id, local) in f.locals.iter().enumerate() {
+        if matches!(&local.ty, Ty::Ref { .. }) {
+            has_ref = true;
+            if local.ty.shared_array().is_none() {
+                return trap("unsupported shared reference shape");
+            }
+            if !f.params.contains(&id) || local.mutable {
+                return trap("shared references must be immutable parameters");
+            }
+        }
+    }
+    if !has_ref {
+        return Ok(());
+    }
+    if f.name == "main" || !f.total {
+        return trap("shared reference helper must be total and non-main");
+    }
+    if f.params.len() > MAX_LOGICAL_PARAMS {
+        return trap("callee logical parameter limit exceeded");
+    }
+    let mut words = usize::from(aggregate_result(&f.ret));
+    for id in &f.params {
+        let Some(param) = f.locals.get(*id) else {
+            return trap("invalid callee parameter");
+        };
+        if param.mutable {
+            return trap("callee parameter must be immutable");
+        }
+        let Some(n) = argument_words(&param.ty) else {
+            return trap("unsupported call parameter ABI");
+        };
+        words += n;
+        if words > MAX_CALL_WORDS {
+            return trap("call ABI word limit exceeded");
+        }
+    }
+    immutable_parameters(f)
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefContext {
+    Ordinary,
+    CallArgument,
+    DerefOperand,
+}
+/// Only a direct immutable param expression, old(param) under a logical
+/// dereference, or a fresh call-only borrow may carry a reference type.
+fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefContext) -> Result<()> {
+    if !matches!(&e.ty, Ty::Ref { .. }) {
+        return Ok(());
+    }
+    if e.ty.shared_array().is_none() {
+        return trap("unsupported shared reference shape");
+    }
+    match (&e.kind, context, mode) {
+        (E::Borrow { .. }, RefContext::CallArgument, Mode::Machine) => Ok(()),
+        (E::Local(id), RefContext::CallArgument, Mode::Machine)
+        | (E::Local(id), RefContext::DerefOperand, _)
+        | (E::Old(id), RefContext::DerefOperand, Mode::Spec) => {
+            if !f.params.contains(id) || f.locals.get(*id).is_none_or(|l| l.ty != e.ty || l.mutable)
+            {
+                return trap("invalid shared reference parameter");
+            }
+            Ok(())
+        }
+        _ => trap("shared reference value escapes permitted use"),
+    }
+}
 /// Keep the same nominal declaration shape for a name throughout direct MIR,
 /// including literal/projection annotations absent from the local table.
 fn register_nominal_type<'a>(ty: &'a Ty, nominals: &mut BTreeMap<&'a str, &'a Ty>) -> Result<()> {
@@ -900,6 +1078,9 @@ fn register_nominal_type<'a>(ty: &'a Ty, nominals: &mut BTreeMap<&'a str, &'a Ty
         }
         _ if contains_record(ty) => return trap("arrays of records unsupported"),
         _ if contains_enum(ty) => return trap("nested enums unsupported"),
+        _ if !matches!(ty, Ty::Ref { .. }) && contains_ref(ty) => {
+            return trap("nested references unsupported");
+        }
         _ => return Ok(()),
     };
     if nominals.insert(name, ty).is_some_and(|old| old != ty) {
@@ -921,33 +1102,49 @@ fn scan_nominal_annotations<'a>(
         .requires
         .iter()
         .chain(&f.ensures)
-        .map(|expr| (expr, Mode::Spec))
+        .map(|expr| (expr, Mode::Spec, RefContext::Ordinary))
         .collect::<Vec<_>>();
     for block in &f.blocks {
-        work.extend(block.invariants.iter().map(|e| (e, Mode::Spec)));
-        work.extend(block.decreases.iter().map(|e| (e, Mode::Spec)));
+        work.extend(
+            block
+                .invariants
+                .iter()
+                .map(|e| (e, Mode::Spec, RefContext::Ordinary)),
+        );
+        work.extend(
+            block
+                .decreases
+                .iter()
+                .map(|e| (e, Mode::Spec, RefContext::Ordinary)),
+        );
         for s in &block.statements {
             match s {
-                Statement::Call { args, .. } => {
-                    work.extend(args.iter().map(|e| (e, Mode::Machine)))
-                }
+                Statement::Call { args, .. } => work.extend(
+                    args.iter()
+                        .map(|e| (e, Mode::Machine, RefContext::CallArgument)),
+                ),
                 Statement::Assign { place, value } => {
-                    work.push((value, Mode::Machine));
+                    work.push((value, Mode::Machine, RefContext::Ordinary));
                     if let Place::Index { index, .. } = place {
-                        work.push((index, Mode::Machine));
+                        work.push((index, Mode::Machine, RefContext::Ordinary));
                     }
                 }
-                Statement::Check { predicate, .. } => work.push((predicate, Mode::Spec)),
+                Statement::Check { predicate, .. } => {
+                    work.push((predicate, Mode::Spec, RefContext::Ordinary))
+                }
             }
         }
         match &block.terminator {
-            Terminator::Branch { condition, .. } => work.push((condition, Mode::Machine)),
-            Terminator::Return(expr) => work.push((expr, Mode::Machine)),
+            Terminator::Branch { condition, .. } => {
+                work.push((condition, Mode::Machine, RefContext::Ordinary))
+            }
+            Terminator::Return(expr) => work.push((expr, Mode::Machine, RefContext::Ordinary)),
             _ => {}
         }
     }
-    while let Some((expr, mode)) = work.pop() {
+    while let Some((expr, mode, context)) = work.pop() {
         register_nominal_type(&expr.ty, records)?;
+        validate_reference_expr(f, expr, mode, context)?;
         match &expr.kind {
             E::EnumVariant(tag) => {
                 let Some((_, variants)) = enum_variants(&expr.ty) else {
@@ -964,13 +1161,13 @@ fn scan_nominal_annotations<'a>(
                 {
                     return trap("sum constructor payload type mismatch");
                 }
-                work.extend(fields.iter().map(|e| (e, mode)));
+                work.extend(fields.iter().map(|e| (e, mode, RefContext::Ordinary)));
             }
             E::SumTag(base) => {
                 if expr.ty != Ty::U64 || sum_layout(&base.ty).is_none() {
                     return trap("invalid sum tag projection");
                 }
-                work.push((base.as_ref(), mode));
+                work.push((base.as_ref(), mode, RefContext::Ordinary));
             }
             E::SumField {
                 base,
@@ -984,7 +1181,7 @@ fn scan_nominal_annotations<'a>(
                 if field_ty != &expr.ty {
                     return trap("sum payload field type mismatch");
                 }
-                work.push((base.as_ref(), mode));
+                work.push((base.as_ref(), mode, RefContext::Ordinary));
             }
             E::SliceIndex {
                 base,
@@ -998,27 +1195,47 @@ fn scan_nominal_annotations<'a>(
                 slice_backing_length(&expr.ty, base, start, len, index)?;
                 work.extend(
                     [base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]
-                        .map(|e| (e, mode)),
+                        .map(|e| (e, mode, RefContext::Ordinary)),
                 );
             }
             E::Binary(_, a, b) | E::Index(a, b) => {
-                work.push((a.as_ref(), mode));
-                work.push((b.as_ref(), mode));
+                work.push((a.as_ref(), mode, RefContext::Ordinary));
+                work.push((b.as_ref(), mode, RefContext::Ordinary));
             }
-            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) | E::Len(a) | E::Deref(a) => {
-                work.push((a.as_ref(), mode))
+            E::Borrow { mutable, local } => {
+                if *mutable
+                    || context != RefContext::CallArgument
+                    || mode != Mode::Machine
+                    || shared_inner(&expr.ty).is_none()
+                    || f.locals
+                        .get(*local)
+                        .is_none_or(|l| Some(&l.ty) != shared_inner(&expr.ty))
+                {
+                    return trap("invalid shared array borrow");
+                }
             }
-            E::Array(xs) | E::Record(xs) => work.extend(xs.iter().map(|e| (e, mode))),
+            E::Deref(base) => {
+                if shared_inner(&base.ty) != Some(&expr.ty) {
+                    return trap("shared array dereference type mismatch");
+                }
+                work.push((base.as_ref(), mode, RefContext::DerefOperand));
+            }
+            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) | E::Len(a) => {
+                work.push((a.as_ref(), mode, RefContext::Ordinary))
+            }
+            E::Array(xs) | E::Record(xs) => {
+                work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)))
+            }
             E::Quantifier {
                 lower, upper, body, ..
             } => {
-                work.push((lower.as_ref(), mode));
-                work.push((upper.as_ref(), mode));
-                work.push((body.as_ref(), mode));
+                work.push((lower.as_ref(), mode, RefContext::Ordinary));
+                work.push((upper.as_ref(), mode, RefContext::Ordinary));
+                work.push((body.as_ref(), mode, RefContext::Ordinary));
             }
             E::Fits { ty, value } => {
                 register_nominal_type(ty, records)?;
-                work.push((value.as_ref(), mode));
+                work.push((value.as_ref(), mode, RefContext::Ordinary));
             }
             _ => {}
         }
@@ -1038,6 +1255,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
         for local in &f.locals {
             register_nominal_type(&local.ty, &mut nominal_types)?;
         }
+        validate_reference_parameters(f)?;
         scan_nominal_annotations(f, &mut nominal_types)?;
         if names.insert(&f.name, f).is_some() {
             return trap("duplicate function name");

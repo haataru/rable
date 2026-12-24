@@ -2907,3 +2907,359 @@ fn logical_slice_loop_invariant_uses_relative_index_and_guard_at_end() {
     f.blocks[1].invariants = vec![op(Ty::Bool, BinOp::Ge, logical, int(0))];
     trapped(run(f, &args, 1000), "slice index out of bounds");
 }
+
+fn shared_array_ty(elem: Ty, n: usize) -> Ty {
+    Ty::Ref {
+        mutable: false,
+        inner: Box::new(Ty::Array(Box::new(elem), n)),
+    }
+}
+fn shared_deref(reference: &Ty, base: E) -> Expr {
+    let Ty::Ref { inner, .. } = reference else {
+        unreachable!()
+    };
+    e(
+        inner.as_ref().clone(),
+        E::Deref(Box::new(e(reference.clone(), base))),
+    )
+}
+fn shared_at(reference: &Ty, base: E, index: Expr) -> Expr {
+    let (elem, _) = reference.shared_array().unwrap();
+    e(
+        elem.clone(),
+        E::Index(Box::new(shared_deref(reference, base)), Box::new(index)),
+    )
+}
+fn share_local(ty: &Ty, id: usize) -> Expr {
+    e(
+        ty.clone(),
+        E::Borrow {
+            mutable: false,
+            local: id,
+        },
+    )
+}
+fn shared_reader(reference: &Ty) -> Function {
+    let (_, n) = reference.shared_array().unwrap();
+    let mut f = fun(shared_at(reference, E::Local(0), e(Ty::U64, E::Local(1))));
+    f.name = "read".into();
+    f.total = true;
+    f.locals = vec![
+        Local {
+            name: "r".into(),
+            ty: reference.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "i".into(),
+            ty: Ty::U64,
+            mutable: false,
+        },
+    ];
+    f.params = vec![0, 1];
+    f.requires = vec![op(
+        Ty::Bool,
+        BinOp::Lt,
+        e(Ty::U64, E::Local(1)),
+        uint(n as i128),
+    )];
+    f.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(f.ret.clone(), E::Result),
+        shared_at(reference, E::Old(0), e(Ty::U64, E::Old(1))),
+    )];
+    f
+}
+#[test]
+fn shared_array_forwarding_two_aliases_and_large_backing_use_immutable_snapshots() {
+    let reference = shared_array_ty(Ty::I64, 32);
+    let array = Ty::Array(Box::new(Ty::I64), 32);
+    let reader = shared_reader(&reference);
+    let mut both = fun(op(Ty::I64, BinOp::Add, loc(2), loc(3)));
+    both.name = "both".into();
+    both.total = true;
+    both.locals = vec![
+        Local {
+            name: "a".into(),
+            ty: reference.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "b".into(),
+            ty: reference.clone(),
+            mutable: false,
+        },
+        local("first", Ty::I64),
+        local("second", Ty::I64),
+    ];
+    both.params = vec![0, 1];
+    both.blocks[0].statements = vec![
+        Statement::Call {
+            function: "read".into(),
+            dest: 2,
+            args: vec![e(reference.clone(), E::Local(0)), uint(31)],
+        },
+        Statement::Call {
+            function: "read".into(),
+            dest: 3,
+            args: vec![e(reference.clone(), E::Local(1)), uint(31)],
+        },
+    ];
+    both.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(Ty::I64, E::Result),
+        op(
+            Ty::I64,
+            BinOp::Add,
+            shared_at(&reference, E::Old(0), uint(31)),
+            shared_at(&reference, E::Old(1), uint(31)),
+        ),
+    )];
+    let mut caller = fun(op(
+        Ty::I64,
+        BinOp::Add,
+        loc(1),
+        e(
+            Ty::I64,
+            E::Index(Box::new(e(array.clone(), E::Local(0))), Box::new(uint(31))),
+        ),
+    ));
+    caller.locals = vec![local("owner", array.clone()), local("sum", Ty::I64)];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(0),
+            value: e(
+                array,
+                E::Array((0..32).map(|i| int(if i == 31 { 17 } else { 0 })).collect()),
+            ),
+        },
+        Statement::Call {
+            function: "both".into(),
+            dest: 1,
+            args: vec![share_local(&reference, 0), share_local(&reference, 0)],
+        },
+        // Shared borrows cannot escape the call; replacing an owner afterward
+        // does not change the result computed during the previous invocation.
+        Statement::Assign {
+            place: Place::Index {
+                local: 0,
+                index: uint(31),
+            },
+            value: int(8),
+        },
+    ];
+    let p = Program {
+        functions: vec![reader, both, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    let data = Value::SharedArray((0..32).map(Value::I64).collect());
+    assert_eq!(
+        execute(&p, "read", &[data.clone(), Value::U64(31)], 1000),
+        Outcome::Returned(Value::I64(31))
+    );
+    trapped(
+        execute(&p, "read", &[data, Value::U64(32)], 1000),
+        "precondition false",
+    );
+}
+#[test]
+fn dereference_copy_and_old_snapshot_do_not_alias_mutated_value_copy() {
+    let reference = shared_array_ty(Ty::U8, 2);
+    let array = Ty::Array(Box::new(Ty::U8), 2);
+    let mut f = fun(e(array.clone(), E::Local(1)));
+    f.name = "copy".into();
+    f.total = true;
+    f.locals = vec![
+        Local {
+            name: "input".into(),
+            ty: reference.clone(),
+            mutable: false,
+        },
+        local("copied", array.clone()),
+    ];
+    f.params = vec![0];
+    f.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(1),
+            value: shared_deref(&reference, E::Local(0)),
+        },
+        Statement::Assign {
+            place: Place::Index {
+                local: 1,
+                index: uint(1),
+            },
+            value: e(Ty::U8, E::Int(42)),
+        },
+    ];
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(&reference, E::Local(0), uint(1)),
+            shared_at(&reference, E::Old(0), uint(1)),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(
+                Ty::U8,
+                E::Index(Box::new(e(array.clone(), E::Result)), Box::new(uint(0))),
+            ),
+            shared_at(&reference, E::Old(0), uint(0)),
+        ),
+    ];
+    let input = Value::SharedArray(vec![Value::U8(7), Value::U8(17)]);
+    let p = Program { functions: vec![f] };
+    assert_eq!(
+        execute(&p, "copy", std::slice::from_ref(&input), 1000),
+        Outcome::Returned(Value::Array(vec![Value::U8(7), Value::U8(42)]))
+    );
+    trapped(
+        execute(
+            &p,
+            "copy",
+            &[Value::Array(vec![Value::U8(7), Value::U8(17)])],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(&p, "copy", &[Value::SharedArray(vec![Value::U8(7)])], 1000),
+        "shared array argument shape mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "copy",
+            &[Value::SharedArray(vec![Value::I8(7), Value::U8(17)])],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+}
+#[test]
+fn shared_reference_malformed_escapes_writes_and_borrows_are_rejected() {
+    let r = shared_array_ty(Ty::I64, 1);
+    let a = Ty::Array(Box::new(Ty::I64), 1);
+    let mut f = fun(int(0));
+    f.total = true;
+    f.locals.push(local("not_param", r.clone()));
+    trapped(
+        run(f, &[], 100),
+        "shared references must be immutable parameters",
+    );
+    let mut f = shared_reader(&r);
+    f.locals[0].mutable = true;
+    trapped(
+        execute(&Program { functions: vec![f] }, "read", &[], 100),
+        "shared references must be immutable parameters",
+    );
+    let mut f = shared_reader(&r);
+    f.blocks[0].statements.push(Statement::Assign {
+        place: Place::Index {
+            local: 0,
+            index: uint(0),
+        },
+        value: int(1),
+    });
+    trapped(
+        execute(&Program { functions: vec![f] }, "read", &[], 100),
+        "assignment to callee parameter",
+    );
+    let mut f = shared_reader(&r);
+    f.blocks[0].terminator = Terminator::Return(e(
+        Ty::I64,
+        E::Index(
+            Box::new(e(a.clone(), E::Deref(Box::new(share_local(&r, 0))))),
+            Box::new(uint(0)),
+        ),
+    ));
+    trapped(
+        execute(&Program { functions: vec![f] }, "read", &[], 100),
+        "shared reference value escapes permitted use",
+    );
+    let mut f = shared_reader(&r);
+    f.requires.push(op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(r.clone(), E::Local(0)),
+        e(r.clone(), E::Local(0)),
+    ));
+    trapped(
+        execute(&Program { functions: vec![f] }, "read", &[], 100),
+        "shared reference value escapes permitted use",
+    );
+    let mut caller = fun(loc(1));
+    caller.locals = vec![local("owner", a.clone()), local("result", Ty::I64)];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "read".into(),
+        args: vec![share_local(&r, 0), uint(0)],
+    }];
+    let mut p = Program {
+        functions: vec![shared_reader(&r), caller],
+    };
+    trapped(
+        execute(&p, "run", &[], 100),
+        "uninitialized shared array owner",
+    );
+    if let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[0] {
+        args[0].kind = E::Borrow {
+            mutable: true,
+            local: 0,
+        };
+    }
+    trapped(execute(&p, "run", &[], 100), "invalid shared array borrow");
+    let mut f = fun(share_local(&r, 0));
+    f.total = true;
+    f.locals.push(local("owner", a));
+    trapped(run(f, &[], 100), "unsupported function result");
+}
+
+#[test]
+fn shared_reference_abi_counts_pointer_not_backing_cells() {
+    let r = shared_array_ty(Ty::U8, 256);
+    let make = |count: usize| {
+        let mut f = fun(int(42));
+        f.total = true;
+        f.name = "many".into();
+        f.locals = (0..count)
+            .map(|i| Local {
+                name: format!("r{i}"),
+                ty: r.clone(),
+                mutable: false,
+            })
+            .collect();
+        f.params = (0..count).collect();
+        let data = Value::SharedArray(vec![Value::U8(0); 256]);
+        (Program { functions: vec![f] }, vec![data; count])
+    };
+    let (p, args) = make(32);
+    assert_eq!(
+        execute(&p, "many", &args, 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    let (p, args) = make(33);
+    trapped(
+        execute(&p, "many", &args, 1000),
+        "call ABI word limit exceeded",
+    );
+    let mut f = fun(int(0));
+    f.total = true;
+    f.locals = vec![Local {
+        name: "too_big".into(),
+        ty: shared_array_ty(Ty::U8, 257),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    trapped(run(f, &[], 100), "unsupported shared reference shape");
+    let mut f = fun(int(0));
+    f.total = true;
+    f.locals = vec![local("nested", Ty::Array(Box::new(r), 0))];
+    trapped(run(f, &[], 100), "nested references unsupported");
+}

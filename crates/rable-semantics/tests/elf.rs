@@ -209,3 +209,35 @@ fn caller_owned_out_slot_is_written_across_call_and_read_only_after_return() {
             .contains("uninitialized stack read")
     );
 }
+
+#[test]
+fn shared_caller_stack_pointer_can_be_forwarded_to_read_only_helper() {
+    // Hosted main stores a scalar into its own frame, passes that frame's
+    // address, and calls a second function that forwards the same pointer
+    // to the final read-only helper. This tests the modeled stack/ABI loads,
+    // not a general machine-pointer provenance theorem.
+    let mut trace = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    trace.extend_from_slice(&[
+        0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp,rsp
+        0x48, 0x83, 0xec, 0x10, // sub rsp,16
+    ]);
+    let store = trace.len();
+    trace.extend_from_slice(&[
+        0x48, 0xc7, 0x44, 0x24, 0x08, 42, 0, 0, 0, // mov qword ptr [rsp+8],42
+        0x48, 0x89, 0xe7, // mov rdi,rsp
+        0xe8, 6, 0, 0, 0, // call relay
+        0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3, // add rsp,16; pop rbp; ret
+        0xe8, 1, 0, 0, 0, 0xc3, // relay: call read; ret
+        0x48, 0x8b, 0x47, 0x08, 0xc3, // read: mov rax,[rdi+8]; ret
+    ]);
+    let observed = model_linux_elf(&elf(&trace), 64).unwrap();
+    assert_eq!(observed.exit_arg, 42);
+    trace[store..store + 9].fill(0x90);
+    assert!(
+        model_linux_elf(&elf(&trace), 64)
+            .unwrap_err()
+            .contains("uninitialized stack read")
+    );
+}
