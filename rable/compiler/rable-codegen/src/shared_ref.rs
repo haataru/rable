@@ -2,7 +2,7 @@
 //! cross a private call. This is separate from the verifier's logical snapshot
 //! representation: it prevents raw pointer values from becoming source values.
 use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 enum Use {
@@ -46,17 +46,20 @@ fn captured_extent(f: &Function, e: &Expr) -> bool {
         }
 }
 
-/// The child has the exact type and origin of a live shared dynamic
-/// slice parameter. No owned-array slot, exclusive parameter or merely
-/// descriptor-shaped local can serve as its parent.
-pub(super) fn validate_shared_subslice(
+/// The child has the exact type and origin of a live dynamic slice
+/// parameter with the same shared/exclusive mode. No owned-array slot
+/// or descriptor-shaped local can serve as its parent.
+pub(super) fn validate_subslice(
     f: &Function,
     ty: &Ty,
     parent: usize,
     start: &Expr,
     len: &Expr,
+    exclusive: bool,
 ) -> Result<(), String> {
-    if ty.shared_slice().is_none()
+    if ty
+        .borrowed_slice()
+        .is_none_or(|(_, mode)| mode != exclusive)
         || !f.params.contains(&parent)
         || f.locals
             .get(parent)
@@ -64,7 +67,10 @@ pub(super) fn validate_shared_subslice(
         || !captured_extent(f, start)
         || !captured_extent(f, len)
     {
-        return Err("native shared subslice requires an exact immutable shared parameter and captured u64 extent".into());
+        return Err(
+            "native subslice requires an exact immutable parameter mode and captured u64 extent"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -190,12 +196,94 @@ pub(super) fn validate(p: &Program) -> Result<(), String> {
     Ok(())
 }
 
+// A direct exclusive child reserves its whole parent for the rest of the
+// argument list. A previously captured scalar local is not a parent access.
+fn reject_suspended(
+    expr: &Expr,
+    suspended: &BTreeSet<usize>,
+    budget: &mut usize,
+) -> Result<(), String> {
+    use ExprKind as E;
+    let mut stack = vec![expr];
+    while let Some(e) = stack.pop() {
+        *budget = budget
+            .checked_sub(1)
+            .ok_or("native suspended parent scan budget")?;
+        let origin = match &e.kind {
+            E::Local(id) | E::Old(id) | E::Borrow { local: id, .. } => Some(*id),
+            E::BorrowSlice { local, start, len }
+            | E::BorrowSharedSubslice {
+                parent: local,
+                start,
+                len,
+            }
+            | E::BorrowExclusiveSubslice {
+                parent: local,
+                start,
+                len,
+            } => {
+                stack.extend([start.as_ref(), len.as_ref()]);
+                Some(*local)
+            }
+            E::Binary(_, a, b) | E::Index(a, b) => {
+                stack.extend([a.as_ref(), b.as_ref()]);
+                None
+            }
+            E::Unary(_, a)
+            | E::Cast(a)
+            | E::Field(a, _)
+            | E::Len(a)
+            | E::Deref(a)
+            | E::SumTag(a) => {
+                stack.push(a);
+                None
+            }
+            E::SumField { base, .. } => {
+                stack.push(base);
+                None
+            }
+            E::Fits { value, .. } => {
+                stack.push(value);
+                None
+            }
+            E::SliceIndex {
+                base,
+                start,
+                len,
+                index,
+            } => {
+                stack.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]);
+                None
+            }
+            E::Record(xs) | E::Array(xs) | E::SumVariant { fields: xs, .. } => {
+                stack.extend(xs);
+                None
+            }
+            E::Quantifier {
+                lower, upper, body, ..
+            } => {
+                stack.extend([lower.as_ref(), upper.as_ref(), body.as_ref()]);
+                None
+            }
+            E::Int(_) | E::Bool(_) | E::Unit | E::Result | E::EnumVariant(_) => None,
+        };
+        if origin.is_some_and(|id| suspended.contains(&id)) {
+            return Err("native call accesses a suspended exclusive subslice parent".into());
+        }
+    }
+    Ok(())
+}
 // A reference can originate only from an owned stack slot or a reference
 // parameter. Incoming parameters are pairwise non-aliasing whenever any is
 // exclusive, inductively checked at every internal call from a closed entry.
 pub(super) fn validate_aliases(f: &Function, args: &[Expr]) -> Result<(), String> {
     let mut origins = BTreeMap::new();
+    let mut suspended = BTreeSet::new();
+    let mut remaining = 4_000_000usize;
     for arg in args {
+        if !suspended.is_empty() {
+            reject_suspended(arg, &suspended, &mut remaining)?;
+        }
         let Ty::Ref { .. } = arg.ty else { continue };
         let mode = if let Some((_, _, mode)) = arg.ty.borrowed_array() {
             mode
@@ -219,8 +307,13 @@ pub(super) fn validate_aliases(f: &Function, args: &[Expr]) -> Result<(), String
                 }
                 *local
             }
-            ExprKind::BorrowSharedSubslice { parent, start, len } => {
-                validate_shared_subslice(f, &arg.ty, *parent, start, len)?;
+            ExprKind::BorrowSharedSubslice { parent, start, len }
+            | ExprKind::BorrowExclusiveSubslice { parent, start, len } => {
+                let exclusive = matches!(arg.kind, ExprKind::BorrowExclusiveSubslice { .. });
+                validate_subslice(f, &arg.ty, *parent, start, len, exclusive)?;
+                if exclusive {
+                    suspended.insert(*parent);
+                }
                 *parent
             }
             ExprKind::Local(n)
@@ -250,9 +343,6 @@ fn validate_node<'a>(
     roots: &mut Vec<Node<'a>>,
 ) -> Result<(), String> {
     use ExprKind as E;
-    if matches!(e.kind, E::BorrowExclusiveSubslice { .. }) {
-        return Err("exclusive subslice native admission is not implemented".into());
-    }
     if matches!(e.ty, Ty::Ref { .. }) {
         if !is_reference(&e.ty) {
             return Err("unsupported native reference shape".into());
@@ -277,8 +367,19 @@ fn validate_node<'a>(
                     );
                 }
             }
-            (E::BorrowSharedSubslice { parent, start, len }, Use::Call) if !spec => {
-                validate_shared_subslice(f, &e.ty, *parent, start, len)?;
+            (
+                E::BorrowSharedSubslice { parent, start, len }
+                | E::BorrowExclusiveSubslice { parent, start, len },
+                Use::Call,
+            ) if !spec => {
+                validate_subslice(
+                    f,
+                    &e.ty,
+                    *parent,
+                    start,
+                    len,
+                    matches!(e.kind, E::BorrowExclusiveSubslice { .. }),
+                )?;
             }
             (E::Local(n), Use::Call | Use::Deref) | (E::Old(n), Use::Deref)
                 if matches!(e.kind, E::Local(_)) || spec =>
@@ -305,7 +406,10 @@ fn validate_node<'a>(
     }
     let mut child = |x: &'a Expr| roots.push((x, Use::Value, spec));
     match &e.kind {
-        E::Borrow { .. } | E::BorrowSlice { .. } | E::BorrowSharedSubslice { .. }
+        E::Borrow { .. }
+        | E::BorrowSlice { .. }
+        | E::BorrowSharedSubslice { .. }
+        | E::BorrowExclusiveSubslice { .. }
             if !matches!(e.ty, Ty::Ref { .. }) =>
         {
             return Err("native borrow requires a reference type".into());
@@ -325,7 +429,9 @@ fn validate_node<'a>(
             }
             roots.push((x, Use::Deref, spec));
         }
-        E::BorrowSlice { start, len, .. } | E::BorrowSharedSubslice { start, len, .. } => {
+        E::BorrowSlice { start, len, .. }
+        | E::BorrowSharedSubslice { start, len, .. }
+        | E::BorrowExclusiveSubslice { start, len, .. } => {
             child(start);
             child(len);
         }

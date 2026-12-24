@@ -943,8 +943,16 @@ impl State<'_, '_> {
                 let ptr = self.b.ins().iadd(base, offset);
                 Ok((ptr, len))
             }
-            ExprKind::BorrowSharedSubslice { parent, start, len } => {
-                super::shared_ref::validate_shared_subslice(self.f, &e.ty, *parent, start, len)?;
+            ExprKind::BorrowSharedSubslice { parent, start, len }
+            | ExprKind::BorrowExclusiveSubslice { parent, start, len } => {
+                super::shared_ref::validate_subslice(
+                    self.f,
+                    &e.ty,
+                    *parent,
+                    start,
+                    len,
+                    matches!(e.kind, ExprKind::BorrowExclusiveSubslice { .. }),
+                )?;
                 let (base, parent_len) = self.slice_param(e, *parent)?;
                 let start = self.value(start)?;
                 let len = self.value(len)?;
