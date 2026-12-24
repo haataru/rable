@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const HELP: &str = "\
 Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable build FILE.rb [-o OUTPUT]
+       rable build-object FILE.rb --entry NAME -o OUTPUT.o
+       rable build-linear-object FILE.rb --entry NAME -o OUTPUT.o
        rable run FILE.rb
        rable validate FILE.rb
        rable prove FILE.rproof
@@ -28,6 +30,9 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
 build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
         Never overwrites an existing output.
+build-object  Emit verified freestanding x86-64 ELF relocatable object.
+build-linear-object  Emit object only after independent linear certification.
+        Object entry and output path must be explicit; no Linux startup wrapper.
 run     Compare MIR and native process exit values for main() on Linux x86-64.
         On agreement, return the program's exit status (low eight bits).
 validate  Require the decoded ELF model, MIR and actual ELF to agree for this run.
@@ -43,13 +48,23 @@ const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum Action {
-    Verify { json: bool, vcs: Option<PathBuf> },
+    Verify {
+        json: bool,
+        vcs: Option<PathBuf>,
+    },
     Build(PathBuf),
+    BuildObject {
+        entry: String,
+        output: PathBuf,
+        linear: bool,
+    },
     Run,
     Validate,
     Prove,
     ProveModule,
-    CertifyLinear { certificates: Option<PathBuf> },
+    CertifyLinear {
+        certificates: Option<PathBuf>,
+    },
     BuildLinear(PathBuf),
     CertifyQuery,
     CheckLinearQuery(PathBuf),
@@ -94,7 +109,43 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         }));
     }
     let input = PathBuf::from(args.next().ok_or(HELP)?);
-    let action = if cmd == "certify-linear" {
+    let action = if cmd == "build-object" || cmd == "build-linear-object" {
+        let mut entry = None;
+        let mut output = None;
+        while let Some(arg) = args.next() {
+            if arg == "--entry" && entry.is_none() {
+                let name = args
+                    .next()
+                    .ok_or("missing entry name after --entry")?
+                    .into_string()
+                    .map_err(|_| "entry name must be UTF-8")?;
+                let mut bytes = name.bytes();
+                if !bytes
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                    || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    return Err("entry name must be a source function identifier".into());
+                }
+                entry = Some(name);
+            } else if arg == "-o" && output.is_none() {
+                let path = PathBuf::from(args.next().ok_or("missing object output after -o")?);
+                if path.to_string_lossy().starts_with('-')
+                    || path.extension().is_none_or(|ext| ext != "o")
+                {
+                    return Err("object output must be an explicit .o file path".into());
+                }
+                output = Some(path);
+            } else {
+                return Err(HELP.into());
+            }
+        }
+        Action::BuildObject {
+            entry: entry.ok_or("object build requires --entry NAME")?,
+            output: output.ok_or("object build requires -o OUTPUT.o")?,
+            linear: cmd == "build-linear-object",
+        }
+    } else if cmd == "certify-linear" {
         let certificates = match args.next() {
             None => None,
             Some(s) if s == "--emit-certificates" => Some(PathBuf::from(
@@ -406,6 +457,32 @@ fn certify_program(path: &Path, artifact: Option<&Path>, out: Option<&Path>) -> 
     Ok(0)
 }
 
+fn build_object(path: &Path, entry: &str, output: &Path, linear: bool) -> Result<u8, String> {
+    if linear {
+        let mir = load_mir(path).map_err(|e| e.human(path))?;
+        let cert =
+            rable_logic::certify_linear(&mir).map_err(|e| format!("{}: {e}", path.display()))?;
+        rable_codegen::emit_freestanding_object(cert.verified(), entry, output)
+            .map_err(|e| format!("codegen: {e}"))?;
+        println!(
+            "built certified linear freestanding object {} (entry {}, {} UNSAT certificates)",
+            output.display(),
+            entry,
+            cert.certificates().len()
+        );
+    } else {
+        let verified = checked(path)?;
+        rable_codegen::emit_freestanding_object(&verified, entry, output)
+            .map_err(|e| format!("codegen: {e}"))?;
+        println!(
+            "built freestanding object {} (entry {})",
+            output.display(),
+            entry
+        );
+    }
+    Ok(0)
+}
+
 fn dispatch(i: Invocation) -> Result<u8, String> {
     let path = &i.input;
     match i.action {
@@ -424,6 +501,11 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
             println!("built {}", out.display());
             Ok(0)
         }
+        Action::BuildObject {
+            entry,
+            output,
+            linear,
+        } => build_object(path, &entry, &output, linear),
         Action::Run => run(&checked(path)?, false),
         Action::Validate => run(&checked(path)?, true),
     }

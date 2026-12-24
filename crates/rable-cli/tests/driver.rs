@@ -1243,3 +1243,166 @@ fn monomorphized_generic_records_can_build_linear() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
     assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
 }
+
+#[test]
+fn object_build_requires_explicit_entry_and_output() {
+    for command in ["build-object", "build-linear-object"] {
+        for args in [
+            vec!["input.rb"],
+            vec!["input.rb", "-o", "out.o"],
+            vec!["input.rb", "--entry", "boot"],
+            vec!["input.rb", "--entry", "boot", "-o"],
+            vec!["input.rb", "--entry", "--entry", "-o", "out.o"],
+            vec!["input.rb", "--entry", "a::b", "-o", "out.o"],
+            vec!["input.rb", "--entry", "boot", "-o", "out.elf"],
+            vec!["input.rb", "--entry", "boot", "-o", "--entry"],
+            vec![
+                "input.rb", "--entry", "boot", "-o", "out.o", "--entry", "boot",
+            ],
+            vec![
+                "input.rb", "--entry", "boot", "-o", "out.o", "-o", "other.o",
+            ],
+        ] {
+            let o = rable().arg(command).args(&args).output().unwrap();
+            assert_eq!(
+                o.status.code(),
+                Some(2),
+                "{command} {args:?}: {}",
+                errors(&o)
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn object_build_emits_relocatable_artifact_without_main_and_never_clobbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("entry.rb");
+    fs::write(
+        &src,
+        r#"
+#[verified]
+#[total]
+fn selected() -> i64 ensures { result == 42 } { return 42; }
+"#,
+    )
+    .unwrap();
+    for command in ["build-object", "build-linear-object"] {
+        let out = dir.path().join(format!("{command}.o"));
+        // Accept either ordering of the two required options.
+        let build = || {
+            rable()
+                .arg(command)
+                .arg(&src)
+                .arg("-o")
+                .arg(&out)
+                .args(["--entry", "selected"])
+                .output()
+                .unwrap()
+        };
+        let o = build();
+        assert!(o.status.success(), "{command}: {}", errors(&o));
+        let bytes = fs::read(&out).unwrap();
+        assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+        assert_eq!(
+            u16::from_le_bytes([bytes[16], bytes[17]]),
+            1,
+            "must be ET_REL, not ET_EXEC"
+        );
+        assert_eq!(
+            u16::from_le_bytes([bytes[18], bytes[19]]),
+            62,
+            "must be x86-64"
+        );
+        // Publication of an object is distinct from running or linking it.
+        assert!(String::from_utf8_lossy(&o.stdout).contains("freestanding object"));
+        fs::write(&out, b"keep me").unwrap();
+        assert!(!build().status.success());
+        assert_eq!(fs::read(out).unwrap(), b"keep me");
+    }
+}
+
+#[test]
+fn object_build_never_skips_verification_or_linear_certification() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("entry.rb");
+    let out = dir.path().join("denied.o");
+    // A false contract in an unselected function still denies the module.
+    fs::write(
+        &src,
+        r#"
+#[verified] #[total] fn selected() -> i64 { return 1; }
+fn invalid() -> i64 ensures { result == 1 } { return 0; }
+"#,
+    )
+    .unwrap();
+    let build = |cmd: &str| {
+        rable()
+            .arg(cmd)
+            .arg(&src)
+            .args(["--entry", "selected", "-o"])
+            .arg(&out)
+            .output()
+            .unwrap()
+    };
+    let o = build("build-object");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(errors(&o).contains("refuted"), "{}", errors(&o));
+    assert!(!out.exists());
+    fs::write(
+        &src,
+        r#"
+#[verified] #[total] fn selected() -> i64 { return 1; }
+fn square(x:i64)->i64 requires { -10 <= x && x <= 10 } ensures { result >= 0 } { return x * x; }
+"#,
+    )
+    .unwrap();
+    // Ordinary proof admission succeeds, but nonlinear UNSAT queries are not
+    // independently certified and must not reach the object backend.
+    let verified = rable().arg("verify").arg(&src).output().unwrap();
+    assert!(verified.status.success(), "{}", errors(&verified));
+    let o = build("build-linear-object");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(errors(&o).contains("unsupported linear"), "{}", errors(&o));
+    assert!(!out.exists());
+}
+
+#[test]
+fn object_build_rejects_nonclosed_or_unmarked_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("entry.rb");
+    let out = dir.path().join("denied.o");
+    for (source, entry) in [
+        (
+            "#[verified] #[total] fn selected() -> i64 { return 1; }",
+            "missing",
+        ),
+        ("#[verified] fn selected() -> i64 { return 1; }", "selected"),
+        ("#[total] fn selected() -> i64 { return 1; }", "selected"),
+        (
+            "#[verified] #[total] fn selected(x:i64) -> i64 { return x; }",
+            "selected",
+        ),
+        (
+            "#[verified] #[total] fn selected() -> i64 requires { 1 == 1 } { return 1; }",
+            "selected",
+        ),
+        (
+            "#[verified] #[total] fn selected() -> [i64;1] { return [1]; }",
+            "selected",
+        ),
+    ] {
+        fs::write(&src, source).unwrap();
+        let o = rable()
+            .arg("build-object")
+            .arg(&src)
+            .args(["--entry", entry, "-o"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1), "{source}: {}", errors(&o));
+        assert!(o.stdout.is_empty(), "partial success printed");
+        assert!(!out.exists());
+    }
+}

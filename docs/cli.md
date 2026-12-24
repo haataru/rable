@@ -207,3 +207,16 @@ rable validate examples/generics/mixed_instances.rb
 rable verify --json examples/generics/negative/false_generic_contract.rb
 rable build-linear examples/generics/linear_generic.rb -o out/generic
 ```
+
+## Freestanding relocatable object emission
+
+```sh
+rable build-object source.rb --entry boot_value -o output.o
+rable build-linear-object source.rb --entry boot_value -o output-linear.o
+```
+
+Both commands accept the two required options in either order after the source path. `--entry` must name a source function using an ASCII identifier, and `-o` must name a fresh `.o` output file. Missing, duplicate or unrecognized options, an invalid identifier or a wrong output suffix are usage errors (exit 2). An unknown or inadmissible entry, ordinary proof failure, unsupported independent certification, or object emission/publishing failure returns nonzero. No existing output is overwritten; no partial object is published.
+
+This is a distinct backend target: a relocatable x86-64 ELF64 `ET_REL` object, with a single global `rable_entry` symbol and no Linux executable wrapper or process syscall. The selected function must explicitly bear both `#[verified]` and `#[total]`, have no parameters, return an integer/bool/unit, and have an empty or literal-true precondition. The source module is verified as a whole; selecting an entry cannot skip an unrelated failing contract. A source `main` is not required. The linear-object command additionally checks every applicable UNSAT query certificate and passes the resulting exact admitted MIR token to the same backend without fallback.
+
+The caller supplies a compatible x86-64 System V environment and aligned valid stack. No boot/runtime startup, external arbitrary-input interface, asynchronous interrupt safety or OS device access is implied. `run` and `validate` continue to target ordinary Linux executable sources. A hosted test harness that calls `rable_entry` can observe concrete behavior, but it is not proof of bootability or universal machine equivalence.
