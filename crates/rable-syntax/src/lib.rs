@@ -199,11 +199,43 @@ pub struct Program {
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
 }
+/// One source file, still unlinked with imports and module declarations intact.
+/// All spans are relative to its own bytes; visibility is validated by the resolver.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleFile {
+    pub program: Program,
+    pub modules: Vec<ModuleDecl>,
+    pub imports: Vec<ImportDecl>,
+    pub public: std::collections::BTreeSet<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleDecl {
+    pub name: String,
+    pub span: Span,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportDecl {
+    /// Crate-relative components, excluding the keyword `crate`, including the item.
+    pub path: Vec<String>,
+    /// None selects the final path component as the local name.
+    pub alias: Option<String>,
+    pub span: Span,
+}
 mod lexer;
 mod parser;
 
-/// Parse an entire source file. Errors never produce a partial program.
+/// Parse an entire standalone source file. Module directives require
+/// `parse_module`; visibility markers on standalone items have no effect.
 pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
     let tokens = lexer::lex(source).map_err(|d| vec![d])?;
-    parser::program(&tokens).map_err(|d| vec![d])
+    parser::module_file(&tokens, false)
+        .map(|file| file.program)
+        .map_err(|d| vec![d])
+}
+
+/// Parse one project source file without loading, resolving or linking any files.
+/// Errors never produce a partial module.
+pub fn parse_module(source: &str) -> Result<ModuleFile, Vec<Diagnostic>> {
+    let tokens = lexer::lex(source).map_err(|d| vec![d])?;
+    parser::module_file(&tokens, true).map_err(|d| vec![d])
 }
