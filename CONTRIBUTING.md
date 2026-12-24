@@ -29,6 +29,7 @@ cargo test --locked --workspace
 cargo build --locked -p rable-cli
 bash scripts/check-examples.sh target/debug/rable
 bash scripts/check-linear.sh target/debug/rable
+bash scripts/check-scalar-abi.sh target/debug/rable
 ```
 
 Run the independent Lean checks listed in `.github/workflows/ci.yml` with the pinned Lean toolchain. CI must check the same integrated revision that will be published, not a different local tree. The working compiler requires the documented host dependencies. Report any unexecuted platform or unavailable tool as a limitation.

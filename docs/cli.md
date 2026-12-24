@@ -45,6 +45,27 @@ For a module with acyclic function calls, including supported fixed-array argume
 
 Array arguments are checked against the declared shape. The called function receives an independent value copy and its contract observes that value, including any entry snapshot. Array arguments must contain at most 16 scalar elements; no more than 32 flattened ABI words may be passed to a function. These constraints are internal and do not change the process exit observation.
 
+## External scalar object entry
+
+```sh
+rable build-scalar-object examples/scalar-abi/transport.rb --entry increment -o out/increment.o
+rable build-linear-scalar-object input.rb --entry entry -o out/linear.o
+```
+
+These commands use the same local project loader and proof admission, require
+an explicit root entry and `.o` destination, and never overwrite an existing
+file. The separate scalar export `rable_entry_scalar` accepts 0–8 canonical
+64-bit words and returns two 64-bit words: status and full-width result. The
+boundary rejects noncanonical Bool or narrow integer transport before entering
+the verified body. Status 1 returns zero, and status 0 returns the exact
+canonical result. The old parameterless `build-object` ABI is not changed.
+
+Only explicitly total+verified root nongeneric scalar-only entries with
+empty or literal-true preconditions may be exported. Linear mode additionally
+requires independent linear source certificates and has no ordinary fallback.
+See [the scalar ABI contract](scalar-external-abi.md) for C declarations,
+transport encodings, tests and boundaries.
+
 ## Checking explicit dependent proofs
 
 `rable prove FILE.rproof` checks one closed theorem in a separate dependent calculus. It accepts a theorem only after checking both the declared type and the proof against that type under the empty context. Successful checking returns 0 and prints the theorem's label; 1 reports an invalid term (including malformed input), a resource-limited inconclusive result, or a file-read error. Invalid invocation syntax returns 2.
