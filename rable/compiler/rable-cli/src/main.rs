@@ -10,6 +10,7 @@ mod project;
 mod report_json;
 mod resource_cli;
 mod sequence_cli;
+mod sequence_module_cli;
 mod stream_loop_cli;
 use rable_logic::{Verdict, VerifiedProgram};
 use rable_semantics::{Outcome, Value};
@@ -26,6 +27,7 @@ const HELP: &str = "\
 Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable verify-resource FILE.rb [--json]
        rable verify-sequence FILE.rb [--json]
+       rable verify-sequence-module FILE.rb [--json]
        rable emit-mir FILE.rb -o OUTPUT.rmir
        rable check-mir FILE.rb ARTIFACT.rmir [--json]
        rable generate-portable FILE.rb -o OUTPUT.rprf
@@ -48,6 +50,8 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
 verify-sequence  Check the closed initialized-value sequence profile; proof only.
                  No executable admission; unknown or outside-profile proofs fail.
+verify-sequence-module  Proof only: replay every modeled reachable call from closed main.
+                        Uncalled functions receive static checks only.
 emit-mir  Emit canonical typed MIR after source lowering (not proof admission).
 check-mir  Compare exact artifact bytes and typed values with fresh source; not a proof check.
 generate-portable  Generate and independently replay complete supported linear proof evidence.
@@ -96,6 +100,9 @@ impl ObjectAbi {
 }
 
 enum Action {
+    VerifySequenceModule {
+        json: bool,
+    },
     VerifySequence {
         json: bool,
     },
@@ -154,7 +161,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
             Err(HELP.into())
         };
     }
-    if cmd == "verify-resource" || cmd == "verify-sequence" {
+    if cmd == "verify-resource" || cmd == "verify-sequence" || cmd == "verify-sequence-module" {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
         let json = match args.next() {
             None => false,
@@ -167,6 +174,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         return Ok(Some(Invocation {
             action: if cmd == "verify-sequence" {
                 Action::VerifySequence { json }
+            } else if cmd == "verify-sequence-module" {
+                Action::VerifySequenceModule { json }
             } else {
                 Action::VerifyResource { json }
             },
@@ -624,6 +633,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
         Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::VerifySequence { json } => sequence_cli::verify(path, json),
+        Action::VerifySequenceModule { json } => sequence_module_cli::verify(path, json),
         Action::EmitMir(out) => mir_file::emit(path, &out),
         Action::CheckMir { artifact, json } => mir_file::check(path, &artifact, json),
         Action::GeneratePortable(out) => portable_commands::generate(path, &out),

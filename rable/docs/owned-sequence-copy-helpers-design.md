@@ -1,11 +1,11 @@
 # Copy-valued helper functions for bounded owned sequences
 
-Status: design proposal, not source or proof admission. The current
-[`verify-sequence` profile](owned-sequence-pop-replace-design.md) checks one
-closed graph with finite ordinary outcomes. Extend that same typed value
-and owner model to reusable direct functions, before adding borrowed or
-transferred owner parameters. Keep the existing single-function profile
-and its proof token unchanged until a separate reviewed module route exists.
+Status: implemented as a separate proof-only `rable verify-sequence-module`
+profile. The original [`verify-sequence` profile](owned-sequence-pop-replace-design.md)
+still checks one closed graph with finite ordinary outcomes. The module profile
+extends the same typed value and owner model to reusable direct copy-only
+functions; no borrowed or transferred owner parameters, executable admission,
+or universal helper summaries.
 
 ## First ordinary source fragment
 
@@ -14,8 +14,8 @@ fully initialized copy arguments and a copy or unit result. Helpers can
 create, move, use, and explicitly drop their own bounded Vec<T>. This
 requires neither a new type system nor a new operation on a sequence.
 
-Proposed source, using the existing function, contract, record, Vec and
-immediate Option-match grammar:
+Supported proof-only source, using the existing function, contract, record,
+Vec and immediate Option-match grammar:
 
 ~~~rb
 struct Sample { tick:u64, reading:i32 }
@@ -178,8 +178,8 @@ operations and obscure frame/resource accounting. The bounded stack is the
 clearer initial semantics and the independent reference model should use
 the same contract boundary without depending on the proof evaluator.
 
-New entry `verify_sequence_module(&SequenceModule)` should return a
-distinct immutable VerifiedSequenceModule bound to the exact module,
+The entry `verify_sequence_module(&SequenceModule)` returns a
+distinct immutable `VerifiedSequenceModule` bound to the exact module,
 typed relations and measured bounds. No reuse of an old graph-only token.
 Its report distinguishes root normal outcomes from helper observations,
 and records actual typed return values and ordered reserve outcomes at
@@ -221,8 +221,9 @@ history, not a second live program owner.
 2. Independent finite proof and reference replay, matching correlated
    outcomes. Distinct immutable proof token and diagnostics; no routine
    claiming verified execution.
-3. Only after cross-checks, decide explicit proof-only CLI routing in a
-   separate review. Preserve old source and proof behavior.
+3. The explicit `verify-sequence-module FILE.rb [--json]` action consumes
+   only the module proof result and reports the reachable-only scope. The old
+   source and proof behavior remains separate.
 
 Positive cases: record/scalar/zero-width copy parameters and returns;
 two calls to the same helper creating distinct identities; nested helpers
@@ -237,4 +238,4 @@ contract false though main contract true, call cycles/body cycles/dead
 malformed op, mismatched declared effects, capacity outside profile,
 peak >4 due to suspended owners, and call depth/work/path exhaustion.
 These are proof-only ordinary language and abstract ownership examples,
-not evidence of an implementation beyond this proposal.
+not evidence of an executable implementation or universal helper proof.

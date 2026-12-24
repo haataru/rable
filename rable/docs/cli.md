@@ -872,3 +872,45 @@ the behavior of ordinary verification, build, run, validation or portable
 proof commands. No automatic fallback exists between this abstract sequence
 profile and the existing executable byte-buffer or ordinary pure MIR profiles.
 A source program accepted here is not thereby admitted for execution.
+
+## Experimental sequence copy-call module checker
+
+`rable verify-sequence-module FILE.rb [--json]` is a separate, opt-in proof-only
+checker for a standalone closed sequence module with direct verified helper
+calls and exact initialized copy arguments and results. The module uses one
+coherent nominal type catalog and the same bounded initialized-value sequence
+operations as `verify-sequence`. A helper can create, mutate and explicitly
+drop its own bounded Vec; caller owners are suspended and framed, never passed
+through a copy argument. There are no owner parameters/results, borrowed
+formals, stored outcome wrappers, recursive calls or CFG loops. Unit helpers
+and copy-only helpers with no Alloc effect are supported when their declared
+effect set is exact.
+
+For every modeled ordinary path from parameterless main, the checker replays
+the actual reachable helper bodies with the captured argument values and checks
+their return relations on every encountered return. A helper's single ensures
+is a finite disjunction of exact complete literal results or equalities with
+immutable copy parameters (unit requires literal true). Main still has its
+explicit finite literal relation. A false helper contract rejects even when
+main has a correct return. This is not a universal proof of any helper for
+arbitrary inputs: *all declarations* receive static checks, while dynamically
+uncalled declarations receive no body/contract proof.
+
+Exit codes match `verify-sequence`: 0 complete proof, 1 error/refutation/unknown,
+2 usage error. Capacity outside the modeled profile and exhausted shared
+work/path budgets remain unknown. No allocation failure is inferred from
+proof exhaustion. JSON uses schema 1, profile
+`closed-copy-call-sequence-proof-only` and proof scope
+`closed-main-reachable-calls`. The fields `admitted` and
+`execution_supported` are always false. Only a complete proof sets
+`proof_verified` true. Successful reports distinguish complete main paths,
+distinct main returns, static declaration count, reached function count,
+and the names of declarations not dynamically proved. Structural peaks and
+global proof work are also reported; these complete-proof statistics are
+null on failure. Modeled rejection diagnostics include the failing function,
+activation, block and operation where available, and the actual typed
+return/arguments for false result relations. They do not invent a complete
+reserve-response counterexample schedule.
+
+Neither proof-only command changes ordinary verification, build, run or other
+execution routes. See the [copy-helper design and complete source example](owned-sequence-copy-helpers-design.md).

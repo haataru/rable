@@ -91,24 +91,40 @@ pub(crate) type SequenceSource = (
     Vec<Option<rable_mir::owned_sequence::Value>>,
 );
 
-pub(crate) fn load_sequence(path: &Path) -> Result<SequenceSource, FrontEndFailure> {
+fn sequence_sources(path: &Path, stage: &'static str) -> Result<Loader, FrontEndFailure> {
     let loader = load_sources(path)?;
-    let root = loader.units.first().ok_or_else(|| {
-        FrontEndFailure::message_at("sequence", path, "missing source root".into())
-    })?;
+    let root = loader
+        .units
+        .first()
+        .ok_or_else(|| FrontEndFailure::message_at(stage, path, "missing source root".into()))?;
     if loader.units.len() != 1
         || !root.file.modules.is_empty()
         || !root.file.imports.is_empty()
         || !root.file.public.is_empty()
     {
         return Err(FrontEndFailure::message_at(
-            "sequence",
+            stage,
             path,
             "sequence profile requires standalone source without modules, imports or visibility markers".into(),
         ));
     }
-    rable_mir::owned_sequence::lower_source(&root.file.program)
+    Ok(loader)
+}
+
+pub(crate) fn load_sequence(path: &Path) -> Result<SequenceSource, FrontEndFailure> {
+    let loader = sequence_sources(path, "sequence")?;
+    rable_mir::owned_sequence::lower_source(&loader.units[0].file.program)
         .map_err(|e| FrontEndFailure::diagnostics("sequence", &loader.sources.files, e))
+}
+
+/// Explicit closed-main module profile. Never used as fallback by other
+/// proof or executable commands.
+pub(crate) fn load_sequence_module(
+    path: &Path,
+) -> Result<rable_mir::owned_sequence::SequenceModule, FrontEndFailure> {
+    let loader = sequence_sources(path, "sequence-module")?;
+    rable_mir::owned_sequence::lower_module(&loader.units[0].file.program)
+        .map_err(|e| FrontEndFailure::diagnostics("sequence-module", &loader.sources.files, e))
 }
 
 /// Select the closed experimental allocation profile from the exact parsed
