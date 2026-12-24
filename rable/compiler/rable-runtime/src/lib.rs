@@ -1,6 +1,8 @@
-//! Host-side backing for a single typed, growable allocation.
+//! Host-side backing for owned allocations and ordinary file capabilities.
 //! Not yet linked into generated Rable executables.
 #![forbid(unsafe_code)]
+
+pub mod file;
 
 use std::alloc::Layout;
 
