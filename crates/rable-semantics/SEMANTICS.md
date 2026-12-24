@@ -21,7 +21,7 @@ captured immediately. There are no host pointers in this state.
   missing function names, unsupported signatures and assignment to callee
   parameters. The callee must be total, not `main`; arguments are immutable
   i8/i16/i32/i64/u8/u16/u32/u64/bool values or one-dimensional arrays of those scalars (at most
-  16 elements each), nominal scalar records (1–16 fields), or nominal unit
+  16 elements each), nominal owned records (1–16 fields, at most 32 flattened scalar words), or nominal unit
   enums (1–16 distinct variants), or flat nominal payload sums (1–16
   variants and a total of 1–15 scalar payload cells). Results may
   be scalar, unit, unit enum or one of these fixed aggregates; the process entry cannot
@@ -160,28 +160,34 @@ captured immediately. There are no host pointers in this state.
   guards can prevent invalid reads (including at the terminal loop head).
   Runtime or malformed typed `SliceIndex` nodes are rejected by the
   pre-execution annotation scan, even in unreachable/dead syntax.
-* Records contain 1–16 named scalar fields in declaration order. The concrete
-  value retains the exact nominal type (name, field names, field types);
-  independently annotated declarations must have one consistent layout for
-  each name. Explicit generic record templates have already been concretely
-  instantiated by MIR lowering when they reach this interpreter. An instance,
-  for example `__rable_mono_3_Box_i8`, is an ordinary nominal record with
-  substituted scalar field types; the interpreter neither instantiates types
-  nor coerces layouts. The same applies to generic function instances: a
-  generated name such as `__rable_mono_fn_8_identity_i16` denotes a
-  separately checked concrete function with exact argument and result types.
-  Calls resolve this name, operate on fresh typed frames, and report a
-  failed instantiated contract at its concrete call site. There is no
-  runtime generic dispatch or proof over all possible instantiations.
-  Different type-argument lists remain distinct nominal
-  values even if the corresponding template parameters are unused and every
-  field layout is otherwise identical. Imports validate exact instance names,
-  field count and each exact value type,
-  and projections check both index and expected field type. Assignments
-  copy whole records, so replacing a mutable local cannot change a distinct
-  caller value or the old snapshot. Record results are likewise whole copied
-  values, with the exact nominal type. No field mutation, record
-  arrays/nesting or whole-record equality are modeled.
+* Records contain 1–16 named fields in declaration order. A field may be
+  a scalar integer/bool or an owned nested record. The shared layout
+  descriptor admits acyclic, consistent nominal trees with at most eight
+  record levels and 32 flattened scalar words; each immediate field's
+  index is relative to that record's declaration, not a flattened leaf
+  offset. Independently validate every constructed, imported, projected
+  and returned field by exact type and nominal identity, recursively.
+  Register every nested nominal name in a bounded program-global catalog,
+  reject conflicting shapes even beneath unrelated parent records or dead
+  typed syntax, and cap record declarations at 1024. The interpreter retains
+  a recursively typed value tree, never native words or host padding.
+  Explicit generic records/functions have already been concretely
+  instantiated by MIR lowering when they reach this interpreter; their
+  generated names retain the full nominal type identity, even when a
+  template parameter is unused and all fields otherwise coincide. Calls
+  resolve the concrete function name, execute its exact argument/result
+  types with a fresh frame, and report a failed instantiated contract
+  at that call site; there is no runtime generic dispatch or proof over
+  all possible type instantiations. Field reads and function
+  argument/result copies recursively clone owned values, so
+  replacing a mutable local or modifying a distinct owner cannot affect
+  an earlier child or entry snapshot. Logical projections from old/current
+  and result follow the same immediate-field typing and deep-copy model.
+  Whole-record equality, in-place field mutation, record arrays, arrays
+  inside records, owned references/slices, and nested sum types remain
+  unsupported. The independent nested-record tests compare against a
+  hand-flattened equivalent across width extrema, with a concrete generic
+  child through module aliases and constructor-order mutation effects.
 * Unit enums store their exact nominal type (name and declaration-ordered
   variant names) plus one valid tag. Public reference values use names and
   named variants, never a raw untyped integer. The pre-execution annotation
@@ -207,8 +213,9 @@ captured immediately. There are no host pointers in this state.
 
 ## Linux observable and x86 subset
 
-Internal helpers pass fixed array elements and flat record fields as scalar
-ABI words, in source parameter order and declared field order, together
+Internal helpers pass fixed array elements and recursively flattened owned
+record scalar leaves as ABI words, in source parameter order and recursive
+declared field order, together
 with scalar parameters. Each admitted fixed-array reference parameter takes
 exactly one internal pointer word, independent of its backing length; a
 shared or exclusive slice takes two words (pointer to the first element, active length).
