@@ -6,6 +6,12 @@ use crate::resource_reference::ReserveResponse;
 use rable_mir::owned_sequence as ir;
 use rable_mir::{LocalId, Ty};
 
+mod module;
+pub use module::{
+    ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport, ModuleSite, ModuleSnapshot,
+    ModuleStep, run_module,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Identity(u64);
 
@@ -155,8 +161,36 @@ enum Slot {
     Owner(Owner),
 }
 
+/// Borrow the exact common type catalog and one function's graph.
+/// The one-frame profile and module evaluator share ordinary transitions.
+#[derive(Clone, Copy)]
+struct FrameProgram<'a> {
+    shapes: &'a [Ty],
+    locals: &'a [ir::LocalDecl],
+    entry: usize,
+    blocks: &'a [ir::Block],
+    result: Option<ir::ShapeId>,
+}
+
+impl<'a> From<&'a ir::SequenceProgram> for FrameProgram<'a> {
+    fn from(p: &'a ir::SequenceProgram) -> Self {
+        Self {
+            shapes: &p.shapes,
+            locals: &p.locals,
+            entry: p.entry,
+            blocks: &p.blocks,
+            result: p.result,
+        }
+    }
+}
+
+enum Control {
+    Next(usize, Option<Event>),
+    Return(Option<TypedValue>),
+}
+
 struct Model<'a> {
-    program: &'a ir::SequenceProgram,
+    program: FrameProgram<'a>,
     shapes: Vec<ir::ElementShape>,
     locals: Vec<Slot>,
     next_id: u64,
@@ -674,6 +708,97 @@ impl Model<'_> {
         Ok((index, new, Some(old)))
     }
 
+    fn copy_return(&mut self, typed: &Option<TypedValue>) -> Progress<Option<ir::Value>> {
+        if let Some(v) = typed {
+            self.charge(nodes(&v.value)?)?;
+            Ok(Some(v.value.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn control(&mut self, exit: &ir::Exit) -> Progress<Control> {
+        use ir::Exit as E;
+        Ok(match exit {
+            E::Goto(next) => Control::Next(*next, None),
+            E::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let next = if scalar_bool(&self.operand(condition)?)? {
+                    *then_block
+                } else {
+                    *else_block
+                };
+                Control::Next(next, None)
+            }
+            E::TryPop {
+                owner,
+                dest,
+                some_block,
+                none_block,
+            } => {
+                let old = self.try_pop(*owner, *dest)?;
+                let next = if old.is_some() {
+                    *some_block
+                } else {
+                    *none_block
+                };
+                Control::Next(
+                    next,
+                    Some(Event::TryPop {
+                        owner: *owner,
+                        dest: *dest,
+                        old,
+                    }),
+                )
+            }
+            E::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                none_block,
+            } => {
+                let (index, value, old) = self.try_replace(*owner, index, value, *dest)?;
+                let next = if old.is_some() {
+                    *some_block
+                } else {
+                    *none_block
+                };
+                Control::Next(
+                    next,
+                    Some(Event::TryReplace {
+                        owner: *owner,
+                        index,
+                        value,
+                        dest: *dest,
+                        old,
+                    }),
+                )
+            }
+            E::Return(value) => {
+                let typed = value
+                    .as_ref()
+                    .map(|operand| self.operand(operand))
+                    .transpose()?;
+                if typed.as_ref().map(|v| v.shape) != self.program.result {
+                    return fault(Fault::WrongType);
+                }
+                if self
+                    .locals
+                    .iter()
+                    .any(|slot| matches!(slot, Slot::Owner(_)))
+                {
+                    return fault(Fault::Cleanup);
+                }
+                Control::Return(typed)
+            }
+        })
+    }
+
     fn execute(&mut self) -> Progress<Option<ir::Value>> {
         let program = self.program;
         let mut block = program.entry;
@@ -688,90 +813,15 @@ impl Model<'_> {
                 let event = self.transition(op)?;
                 self.observe(block, Some(index), event)?;
             }
-            match &current.exit {
-                ir::Exit::Goto(next) => block = *next,
-                ir::Exit::Branch {
-                    condition,
-                    then_block,
-                    else_block,
-                } => {
-                    block = if scalar_bool(&self.operand(condition)?)? {
-                        *then_block
-                    } else {
-                        *else_block
+            match self.control(&current.exit)? {
+                Control::Next(next, event) => {
+                    if let Some(event) = event {
+                        self.observe(block, None, event)?;
                     }
-                }
-                ir::Exit::TryPop {
-                    owner,
-                    dest,
-                    some_block,
-                    none_block,
-                } => {
-                    let old = self.try_pop(*owner, *dest)?;
-                    let next = if old.is_some() {
-                        *some_block
-                    } else {
-                        *none_block
-                    };
-                    self.observe(
-                        block,
-                        None,
-                        Event::TryPop {
-                            owner: *owner,
-                            dest: *dest,
-                            old,
-                        },
-                    )?;
                     block = next;
                 }
-                ir::Exit::TryReplace {
-                    owner,
-                    index,
-                    value,
-                    dest,
-                    some_block,
-                    none_block,
-                } => {
-                    let (index, value, old) = self.try_replace(*owner, index, value, *dest)?;
-                    let next = if old.is_some() {
-                        *some_block
-                    } else {
-                        *none_block
-                    };
-                    self.observe(
-                        block,
-                        None,
-                        Event::TryReplace {
-                            owner: *owner,
-                            index,
-                            value,
-                            dest: *dest,
-                            old,
-                        },
-                    )?;
-                    block = next;
-                }
-                ir::Exit::Return(value) => {
-                    let typed = value
-                        .as_ref()
-                        .map(|operand| self.operand(operand))
-                        .transpose()?;
-                    if typed.as_ref().map(|v| v.shape) != program.result {
-                        return fault(Fault::WrongType);
-                    }
-                    if self
-                        .locals
-                        .iter()
-                        .any(|slot| matches!(slot, Slot::Owner(_)))
-                    {
-                        return fault(Fault::Cleanup);
-                    }
-                    let result = if let Some(v) = &typed {
-                        self.charge(nodes(&v.value)?)?;
-                        Some(v.value.clone())
-                    } else {
-                        None
-                    };
+                Control::Return(typed) => {
+                    let result = self.copy_return(&typed)?;
                     self.observe(block, None, Event::Return(typed))?;
                     return Ok(result);
                 }
@@ -792,7 +842,7 @@ pub fn run(
     let checked = ir::check(program).map_err(Rejected::Structural)?;
     let fuel = fuel.min(ir::MAX_WORK as u64);
     let mut model = Model {
-        program,
+        program: program.into(),
         shapes: checked.shapes,
         locals: std::iter::repeat_with(|| Slot::Vacant)
             .take(program.locals.len())
