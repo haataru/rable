@@ -83,6 +83,18 @@ commands share the bounded deterministic local loader; each file retains its
 own diagnostic coordinates. No wildcard imports or network/package lookup.
 See [CLI source projects](docs/cli.md#local-multi-file-source-projects).
 
+## Canonical typed MIR artifacts
+
+```sh
+target/debug/rable emit-mir examples/modules/demo/main.rb -o out/demo.rmir
+target/debug/rable check-mir examples/modules/demo/main.rb out/demo.rmir --json
+```
+
+This checks exact canonical identity of freshly lowered typed MIR (including
+its contracts and checks), rather than generating or importing a proof.
+The bounded artifact cannot grant native admission. See the [artifact
+identity and JSON interface](docs/canonical-mir-cli.md).
+
 ## Verification diagnostics
 
 ```sh

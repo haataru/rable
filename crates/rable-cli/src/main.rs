@@ -1,6 +1,7 @@
 //! Driver for the checked compiler pipeline. Only a proof-admitted module can
 //! reach native code generation; "unknown" is not a request to run unchecked.
 mod linear_file;
+mod mir_file;
 mod project;
 mod report_json;
 use rable_logic::{Verdict, VerifiedProgram};
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
+       rable emit-mir FILE.rb -o OUTPUT.rmir
+       rable check-mir FILE.rb ARTIFACT.rmir [--json]
        rable build FILE.rb [-o OUTPUT]
        rable build-object FILE.rb --entry NAME -o OUTPUT.o
        rable build-linear-object FILE.rb --entry NAME -o OUTPUT.o
@@ -31,6 +34,8 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable check-linear-query QUERY.smt2 CERTIFICATE
 
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
+emit-mir  Emit canonical typed MIR after source lowering (not proof admission).
+check-mir  Compare exact artifact bytes and typed values with fresh source; not a proof check.
 build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
         Never overwrites an existing output.
 build-object  Emit verified freestanding x86-64 ELF relocatable object.
@@ -77,6 +82,11 @@ enum Action {
     Verify {
         json: bool,
         vcs: Option<PathBuf>,
+    },
+    EmitMir(PathBuf),
+    CheckMir {
+        artifact: PathBuf,
+        json: bool,
     },
     Build(PathBuf),
     BuildObject {
@@ -185,6 +195,30 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
                 ObjectAbi::Closed
             },
         }
+    } else if cmd == "emit-mir" {
+        if args.next().is_none_or(|arg| arg != "-o") {
+            return Err("emit-mir requires -o OUTPUT.rmir".into());
+        }
+        let output = PathBuf::from(args.next().ok_or("missing output after -o")?);
+        if output.to_string_lossy().starts_with('-')
+            || output.extension().is_none_or(|ext| ext != "rmir")
+        {
+            return Err("MIR output must be an explicit .rmir file path".into());
+        }
+        Action::EmitMir(output)
+    } else if cmd == "check-mir" {
+        let artifact = PathBuf::from(args.next().ok_or("check-mir requires ARTIFACT.rmir")?);
+        if artifact.to_string_lossy().starts_with('-')
+            || artifact.extension().is_none_or(|ext| ext != "rmir")
+        {
+            return Err("MIR artifact must be an explicit .rmir file path".into());
+        }
+        let json = match args.next() {
+            None => false,
+            Some(arg) if arg == "--json" => true,
+            _ => return Err(HELP.into()),
+        };
+        Action::CheckMir { artifact, json }
     } else if cmd == "certify-linear" {
         let certificates = match args.next() {
             None => None,
@@ -376,14 +410,14 @@ fn run(p: &VerifiedProgram, validate: bool) -> Result<u8, String> {
     }
 }
 
-fn write_artifact(path: &Path, content: &str) -> Result<(), String> {
+fn write_artifact(path: &Path, content: impl AsRef<[u8]>) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut tmp =
         tempfile::NamedTempFile::new_in(parent).map_err(|e| format!("creating report: {e}"))?;
-    tmp.write_all(content.as_bytes())
+    tmp.write_all(content.as_ref())
         .map_err(|e| format!("writing report: {e}"))?;
     tmp.persist_noclobber(path)
         .map_err(|e| format!("cannot publish {}: {}", path.display(), e.error))?;
@@ -531,6 +565,8 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
     let path = &i.input;
     match i.action {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
+        Action::EmitMir(out) => mir_file::emit(path, &out),
+        Action::CheckMir { artifact, json } => mir_file::check(path, &artifact, json),
         Action::Prove => prove(path),
         Action::ProveModule => prove_module(path),
         Action::CertifyLinear { certificates } => {

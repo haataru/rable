@@ -13,6 +13,22 @@ The schema is:
 
 A report ID identifies a finding within one invocation, not a permanent source ID or proof hash. A successful function-wide summary is not a count of the underlying verification conditions. Findings use the verifier's own location information (e.g. MIR block/check IDs); no invented source span is attached. An empty counterexample does not imply correctness. Unknown findings, including insufficient inductive invariants, are not proof that a concrete input violates a specification. See the logic crate's proof documentation for the distinction between solver countermodels and replayed inputs.
 
+## Canonical typed MIR identity (not verification)
+
+```sh
+rable emit-mir examples/modules/demo/main.rb -o out/demo.rmir
+rable check-mir examples/modules/demo/main.rb out/demo.rmir --json
+```
+
+Emission lowers source normally and publishes canonical binary MIR without
+clobbering an existing output. Comparison bounds and structurally decodes
+the artifact, re-encodes it, freshly lowers source, then compares exact
+bytes and typed values. The separate JSON schema reports match/different/error
+and always has `proof_checked:false` and `admitted:false`. No direct
+artifact-to-native build or portable proof replay is provided. See
+[canonical artifact identity](canonical-mir-cli.md) for precise exit codes,
+framing and machine-readable fields.
+
 ## Replaying solver queries
 
 When investigating a verification decision, collect the *actual* SMT-LIB strings supplied to the solver:
