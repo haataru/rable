@@ -19,6 +19,7 @@ enum Location {
     Record(StackSlot, usize),
     Sum(StackSlot, usize),
     BorrowedArray(Variable, usize),
+    SharedSlice(Variable, Variable),
 }
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
@@ -54,6 +55,14 @@ pub(super) fn function(
                 let v = Variable::from_u32(u32::try_from(i).map_err(|_| "too many locals")?);
                 b.declare_var(v, I64);
                 Location::Scalar(v)
+            }
+            t if t.shared_slice().is_some() && f.params.contains(&i) && !l.mutable => {
+                let ptr = Variable::from_u32(u32::try_from(i).map_err(|_| "too many locals")?);
+                let len_id = f.locals.len().checked_add(i).ok_or("too many locals")?;
+                let len = Variable::from_u32(u32::try_from(len_id).map_err(|_| "too many locals")?);
+                b.declare_var(ptr, I64);
+                b.declare_var(len, I64);
+                Location::SharedSlice(ptr, len)
             }
             t if t.borrowed_array().is_some() && f.params.contains(&i) && !l.mutable => {
                 let (_, len, _) = t
@@ -149,6 +158,10 @@ pub(super) fn function(
             Some(Location::Scalar(var) | Location::BorrowedArray(var, _)) => {
                 b.def_var(*var, words.next().ok_or("missing native scalar parameter")?);
             }
+            Some(Location::SharedSlice(ptr, len)) => {
+                b.def_var(*ptr, words.next().ok_or("missing native slice pointer")?);
+                b.def_var(*len, words.next().ok_or("missing native slice length")?);
+            }
             Some(
                 Location::Array(slot, len) | Location::Record(slot, len) | Location::Sum(slot, len),
             ) => {
@@ -218,6 +231,10 @@ pub(super) fn function(
                                     return Err("native aggregate argument shape mismatch".into());
                                 }
                                 values.extend(cells);
+                            }
+                            t if t.shared_slice().is_some() => {
+                                let (ptr, len) = s.slice_arg(e)?;
+                                values.extend([ptr, len]);
                             }
                             Ty::Ref { .. } => values.push(s.reference_arg(e)?),
                             _ => values.push(s.value(e)?),
@@ -467,7 +484,7 @@ impl State<'_, '_> {
                     return Err("assignment type mismatch".into());
                 }
                 match self.loc(*n)? {
-                    Location::BorrowedArray(..) => {
+                    Location::BorrowedArray(..) | Location::SharedSlice(..) => {
                         return Err("native reference local cannot be assigned".into());
                     }
                     Location::Scalar(var) => {
@@ -606,6 +623,87 @@ impl State<'_, '_> {
             return Err("native dereference requires an exact parameter".into());
         };
         Ok((self.reference_param(reference, n, len)?, len))
+    }
+
+    fn slice_arg(&mut self, e: &Expr) -> R<(Value, Value)> {
+        let element =
+            e.ty.shared_slice()
+                .ok_or("unsupported native slice argument")?;
+        match &e.kind {
+            ExprKind::BorrowSlice { local, start, len } => {
+                let Ty::Array(elem, n) = self.ty(*local)? else {
+                    return Err("native slice owner not array".into());
+                };
+                let n = *n;
+                if elem.as_ref() != element || n > 256 || start.ty != Ty::U64 || len.ty != Ty::U64 {
+                    return Err("native slice requires exact bounded array and u64 extent".into());
+                }
+                self.read(*local)?;
+                let Location::Array(slot, actual) = self.loc(*local)? else {
+                    return Err("missing native slice owner storage".into());
+                };
+                if actual != n {
+                    return Err("native slice storage length mismatch".into());
+                }
+                let start = self.value(start)?;
+                let len = self.value(len)?;
+                // Independently validate the extent before computing a pointer.
+                // Compare without adding start+len: oversized inputs cannot wrap
+                // to a valid extent. A one-past pointer is allowed for len=0.
+                let start_ok =
+                    self.b
+                        .ins()
+                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, start, n as i64);
+                self.b.ins().trapz(start_ok, TRAP);
+                let end = self.b.ins().iconst(I64, n as i64);
+                let remaining = self.b.ins().isub(end, start);
+                let extent_ok = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThanOrEqual, len, remaining);
+                self.b.ins().trapz(extent_ok, TRAP);
+                let cap_ok = self.b.ins().icmp_imm(
+                    IntCC::UnsignedLessThanOrEqual,
+                    len,
+                    rable_mir::MAX_SHARED_SLICE_LEN as i64,
+                );
+                self.b.ins().trapz(cap_ok, TRAP);
+                let offset = self.b.ins().ishl_imm(start, 3);
+                let base = self.b.ins().stack_addr(I64, slot, 0);
+                let ptr = self.b.ins().iadd(base, offset);
+                Ok((ptr, len))
+            }
+            ExprKind::Local(n) => self.slice_param(e, *n),
+            _ => Err("native slice argument must be borrow or exact forwarded parameter".into()),
+        }
+    }
+
+    fn slice_param(&mut self, e: &Expr, n: usize) -> R<(Value, Value)> {
+        if e.ty.shared_slice().is_none()
+            || !self.f.params.contains(&n)
+            || self.ty(n)? != &e.ty
+            || self.f.locals[n].mutable
+        {
+            return Err("native slice operand is not an exact shared parameter".into());
+        }
+        self.read(n)?;
+        let Location::SharedSlice(ptr, len) = self.loc(n)? else {
+            return Err("missing native slice parameter storage".into());
+        };
+        Ok((self.b.use_var(ptr), self.b.use_var(len)))
+    }
+
+    fn deref_slice(&mut self, e: &Expr) -> R<(Value, Value)> {
+        let ExprKind::Deref(reference) = &e.kind else {
+            return Err("native slice dereference expected".into());
+        };
+        if !matches!(&e.ty, Ty::Slice(elem) if reference.ty.shared_slice()==Some(elem.as_ref())) {
+            return Err("native slice dereference type mismatch".into());
+        }
+        let ExprKind::Local(n) = reference.kind else {
+            return Err("native slice requires runtime parameter".into());
+        };
+        self.slice_param(reference, n)
     }
 
     fn aggregate(&mut self, e: &Expr) -> R<Vec<Value>> {
@@ -863,6 +961,26 @@ impl State<'_, '_> {
             E::SliceIndex { .. } => {
                 Err("specification-only slice index cannot execute natively".into())
             }
+            E::Index(base, i) if matches!(base.ty, Ty::Slice(_)) => {
+                if !matches!(&base.ty,Ty::Slice(element) if element.as_ref()==&e.ty && super::field_scalar(element))
+                    || i.ty != Ty::U64
+                {
+                    return Err("ill-typed native slice index".into());
+                }
+                let admitted = self
+                    .facts
+                    .iter()
+                    .any(|(k, p)| *k == CheckKind::Bounds && slice_bounds(p, base, i));
+                let (ptr, len) = self.deref_slice(base)?;
+                let index = self.value(i)?;
+                if !admitted {
+                    let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, index, len);
+                    self.b.ins().trapz(ok, TRAP);
+                }
+                let offset = self.b.ins().ishl_imm(index, 3);
+                let addr = self.b.ins().iadd(ptr, offset);
+                Ok(self.b.ins().load(I64, MemFlags::new(), addr, 0))
+            }
             E::Index(base, i) => {
                 let Ty::Array(inner, n) = &base.ty else {
                     return Err("indexing non-array".into());
@@ -908,6 +1026,10 @@ impl State<'_, '_> {
                     }
                     Ok(selected)
                 }
+            }
+            E::Len(a) if e.ty == Ty::U64 && matches!(a.ty, Ty::Slice(_)) => {
+                let (_, len) = self.deref_slice(a)?;
+                Ok(len)
             }
             E::Len(a) if e.ty == Ty::U64 => {
                 let Ty::Array(_, n) = &a.ty else {
@@ -1074,4 +1196,15 @@ fn bounds(p: &Expr, i: &Expr, n: usize) -> bool {
     };
     let side = |s: &Expr, op, num| matches!(&s.kind,ExprKind::Binary(o,v,c) if *o==op && s.ty==Ty::Bool && v.as_ref()==i && c.ty==i.ty && c.kind==ExprKind::Int(num));
     side(left, BinOp::Ge, 0) && side(right, BinOp::Lt, n as i128)
+}
+
+// Only the precise dynamic-length predicate for this referent and index
+// permits eliminating its native relative guard. No backing-bound or cap
+// certificate authorizes a relative slice index.
+fn slice_bounds(p: &Expr, base: &Expr, i: &Expr) -> bool {
+    p.ty == Ty::Bool
+        && i.ty == Ty::U64
+        && matches!(&p.kind,ExprKind::Binary(BinOp::Lt,left,right)
+        if left.as_ref()==i && right.ty==Ty::U64 &&
+        matches!(&right.kind,ExprKind::Len(value) if value.as_ref()==base))
 }

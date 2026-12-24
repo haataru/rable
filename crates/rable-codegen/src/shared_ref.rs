@@ -1,4 +1,4 @@
-//! Native reference ABI boundary. Only whole-array references can
+//! Native reference ABI boundary. Only fixed-array references and bounded shared slices can
 //! cross a private call. This is separate from the verifier's logical snapshot
 //! representation: it prevents raw pointer values from becoming source values.
 use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
@@ -9,8 +9,19 @@ enum Use {
     Value,
     Call,
     Deref,
+    SliceBase,
 }
 type Node<'a> = (&'a Expr, Use, bool);
+
+fn is_reference(ty: &Ty) -> bool {
+    ty.borrowed_array().is_some() || ty.shared_slice().is_some()
+}
+
+fn slice_owner(reference: &Ty, owner: &Ty) -> bool {
+    reference
+        .shared_slice()
+        .is_some_and(|element| matches!(owner,Ty::Array(t,n) if t.as_ref()==element && *n<=256))
+}
 
 fn array_matches(reference: &Ty, array: &Ty) -> bool {
     reference.borrowed_array().is_some_and(
@@ -23,19 +34,22 @@ fn array_matches(reference: &Ty, array: &Ty) -> bool {
 pub(super) fn validate(p: &Program) -> Result<(), String> {
     let mut budget = 4_000_000usize;
     for f in &p.functions {
-        if matches!(f.ret, Ty::Ref { .. }) {
+        if matches!(f.ret, Ty::Ref { .. } | Ty::Slice(_)) {
             return Err("native reference result is forbidden".into());
         }
         for (i, l) in f.locals.iter().enumerate() {
+            if matches!(l.ty, Ty::Slice(_)) {
+                return Err("unsized native slice local is forbidden".into());
+            }
             if matches!(l.ty, Ty::Ref { .. })
-                && (l.ty.borrowed_array().is_none()
+                && (!is_reference(&l.ty)
                     || !f.params.contains(&i)
                     || l.mutable
                     || !f.total
                     || f.name == "main")
             {
                 return Err(
-                    "native array reference must be an immutable internal total-function parameter"
+                    "native reference must be an immutable internal total-function parameter"
                         .into(),
                 );
             }
@@ -126,15 +140,29 @@ pub(super) fn validate_aliases(f: &Function, args: &[Expr]) -> Result<(), String
     let mut origins = BTreeMap::new();
     for arg in args {
         let Ty::Ref { .. } = arg.ty else { continue };
-        let (_, _, mode) = arg
-            .ty
-            .borrowed_array()
-            .ok_or("unsupported native argument reference")?;
+        let mode = if let Some((_, _, mode)) = arg.ty.borrowed_array() {
+            mode
+        } else if arg.ty.shared_slice().is_some() {
+            false
+        } else {
+            return Err("unsupported native argument reference".into());
+        };
         let origin = match &arg.kind {
             ExprKind::Borrow { local, mutable } if *mutable == mode => {
                 let owner = f.locals.get(*local).ok_or("invalid native borrow owner")?;
                 if !array_matches(&arg.ty, &owner.ty) || (mode && !owner.mutable) {
                     return Err("invalid native reference owner or mode".into());
+                }
+                *local
+            }
+            ExprKind::BorrowSlice { local, start, len } => {
+                let owner = f.locals.get(*local).ok_or("invalid native slice owner")?;
+                if mode
+                    || !slice_owner(&arg.ty, &owner.ty)
+                    || start.ty != Ty::U64
+                    || len.ty != Ty::U64
+                {
+                    return Err("invalid native slice owner or extent type".into());
                 }
                 *local
             }
@@ -166,7 +194,7 @@ fn validate_node<'a>(
 ) -> Result<(), String> {
     use ExprKind as E;
     if matches!(e.ty, Ty::Ref { .. }) {
-        if e.ty.borrowed_array().is_none() {
+        if !is_reference(&e.ty) {
             return Err("unsupported native reference shape".into());
         }
         match (&e.kind, usage) {
@@ -179,6 +207,14 @@ fn validate_node<'a>(
                     || (*mutable && !owner.mutable)
                 {
                     return Err("native borrow must reference an exact owned array".into());
+                }
+            }
+            (E::BorrowSlice { local, start, len }, Use::Call) if !spec => {
+                let owner = f.locals.get(*local).ok_or("invalid native slice owner")?;
+                if !slice_owner(&e.ty, &owner.ty) || start.ty != Ty::U64 || len.ty != Ty::U64 {
+                    return Err(
+                        "native slice borrow requires exact owned array and u64 extent".into(),
+                    );
                 }
             }
             (E::Local(n), Use::Call | Use::Deref) | (E::Old(n), Use::Deref)
@@ -195,9 +231,18 @@ fn validate_node<'a>(
             }
         }
     }
+    if let Ty::Slice(element) = &e.ty
+        && (!matches!(usage, Use::SliceBase)
+            || !matches!(&e.kind, E::Deref(x) if x.ty.shared_slice()==Some(element.as_ref())))
+    {
+        return Err(
+            "native unsized slice is only admissible as exact dereferenced Index or Len base"
+                .into(),
+        );
+    }
     let mut child = |x: &'a Expr| roots.push((x, Use::Value, spec));
     match &e.kind {
-        E::Borrow { .. } if !matches!(e.ty, Ty::Ref { .. }) => {
+        E::Borrow { .. } | E::BorrowSlice { .. } if !matches!(e.ty, Ty::Ref { .. }) => {
             return Err("native borrow requires a reference type".into());
         }
         E::Local(n) | E::Old(n)
@@ -208,10 +253,29 @@ fn validate_node<'a>(
             return Err("native reference parameter cannot be retyped".into());
         }
         E::Deref(x) => {
-            if !array_matches(&x.ty, &e.ty) {
+            if !array_matches(&x.ty, &e.ty)
+                && !matches!(&e.ty,Ty::Slice(element) if x.ty.shared_slice()==Some(element.as_ref()))
+            {
                 return Err("native dereference requires exact array reference type".into());
             }
             roots.push((x, Use::Deref, spec));
+        }
+        E::BorrowSlice { start, len, .. } => {
+            child(start);
+            child(len);
+        }
+        E::Index(a, b) if matches!(a.ty, Ty::Slice(_)) => {
+            if !matches!(&a.ty,Ty::Slice(elem) if elem.as_ref()==&e.ty) || b.ty != Ty::U64 {
+                return Err("invalid native slice index or result type".into());
+            }
+            child(b);
+            roots.push((a, Use::SliceBase, spec));
+        }
+        E::Len(a) if matches!(a.ty, Ty::Slice(_)) => {
+            if e.ty != Ty::U64 {
+                return Err("native slice length must be u64".into());
+            }
+            roots.push((a, Use::SliceBase, spec));
         }
         E::Binary(_, a, b) | E::Index(a, b) => {
             child(a);
