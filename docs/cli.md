@@ -388,7 +388,7 @@ rable verify --json examples/sums/negative/wrong_spec_variant.rb
 rable build-linear examples/sums/linear_sum.rb -o out/sum
 ```
 
-A payload sum has up to 16 total variants and up to 15 scalar payload slots across all variants. The internal representation uses one tag word plus those slots, with all inactive slots canonicalized to zero/false. A helper argument copies the entire value; a helper return uses the hidden caller-owned result slot, counting its pointer against the 32-word signature bound. Process entry payload results and nested/recursive/aggregate payload fields are rejected. Raw tag values are not source-visible. Ordinary verification can check more payload contracts than independent linear certification, which rejects unsupported actual query shapes instead of falling back.
+A payload sum has up to 16 total variants and up to 15 scalar payload slots across all variants. The internal representation uses one tag word plus those slots, with all inactive slots canonicalized to zero/false. A helper argument copies the entire value; a helper return uses the hidden caller-owned result slot, counting its pointer against the 32-word signature bound. Bounded owned record and one-dimensional array payload fields are additionally admitted under a 32-word total layout limit including the tag; whole-value equality for aggregate sums remains unsupported. Process entry payload results, nested sums, recursive layouts and reference payload fields are rejected. Raw tag values are not source-visible. Ordinary verification can check more payload contracts than independent linear certification, which rejects unsupported actual query shapes instead of falling back.
 
 
 ## Explicit generic scalar record instances
@@ -591,3 +591,40 @@ The Linux observer exposes only a process exit's low 8 bits, while strict
 validation compares the full modeled return. No universal generic theorem,
 arbitrary aggregate payload layout, complete standard library, or independent
 linear certificate for every Result query is implied.
+
+## Owned aggregate Option/Result library
+
+`examples/owned-result-library` composes the ordinary nominal declarations
+`Option<T>` and `Result<T,E>` with bounded owned records and fixed
+one-dimensional arrays. The type arguments are explicit and preserve exact
+nominal identity (including element type and array extent). A payload access
+must prove variant definedness before projecting record fields or array
+indices; the logical snapshot and private ABI preserve owned copies. All
+flattened payload words, including inactive fields and the tag, must fit a
+32-word limit. No source-visible raw layout, pointers, nested sums, recursive
+layouts, or aggregate generic function parameters are implied.
+
+The example separates allocation selection (`Result<Handle,bool>`) from commit
+against the selected generation, preserving the tag and all unmodified cells.
+A full/exhausted table returns `Err(true)`. Lookup returns `Option<Slot>` and
+the copied `Option<[Slot;CAP]>` snapshot stays independent of later release
+and reuse. The consumer proves that stale handles are absent, successful
+lookups have the current generation/value, and the original snapshot retains
+the original value. A scalar external wrapper alone is exported:
+
+```sh
+rable validate examples/owned-result-library/main.rb
+rable validate examples/owned-result-library/wide.rb
+rable validate examples/owned-result-library/exhausted.rb
+rable verify --json examples/owned-result-library/negative/wrong_guard.rb
+rable build-scalar-object examples/owned-result-library/main.rb --entry exercise -o out/owned-result.o
+bash scripts/check-owned-result-library.sh target/debug/rable
+```
+
+The independent C harness checks full-width values (including 65576),
+out-of-range transport rejection and repeated invocations. The negative
+fixtures check wrong nominal specializations/array extent, exact named
+record/array field witnesses, inactive payload access and unsupported layout
+or reference type arguments. This is ordinary verification and concrete
+translation validation, not a universal generic theorem, general allocator,
+or independent certificate for all aggregate solver queries.

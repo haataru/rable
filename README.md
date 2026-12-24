@@ -351,7 +351,7 @@ fn value(m: Maybe) -> i64
 
 Outside matching, `is_variant(value, E::V)` tests the selected variant and `payload(value, E::V, INDEX_LITERAL)` reads a typed field. The latter is partial: the current variant must match, even in a contract. The logic and interpreter enforce this definedness, and native code retains a tag trap on payload reads. A correct short-circuit guard makes the access safe without exposing raw tags.
 
-Payload sums have at most 16 variants and at most 15 total scalar payload slots across all variants. The internal representation stores one canonical tag followed by all variant payload slots in declaration order, with inactive slots defaulted to zero/false. Equality and inequality compare values of the same nominal type; canonical inactive slots ensure equality reflects the selected variant and its active payload. Arguments and results are value copies. A sum result uses the same hidden-result-slot ABI as arrays/records, counting its extra word toward the 32-word argument limit. Recursive/nested payloads, non-scalar payloads and process entry sum results remain unsupported.
+Payload sums have at most 16 variants and at most 15 total scalar payload slots across all variants. The internal representation stores one canonical tag followed by all variant payload slots in declaration order, with inactive slots defaulted to zero/false. Scalar-payload sum equality and inequality compare values of the same nominal type; canonical inactive slots ensure equality reflects the selected variant and its active payload. Aggregate sum comparisons use explicit guarded field projections, not whole-value equality. Arguments and results are value copies. A sum result uses the same hidden-result-slot ABI as arrays/records, counting its extra word toward the 32-word argument limit. The bounded owned aggregate extension additionally permits record and one-dimensional array payloads, under a 32-word total limit including the tag. Nested sums, references, recursive layouts and process entry sum results remain unsupported.
 
 ```sh
 target/debug/rable validate examples/sums/maybe.rb
@@ -580,7 +580,7 @@ The [shared-slice examples](examples/shared-slices) include forwarded same-owner
 
 ### Generic Option and Result as ordinary library types
 
-Explicit scalar-parameter generic sums make typed success/failure possible
+Explicit generic sums make typed success/failure possible
 without a special compiler-provided `Option` or `Result`:
 
 ```rust
@@ -610,10 +610,29 @@ target/debug/rable verify --json examples/result-library/negative/wrong_contract
 target/debug/rable build-object examples/result-library/main.rb --entry main -o out/result-library.o
 ```
 
-Generic sum parameters and instantiated payloads are currently scalar-only;
-nested owned aggregate layouts and recursively defined sums are outside this
-milestone. Verification checks concrete executable specializations, not a
-universal theorem over every possible generic type.
+Generic sums also admit bounded owned record and one-dimensional array payloads,
+including arrays of owned records. For example, `Option<Slot>`,
+`Result<Handle,bool>` and `Option<[Slot;CAP]>` preserve the concrete nominal
+type and immutable copy across private calls. Total flattened words including
+the tag are bounded to 32. Recursive sums, nested sums and references as
+payloads remain unsupported; generic **functions** and records still specialize
+only over scalar parameters. Verification checks concrete executable
+specializations, not a universal theorem over every possible generic type.
+
+The [owned result library](examples/owned-result-library) uses these ordinary
+sum declarations for a first-fit slot table. A pure allocation selection
+returns a typed handle or exhaustion error; a separate verified commit checks
+the current generation and preserves every other slot and the table tag.
+Lookup returns a typed slot snapshot or `None` for stale/invalid handles.
+A returned array snapshot is independent of later commits and releases. This
+is a bounded value model, not an allocator or raw memory interface.
+
+```sh
+target/debug/rable validate examples/owned-result-library/main.rb
+target/debug/rable validate examples/owned-result-library/wide.rb
+bash scripts/check-owned-result-library.sh target/debug/rable
+```
+
 
 ## Compiler boundaries
 
