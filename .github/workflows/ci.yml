@@ -121,6 +121,8 @@ jobs:
         run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
       - name: Validate pure shared-subslice parser, exact windows and negative contracts
         run: bash tests/integration/check-shared-subslice-parser.sh target/debug/rable
+      - name: Verify bounded pure byte range operations
+        run: bash tests/integration/check-pure-byte-ranges.sh target/debug/rable
       - name: Verify pure hexadecimal parsing and formatting
         run: bash tests/integration/check-pure-hex.sh target/debug/rable
       - name: Compare native buffer runtime and reference model
