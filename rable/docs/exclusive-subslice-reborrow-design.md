@@ -1,13 +1,6 @@
-# Proposed call-only exclusive subslice reborrow
+# Call-only exclusive subslice reborrow
 
-Status: design only (ordinary pure ownership). The checked shared
-subslice profile already lets a function delegate read-only work to a
-helper on a window of a received shared slice. Existing mutable slice
-parameters can be forwarded whole or mutated directly, but cannot
-delegate just a smaller mutable window. The next narrow feature is
-one call-scoped exclusive child of an already live exclusive dynamic
-slice parameter, with exact restoration of the parent descriptor
-and an exact frame outside the child's selected interval.
+Status: implemented (ordinary pure ownership). One call-scoped exclusive child of an already live exclusive dynamic slice parameter is checked by typed MIR, symbolic proof, independent reference and native lowering. The original parent descriptor is restored with an exact frame outside the selected interval. See the [executable window example](../examples/exclusive-subslices/).
 
 Do **not** make this profile a general lifetime solver, a source value
 for references, simultaneous same-parent disjoint mutable views,
