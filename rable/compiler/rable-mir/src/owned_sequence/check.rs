@@ -114,23 +114,42 @@ impl SequenceProgram {
         };
         Ok(written)
     }
-    fn check_exit(&self, exit: &Exit, metadata: &mut usize) -> R<()> {
+    fn conditional_dest(&self, owner: LocalId, dest: LocalId) -> R<ShapeId> {
+        let element = self.owner_shape(owner, true)?;
+        require(self.copy_shape(dest)? == element && !self.local(dest)?.mutable, Issue::WrongType)?;
+        Ok(element)
+    }
+    fn check_exit(&self, exit: &Exit, metadata: &mut usize) -> R<Option<LocalId>> {
         match exit {
-            Exit::Goto(_) => Ok(()),
+            Exit::Goto(_) => Ok(None),
             Exit::Branch {
                 condition,
                 then_block,
                 else_block,
             } => {
                 self.operand_type(condition, &Ty::Bool, metadata)?;
-                require(then_block != else_block, Issue::InvalidSuccessor)
+                require(then_block != else_block, Issue::InvalidSuccessor)?;
+                Ok(None)
+            }
+            Exit::TryPop { owner, dest, some_block, none_block } => {
+                self.conditional_dest(*owner, *dest)?;
+                require(some_block != none_block, Issue::InvalidSuccessor)?;
+                Ok(Some(*dest))
+            }
+            Exit::TryReplace { owner, index, value, dest, some_block, none_block } => {
+                let element = self.conditional_dest(*owner, *dest)?;
+                self.operand_type(index, &Ty::U64, metadata)?;
+                require(element == self.operand_shape(value, metadata)?, Issue::WrongType)?;
+                require(some_block != none_block, Issue::InvalidSuccessor)?;
+                Ok(Some(*dest))
             }
             Exit::Return(value) => {
                 let result = value
                     .as_ref()
                     .map(|o| self.operand_shape(o, metadata))
                     .transpose()?;
-                require(result == self.result, Issue::InvalidReturn)
+                require(result == self.result, Issue::InvalidReturn)?;
+                Ok(None)
             }
         }
     }
@@ -144,6 +163,8 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
+        Exit::TryPop { some_block, none_block, .. }
+        | Exit::TryReplace { some_block, none_block, .. } => [Some(some_block), Some(none_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -186,7 +207,11 @@ fn preflight(p: &SequenceProgram, metadata: &mut usize) -> Checked<(Vec<BlockId>
         }
         let at = |issue| diag(Some(block), None, issue);
         shape::charge(metadata, 1).map_err(at)?;
-        p.check_exit(&b.exit, metadata).map_err(at)?;
+        if let Some(dest) = p.check_exit(&b.exit, metadata).map_err(at)? {
+            // A conditional payload has one unique static producer, even
+            // if the Some edge never executes on an admitted path.
+            require(defs.insert(dest), Issue::DuplicateInitialization).map_err(at)?;
+        }
         for next in successors(&b.exit).into_iter().flatten() {
             if next >= n {
                 return Err(at(Issue::InvalidSuccessor));
@@ -348,20 +373,40 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
                 .map_err(at)?;
         }
         let at = |issue| diag(Some(block), None, issue);
-        match &b.exit {
-            Exit::Goto(_) => (),
-            Exit::Branch { condition, .. } => flow.read(condition).map_err(at)?,
+        let payload = match &b.exit {
+            Exit::Goto(_) => None,
+            Exit::Branch { condition, .. } => {
+                flow.read(condition).map_err(at)?;
+                None
+            }
+            Exit::TryPop { owner, dest, some_block, .. } => {
+                flow.owner(*owner).map_err(at)?;
+                require(!flow.values.contains(dest), Issue::DuplicateInitialization).map_err(at)?;
+                Some((*some_block, *dest))
+            }
+            Exit::TryReplace { owner, index, value, dest, some_block, .. } => {
+                flow.owner(*owner).map_err(at)?;
+                flow.read(index).map_err(at)?;
+                flow.read(value).map_err(at)?;
+                require(!flow.values.contains(dest), Issue::DuplicateInitialization).map_err(at)?;
+                Some((*some_block, *dest))
+            }
             Exit::Return(value) => {
                 if let Some(o) = value {
                     flow.read(o).map_err(at)?;
                 }
                 require(flow.owners.is_empty(), Issue::OutstandingOwner).map_err(at)?;
+                None
             }
-        }
+        };
         for next in successors(&b.exit).into_iter().flatten() {
+            let mut outgoing = flow.clone();
+            if let Some((some_block, dest)) = payload && some_block == next {
+                outgoing.values.insert(dest);
+            }
             match &mut incoming[next] {
-                Some(prev) => prev.merge(flow.clone()).map_err(at)?,
-                empty @ None => *empty = Some(flow.clone()),
+                Some(prev) => prev.merge(outgoing).map_err(at)?,
+                empty @ None => *empty = Some(outgoing),
             }
         }
     }

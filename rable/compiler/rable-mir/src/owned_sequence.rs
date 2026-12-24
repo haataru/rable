@@ -105,6 +105,23 @@ pub enum Exit {
         then_block: BlockId,
         else_block: BlockId,
     },
+    /// Some initializes exactly one fresh copy slot; None leaves it vacant.
+    TryPop {
+        owner: LocalId,
+        dest: LocalId,
+        some_block: BlockId,
+        none_block: BlockId,
+    },
+    /// Select only an initialized element; Some returns its old copy and
+    /// installs value, None leaves the owner and destination unchanged.
+    TryReplace {
+        owner: LocalId,
+        index: Operand,
+        value: Operand,
+        dest: LocalId,
+        some_block: BlockId,
+        none_block: BlockId,
+    },
     Return(Option<Operand>),
 }
 

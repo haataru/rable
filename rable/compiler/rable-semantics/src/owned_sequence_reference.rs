@@ -596,6 +596,11 @@ impl Model<'_> {
 
     fn execute(&mut self) -> Progress<Option<ir::Value>> {
         let program = self.program;
+        // Staged interface: no ordinary result if any conditional
+        // sequence operation remains unsupported, even in a dead block.
+        if program.blocks.iter().any(|b| matches!(b.exit, ir::Exit::TryPop { .. } | ir::Exit::TryReplace { .. })) {
+            return incomplete(Incomplete::OutsideProfile);
+        }
         let mut block = program.entry;
         loop {
             self.work()?;
@@ -620,6 +625,9 @@ impl Model<'_> {
                     } else {
                         *else_block
                     }
+                }
+                ir::Exit::TryPop { .. } | ir::Exit::TryReplace { .. } => {
+                    return incomplete(Incomplete::OutsideProfile);
                 }
                 ir::Exit::Return(value) => {
                     let typed = value
