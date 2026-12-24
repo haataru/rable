@@ -583,11 +583,11 @@ impl<'s> Parser<'s, '_> {
             p.budget()?;
             let start = p.start();
             let mut left = p.prefix()?;
-            while let Some((prec, op)) = infix(p.peek().text) {
+            while let Some((prec, op, tokens)) = p.infix() {
                 if prec < min_prec {
                     break;
                 }
-                p.i += 1;
+                p.i += tokens;
                 let right = p.binary(prec + 1)?;
                 left = Expr {
                     kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
@@ -597,10 +597,34 @@ impl<'s> Parser<'s, '_> {
             Ok(left)
         })
     }
+    // Keep individual angle tokens available to the type parser. A shift
+    // consumes two adjacent angle tokens only in an infix expression slot.
+    fn infix(&self) -> Option<(u8, BinOp, usize)> {
+        let t = self.peek();
+        if matches!(t.text, "<" | ">")
+            && let Some(next) = self.tokens.get(self.i + 1)
+            && next.text == t.text
+            && t.span.end == next.span.start
+        {
+            return Some((
+                8,
+                if t.text == "<" {
+                    BinOp::Shl
+                } else {
+                    BinOp::Shr
+                },
+                2,
+            ));
+        }
+        infix(t.text).map(|(prec, op)| (prec, op, 1))
+    }
+
     fn prefix(&mut self) -> P<Expr> {
         let start = self.start();
         let kind = if self.eat("!") {
             ExprKind::Unary(UnOp::Not, Box::new(self.nested(Self::prefix)?))
+        } else if self.eat("~") {
+            ExprKind::Unary(UnOp::BitNot, Box::new(self.nested(Self::prefix)?))
         } else if self.eat("-") {
             ExprKind::Unary(UnOp::Neg, Box::new(self.nested(Self::prefix)?))
         } else if self.eat("*") {
@@ -858,11 +882,14 @@ fn infix(t: &str) -> Option<(u8, BinOp)> {
         "<=" => (4, Le),
         ">" => (4, Gt),
         ">=" => (4, Ge),
-        "+" => (5, Add),
-        "-" => (5, Sub),
-        "*" => (6, Mul),
-        "/" => (6, Div),
-        "%" => (6, Rem),
+        "|" => (5, BitOr),
+        "^" => (6, BitXor),
+        "&" => (7, BitAnd),
+        "+" => (9, Add),
+        "-" => (9, Sub),
+        "*" => (10, Mul),
+        "/" => (10, Div),
+        "%" => (10, Rem),
         _ => return None,
     })
 }

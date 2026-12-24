@@ -61,7 +61,7 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
         {
             i += 2;
             Kind::Symbol
-        } else if b"()[]{}<>#;:,.+-*/%!&=".contains(&c) {
+        } else if b"()[]{}<>#;:,.+-*/%!&|^~=".contains(&c) {
             i += 1;
             Kind::Symbol
         } else {
