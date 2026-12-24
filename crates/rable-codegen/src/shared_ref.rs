@@ -1,4 +1,4 @@
-//! Native reference ABI boundary. Only fixed-array references and bounded shared slices can
+//! Native reference ABI boundary. Only fixed-array references and bounded slices can
 //! cross a private call. This is separate from the verifier's logical snapshot
 //! representation: it prevents raw pointer values from becoming source values.
 use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
@@ -14,13 +14,16 @@ enum Use {
 type Node<'a> = (&'a Expr, Use, bool);
 
 fn is_reference(ty: &Ty) -> bool {
-    ty.borrowed_array().is_some() || ty.shared_slice().is_some()
+    ty.borrowed_array().is_some() || ty.borrowed_slice().is_some()
 }
 
-fn slice_owner(reference: &Ty, owner: &Ty) -> bool {
+fn slice_owner(reference: &Ty, owner: &rable_mir::Local) -> bool {
     reference
-        .shared_slice()
-        .is_some_and(|element| matches!(owner,Ty::Array(t,n) if t.as_ref()==element && *n<=256))
+        .borrowed_slice()
+        .is_some_and(|(element, exclusive)| {
+            matches!(&owner.ty,Ty::Array(t,n) if t.as_ref()==element && *n<=256)
+                && (!exclusive || owner.mutable)
+        })
 }
 
 fn array_matches(reference: &Ty, array: &Ty) -> bool {
@@ -83,18 +86,30 @@ pub(super) fn validate(p: &Program) -> Result<(), String> {
                     Statement::Assign { place, value } => {
                         match place {
                             Place::DerefIndex { local, index } => {
-                                let (element, _, exclusive) = f
+                                let parameter = f
                                     .locals
                                     .get(*local)
-                                    .and_then(|l| l.ty.borrowed_array())
-                                    .ok_or(
-                                        "native reference store must target an array reference",
-                                    )?;
+                                    .ok_or("invalid native reference store local")?;
+                                let (element, exclusive, valid_index) = if let Some((
+                                    element,
+                                    _,
+                                    exclusive,
+                                )) =
+                                    parameter.ty.borrowed_array()
+                                {
+                                    (element, exclusive, matches!(index.ty, Ty::I64 | Ty::U64))
+                                } else if let Some((element, exclusive)) =
+                                    parameter.ty.borrowed_slice()
+                                {
+                                    (element, exclusive, index.ty == Ty::U64)
+                                } else {
+                                    return Err("native reference store must target an array or slice reference".into());
+                                };
                                 if !exclusive
                                     || !f.params.contains(local)
-                                    || f.locals[*local].mutable
+                                    || parameter.mutable
                                     || &value.ty != element
-                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                    || !valid_index
                                 {
                                     return Err("native reference store requires an exact exclusive parameter and typed cell".into());
                                 }
@@ -142,8 +157,8 @@ pub(super) fn validate_aliases(f: &Function, args: &[Expr]) -> Result<(), String
         let Ty::Ref { .. } = arg.ty else { continue };
         let mode = if let Some((_, _, mode)) = arg.ty.borrowed_array() {
             mode
-        } else if arg.ty.shared_slice().is_some() {
-            false
+        } else if let Some((_, mode)) = arg.ty.borrowed_slice() {
+            mode
         } else {
             return Err("unsupported native argument reference".into());
         };
@@ -157,11 +172,7 @@ pub(super) fn validate_aliases(f: &Function, args: &[Expr]) -> Result<(), String
             }
             ExprKind::BorrowSlice { local, start, len } => {
                 let owner = f.locals.get(*local).ok_or("invalid native slice owner")?;
-                if mode
-                    || !slice_owner(&arg.ty, &owner.ty)
-                    || start.ty != Ty::U64
-                    || len.ty != Ty::U64
-                {
+                if !slice_owner(&arg.ty, owner) || start.ty != Ty::U64 || len.ty != Ty::U64 {
                     return Err("invalid native slice owner or extent type".into());
                 }
                 *local
@@ -211,7 +222,7 @@ fn validate_node<'a>(
             }
             (E::BorrowSlice { local, start, len }, Use::Call) if !spec => {
                 let owner = f.locals.get(*local).ok_or("invalid native slice owner")?;
-                if !slice_owner(&e.ty, &owner.ty) || start.ty != Ty::U64 || len.ty != Ty::U64 {
+                if !slice_owner(&e.ty, owner) || start.ty != Ty::U64 || len.ty != Ty::U64 {
                     return Err(
                         "native slice borrow requires exact owned array and u64 extent".into(),
                     );
@@ -233,7 +244,7 @@ fn validate_node<'a>(
     }
     if let Ty::Slice(element) = &e.ty
         && (!matches!(usage, Use::SliceBase)
-            || !matches!(&e.kind, E::Deref(x) if x.ty.shared_slice()==Some(element.as_ref())))
+            || !matches!(&e.kind, E::Deref(x) if x.ty.borrowed_slice().is_some_and(|(e,_)|e==element.as_ref())))
     {
         return Err(
             "native unsized slice is only admissible as exact dereferenced Index or Len base"
@@ -254,7 +265,7 @@ fn validate_node<'a>(
         }
         E::Deref(x) => {
             if !array_matches(&x.ty, &e.ty)
-                && !matches!(&e.ty,Ty::Slice(element) if x.ty.shared_slice()==Some(element.as_ref()))
+                && !matches!(&e.ty,Ty::Slice(element) if x.ty.borrowed_slice().is_some_and(|(e,_)|e==element.as_ref()))
             {
                 return Err("native dereference requires exact array reference type".into());
             }

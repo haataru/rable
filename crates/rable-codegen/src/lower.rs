@@ -19,7 +19,7 @@ enum Location {
     Record(StackSlot, usize),
     Sum(StackSlot, usize),
     BorrowedArray(Variable, usize),
-    SharedSlice(Variable, Variable),
+    BorrowedSlice(Variable, Variable),
 }
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
@@ -56,13 +56,13 @@ pub(super) fn function(
                 b.declare_var(v, I64);
                 Location::Scalar(v)
             }
-            t if t.shared_slice().is_some() && f.params.contains(&i) && !l.mutable => {
+            t if t.borrowed_slice().is_some() && f.params.contains(&i) && !l.mutable => {
                 let ptr = Variable::from_u32(u32::try_from(i).map_err(|_| "too many locals")?);
                 let len_id = f.locals.len().checked_add(i).ok_or("too many locals")?;
                 let len = Variable::from_u32(u32::try_from(len_id).map_err(|_| "too many locals")?);
                 b.declare_var(ptr, I64);
                 b.declare_var(len, I64);
-                Location::SharedSlice(ptr, len)
+                Location::BorrowedSlice(ptr, len)
             }
             t if t.borrowed_array().is_some() && f.params.contains(&i) && !l.mutable => {
                 let (_, len, _) = t
@@ -158,7 +158,7 @@ pub(super) fn function(
             Some(Location::Scalar(var) | Location::BorrowedArray(var, _)) => {
                 b.def_var(*var, words.next().ok_or("missing native scalar parameter")?);
             }
-            Some(Location::SharedSlice(ptr, len)) => {
+            Some(Location::BorrowedSlice(ptr, len)) => {
                 b.def_var(*ptr, words.next().ok_or("missing native slice pointer")?);
                 b.def_var(*len, words.next().ok_or("missing native slice length")?);
             }
@@ -232,7 +232,7 @@ pub(super) fn function(
                                 }
                                 values.extend(cells);
                             }
-                            t if t.shared_slice().is_some() => {
+                            t if t.borrowed_slice().is_some() => {
                                 let (ptr, len) = s.slice_arg(e)?;
                                 values.extend([ptr, len]);
                             }
@@ -484,7 +484,7 @@ impl State<'_, '_> {
                     return Err("assignment type mismatch".into());
                 }
                 match self.loc(*n)? {
-                    Location::BorrowedArray(..) | Location::SharedSlice(..) => {
+                    Location::BorrowedArray(..) | Location::BorrowedSlice(..) => {
                         return Err("native reference local cannot be assigned".into());
                     }
                     Location::Scalar(var) => {
@@ -503,21 +503,37 @@ impl State<'_, '_> {
                 self.initialized[*n] = true;
             }
             Place::DerefIndex { local, index } => {
-                let (element, len, exclusive) = self
-                    .ty(*local)?
-                    .borrowed_array()
-                    .ok_or("native reference store expects array reference")?;
-                if !exclusive || &value.ty != element {
-                    return Err("native reference store requires exact exclusive parameter".into());
-                }
                 let reference = Expr {
                     ty: self.ty(*local)?.clone(),
                     kind: ExprKind::Local(*local),
                 };
-                let base = self.reference_param(&reference, *local, len)?;
-                let v = self.value(value)?;
-                let p = self.index_address(base, len, index)?;
-                self.b.ins().store(MemFlags::new(), v, p, 0);
+                if let Some((element, len, exclusive)) = reference.ty.borrowed_array() {
+                    if !exclusive || &value.ty != element {
+                        return Err(
+                            "native reference store requires exact exclusive array parameter"
+                                .into(),
+                        );
+                    }
+                    let base = self.reference_param(&reference, *local, len)?;
+                    let v = self.value(value)?;
+                    let p = self.index_address(base, len, index)?;
+                    self.b.ins().store(MemFlags::new(), v, p, 0);
+                } else if let Some((element, exclusive)) = reference.ty.borrowed_slice() {
+                    if !exclusive || &value.ty != element || index.ty != Ty::U64 {
+                        return Err("native slice store requires exact exclusive slice parameter and u64 index".into());
+                    }
+                    let base = Expr {
+                        ty: Ty::Slice(Box::new(element.clone())),
+                        kind: ExprKind::Deref(Box::new(reference)),
+                    };
+                    let v = self.value(value)?;
+                    let p = self.slice_index_address(&base, index)?;
+                    self.b.ins().store(MemFlags::new(), v, p, 0);
+                } else {
+                    return Err(
+                        "native reference store must target array or slice reference".into(),
+                    );
+                }
             }
             Place::Index { local, index } => {
                 self.read(*local)?;
@@ -626,8 +642,8 @@ impl State<'_, '_> {
     }
 
     fn slice_arg(&mut self, e: &Expr) -> R<(Value, Value)> {
-        let element =
-            e.ty.shared_slice()
+        let (element, exclusive) =
+            e.ty.borrowed_slice()
                 .ok_or("unsupported native slice argument")?;
         match &e.kind {
             ExprKind::BorrowSlice { local, start, len } => {
@@ -635,7 +651,12 @@ impl State<'_, '_> {
                     return Err("native slice owner not array".into());
                 };
                 let n = *n;
-                if elem.as_ref() != element || n > 256 || start.ty != Ty::U64 || len.ty != Ty::U64 {
+                if elem.as_ref() != element
+                    || n > 256
+                    || start.ty != Ty::U64
+                    || len.ty != Ty::U64
+                    || (exclusive && !self.f.locals[*local].mutable)
+                {
                     return Err("native slice requires exact bounded array and u64 extent".into());
                 }
                 self.read(*local)?;
@@ -679,15 +700,15 @@ impl State<'_, '_> {
     }
 
     fn slice_param(&mut self, e: &Expr, n: usize) -> R<(Value, Value)> {
-        if e.ty.shared_slice().is_none()
+        if e.ty.borrowed_slice().is_none()
             || !self.f.params.contains(&n)
             || self.ty(n)? != &e.ty
             || self.f.locals[n].mutable
         {
-            return Err("native slice operand is not an exact shared parameter".into());
+            return Err("native slice operand is not an exact reference parameter".into());
         }
         self.read(n)?;
-        let Location::SharedSlice(ptr, len) = self.loc(n)? else {
+        let Location::BorrowedSlice(ptr, len) = self.loc(n)? else {
             return Err("missing native slice parameter storage".into());
         };
         Ok((self.b.use_var(ptr), self.b.use_var(len)))
@@ -697,13 +718,34 @@ impl State<'_, '_> {
         let ExprKind::Deref(reference) = &e.kind else {
             return Err("native slice dereference expected".into());
         };
-        if !matches!(&e.ty, Ty::Slice(elem) if reference.ty.shared_slice()==Some(elem.as_ref())) {
+        if !matches!(&e.ty, Ty::Slice(elem) if reference.ty.borrowed_slice().is_some_and(|(e,_)|e==elem.as_ref()))
+        {
             return Err("native slice dereference type mismatch".into());
         }
         let ExprKind::Local(n) = reference.kind else {
             return Err("native slice requires runtime parameter".into());
         };
         self.slice_param(reference, n)
+    }
+
+    /// Compute the same relative guard for reads and exclusive writes. Only
+    /// the exact same slice expression/length and index admits elision.
+    fn slice_index_address(&mut self, base: &Expr, i: &Expr) -> R<Value> {
+        if i.ty != Ty::U64 {
+            return Err("native slice index must be u64".into());
+        }
+        let admitted = self
+            .facts
+            .iter()
+            .any(|(k, p)| *k == CheckKind::Bounds && slice_bounds(p, base, i));
+        let (ptr, len) = self.deref_slice(base)?;
+        let index = self.value(i)?;
+        if !admitted {
+            let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            self.b.ins().trapz(ok, TRAP);
+        }
+        let offset = self.b.ins().ishl_imm(index, 3);
+        Ok(self.b.ins().iadd(ptr, offset))
     }
 
     fn aggregate(&mut self, e: &Expr) -> R<Vec<Value>> {
@@ -967,18 +1009,7 @@ impl State<'_, '_> {
                 {
                     return Err("ill-typed native slice index".into());
                 }
-                let admitted = self
-                    .facts
-                    .iter()
-                    .any(|(k, p)| *k == CheckKind::Bounds && slice_bounds(p, base, i));
-                let (ptr, len) = self.deref_slice(base)?;
-                let index = self.value(i)?;
-                if !admitted {
-                    let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, index, len);
-                    self.b.ins().trapz(ok, TRAP);
-                }
-                let offset = self.b.ins().ishl_imm(index, 3);
-                let addr = self.b.ins().iadd(ptr, offset);
+                let addr = self.slice_index_address(base, i)?;
                 Ok(self.b.ins().load(I64, MemFlags::new(), addr, 0))
             }
             E::Index(base, i) => {
