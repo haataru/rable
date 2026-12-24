@@ -50,3 +50,4 @@ jobs:
           bash formal/lean/check-sums.sh
           bash formal/lean/check-generic-records.sh
           bash formal/lean/check-freestanding-model.sh
+          bash formal/lean/check-generic-functions.sh
