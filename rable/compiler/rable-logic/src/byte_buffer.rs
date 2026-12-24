@@ -343,6 +343,55 @@ impl Path {
         Ok(())
     }
 
+    /// Conservative byte traffic for variable-sized proof-state operations.
+    /// A prefix visit, temporary source copy, and possible destination Vec
+    /// relocation are charged before any operation executes.
+    fn byte_work(&self, op: &Op) -> Result<usize, ByteBufferError> {
+        match *op {
+            Op::Utf8Valid { owner, .. } | Op::IntoText { owner } => {
+                Ok(self.buffer(owner)?.bytes.len())
+            }
+            Op::AppendOwner { dst, src, .. } => {
+                if dst == src {
+                    return Err(self.invalid());
+                }
+                let destination = self.buffer(dst)?;
+                let source = self.buffer(src)?;
+                if destination.kind != source.kind {
+                    return Err(self.invalid());
+                }
+                let total = destination
+                    .bytes
+                    .len()
+                    .checked_add(source.bytes.len())
+                    .ok_or(ByteBufferError::ResourceLimit)?;
+                let text = destination.kind == BufferKind::Text;
+                // The initial text-prefix checks are performed for all outcomes.
+                let mut cost = if text { total } else { 0 };
+                if !source.bytes.is_empty() && total <= MAX_CAPACITY as usize {
+                    cost = cost
+                        .checked_add(source.bytes.len())
+                        .and_then(|n| n.checked_add(total))
+                        .ok_or(ByteBufferError::ResourceLimit)?;
+                    if text {
+                        cost = cost
+                            .checked_add(total)
+                            .ok_or(ByteBufferError::ResourceLimit)?;
+                    }
+                    if total as u64 > destination.capacity {
+                        for b in self.buffers.values() {
+                            cost = cost
+                                .checked_add(b.bytes.len())
+                                .ok_or(ByteBufferError::ResourceLimit)?;
+                        }
+                    }
+                }
+                Ok(cost)
+            }
+            _ => Ok(0),
+        }
+    }
+
     /// Take one normal operation and return each other modeled ordinary
     /// outcome. Check the remaining branch budget before cloning states.
     /// Drop's abnormal host failure cannot return; only its ordinary
@@ -484,12 +533,74 @@ impl Path {
                 self.require_kind(owner, BufferKind::Text)?;
                 self.buffer_mut(owner)?.kind = BufferKind::Bytes;
             }
-            // Staging guard: no proof token before exact append transition.
-            Op::AppendOwner { .. } => {
-                return Err(ByteBufferError::UnsupportedOperation {
-                    block: self.block,
-                    op: self.op,
-                });
+            Op::AppendOwner { dst, src, success } => {
+                if dst == src {
+                    return Err(self.invalid());
+                }
+                let destination = self.buffer(dst)?;
+                let source = self.buffer(src)?;
+                if destination.kind != source.kind {
+                    return Err(self.invalid());
+                }
+                let kind = destination.kind;
+                let cap = destination.capacity;
+                let total = destination
+                    .bytes
+                    .len()
+                    .checked_add(source.bytes.len())
+                    .ok_or(ByteBufferError::ResourceLimit)?;
+                if kind == BufferKind::Text {
+                    // Strengthen the existing invariant at this new trust
+                    // boundary. A valid Unicode scalar stream may be joined
+                    // only to a second complete valid stream.
+                    for (owner, bytes) in [(dst, &destination.bytes), (src, &source.bytes)] {
+                        if !crate::byte_utf8::valid_utf8(bytes) {
+                            return Err(ByteBufferError::InvalidUtf8 {
+                                owner,
+                                block: self.block,
+                                op: self.op,
+                            });
+                        }
+                    }
+                }
+                if total > MAX_CAPACITY as usize {
+                    self.write(success, Operand::Bool(false))?;
+                } else if source.bytes.is_empty() {
+                    self.write(success, Operand::Bool(true))?;
+                } else {
+                    let grow = (total as u64) > cap;
+                    // Fork only when exact growth is needed. The denied
+                    // path preserves every byte, capacity, kind, identity,
+                    // source owner and unaffected peer of the pre-state.
+                    let alternate = if grow {
+                        if extra_budget == 0 {
+                            return Err(ByteBufferError::ResourceLimit);
+                        }
+                        let mut denied = self.clone();
+                        denied.write(success, Operand::Bool(false))?;
+                        Some(denied)
+                    } else {
+                        None
+                    };
+                    let appended = source.bytes.clone();
+                    let destination = self.buffer_mut(dst)?;
+                    if grow {
+                        destination.capacity = total as u64;
+                    }
+                    destination.bytes.extend_from_slice(&appended);
+                    if kind == BufferKind::Text && !crate::byte_utf8::valid_utf8(&destination.bytes)
+                    {
+                        return Err(ByteBufferError::InvalidUtf8 {
+                            owner: dst,
+                            block: self.block,
+                            op: self.op,
+                        });
+                    }
+                    self.write(success, Operand::Bool(true))?;
+                    if let Some(denied) = alternate {
+                        return Ok(vec![denied]);
+                    }
+                }
             }
             Op::Utf8Valid { owner, dest } => {
                 self.require_kind(owner, BufferKind::Bytes)?;
@@ -567,19 +678,12 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for (id, block) in function.blocks.iter().enumerate() {
+    for block in &function.blocks {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
-        }
-        if let Some(op) = block
-            .ops
-            .iter()
-            .position(|op| matches!(op, Op::AppendOwner { .. }))
-        {
-            return Err(UnsupportedOperation { block: id, op });
         }
     }
     if allowed_returns.is_empty()
@@ -627,16 +731,11 @@ fn verify_profile(
             steps += 1;
             let block = &function.blocks[path.block];
             if let Some(op) = block.ops.get(path.op) {
-                // Charge the complete initialized prefix before scanning it:
-                // the new linear-time observation cannot turn the existing
-                // path-step budget into an unbounded byte traversal budget.
-                if let Op::Utf8Valid { owner, .. } | Op::IntoText { owner } = *op {
-                    steps = steps
-                        .checked_add(path.buffer(owner)?.bytes.len())
-                        .ok_or(ResourceLimit)?;
-                    if steps > MAX_PATH_STEPS {
-                        return Err(ResourceLimit);
-                    }
+                steps = steps
+                    .checked_add(path.byte_work(op)?)
+                    .ok_or(ResourceLimit)?;
+                if steps > MAX_PATH_STEPS {
+                    return Err(ResourceLimit);
                 }
                 let other = path.apply(op, MAX_STATES - states)?;
                 path.op += 1;
