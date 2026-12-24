@@ -35,7 +35,7 @@ struct Loader {
     units: Vec<ModuleUnit>,
 }
 
-pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
+fn load_sources(path: &Path) -> Result<Loader, FrontEndFailure> {
     let name = path.file_name().ok_or_else(|| {
         FrontEndFailure::message_at("source", path, "expected a file path".into())
     })?;
@@ -54,6 +54,11 @@ pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
         units: Vec::new(),
     };
     loader.file(Vec::new(), &root.join(name), path, None)?;
+    Ok(loader)
+}
+
+pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
+    let loader = load_sources(path)?;
     let ast = rable_mir::resolve_modules(&loader.units)
         .map_err(|e| FrontEndFailure::diagnostics("module", &loader.sources.files, e))?;
     rable_mir::lower(&ast)
