@@ -291,3 +291,19 @@ A verified total internal procedure may declare `-> ()` or omit its return type;
 ```sh
 rable validate examples/exclusive-refs/unit_procedure.rb
 ```
+
+
+## Shared dynamic-slice helper parameters
+
+Declare an immutable `&[T]` scalar slice parameter and read its selected referent via `(*r)[i]` or `(*r).len()`. The `old(*r)` entry snapshot is available as an index or length base in postconditions. A valid shared lexical range, explicit direct `&data[start..end]`, or forwarded shared slice parameter is accepted. There is no implicit fixed-array coercion. No slice-valued copy, return, mutable slice parameter or external pointer ABI is supported.
+
+The internal ABI is pointer plus captured length, two words against the existing signature cap. The backing owner has length up to 256, but the currently supported logical slice profile is at most 64 elements, checked at creation/use by the verifier. Native code uses the checked extent and relative bound before accessing the backing storage. Range and cap violations reject verification; a backing-array bound alone cannot establish a relative slice index. Wrong element types, escapes, reborrowing, mutation through shared slices and later nested effects conflicting with earlier shared argument reservations are rejected.
+
+```sh
+rable validate examples/shared-slices/forward_alias.rb
+rable validate examples/shared-slices/exact_cap.rb
+rable verify --json examples/shared-slices/negative/relative_bounds.rb
+rable build-object examples/shared-slices/freestanding/entry.rb --entry boot_value -o out/shared-slice.o
+```
+
+A replayed false contract or bounds violation can include `r.len` and active cells such as `r[0]` as exact input values. The proof-resource cap and immutable internal pointer/length boundary are limitations of this experimental implementation; no general dynamic external ABI or independently certified linear proof for all such queries is implied.
