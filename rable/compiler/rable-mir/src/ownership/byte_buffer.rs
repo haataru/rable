@@ -74,6 +74,15 @@ pub enum Op {
         byte: Operand,
         success: LocalId,
     },
+    /// Append the entire initialized prefix of a distinct same-kind source.
+    /// Both owners retain their identities. Checked length <= 1 MiB;
+    /// enough capacity succeeds deterministically, otherwise exact growth
+    /// either succeeds or returns false with both owners unchanged.
+    AppendOwner {
+        dst: LocalId,
+        src: LocalId,
+        success: LocalId,
+    },
     Len {
         owner: LocalId,
         dest: LocalId,
@@ -148,6 +157,7 @@ pub enum Issue {
     InvalidSuccessor,
     UninitializedScalar,
     AliasedReadOutputs,
+    AliasedOwners,
     IoOperationCount,
     IoCycle,
 }
@@ -246,6 +256,15 @@ impl BufferFunction {
                 self.expect_local(owner, LocalType::Owner)?;
                 self.expect_operand(byte, LocalType::U8)?;
                 self.expect_local(success, LocalType::Bool)
+            }
+            Op::AppendOwner { dst, src, success } => {
+                self.expect_local(dst, LocalType::Owner)?;
+                self.expect_local(src, LocalType::Owner)?;
+                self.expect_local(success, LocalType::Bool)?;
+                if dst == src {
+                    return Err(Issue::AliasedOwners);
+                }
+                Ok(())
             }
             Op::Len { owner, dest } => {
                 self.expect_local(owner, LocalType::Owner)?;
@@ -367,6 +386,16 @@ impl Flow<'_> {
                 self.read(byte)?;
                 self.access(owner, Access::Exclusive)?;
                 self.require_kind(owner, OwnerKind::Bytes)?;
+                self.scalars.insert(success);
+            }
+            Op::AppendOwner { dst, src, success } => {
+                self.access(dst, Access::Exclusive)?;
+                self.access(src, Access::Shared)?;
+                // Static types already rule out aliasing the same physical
+                // owner ID. A successful or failed append preserves kinds.
+                if self.kinds.get(&dst) != self.kinds.get(&src) {
+                    return Err(Issue::WrongOwnerKind);
+                }
                 self.scalars.insert(success);
             }
             Op::Len { owner, dest } => {

@@ -326,6 +326,16 @@ impl Builder {
                     capacity: self.scalar(capacity, LocalType::U64)?,
                     success: dest.id,
                 },
+                ("vec_try_extend", [dst, src], LocalType::Bool) => Op::AppendOwner {
+                    dst: self.owner(dst, Some(true), OwnerKind::Bytes)?,
+                    src: self.owner(src, Some(false), OwnerKind::Bytes)?,
+                    success: dest.id,
+                },
+                ("string_try_append", [dst, src], LocalType::Bool) => Op::AppendOwner {
+                    dst: self.owner(dst, Some(true), OwnerKind::Text)?,
+                    src: self.owner(src, Some(false), OwnerKind::Text)?,
+                    success: dest.id,
+                },
                 ("vec_try_push", [owner, byte], LocalType::Bool) => Op::Push {
                     owner: self.owner(owner, Some(true), OwnerKind::Bytes)?,
                     byte: self.scalar(byte, LocalType::U8)?,
@@ -796,6 +806,7 @@ fn lower(
             Op::Empty { .. }
             | Op::ReserveTo { .. }
             | Op::Push { .. }
+            | Op::AppendOwner { .. }
             | Op::Len { .. }
             | Op::IntoText { .. }
             | Op::IntoBytes { .. }

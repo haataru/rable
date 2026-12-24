@@ -484,6 +484,13 @@ impl Path {
                 self.require_kind(owner, BufferKind::Text)?;
                 self.buffer_mut(owner)?.kind = BufferKind::Bytes;
             }
+            // Staging guard: no proof token before exact append transition.
+            Op::AppendOwner { .. } => {
+                return Err(ByteBufferError::UnsupportedOperation {
+                    block: self.block,
+                    op: self.op,
+                });
+            }
             Op::Utf8Valid { owner, dest } => {
                 self.require_kind(owner, BufferKind::Bytes)?;
                 let valid = crate::byte_utf8::valid_utf8(&self.buffer(owner)?.bytes);
@@ -560,12 +567,19 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for block in &function.blocks {
+    for (id, block) in function.blocks.iter().enumerate() {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
+        }
+        if let Some(op) = block
+            .ops
+            .iter()
+            .position(|op| matches!(op, Op::AppendOwner { .. }))
+        {
+            return Err(UnsupportedOperation { block: id, op });
         }
     }
     if allowed_returns.is_empty()
