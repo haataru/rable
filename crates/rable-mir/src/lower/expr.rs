@@ -93,6 +93,19 @@ impl Builder<'_> {
         });
         self.local(id)
     }
+    /// Complete a by-value evaluation before lowering the next source
+    /// expression, which may call a helper with exclusive reference effects.
+    /// Constants and immutable value locals already represent stable values;
+    /// everything else is snapshotted without deferring any reads.
+    pub(super) fn snapshot_value(&mut self, value: Expr) -> Expr {
+        match &value.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::EnumVariant(_) => {
+                value
+            }
+            ExprKind::Local(id) if !self.f.locals[*id].mutable => value,
+            _ => self.materialize(value),
+        }
+    }
     pub(super) fn checked_arith(&mut self, value: Expr, mode: Mode, span: Span) -> R<Expr> {
         if mode == Mode::Runtime {
             let predicate = Expr {
@@ -240,6 +253,11 @@ impl Builder<'_> {
                     ));
                 }
                 let l = self.expr(a, Some(&operand), mode)?;
+                let l = if mode == Mode::Runtime {
+                    self.snapshot_value(l)
+                } else {
+                    l
+                };
                 let r = self.expr(b, Some(&operand), mode)?;
                 if !arithmetic {
                     binary(*op, l, r, Ty::Bool)
@@ -303,11 +321,10 @@ impl Builder<'_> {
                         return Err(error(x.span, "arrays of enums are not supported"));
                     }
                     t = Some(v.ty.clone());
-                    // Aggregate elements can be copies of an exclusive
-                    // referent. Snapshot now, before the next element can
-                    // call a mutating helper; specs remain pure.
-                    let v = if mode == Mode::Runtime && matches!(v.ty, Ty::Array(..)) {
-                        self.materialize(v)
+                    // Complete each element's value before the next element
+                    // can call a mutating helper; specs remain pure.
+                    let v = if mode == Mode::Runtime {
+                        self.snapshot_value(v)
                     } else {
                         v
                     };

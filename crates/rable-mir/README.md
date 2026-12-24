@@ -23,8 +23,12 @@ function's contracts and its output is not authorization to omit a check.
   blocks for short-circuit evaluation. A loop in a `#[total]` function must
   declare an integer measure. Lowering does **not** prove the measure.
 * Ordinary subexpressions evaluate left-to-right. `&&` and `||` execute the
-  right operand only when necessary. Array store evaluates the RHS before the
-  target index. Assignments place resulting values into local IDs, not names.
+  right operand only when necessary. Earlier by-value operands and array
+  elements are completed before later potentially mutating expressions.
+  Array store snapshots the RHS before evaluating the target index. Direct
+  array-place reads load the indexed cell after evaluating its index, without
+  copying the whole owner. Assignments place resulting values into local IDs,
+  not names.
   This stage is **not SSA**. Downstream passes may translate to SSA.
 
 ## Numeric and specification semantics
@@ -87,10 +91,10 @@ actually prove termination and contracts before using those contracts.
 Function names occupy a separate namespace from locals. The call graph is a
 DAG: direct and indirect recursion are rejected even in unreachable branches.
 The process entrypoint `main`, unknown/external functions, and calls inside
-specifications are not supported. Only immutable shared fixed-array references
-may cross a call boundary; nested arrays and unit parameters are unsupported.
-No reference or unit results.
-An array parameter cannot be mutated or borrowed exclusively. A local array
+specifications are not supported. Shared and exclusive fixed-array references
+may cross internal call boundaries; nested arrays and unit parameters are unsupported.
+Unit results are supported for total internal procedures; no reference results.
+A by-value array parameter cannot be mutated or borrowed exclusively. A local array
 copy may be mutated independently, leaving the entry parameter unchanged.
 
 Each argument is evaluated and copied to a fresh local in source order before

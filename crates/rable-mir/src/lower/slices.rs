@@ -205,6 +205,7 @@ impl Builder<'_> {
         let (t, n) = self.slice_element(s)?;
         // Assignment follows ordinary indexing semantics: RHS first.
         let value = self.expr(value, Some(&t), Mode::Runtime)?;
+        let value = self.snapshot_value(value);
         let offset = self.checked_slice_offset(s, index, span, n)?;
         self.emit(Statement::Assign {
             place: Place::Index {

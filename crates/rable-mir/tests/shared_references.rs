@@ -112,7 +112,8 @@ fn shared_reference_shapes_and_abi_are_bounded() {
         "#[total] fn f(r:&[i64;2],mut x:i64)->i64{return x;}",
         "must be immutable",
     );
-    fail("#[total] fn f(r:&[i64;2]){}", "admissible callable result");
+    lower_src("#[total] fn f(r:&[i64;2]){}").unwrap();
+    fail("#[total] fn f(r:&[i64;2],x:()){}", "scalar");
     fail(
         "fn f(r:&[i64;2])->i64{return (*r)[0];}",
         "explicitly #[total]",

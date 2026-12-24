@@ -77,6 +77,9 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
 /// arguments. An aggregate result pointer is a private backend convention;
 /// no pointer is present in the returned MIR type or local.
 pub(super) fn result_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
+    if matches!(t, ast::Type::Unit) {
+        return Some(Ty::Unit);
+    }
     parameter_type(t, nominals)
         .map(|(ty, _)| ty)
         .filter(|ty| !matches!(ty, Ty::Ref { .. }))
@@ -143,7 +146,7 @@ impl Builder<'_> {
             return Err(error(span, "generic calls are not supported"));
         }
         let ret = result_type(&f.ret,self.nominals)
-            .ok_or_else(|| error(span, "callee result must be scalar integer, bool or enum, a flat record or sum, or one-dimensional scalar array of length <= 16"))?;
+            .ok_or_else(|| error(span, "callee result must be unit, scalar integer, bool or enum, a flat record or sum, or one-dimensional scalar array of length <= 16"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,

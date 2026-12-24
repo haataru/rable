@@ -98,14 +98,9 @@ impl Builder<'_> {
                     };
                     // Assignment evaluates the RHS before the index expression.
                     let v = self.expr(value, Some(&elem), Mode::Runtime)?;
-                    // A nested-array element RHS can copy a mutable
-                    // referent. The subsequent index expression must not
-                    // retroactively change that earlier copy.
-                    let v = if matches!(v.ty, Ty::Array(..)) {
-                        self.materialize(v)
-                    } else {
-                        v
-                    };
+                    // The index expression can call a mutating helper.
+                    // Complete the RHS evaluation before looking up the place.
+                    let v = self.snapshot_value(v);
                     let i = self.expr(index, None, Mode::Runtime)?;
                     if !index_type(&i.ty) {
                         return Err(error(index.span, "array index must be i64 or u64"));

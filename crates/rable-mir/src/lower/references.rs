@@ -193,8 +193,8 @@ impl Builder<'_> {
         self.transient_access(id, true, span)?;
         let elem = elem.clone();
         let value = self.expr(value, Some(&elem), Mode::Runtime)?;
-        // Evaluate RHS before index. It can contain an independent nested
-        // mutating call; the original referent remains owned and initialized.
+        // Finish the RHS value before any mutating call in the index.
+        let value = self.snapshot_value(value);
         let i = self.expr(index, None, Mode::Runtime)?;
         if !index_type(&i.ty) {
             return Err(error(index.span, "array index must be i64 or u64"));
