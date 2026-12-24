@@ -102,3 +102,33 @@ rable validate examples/casts/signed_widen.rb
 rable verify --json examples/casts/negative/negative_to_unsigned.rb
 rable verify --json examples/casts/negative/u64_max_to_signed.rb
 ```
+
+## Checking independent linear contradiction certificates
+
+The linear-certification interface is independent of the dependent-term proof language. Its four commands return 0 on complete success, 1 on invalid/unsupported/inconclusive input or I/O failure, and 2 on invalid usage:
+
+- `rable certify-linear FILE.rb [--emit-certificates OUTPUT.json]` performs ordinary verification and then independently certifies every completed UNSAT query in the verifier's actual trace. No output file is created unless certification succeeds in full. The optional JSON artifact uses no-clobber publication.
+- `rable build-linear FILE.rb [-o OUTPUT]` admits native codegen only if certification succeeded; the ordinary build path is not a fallback. As with ordinary build, the ELF requires a valid process entry and existing output files are not replaced.
+- `rable certify-query QUERY.smt2` accepts a single strict SMT-LIB query in the supported fragment and writes only the checked text certificate to stdout. This search/check path does not invoke Z3. It cannot certify satisfiable queries or unsupported operations.
+- `rable check-linear-query QUERY.smt2 CERTIFICATE` reparses the exact query and checks supplied multipliers against its canonical branch rows. It performs no search and does not consult the solver. On success it reports a checked contradiction; failure never prints a success message.
+
+The raw query cap is 2 MiB. The proof text is restricted to ASCII-decimal tokens separated by ASCII whitespace, except the literal version header and branch labels. The file cap is 16 MiB. The deterministic version-1 format is:
+
+```text
+rable-linear-v1
+branches 1
+branch 2
+0 1
+1 1
+```
+
+Each `branch N` header is followed by exactly N pairs of a zero-based canonical row index and a positive i128 multiplier, sorted by strictly increasing row index. The branches follow the canonical expansion order of the query. `branches 0` is possible only for a normal form with zero branches. At most 256 branch certificates and 1024 multiplier pairs per branch are allowed. The checker independently verifies row indices, coefficients, constant bound and branch count; changing a query or a multiplier can invalidate the result. See [linear-certificates.md](linear-certificates.md) for precise normalization rules.
+
+The optional program artifact is JSON version 1, with `schema_version`, `file`, `total_queries`, `certified_unsat_queries`, and `certificates`. Each certificate record contains its zero-based `query_id`, `function`, `obligation`, exact solver `query` (SMT-LIB string), and the version-1 `certificate` text. This artifact contains only the completed UNSAT queries independently certified, not all solver calls. Extract a pair with an optional helper:
+
+```sh
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["certificates"][0];open(sys.argv[2],"w").write(c["query"]);open(sys.argv[3],"w").write(c["certificate"])' out/affine-certs.json /tmp/affine.smt2 /tmp/affine.rlinear
+rable check-linear-query /tmp/affine.smt2 /tmp/affine.rlinear
+```
+
+A checked raw certificate establishes a contradiction of that query in the supported normalization model. It is not an authenticated source fingerprint, a general proof certificate for MIR, or a proof that a particular executable is correct. Program certification still trusts the VC generator, syntactic simplifications and ordinary SAT feasibility behavior, and rejects unsupported UNSAT scripts instead of treating solver answers as mathematical witnesses.

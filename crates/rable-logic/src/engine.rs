@@ -147,6 +147,10 @@ impl Engine<'_, '_, '_> {
                 "(declare-const {v} {})\n",
                 if *t == Ty::Bool { "Bool" } else { "Int" }
             );
+        }
+        // Declare the complete signature before asserting mathematical ranges.
+        // This is equivalent SMT-LIB and makes the independent script grammar strict.
+        for (v, t) in &self.decls {
             if integer(t) {
                 smt += &format!("(assert {})\n", range(t, v)?);
             }

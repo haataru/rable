@@ -89,7 +89,7 @@ impl FrontEndFailure {
 pub fn admitted(report: &Report) -> bool {
     report.verified.is_some() && report.findings.iter().all(|f| f.verdict == Verdict::Proved)
 }
-fn quoted(out: &mut String, s: &str) {
+pub(crate) fn quoted(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {

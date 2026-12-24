@@ -160,3 +160,126 @@ pub mod kernel;
 
 /// Named proof module front end.
 pub mod surface;
+
+/// Solver-independent linear contradiction certificates.
+pub mod linear;
+
+/// Exact script and witness for one completed UNSAT query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryCertificate {
+    pub query_id: usize,
+    pub function: String,
+    pub obligation: String,
+    pub query: String,
+    pub certificate: linear::Certificate,
+}
+
+/// Private capability to use an ordinarily admitted program whose actual
+/// UNSAT queries also passed the independent linear certificate checker.
+/// The trusted VC generator and its syntactic simplifications are unchanged.
+#[derive(Clone, Debug)]
+pub struct CertifiedProgram {
+    verified: VerifiedProgram,
+    certificates: Vec<QueryCertificate>,
+    total_queries: usize,
+}
+impl CertifiedProgram {
+    pub fn verified(&self) -> &VerifiedProgram {
+        &self.verified
+    }
+    pub fn certificates(&self) -> &[QueryCertificate] {
+        &self.certificates
+    }
+    pub fn total_queries(&self) -> usize {
+        self.total_queries
+    }
+}
+
+/// Verify with the ordinary proof pipeline, then check every actual UNSAT
+/// script using an independent linear contradiction certificate. The private
+/// capability is returned only after all checks pass. SAT feasibility queries
+/// are not claimed to be contradictions. Unsupported queries fail closed.
+pub fn certify_linear(program: &Program) -> linear::LResult<CertifiedProgram> {
+    let (report, trace) = verify_with_trace(program);
+    let verified = report.verified.ok_or_else(|| {
+        let reason = report
+            .findings
+            .iter()
+            .find(|f| f.verdict != Verdict::Proved)
+            .map(|f| format!("{}: {:?}: {}", f.function, f.verdict, f.obligation))
+            .unwrap_or_else(|| "ordinary verification did not admit the program".into());
+        linear::LinearError::NotCertified(reason)
+    })?;
+    let total_queries = trace.len();
+    let mut certificates = Vec::new();
+    // Bound aggregate retained certificate data as well as each individual
+    // query. Partial certification never produces a native-build capability.
+    const MAX_CERTIFIED_QUERIES: usize = 512;
+    const MAX_RETAINED_MULTIPLIERS: usize = 1_000_000;
+    let mut retained_multipliers = 0usize;
+    for query in trace {
+        match query.outcome {
+            QueryOutcome::Unsat => {
+                if certificates.len() >= MAX_CERTIFIED_QUERIES {
+                    return Err(linear::LinearError::ResourceLimit(
+                        "program certificate query count".into(),
+                    ));
+                }
+                let annotate = |err: linear::LinearError| {
+                    let context = |message: String| {
+                        format!(
+                            "query #{} {} ({}): {message}",
+                            query.id, query.function, query.obligation
+                        )
+                    };
+                    match err {
+                        linear::LinearError::Unsupported(message) => {
+                            linear::LinearError::Unsupported(context(message))
+                        }
+                        linear::LinearError::ResourceLimit(message) => {
+                            linear::LinearError::ResourceLimit(context(message))
+                        }
+                        linear::LinearError::NotCertified(message) => {
+                            linear::LinearError::NotCertified(context(message))
+                        }
+                        linear::LinearError::InvalidCertificate(message) => {
+                            linear::LinearError::InvalidCertificate(context(message))
+                        }
+                    }
+                };
+                let certificate = linear::certify_query(&query.smtlib).map_err(annotate)?;
+                let count = certificate
+                    .branches
+                    .iter()
+                    .try_fold(0usize, |n, b| n.checked_add(b.multipliers.len()))
+                    .ok_or_else(|| {
+                        linear::LinearError::ResourceLimit("certificate multiplier count".into())
+                    })?;
+                retained_multipliers = retained_multipliers
+                    .checked_add(count)
+                    .filter(|n| *n <= MAX_RETAINED_MULTIPLIERS)
+                    .ok_or_else(|| {
+                        linear::LinearError::ResourceLimit("program certificate storage".into())
+                    })?;
+                certificates.push(QueryCertificate {
+                    query_id: query.id,
+                    function: query.function,
+                    obligation: query.obligation,
+                    query: query.smtlib,
+                    certificate,
+                });
+            }
+            QueryOutcome::Sat => {}
+            QueryOutcome::Unknown => {
+                return Err(linear::LinearError::NotCertified(
+                    "ordinary verification retained an unknown solver result".into(),
+                ));
+            }
+        }
+    }
+    Ok(CertifiedProgram {
+        verified,
+        certificates,
+        total_queries,
+    })
+}

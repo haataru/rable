@@ -32,9 +32,13 @@ These properties are relative to the written specifications and the implementati
 
 The explicit predicative term kernel checks `Pi`, `Sigma`, natural-number induction, equality and transport. Named modules elaborate transparent declarations to closed kernel terms and admit only previously checked definitions. This layer is separate from SMT admission and not yet a proof-certificate format for MIR. The independent Lean models cross-check concrete mathematical statements and compiler examples, not the implementation as a whole.
 
+## Independent linear certificate path
+
+The strict linear arithmetic subsystem parses exact UNSAT query scripts into disjunctive normal form. It generates positive integer multiplier witnesses, then checks each branch using independent checked arithmetic. The `build-linear` path requires ordinary admission and certificates for every recorded UNSAT query, with no fallback. This reduces trust in Z3 UNSAT answers for the supported fragment but not in the VC translation, the normalizer, direct syntactic simplifications or SAT feasibility answers. It is not a general MIR proof or AnTT.
+
 ## Research roadmap
 
-1. Connect the checked dependent language to a precisely specified MIR proof-certificate fragment.
+1. Extend proof coverage and connect the checked dependent language to a precisely specified MIR proof-certificate fragment.
 2. Extend the restricted scalar and fixed-array call ABI to general aggregate types, monomorphization, and independently specified ownership transitions.
 3. SSA conversion with a separately specified equivalence relation; prove backend refinement for a carefully bounded instruction set instead of relying solely on concrete validation.
 4. Heap/allocator model and verified collection APIs with precise resource invariants; extend operating-system observation semantics only after defining the corresponding trusted boundary.

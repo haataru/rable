@@ -1,5 +1,6 @@
 //! Driver for the checked compiler pipeline. Only a proof-admitted module can
 //! reach native code generation; "unknown" is not a request to run unchecked.
+mod linear_file;
 mod report_json;
 use rable_logic::{Verdict, VerifiedProgram};
 use rable_semantics::{Outcome, Value};
@@ -19,6 +20,10 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable validate FILE.rb
        rable prove FILE.rproof
        rable prove-module FILE.rmodule
+       rable certify-linear FILE.rb [--emit-certificates OUTPUT.json]
+       rable build-linear FILE.rb [-o OUTPUT]
+       rable certify-query QUERY.smt2
+       rable check-linear-query QUERY.smt2 CERTIFICATE
 
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
 build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
@@ -29,6 +34,10 @@ validate  Require the decoded ELF model, MIR and actual ELF to agree for this ru
           Unsupported instructions are inconclusive, never a successful validation.
 prove   Check a closed explicit dependent proof term. No SMT fallback or proof search.
 prove-module  Check all declarations of a closed named proof module in order.
+certify-linear  Require independent certificates for all UNSAT queries of ordinary verification.
+build-linear  Build only with a certified linear admission, without fallback.
+certify-query  Emit a checked linear certificate to stdout (no external solver).
+check-linear-query  Independently check an exact query and supplied certificate.
 ";
 const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +49,10 @@ enum Action {
     Validate,
     Prove,
     ProveModule,
+    CertifyLinear { certificates: Option<PathBuf> },
+    BuildLinear(PathBuf),
+    CertifyQuery,
+    CheckLinearQuery(PathBuf),
 }
 struct Invocation {
     action: Action,
@@ -81,7 +94,23 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         }));
     }
     let input = PathBuf::from(args.next().ok_or(HELP)?);
-    let action = if cmd == "run" {
+    let action = if cmd == "certify-linear" {
+        let certificates = match args.next() {
+            None => None,
+            Some(s) if s == "--emit-certificates" => Some(PathBuf::from(
+                args.next()
+                    .ok_or("missing output after --emit-certificates")?,
+            )),
+            _ => return Err(HELP.into()),
+        };
+        Action::CertifyLinear { certificates }
+    } else if cmd == "certify-query" {
+        Action::CertifyQuery
+    } else if cmd == "check-linear-query" {
+        Action::CheckLinearQuery(PathBuf::from(
+            args.next().ok_or("missing certificate file")?,
+        ))
+    } else if cmd == "run" {
         Action::Run
     } else if cmd == "validate" {
         Action::Validate
@@ -89,14 +118,18 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         Action::Prove
     } else if cmd == "prove-module" {
         Action::ProveModule
-    } else if cmd == "build" {
+    } else if cmd == "build" || cmd == "build-linear" {
         let out = match args.next() {
             None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
             None => return Err("specify -o OUTPUT for an input without the .rb extension".into()),
             Some(s) if s == "-o" => PathBuf::from(args.next().ok_or("missing output after -o")?),
             _ => return Err(HELP.into()),
         };
-        Action::Build(out)
+        if cmd == "build-linear" {
+            Action::BuildLinear(out)
+        } else {
+            Action::Build(out)
+        }
     } else {
         return Err(HELP.into());
     };
@@ -351,26 +384,46 @@ fn prove_module(path: &Path) -> Result<u8, String> {
     Ok(0)
 }
 
+fn certify_program(path: &Path, artifact: Option<&Path>, out: Option<&Path>) -> Result<u8, String> {
+    let mir = load_mir(path).map_err(|e| e.human(path))?;
+    let certified =
+        rable_logic::certify_linear(&mir).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(output) = artifact {
+        write_artifact(output, &linear_file::export_program(path, &certified))?;
+    }
+    if let Some(output) = out {
+        build(certified.verified(), output)?;
+        println!("built certified linear {}", output.display());
+    }
+    println!(
+        "certified linear {}: {} UNSAT query certificate(s) / {} total solver queries",
+        path.display(),
+        certified.certificates().len(),
+        certified.total_queries()
+    );
+    Ok(0)
+}
+
 fn dispatch(i: Invocation) -> Result<u8, String> {
-    if let Action::Verify { json, vcs } = i.action {
-        return verify(&i.input, json, vcs.as_deref());
-    }
-    if matches!(i.action, Action::Prove) {
-        return prove(&i.input);
-    }
-    if matches!(i.action, Action::ProveModule) {
-        return prove_module(&i.input);
-    }
-    let p = checked(&i.input)?;
+    let path = &i.input;
     match i.action {
-        Action::Verify { .. } | Action::Prove | Action::ProveModule => unreachable!(),
+        Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
+        Action::Prove => prove(path),
+        Action::ProveModule => prove_module(path),
+        Action::CertifyLinear { certificates } => {
+            certify_program(path, certificates.as_deref(), None)
+        }
+        Action::BuildLinear(out) => certify_program(path, None, Some(&out)),
+        Action::CertifyQuery => linear_file::certify_query_file(path),
+        Action::CheckLinearQuery(proof) => linear_file::check_query_file(path, &proof),
         Action::Build(out) => {
+            let p = checked(path)?;
             build(&p, &out)?;
             println!("built {}", out.display());
             Ok(0)
         }
-        Action::Run => run(&p, false),
-        Action::Validate => run(&p, true),
+        Action::Run => run(&checked(path)?, false),
+        Action::Validate => run(&checked(path)?, true),
     }
 }
 fn main() -> ExitCode {

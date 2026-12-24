@@ -90,6 +90,21 @@ target/debug/rable prove-module examples/proof-modules/dependent_pairs.rmodule
 
 The elaborator resolves each name to its nearest lexical binder or a previously checked closed declaration, then checks the resulting de Bruijn term with the same dependent kernel. Both `def` and `theorem` require explicit types and values; declaration reuse is transparent, not an unchecked assumption. Duplicates, forward references, recursive definitions and holes are rejected. Success means every declaration in that module was checked. The proof subsystem remains separate from executable MIR verification: see [named module design](docs/named-proof-modules.md).
 
+## Independently checked linear certificates
+
+For the supported linear-integer subset, certification adds an independent check of actual UNSAT solver queries to ordinary verification. Each supported query is normalized into a bounded sequence of linear-inequality branches. Every branch needs a checked nonnegative combination of rows whose variable coefficients cancel and whose constant bound is negative. The checker recomputes these sums with checked integer arithmetic; a solver's UNSAT answer alone is insufficient.
+
+```sh
+target/debug/rable certify-linear examples/linear/affine.rb
+target/debug/rable build-linear examples/linear/affine.rb -o out/affine
+target/debug/rable certify-linear examples/linear/affine.rb --emit-certificates out/affine-certs.json
+
+target/debug/rable certify-query examples/linear/queries/disjunction.smt2 > out/query.rlinear
+target/debug/rable check-linear-query examples/linear/queries/disjunction.smt2 out/query.rlinear
+```
+
+Raw query checking does not use Z3; `certify-linear` still uses the ordinary verifier to generate the query trace and checks its actual UNSAT results independently. Inconclusive, nonlinear and other unsupported queries prevent certification; there is no fallback in `build-linear`. SAT feasibility queries, direct verifier simplifications, MIR-to-logic translation and native code generation are not independently certified by this layer. See [the certificate mathematics](docs/linear-certificates.md) and [the CLI formats](docs/cli.md). It is not a full certificate system for arbitrary Rable programs or AnTT.
+
 ## Examples to inspect
 
 | Program | What the proof checks | Native fixture exit |

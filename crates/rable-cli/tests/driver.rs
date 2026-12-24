@@ -670,3 +670,143 @@ fn invalid_casts_and_undefined_contracts_block_emission() {
         assert!(!out.exists());
     }
 }
+
+#[test]
+fn raw_linear_certificate_roundtrip_and_tamper_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let proof = dir.path().join("proof.rlinear");
+    let query = example("linear/queries/contradiction.smt2");
+    let generate = || rable().arg("certify-query").arg(&query).output().unwrap();
+    let o = generate();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert_eq!(o.stdout, generate().stdout);
+    assert!(o.stdout.starts_with(b"rable-linear-v1\nbranches 1\n"));
+    fs::write(&proof, &o.stdout).unwrap();
+    let check = || {
+        rable()
+            .arg("check-linear-query")
+            .arg(&query)
+            .arg(&proof)
+            .output()
+            .unwrap()
+    };
+    assert!(check().status.success());
+    // Change the query while retaining the original certificate.
+    let other = rable()
+        .arg("check-linear-query")
+        .arg(example("linear/queries/satisfiable.smt2"))
+        .arg(&proof)
+        .output()
+        .unwrap();
+    assert!(!other.status.success());
+    // Syntactically valid text, but an invalid linear combination.
+    fs::write(&proof, "rable-linear-v1\nbranches 1\nbranch 2\n0 2\n1 1\n").unwrap();
+    let bad = check();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(
+        errors(&bad).contains("invalid linear certificate"),
+        "{}",
+        errors(&bad)
+    );
+}
+
+#[test]
+fn raw_linear_certificate_covers_every_disjunct_and_rejects_noncertifiable_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let proof = dir.path().join("proof");
+    let query = example("linear/queries/disjunction.smt2");
+    let good = rable().arg("certify-query").arg(&query).output().unwrap();
+    assert!(good.status.success(), "{}", errors(&good));
+    assert!(good.stdout.starts_with(b"rable-linear-v1\nbranches 2\n"));
+    fs::write(&proof, &good.stdout).unwrap();
+    assert!(
+        rable()
+            .arg("check-linear-query")
+            .arg(&query)
+            .arg(&proof)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::write(&proof, "rable-linear-v1 branches 0").unwrap();
+    assert!(
+        !rable()
+            .arg("check-linear-query")
+            .arg(&query)
+            .arg(&proof)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    for name in ["satisfiable", "nonlinear"] {
+        let o = rable()
+            .arg("certify-query")
+            .arg(example(&format!("linear/queries/{name}.smt2")))
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1));
+        assert!(o.stdout.is_empty(), "partial certificate emitted");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn certify_and_build_linear_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, expected) in [("affine", 41), ("guarded", 6)] {
+        let input = example(&format!("linear/{name}.rb"));
+        let report = dir.path().join(format!("{name}.json"));
+        let output = dir.path().join(name);
+        let o = rable()
+            .arg("certify-linear")
+            .arg(&input)
+            .arg("--emit-certificates")
+            .arg(&report)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        let json = fs::read_to_string(&report).unwrap();
+        assert!(json.contains("\"certified_unsat_queries\":"));
+        assert!(json.contains("\"query_id\":"));
+        assert!(json.contains("rable-linear-v1"));
+        assert!(json.contains("(check-sat)"));
+        let build = rable()
+            .arg("build-linear")
+            .arg(input)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{name}: {}", errors(&build));
+        assert_eq!(
+            Command::new(output).status().unwrap().code(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn build_linear_never_falls_back_to_ordinary_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("denied");
+    let nonlinear = example("linear/negative/nonlinear.rb");
+    let ordinary = rable().arg("verify").arg(&nonlinear).output().unwrap();
+    assert!(ordinary.status.success(), "{}", errors(&ordinary));
+    for name in ["nonlinear", "false_contract"] {
+        let input = example(&format!("linear/negative/{name}.rb"));
+        let verify = rable().arg("certify-linear").arg(&input).output().unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{name}: {}", errors(&verify));
+        assert!(verify.stdout.is_empty());
+        let build = rable()
+            .arg("build-linear")
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(!build.status.success());
+        assert!(!output.exists());
+    }
+}
