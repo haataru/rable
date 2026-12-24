@@ -217,3 +217,37 @@ fn imported_aliases_in_generic_constructors_patterns_and_contracts() {
         |f| f.name.starts_with("__rable_mono_fn_") && matches!(f.locals[0].ty, Ty::Sum { .. })
     ));
 }
+
+#[test]
+fn unused_generic_matches_reject_definitely_incompatible_scalar_arms() {
+    fail(
+        "enum Maybe<T>{None,Some(T)} #[total] fn invalid<T>(x:Maybe<T>)->i64 {match x{Maybe::<i64>::None=>{return 0;},Maybe::<u64>::Some(v)=>{return 1;},}} fn main()->i64{return 0;}",
+        "same nominal enum specialization",
+    );
+    // The first unresolved arm does not hide a conflict between two
+    // later explicit scalar instances.
+    fail(
+        "enum Many<T>{Empty,One(T),Two(T)} fn invalid<T>(x:Many<T>)->i64{match x{Many::<T>::Empty=>{return 0;},Many::<i64>::One(v)=>{return 1;},Many::<u64>::Two(v)=>{return 2;},}}",
+        "same nominal enum specialization",
+    );
+    // Bound parameters can agree at a real specialization. Structural
+    // checking cannot reject T vs a literal scalar or two distinct
+    // binders solely because their spellings differ.
+    for source in [
+        "enum Maybe<T>{None,Some(T)} #[total] fn f<T>(x:Maybe<T>)->i64{match x{Maybe::<T>::None=>{return 0;},Maybe::<i64>::Some(v)=>{return 1;},}} fn main()->i64{return f::<i64>(Maybe::<i64>::Some(7));}",
+        "enum Maybe<T>{None,Some(T)} #[total] fn f<A,B>(x:Maybe<A>)->i64{match x{Maybe::<A>::None=>{return 0;},Maybe::<B>::Some(v)=>{return 1;},}} fn main()->i64{return f::<u64,u64>(Maybe::<u64>::None);}",
+        "enum Maybe<T>{None,Some(T)} fn unused<T>(x:Maybe<T>)->i64{match x{Maybe::<i64>::None=>{return 0;},Maybe::<i64>::Some(v)=>{return 1;},}}",
+    ] {
+        lower_src(source).unwrap();
+    }
+}
+
+#[test]
+fn flat_ast_enum_paths_cannot_capture_bound_scalar_type_names() {
+    fail(
+        "enum Choice<T>{Value(T)} #[total] fn f<Choice>(x:Choice)->i64 {let y=Choice::<i64>::Value(1);return 0;} fn main()->i64{return f::<i64>(0);}",
+        "bound scalar type parameter",
+    );
+    // Bound parameters remain legal as explicitly typed enum arguments.
+    lower_src("enum Choice<T>{Value(T)} #[total] fn f<A>(x:A)->Choice<A>{return Choice::<A>::Value(x);} fn main()->i64{return payload(f::<i64>(42),Choice::<i64>::Value,0);}").unwrap();
+}

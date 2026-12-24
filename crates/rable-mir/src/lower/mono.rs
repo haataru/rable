@@ -218,6 +218,14 @@ impl<'a> Mono<'a> {
     fn enum_name(&mut self, name: &str, args: &[Type], span: Span, depth: usize) -> R<String> {
         self.visit(depth, span)?;
         user_name(name, span)?;
+        if self.substitution.contains_key(name) {
+            return Err(error(
+                span,
+                format!(
+                    "bound scalar type parameter '{name}' cannot name a nominal constructor or enum path"
+                ),
+            ));
+        }
         let template = self.enums.get(name).copied().ok_or_else(|| {
             error(
                 span,
@@ -781,6 +789,13 @@ impl<'a> Mono<'a> {
                         .get(first.enum_name.as_str())
                         .ok_or_else(|| error(span, "unknown enum in generic match"))?;
                     let mut patterns = BTreeSet::new();
+                    // Even without a concrete instance, disagreement
+                    // between two explicit scalar arguments in one type
+                    // position can never denote the same nominal enum.
+                    // A bound type parameter is deliberately left
+                    // unresolved here: it may agree with another binder
+                    // or concrete scalar at a later actual instantiation.
+                    let mut known_arguments = vec![None; en.generics.len()];
                     for arm in arms {
                         if arm.enum_name != first.enum_name
                             || !patterns.insert(&arm.variant)
@@ -790,6 +805,17 @@ impl<'a> Mono<'a> {
                                 arm.span,
                                 "invalid or duplicate match variant in generic template",
                             ));
+                        }
+                        for (known, arg) in known_arguments.iter_mut().zip(&arm.type_args) {
+                            if let Some(concrete) = scalar_token(arg) {
+                                if known.is_some_and(|prior| prior != concrete) {
+                                    return Err(error(
+                                        arm.span,
+                                        "match arms must use the same nominal enum specialization",
+                                    ));
+                                }
+                                *known = Some(concrete);
+                            }
                         }
                     }
                     if patterns.len() != en.variants.len() {

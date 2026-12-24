@@ -49,9 +49,23 @@ for an unspecialized executable template is admitted by this model.
 | `false_payload.rb` | False concrete payload postcondition refuted |
 | `wrong_arity.rb` | Incorrect type argument count rejected |
 | `invalid_unused.rb` | Unused malformed generic declaration rejected |
+| `audit_full_width.rb` | Full-width u64 payload and copied old value; native/decoded bits ffffffffffffffff, exit 255 |
+| `audit_modules/main.rb` | Same bare enum name in distinct modules, alpha-renamed type binder and explicit aliases; return 42 |
+| `audit_lazy_guard.rb` | Guarded mathematical payload projections and concrete success/error; return 42 |
+| `audit_undefined_guard.rb` | Unguarded inactive payload refuted with exact named Err(false) witness |
+| `audit_unused_match.rb` | Unused generic match with definitely incompatible concrete arms rejected structurally |
+| `audit_bound_name.rb` | Bound scalar name cannot capture a nominal constructor |
 
 Run `formal/lean/check-generic-sums.sh --lean-only` for the standalone
 mathematical check. After phase 21 is integrated, build Rable and run
 the full script to verify actual compiler outputs and compare decoded
 ELF and native observations on admitted fixtures. This is case-level
 cross-checking, not a verified translation of source terms into Lean.
+
+
+Unused generic function templates are checked structurally, not proved for
+all scalar substitutions. Match arms with incompatible explicitly
+concrete scalar arguments are rejected even in unused templates. Bound
+arguments can agree upon specialization (e.g. separate parameters A and
+B instantiated with the same scalar); these are checked at the actual
+concrete instance rather than categorically rejected.
