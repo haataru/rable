@@ -36,7 +36,14 @@ _start:
 /// install a static x86-64 ELF at `output`. Failure leaves the previous file
 /// untouched. No source text is interpolated into commands or assembler.
 pub fn emit_elf(program: &VerifiedProgram, output: &Path) -> Result<(), String> {
-    let object = object_program(program.program(), |name, id| program.check_proved(name, id))?;
+    let p = program.program();
+    let object = object_for_graph(
+        p,
+        graph(p)?,
+        NativeTarget::Linux,
+        |name, id| program.check_proved(name, id),
+        |name, block| program.block_unreachable(name, block),
+    )?;
     link(&object, output)
 }
 
@@ -505,7 +512,12 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                         }
                         roots.push(predicate);
                     }
-                    Statement::Check { predicate, .. } => roots.push(predicate),
+                    Statement::Check { predicate, .. } => {
+                        if predicate.ty != Ty::Bool {
+                            return Err("invalid native check predicate type".into());
+                        }
+                        roots.push(predicate);
+                    }
                 }
             }
             match &b.terminator {
@@ -883,8 +895,9 @@ impl NativeTarget {
     }
 }
 
+#[cfg(test)]
 fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec<u8>, String> {
-    object_for_graph(p, graph(p)?, NativeTarget::Linux, proved)
+    object_for_graph(p, graph(p)?, NativeTarget::Linux, proved, |_, _| false)
 }
 
 fn object_for_graph(
@@ -892,6 +905,7 @@ fn object_for_graph(
     graph: Graph,
     target: NativeTarget,
     proved: impl Fn(&str, u32) -> bool,
+    unreachable: impl Fn(&str, usize) -> bool,
 ) -> Result<Vec<u8>, String> {
     let flags = settings::Flags::new(settings::builder());
     let scalar_wrapper = matches!(target, NativeTarget::ScalarFreestanding);
@@ -946,10 +960,11 @@ fn object_for_graph(
             })
             .collect();
         let mut fctx = FunctionBuilderContext::new();
-        lower::function(
+        lower::function_with_admission(
             FunctionBuilder::new(&mut context.func, &mut fctx),
             f,
             |check| proved(&f.name, check),
+            |block| unreachable(&f.name, block),
             &refs,
         )?;
         context
@@ -1063,6 +1078,7 @@ pub fn emit_freestanding_object(
         graph_for_entry(p, selected, false)?,
         NativeTarget::Freestanding,
         |name, id| program.check_proved(name, id),
+        |name, block| program.block_unreachable(name, block),
     )?;
     freestanding::validate(&bytes)?;
     freestanding::publish(&bytes, output)
@@ -1085,6 +1101,7 @@ pub fn build_scalar_object(
         graph_for_entry(p, selected, true)?,
         NativeTarget::ScalarFreestanding,
         |name, id| program.check_proved(name, id),
+        |name, block| program.block_unreachable(name, block),
     )?;
     freestanding::validate_scalar(&bytes)?;
     freestanding::publish(&bytes, output)
