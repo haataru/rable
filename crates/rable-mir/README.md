@@ -371,3 +371,19 @@ retain their original identity. All AST spans are shifted, including
 nested expression/statement/arm spans, with checked arithmetic.
 The resolver neither opens files nor bypasses the verifier; it retains all
 declarations for ordinary concrete lowering and verification.
+
+## Checked scalar freestanding entry selection
+
+`freestanding_scalar_entry(program, name)` selects a distinct external
+signature policy, leaving the parameterless `freestanding_entry` policy
+unchanged. The chosen ordinary source-named root function is unique, has
+explicit total and verified attributes, has 0..8 immutable parameters of
+integer/bool types, and returns an integer, bool or unit. Parameter local
+indices must exist and be unique; their vector order defines argument
+order. Only empty or literal-true, correctly typed preconditions are
+admitted, and the entry block must exist. Generated nominal or module
+names and aggregate/reference arguments are not external entries.
+
+This selector does not itself produce a wrapper, decode machine-word
+transport or prove the body. The separate backend and admitted proof path
+must enforce those requirements before publishing any executable object.
