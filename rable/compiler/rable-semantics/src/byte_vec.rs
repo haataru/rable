@@ -34,6 +34,7 @@ pub enum VecOp {
     Utf8Valid(Place),
     IntoText(Place),
     IntoBytes(Place),
+    AppendOwner(Place, Place, ReserveOutcome),
     Drop(Place, ReleaseOutcome),
 }
 
@@ -48,6 +49,7 @@ pub enum Value {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     WrongPlace,
+    AliasedOwner,
     OwnerLimit,
     DuplicateOwner,
     AlreadyOwned,
@@ -112,6 +114,8 @@ pub struct ByteVec {
 fn step_error(error: Error) -> Stop {
     match error {
         Error::IdentityExhausted => Stop::Inconclusive(Inconclusive::IdentityBudget),
+        Error::ModelMemoryExhausted => Stop::Inconclusive(Inconclusive::MemoryBudget),
+        Error::AliasedOwner => Stop::Fault(Fault::AliasedOwner),
         Error::NoOwner => Stop::Fault(Fault::NoOwner),
         Error::Occupied => Stop::Fault(Fault::AlreadyOwned),
         error => Stop::Fault(Fault::ModelMismatch(error)),
@@ -301,6 +305,56 @@ impl ByteFrame {
                 let slot = self.require(p, OwnerKind::Text)?;
                 self.owners[slot].live_kind = Some(OwnerKind::Bytes);
                 Ok(Value::Unit)
+            }
+            VecOp::AppendOwner(dst, src, outcome) => {
+                // Validate both declarations, liveness and kind before any
+                // resource response (even an empty source or denied grow).
+                let a = self.slot(dst)?;
+                let b = self.slot(src)?;
+                if a == b {
+                    return Err(Stop::Fault(Fault::AliasedOwner));
+                }
+                let dkind = self.owners[a]
+                    .live_kind
+                    .ok_or(Stop::Fault(Fault::NoOwner))?;
+                let skind = self.owners[b]
+                    .live_kind
+                    .ok_or(Stop::Fault(Fault::NoOwner))?;
+                if dkind != skind {
+                    return Err(Stop::Fault(Fault::WrongKind));
+                }
+                let d = self.live(dst)?;
+                let s = self.live(src)?;
+                let Some(total) =
+                    (d.initialized.len() as u64).checked_add(s.initialized.len() as u64)
+                else {
+                    return Ok(Value::Bool(false));
+                };
+                if total > CAPACITY_LIMIT {
+                    return Ok(Value::Bool(false));
+                }
+                // No growth means no host reservation response, including
+                // empty source. Concatenation of two valid Text prefixes is
+                // valid UTF-8; neither owner's kind is changed.
+                let decision = if total <= d.capacity {
+                    Reservation::Available
+                } else {
+                    match outcome {
+                        ReserveOutcome::Available => Reservation::Available,
+                        ReserveOutcome::Denied => Reservation::Denied,
+                        ReserveOutcome::Unknown => {
+                            return Err(Stop::Inconclusive(Inconclusive::Reservation));
+                        }
+                        ReserveOutcome::ReleaseFailed => {
+                            return Err(Stop::Fault(Fault::MappingReleaseFailed));
+                        }
+                    }
+                };
+                match self.memory.append(dst, src, decision) {
+                    Ok(()) => Ok(Value::Bool(true)),
+                    Err(Error::OutOfMemory) => Ok(Value::Bool(false)),
+                    Err(error) => Err(step_error(error)),
+                }
             }
             VecOp::Drop(p, outcome) => {
                 let slot = self.slot(p)?;

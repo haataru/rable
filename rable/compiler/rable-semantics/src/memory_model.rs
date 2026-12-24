@@ -97,6 +97,7 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     NoOwner,
+    AliasedOwner,
     Occupied,
     DeadLoan,
     DisallowedBorrow,
@@ -110,6 +111,8 @@ pub enum Error {
     OutOfMemory,
     /// Interpreter resource exhausted, not a program memory failure.
     IdentityExhausted,
+    /// Host scratch allocation exhausted, not a guest reservation outcome.
+    ModelMemoryExhausted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,6 +224,50 @@ impl Memory {
         if decision == Reservation::Denied || delta > self.limits.bytes - used {
             return Err(Error::OutOfMemory);
         }
+        Ok(())
+    }
+
+    /// Atomically append the entire initialized prefix of another unloaned
+    /// same-element owner. This is a private logical helper for the staged
+    /// owner frame, not an admitted raw memory instruction. Failed growth or
+    /// model scratch allocation cannot expose a partial append.
+    pub(crate) fn append(
+        &mut self,
+        dst: Place,
+        src: Place,
+        decision: Reservation,
+    ) -> Result<(), Error> {
+        if dst == src {
+            return Err(Error::AliasedOwner);
+        }
+        let d = self.owner(dst)?;
+        let s = self.owner(src)?;
+        self.unloaned(dst)?;
+        self.unloaned(src)?;
+        if d.element != s.element {
+            return Err(Error::WrongType);
+        }
+        let len = d
+            .initialized
+            .len()
+            .checked_add(s.initialized.len())
+            .ok_or(Error::LayoutOverflow)?;
+        let capacity = d
+            .capacity
+            .max(u64::try_from(len).map_err(|_| Error::LayoutOverflow)?);
+        self.reserve(d.element, d.capacity, capacity, decision)?;
+        if s.initialized.is_empty() {
+            return Ok(());
+        }
+        let mut joined = Vec::new();
+        joined
+            .try_reserve_exact(len)
+            .map_err(|_| Error::ModelMemoryExhausted)?;
+        joined.extend_from_slice(&d.initialized);
+        joined.extend_from_slice(&s.initialized);
+        let dst = self.buffers.get_mut(&dst).ok_or(Error::NoOwner)?;
+        dst.capacity = capacity;
+        dst.initialized = joined;
         Ok(())
     }
 
