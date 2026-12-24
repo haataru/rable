@@ -7,6 +7,14 @@ use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 
+// Finite source expansion limits; these are not proof-engine budgets.
+const MAX_RANGE_ITERATIONS: u64 = 32;
+const MAX_LOWER_STEPS: usize = 2048;
+const MAX_LOCALS: usize = 512;
+const MAX_BLOCKS: usize = 512;
+const MAX_OPS: usize = 1024;
+const MAX_SCOPE_DEPTH: usize = 64;
+
 fn error(span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         span,
@@ -64,19 +72,23 @@ struct Binding {
     mutable: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Draft {
     ops: Vec<Op>,
     spans: Vec<Span>,
     exit: Option<(Exit, Span)>,
 }
 
+#[derive(Clone)]
 struct Builder {
     locals: Vec<LocalType>,
     scopes: Vec<BTreeMap<String, Binding>>,
     blocks: Vec<Draft>,
     at: Option<BlockId>,
     return_type: Option<LocalType>,
+    steps: usize,
+    emitted: usize,
+    loop_depth: usize,
 }
 
 impl Builder {
@@ -87,6 +99,9 @@ impl Builder {
             blocks: vec![Draft::default()],
             at: Some(0),
             return_type,
+            steps: 0,
+            emitted: 0,
+            loop_depth: 0,
         }
     }
 
@@ -185,7 +200,24 @@ impl Builder {
         Ok(binding.id)
     }
 
+    fn charge(&mut self, span: Span) -> Result<()> {
+        self.steps += 1;
+        self.check_limits(span)
+    }
+
+    fn check_limits(&self, span: Span) -> Result<()> {
+        if self.steps > MAX_LOWER_STEPS
+            || self.locals.len() > MAX_LOCALS
+            || self.blocks.len() > MAX_BLOCKS
+            || self.emitted > MAX_OPS
+        {
+            return Err(error(span, "byte-buffer source expansion limit exceeded"));
+        }
+        Ok(())
+    }
+
     fn emit(&mut self, op: Op, span: Span) {
+        self.emitted += 1;
         let block = &mut self.blocks[self.at.expect("active statement block")];
         block.ops.push(op);
         block.spans.push(span);
@@ -273,15 +305,102 @@ impl Builder {
                     "statements after unconditional return are unsupported",
                 ));
             }
+            self.charge(stmt.span)?;
             self.statement(stmt)?;
+            self.check_limits(stmt.span)?;
         }
         Ok(())
     }
 
     fn scoped_body(&mut self, stmts: &[Stmt]) -> Result<()> {
+        if self.scopes.len() >= MAX_SCOPE_DEPTH {
+            return Err(error(
+                stmts.first().map_or(Span::default(), |s| s.span),
+                "byte-buffer scope limit exceeded",
+            ));
+        }
         self.scopes.push(BTreeMap::new());
         self.body(stmts)?;
         self.scopes.pop();
+        Ok(())
+    }
+
+    fn range_iteration(&mut self, name: &str, value: u64, body: &[Stmt], span: Span) -> Result<()> {
+        if self.scopes.len() >= MAX_SCOPE_DEPTH {
+            return Err(error(span, "byte-buffer scope limit exceeded"));
+        }
+        self.charge(span)?;
+        let id = self.locals.len();
+        self.locals.push(LocalType::U64);
+        self.emit(
+            Op::Assign {
+                dest: id,
+                value: Operand::U64(value),
+            },
+            span,
+        );
+        self.scopes.push(BTreeMap::from([(
+            name.to_owned(),
+            Binding {
+                id,
+                ty: LocalType::U64,
+                mutable: false,
+            },
+        )]));
+        self.loop_depth += 1;
+        self.body(body)?;
+        self.loop_depth -= 1;
+        self.scopes.pop();
+        self.check_limits(span)
+    }
+
+    fn range(&mut self, stmt: &Stmt) -> Result<()> {
+        let StmtKind::ForRange {
+            name,
+            ty,
+            start,
+            end,
+            invariants,
+            body,
+        } = &stmt.kind
+        else {
+            unreachable!("range called only for ForRange");
+        };
+        if *ty != Type::U64 {
+            return Err(error(stmt.span, "effect range requires u64 induction type"));
+        }
+        if !invariants.is_empty() {
+            return Err(error(
+                stmt.span,
+                "effect range invariants are not supported by static expansion",
+            ));
+        }
+        let (Operand::U64(lo), Operand::U64(hi)) = (
+            literal(start, LocalType::U64)?,
+            literal(end, LocalType::U64)?,
+        ) else {
+            unreachable!("exact u64 literal parser");
+        };
+        if hi.saturating_sub(lo) > MAX_RANGE_ITERATIONS {
+            return Err(error(stmt.span, "effect range exceeds 32 iterations"));
+        }
+        if hi <= lo {
+            // Validate syntax and types of the zero-iteration body without
+            // emitting its operations or changing the live lexical bindings.
+            // Charge scratch validation to the same global work budget.
+            let mut probe = self.clone();
+            probe.range_iteration(name, lo, body, stmt.span)?;
+            self.steps = probe.steps;
+        } else {
+            for i in lo..hi {
+                self.range_iteration(name, i, body, stmt.span)?;
+                if self.at.is_none() {
+                    // Every path through this iteration has returned.
+                    // Further copies of the body would have no execution.
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -312,6 +431,12 @@ impl Builder {
                     mutable: *mutable,
                 };
                 if ty == LocalType::Owner {
+                    if self.loop_depth != 0 {
+                        return Err(error(
+                            stmt.span,
+                            "owner declarations inside effect ranges are unsupported",
+                        ));
+                    }
                     if !mutable
                         || !matches!(&value.kind, ExprKind::GenericCall { name, type_args, args }
                             if name == "vec_empty" && type_args == &[Type::U8] && args.is_empty())
@@ -377,6 +502,7 @@ impl Builder {
                 };
                 self.terminate(Exit::Return(operand), stmt.span);
             }
+            StmtKind::ForRange { .. } => self.range(stmt)?,
             StmtKind::If {
                 condition,
                 then_body,
