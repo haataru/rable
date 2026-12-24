@@ -251,4 +251,3 @@ pub struct CheckedSequenceModule {
     pub call_depth: usize,
     pub work: usize,
 }
-
