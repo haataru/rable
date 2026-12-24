@@ -99,6 +99,29 @@ fn numeral(n: i128) -> String {
         n.to_string()
     }
 }
+/// Recognize only exact SMT numeral atoms emitted by this evaluator.
+/// Mathematical overflow of host i128 simply leaves the SMT expression
+/// intact; execution-mode representability guards are still generated.
+fn integer_numeral(s: &str) -> Option<i128> {
+    if let Ok(n) = s.parse::<i128>() {
+        return Some(n);
+    }
+    s.strip_prefix("(- ")?
+        .strip_suffix(')')?
+        .parse::<i128>()
+        .ok()?
+        .checked_neg()
+}
+fn add_sub_numerals(x: &str, y: &str, subtract: bool) -> Option<String> {
+    let a = integer_numeral(x)?;
+    let b = integer_numeral(y)?;
+    let result = if subtract {
+        a.checked_sub(b)?
+    } else {
+        a.checked_add(b)?
+    };
+    Some(numeral(result))
+}
 pub(super) fn conjunction(xs: &[String]) -> String {
     match xs {
         [] => "true".into(),
@@ -724,8 +747,10 @@ impl Eval<'_> {
                     _ => {
                         let (x, y) = (a.atom()?, b.atom()?);
                         let s = match op {
-                            B::Add => format!("(+ {x} {y})"),
-                            B::Sub => format!("(- {x} {y})"),
+                            B::Add => add_sub_numerals(x, y, false)
+                                .unwrap_or_else(|| format!("(+ {x} {y})")),
+                            B::Sub => add_sub_numerals(x, y, true)
+                                .unwrap_or_else(|| format!("(- {x} {y})")),
                             B::Mul => format!("(* {x} {y})"),
                             B::Div | B::Rem => {
                                 g.push(format!("(distinct {y} 0)"));
@@ -783,68 +808,150 @@ impl Eval<'_> {
                 // to a finite guarded disjunction/conjunction. Keep an
                 // explicit extent VC to independently establish the fact
                 // used by this translation before adopting its result.
-                if self.finite_slice_quantifiers
-                    && matches!(&upper.kind,E::Len(view) if matches!(view.ty,Ty::Slice(_)))
-                    && let Ok(lower_value) = lo.atom()?.parse::<u128>()
-                {
-                    let h = hi.atom()?;
-                    g.push(format!("(and (<= 0 {h}) (<= {h} {MAX_SHARED_SLICE_LEN}))"));
-                    let first = lower_value.min(MAX_SHARED_SLICE_LEN as u128) as usize;
-                    let mut truth = Vec::with_capacity(MAX_SHARED_SLICE_LEN - first);
-                    // Build suffix definedness in reverse: if candidate k
-                    // is inactive every later one is inactive, because
-                    // the interval is [literal,hi). If active, prove the
-                    // body's guards, then visit the suffix only while the
-                    // universal body is true / existential body is false.
-                    // This is the same ascending short-circuit semantics
-                    // as the unbounded quantified translation below.
-                    let mut defined = String::from("true");
-                    for k in (first..MAX_SHARED_SLICE_LEN).rev() {
-                        let active = format!("(< {k} {h})");
-                        bindings.push((*local, Term::a(ty.clone(), k.to_string())));
-                        let mut gb = vec![];
-                        let b = self
-                            .visit(body, mode, &mut gb, bindings, depth + 1, budget)?
-                            .checked(&Ty::Bool)?;
-                        bindings.pop();
-                        let b = b.atom()?;
-                        truth.push(if *universal {
-                            format!("(=> {active} {b})")
-                        } else {
-                            format!("(and {active} {b})")
-                        });
-                        if !gb.is_empty() || defined != "true" {
-                            let suffix = if defined == "true" {
-                                String::from("true")
+                let lo_atom = lo.atom()?;
+                let h = hi.atom()?;
+                let literal_interval =
+                    integer_numeral(lo_atom)
+                        .zip(integer_numeral(h))
+                        .and_then(|(first, last)| {
+                            if last <= first {
+                                Some((first, first, false))
+                            } else if last
+                                .checked_sub(first)
+                                .is_some_and(|count| count <= MAX_SHARED_SLICE_LEN as i128)
+                            {
+                                Some((first, last, false))
                             } else {
-                                let continues = if *universal {
-                                    b.to_owned()
-                                } else {
-                                    format!("(not {b})")
-                                };
-                                format!("(=> {continues} {defined})")
+                                None
+                            }
+                        });
+                let bounded_slice_interval = if matches!(&upper.kind,E::Len(view) if matches!(view.ty,Ty::Slice(_)))
+                    && h.strip_prefix('v').is_some_and(|tail| {
+                        !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit())
+                    }) {
+                    lo_atom.parse::<u128>().ok().map(|first| {
+                        (
+                            first.min(MAX_SHARED_SLICE_LEN as u128) as i128,
+                            MAX_SHARED_SLICE_LEN as i128,
+                            true,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if self.finite_slice_quantifiers
+                    && let Some((first, last, requires_cap)) =
+                        literal_interval.or(bounded_slice_interval)
+                {
+                    // Try finite expansion privately. Its guards and
+                    // temporary bound-variable environment are published
+                    // only if the whole exact translation succeeds. A
+                    // local size/work exhaustion falls back to the
+                    // original quantified formula, without assuming
+                    // anything about the interval or skipping obligations.
+                    // Charge the actual attempted work to the overall
+                    // budget, preserving capacity for symbolic fallback.
+                    let available = budget.get();
+                    let attempt_limit = (available / 2).min(20_000);
+                    let attempt_budget = std::cell::Cell::new(attempt_limit);
+                    let mut trial_bindings = bindings.clone();
+                    let attempt = (|| -> Res<Option<(Term, String)>> {
+                        let mut truth = Vec::with_capacity((last - first) as usize);
+                        let mut truth_size = 0usize;
+                        let mut defined = String::from("true");
+                        // Build suffix definedness in reverse: if candidate
+                        // k is inactive every later one is inactive. If
+                        // active, establish its guards and require the
+                        // suffix only while evaluation would continue.
+                        for k in (first..last).rev() {
+                            let numeral = numeral(k);
+                            let active = if requires_cap {
+                                format!("(< {numeral} {h})")
+                            } else {
+                                "true".into()
                             };
-                            let body_defined = conjunction(&gb);
-                            defined = format!("(=> {active} (and {body_defined} {suffix}))");
-                            if defined.len() > MAX_TERM {
-                                return Err("finite quantifier definedness size limit".into());
+                            trial_bindings.push((*local, Term::a(ty.clone(), numeral)));
+                            let mut gb = vec![];
+                            let b = self
+                                .visit(
+                                    body,
+                                    mode,
+                                    &mut gb,
+                                    &mut trial_bindings,
+                                    depth + 1,
+                                    &attempt_budget,
+                                )?
+                                .checked(&Ty::Bool)?;
+                            trial_bindings.pop();
+                            let b = b.atom()?;
+                            let clause = if *universal {
+                                format!("(=> {active} {b})")
+                            } else {
+                                format!("(and {active} {b})")
+                            };
+                            truth_size = truth_size
+                                .checked_add(clause.len() + 1)
+                                .ok_or("finite quantifier size overflow")?;
+                            if truth_size > MAX_TERM {
+                                return Ok(None);
+                            }
+                            truth.push(clause);
+                            if !gb.is_empty() || defined != "true" {
+                                let suffix = if defined == "true" {
+                                    String::from("true")
+                                } else {
+                                    let continues = if *universal {
+                                        b.to_owned()
+                                    } else {
+                                        format!("(not {b})")
+                                    };
+                                    format!("(=> {continues} {defined})")
+                                };
+                                defined =
+                                    format!("(=> {active} (and {} {suffix}))", conjunction(&gb));
+                                if defined.len() > MAX_TERM {
+                                    return Ok(None);
+                                }
                             }
                         }
-                    }
-                    if defined != "true" {
-                        g.push(defined);
-                    }
-                    truth.reverse();
-                    let value = if *universal {
-                        conjunction(&truth)
-                    } else {
-                        match truth.as_slice() {
-                            [] => "false".into(),
-                            [one] => one.clone(),
-                            many => format!("(or {})", many.join(" ")),
+                        truth.reverse();
+                        let value = if *universal {
+                            conjunction(&truth)
+                        } else {
+                            match truth.as_slice() {
+                                [] => "false".into(),
+                                [one] => one.clone(),
+                                many => format!("(or {})", many.join(" ")),
+                            }
+                        };
+                        Ok(Some((Term::a(Ty::Bool, value).checked(&e.ty)?, defined)))
+                    })();
+                    budget.set(available - (attempt_limit - attempt_budget.get()));
+                    let finite = match attempt {
+                        // These are translation resource failures only;
+                        // propagate malformed shapes/types and unsupported
+                        // operations unchanged.
+                        Err(reason)
+                            if matches!(
+                                reason.as_str(),
+                                "expression translation work limit"
+                                    | "symbolic expression size limit"
+                                    | "finite quantifier size overflow"
+                            ) =>
+                        {
+                            None
                         }
+                        other => other?,
                     };
-                    return Term::a(Ty::Bool, value).checked(&e.ty);
+                    if let Some((value, defined)) = finite {
+                        if requires_cap {
+                            g.push(format!("(and (<= 0 {h}) (<= {h} {MAX_SHARED_SLICE_LEN}))"));
+                        }
+                        if defined != "true" {
+                            g.push(defined);
+                        }
+                        return Ok(value);
+                    }
                 }
                 let name = format!("q{depth}");
                 let interval =

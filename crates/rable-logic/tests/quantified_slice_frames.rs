@@ -128,3 +128,46 @@ fn finite_quantifier_includes_last_cell_and_nonzero_start() {
         Outcome::Returned(Value::Bool(true))
     );
 }
+
+#[test]
+fn full_capacity_and_empty_endpoint_use_exact_symbolic_fallback_if_needed() {
+    let source = include_str!("../../../examples/exclusive-slices/boundary_extent.rb");
+    let p = lower(&rable_syntax::parse(source).expect("parse fixture")).expect("lower fixture");
+    let (report, trace) = rable_logic::verify_with_trace(&p);
+    assert!(report.verified.is_some(), "{:?}", report.findings);
+    // Literal captured length 64 and len-1=63 make the caller's
+    // full frame quantifier-free without discarding the frame.
+    assert!(
+        trace
+            .iter()
+            .filter(|q| q.function == "main")
+            .all(|q| !q.smtlib.contains("(forall")),
+        "expected literal extent expansion in caller"
+    );
+}
+
+#[test]
+fn overlarge_finite_formula_falls_back_to_original_symbolic_quantifier() {
+    use rable_semantics::{Outcome, Value, execute};
+    // Compact original quantified formula, but each literal-substituted
+    // k*1 forces a symbolic selection chain of 64 cells on both sides.
+    // The resulting finite expansion exceeds the local size budget.
+    let p=lower(&rable_syntax::parse("#[total] fn f(r:&[i64])->bool ensures{forall k:u64 in 0..(*r).len(){(*r)[k*1]==(*r)[k*1]}}{return true;}").unwrap()).unwrap();
+    let (r, trace) = rable_logic::verify_with_trace(&p);
+    assert!(r.verified.is_some(), "{:?}", r.findings);
+    assert!(
+        trace
+            .iter()
+            .any(|q| q.function == "f" && q.smtlib.contains("(forall")),
+        "expected actual fallback query"
+    );
+    assert_eq!(
+        execute(
+            &p,
+            "f",
+            &[Value::SharedSlice(vec![Value::I64(7); 64])],
+            100_000
+        ),
+        Outcome::Returned(Value::Bool(true))
+    );
+}
