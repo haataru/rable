@@ -268,6 +268,52 @@ impl<'s> Parser<'s, '_> {
         }
         self.list(">", Self::ident)
     }
+    fn record_generics(&mut self) -> P<(Vec<String>, Vec<String>)> {
+        if !self.eat("<") {
+            return Ok((vec![], vec![]));
+        }
+        if self.at(">") {
+            return Err(self.err("empty generic parameter list"));
+        }
+        let params = self.list(">", |p| {
+            let is_const = p.eat("const");
+            let name = p.ident()?;
+            if is_const {
+                p.need(":")?;
+                p.need("u64")?;
+            }
+            Ok((is_const, name))
+        })?;
+        let (mut types, mut constants) = (vec![], vec![]);
+        for (is_const, name) in params {
+            if is_const {
+                constants.push(name);
+            } else {
+                if !constants.is_empty() {
+                    return Err(self.err("type parameters must precede const parameters"));
+                }
+                types.push(name);
+            }
+        }
+        Ok((types, constants))
+    }
+    fn generic_argument(&mut self) -> P<Type> {
+        if !self.eat("const") {
+            return self.ty();
+        }
+        let t = self.peek();
+        let value = if t.kind == Kind::Int {
+            let n = t
+                .text
+                .parse::<u64>()
+                .map_err(|_| self.err("const argument must fit u64"))?;
+            self.i += 1;
+            ConstArgument::Literal(n)
+        } else {
+            ConstArgument::Name(self.ident()?)
+        };
+        Ok(Type::ConstArg(value))
+    }
     fn type_arguments(&mut self) -> P<Vec<Type>> {
         if !self.eat("<") {
             return Ok(vec![]);
@@ -275,7 +321,7 @@ impl<'s> Parser<'s, '_> {
         if self.at(">") {
             return Err(self.err("empty type argument list"));
         }
-        self.list(">", Self::ty)
+        self.list(">", Self::generic_argument)
     }
     fn ty(&mut self) -> P<Type> {
         self.nested(|p| {
@@ -361,12 +407,13 @@ impl<'s> Parser<'s, '_> {
     }
     fn structure(&mut self, start: usize) -> P<StructDecl> {
         let name = self.ident()?;
-        let generics = self.generics()?;
+        let (generics, const_generics) = self.record_generics()?;
         self.need("{")?;
         let fields = self.list("}", |p| p.param(false))?;
         Ok(StructDecl {
             name,
             generics,
+            const_generics,
             fields,
             span: self.span(start),
         })

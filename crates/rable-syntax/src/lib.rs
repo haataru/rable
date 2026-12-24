@@ -30,6 +30,13 @@ pub enum Type {
         inner: Box<Type>,
     },
     Named(String, Vec<Type>),
+    /// Explicit non-type argument in a generic argument list only.
+    ConstArg(ConstArgument),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstArgument {
+    Literal(u64),
+    Name(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
@@ -214,7 +221,10 @@ pub struct MatchArm {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructDecl {
     pub name: String,
+    /// Scalar type parameters, followed by any const parameters.
     pub generics: Vec<String>,
+    /// Immutable u64 capacity binders. Never runtime locals.
+    pub const_generics: Vec<String>,
     pub fields: Vec<Param>,
     pub span: Span,
 }

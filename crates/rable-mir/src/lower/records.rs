@@ -26,7 +26,7 @@ pub(super) fn collect(
                 format!("duplicate or conflicting record name '{}'", item.name),
             )]);
         }
-        if !item.generics.is_empty() {
+        if !item.generics.is_empty() || !item.const_generics.is_empty() {
             return Err(vec![error(item.span, "unlowered generic record")]);
         }
         if !(1..=MAX_RECORD_FIELDS).contains(&item.fields.len()) {

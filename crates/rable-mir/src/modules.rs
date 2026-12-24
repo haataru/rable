@@ -451,6 +451,7 @@ impl Rewrite<'_> {
         Ok(ast::StructDecl {
             name: self.lookup(&s.name, &[Kind::Struct], span)?,
             generics,
+            const_generics: s.const_generics.clone(),
             fields: s.fields.iter().map(|p| self.param(p)).collect::<R<_>>()?,
             span,
         })

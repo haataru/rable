@@ -115,6 +115,9 @@ fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {
             checked_array_type(elem, *n, span)?
         }
         ast::Type::ArrayConst(..) => return Err(error(span, "unlowered named array capacity")),
+        ast::Type::ConstArg(_) => {
+            return Err(error(span, "const argument is not a standalone type"));
+        }
         ast::Type::Ref { .. } | ast::Type::Slice(_) => {
             return Err(error(
                 span,

@@ -538,6 +538,7 @@ impl<'a> Mono<'a> {
                     ast::StructDecl {
                         name: mangled.clone(),
                         generics: vec![],
+                        const_generics: vec![],
                         fields,
                         span: template.span,
                     },
@@ -1254,6 +1255,12 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         }
     }
     for item in &program.structs {
+        if !item.const_generics.is_empty() {
+            return Err(error(
+                item.span,
+                "const generic specialization not admitted",
+            ));
+        }
         if function_names.contains(item.name.as_str()) || m.names.contains(item.name.as_str()) {
             return Err(error(
                 item.span,
@@ -1291,6 +1298,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
             out.structs.push(ast::StructDecl {
                 name: item.name.clone(),
                 generics: vec![],
+                const_generics: vec![],
                 fields,
                 span: item.span,
             });
