@@ -313,6 +313,11 @@ and allows full-bit validation. For example, i8(-1) must use all 64 bits set,
 not 0xff. The native process exit status reveals **only eight bits**. For example, 298 and 42 both exit 42; comparing native status cannot
 detect that change.
 
+The standalone `rable-x86-model` library owns the machine model; this crate
+re-exports `model_linux_elf` and `ElfObservation` to preserve the validation
+API. The conversion from a typed MIR return to expected ABI bits, the
+comparison to Linux wait status, and scalar transport remain in this crate.
+
 `model_linux_elf` reads the program headers of an actual ELF64 x86-64 ET_EXEC
 and uses iced-x86 to decode instructions reached from its entry. It steps a
 separate Rable-authored interpreter with registers, condition flags, initialized
@@ -356,9 +361,10 @@ cargo run -p rable-cli -- validate examples/binary_search.rb
 ```
 
 Unit and integration tests cover old array snapshots, contract failures,
-mathematical overflows beyond i128, signed remainders, quantifier scope and fuel,
-distinguishing equal low bytes, signed versus unsigned x86 branches, and
-rejection of truncated ELF images. The CLI exercises freshly linked artifacts.
+mathematical overflows beyond i128, signed remainders, quantifier scope and
+fuel, and distinguishing equal low bytes. The independent model's own suite
+checks signed versus unsigned x86 branches and rejection of truncated ELF
+images. The CLI exercises freshly linked artifacts.
 
 ## Finite-word operations
 

@@ -1,0 +1,13 @@
+[package]
+name = "rable-x86-model"
+version = "0.1.0"
+edition = "2024"
+description = "Bounded, independent model of a subset of Linux x86-64 ELF execution"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
+
+[workspace]
+resolver = "2"

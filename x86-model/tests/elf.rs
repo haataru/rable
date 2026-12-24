@@ -1,4 +1,4 @@
-use rable_semantics::{Outcome, Value, compare_linux_exit, compare_model_return, model_linux_elf};
+use rable_x86_model::model_linux_elf;
 const BASE: u64 = 0x40_0000;
 fn put(b: &mut [u8], i: usize, n: usize, v: u64) {
     b[i..i + n].copy_from_slice(&v.to_le_bytes()[..n]);
@@ -40,11 +40,6 @@ fn model_observes_full_abi_value_and_truncated_exit() {
     assert_eq!(obs.exit, 42);
     assert_eq!(obs.exit_arg, 298);
     assert_eq!(obs.instructions, 9);
-    assert!(compare_model_return(&Outcome::Returned(Value::I64(298)), &obs).is_ok());
-    // wait(2) alone cannot distinguish these two. The model can.
-    let wrong = Outcome::Returned(Value::I64(42));
-    assert!(compare_linux_exit(&wrong, obs.exit.into()).is_ok());
-    assert!(compare_model_return(&wrong, &obs).is_err());
 }
 #[test]
 fn exhausted_unknown_and_malformed_never_count_as_validation() {
@@ -122,60 +117,6 @@ fn nested_direct_calls_preserve_stack_arguments_and_returns() {
     ]);
     let got = model_linux_elf(&elf(&trace), 64).unwrap();
     assert_eq!(got.exit_arg, 42);
-    assert!(compare_model_return(&Outcome::Returned(Value::I64(42)), &got).is_ok());
-}
-
-#[test]
-fn full_exit_arg_distinguishes_sign_extended_from_truncated_narrow_result() {
-    use rable_semantics::ElfObservation;
-    let signed = [
-        Outcome::Returned(Value::I8(-1)),
-        Outcome::Returned(Value::I16(-1)),
-        Outcome::Returned(Value::I32(-1)),
-    ];
-    for value in signed {
-        let correct = ElfObservation {
-            exit: 255,
-            exit_arg: u64::MAX,
-            instructions: 0,
-        };
-        let incorrect = ElfObservation {
-            exit: 255,
-            exit_arg: 255,
-            instructions: 0,
-        };
-        assert!(compare_model_return(&value, &correct).is_ok());
-        assert!(compare_model_return(&value, &incorrect).is_err());
-        assert!(compare_linux_exit(&value, 255).is_ok());
-    }
-    for value in [
-        Outcome::Returned(Value::U8(255)),
-        Outcome::Returned(Value::U16(255)),
-        Outcome::Returned(Value::U32(255)),
-    ] {
-        assert!(
-            compare_model_return(
-                &value,
-                &ElfObservation {
-                    exit: 255,
-                    exit_arg: 255,
-                    instructions: 0
-                }
-            )
-            .is_ok()
-        );
-        assert!(
-            compare_model_return(
-                &value,
-                &ElfObservation {
-                    exit: 255,
-                    exit_arg: u64::MAX,
-                    instructions: 0
-                }
-            )
-            .is_err()
-        );
-    }
 }
 
 #[test]
@@ -265,14 +206,13 @@ fn forwarded_exclusive_stack_reference_write_is_visible_to_caller() {
         0x48, 0xc7, 0x47, 0x08, 42, 0, 0, 0, // modify: mov qword ptr [rdi+8],42
         0x31, 0xc0, 0xc3, // xor eax,eax; ret
     ]);
-    let expected = Outcome::Returned(Value::I64(42));
+    let expected = 42;
     let observed = model_linux_elf(&elf(&trace), 64).unwrap();
-    assert!(compare_model_return(&expected, &observed).is_ok());
+    assert_eq!(observed.exit_arg, expected);
     // If the effect is missing, the model observes the initialized old value.
     trace[mutation..mutation + 8].fill(0x90);
     let stale = model_linux_elf(&elf(&trace), 64).unwrap();
     assert_eq!(stale.exit_arg, 9);
-    assert!(compare_model_return(&expected, &stale).is_err());
 }
 
 #[test]
@@ -301,9 +241,9 @@ fn dynamic_shared_slice_pointer_and_length_are_forwarded_as_two_words() {
         0x48, 0x8b, 0x04, 0xd7, 0xc3, // mov rax,[rdi+rdx*8]; ret
         0x0f, 0x0b, // invalid: ud2
     ]);
-    let expected = Outcome::Returned(Value::I64(-301));
+    let expected = (-301i64) as u64;
     let observed = model_linux_elf(&elf(&trace), 100).unwrap();
-    assert!(compare_model_return(&expected, &observed).is_ok());
+    assert_eq!(observed.exit_arg, expected);
     // The same initialized physical cell is not readable from an empty view.
     trace[len] = 0;
     assert!(model_linux_elf(&elf(&trace), 100).is_err());
@@ -337,9 +277,9 @@ fn dynamic_exclusive_slice_nested_store_changes_exact_caller_cell() {
         0x31, 0xc0, 0xc3, // xor eax,eax; ret
         0x0f, 0x0b, // invalid: ud2
     ]);
-    let expected = Outcome::Returned(Value::I64(-301));
+    let expected = (-301i64) as u64;
     let observed = model_linux_elf(&elf(&trace), 100).unwrap();
-    assert!(compare_model_return(&expected, &observed).is_ok());
+    assert_eq!(observed.exit_arg, expected);
     // An initialized backing cell is not writable through an empty view.
     trace[len] = 0;
     assert!(model_linux_elf(&elf(&trace), 100).is_err());

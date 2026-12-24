@@ -6,7 +6,7 @@ edition.workspace = true
 rable-mir = { path = "../rable-mir" }
 num-bigint = "0.4"
 num-traits = "0.2"
-iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
+rable-x86-model = { path = "../../x86-model" }
 
 [dev-dependencies]
 rable-syntax = { path = "../rable-syntax" }
