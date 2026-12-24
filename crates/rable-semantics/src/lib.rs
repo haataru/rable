@@ -20,6 +20,8 @@ pub enum Value {
     Bool(bool),
     Unit,
     Array(Vec<Value>),
+    /// Abstract read-only array referent; never a host address.
+    SharedArray(Vec<Value>),
     Enum {
         name: String,
         variant: String,

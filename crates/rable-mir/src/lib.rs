@@ -37,6 +37,22 @@ pub enum Ty {
     },
 }
 impl Ty {
+    /// Shape of an admissible internal shared array reference. This is an
+    /// ABI/type restriction, not a proof of a reference's lifetime.
+    pub fn shared_array(&self) -> Option<(&Ty, usize)> {
+        let Self::Ref {
+            mutable: false,
+            inner,
+        } = self
+        else {
+            return None;
+        };
+        let Self::Array(element, len) = inner.as_ref() else {
+            return None;
+        };
+        (*len <= 256 && (element.is_integer() || **element == Self::Bool))
+            .then_some((element.as_ref(), *len))
+    }
     /// Inclusive mathematical bounds of a fixed-width integer representation.
     pub fn integer_bounds(&self) -> Option<(i128, i128)> {
         Some(match self {
