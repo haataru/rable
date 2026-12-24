@@ -123,11 +123,12 @@ integer widths; array indices still require i64 or u64.
 ## Nominal owned records
 
 Concrete structs declare one to sixteen distinct fields, each a scalar
-integer/bool or a named owned record. The declaration graph is resolved
+integer/bool, fixed scalar array (0..32 elements), or a named owned record. The declaration graph is resolved
 before lowering, including unused definitions; cycles and unsupported
 fields are rejected. There are at most 1024 concrete nominal declarations,
-eight record nodes per nesting path and 32 flattened scalar words per
-record. Named layouts remain distinct even if their field names and types
+eight record nodes per nesting path and 1..32 flattened scalar words per
+record. Zero-length array fields have zero words and are permitted only
+inside a record with other stored words. Named layouts remain distinct even if their field names and types
 match. A non-generic record may contain an exact concrete specialization of a
 scalar generic record, while generic templates retain their scalar-field
 restriction.
@@ -157,9 +158,23 @@ scalar/subrecord RHS is snapshotted into a fresh immutable temporary before
 the store, including when it reads another field of the same root.
 `Ty::record_field_path()` validates the complete record tree and nonempty
 path and returns its checked word offset and terminal type; the helper
-does not confer permission to mutate a place. No record arrays,
+does not confer permission to mutate a place. No arrays of records, nested arrays inside fields,
 contained sums/references, whole-record equality or raw pointer writes
 are admitted.
+
+Scalar array fields participate in the same exact static paths and value
+snapshots. Their whole-field replacement uses ordinary `Place::Field`;
+a relative indexed assignment `state.inner.data[i] = v;` uses
+`Place::FieldIndex { local, path, index }` with the exact field path.
+The RHS is snapshotted before evaluating the wide `i64` or `u64` index;
+an explicit bounds obligation checks that relative index against the
+field length, never the enclosing record's total storage. Direct
+`state.inner.data[i]` reads retain the original checked field place until
+the index is evaluated; passing or copying `state.inner.data` by value
+instead produces an independent array value. The layout descriptor's
+array field width is its exact stored element count, and zero-width
+fields may have a checked offset equal to the record's end without
+admitting any cell access.
 
 
 ## Aggregate helper results
