@@ -1789,3 +1789,152 @@ fn generated_nominal_prefix_is_rejected_in_generic_function_calls_and_types() {
         assert!(error.message.contains("reserved for generated types"));
     }
 }
+
+#[test]
+fn lexical_slice_borrows_preserve_mutability_types_and_byte_spans() {
+    let source = "fn f(mut data:[i64;4],lo:u64,hi:u64) {let s:&[i64]=&data[lo+1..hi-1]; let t:&mut [i64]=&mut data[1..3]; let whole=&data;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    for (stmt, mutable) in f.body[..2].iter().zip([false, true]) {
+        let StmtKind::Let {
+            ty:
+                Some(Type::Ref {
+                    mutable: annotation,
+                    inner,
+                }),
+            value,
+            ..
+        } = &stmt.kind
+        else {
+            panic!("expected annotated slice declaration")
+        };
+        assert_eq!(*annotation, mutable);
+        assert_eq!(inner.as_ref(), &Type::Slice(Box::new(Type::I64)));
+        let ExprKind::Borrow {
+            mutable: borrow,
+            expr,
+        } = &value.kind
+        else {
+            panic!("expected borrow")
+        };
+        assert_eq!(*borrow, mutable);
+        let ExprKind::RangeIndex { base, start, end } = &expr.kind else {
+            panic!("expected range operand")
+        };
+        assert_eq!(base.kind, ExprKind::Var("data".into()));
+        let span = &source[expr.span.start..expr.span.end];
+        if mutable {
+            assert_eq!(span, "data[1..3]");
+            assert_eq!(&source[value.span.start..value.span.end], "&mut data[1..3]");
+            assert_eq!(start.kind, ExprKind::Int(1));
+            assert_eq!(end.kind, ExprKind::Int(3));
+        } else {
+            assert_eq!(span, "data[lo+1..hi-1]");
+            assert_eq!(
+                &source[value.span.start..value.span.end],
+                "&data[lo+1..hi-1]"
+            );
+            assert!(matches!(start.kind, ExprKind::Binary(BinOp::Add, _, _)));
+            assert!(matches!(end.kind, ExprKind::Binary(BinOp::Sub, _, _)));
+            assert_eq!(&source[start.span.start..start.span.end], "lo+1");
+            assert_eq!(&source[end.span.start..end.span.end], "hi-1");
+        }
+    }
+    assert!(
+        matches!(&f.body[2].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Borrow{expr,..} if expr.kind==ExprKind::Var("data".into())))
+    );
+}
+
+#[test]
+fn range_postfix_precedence_and_independent_endpoint_expressions() {
+    let e = ret("&mut data[cast::<u64>(lo)..get_end()][0]");
+    let ExprKind::Borrow {
+        mutable: true,
+        expr,
+    } = e.kind
+    else {
+        panic!("expected mutable borrow")
+    };
+    let ExprKind::Index(slice, index) = expr.kind else {
+        panic!("expected further indexed postfix")
+    };
+    assert_eq!(index.kind, ExprKind::Int(0));
+    let ExprKind::RangeIndex { base, start, end } = slice.kind else {
+        panic!("expected range")
+    };
+    assert_eq!(base.kind, ExprKind::Var("data".into()));
+    assert!(matches!(
+        start.kind,
+        ExprKind::Cast {
+            target: Type::U64,
+            ..
+        }
+    ));
+    assert!(matches!(end.kind,ExprKind::Call(name,args) if name=="get_end" && args.is_empty()));
+
+    let e = ret("data[lo + 1..hi * 2].len() + 1");
+    assert!(
+        matches!(e.kind,ExprKind::Binary(BinOp::Add,left,_) if matches!(&left.kind,ExprKind::Len(range) if matches!(&range.kind,ExprKind::RangeIndex{start,end,..} if matches!(start.kind,ExprKind::Binary(BinOp::Add,_,_)) && matches!(end.kind,ExprKind::Binary(BinOp::Mul,_,_)))))
+    );
+    // The parser represents these postfix combinations outside a lexical
+    // slice borrow as well; unsupported semantic uses are rejected by MIR.
+}
+
+#[test]
+fn ordinary_indices_array_literals_and_quantified_ranges_are_unchanged() {
+    let e = ret("a[i+1]");
+    assert!(
+        matches!(e.kind,ExprKind::Index(_,idx) if matches!(idx.kind,ExprKind::Binary(BinOp::Add,_,_)))
+    );
+    assert!(matches!(ret("[1,2,3]").kind,ExprKind::Array(values) if values.len()==3));
+
+    let p =
+        parse("fn f(s:&[i64]) ensures {forall i:u64 in 0..s.len() {s[i] >= 0}} {return;}").unwrap();
+    let ExprKind::Quantifier {
+        lower, upper, body, ..
+    } = &p.functions[0].ensures[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(lower.kind, ExprKind::Int(0));
+    assert!(matches!(upper.kind, ExprKind::Len(_)));
+    assert!(
+        matches!(&body.kind,ExprKind::Binary(BinOp::Ge,left,_) if matches!(left.kind,ExprKind::Index(_,_)))
+    );
+}
+
+#[test]
+fn slice_range_requires_two_explicit_half_open_endpoints() {
+    for (text, token, message) in [
+        ("data[..3]", "..", "slice range requires a start expression"),
+        ("data[..]", "..", "slice range requires a start expression"),
+        ("data[1..]", "]", "slice range requires an end expression"),
+        (
+            "data[1..=3]",
+            "=",
+            "inclusive slice ranges are not supported",
+        ),
+        ("data[1..2..3]", "..", "expected `]`"),
+        ("data[1...3]", ".", "expected an expression"),
+        ("data[1..2,3]", ",", "expected `]`"),
+        ("data[1..2", ";", "expected `]`"),
+        ("0..2", "..", "expected `;`"),
+        ("[0..2]", "..", "expected `,`"),
+        ("data[(1..2)]", "..", "expected `)`"),
+    ] {
+        let source = format!("fn f() {{return {text};}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+
+    // Equal endpoints and invalid numeric intervals are both structurally
+    // meaningful: the verifier, not syntax, checks their concrete domain.
+    let e = ret("data[2..2]");
+    assert!(
+        matches!(e.kind,ExprKind::RangeIndex{start,end,..} if start.kind==ExprKind::Int(2) && end.kind==ExprKind::Int(2))
+    );
+    assert!(matches!(
+        ret("data[3..1]").kind,
+        ExprKind::RangeIndex { .. }
+    ));
+}
