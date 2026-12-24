@@ -747,6 +747,43 @@ bash scripts/check-range-buffer-codec.sh target/debug/rable
 
 ```
 
+
+### Bounded in-memory record journal
+
+The [journal example](examples/range-buffer-codec/journal_main.rb) builds on
+the actual storage codec modules rather than reimplementing serialization.
+Its two-slot private state contains decoded readings, caller-provided journal
+identity, live/initialized flags and nonwrapping generations. Append accepts
+exactly valid encoded logical slices when an eligible slot exists. Its
+structured outcome separately proves format validity, capacity availability,
+and their conjunction as acceptance. A first-fit checked range loop uses
+real `continue;` for live or exhausted slots and `break;` at the first
+eligible one: the invariant proves every skipped slot unavailable, and
+the break preserves the selected index. Unlabeled loop controls target the
+nearest active loop; continuing a range takes its checked increment path,
+while breaking exits without another increment.
+
+Read requires a live, initialized matching handle and a well-formed decoded
+record. Invalidate clears both flags and the stored record while preserving
+identity, generation and every unrelated cell. Invalid data, full/exhausted
+storage, stale or foreign handles, invalid index, duplicate invalidation and
+uninitialized records cannot be confused with accepted results. The concrete
+consumer preserves an old owned snapshot, fills both slots, invalidates and
+reuses one, and verifies the other slot and selected generation. A separate
+program reaches the maximum generation then rejects further allocation.
+
+This is a fixed-size **in-memory record collection with slot reuse**, not
+an append-only disk journal, crash recovery, synchronization or platform
+memory safety guarantee. Caller-provided identities are not globally unique,
+owned copies can diverge, and handles and records are ordinary values.
+Only a verified scalar observation is exposed to the independent C harness.
+
+```sh
+target/debug/rable validate examples/range-buffer-codec/journal_main.rb
+target/debug/rable validate examples/range-buffer-codec/journal_generation_limit.rb
+bash scripts/check-bounded-record-journal.sh target/debug/rable
+```
+
 ## Compiler boundaries
 
 | Crate | Responsibility |

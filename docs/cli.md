@@ -757,3 +757,52 @@ Ordinary source verification and concrete translation validation do not
 imply universal native equivalence or independent linear certificates for
 all codec queries.
 
+
+## Bounded in-memory record journal
+
+The composed project reuses `examples/range-buffer-codec/format.rb` and
+`codec.rb` with `journal_state.rb`, `journal.rb` and
+`journal_consumer.rb`. The two-slot journal stores decoded readings in an
+owned private record (11 flattened words), never arbitrary addresses.
+`append` proves separate exact format validity and capacity availability
+flags, and accepts precisely their conjunction. Format validation is the
+existing slice decoder; selection uses a checked half-open range with
+unlabeled `continue;` for each live or generation-exhausted slot and
+`break;` at the first eligible slot. The inductive prefix invariant proves
+every skipped slot unavailable. Break exits the nearest active loop;
+continue goes to that loop's normal continuation (its checked induction
+increment for a range). Both paths are checked in typed MIR.
+
+Append preserves the caller-provided identity and every unrelated slot,
+selects the exact first available index and next nonwrapping generation,
+and stores the decoded value/flags with explicit live/initialized state.
+Read returns a typed result only for matching identity, index, generation,
+liveness, initializedness and valid flags. Invalidation clears the flags
+and record, preserving generation and unrelated slots. Failed operations
+preserve the state. The concrete consumer observes full and empty states,
+malformed data with capacity still available, cross-journal rejection,
+stale read and duplicate invalidate, reuse and old snapshot independence.
+The additional exhaustion program skips a generation-max slot before
+selecting the last eligible slot, releases generation 65535, denies reuse,
+and rejects uninitialized or malformed public slot records.
+
+```sh
+rable validate examples/range-buffer-codec/journal_main.rb
+rable validate examples/range-buffer-codec/journal_wide.rb
+rable validate examples/range-buffer-codec/journal_generation_limit.rb
+rable verify --json examples/range-buffer-codec/journal_invalid_first_fit.rb
+rable build-scalar-object examples/range-buffer-codec/journal_main.rb --entry exercise -o out/journal.o
+bash scripts/check-bounded-record-journal.sh target/debug/rable
+```
+
+The independent C harness checks 72 valid full-width scalar observations,
+invalid application flags, noncanonical transport words and repeated calls.
+Eight negative examples refute claims about first-fit selection, checksum,
+full/exhausted acceptance, unrelated record frame, uninitialized/stale
+reads, and foreign identity. No aggregate C memory interface is exposed.
+This is a bounded in-memory collection with invalidation/reuse, not
+append-only file persistence or crash consistency; identities are explicit
+caller values, handles are not opaque capabilities, copies can diverge, and
+there is no global uniqueness, heap allocator, raw pointer or general
+lifetime guarantee. Ordinary proof and concrete model/native validation
+remain distinct from universal codegen correctness.
