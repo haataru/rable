@@ -1,10 +1,9 @@
 //! An executable small-step CFG semantics. See SEMANTICS.md for the model's boundaries.
 mod machine;
-mod process;
+mod observation;
 mod transport;
-pub use process::{
-    ElfObservation, compare_linux_exit, compare_model_return, expected_linux_exit, model_linux_elf,
-};
+pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
+pub use rable_x86_model::{ElfObservation, model_linux_elf};
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;

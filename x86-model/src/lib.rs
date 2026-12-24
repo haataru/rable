@@ -1,58 +1,18 @@
-//! An independent *partial* model for the scalar ELF files emitted by Rable.
-//! Unsupported instructions/state return Err; they never count as a match.
-use crate::{Outcome, Value};
+//! A bounded interpreter for the subset of Linux x86-64 ELF used by Rable.
+//! It decodes but never executes the input on the host. A successful result
+//! is one concrete observation, not a proof of equivalence or termination.
+
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 
-fn expected_abi_bits(outcome: &Outcome) -> Result<u64, String> {
-    match outcome {
-        Outcome::Returned(Value::I8(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::I16(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::I32(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::U8(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::U16(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::U32(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::I64(x)) => Ok(*x as u64),
-        Outcome::Returned(Value::U64(x)) => Ok(*x),
-        Outcome::Returned(Value::Bool(b)) => Ok(u64::from(*b)),
-        Outcome::Returned(Value::Unit) => Ok(0),
-        _ => Err("no comparable scalar MIR return".into()),
-    }
-}
-
-pub fn expected_linux_exit(outcome: &Outcome) -> Result<u8, String> {
-    Ok(expected_abi_bits(outcome)? as u8)
-}
-
-/// A stronger differential check than the eight bits exposed by wait(2).
-/// The emitted ABI passes the unmodified scalar return in the exit argument.
-pub fn compare_model_return(mir: &Outcome, observed: &ElfObservation) -> Result<(), String> {
-    let want = expected_abi_bits(mir)?;
-    if want == observed.exit_arg {
-        Ok(())
-    } else {
-        Err(format!(
-            "MIR result bits {want:#x} differ from modeled exit argument {:#x}",
-            observed.exit_arg
-        ))
-    }
-}
-
-pub fn compare_linux_exit(mir: &Outcome, native_status: i32) -> Result<(), String> {
-    let want = expected_linux_exit(mir)?;
-    if i32::from(want) == native_status {
-        Ok(())
-    } else {
-        Err(format!(
-            "MIR exit {want} differs from Linux exit {native_status}"
-        ))
-    }
-}
-
+/// Result of reaching the modeled Linux exit syscall.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ElfObservation {
+    /// Status observable by a waiting Linux parent.
     pub exit: u8,
+    /// Full RDI value passed to the exit syscall, before truncation.
     pub exit_arg: u64,
+    /// Number of instructions modeled, including the exit syscall.
     pub instructions: u64,
 }
 

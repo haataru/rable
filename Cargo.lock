@@ -415,16 +415,23 @@ dependencies = [
 name = "rable-semantics"
 version = "0.1.0"
 dependencies = [
- "iced-x86",
  "num-bigint",
  "num-traits",
  "rable-mir",
  "rable-syntax",
+ "rable-x86-model",
 ]
 
 [[package]]
 name = "rable-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "rable-x86-model"
+version = "0.1.0"
+dependencies = [
+ "iced-x86",
+]
 
 [[package]]
 name = "regalloc2"
