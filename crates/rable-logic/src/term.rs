@@ -151,6 +151,28 @@ pub(super) fn valid_index(i: &Term, n: usize) -> Res<String> {
     let s = i.atom()?;
     Ok(format!("(and (<= 0 {s}) (< {s} {n}))"))
 }
+/// Select a finite backing array element in the mathematical model. Its
+/// caller must separately establish the domain of the index before this
+/// conditional term is used. Even the empty-array default is unreachable
+/// under a valid bound.
+fn select_at(a: &Term, index: &str) -> Res<Term> {
+    let values = a.array()?;
+    let Ty::Array(elem, n) = &a.ty else {
+        return Err("expected array".into());
+    };
+    if values.len() != *n {
+        return Err("array symbolic shape mismatch".into());
+    }
+    let mut value = values
+        .last()
+        .cloned()
+        .map(Ok)
+        .unwrap_or_else(|| default_term(elem))?;
+    for (j, x) in values.iter().enumerate().rev().skip(1) {
+        value = choose(&format!("(= {index} {j})"), x, &value)?;
+    }
+    value.checked(elem)
+}
 pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
     let Ty::Array(ty, _) = &a.ty else {
         return Err("expected array".into());
@@ -372,26 +394,40 @@ impl Eval<'_> {
                 let a = sub(a, g)?;
                 Term::a(Ty::U64, a.array()?.len().to_string())
             }
-            E::SliceIndex { .. } => {
-                return Err("specification slice indexing not implemented".into());
+            E::SliceIndex {
+                base,
+                start,
+                len,
+                index,
+            } => {
+                if mode != Mode::Math {
+                    return Err("slice logical index is specification-only".into());
+                }
+                let backing = sub(base, g)?;
+                let Ty::Array(elem, n) = &backing.ty else {
+                    return Err("slice logical index requires fixed scalar array backing".into());
+                };
+                if !crate::calls::scalar(elem) || **elem != e.ty || *n > MAX_CELLS {
+                    return Err("slice logical index backing or result type mismatch".into());
+                }
+                let s = sub(start, g)?.checked(&Ty::U64)?;
+                let l = sub(len, g)?.checked(&Ty::U64)?;
+                let i = sub(index, g)?.checked(&Ty::U64)?;
+                let (s, l, i) = (s.atom()?, l.atom()?, i.atom()?);
+                // Although annotated u64, mathematical expressions inside
+                // specifications are unbounded. Check nonnegativity as well
+                // as the complete borrow interval, relative slice index and
+                // physical backing bound. The sum is mathematical, not wrap.
+                let at = format!("(+ {s} {i})");
+                g.push(format!("(and (<= 0 {s}) (<= 0 {l}) (<= 0 {i}) (<= (+ {s} {l}) {n}) (< {i} {l}) (< {at} {n}))"));
+                select_at(&backing, &at)?
             }
             E::Index(a, i) => {
                 let a = sub(a, g)?;
                 let i = sub(i, g)?;
                 let vs = a.array()?;
                 g.push(valid_index(&i, vs.len())?);
-                let Ty::Array(elem, _) = &a.ty else {
-                    return Err("expected array".into());
-                };
-                let mut v = vs
-                    .last()
-                    .cloned()
-                    .map(Ok)
-                    .unwrap_or_else(|| default_term(elem))?;
-                for (j, x) in vs.iter().enumerate().rev().skip(1) {
-                    v = choose(&format!("(= {} {j})", i.atom()?), x, &v)?;
-                }
-                v
+                select_at(&a, i.atom()?)?
             }
             E::Cast(value) => {
                 // Both machine and mathematical explicit casts are partial:

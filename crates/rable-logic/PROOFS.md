@@ -333,3 +333,28 @@ MIR and provide no theorem or proof capability. They are subject to
 frontend structural validation, not universal operation correctness.
 Independent linear certification likewise checks actual queries generated
 for concrete admitted instances, not a generic proof claim.
+
+### Lexical fixed-array slices
+
+Runtime slice operations lower to a captured offset/length, separate
+relative slice-bound checks, checked backing-index arithmetic, and the
+ordinary fixed-array accesses. No new runtime reference representation is
+admitted by the verifier. A specification-only logical SliceIndex has
+one-dimensional scalar-array backing, u64-annotated offset, length and
+relative index, and the exact element result type. Its definedness requires
+nonnegative mathematical coordinates, an entire interval within the
+backing array, a relative index smaller than the captured length, and the
+physical sum of offset and relative index within the backing array.
+Mathematical coordinates may have intermediate values outside their
+annotations, so these conditions are explicit rather than implied by
+unsigned typing. A physically valid backing index alone cannot discharge
+an out-of-slice access.
+
+After discharging those guards, logical selection is the ordinary finite
+tuple selection at the mathematical physical index. Guards retain their
+short-circuit and quantified context; no runtime SliceIndex is accepted,
+including within syntactically dead runtime expressions. Negative witnesses
+are replayed against the same conceptual slice bounds, and malformed logical
+annotations fail closed. Linear interval/length obligations remain eligible
+for independent certification; queries involving general array selection can
+fall outside the current certificate fragment.

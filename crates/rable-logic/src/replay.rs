@@ -183,6 +183,7 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "signed division overflow"
                 | "cast target out of range"
                 | "sum payload variant mismatch"
+                | "slice index out of bounds"
                 | "expression type mismatch or machine integer overflow"
         );
     }
