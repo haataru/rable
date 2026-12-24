@@ -183,11 +183,29 @@ captured immediately. There are no host pointers in this state.
   replacing a mutable local or modifying a distinct owner cannot affect
   an earlier child or entry snapshot. Logical projections from old/current
   and result follow the same immediate-field typing and deep-copy model.
-  Whole-record equality, in-place field mutation, record arrays, arrays
-  inside records, owned references/slices, and nested sum types remain
-  unsupported. The independent nested-record tests compare against a
-  hand-flattened equivalent across width extrema, with a concrete generic
-  child through module aliases and constructor-order mutation effects.
+  Whole-record equality, record arrays, arrays inside records, owned
+  references/slices, and nested sum types remain unsupported. Independent
+  nested-record tests compare against a hand-flattened equivalent across
+  width extrema, with a concrete generic child through module aliases and
+  constructor-order mutation effects.
+* An owned initialized mutable non-parameter record local admits a
+  `Place::Field` write with a nonempty static declaration-index path.
+  The shared layout helper independently checks the exact terminal
+  scalar/subrecord type and path validity; the interpreter does not use
+  the resulting flattened offset to access a value. It fully evaluates
+  the RHS before changing any part of the destination, recursively
+  traverses exact nominal typed nodes and replaces only the selected
+  child or leaf. Every disjoint field and previously copied value,
+  including entry snapshots, retains its original content. A malformed
+  path, immutable or borrowed/parameter root, or incompatible terminal
+  type is rejected by the annotation scan even in dead MIR. An
+  uninitialized root traps on an attempted write: field assignment
+  never initializes a partially constructed record. No indexed field
+  paths, record dereference assignment, or reference identity is
+  modeled. Independent tests compare against a hand-flattened state
+  update, exercise deep sibling replacement, effects in RHS
+  constructor order and structured-state loops, and reject false
+  frame claims on actual execution.
 * Unit enums store their exact nominal type (name and declaration-ordered
   variant names) plus one valid tag. Public reference values use names and
   named variants, never a raw untyped integer. The pre-execution annotation
