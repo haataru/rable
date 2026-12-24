@@ -3728,3 +3728,96 @@ fn exclusive_loop_invariant_observes_post_writeback_and_original_entry_state() {
         "loop invariant false",
     );
 }
+
+#[test]
+fn unit_procedure_returns_canonical_value_and_forwards_exclusive_effects() {
+    let r = exclusive_ty(Ty::I64, 2);
+    let array = Ty::Array(Box::new(Ty::I64), 2);
+    let mut setter = effect_writer(&r);
+    setter.ret = Ty::Unit;
+    setter.blocks[0].terminator = Terminator::Return(e(Ty::Unit, E::Unit));
+    setter.ensures.remove(1); // Unit is not the previous scalar result.
+    let mut forward = fun(e(Ty::Unit, E::Local(1)));
+    forward.name = "forward".into();
+    forward.total = true;
+    forward.locals = vec![immutable("r", r.clone()), local("done", Ty::Unit)];
+    forward.params = vec![0];
+    forward.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "write".into(),
+        args: vec![e(r.clone(), E::Local(0))],
+    }];
+    forward.ensures = setter.ensures.clone();
+    let mut caller = fun(array_at(array.clone(), 0, 0));
+    caller.locals = vec![local("owner", array.clone()), local("ignored", Ty::Unit)];
+    caller.blocks[0].statements = vec![
+        two_cell_owner(&array, 0, 7, 9),
+        Statement::Call {
+            dest: 1,
+            function: "forward".into(),
+            args: vec![borrow_exclusive(&r, 0)],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![setter, forward, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    assert_eq!(
+        execute(
+            &p,
+            "forward",
+            &[Value::ExclusiveArray(vec![Value::I64(7), Value::I64(9)])],
+            1000
+        ),
+        Outcome::Returned(Value::Unit),
+    );
+    // A unit procedure still checks its postcondition against the current
+    // mutable referent, even when the ordinary result is discarded.
+    p.functions[0].ensures[0] = b(false);
+    trapped(
+        execute(&p, "run", &[], 1000),
+        "call forward at block 0 statement 1: call write at block 0 statement 0: postcondition false",
+    );
+}
+#[test]
+fn unit_parameters_and_incompatible_result_destinations_remain_unsupported() {
+    let mut procedure = fun(e(Ty::Unit, E::Unit));
+    procedure.name = "procedure".into();
+    procedure.total = true;
+    let mut caller = fun(int(42));
+    caller.locals = vec![local("done", Ty::Unit)];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "procedure".into(),
+        args: vec![],
+    }];
+    let mut p = Program {
+        functions: vec![procedure, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 100),
+        Outcome::Returned(Value::I64(42))
+    );
+    p.functions[1].locals[0].ty = Ty::I64;
+    trapped(
+        execute(&p, "run", &[], 100),
+        "call destination type mismatch",
+    );
+    p.functions[0].locals.push(immutable("arg", Ty::Unit));
+    p.functions[0].params = vec![0];
+    p.functions[1].locals[0].ty = Ty::Unit;
+    if let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[0] {
+        args.push(e(Ty::Unit, E::Unit));
+    }
+    trapped(
+        execute(&p, "run", &[], 100),
+        "unit parameter ABI is unsupported",
+    );
+    trapped(
+        execute(&p, "procedure", &[Value::Unit], 100),
+        "unit parameter ABI is unsupported",
+    );
+}

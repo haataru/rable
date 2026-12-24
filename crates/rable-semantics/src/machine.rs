@@ -944,7 +944,7 @@ fn aggregate_result(ty: &Ty) -> bool {
     matches!(ty, Ty::Array(..) | Ty::Record { .. } | Ty::Sum { .. })
 }
 fn called_result(ty: &Ty) -> bool {
-    call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
+    *ty == Ty::Unit || call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
 }
 fn validate_exclusive_store(f: &Function, local: usize, index: &Ty, value: &Ty) -> Result<()> {
     let Some(param) = f.locals.get(local) else {
@@ -1322,6 +1322,12 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
     let mut nominal_types = BTreeMap::<&str, &Ty>::new();
     for f in &program.functions {
         validate_aggregate_result(f)?;
+        if f.params
+            .iter()
+            .any(|&id| f.locals.get(id).is_some_and(|l| l.ty == Ty::Unit))
+        {
+            return trap("unit parameter ABI is unsupported");
+        }
         register_nominal_type(&f.ret, &mut nominal_types)?;
         for local in &f.locals {
             register_nominal_type(&local.ty, &mut nominal_types)?;
