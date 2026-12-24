@@ -39,6 +39,8 @@ jobs:
         run: bash scripts/check-record-fields.sh target/debug/rable
       - name: Validate verified bounded queue artifact
         run: bash scripts/check-owned-queue.sh target/debug/rable
+      - name: Validate finite-width bitwise metadata artifact
+        run: bash scripts/check-bitwise.sh target/debug/rable
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -70,3 +72,4 @@ jobs:
           bash formal/lean/check-compositional-records.sh
           bash formal/lean/check-owned-record-fields.sh
           bash formal/lean/check-owned-record-arrays.sh
+          bash formal/lean/check-fixed-bitwise.sh
