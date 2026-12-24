@@ -184,10 +184,10 @@ list(X)          = [nonempty-list(X)] ;
   `::<...>` is required for a generic call, the type argument list is nonempty,
   and the call AST preserves ordered type arguments separately from ordinary
   value arguments. Within a generic template the type arguments may name
-  its own bound scalar type parameters. Generic calls name a direct function;
+  its own bound type parameters. Generic calls name a direct function;
   an additional `::Variant` after the type arguments instead explicitly
   constructs a nominal enum variant. There is no implicit type inference or overload resolution;
-  actual scalar type-argument domains, arity, instantiation, signatures,
+  actual owned type-argument domains, arity, instantiation, signatures,
   preconditions, termination and expression evaluation order are checked
   downstream, not by syntax.
 - Explicit bounded range loops use `for i: u64 in start..end invariant {...} {...}`.
