@@ -53,13 +53,16 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
         Ty::Record {
             name: nominal,
             fields,
-        } => Value::Record {
-            name: nominal.clone(),
-            fields: fields
-                .iter()
-                .map(|(field, t)| decode(t, &format!("{name}.{field}"), values))
-                .collect::<Option<_>>()?,
-        },
+        } => {
+            ty.record_layout()?;
+            Value::Record {
+                name: nominal.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(field, t)| decode(t, &format!("{name}.{field}"), values))
+                    .collect::<Option<_>>()?,
+            }
+        }
         Ty::Ref { .. } if ty.borrowed_slice().is_some() => {
             let (elem, exclusive) = ty.borrowed_slice()?;
             let n = values.get(&format!("{name}.len"))?.parse::<usize>().ok()?;
@@ -117,6 +120,7 @@ pub(super) fn display(f: &Function, model: &[(String, String)]) -> Option<Vec<(S
                 }
             }
             Ty::Record { fields, .. } => {
+                ty.record_layout()?;
                 for (field, t) in fields {
                     show(t, &format!("{name}.{field}"), values, out)?;
                 }

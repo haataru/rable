@@ -63,7 +63,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         t if integer(t) => Some(1),
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
-        Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
+        Ty::Record { .. } if depth == 0 => ty.record_layout().map(|l| l.words),
         Ty::Ref { .. } if depth == 0 && ty.borrowed_slice().is_some() => {
             Some(MAX_SHARED_SLICE_LEN + 3)
         }
