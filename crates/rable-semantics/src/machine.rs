@@ -300,8 +300,21 @@ impl Frame<'_, '_> {
 
 type Functions<'a> = BTreeMap<&'a str, &'a Function>;
 const MAX_CALL_DEPTH: usize = 128;
+const MAX_CALL_WORDS: usize = 32;
+const MAX_ARRAY_WORDS: usize = 16;
+const MAX_LOGICAL_PARAMS: usize = 512;
 fn call_scalar(t: &Ty) -> bool {
     matches!(t, Ty::I64 | Ty::U64 | Ty::Bool)
+}
+
+fn argument_words(ty: &Ty) -> Option<usize> {
+    if call_scalar(ty) {
+        return Some(1);
+    }
+    match ty {
+        Ty::Array(elem, n) if call_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
+        _ => None,
+    }
 }
 
 /// Validate graph structure independent of which path execution takes.
@@ -341,13 +354,26 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
                 if f.locals.get(*dest).is_none_or(|d| d.ty != callee.ret) {
                     return trap("call destination type mismatch");
                 }
+                if callee.params.len() > MAX_LOGICAL_PARAMS {
+                    return trap("callee logical parameter limit exceeded");
+                }
+                let mut words = 0usize;
                 for (id, arg) in callee.params.iter().zip(args) {
-                    if callee
-                        .locals
-                        .get(*id)
-                        .is_none_or(|p| !call_scalar(&p.ty) || p.ty != arg.ty)
-                    {
+                    let Some(param) = callee.locals.get(*id) else {
+                        return trap("invalid callee parameter");
+                    };
+                    if param.ty != arg.ty {
                         return trap("call argument type mismatch");
+                    }
+                    if param.mutable {
+                        return trap("callee parameter must be immutable");
+                    }
+                    let Some(n) = argument_words(&param.ty) else {
+                        return trap("unsupported call parameter ABI");
+                    };
+                    words += n;
+                    if words > MAX_CALL_WORDS {
+                        return trap("call ABI word limit exceeded");
                     }
                 }
                 if checked_callees.insert(function.as_str()) {

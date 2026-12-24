@@ -69,17 +69,21 @@ also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
-## Direct scalar calls
+## Direct scalar results and immutable array arguments
 
-Phase 2 accepts named helper calls declared anywhere in the same source
-program, with immutable scalar i64/u64/bool by-value parameters and a scalar
-result. A called helper must explicitly declare `#[total]`; the verifier must
+Named helper calls may target functions declared anywhere in the same
+source program. Parameters must be immutable and passed by value, either
+scalar i64/u64/bool or one-dimensional arrays of those scalars (0 to 16
+elements inclusive). The signature is capped at 32 flattened ABI words
+(one word per scalar or array element). Results must be scalar. A called helper must explicitly declare `#[total]`; the verifier must
 actually prove termination and contracts before using those contracts.
 Function names occupy a separate namespace from locals. The call graph is a
 DAG: direct and indirect recursion are rejected even in unreachable branches.
 The process entrypoint `main`, unknown/external functions, and calls inside
-specifications are not supported. No reference, aggregate or unit result can
-cross a call boundary in this subset.
+specifications are not supported. No references, nested arrays, or unit
+parameters may cross a call boundary; no reference, aggregate or unit results.
+An array parameter cannot be mutated or borrowed exclusively. A local array
+copy may be mutated independently, leaving the entry parameter unchanged.
 
 Each argument is evaluated and copied to a fresh local in source order before
 lowering the next argument. The resulting MIR call writes a fresh typed

@@ -13,6 +13,47 @@ pub(super) struct Graph<'a> {
 pub(super) fn scalar(ty: &Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::U64 | Ty::Bool)
 }
+/// Internal value ABI: each scalar contributes one word, a fixed array
+/// contributes its element count (including zero). No pointer arguments,
+/// nested arrays or unit arguments are modeled.
+pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
+    if scalar(ty) {
+        return Some(1);
+    }
+    match ty {
+        Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(*n),
+        _ => None,
+    }
+}
+pub(super) fn signature_valid(f: &Function) -> bool {
+    if !f.total || !scalar(&f.ret) || f.params.len() > 512 {
+        return false;
+    }
+    let mut ids = BTreeSet::new();
+    let mut words = 0usize;
+    for &p in &f.params {
+        if !ids.insert(p) {
+            return false;
+        }
+        let Some(l) = f.locals.get(p) else {
+            return false;
+        };
+        if l.mutable {
+            return false;
+        }
+        let Some(n) = arg_words(&l.ty) else {
+            return false;
+        };
+        let Some(total) = words.checked_add(n) else {
+            return false;
+        };
+        words = total;
+        if words > 32 {
+            return false;
+        }
+    }
+    true
+}
 fn unknown(function: &str, obligation: impl Into<String>) -> Finding {
     Finding {
         function: function.to_owned(),
@@ -71,6 +112,14 @@ impl<'a> Graph<'a> {
                             format!("callee {function} must have scalar result"),
                         ));
                     }
+                    if !signature_valid(callee) {
+                        return Err(unknown(
+                            &f.name,
+                            format!(
+                                "callee {function}: invalid immutable value signature (scalar or fixed scalar arrays <=16, <=32 ABI words)"
+                            ),
+                        ));
+                    }
                     if f.locals.get(*dest).is_none_or(|d| d.ty != callee.ret) {
                         return Err(unknown(
                             &f.name,
@@ -81,15 +130,13 @@ impl<'a> Graph<'a> {
                         return Err(unknown(&f.name, format!("call {function}: arity mismatch")));
                     }
                     for (&p, arg) in callee.params.iter().zip(args) {
-                        if callee
-                            .locals
-                            .get(p)
-                            .is_none_or(|l| !scalar(&l.ty) || l.ty != arg.ty || l.mutable)
-                        {
+                        if callee.locals.get(p).is_none_or(|l| {
+                            arg_words(&l.ty).is_none() || l.ty != arg.ty || l.mutable
+                        }) {
                             return Err(unknown(
                                 &f.name,
                                 format!(
-                                    "call {function}: arguments must match immutable scalar parameters"
+                                    "call {function}: arguments must match immutable scalar or fixed scalar array parameters"
                                 ),
                             ));
                         }

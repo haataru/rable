@@ -347,8 +347,7 @@ impl Engine<'_, '_, '_> {
             return Err(format!("{site}: callee {name} has not been admitted").into());
         }
         let callee = self.graph.callee(name).ok_or("missing validated callee")?;
-        if args.len() != callee.params.len() || !callee.total || !crate::calls::scalar(&callee.ret)
-        {
+        if args.len() != callee.params.len() || !crate::calls::signature_valid(callee) {
             return Err("invalid call signature".into());
         }
         let mut slots = vec![None; callee.locals.len()];
@@ -361,7 +360,7 @@ impl Engine<'_, '_, '_> {
                 &format!("{site} call {name} arg[{i}]"),
             )?;
             let parameter = callee.locals.get(pid).ok_or("invalid callee parameter")?;
-            if !crate::calls::scalar(&parameter.ty)
+            if crate::calls::arg_words(&parameter.ty).is_none()
                 || parameter.mutable
                 || parameter.ty != value.ty
                 || slots[pid].is_some()

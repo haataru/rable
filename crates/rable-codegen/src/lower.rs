@@ -82,14 +82,28 @@ pub(super) fn function(
     b.append_block_params_for_function_params(start);
     b.switch_to_block(start);
     let params = b.block_params(start).to_vec();
-    if params.len() != f.params.len() {
+    if params.len() != super::signature_words(f)? {
         return Err("native parameter arity mismatch".into());
     }
-    for (n, v) in f.params.iter().zip(params) {
-        let Some(Location::Scalar(var)) = locs.get(*n) else {
-            return Err("unsupported native parameter".into());
-        };
-        b.def_var(*var, v);
+    let mut words = params.into_iter();
+    for n in &f.params {
+        match locs.get(*n) {
+            Some(Location::Scalar(var)) => {
+                b.def_var(*var, words.next().ok_or("missing native scalar parameter")?);
+            }
+            Some(Location::Array(slot, len)) => {
+                // All slots are freshly allocated in this callee. Even a
+                // zero-length array is initialized as a value, with no words.
+                for i in 0..*len {
+                    let v = words.next().ok_or("missing native array element")?;
+                    b.ins().stack_store(v, *slot, (8 * i) as i32);
+                }
+            }
+            None => return Err("invalid parameter location".into()),
+        }
+    }
+    if words.next().is_some() {
+        return Err("excess native parameter words".into());
     }
     b.ins().jump(blocks[f.entry], &[]);
 
@@ -130,7 +144,23 @@ pub(super) fn function(
                     let target = *calls
                         .get(function.as_str())
                         .ok_or("unresolved native call")?;
-                    let values = args.iter().map(|e| s.value(e)).collect::<R<Vec<_>>>()?;
+                    let mut values = Vec::new();
+                    for e in args {
+                        let count = super::argument_words(&e.ty)?;
+                        match &e.ty {
+                            Ty::Array(..) => {
+                                let cells = s.aggregate(e)?;
+                                if cells.len() != count {
+                                    return Err("native array argument shape mismatch".into());
+                                }
+                                values.extend(cells);
+                            }
+                            _ => values.push(s.value(e)?),
+                        }
+                        if values.len() > super::MAX_ABI_WORDS {
+                            return Err("native call exceeds 32 flattened ABI words".into());
+                        }
+                    }
                     let inst = s.b.ins().call(target, &values);
                     let value =
                         *s.b.inst_results(inst)

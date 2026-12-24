@@ -99,6 +99,7 @@ fn positive_examples_match_both_models_and_real_linux() {
         ("binary_search.rb", 3),
         ("countdown.rb", 0),
         ("read_packet.rb", 12),
+        ("array_calls.rb", 11),
     ] {
         let o = rable().arg("validate").arg(example(name)).output().unwrap();
         assert!(o.status.success(), "{name}: {}", errors(&o));
@@ -332,4 +333,47 @@ fn verification_must_prove_call_site_preconditions() {
     fs::write(&path, weakened).unwrap();
     let o = rable().arg("verify").arg(path).output().unwrap();
     assert!(!o.status.success(), "invalid scalar call was admitted");
+}
+
+#[test]
+fn rejects_bad_array_calls_without_native_output() {
+    for name in [
+        "unsorted_call.rb",
+        "array_arg_mismatch.rb",
+        "immutable_array_param.rb",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("denied");
+        let o = rable()
+            .arg("build")
+            .arg(example(&format!("negative/{name}")))
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{name}: invalid array call compiled");
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn empty_fixed_argument_consumes_no_abi_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("empty.rb");
+    fs::write(
+        &src,
+        r#"
+#[total]
+fn empty(a: [bool; 0], n: i64) -> i64 ensures { result == n } { return n; }
+fn main() -> i64 ensures { result == 5 } {
+    let a: [bool; 0] = [];
+    return empty(a, 5);
+}
+"#,
+    )
+    .unwrap();
+    let o = rable().arg("validate").arg(src).output().unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(errors(&o).contains("MIR and native exit agree: 5"));
 }

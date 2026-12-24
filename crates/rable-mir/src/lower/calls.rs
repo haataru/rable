@@ -1,4 +1,4 @@
-//! Calls use copied scalars and a fresh destination local. A separate global
+//! Calls use copied values and a fresh scalar destination local. A separate global
 //! DAG check rejects even unreachable recursive call sites before admission.
 use super::*;
 
@@ -9,6 +9,22 @@ pub(super) fn scalar(ty: &ast::Type) -> Option<Ty> {
         ast::Type::Bool => Some(Ty::Bool),
         _ => None,
     }
+}
+
+const MAX_ARRAY_ELEMENTS: usize = 16;
+const MAX_ABI_WORDS: usize = 32;
+
+/// Returns the admitted parameter type and its exact flattened ABI width.
+fn parameter_type(ty: &ast::Type) -> Option<(Ty, usize)> {
+    if let Some(t) = scalar(ty) {
+        return Some((t, 1));
+    }
+    if let ast::Type::Array(elem, n) = ty
+        && *n <= MAX_ARRAY_ELEMENTS
+    {
+        return scalar(elem).map(|t| (Ty::Array(Box::new(t), *n), *n));
+    }
+    None
 }
 
 impl Builder<'_> {
@@ -61,6 +77,7 @@ impl Builder<'_> {
                 ),
             ));
         }
+        let mut words = 0usize;
         let params = f
             .params
             .iter()
@@ -71,21 +88,24 @@ impl Builder<'_> {
                         format!("callee parameter '{}' must be immutable", p.name),
                     ));
                 }
-                scalar(&p.ty).ok_or_else(|| {
+                let (t, width) = parameter_type(&p.ty).ok_or_else(|| {
                     error(
                         span,
                         format!(
-                            "callee parameter '{}' must be scalar i64, u64 or bool",
+                            "callee parameter '{}' must be scalar i64, u64 or bool, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
                             p.name
                         ),
                     )
-                })
+                })?;
+                words += width;
+                if words > MAX_ABI_WORDS { return Err(error(span, format!("callee '{name}' exceeds {MAX_ABI_WORDS} flattened ABI words"))); }
+                Ok(t)
             })
             .collect::<R<Vec<_>>>()?;
         let mut values = Vec::with_capacity(args.len());
         // Exactly one materialization per argument before evaluating the
-        // next argument. Scalar copying ensures no caller state aliases the
-        // callee, even if a scalar was read through a lexical loan.
+        // next argument. Both scalars and arrays are value copies; no caller
+        // state aliases the callee, even when dereferenced through a loan.
         for (arg, t) in args.iter().zip(params) {
             let v = self.expr(arg, Some(&t), mode)?;
             values.push(self.materialize(v));

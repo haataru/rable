@@ -331,6 +331,7 @@ fn calls_fixture() -> Program {
     inc.total = true;
     inc.locals = vec![local("n", Ty::I64)];
     inc.params = vec![0];
+    inc.locals[0].mutable = false;
     inc.requires = vec![op(Ty::Bool, BinOp::Lt, loc(0), int(i64::MAX.into()))];
     inc.ensures = vec![op(
         Ty::Bool,
@@ -347,6 +348,7 @@ fn calls_fixture() -> Program {
         local("outer", Ty::I64),
     ];
     twice.params = vec![0];
+    twice.locals[0].mutable = false;
     twice.blocks[0].statements = vec![
         Statement::Call {
             dest: 1,
@@ -465,5 +467,193 @@ fn deeply_acyclic_graph_has_an_explicit_resource_limit() {
     assert_eq!(
         execute(&p, "f2", &[], 10000),
         Outcome::Returned(Value::I64(0))
+    );
+}
+
+fn array_call_fixture() -> Program {
+    let a = Ty::Array(Box::new(Ty::I64), 3);
+    let empty = Ty::Array(Box::new(Ty::Bool), 0);
+    let array = |kind| e(a.clone(), kind);
+    let index = |array_kind, n| {
+        e(
+            Ty::I64,
+            E::Index(Box::new(array(array_kind)), Box::new(int(n))),
+        )
+    };
+    let mut helper = fun(op(Ty::I64, BinOp::Add, index(E::Local(3), 1), loc(1)));
+    helper.name = "array_helper".into();
+    helper.total = true;
+    helper.params = vec![0, 1, 2];
+    helper.locals = vec![
+        local("data", a.clone()),
+        local("bias", Ty::I64),
+        local("empty", empty.clone()),
+        local("copy", a.clone()),
+    ];
+    for id in &helper.params {
+        helper.locals[*id].mutable = false;
+    }
+    helper.requires = vec![op(
+        Ty::Bool,
+        BinOp::Le,
+        index(E::Local(0), 0),
+        index(E::Local(0), 1),
+    )];
+    helper.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            index(E::Local(0), 1),
+            index(E::Old(0), 1),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(Ty::U64, E::Len(Box::new(e(empty.clone(), E::Old(2))))),
+            uint(0),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(Ty::I64, E::Result),
+            op(Ty::I64, BinOp::Add, index(E::Old(0), 1), int(8)),
+        ),
+    ];
+    helper.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(3),
+            value: array(E::Local(0)),
+        },
+        Statement::Assign {
+            place: Place::Index {
+                local: 3,
+                index: int(1),
+            },
+            value: op(Ty::I64, BinOp::Add, index(E::Local(3), 1), int(3)),
+        },
+    ];
+    let mut entry = fun(op(Ty::I64, BinOp::Add, loc(1), index(E::Local(0), 1)));
+    entry.locals = vec![local("caller_array", a.clone()), local("out", Ty::I64)];
+    entry.params = vec![0];
+    entry.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "array_helper".into(),
+        args: vec![array(E::Local(0)), int(5), e(empty, E::Array(vec![]))],
+    }];
+    Program {
+        functions: vec![helper, entry],
+    }
+}
+#[test]
+fn copied_array_call_preserves_parameter_snapshot_and_caller() {
+    let p = array_call_fixture();
+    let data = Value::Array(vec![Value::I64(10), Value::I64(17), Value::I64(22)]);
+    // helper local copy is modified, but parameter, old snapshot and
+    // caller's original array still have element 17. Result = (17+3+5)+17.
+    assert_eq!(
+        execute(&p, "run", &[data], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    let unsorted = Value::Array(vec![Value::I64(18), Value::I64(17), Value::I64(22)]);
+    trapped(
+        execute(&p, "run", &[unsorted], 1000),
+        "call array_helper at block 0 statement 0: precondition false",
+    );
+}
+#[test]
+fn array_abi_is_checked_even_if_call_does_not_execute() {
+    let valid = array_call_fixture();
+    let data = Value::Array(vec![Value::I64(10), Value::I64(17), Value::I64(22)]);
+    let run = |p: &Program| execute(p, "run", std::slice::from_ref(&data), 1000);
+    let mut wrong = valid.clone();
+    if let Statement::Call { args, .. } = &mut wrong.functions[1].blocks[0].statements[0] {
+        args[0].ty = Ty::Array(Box::new(Ty::I64), 2);
+    }
+    trapped(run(&wrong), "call argument type mismatch");
+    let mut write = valid.clone();
+    write.functions[0].blocks[0]
+        .statements
+        .push(Statement::Assign {
+            place: Place::Index {
+                local: 0,
+                index: int(0),
+            },
+            value: int(0),
+        });
+    trapped(run(&write), "assignment to callee parameter");
+    let mut mutable = valid.clone();
+    mutable.functions[0].locals[0].mutable = true;
+    trapped(run(&mutable), "callee parameter must be immutable");
+    let mut bad_arg = valid;
+    if let Statement::Call { args, .. } = &mut bad_arg.functions[1].blocks[0].statements[0] {
+        // Exact annotated type but wrong shape: dynamic evaluator catches it.
+        args[0].kind = E::Array(vec![int(1)]);
+    }
+    trapped(run(&bad_arg), "expression type mismatch");
+}
+
+#[test]
+fn flat_array_abi_word_limit_includes_scalar_words() {
+    fn fixture(types: Vec<Ty>) -> Program {
+        fn zero(ty: &Ty) -> Expr {
+            match ty {
+                Ty::I64 => int(0),
+                Ty::U64 => uint(0),
+                Ty::Bool => b(false),
+                Ty::Array(elem, n) => {
+                    e(ty.clone(), E::Array((0..*n).map(|_| zero(elem)).collect()))
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut f = fun(int(0));
+        f.name = "abi".into();
+        f.total = true;
+        f.locals = types
+            .iter()
+            .map(|t| Local {
+                name: "param".into(),
+                ty: t.clone(),
+                mutable: false,
+            })
+            .collect();
+        f.params = (0..types.len()).collect();
+        let mut caller = fun(loc(0));
+        caller.locals.push(local("result", Ty::I64));
+        caller.blocks[0].statements.push(Statement::Call {
+            dest: 0,
+            function: "abi".into(),
+            args: types.iter().map(zero).collect(),
+        });
+        Program {
+            functions: vec![f, caller],
+        }
+    }
+    let arr = |n| Ty::Array(Box::new(Ty::U64), n);
+    assert_eq!(
+        execute(
+            &fixture(vec![arr(16), arr(15), arr(0), Ty::Bool]),
+            "run",
+            &[],
+            1000
+        ),
+        Outcome::Returned(Value::I64(0))
+    );
+    trapped(
+        execute(&fixture(vec![arr(16), arr(16), Ty::Bool]), "run", &[], 1000),
+        "call ABI word limit exceeded",
+    );
+    trapped(
+        execute(&fixture(vec![arr(17)]), "run", &[], 1000),
+        "unsupported call parameter ABI",
+    );
+    trapped(
+        execute(
+            &fixture(vec![Ty::Array(Box::new(arr(1)), 1)]),
+            "run",
+            &[],
+            1000,
+        ),
+        "unsupported call parameter ABI",
     );
 }

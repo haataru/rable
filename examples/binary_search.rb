@@ -22,27 +22,13 @@ fn lower_bound4(table: [i64; 4], needle: i64) -> i64
     return lo;
 }
 
-// Fixed sorted table; compute the first index at which 6 could be inserted.
-// There is no MIR call ABI yet; this is a standalone executable witness.
+// A genuine call with a value-copied fixed array and a scalar needle.
+// The partition postcondition proves the caller's exact result.
 #[verified]
 #[total]
 fn main() -> i64
     ensures { result == 3 }
 {
     let table: [i64; 4] = [2, 3, 5, 7];
-    let mut lo: i64 = 0;
-    let mut hi: i64 = 4;
-    while lo < hi
-        invariant { 0 <= lo && lo <= hi && hi <= 4 }
-        invariant { lo <= 3 && 3 <= hi }
-        decreases { hi - lo }
-    {
-        let mid: i64 = lo + (hi - lo) / 2;
-        if table[mid] < 6 {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
+    return lower_bound4(table, 6);
 }

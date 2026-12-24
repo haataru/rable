@@ -12,10 +12,15 @@ exit. Full-word equality cannot be inferred from equal exit codes. Standalone
 entry contracts must be empty or literally true; otherwise a vacuous proof
 could be applied outside its preconditions.
 
-Verified scalar helpers may be called through the internal System V ABI.
+Verified helpers may receive scalar parameters or one-dimensional arrays
+of i64, u64 or bool (length 0–16) by value, and return a scalar. Each array
+contributes its elements in source order to the internal System V ABI
+(zero words for an empty array), with a maximum of 32 machine words total
+per helper. The callee reconstructs independently allocated local array
+slots; there are no shared pointers or array result ABI.
 The entire module must be admitted by the verifier, which establishes callee
 termination and preconditions for each reachable call. The native backend
-independently checks the closed acyclic graph, immutable scalar parameters,
+independently checks the closed acyclic graph, immutable bounded parameter types,
 arity and types, and emits only helpers in the graph rooted at main. Calls
 use ordinary machine argument registers and stack words and return a scalar
 in RAX. Only main and the entry stub have global symbols; helper symbols use

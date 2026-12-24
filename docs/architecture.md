@@ -8,7 +8,7 @@ Rable is an independently developed research prototype, not a reconstruction of 
 2. **MIR** typechecks, resolves lexical scopes and nonescaping loans, and lowers statements into an explicit-local control flow graph (CFG). It inserts named obligations for bounds, integer overflow, division and assertions; boolean short circuit is represented by branches. It rejects forms it cannot model rather than erasing behavior.
 3. **Logic** translates each function into SMT obligations. Preconditions constrain initial inputs, while postconditions relate the final result to the entry snapshot. Loops use inductive cutpoints and a measure for total functions rather than pretending finite unrolling is a proof. The solver must establish every required obligation; a counterexample is distinguished from an inconclusive obligation. For exact implementation and trusted base see [PROOFS.md](../crates/rable-logic/PROOFS.md).
 4. **Admission** is a private Rust type that binds an exact admitted MIR value to the checks the verifier proved. A consumer cannot supply an arbitrary public boolean or reuse proof IDs for an unrelated MIR. This is a process-local admission mechanism, not a separately certified proof object.
-5. **Code generation** translates supported typed CFG into Cranelift IR, emits a Linux x86-64 object, and links a static ELF with a minimal process entry stub. The closed main entry and its reachable, verified, nonrecursive helper functions are emitted; helpers use restricted scalar System V signatures. Proof-based bounds-check elimination is conservative; a check without admission is not treated as proved. The Cranelift compiler, linker and the lowering implementation remain trusted.
+5. **Code generation** translates supported typed CFG into Cranelift IR, emits a Linux x86-64 object, and links a static ELF with a minimal process entry stub. The closed main entry and its reachable, verified, nonrecursive helper functions are emitted; helpers use restricted scalar and flattened immutable-array System V signatures. Proof-based bounds-check elimination is conservative; a check without admission is not treated as proved. The Cranelift compiler, linker and the lowering implementation remain trusted.
 6. **Semantics** interprets checked MIR with a step budget and separately decodes and executes a restricted subset of x86-64 machine code. A translation validation run compares the complete modeled exit argument with the MIR result and the actual Linux exit byte. A timeout, unknown instruction or unsupported program is inconclusive rather than proof of equivalence.
 
 ## Formal obligations (overview)
@@ -23,7 +23,7 @@ These properties are relative to the written specifications and the implementati
 
 - Checked i64/u64, booleans, fixed arrays, typed local storage, branches and loops.
 - Explicit requires/ensures/invariant/decreases, old/result, bounded quantified logical expressions.
-- Nonrecursive calls to verified explicitly total pure helpers, with immutable scalar arguments and scalar results; callee-first admission, call-site checks and imported postconditions.
+- Nonrecursive calls to verified explicitly total pure helpers, with immutable scalar or small fixed-array arguments by value and scalar results; callee-first admission, call-site checks and imported postconditions.
 - Lexical shared/exclusive borrowing of supported nonescaping locals; no heap, general reference ABI or unrestricted aliasing.
 - SMT proof admission for modeled arithmetic, fixed arrays and inductive loops. Solver unavailable, timeout or unknown results fail closed.
 - Independent concrete translation validation, not a universally quantified machine-level refinement theorem.
@@ -31,7 +31,7 @@ These properties are relative to the written specifications and the implementati
 ## Research roadmap
 
 1. Separately checkable proof certificates and a small explicit proof kernel; dependent type terms and elaboration beyond refinement contracts.
-2. Extend the restricted scalar call ABI to immutable aggregate arguments, monomorphization, and independently specified ownership transitions.
+2. Extend the restricted scalar and fixed-array call ABI to general aggregate types, monomorphization, and independently specified ownership transitions.
 3. SSA conversion with a separately specified equivalence relation; prove backend refinement for a carefully bounded instruction set instead of relying solely on concrete validation.
 4. Heap/allocator model and verified collection APIs with precise resource invariants; extend operating-system observation semantics only after defining the corresponding trusted boundary.
 5. Reduce the trusted computing base by replacing assumed steps with independently checkable proof artifacts.

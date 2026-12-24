@@ -19,10 +19,15 @@ captured immediately. There are no host pointers in this state.
   `old(parameter)`. A check whose predicate is false traps with its kind and ID.
 * `Call`: check the graph of all internal calls for cycles, duplicate or
   missing function names, unsupported signatures and assignment to callee
-  parameters. The callee must be total, not `main`, and its argument/return
-  types must be i64/u64/bool. Evaluate arguments in the caller, copy their
-  values into a fresh frame, and execute its preconditions, body and
-  postconditions. Successful return assigns the value to the destination in
+  parameters. The callee must be total, not `main`; arguments are immutable
+  i64/u64/bool values or one-dimensional arrays of those scalars (at most
+  16 elements each), and results are scalar only. The internal ABI limits
+  the combined argument width to 32 machine words and 512 logical parameters
+  (an empty array contributes zero machine words). Evaluate arguments
+  in caller order, copy their values into a fresh frame, and execute its
+  preconditions, body and postconditions. A callee's mutable local array
+  copy never aliases its parameter, caller storage or immutable entry
+  snapshot. Successful return assigns the value to the destination in
   the resumed caller. Traps retain the zero-based caller block and statement
   index, including nested traces. All frames consume the same fuel; maximum
   active invocation depth is 128 (exceeding it is inconclusive).
@@ -49,6 +54,12 @@ captured immediately. There are no host pointers in this state.
   rejected, not represented by fabricated addresses.
 
 ## Linux observable and x86 subset
+
+Internal helpers pass fixed array elements as scalar ABI words, in source
+order, together with scalar parameters. Native lowering reconstructs local
+array slots from these copied words, not from shared pointers; model stack
+and register instructions therefore suffice to observe these ordinary calls
+and returns. The model does not certify the ABI transformation universally.
 
 The emitted closed, parameterless scalar entry returns its value bits in RAX;
 the startup stub passes them unchanged in RDI to Linux `exit` (syscall 60).

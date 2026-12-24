@@ -87,7 +87,7 @@ explicit partial-trace reason rather than silently dropping a solver call.
 ## Nonrecursive calls
 
 Call graph validation includes syntactic edges in dead blocks and checks name
-uniqueness, known callees, immutable scalar parameters, exact arity/type,
+uniqueness, known callees, immutable scalar or fixed scalar-array parameters, exact arity/type,
 scalar result, explicit totality, no use of main as callee, and absence of
 cycles. Call destinations are treated as assignments for loop havoc; callable
 parameters cannot be written even by manually constructed MIR. The proof
@@ -111,3 +111,22 @@ obligation. For direct call-precondition failures, replay matches the callee
 and exact caller block/statement location. Every dependency must be admitted
 before a caller; a failed helper blocks its dependents. Native implementation
 still requires its own separate backend correctness checks.
+
+### Immutable fixed-array call arguments
+
+Helpers also accept one-dimensional fixed arrays of bool/i64/u64, each
+length from zero through 16 inclusive, provided the signature consumes at
+most 32 flattened ABI words (each scalar counts one, each array counts its
+length). No nested arrays, references, mutable parameters or array returns
+cross this boundary. The proof substitutes the complete finite tuple, not
+an opaque array symbol or pointer; every element retains its type range.
+A caller's later updates to its own array cannot change the substituted
+entry snapshot or the callee's independent value copy. A callee can mutate
+its own local copies, but its original parameter slots remain immutable.
+Postconditions using old(array)[index] substitute that same entry tuple.
+Quantified contracts retain their original bounds and definedness
+obligations. Zero-length arrays carry no elements and any executed indexing
+must still prove bounds, which is impossible on a reachable path.
+Modeled counterexamples expand array input names into individual typed
+elements, reconstruct the complete argument shapes and replay the whole
+call graph in the reference interpreter.

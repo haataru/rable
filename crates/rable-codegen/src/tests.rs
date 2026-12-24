@@ -496,3 +496,157 @@ fn rejects_bad_call_graph_before_native_compilation() {
         });
     assert!(graph(&program).is_err());
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn mixed_array_parameters_are_copied_and_flattened_in_order() {
+    let source = "
+        fn main() -> i64 ensures {result==42} {
+            let a:[i64;4]=[11,22,33,42];
+            let flag:[bool;2]=[false,true];
+            let u:[u64;3]=[0,1,18446744073709551615];
+            let empty:[i64;0]=[];
+            let answer:i64=relay(empty,a,flag,u,99);
+            if answer==42 && a[3]==42 { return answer; }
+            return 0;
+        }
+        #[total]
+        fn relay(empty:[i64;0], a:[i64;4], flag:[bool;2], u:[u64;3], x:i64)->i64
+            requires {flag[1] && !flag[0] && u[2]==18446744073709551615 && x==99}
+            ensures {result==a[3]}
+        {
+            return pick(a,empty,flag,u,x);
+        }
+        #[total]
+        fn pick(a:[i64;4], empty:[i64;0], flag:[bool;2], u:[u64;3], x:i64)->i64
+            requires {flag[1] && !flag[0] && u[2]==18446744073709551615 && x==99}
+            ensures {result==a[3]}
+        {
+            let mut copy:[i64;4]=a;
+            copy[0]=x;
+            return copy[3];
+        }
+    ";
+    let syntax = rable_syntax::parse(source).unwrap();
+    let program = rable_mir::lower(&syntax).unwrap();
+    let report = rable_logic::verify(&program);
+    let admitted = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&admitted, &target).unwrap();
+    assert_eq!(Command::new(&target).status().unwrap().code(), Some(42));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn exact_flattened_word_limit_and_array_boundaries() {
+    let source = "
+        fn main() -> i64 ensures {result==42} {
+            let a:[i64;16]=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];
+            let b:[i64;16]=[17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,42];
+            return last(a,b);
+        }
+        #[total] fn last(a:[i64;16], b:[i64;16])->i64 ensures {result==b[15]} {return b[15];}
+    ";
+    let syntax = rable_syntax::parse(source).unwrap();
+    let program = rable_mir::lower(&syntax).unwrap();
+    let report = rable_logic::verify(&program);
+    let admitted = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&admitted, &target).unwrap();
+    assert_eq!(Command::new(&target).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn rejects_invalid_array_call_signature_shapes() {
+    let mut helper = main_return(num(0));
+    helper.name = "helper".into();
+    helper.total = true;
+    for (types, ok, words) in [
+        (
+            vec![
+                Ty::Array(Box::new(Ty::I64), 16),
+                Ty::Array(Box::new(Ty::Bool), 16),
+            ],
+            true,
+            32,
+        ),
+        (vec![Ty::Array(Box::new(Ty::I64), 0), Ty::U64], true, 1),
+        (vec![Ty::Array(Box::new(Ty::I64), 17)], false, 0),
+        (
+            vec![
+                Ty::Array(Box::new(Ty::I64), 16),
+                Ty::Array(Box::new(Ty::Bool), 16),
+                Ty::Bool,
+            ],
+            false,
+            0,
+        ),
+        (
+            vec![Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1)],
+            false,
+            0,
+        ),
+    ] {
+        helper.locals = types
+            .into_iter()
+            .map(|ty| Local {
+                name: "param".into(),
+                ty,
+                mutable: false,
+            })
+            .collect();
+        helper.params = (0..helper.locals.len()).collect();
+        let sig = signature_words(&helper);
+        assert_eq!(sig.is_ok(), ok);
+        if ok {
+            assert_eq!(sig.unwrap(), words);
+        }
+    }
+    let ty = Ty::Array(Box::new(Ty::I64), 1);
+    helper.locals = vec![Local {
+        name: "a".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    helper.params = vec![0];
+    let mut main = main_return(local(0, Ty::I64));
+    main.locals = vec![decl(Ty::I64)];
+    main.blocks[0].statements.push(Statement::Call {
+        dest: 0,
+        function: "helper".into(),
+        args: vec![expr(
+            Ty::Array(Box::new(Ty::I64), 2),
+            ExprKind::Array(vec![num(1), num(2)]),
+        )],
+    });
+    let mut program = Program {
+        functions: vec![main, helper],
+    };
+    assert!(graph(&program).is_err(), "different array length");
+    if let Statement::Call { args, .. } = &mut program.functions[0].blocks[0].statements[0] {
+        *args = vec![expr(ty, ExprKind::Array(vec![num(1)]))];
+    }
+    assert!(graph(&program).is_ok());
+    program.functions[1].locals[0].mutable = true;
+    assert!(graph(&program).is_err(), "mutable array parameter");
+    program.functions[1].locals[0].mutable = false;
+    program.functions[1].blocks[0]
+        .statements
+        .push(Statement::Assign {
+            place: Place::Index {
+                local: 0,
+                index: num(0),
+            },
+            value: num(2),
+        });
+    assert!(
+        graph(&program).is_err(),
+        "write to immutable array parameter"
+    );
+}

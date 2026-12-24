@@ -131,7 +131,7 @@ fn helper_eligibility_checked_at_call_sites() {
         "immutable",
     );
     reject(
-        "fn a()->i64{return b([1,2]);} #[total] fn b(x:[i64;2])->i64{return x[0];}",
+        "fn a()->i64{return b([[1,2]]);} #[total] fn b(x:[[i64;2];1])->i64{return x[0][0];}",
         "scalar",
     );
     reject("fn a(){b();} #[total] fn b(){}", "result must be scalar");
@@ -181,5 +181,125 @@ fn owned_scalars_and_loans_may_be_copied_but_refs_cannot_escape() {
     reject(
         "fn a(mut x:i64)->i64{let r=&mut x;return id(x);} #[total] fn id(n:i64)->i64{return n;}",
         "live exclusive loan",
+    );
+}
+
+#[test]
+fn arrays_are_copied_into_distinct_typed_call_arguments() {
+    let p=lower_src("fn main()->i64{let mut a:[i64;2]=[1,2];let result_value=pair(a,a);a[0]=0;return result_value;} #[total] fn pair(a:[i64;2],b:[i64;2])->i64{let mut local=a;local[0]=7;return b[0];}").unwrap();
+    let f = &p.functions[0];
+    let body = &f.blocks[0].statements;
+    let pos = body
+        .iter()
+        .position(|s| matches!(s, Statement::Call { .. }))
+        .unwrap();
+    let Statement::Call { args, .. } = &body[pos] else {
+        panic!()
+    };
+    let (ExprKind::Local(first), ExprKind::Local(second)) = (&args[0].kind, &args[1].kind) else {
+        panic!()
+    };
+    assert_ne!(first, second);
+    for id in [*first, *second] {
+        assert_ne!(id, 0);
+        assert_eq!(f.locals[id].ty, Ty::Array(Box::new(Ty::I64), 2));
+        assert!(!f.locals[id].mutable);
+        assert!(body[..pos].iter().any(|s|matches!(s,Statement::Assign{place:Place::Local(dest),value:Expr{kind:ExprKind::Local(0),..}} if *dest==id)));
+    }
+    let callee = &p.functions[1];
+    let write = callee.blocks[0]
+        .statements
+        .iter()
+        .find_map(|s| {
+            if let Statement::Assign {
+                place: Place::Index { local, .. },
+                ..
+            } = s
+            {
+                Some(*local)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(!callee.params.contains(&write));
+}
+#[test]
+fn array_types_are_exact_and_elements_infer_from_signature() {
+    lower_src("fn a()->bool{return b([0,18446744073709551615],[true,false]);} #[total] fn b(x:[u64;2],flags:[bool;2])->bool{return x[0]==0&&flags[0];}").unwrap();
+    reject(
+        "fn a()->i64{return b([1]);} #[total] fn b(x:[i64;2])->i64{return x[0];}",
+        "does not match",
+    );
+    reject(
+        "fn a()->i64{let x:[u64;2]=[1,2];return b(x);} #[total] fn b(x:[i64;2])->i64{return x[0];}",
+        "expected Array(I64, 2)",
+    );
+    reject(
+        "fn a()->i64{return b([true,2]);} #[total] fn b(x:[i64;2])->i64{return x[0];}",
+        "expected I64",
+    );
+    reject(
+        "fn a()->i64{return b([1])[0];} #[total] fn b(x:[i64;1])->[i64;1]{return x;}",
+        "result must be scalar",
+    );
+}
+#[test]
+fn immutable_array_parameters_cannot_be_modified_or_exclusively_borrowed() {
+    reject(
+        "fn a()->i64{return b([1]);} #[total] fn b(x:[i64;1])->i64{x[0]=0;return x[0];}",
+        "immutable binding",
+    );
+    reject(
+        "fn a()->i64{return b([1]);} #[total] fn b(mut x:[i64;1])->i64{ return x[0];}",
+        "must be immutable",
+    );
+    reject(
+        "fn a()->i64{return b([1]);} #[total] fn b(x:[i64;1])->i64{let r=&mut x;return (*r)[0];}",
+        "exclusively borrow immutable",
+    );
+    lower_src("fn a()->i64{return b([1]);} #[total] fn b(x:[i64;1])->i64{let mut copy=x;let r=&mut copy;(*r)[0]=2;return x[0]+(*r)[0];}").unwrap();
+}
+#[test]
+fn flattened_abi_word_bound_and_empty_arrays() {
+    lower_src("fn a(x:[i64;16],y:[bool;16])->i64{return b(x,[],y);} #[total] fn b(x:[i64;16],z:[u64;0],y:[bool;16])->i64{return x[0];}").unwrap();
+    reject(
+        "fn a(x:[i64;16],y:[bool;16])->i64{return b(x,y,0);} #[total] fn b(x:[i64;16],y:[bool;16],z:i64)->i64{return x[0];}",
+        "exceeds 32 flattened ABI words",
+    );
+    reject(
+        "fn a(x:[i64;17])->i64{return b(x);} #[total] fn b(x:[i64;17])->i64{return x[0];}",
+        "length <= 16",
+    );
+    lower_src("fn a()->bool{return b([]);} #[total] fn b(x:[bool;0])->bool{return x.len()==0;}")
+        .unwrap();
+    let names = (0..33)
+        .map(|i| format!("x{i}:i64"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = (0..33).map(|_| "0").collect::<Vec<_>>().join(",");
+    reject(
+        &format!("fn a()->i64{{return b({args});}} #[total] fn b({names})->i64{{return 0;}}"),
+        "exceeds 32 flattened ABI words",
+    );
+}
+#[test]
+fn array_arguments_preserve_contracts_and_lexical_loan_rules() {
+    let p=lower_src("fn main()->i64{let mut a:[i64;2]=[1,2];let loan=&mut a;return sorted_first(*loan);} #[total] fn sorted_first(a:[i64;2])->i64 requires {a[0]<=a[1]} ensures {result==old(a)[0]} {return a[0];}").unwrap();
+    assert_eq!(p.functions[1].requires.len(), 1);
+    let ExprKind::Binary(BinOp::Eq, _, rhs) = &p.functions[1].ensures[0].kind else {
+        panic!()
+    };
+    let ExprKind::Index(arr, _) = &rhs.kind else {
+        panic!()
+    };
+    assert_eq!(arr.kind, ExprKind::Old(0));
+    reject(
+        "fn a(mut x:[i64;1])->i64{let r=&mut x;return b(x);} #[total] fn b(x:[i64;1])->i64{return x[0];}",
+        "live exclusive loan",
+    );
+    reject(
+        "fn a(mut x:[i64;1])->i64{let r=&mut x;return b(r);} #[total] fn b(x:[i64;1])->i64{return x[0];}",
+        "not first-class",
     );
 }

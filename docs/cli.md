@@ -41,4 +41,6 @@ The optional standalone `z3` executable is needed only for this replay; regular 
 
 ## Calls and their proof reports
 
-For a module with acyclic scalar function calls, `verify` reports findings in proof order: a callee is checked before functions depending on its contract. Thus finding IDs need not follow declaration order. A precondition failure is attributed to the call site in the caller's MIR; a false callee postcondition prevents any caller from being admitted simply on that declaration's say-so. The JSON report format and the requirement for a private verifier admission witness are unchanged.
+For a module with acyclic function calls, including supported fixed-array arguments, `verify` reports findings in proof order: a callee is checked before functions depending on its contract. Thus finding IDs need not follow declaration order. A precondition failure is attributed to the call site in the caller's MIR; a false callee postcondition prevents any caller from being admitted simply on that declaration's say-so. The JSON report format and the requirement for a private verifier admission witness are unchanged.
+
+Array arguments are checked against the declared shape. The called function receives an independent value copy and its contract observes that value, including any entry snapshot. Array arguments must contain at most 16 scalar elements; no more than 32 flattened ABI words may be passed to a function. These constraints are internal and do not change the process exit observation.

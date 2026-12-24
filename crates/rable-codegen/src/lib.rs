@@ -62,6 +62,32 @@ fn call_scalar(t: &Ty) -> bool {
     matches!(t, Ty::I64 | Ty::U64 | Ty::Bool)
 }
 
+const MAX_ABI_WORDS: usize = 32;
+
+/// Source-level argument shape, not a pointer ABI.
+fn argument_words(t: &Ty) -> Result<usize, String> {
+    match t {
+        t if call_scalar(t) => Ok(1),
+        Ty::Array(element, len) if call_scalar(element) && *len <= 16 => Ok(*len),
+        _ => Err("unsupported native argument type or array length (maximum 16)".into()),
+    }
+}
+
+fn signature_words(f: &Function) -> Result<usize, String> {
+    let mut total = 0usize;
+    for n in &f.params {
+        let local = f.locals.get(*n).ok_or("invalid parameter local")?;
+        if local.mutable {
+            return Err("cannot pass a mutable native parameter".into());
+        }
+        total = total
+            .checked_add(argument_words(&local.ty)?)
+            .filter(|n| *n <= MAX_ABI_WORDS)
+            .ok_or("native signature exceeds 32 flattened ABI words")?;
+    }
+    Ok(total)
+}
+
 struct Graph {
     main: usize,
     edges: Vec<BTreeSet<usize>>,
@@ -115,12 +141,13 @@ fn graph(p: &Program) -> Result<Graph, String> {
                         f.name, callee.name
                     ));
                 }
+                signature_words(callee)?;
                 for (arg, n) in args.iter().zip(&callee.params) {
-                    if !call_scalar(&arg.ty)
-                        || callee
-                            .locals
-                            .get(*n)
-                            .is_none_or(|l| l.ty != arg.ty || l.mutable)
+                    argument_words(&arg.ty)?;
+                    if callee
+                        .locals
+                        .get(*n)
+                        .is_none_or(|l| l.ty != arg.ty || l.mutable)
                     {
                         return Err("native argument type mismatch".into());
                     }
@@ -205,7 +232,7 @@ fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec
     for &i in &graph.reachable {
         let f = &p.functions[i];
         let mut sig = module.make_signature();
-        for _ in &f.params {
+        for _ in 0..signature_words(f)? {
             sig.params.push(ir::AbiParam::new(ir::types::I64));
         }
         sig.returns.push(ir::AbiParam::new(ir::types::I64));
