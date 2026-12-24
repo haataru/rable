@@ -1,6 +1,6 @@
 # Functional MVP acceptance gate
 
-The project's owner explicitly defines MVP as a genuinely working general-purpose systems language, not an isolated syntax demo or a small arithmetic compiler. The implemented subset must support writing, compiling, verifying, linking and running a nontrivial systems project in a readable Rust-like language. An unsupported capability is documented as incomplete, not counted as working. There is no claim of support for every feature of every other language.
+The project's owner explicitly defines MVP as a genuinely working general-purpose systems language, not an isolated syntax demo or a small arithmetic compiler. Development speed is not an acceptance criterion; prioritize genuine functionality, clean architecture, and verified quality over hitting a clock or counting generated lines. The implemented subset must support writing, compiling, verifying, linking and running a nontrivial systems project in a readable Rust-like language. An unsupported capability is documented as incomplete, not counted as working. There is no claim of support for every feature of every other language.
 
 ## Required foundations to reach the intended MVP
 
