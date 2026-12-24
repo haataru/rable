@@ -8,6 +8,7 @@
 pub mod bulk_stream_loop;
 mod effect_loop_source;
 pub mod file_validator;
+pub mod owned_sequence;
 pub mod ownership;
 pub mod resource_execution;
 pub mod resource_program;
