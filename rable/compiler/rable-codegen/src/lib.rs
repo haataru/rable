@@ -1073,8 +1073,10 @@ fn link_parts(object: &[u8], runtime: Option<&[u8]>, output: &Path) -> Result<()
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod buffer_link;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod byte_buffer;
 
 /// Emit one independently admitted closed entry as a freestanding x86-64
 /// ELF relocatable object. No process wrapper, linker, or runtime is added.
@@ -1118,4 +1120,22 @@ pub fn build_scalar_object(
     )?;
     freestanding::validate_scalar(&bytes)?;
     freestanding::publish(&bytes, output)
+}
+
+/// Emit a statically linked Linux executable from the distinct closed
+/// byte-buffer admission token. No general MIR or raw CFG is accepted here.
+/// Requires the pinned Rust target compiler to build the private runtime.
+pub fn emit_byte_buffer_elf(
+    verified: &rable_logic::VerifiedByteBuffer,
+    output: &Path,
+) -> Result<(), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        byte_buffer::emit(verified, output)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (verified, output);
+        Err("byte-buffer native emission requires a Linux x86-64 host".into())
+    }
 }

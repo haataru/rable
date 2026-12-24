@@ -1,0 +1,631 @@
+//! Closed, acyclic, single-owner byte-buffer CFG lowering.
+//! Structural checking alone is not public native admission.
+use super::{buffer_link, *};
+use cranelift_codegen::ir::{InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64};
+use cranelift_frontend::Variable;
+use rable_mir::ownership::byte_buffer::{self, BufferFunction, Exit, Op, Operand};
+
+const TRAP: TrapCode = TrapCode::unwrap_user(1);
+
+fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
+    let targets = match *exit {
+        Exit::Goto(next) => [Some(next), None],
+        Exit::Branch {
+            then_block,
+            else_block,
+            ..
+        } => [Some(then_block), Some(else_block)],
+        Exit::Return(_) => [None, None],
+    };
+    targets.into_iter().flatten()
+}
+
+fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
+    if !f.params.is_empty()
+        || f.blocks.len() > 256
+        || f.locals.len() > 256
+        || f.blocks.iter().map(|b| b.ops.len()).sum::<usize>() > 4096
+    {
+        return Err("unsupported closed byte-buffer CFG profile".into());
+    }
+    byte_buffer::check(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
+    let mut incoming = vec![0; f.blocks.len()];
+    for block in &f.blocks {
+        for to in edges(&block.exit) {
+            incoming[to] += 1;
+        }
+    }
+    let mut ready: VecDeque<_> = incoming
+        .iter()
+        .enumerate()
+        .filter_map(|(id, count)| (*count == 0).then_some(id))
+        .collect();
+    let mut ordered = Vec::new();
+    let mut reachable = BTreeSet::from([f.entry]);
+    let mut visited = 0;
+    while let Some(id) = ready.pop_front() {
+        visited += 1;
+        let live = reachable.contains(&id);
+        if live {
+            ordered.push(id);
+        }
+        for to in edges(&f.blocks[id].exit) {
+            if live {
+                reachable.insert(to);
+            }
+            incoming[to] -= 1;
+            if incoming[to] == 0 {
+                ready.push_back(to);
+            }
+        }
+    }
+    if visited != f.blocks.len() {
+        return Err("cyclic byte-buffer CFG".into());
+    }
+    Ok(ordered)
+}
+
+const NEW: usize = 0;
+const GROW: usize = 1;
+const PUSH: usize = 2;
+const READ: usize = 3;
+const LEN: usize = 5;
+const CAP: usize = 6;
+const RELEASE: usize = 7;
+
+fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
+    let mut set = BTreeSet::new();
+    for &block in order {
+        for op in &f.blocks[block].ops {
+            set.extend(match op {
+                Op::ReserveTo { .. } => &[NEW, GROW, CAP][..],
+                Op::Push { .. } => &[PUSH],
+                Op::Len { .. } => &[LEN],
+                Op::At { .. } => &[READ],
+                Op::Drop { .. } => &[RELEASE],
+                Op::Empty { .. } | Op::Assign { .. } => &[],
+            });
+        }
+    }
+    set
+}
+
+struct Lower<'a, 'b> {
+    b: FunctionBuilder<'a>,
+    module: &'b mut ObjectModule,
+    functions: [Option<cranelift_module::FuncId>; 8],
+}
+
+impl Lower<'_, '_> {
+    fn value(&mut self, value: Operand) -> Value {
+        match value {
+            Operand::Local(id) => self.get(id),
+            Operand::U8(v) => self.b.ins().iconst(I64, i64::from(v)),
+            Operand::U64(v) => self.b.ins().iconst(I64, v as i64),
+            Operand::Bool(v) => self.b.ins().iconst(I64, i64::from(v)),
+        }
+    }
+
+    fn get(&mut self, id: usize) -> Value {
+        self.b.use_var(Variable::from_u32(id as u32))
+    }
+
+    fn put(&mut self, id: usize, value: Value) {
+        self.b.def_var(Variable::from_u32(id as u32), value);
+    }
+
+    fn constant(&mut self, id: usize, value: i64) {
+        let v = self.b.ins().iconst(I64, value);
+        self.put(id, v);
+    }
+
+    fn call(&mut self, which: usize, args: &[Value]) -> Value {
+        let reference = self.module.declare_func_in_func(
+            self.functions[which].expect("fixed operation import declared"),
+            self.b.func,
+        );
+        let inst = self.b.ins().call(reference, args);
+        self.b.inst_results(inst)[0]
+    }
+
+    fn eq(&mut self, value: Value, immediate: i64) -> Value {
+        self.b.ins().icmp_imm(IntCC::Equal, value, immediate)
+    }
+
+    fn put_bool(&mut self, dest: usize, value: Value) {
+        let word = self.b.ins().uextend(I64, value);
+        self.put(dest, word);
+    }
+
+    fn require(&mut self, cond: Value) {
+        self.b.ins().trapz(cond, TRAP);
+    }
+
+    /// Reject unexpected runtime statuses, rather than turning a broken
+    /// runtime invariant into a permitted allocation failure.
+    fn reserve_result(&mut self, result: Value, success: Value) {
+        let limit = self.eq(result, -1);
+        let denied = self.eq(result, -7);
+        let allowed_failure = self.b.ins().bor(limit, denied);
+        let known = self.b.ins().bor(success, allowed_failure);
+        self.require(known);
+    }
+
+    fn either(
+        &mut self,
+        condition: Value,
+        yes: impl FnOnce(&mut Self),
+        no: impl FnOnce(&mut Self),
+    ) {
+        let yes_block = self.b.create_block();
+        let no_block = self.b.create_block();
+        let join = self.b.create_block();
+        self.b.ins().brif(condition, yes_block, &[], no_block, &[]);
+        self.b.switch_to_block(yes_block);
+        yes(self);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(no_block);
+        no(self);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    fn reserve(&mut self, owner: usize, capacity: Value, success: usize) {
+        let token = self.get(owner);
+        let empty = self.eq(token, 0);
+        self.either(
+            empty,
+            |s| {
+                let zero = s.eq(capacity, 0);
+                s.either(
+                    zero,
+                    |s| s.constant(success, 1),
+                    |s| {
+                        let result = s.call(NEW, &[capacity]);
+                        let ok = s.b.ins().icmp_imm(IntCC::SignedGreaterThan, result, 0);
+                        s.reserve_result(result, ok);
+                        // Failed first allocation leaves the sentinel unchanged.
+                        let zero = s.b.ins().iconst(I64, 0);
+                        let token = s.b.ins().select(ok, result, zero);
+                        s.put(owner, token);
+                        s.put_bool(success, ok);
+                    },
+                );
+            },
+            |s| {
+                let cap = s.call(CAP, &[token]);
+                // Positive token means an allocated positive logical capacity.
+                let positive = s.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, cap, 0);
+                let within =
+                    s.b.ins()
+                        .icmp_imm(IntCC::UnsignedLessThanOrEqual, cap, 1024 * 1024);
+                let valid = s.b.ins().band(positive, within);
+                s.require(valid);
+                let enough =
+                    s.b.ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, capacity, cap);
+                s.either(
+                    enough,
+                    |s| s.constant(success, 1),
+                    |s| {
+                        let result = s.call(GROW, &[token, capacity]);
+                        let ok = s.eq(result, 0);
+                        s.reserve_result(result, ok);
+                        s.put_bool(success, ok);
+                    },
+                );
+            },
+        );
+    }
+
+    fn op(&mut self, op: &Op) {
+        match *op {
+            Op::Assign { dest, value } => {
+                let v = self.value(value);
+                self.put(dest, v);
+            }
+            Op::Empty { owner } => self.constant(owner, 0),
+            Op::ReserveTo {
+                owner,
+                capacity,
+                success,
+            } => {
+                let capacity = self.value(capacity);
+                self.reserve(owner, capacity, success);
+            }
+            Op::Push {
+                owner,
+                byte,
+                success,
+            } => {
+                let token = self.get(owner);
+                let value = self.value(byte);
+                let empty = self.eq(token, 0);
+                self.either(
+                    empty,
+                    |s| s.constant(success, 0),
+                    |s| {
+                        let result = s.call(PUSH, &[token, value]);
+                        let ok = s.eq(result, 0);
+                        let full = s.eq(result, -4);
+                        let known = s.b.ins().bor(ok, full);
+                        s.require(known);
+                        s.put_bool(success, ok);
+                    },
+                );
+            }
+            Op::Len { owner, dest } => {
+                let token = self.get(owner);
+                let empty = self.eq(token, 0);
+                self.either(
+                    empty,
+                    |s| s.constant(dest, 0),
+                    |s| {
+                        let len = s.call(LEN, &[token]);
+                        let within =
+                            s.b.ins()
+                                .icmp_imm(IntCC::UnsignedLessThanOrEqual, len, 1024 * 1024);
+                        s.require(within);
+                        s.put(dest, len);
+                    },
+                );
+            }
+            Op::At { owner, index, dest } => {
+                let token = self.get(owner);
+                let index = self.value(index);
+                let result = self.call(READ, &[token, index]);
+                let valid = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThanOrEqual, result, 255);
+                self.require(valid);
+                self.put(dest, result);
+            }
+            Op::Drop { owner } => {
+                let token = self.get(owner);
+                let empty = self.eq(token, 0);
+                self.either(
+                    empty,
+                    |_| {},
+                    |s| {
+                        let result = s.call(RELEASE, &[token]);
+                        let ok = s.eq(result, 0);
+                        s.require(ok);
+                    },
+                );
+                self.constant(owner, 0);
+            }
+        }
+    }
+}
+
+fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool), String> {
+    let order = order(f)?;
+    let needed = imports(f, &order);
+    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+        .map_err(|e| e.to_string())?
+        .finish(settings::Flags::new(settings::builder()))
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(
+        ObjectBuilder::new(isa, "rable-byte-buffer", default_libcall_names())
+            .map_err(|e| e.to_string())?,
+    );
+    let mut functions = [None; 8];
+    for &i in &needed {
+        let (name, nargs) = buffer_link::FUNCTIONS[i];
+        let mut signature = ir::Signature::new(isa::CallConv::SystemV);
+        signature.params = vec![ir::AbiParam::new(I64); nargs];
+        signature.returns.push(ir::AbiParam::new(I64));
+        functions[i] = Some(
+            module
+                .declare_function(name, Linkage::Import, &signature)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let mut context = module.make_context();
+    context.func.signature = ir::Signature::new(isa::CallConv::SystemV);
+    context.func.signature.returns.push(ir::AbiParam::new(I64));
+    let entry = module
+        .declare_function("rable_main", Linkage::Export, &context.func.signature)
+        .map_err(|e| e.to_string())?;
+
+    let mut builder_context = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut context.func, &mut builder_context);
+    let blocks: BTreeMap<_, _> = order.iter().map(|&id| (id, b.create_block())).collect();
+    for id in 0..f.locals.len() {
+        b.declare_var(Variable::from_u32(id as u32), I64);
+    }
+    let mut lower = Lower {
+        b,
+        module: &mut module,
+        functions,
+    };
+    for block in order {
+        lower.b.switch_to_block(blocks[&block]);
+        for op in &f.blocks[block].ops {
+            lower.op(op);
+        }
+        match f.blocks[block].exit {
+            Exit::Goto(next) => {
+                lower.b.ins().jump(blocks[&next], &[]);
+            }
+            Exit::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let condition = lower.value(condition);
+                lower.b.ins().brif(
+                    condition,
+                    blocks[&then_block],
+                    &[],
+                    blocks[&else_block],
+                    &[],
+                );
+            }
+            Exit::Return(value) => {
+                let value = match value {
+                    Some(v) => lower.value(v),
+                    None => lower.b.ins().iconst(I64, 0),
+                };
+                lower.b.ins().return_(&[value]);
+            }
+        }
+    }
+    lower.b.seal_all_blocks();
+    lower.b.finalize();
+    module
+        .define_function(entry, &mut context)
+        .map_err(|e| e.to_string())?;
+    let frame = context
+        .compiled_code()
+        .ok_or("missing byte-buffer machine code")?
+        .frame_size;
+    if frame > 256 * 1024 {
+        return Err("byte-buffer frame exceeds native budget".into());
+    }
+    let bytes = module.finish().emit().map_err(|e| e.to_string())?;
+    let needs_runtime = !needed.is_empty();
+    let names = needed
+        .into_iter()
+        .map(|i| buffer_link::FUNCTIONS[i].0)
+        .collect();
+    buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
+    Ok((bytes, needs_runtime))
+}
+
+pub(super) fn emit(
+    verified: &rable_logic::VerifiedByteBuffer,
+    output: &Path,
+) -> Result<(), String> {
+    let (caller, needs_runtime) = object(verified.function())?;
+    if needs_runtime {
+        let runtime = buffer_link::compile_runtime()?;
+        link_parts(&caller, Some(&runtime), output)
+    } else {
+        link(&caller, output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rable_mir::ownership::byte_buffer::{Block, LocalType};
+
+    fn function() -> BufferFunction {
+        BufferFunction {
+            locals: vec![
+                LocalType::Owner,
+                LocalType::Bool,
+                LocalType::Bool,
+                LocalType::U8,
+                LocalType::U64,
+            ],
+            params: vec![],
+            return_type: Some(LocalType::U8),
+            entry: 0,
+            blocks: vec![
+                Block {
+                    ops: vec![
+                        Op::Empty { owner: 0 },
+                        Op::ReserveTo {
+                            owner: 0,
+                            capacity: Operand::U64(1),
+                            success: 1,
+                        },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 1,
+                        else_block: 3,
+                    },
+                },
+                Block {
+                    ops: vec![
+                        Op::Push {
+                            owner: 0,
+                            byte: Operand::U8(42),
+                            success: 2,
+                        },
+                        Op::ReserveTo {
+                            owner: 0,
+                            capacity: Operand::U64(1024 * 1024),
+                            success: 1,
+                        },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 2,
+                        else_block: 3,
+                    },
+                },
+                Block {
+                    ops: vec![
+                        Op::ReserveTo {
+                            owner: 0,
+                            capacity: Operand::U64(0),
+                            success: 1,
+                        },
+                        Op::Len { owner: 0, dest: 4 },
+                        Op::At {
+                            owner: 0,
+                            index: Operand::U64(0),
+                            dest: 3,
+                        },
+                        Op::Drop { owner: 0 },
+                    ],
+                    exit: Exit::Return(Some(Operand::Local(3))),
+                },
+                Block {
+                    ops: vec![Op::Drop { owner: 0 }],
+                    exit: Exit::Return(Some(Operand::U8(0))),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn native_closed_cfg_success_and_denial() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("buffer");
+        let verified = rable_logic::verify_byte_buffer(
+            &function(),
+            &[Some(Operand::U8(0)), Some(Operand::U8(42))],
+        )
+        .unwrap();
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+        let denied = Command::new("bash")
+            .args(["-c", "ulimit -v 512 && exec \"$1\"", "rable-buffer-cfg"])
+            .arg(&output)
+            .status()
+            .unwrap();
+        assert_eq!(denied.code(), Some(0));
+    }
+
+    #[test]
+    fn sentinel_and_limit_failure_do_not_create_native_owner() {
+        let f = BufferFunction {
+            locals: vec![LocalType::Owner, LocalType::Bool, LocalType::U64],
+            params: vec![],
+            return_type: Some(LocalType::U64),
+            entry: 0,
+            blocks: vec![
+                Block {
+                    ops: vec![
+                        Op::Empty { owner: 0 },
+                        Op::Push {
+                            owner: 0,
+                            success: 1,
+                            byte: Operand::U8(7),
+                        },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 4,
+                        else_block: 1,
+                    },
+                },
+                Block {
+                    ops: vec![Op::ReserveTo {
+                        owner: 0,
+                        capacity: Operand::U64(u64::MAX),
+                        success: 1,
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 4,
+                        else_block: 2,
+                    },
+                },
+                Block {
+                    ops: vec![Op::ReserveTo {
+                        owner: 0,
+                        capacity: Operand::U64(0),
+                        success: 1,
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 3,
+                        else_block: 4,
+                    },
+                },
+                Block {
+                    ops: vec![Op::Len { owner: 0, dest: 2 }, Op::Drop { owner: 0 }],
+                    exit: Exit::Return(Some(Operand::Local(2))),
+                },
+                Block {
+                    ops: vec![Op::Drop { owner: 0 }],
+                    exit: Exit::Return(Some(Operand::U64(1))),
+                },
+            ],
+        };
+        let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::U64(0))]).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("sentinel");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        assert_eq!(Command::new(output).status().unwrap().code(), Some(0));
+    }
+
+    #[test]
+    fn at_of_empty_owner_is_not_admitted_even_if_structural_cfg_passes() {
+        let f = BufferFunction {
+            locals: vec![LocalType::Owner, LocalType::U8],
+            params: vec![],
+            return_type: Some(LocalType::U8),
+            entry: 0,
+            blocks: vec![Block {
+                ops: vec![
+                    Op::Empty { owner: 0 },
+                    Op::At {
+                        owner: 0,
+                        index: Operand::U64(0),
+                        dest: 1,
+                    },
+                    Op::Drop { owner: 0 },
+                ],
+                exit: Exit::Return(Some(Operand::Local(1))),
+            }],
+        };
+        assert!(byte_buffer::check(&f).is_ok());
+        assert!(rable_logic::verify_byte_buffer(&f, &[Some(Operand::U8(0))]).is_err());
+    }
+
+    #[test]
+    fn scalar_closed_cfg_does_not_link_runtime() {
+        let f = BufferFunction {
+            locals: vec![],
+            params: vec![],
+            return_type: Some(LocalType::Bool),
+            entry: 0,
+            blocks: vec![Block {
+                ops: vec![],
+                exit: Exit::Return(Some(Operand::Bool(true))),
+            }],
+        };
+        let (_, runtime) = object(&f).unwrap();
+        assert!(!runtime);
+        let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::Bool(true))]).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("scalar");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        assert_eq!(Command::new(output).status().unwrap().code(), Some(1));
+    }
+    #[test]
+    fn invalid_cfg_does_not_replace_artifact() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("preserve");
+        fs::write(&output, b"old").unwrap();
+        let mut f = function();
+        f.blocks[2].ops.pop(); // missing owner drop
+        assert!(object(&f).is_err());
+        assert!(
+            rable_logic::verify_byte_buffer(&f, &[Some(Operand::U8(0)), Some(Operand::U8(42))])
+                .is_err()
+        );
+        assert_eq!(fs::read(output).unwrap(), b"old");
+        let mut f = function();
+        f.blocks[3].exit = Exit::Goto(3);
+        assert!(order(&f).is_err());
+    }
+}

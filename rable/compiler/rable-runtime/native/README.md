@@ -2,8 +2,8 @@
 
 This freestanding Rust implementation produces a relocatable x86-64 Linux
 object with no unresolved symbols. It can be statically linked by GNU ld,
-with the System V integer calling convention used by Cranelift. It is not
-linked by the current compiler. The C header describes the test ABI only;
+with the System V integer calling convention used by Cranelift. It is linked
+only by the distinct closed byte-buffer CFG admission path. The C header describes the test ABI only;
 neither the symbols nor the integer handles are available to Rable source.
 
 The first profile permits at most sixteen live byte buffers and at most
@@ -89,8 +89,8 @@ The Linux x86-64 code generator's internal test module additionally compiles
 the bundled Rust source into an object, checks its exact eight global text
 exports and lack of imports, checks a fixed Cranelift caller's imports and
 entry, and uses the ordinary static startup/linker with that object appended.
-This experiment is available only in the host-side code generator tests.
-The normal source-to-MIR linker supplies no runtime object, and the
+The fixed caller is one host-side code generator test. The normal
+source-to-MIR linker supplies no runtime object, and the
 freestanding artifact's unresolved-symbol policy has not changed.
 
 Run with Rust 1.100.1 installed (including its x86-64 Linux target) and on
@@ -108,3 +108,26 @@ reject an uninitialized read, write and read 255, release and reject the
 released token. Each assertion has its own exit code. This is linkage
 and behavioral evidence for fixed internal fixtures, not a proof of
 arbitrary generated code, heap admission, or a supported public ABI.
+
+The separate closed CFG emitter takes a VerifiedByteBuffer admission token
+only. A single owner is carried in internal SSA as a private token; zero
+represents an empty owner without allocation. Reserve requests not exceeding
+the current capacity are no-ops; the first positive reserve allocates a
+mapping, and subsequent successful growth retains the token. Denied growth
+retains the owner; full push returns false; empty length is zero. Native
+unexpected status or invalid byte reads trap instead of manufacturing an
+ordinary result. Drop releases a positive token, or consumes the sentinel.
+The emitted caller's imported symbols are exactly the operations needed.
+A closed CFG needing no runtime imports links without compiling the runtime.
+The emitter returns the full canonical scalar word to the ordinary startup;
+a Linux process exit status observes only its low eight bits.
+
+```sh
+cd rable
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen byte_buffer::tests
+```
+
+These tests admit the typed CFG with independently checked bounds and allowed
+returns before executing the static ELF. This does not constitute a theorem
+of arbitrary Cranelift/native refinement. Source syntax and CLI integration
+are separate from this emitter.
