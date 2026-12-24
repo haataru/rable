@@ -121,15 +121,17 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } => sum_words(ty),
         Ty::Ref { .. } if ty.borrowed_array().is_some() => Some(1),
-        Ty::Ref { .. } if ty.shared_slice().is_some() => Some(2),
+        Ty::Ref { .. } if ty.borrowed_slice().is_some() => Some(2),
         _ => None,
     }
 }
 /// Caller slots are disjoint owned places or immutable parameter bindings.
 pub(super) fn reference_origin(arg: &Expr) -> Option<(usize, bool)> {
-    if arg.ty.shared_slice().is_some() {
+    if let Some((_, exclusive)) = arg.ty.borrowed_slice() {
         return match &arg.kind {
-            ExprKind::BorrowSlice { local, .. } | ExprKind::Local(local) => Some((*local, false)),
+            ExprKind::BorrowSlice { local, .. } | ExprKind::Local(local) => {
+                Some((*local, exclusive))
+            }
             _ => None,
         };
     }
@@ -411,7 +413,7 @@ fn validate_nominals<'a>(
                     if nested {
                         return Err("nested references are unsupported".into());
                     }
-                    if let Some(elem) = ty.shared_slice() {
+                    if let Some((elem, _)) = ty.borrowed_slice() {
                         self.ty(elem, true, depth + 1)?;
                     } else if ty.borrowed_array().is_some() {
                         self.ty(inner, true, depth + 1)?;
@@ -436,7 +438,7 @@ fn validate_nominals<'a>(
         ) -> Result<(), String> {
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
-            if e.ty.borrowed_array().is_none() && e.ty.shared_slice().is_none() {
+            if e.ty.borrowed_array().is_none() && e.ty.borrowed_slice().is_none() {
                 return Err("invalid reference operand".into());
             }
             match &e.kind {
@@ -457,10 +459,10 @@ fn validate_nominals<'a>(
                     }
                 }
                 ExprKind::BorrowSlice { local, start, len } if allow_borrow => {
-                    let elem = e.ty.shared_slice().ok_or("invalid shared slice reference operand")?;
+                    let (elem, exclusive) = e.ty.borrowed_slice().ok_or("invalid slice reference operand")?;
                     let owner = f.locals.get(*local).ok_or("invalid borrowed slice owner")?;
                     if !matches!(&owner.ty, Ty::Array(t, n) if t.as_ref() == elem && *n <= crate::term::MAX_CELLS)
-                        || start.ty != Ty::U64 || len.ty != Ty::U64 {
+                        || start.ty != Ty::U64 || len.ty != Ty::U64 || (exclusive && !owner.mutable) {
                         return Err("borrowed slice owner or extent type mismatch".into());
                     }
                     self.expr(f, start, depth + 1, false)?;
@@ -473,7 +475,7 @@ fn validate_nominals<'a>(
             Ok(())
         }
         // A slice is an unsized view, never an ordinary MIR value. Only
-        // Len and Index may consume a direct dereference of a shared slice
+        // Len and Index may consume a direct dereference of a borrowed slice
         // parameter (including old in postconditions).
         fn slice_operand(
             &mut self,
@@ -489,7 +491,7 @@ fn validate_nominals<'a>(
             let ExprKind::Deref(reference) = &e.kind else {
                 return Err("slice operand must dereference an exact parameter".into());
             };
-            if reference.ty.shared_slice() != Some(elem.as_ref()) {
+            if reference.ty.borrowed_slice().map(|(t, _)| t) != Some(elem.as_ref()) {
                 return Err("slice dereference element mismatch".into());
             }
             self.ref_operand(f, reference, depth + 1, math && self.allow_old_ref, false)
@@ -726,7 +728,7 @@ fn validate_nominals<'a>(
                 if matches!(l.ty, Ty::Ref { .. }) {
                     if !f.params.contains(&id)
                         || l.mutable
-                        || (l.ty.borrowed_array().is_none() && l.ty.shared_slice().is_none())
+                        || (l.ty.borrowed_array().is_none() && l.ty.borrowed_slice().is_none())
                     {
                         return Err(
                             "references only permitted as immutable array reference parameter bindings".into(),
@@ -776,19 +778,21 @@ fn validate_nominals<'a>(
                             let decl = f.locals.get(local).ok_or("invalid assignment local")?;
                             let referent_write = matches!(place, Place::DerefIndex { .. });
                             if referent_write {
-                                let (elem, _, exclusive) = decl
-                                    .ty
-                                    .borrowed_array()
-                                    .ok_or("referent store requires array reference")?;
                                 let Place::DerefIndex { index, .. } = place else {
                                     unreachable!()
                                 };
-                                if !exclusive
-                                    || !f.params.contains(&local)
-                                    || decl.mutable
-                                    || elem != &value.ty
-                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                let shape = if let Some((elem, _, exclusive)) =
+                                    decl.ty.borrowed_array()
                                 {
+                                    exclusive
+                                        && elem == &value.ty
+                                        && matches!(index.ty, Ty::I64 | Ty::U64)
+                                } else if let Some((elem, exclusive)) = decl.ty.borrowed_slice() {
+                                    exclusive && elem == &value.ty && index.ty == Ty::U64
+                                } else {
+                                    false
+                                };
+                                if !shape || !f.params.contains(&local) || decl.mutable {
                                     return Err("invalid exclusive referent store".into());
                                 }
                             } else if matches!(decl.ty, Ty::Ref { .. }) {

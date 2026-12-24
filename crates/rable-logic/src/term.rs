@@ -130,7 +130,7 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
         _ => Ok(format!("(= {} {})", a.atom()?, b.atom()?)),
     }
 }
-fn choose(cond: &str, a: &Term, b: &Term) -> Res<Term> {
+pub(super) fn choose(cond: &str, a: &Term, b: &Term) -> Res<Term> {
     if a.ty != b.ty {
         return Err("ite type mismatch".into());
     }
@@ -160,7 +160,7 @@ pub(super) fn valid_index(i: &Term, n: usize) -> Res<String> {
     let s = i.atom()?;
     Ok(format!("(and (<= 0 {s}) (< {s} {n}))"))
 }
-fn offset(start: &str, index: &str) -> String {
+pub(super) fn offset(start: &str, index: &str) -> String {
     if start == "0" {
         return index.to_owned();
     }
@@ -173,6 +173,33 @@ fn offset(start: &str, index: &str) -> String {
         return sum.to_string();
     }
     format!("(+ {start} {index})")
+}
+
+/// Exact relative slice coordinate and its independent extent/bounds
+/// obligation. The physical addition is mathematical, never wrapping.
+pub(super) fn slice_coordinate(
+    backing: &Term,
+    start: &Term,
+    len: &Term,
+    index: &Term,
+) -> Res<(Term, String)> {
+    let Ty::Array(_, n) = &backing.ty else {
+        return Err("invalid slice backing".into());
+    };
+    if *n > MAX_CELLS
+        || backing.array()?.len() != *n
+        || start.ty != Ty::U64
+        || len.ty != Ty::U64
+        || index.ty != Ty::U64
+    {
+        return Err("invalid slice coordinate shape".into());
+    }
+    let (s, l, i) = (start.atom()?, len.atom()?, index.atom()?);
+    let at = offset(s, i);
+    let guard = format!(
+        "(and (<= 0 {s}) (<= 0 {l}) (<= {l} {MAX_SHARED_SLICE_LEN}) (<= (+ {s} {l}) {n}) (<= 0 {i}) (< {i} {l}) (< {at} {n}))"
+    );
+    Ok((Term::a(Ty::U64, at), guard))
 }
 
 /// Select a finite backing array element in the mathematical model. Its
@@ -473,7 +500,10 @@ impl Eval<'_> {
                 if mode != Mode::Exec {
                     return Err("slice borrow only allowed in executable call argument".into());
                 }
-                let elem = e.ty.shared_slice().ok_or("invalid shared slice type")?;
+                let (elem, exclusive) = e.ty.borrowed_slice().ok_or("invalid slice type")?;
+                if exclusive && self.locals.get(*local).is_none_or(|l| !l.mutable) {
+                    return Err("exclusive slice requires mutable owner".into());
+                }
                 let backing = self
                     .current
                     .get(*local)
@@ -499,10 +529,10 @@ impl Eval<'_> {
                     },
                 }
             }
-            E::Deref(reference) if reference.ty.shared_slice().is_some() => {
-                let elem = reference
+            E::Deref(reference) if reference.ty.borrowed_slice().is_some() => {
+                let (elem, _) = reference
                     .ty
-                    .shared_slice()
+                    .borrowed_slice()
                     .ok_or("invalid slice reference")?;
                 if !matches!(&e.ty, Ty::Slice(t) if t.as_ref()==elem) {
                     return Err("slice dereference element mismatch".into());
@@ -581,10 +611,9 @@ impl Eval<'_> {
                     {
                         return Err("slice index shape mismatch".into());
                     }
-                    let (s, l, i) = (start.atom()?, len.atom()?, i.atom()?);
-                    let at = offset(s, i);
-                    g.push(format!("(and (<= 0 {s}) (<= 0 {l}) (<= {l} {MAX_SHARED_SLICE_LEN}) (<= (+ {s} {l}) {n}) (<= 0 {i}) (< {i} {l}) (< {at} {n}))"));
-                    select_at(backing, &at)?
+                    let (at, guard) = slice_coordinate(backing, start, len, &i)?;
+                    g.push(guard);
+                    select_at(backing, at.atom()?)?
                 } else {
                     let vs = a.array()?;
                     g.push(valid_index(&i, vs.len())?);

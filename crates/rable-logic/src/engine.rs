@@ -64,7 +64,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
         Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
-        Ty::Ref { .. } if depth == 0 && ty.shared_slice().is_some() => {
+        Ty::Ref { .. } if depth == 0 && ty.borrowed_slice().is_some() => {
             Some(MAX_SHARED_SLICE_LEN + 3)
         }
         Ty::Ref { .. } if depth == 0 => ty.borrowed_array().map(|(_, n, _)| n),
@@ -176,8 +176,8 @@ impl Engine<'_, '_, '_> {
                     repr: Repr::Record(vals),
                 })
             }
-            Ty::Ref { .. } if ty.shared_slice().is_some() => {
-                let elem = ty.shared_slice().ok_or("invalid symbolic slice type")?;
+            Ty::Ref { .. } if ty.borrowed_slice().is_some() => {
+                let (elem, _) = ty.borrowed_slice().ok_or("invalid symbolic slice type")?;
                 let len = self.fresh(&Ty::U64, input.as_ref().map(|s| format!("{s}.len")))?;
                 self.domain_constraints
                     .push(format!("(<= {} {MAX_SHARED_SLICE_LEN})", len.atom()?));
@@ -216,6 +216,71 @@ impl Engine<'_, '_, '_> {
             }
             _ => Err("unmodeled reference input".into()),
         }
+    }
+    /// A mutable slice's geometry is immutable. Forget all active values
+    /// but preserve every physical cell outside the selected interval.
+    /// This represents every possible admitted callee post-state without
+    /// asserting any unproved within-view frame property.
+    fn havoc_slice(&mut self, prior: &Term) -> V<Term> {
+        let (elem, exclusive) = prior.ty.borrowed_slice().ok_or("expected slice effect")?;
+        let Repr::Slice {
+            backing,
+            start,
+            len,
+        } = &prior.repr
+        else {
+            return Err("missing slice effect geometry".into());
+        };
+        let Ty::Array(t, n) = &backing.ty else {
+            return Err("invalid slice effect backing".into());
+        };
+        if !exclusive
+            || elem != t.as_ref()
+            || *n > MAX_CELLS
+            || backing.array()?.len() != *n
+            || start.ty != Ty::U64
+            || len.ty != Ty::U64
+        {
+            return Err("invalid exclusive slice effect shape".into());
+        }
+        let (s, l) = (start.atom()?, len.atom()?);
+        let end = offset(s, l);
+        // All arithmetic in interval membership is mathematical. Only
+        // actual in-range literal geometry may take the constant shortcut.
+        let literal = s
+            .parse::<usize>()
+            .ok()
+            .zip(l.parse::<usize>().ok())
+            .and_then(|(base, count)| base.checked_add(count).map(|stop| (base, stop)))
+            .filter(|(base, stop)| *stop <= *n && stop - base <= MAX_SHARED_SLICE_LEN);
+        let mut cells = Vec::with_capacity(*n);
+        for (j, old) in backing.array()?.iter().enumerate() {
+            if l == "0" || literal.is_some_and(|(lo, hi)| j < lo || j >= hi) {
+                cells.push(old.clone());
+            } else {
+                let new = self.fresh(elem, None)?;
+                if literal.is_some() {
+                    cells.push(new);
+                } else {
+                    cells.push(choose(
+                        &format!("(and (<= {s} {j}) (< {j} {end}))"),
+                        &new,
+                        old,
+                    )?);
+                }
+            }
+        }
+        Ok(Term {
+            ty: prior.ty.clone(),
+            repr: Repr::Slice {
+                backing: Box::new(Term {
+                    ty: backing.ty.clone(),
+                    repr: Repr::Array(cells),
+                }),
+                start: start.clone(),
+                len: len.clone(),
+            },
+        })
     }
     fn query(&mut self, s: &State, extra: &str, model: bool, why: &str) -> V<Answer> {
         self.queries += 1;
@@ -503,11 +568,25 @@ impl Engine<'_, '_, '_> {
         let mut writes = Vec::new();
         for (arg, &pid) in args.iter().zip(&callee.params) {
             if let Some((origin, true)) = crate::calls::reference_origin(arg) {
-                let fresh = self.fresh(&arg.ty, None)?;
+                let fresh = if arg.ty.borrowed_slice().is_some() {
+                    self.havoc_slice(
+                        old_slots[pid]
+                            .as_ref()
+                            .ok_or("missing initial slice argument")?,
+                    )?
+                } else {
+                    self.fresh(&arg.ty, None)?
+                };
                 let dest_value = match &arg.kind {
                     ExprKind::Borrow { .. } => {
                         let Repr::BorrowedArray(backing) = &fresh.repr else {
                             return Err("invalid exclusive reference backing".into());
+                        };
+                        backing.as_ref().clone()
+                    }
+                    ExprKind::BorrowSlice { .. } => {
+                        let Repr::Slice { backing, .. } = &fresh.repr else {
+                            return Err("missing exclusive slice writeback backing".into());
                         };
                         backing.as_ref().clone()
                     }
@@ -599,8 +678,12 @@ impl Engine<'_, '_, '_> {
                 s.abstracted = true;
                 for l in kill {
                     let decl = f.locals.get(l).ok_or("invalid assignment local")?;
-                    if s.env[l].is_some() {
-                        s.env[l] = Some(self.fresh(&decl.ty, None)?);
+                    if let Some(prior) = s.env[l].as_ref() {
+                        s.env[l] = Some(if decl.ty.borrowed_slice().is_some() {
+                            self.havoc_slice(prior)?
+                        } else {
+                            self.fresh(&decl.ty, None)?
+                        });
                     }
                 }
             }
@@ -658,22 +741,53 @@ impl Engine<'_, '_, '_> {
                                 .get(*local)
                                 .and_then(Option::as_ref)
                                 .ok_or("uninitialized exclusive reference destination")?;
-                            let (_, n, exclusive) = reference
-                                .ty
-                                .borrowed_array()
-                                .ok_or("invalid exclusive reference destination")?;
-                            let Repr::BorrowedArray(a) = &reference.repr else {
-                                return Err("invalid exclusive array backing".into());
-                            };
-                            if !exclusive || a.array()?.len() != n {
-                                return Err("invalid exclusive reference store shape".into());
-                            }
                             let ix = self.eval(&s, index, Mode::Exec, None, &loc)?;
-                            self.prove(&s, &valid_index(&ix, n)?, &format!("{loc} store bounds"))?;
-                            s.env[*local] = Some(Term {
-                                ty: reference.ty.clone(),
-                                repr: Repr::BorrowedArray(Box::new(store(a, &ix, &v)?)),
-                            });
+                            let next = if let Some((elem, exclusive)) =
+                                reference.ty.borrowed_slice()
+                            {
+                                let Repr::Slice {
+                                    backing,
+                                    start,
+                                    len,
+                                } = &reference.repr
+                                else {
+                                    return Err("missing exclusive slice backing".into());
+                                };
+                                if !exclusive || elem != &v.ty {
+                                    return Err("invalid exclusive slice store type".into());
+                                }
+                                let (physical, guard) = slice_coordinate(backing, start, len, &ix)?;
+                                self.prove(&s, &guard, &format!("{loc} store bounds"))?;
+                                Term {
+                                    ty: reference.ty.clone(),
+                                    repr: Repr::Slice {
+                                        backing: Box::new(store(backing, &physical, &v)?),
+                                        start: start.clone(),
+                                        len: len.clone(),
+                                    },
+                                }
+                            } else {
+                                let (_, n, exclusive) = reference
+                                    .ty
+                                    .borrowed_array()
+                                    .ok_or("invalid exclusive reference destination")?;
+                                let Repr::BorrowedArray(a) = &reference.repr else {
+                                    return Err("invalid exclusive array backing".into());
+                                };
+                                if !exclusive || a.array()?.len() != n {
+                                    return Err("invalid exclusive reference store shape".into());
+                                }
+                                self.prove(
+                                    &s,
+                                    &valid_index(&ix, n)?,
+                                    &format!("{loc} store bounds"),
+                                )?;
+                                Term {
+                                    ty: reference.ty.clone(),
+                                    repr: Repr::BorrowedArray(Box::new(store(a, &ix, &v)?)),
+                                }
+                            };
+                            s.env[*local] = Some(next);
                         }
                         Place::Index { local, index } => {
                             let a = s
