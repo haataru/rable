@@ -1,5 +1,0 @@
-# Generic-record cross-check
-
-`formal/lean/GenericRecordModel.lean` defines generic `Box` and `Pair` mathematical types, proves projection, swapping and value replacement properties independently, and constructs a false-box-contract witness. The Lean statements quantify over arbitrary types; Rable does not claim that generic templates have been universally verified by these statements. Rable instantiates explicitly specified scalar arguments and separately checks the resulting concrete MIR functions. The compiler-generated concrete nominal type name distinguishes even equal physical layouts; Lean's product model illustrates field behavior, not correctness of Rable's name mangling.
-
-The `pair_swap.rb` and `box.rb` fixtures exercise exact concrete signatures, swapped type arguments, aggregate results, multiple instantiations and closed native observations. Negative fixtures require a replayed field witness and rejection of an implicit conversion between two same-layout phantom instantiations. `formal/lean/check-generic-records.sh` checks nine Lean theorem reports and all four actual compiler cases.

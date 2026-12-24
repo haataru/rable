@@ -7,8 +7,29 @@ permissions:
   contents: read
 
 jobs:
+  standalone:
+    name: Standalone ${{ matrix.component }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        component: [tessera, x86-model]
+    env:
+      MANIFEST: ${{ matrix.component }}/Cargo.toml
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.100.1 fmt --manifest-path "$MANIFEST" --all -- --check
+      - run: cargo +1.100.1 clippy --manifest-path "$MANIFEST" --locked --workspace --all-targets -- -D warnings
+      - run: cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --workspace
+      - name: Check an explicit proof with the standalone CLI
+        if: matrix.component == 'tessera'
+        run: cargo +1.100.1 run --locked --manifest-path tessera/Cargo.toml -- check tessera/examples/identity.rproof
+
   verify:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: rable
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -26,35 +47,35 @@ jobs:
       - name: Build compiler
         run: cargo +1.100.1 build --locked -p rable-cli
       - name: Validate executable examples
-        run: bash scripts/check-examples.sh target/debug/rable
+        run: bash ../src/scripts/check-examples.sh target/debug/rable
       - name: Validate independent linear certificates
-        run: bash scripts/check-linear.sh target/debug/rable
+        run: bash ../src/scripts/check-linear.sh target/debug/rable
       - name: Validate freestanding relocatable target
-        run: bash scripts/check-freestanding.sh target/debug/rable
+        run: bash ../src/scripts/check-freestanding.sh target/debug/rable
       - name: Validate checked scalar external ABI
-        run: bash scripts/check-scalar-abi.sh target/debug/rable
+        run: bash ../src/scripts/check-scalar-abi.sh target/debug/rable
       - name: Validate nested record storage artifact
-        run: bash scripts/check-nested-records.sh target/debug/rable
+        run: bash ../src/scripts/check-nested-records.sh target/debug/rable
       - name: Validate mutable owned record state
-        run: bash scripts/check-record-fields.sh target/debug/rable
+        run: bash ../src/scripts/check-record-fields.sh target/debug/rable
       - name: Validate verified bounded queue artifact
-        run: bash scripts/check-owned-queue.sh target/debug/rable
+        run: bash ../src/scripts/check-owned-queue.sh target/debug/rable
       - name: Validate finite-width bitwise metadata artifact
-        run: bash scripts/check-bitwise.sh target/debug/rable
+        run: bash ../src/scripts/check-bitwise.sh target/debug/rable
       - name: Validate named capacity constants and literal equivalence
-        run: bash scripts/check-named-constants.sh target/debug/rable
+        run: bash ../src/scripts/check-named-constants.sh target/debug/rable
       - name: Validate bounded slot-table lifecycle and stale handles
-        run: bash scripts/check-slot-table.sh target/debug/rable
+        run: bash ../src/scripts/check-slot-table.sh target/debug/rable
       - name: Validate generic owned result library
-        run: bash scripts/check-owned-result-library.sh target/debug/rable
+        run: bash ../src/scripts/check-owned-result-library.sh target/debug/rable
       - name: Validate const generic buffer and checked capacity identity
-        run: bash scripts/check-const-generic-buffer.sh target/debug/rable
+        run: bash ../src/scripts/check-const-generic-buffer.sh target/debug/rable
       - name: Validate bounded arena initialization and lifetime API
-        run: bash scripts/check-owned-arena.sh target/debug/rable
+        run: bash ../src/scripts/check-owned-arena.sh target/debug/rable
       - name: Validate bounded range buffer codec
-        run: bash scripts/check-range-buffer-codec.sh target/debug/rable
+        run: bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
       - name: Validate composed bounded storage journal
-        run: bash scripts/check-bounded-record-journal.sh target/debug/rable
+        run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -62,37 +83,37 @@ jobs:
           echo "$RUNNER_TEMP/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
       - name: Cross-check independent theorem examples
         run: |
-          bash formal/lean/check.sh
-          bash formal/lean/check-kernel.sh
-          bash formal/lean/check-finite-kernel.sh
-          bash formal/lean/check-modules.sh
-          bash formal/lean/check-widths.sh
-          bash formal/lean/check-casts.sh
-          bash formal/lean/check-linear-certs.sh
-          bash formal/lean/check-records.sh
-          bash formal/lean/check-aggregate-results.sh
-          bash formal/lean/check-enums.sh
-          bash formal/lean/check-sums.sh
-          bash formal/lean/check-generic-records.sh
-          bash formal/lean/check-freestanding-model.sh
-          bash formal/lean/check-generic-functions.sh
-          bash formal/lean/check-lexical-slices.sh
-          bash formal/lean/check-shared-refs.sh
-          bash formal/lean/check-exclusive-ref-effects.sh
-          bash formal/lean/check-shared-slice-refs.sh
-          bash formal/lean/check-source-modules.sh
-          bash formal/lean/check-generic-sums.sh
-          bash formal/lean/check-exclusive-slice-refs.sh
-          bash formal/lean/check-scalar-abi.sh
-          bash formal/lean/check-compositional-records.sh
-          bash formal/lean/check-owned-record-fields.sh
-          bash formal/lean/check-owned-record-arrays.sh
-          bash formal/lean/check-fixed-bitwise.sh
-          bash formal/lean/check-canonical-mir.sh
-          bash formal/lean/check-portable-proof.sh
-          bash formal/lean/check-typed-constants.sh
-          bash formal/lean/check-const-generic-records.sh
-          bash formal/lean/check-checked-range-loops.sh
-          bash formal/lean/check-structured-loop-control.sh
-          bash formal/lean/check-owned-record-tables.sh
-          bash formal/lean/check-owned-aggregate-sums.sh
+          bash ../src/formal/lean/check.sh
+          bash ../src/formal/lean/check-kernel.sh
+          bash ../src/formal/lean/check-finite-kernel.sh
+          bash ../src/formal/lean/check-modules.sh
+          bash ../src/formal/lean/check-widths.sh
+          bash ../src/formal/lean/check-casts.sh
+          bash ../src/formal/lean/check-linear-certs.sh
+          bash ../src/formal/lean/check-records.sh
+          bash ../src/formal/lean/check-aggregate-results.sh
+          bash ../src/formal/lean/check-enums.sh
+          bash ../src/formal/lean/check-sums.sh
+          bash ../src/formal/lean/check-generic-records.sh
+          bash ../src/formal/lean/check-freestanding-model.sh
+          bash ../src/formal/lean/check-generic-functions.sh
+          bash ../src/formal/lean/check-lexical-slices.sh
+          bash ../src/formal/lean/check-shared-refs.sh
+          bash ../src/formal/lean/check-exclusive-ref-effects.sh
+          bash ../src/formal/lean/check-shared-slice-refs.sh
+          bash ../src/formal/lean/check-source-modules.sh
+          bash ../src/formal/lean/check-generic-sums.sh
+          bash ../src/formal/lean/check-exclusive-slice-refs.sh
+          bash ../src/formal/lean/check-scalar-abi.sh
+          bash ../src/formal/lean/check-compositional-records.sh
+          bash ../src/formal/lean/check-owned-record-fields.sh
+          bash ../src/formal/lean/check-owned-record-arrays.sh
+          bash ../src/formal/lean/check-fixed-bitwise.sh
+          bash ../src/formal/lean/check-canonical-mir.sh
+          bash ../src/formal/lean/check-portable-proof.sh
+          bash ../src/formal/lean/check-typed-constants.sh
+          bash ../src/formal/lean/check-const-generic-records.sh
+          bash ../src/formal/lean/check-checked-range-loops.sh
+          bash ../src/formal/lean/check-structured-loop-control.sh
+          bash ../src/formal/lean/check-owned-record-tables.sh
+          bash ../src/formal/lean/check-owned-aggregate-sums.sh
