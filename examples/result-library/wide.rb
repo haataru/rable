@@ -1,8 +1,8 @@
 mod stdlib;
 use crate::stdlib::option::Option;
 use crate::stdlib::option::unwrap_or;
-use crate::stdlib::result::Result as Outcome;
-use crate::stdlib::result::is_ok;
+use crate::stdlib::result_types::Result as Outcome;
+use crate::stdlib::result_types::is_ok;
 
 #[verified]
 #[total]

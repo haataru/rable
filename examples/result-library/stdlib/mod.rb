@@ -1,2 +1,2 @@
 mod option;
-mod result;
+mod result_types;
