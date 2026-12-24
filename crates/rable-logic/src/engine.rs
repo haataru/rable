@@ -64,6 +64,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
         Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
+        Ty::Ref { .. } if depth == 0 => ty.shared_array().map(|(_, n)| n + 2),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
     }
@@ -169,6 +170,16 @@ impl Engine<'_, '_, '_> {
                 Ok(Term {
                     ty: ty.clone(),
                     repr: Repr::Record(vals),
+                })
+            }
+            Ty::Ref { .. } => {
+                let (elem, n) = ty
+                    .shared_array()
+                    .ok_or("invalid shared array symbolic reference")?;
+                let backing = self.fresh(&Ty::Array(Box::new(elem.clone()), n), input)?;
+                Ok(Term {
+                    ty: ty.clone(),
+                    repr: Repr::SharedArray(Box::new(backing)),
                 })
             }
             Ty::Array(elem, n) => {

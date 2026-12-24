@@ -11,6 +11,7 @@ pub(super) enum Repr {
     Atom(String),
     Unit,
     Array(Vec<Term>),
+    SharedArray(Box<Term>),
     Record(Vec<Term>),
     Sum { tag: Box<Term>, slots: Vec<Term> },
 }
@@ -393,6 +394,44 @@ impl Eval<'_> {
             E::Len(a) => {
                 let a = sub(a, g)?;
                 Term::a(Ty::U64, a.array()?.len().to_string())
+            }
+            E::Borrow { mutable, local } => {
+                if mode != Mode::Exec || *mutable {
+                    return Err("shared borrow only allowed in executable call argument".into());
+                }
+                let (elem, n) =
+                    e.ty.shared_array()
+                        .ok_or("invalid shared array borrow type")?;
+                let array_ty = Ty::Array(Box::new(elem.clone()), n);
+                let owner = self
+                    .current
+                    .get(*local)
+                    .and_then(Option::as_ref)
+                    .ok_or("uninitialized borrowed array owner")?
+                    .clone()
+                    .checked(&array_ty)?;
+                if owner.array()?.len() != n {
+                    return Err("shared borrow owner shape mismatch".into());
+                }
+                Term {
+                    ty: e.ty.clone(),
+                    repr: Repr::SharedArray(Box::new(owner)),
+                }
+            }
+            E::Deref(reference) => {
+                let (elem, n) = reference
+                    .ty
+                    .shared_array()
+                    .ok_or("dereference requires shared array reference")?;
+                let x = sub(reference, g)?;
+                let Repr::SharedArray(owner) = x.repr else {
+                    return Err("reference has no shared array backing".into());
+                };
+                let array_ty = Ty::Array(Box::new(elem.clone()), n);
+                if e.ty != array_ty || owner.array()?.len() != n {
+                    return Err("shared dereference result shape mismatch".into());
+                }
+                owner.checked(&array_ty)?
             }
             E::SliceIndex {
                 base,

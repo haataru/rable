@@ -119,6 +119,7 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
         Ty::Record { .. } => record_fields(ty).map(|f| f.len()),
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } => sum_words(ty),
+        Ty::Ref { .. } if ty.shared_array().is_some() => Some(1),
         _ => None,
     }
 }
@@ -325,6 +326,7 @@ fn validate_nominals<'a>(
         layouts: BTreeMap<&'a str, &'a Ty>,
         functions: &'f BTreeMap<&'a str, &'a Function>,
         work: usize,
+        allow_old_ref: bool,
     }
     impl<'a> Scanner<'a, '_> {
         fn tick(&mut self, depth: usize) -> Result<(), String> {
@@ -382,15 +384,67 @@ fn validate_nominals<'a>(
                         return Err("conflicting layouts for nominal sum name".into());
                     }
                 }
-                Ty::Array(inner, _) | Ty::Ref { inner, .. } => self.ty(inner, true, depth + 1)?,
+                Ty::Array(inner, _) => self.ty(inner, true, depth + 1)?,
+                Ty::Ref { inner, .. } => {
+                    if nested || ty.shared_array().is_none() {
+                        return Err("only a flat shared fixed-array reference is supported".into());
+                    }
+                    self.ty(inner, true, depth + 1)?;
+                }
                 _ => {}
             }
             Ok(())
         }
-        fn expr(&mut self, e: &'a Expr, depth: usize, math: bool) -> Result<(), String> {
+        /// A logical reference may occur only directly as a shared call
+        /// argument or the operand of a dereference. The latter is always
+        /// the immutable parameter (or its entry snapshot in a contract).
+        fn ref_operand(
+            &mut self,
+            f: &'a Function,
+            e: &'a Expr,
+            depth: usize,
+            allow_old: bool,
+            allow_borrow: bool,
+        ) -> Result<(), String> {
+            self.tick(depth)?;
+            self.ty(&e.ty, false, 0)?;
+            let (elem, n) =
+                e.ty.shared_array()
+                    .ok_or("invalid shared array reference operand")?;
+            match &e.kind {
+                ExprKind::Local(id) | ExprKind::Old(id)
+                    if matches!(e.kind, ExprKind::Local(_)) || allow_old =>
+                {
+                    let local = f.locals.get(*id).ok_or("invalid shared reference parameter")?;
+                    if !f.params.contains(id) || local.ty != e.ty || local.mutable {
+                        return Err("shared reference must be an immutable parameter".into());
+                    }
+                }
+                ExprKind::Borrow { mutable: false, local } if allow_borrow => {
+                    let owner = f.locals.get(*local).ok_or("invalid borrowed array owner")?;
+                    if !matches!(&owner.ty, Ty::Array(t, len) if t.as_ref() == elem && *len == n) {
+                        return Err("shared borrow owner has wrong array type".into());
+                    }
+                }
+                _ => return Err(
+                    "shared reference may only be forwarded, borrowed at call, or dereferenced from a parameter".into(),
+                ),
+            }
+            Ok(())
+        }
+        fn expr(
+            &mut self,
+            f: &'a Function,
+            e: &'a Expr,
+            depth: usize,
+            math: bool,
+        ) -> Result<(), String> {
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
             use ExprKind::*;
+            if matches!(e.ty, Ty::Ref { .. }) {
+                return Err("reference value may not escape its shared call or dereference".into());
+            }
             if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
                 return Err("invalid expression of nominal enum type".into());
             }
@@ -420,7 +474,7 @@ fn validate_nominals<'a>(
                         return Err("slice logical index coordinates must be u64".into());
                     }
                     for x in [base, start, len, index] {
-                        self.expr(x, depth + 1, math)?;
+                        self.expr(f, x, depth + 1, math)?;
                     }
                 }
                 SumVariant { variant, fields } => {
@@ -435,7 +489,7 @@ fn validate_nominals<'a>(
                         return Err("sum constructor payload shape or type mismatch".into());
                     }
                     for x in fields {
-                        self.expr(x, depth + 1, math)?;
+                        self.expr(f, x, depth + 1, math)?;
                     }
                 }
                 SumTag(base) => {
@@ -443,7 +497,7 @@ fn validate_nominals<'a>(
                     if e.ty != Ty::U64 {
                         return Err("sum tag projection must have u64 type".into());
                     }
-                    self.expr(base, depth + 1, math)?;
+                    self.expr(f, base, depth + 1, math)?;
                 }
                 SumField {
                     base,
@@ -455,7 +509,7 @@ fn validate_nominals<'a>(
                     if *t != e.ty {
                         return Err("sum payload projection type mismatch".into());
                     }
-                    self.expr(base, depth + 1, math)?;
+                    self.expr(f, base, depth + 1, math)?;
                 }
                 EnumVariant(tag) => {
                     let variants = enum_variants(&e.ty)
@@ -465,13 +519,15 @@ fn validate_nominals<'a>(
                     }
                 }
                 Record(xs) => {
-                    let f = record_fields(&e.ty)
+                    let fields = record_fields(&e.ty)
                         .ok_or("record construction requires valid nominal record")?;
-                    if f.len() != xs.len() || xs.iter().zip(f).any(|(x, (_, ty))| x.ty != *ty) {
+                    if fields.len() != xs.len()
+                        || xs.iter().zip(fields).any(|(x, (_, ty))| x.ty != *ty)
+                    {
                         return Err("record constructor shape or field type mismatch".into());
                     }
                     for x in xs {
-                        self.expr(x, depth + 1, math)?;
+                        self.expr(f, x, depth + 1, math)?;
                     }
                 }
                 Field(base, k) => {
@@ -480,7 +536,7 @@ fn validate_nominals<'a>(
                     if fields.get(*k).is_none_or(|(_, t)| *t != e.ty) {
                         return Err("record projection index or field type mismatch".into());
                     }
-                    self.expr(base, depth + 1, math)?;
+                    self.expr(f, base, depth + 1, math)?;
                 }
                 Binary(op, a, b) => {
                     if (tagged_type(&a.ty) || tagged_type(&b.ty))
@@ -492,21 +548,30 @@ fn validate_nominals<'a>(
                             "enum operands require equality on identical nominal type".into()
                         );
                     }
-                    self.expr(a, depth + 1, math)?;
-                    self.expr(b, depth + 1, math)?;
+                    self.expr(f, a, depth + 1, math)?;
+                    self.expr(f, b, depth + 1, math)?;
                 }
                 Index(a, b) => {
                     if tagged_type(&a.ty) || tagged_type(&b.ty) {
                         return Err("enum indexing is unsupported".into());
                     }
-                    self.expr(a, depth + 1, math)?;
-                    self.expr(b, depth + 1, math)?;
+                    self.expr(f, a, depth + 1, math)?;
+                    self.expr(f, b, depth + 1, math)?;
                 }
-                Unary(_, a) | Cast(a) | Len(a) | Deref(a) => {
+                Deref(a) => {
+                    let (elem, n) =
+                        a.ty.shared_array()
+                            .ok_or("dereference requires shared array parameter")?;
+                    if !matches!(&e.ty,Ty::Array(t,len) if t.as_ref()==elem && *len==n) {
+                        return Err("shared dereference result type mismatch".into());
+                    }
+                    self.ref_operand(f, a, depth + 1, math && self.allow_old_ref, false)?;
+                }
+                Unary(_, a) | Cast(a) | Len(a) => {
                     if tagged_type(&a.ty) {
                         return Err("enum arithmetic, casts and indexing are unsupported".into());
                     }
-                    self.expr(a, depth + 1, math)?;
+                    self.expr(f, a, depth + 1, math)?;
                 }
                 Array(xs) => {
                     let Ty::Array(elem, n) = &e.ty else {
@@ -516,7 +581,7 @@ fn validate_nominals<'a>(
                         return Err("array constructor shape or element type mismatch".into());
                     }
                     for x in xs {
-                        self.expr(x, depth + 1, math)?;
+                        self.expr(f, x, depth + 1, math)?;
                     }
                 }
                 Fits { ty, value } => {
@@ -524,19 +589,40 @@ fn validate_nominals<'a>(
                         return Err("enum Fits is unsupported".into());
                     }
                     self.ty(ty, false, 0)?;
-                    self.expr(value, depth + 1, math)?;
+                    self.expr(f, value, depth + 1, math)?;
                 }
                 Quantifier {
-                    lower, upper, body, ..
+                    local,
+                    lower,
+                    upper,
+                    body,
+                    ..
                 } => {
+                    if f.locals
+                        .get(*local)
+                        .is_some_and(|l| matches!(l.ty, Ty::Ref { .. }))
+                    {
+                        return Err("reference cannot be a quantifier binder".into());
+                    }
                     if tagged_type(&lower.ty) || tagged_type(&upper.ty) {
                         return Err("enum quantifiers are unsupported".into());
                     }
-                    self.expr(lower, depth + 1, math)?;
-                    self.expr(upper, depth + 1, math)?;
-                    self.expr(body, depth + 1, math)?;
+                    self.expr(f, lower, depth + 1, math)?;
+                    self.expr(f, upper, depth + 1, math)?;
+                    self.expr(f, body, depth + 1, math)?;
                 }
-                Int(_) | Bool(_) | Unit | Local(_) | Result | Old(_) | Borrow { .. } => {}
+                Borrow { .. } => {
+                    return Err("borrow only allowed as direct shared call argument".into());
+                }
+                Local(id) | Old(id) => {
+                    if f.locals
+                        .get(*id)
+                        .is_some_and(|l| matches!(l.ty, Ty::Ref { .. }))
+                    {
+                        return Err("forged reference local annotation or escaped reference".into());
+                    }
+                }
+                Int(_) | Bool(_) | Unit | Result => {}
             }
             Ok(())
         }
@@ -556,7 +642,26 @@ fn validate_nominals<'a>(
                     return Err("aggregate result requires total immutable value signature (<=32 ABI words including result slot)".into());
                 }
             }
+            if matches!(f.ret, Ty::Ref { .. }) {
+                return Err("reference return is unsupported".into());
+            }
             self.ty(&f.ret, false, 0)?;
+            let mut has_ref = false;
+            for (id, l) in f.locals.iter().enumerate() {
+                if matches!(l.ty, Ty::Ref { .. }) {
+                    if !f.params.contains(&id) || l.mutable || l.ty.shared_array().is_none() {
+                        return Err(
+                            "references only permitted as immutable shared array parameters".into(),
+                        );
+                    }
+                    has_ref = true;
+                }
+            }
+            if has_ref && (f.name == "main" || !signature_valid(f)) {
+                return Err(
+                    "shared array parameter requires internal total immutable value ABI".into(),
+                );
+            }
             for &id in &f.params {
                 if f.locals.get(id).is_some_and(|l| {
                     matches!(l.ty, Ty::Record { .. } | Ty::Sum { .. }) && l.mutable
@@ -567,13 +672,19 @@ fn validate_nominals<'a>(
             for l in &f.locals {
                 self.ty(&l.ty, false, 0)?;
             }
-            for e in f.requires.iter().chain(&f.ensures) {
-                self.expr(e, 0, true)?;
+            self.allow_old_ref = false;
+            for e in &f.requires {
+                self.expr(f, e, 0, true)?;
             }
+            self.allow_old_ref = true;
+            for e in &f.ensures {
+                self.expr(f, e, 0, true)?;
+            }
+            self.allow_old_ref = false;
             for b in &f.blocks {
                 self.tick(0)?;
                 for e in b.invariants.iter().chain(&b.decreases) {
-                    self.expr(e, 0, true)?;
+                    self.expr(f, e, 0, true)?;
                 }
                 for st in &b.statements {
                     self.tick(0)?;
@@ -582,6 +693,12 @@ fn validate_nominals<'a>(
                             let local = match place {
                                 Place::Local(l) | Place::Index { local: l, .. } => *l,
                             };
+                            if f.locals
+                                .get(local)
+                                .is_some_and(|l| matches!(l.ty, Ty::Ref { .. }))
+                            {
+                                return Err("shared reference cannot be assigned or written".into());
+                            }
                             if f.params.contains(&local)
                                 && (aggregate
                                     || f.locals.get(local).is_some_and(|l| {
@@ -591,12 +708,18 @@ fn validate_nominals<'a>(
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }
                             if let Place::Index { index, .. } = place {
-                                self.expr(index, 0, false)?;
+                                self.expr(f, index, 0, false)?;
                             }
-                            self.expr(value, 0, false)?;
+                            self.expr(f, value, 0, false)?;
                         }
-                        Statement::Check { predicate, .. } => self.expr(predicate, 0, true)?,
+                        Statement::Check { predicate, .. } => self.expr(f, predicate, 0, true)?,
                         Statement::Call { dest, args, .. } => {
+                            if f.locals
+                                .get(*dest)
+                                .is_some_and(|l| matches!(l.ty, Ty::Ref { .. }))
+                            {
+                                return Err("reference call result destination forbidden".into());
+                            }
                             if aggregate && f.params.contains(dest) {
                                 return Err(
                                     "aggregate-return parameters cannot receive call results"
@@ -604,18 +727,22 @@ fn validate_nominals<'a>(
                                 );
                             }
                             for x in args {
-                                self.expr(x, 0, false)?;
+                                if matches!(x.ty, Ty::Ref { .. }) {
+                                    self.ref_operand(f, x, 0, false, true)?;
+                                } else {
+                                    self.expr(f, x, 0, false)?;
+                                }
                             }
                         }
                     }
                 }
                 match &b.terminator {
-                    Terminator::Branch { condition, .. } => self.expr(condition, 0, false)?,
+                    Terminator::Branch { condition, .. } => self.expr(f, condition, 0, false)?,
                     Terminator::Return(e) => {
                         if e.ty != f.ret {
                             return Err("return type mismatch".into());
                         }
-                        self.expr(e, 0, false)?;
+                        self.expr(f, e, 0, false)?;
                     }
                     _ => {}
                 }
@@ -627,6 +754,7 @@ fn validate_nominals<'a>(
         layouts: BTreeMap::new(),
         functions,
         work: 1_000_000,
+        allow_old_ref: false,
     };
     for f in &program.functions {
         scan.function(f).map_err(|why| unknown(&f.name, why))?;

@@ -60,8 +60,9 @@ is not an implementation of AnTT or a proof that Cranelift preserves every
 source program. Emitted-code comparison is a separate layer.
 
 This prototype admits a scalar/fixed-array fragment. No aliasing, general heap,
-references, recursive calls or arbitrary unannotated cyclic reasoning in the
-modeled MIR. Source-level nonescaping lexical loans are erased to precise
+mutable reference parameters, recursive calls or arbitrary unannotated
+cyclic reasoning in the modeled MIR. Shared fixed-array reference parameters
+are a restricted read-only exception described below. Source-level nonescaping lexical loans are erased to precise
 places by the lowering pass before this verification stage. Tuple
 expansion, nesting, explored paths, query sizes, and solver work are limited;
 hitting a limit is an inconclusive result, never a proof. Nonlinear or
@@ -117,7 +118,7 @@ still requires its own separate backend correctness checks.
 Helpers also accept one-dimensional fixed arrays of bool or any supported fixed-width integer, each
 length from zero through 16 inclusive, provided the signature consumes at
 most 32 flattened ABI words (each scalar counts one, each array counts its
-length). No nested arrays, references or mutable parameters
+length). No nested arrays or mutable parameters
 cross this boundary. The proof substitutes the complete finite tuple, not
 an opaque array symbol or pointer; every element retains its type range.
 A caller's later updates to its own array cannot change the substituted
@@ -358,3 +359,35 @@ are replayed against the same conceptual slice bounds, and malformed logical
 annotations fail closed. Linear interval/length obligations remain eligible
 for independent certification; queries involving general array selection can
 fall outside the current certificate fragment.
+
+### Internal shared array reference arguments
+
+A shared reference parameter is modeled by an immutable typed snapshot of
+the complete one-dimensional scalar array, not by an address or arithmetic
+pointer variable. Fresh such parameters introduce one bounded symbolic
+scalar per referent element. A direct immutable Borrow at a call wraps the
+current initialized owned array value; dereference unwraps the corresponding
+value, and an old dereference reads the parameter's entry snapshot. Call
+substitution passes the exact referent tuple, so aliasing the same owner
+twice correctly substitutes equal values, while independent parameters
+are verified over all typed input tuples. Pure callees cannot mutate
+referenced memory and do not havoc the caller's owner. Native zero-copy
+reference forwarding is a distinct implementation obligation, not a
+claim that the logical snapshot carries physical addresses.
+
+Only immutable, non-main, explicitly total functions with an admitted
+internal signature can have shared reference parameters. They contribute
+one word each to that signature, including the existing aggregate-result
+word rule. Reference values cannot inhabit ordinary locals, results,
+records or arrays; no assignment or store targets a shared reference.
+The structural scanner validates reference operand use even in dead MIR:
+a direct call argument is a correctly typed immutable Borrow of an owned
+local array or a forwarded reference parameter, and dereference reads a
+reference parameter (or its old value in a postcondition). Arithmetic,
+equality, conversion, and escape of reference values are rejected. Element
+indexing still requires the ordinary independent bounds proof; the
+reference abstraction does not imply any index is valid. Replay reconstructs
+a typed SharedArray input value using source field labels such as r[0],
+never a host pointer. The native calling convention must guarantee a live,
+initialized backing array; source lexical loan checking enforces that
+boundary. This model does not prove arbitrary hardware memory behavior.
