@@ -24,12 +24,15 @@ captured immediately. There are no host pointers in this state.
   16 elements each), nominal scalar records (1–16 fields), or nominal unit
   enums (1–16 distinct variants), or flat nominal payload sums (1–16
   variants and a total of 1–15 scalar payload cells). Results may
-  be scalar, unit enum or one of these fixed aggregates; the process entry cannot
+  be scalar, unit, unit enum or one of these fixed aggregates; the process entry cannot
   return an aggregate or enum. Every aggregate-return helper is total and
   obeys the internal ABI, even in a standalone replay. The combined argument
   width is limited to 32 machine words and 512 logical parameters. An empty
   array argument contributes zero words, but an aggregate result contributes
-  one hidden output pointer word (including an empty array result). Evaluate arguments
+  one hidden output pointer word (including an empty array result). Unit has
+  a single canonical zero native result word, no hidden result buffer, and
+  is not an allowed parameter type. Unit procedures execute contracts and
+  exclusive writeback just like other helpers. Evaluate arguments
   in caller order, copy their values into a fresh frame, and execute its
   preconditions, body and postconditions. A callee's mutable local array
   copy never aliases its parameter, caller storage or immutable entry
