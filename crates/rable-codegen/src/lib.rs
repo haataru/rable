@@ -95,6 +95,21 @@ fn record_words(ty: &Ty) -> Result<usize, String> {
     Ok(record_layout(ty)?.words)
 }
 
+/// Width of a legal owned record field. Zero-width scalar arrays are
+/// genuine values, but the enclosing record itself always has storage.
+fn record_field_words(ty: &Ty) -> Result<usize, String> {
+    match ty {
+        t if field_scalar(t) => Ok(1),
+        Ty::Array(element, n)
+            if field_scalar(element) && *n <= rable_mir::MAX_RECORD_ARRAY_ELEMENTS =>
+        {
+            Ok(*n)
+        }
+        Ty::Record { .. } => record_words(ty),
+        _ => Err("unsupported native owned record field type".into()),
+    }
+}
+
 fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = record_layout(ty)?;
     let fields = record_fields(ty)?;
@@ -105,11 +120,7 @@ fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
         .fields
         .get(index)
         .ok_or("native record field layout missing")?;
-    let expected = if field_scalar(field) {
-        1
-    } else {
-        record_words(field)?
-    };
+    let expected = record_field_words(field)?;
     if item.words != expected
         || item
             .offset
@@ -143,16 +154,45 @@ fn record_field_place(
     if terminal != value_ty {
         return Err("native record field write exact nominal/type mismatch".into());
     }
-    let width = if field_scalar(terminal) {
-        1
-    } else {
-        record_words(terminal)?
-    };
+    let width = record_field_words(terminal)?;
     let root = record_words(&owner.ty)?;
     if offset.checked_add(width).is_none_or(|end| end > root) {
         return Err("native record field write outside root layout".into());
     }
     Ok((offset, width))
+}
+
+/// Resolve an indexed field to a scalar array interval. The index guard
+/// must use this array's relative length, not the enclosing record size.
+fn record_field_index_place(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    index: &Expr,
+    value_ty: &Ty,
+) -> Result<(usize, usize), String> {
+    let owner = f
+        .locals
+        .get(local)
+        .ok_or("invalid native indexed record owner")?;
+    let (_, terminal) = owner
+        .ty
+        .record_field_path(path)
+        .ok_or("invalid native indexed record path")?;
+    let Ty::Array(element, len) = terminal else {
+        return Err("native indexed record field must be an owned scalar array".into());
+    };
+    if !field_scalar(element)
+        || element.as_ref() != value_ty
+        || !matches!(index.ty, Ty::I64 | Ty::U64)
+    {
+        return Err("native indexed record field type or index mismatch".into());
+    }
+    let (offset, width) = record_field_place(f, local, path, terminal)?;
+    if width != *len {
+        return Err("native indexed record field length mismatch".into());
+    }
+    Ok((offset, *len))
 }
 
 fn enum_variants(ty: &Ty) -> Result<&[String], String> {
@@ -288,6 +328,9 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 let work = layout
                     .words
                     .checked_mul(layout.depth + 1)
+                    // Zero-word array fields still contribute bounded layout
+                    // work. Account for all immediate fields at each level.
+                    .and_then(|n| n.checked_mul(1 + 2 * rable_mir::MAX_RECORD_FIELDS))
                     .ok_or("native nominal type layout work overflow")?;
                 *type_budget = type_budget
                     .checked_sub(work)
@@ -387,7 +430,12 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                         if let Place::Field { local, path } = place {
                             record_field_place(f, *local, path, &value.ty)?;
                         }
-                        if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place
+                        if let Place::FieldIndex { local, path, index } = place {
+                            record_field_index_place(f, *local, path, index, &value.ty)?;
+                        }
+                        if let Place::Index { index, .. }
+                        | Place::DerefIndex { index, .. }
+                        | Place::FieldIndex { index, .. } = place
                         {
                             roots.push(index);
                         }
@@ -509,6 +557,22 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) =>
                 {
                     return Err("native whole-record operators are not supported".into());
+                }
+                ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Field(..)) => {
+                    if !matches!(&base.ty,Ty::Array(element,_) if element.as_ref()==&e.ty && field_scalar(element))
+                        || !matches!(index.ty, Ty::I64 | Ty::U64)
+                    {
+                        return Err("native array-field index type mismatch".into());
+                    }
+                    roots.extend([base.as_ref(), index.as_ref()]);
+                }
+                ExprKind::Len(base) if matches!(base.kind, ExprKind::Field(..)) => {
+                    if !matches!(&base.ty,Ty::Array(element,_) if field_scalar(element))
+                        || e.ty != Ty::U64
+                    {
+                        return Err("native array-field length type mismatch".into());
+                    }
+                    roots.push(base);
                 }
                 ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
                     roots.push(a);
@@ -651,7 +715,10 @@ fn graph_for_entry(
             let dest = match stmt {
                 Statement::Assign {
                     place:
-                        Place::Local(n) | Place::Index { local: n, .. } | Place::Field { local: n, .. },
+                        Place::Local(n)
+                        | Place::Index { local: n, .. }
+                        | Place::Field { local: n, .. }
+                        | Place::FieldIndex { local: n, .. },
                     ..
                 }
                 | Statement::Call { dest: n, .. } => Some(n),

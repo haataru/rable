@@ -530,6 +530,25 @@ impl State<'_, '_> {
                 // Owner was already initialized. No other word is written.
                 // The caller clears the entire proof-fact set after assignment.
             }
+            Place::FieldIndex { local, path, index } => {
+                let (offset, len) =
+                    super::record_field_index_place(self.f, *local, path, index, &value.ty)?;
+                self.read(*local)?;
+                let Location::Record(slot, root_words) = self.loc(*local)? else {
+                    return Err("native indexed record place owner has no owned record slot".into());
+                };
+                if root_words != super::record_words(self.ty(*local)?)?
+                    || offset.checked_add(len).is_none_or(|end| end > root_words)
+                {
+                    return Err("native indexed record place storage width mismatch".into());
+                }
+                // The MIR source lowering snapshots effectful RHS before
+                // evaluating the index; evaluate the exact scalar before
+                // any store even for directly supplied typed MIR.
+                let v = self.value(value)?;
+                let addr = self.record_array_address(slot, offset, len, index)?;
+                self.b.ins().store(MemFlags::new(), v, addr, 0);
+            }
             Place::DerefIndex { local, index } => {
                 let reference = Expr {
                     ty: self.ty(*local)?.clone(),
@@ -587,6 +606,30 @@ impl State<'_, '_> {
         self.index_address(base, len, i)
     }
 
+    fn record_array_address(
+        &mut self,
+        slot: StackSlot,
+        offset: usize,
+        len: usize,
+        i: &Expr,
+    ) -> R<Value> {
+        // With a zero-width terminal field there is no storage cell at its
+        // offset, which may be one-past the record. Use an in-slot base for
+        // the dead access after the mandatory zero-length trap instead.
+        let byte_offset = if len == 0 {
+            0
+        } else {
+            i32::try_from(
+                offset
+                    .checked_mul(8)
+                    .ok_or("native array-field offset overflow")?,
+            )
+            .map_err(|_| "native array-field offset overflow")?
+        };
+        let base = self.b.ins().stack_addr(I64, slot, byte_offset);
+        self.index_address(base, len, i)
+    }
+
     fn index_address(&mut self, base: Value, len: usize, i: &Expr) -> R<Value> {
         if !wide_index(&i.ty) {
             return Err("native index must be i64 or u64".into());
@@ -596,8 +639,9 @@ impl State<'_, '_> {
             .iter()
             .any(|(k, p)| *k == CheckKind::Bounds && bounds(p, i, len));
         let index = self.value(i)?;
-        if !admitted {
+        if len == 0 || !admitted {
             // One unsigned comparison excludes signed negative values as well.
+            // A zero-length array never has a valid cell to access.
             let ok = self
                 .b
                 .ins()
@@ -899,7 +943,7 @@ impl State<'_, '_> {
                 }
                 Ok(words)
             }
-            (Ty::Record { .. }, E::Field(..)) => self.record_projection(e),
+            (Ty::Record { .. } | Ty::Array(..), E::Field(..)) => self.record_projection(e),
             (Ty::Sum { .. }, E::SumVariant { variant, fields }) => {
                 let variants = super::sum_variants(&e.ty)?;
                 let active = &variants
@@ -1134,6 +1178,12 @@ impl State<'_, '_> {
                     self.read(local)?;
                     let p = self.address(local, i)?;
                     Ok(self.b.ins().load(I64, MemFlags::new(), p, 0))
+                } else if let Some((slot, offset, width)) = self.record_storage(base)? {
+                    if width != *n {
+                        return Err("native array-field projection length mismatch".into());
+                    }
+                    let addr = self.record_array_address(slot, offset, width, i)?;
+                    Ok(self.b.ins().load(I64, MemFlags::new(), addr, 0))
                 } else if matches!(base.kind, E::Deref(_)) {
                     // A shared reference read loads only the addressed cell:
                     // no array materialization or aliasable reference value.
@@ -1179,6 +1229,15 @@ impl State<'_, '_> {
                     E::Local(id) if self.ty(*id)? == &a.ty => self.read(*id)?,
                     E::Deref(_) => {
                         self.deref_array(a)?;
+                    }
+                    E::Field(..) => {
+                        if let Some((_, _, width)) = self.record_storage(a)? {
+                            if width != *n {
+                                return Err("native array-field length storage mismatch".into());
+                            }
+                        } else {
+                            self.aggregate(a)?;
+                        }
                     }
                     _ => {
                         self.aggregate(a)?;
