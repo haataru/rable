@@ -241,3 +241,36 @@ fn shared_caller_stack_pointer_can_be_forwarded_to_read_only_helper() {
             .contains("uninitialized stack read")
     );
 }
+
+#[test]
+fn forwarded_exclusive_stack_reference_write_is_visible_to_caller() {
+    // Main initializes an ordinary local cell to 9, then a nested helper
+    // receives that same array address and updates the cell to 42.
+    // Main observes the new stack value, not a copied argument/result.
+    let mut trace = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    trace.extend_from_slice(&[
+        0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp,rsp
+        0x48, 0x83, 0xec, 0x10, // sub rsp,16
+        0x48, 0xc7, 0x44, 0x24, 0x08, 9, 0, 0, 0, // mov qword ptr [rsp+8],9
+        0x48, 0x89, 0xe7, // mov rdi,rsp
+        0xe8, 11, 0, 0, 0, // call relay
+        0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax,[rsp+8]
+        0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3, // add rsp,16; pop rbp; ret
+        0xe8, 1, 0, 0, 0, 0xc3, // relay: call modify; ret
+    ]);
+    let mutation = trace.len();
+    trace.extend_from_slice(&[
+        0x48, 0xc7, 0x47, 0x08, 42, 0, 0, 0, // modify: mov qword ptr [rdi+8],42
+        0x31, 0xc0, 0xc3, // xor eax,eax; ret
+    ]);
+    let expected = Outcome::Returned(Value::I64(42));
+    let observed = model_linux_elf(&elf(&trace), 64).unwrap();
+    assert!(compare_model_return(&expected, &observed).is_ok());
+    // If the effect is missing, the model observes the initialized old value.
+    trace[mutation..mutation + 8].fill(0x90);
+    let stale = model_linux_elf(&elf(&trace), 64).unwrap();
+    assert_eq!(stale.exit_arg, 9);
+    assert!(compare_model_return(&expected, &stale).is_err());
+}

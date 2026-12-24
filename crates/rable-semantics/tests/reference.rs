@@ -2924,7 +2924,7 @@ fn shared_deref(reference: &Ty, base: E) -> Expr {
     )
 }
 fn shared_at(reference: &Ty, base: E, index: Expr) -> Expr {
-    let (elem, _) = reference.shared_array().unwrap();
+    let (elem, _, _) = reference.borrowed_array().unwrap();
     e(
         elem.clone(),
         E::Index(Box::new(shared_deref(reference, base)), Box::new(index)),
@@ -3262,4 +3262,469 @@ fn shared_reference_abi_counts_pointer_not_backing_cells() {
     f.total = true;
     f.locals = vec![local("nested", Ty::Array(Box::new(r), 0))];
     trapped(run(f, &[], 100), "nested references unsupported");
+}
+
+fn exclusive_ty(elem: Ty, n: usize) -> Ty {
+    Ty::Ref {
+        mutable: true,
+        inner: Box::new(Ty::Array(Box::new(elem), n)),
+    }
+}
+fn borrow_exclusive(ty: &Ty, id: usize) -> Expr {
+    e(
+        ty.clone(),
+        E::Borrow {
+            mutable: true,
+            local: id,
+        },
+    )
+}
+fn immutable(name: &str, ty: Ty) -> Local {
+    Local {
+        name: name.into(),
+        ty,
+        mutable: false,
+    }
+}
+fn array_at(array: Ty, id: usize, index: usize) -> Expr {
+    let Ty::Array(elem, _) = &array else {
+        unreachable!()
+    };
+    e(
+        elem.as_ref().clone(),
+        E::Index(
+            Box::new(e(array.clone(), E::Local(id))),
+            Box::new(uint(index as i128)),
+        ),
+    )
+}
+fn effect_writer(reference: &Ty) -> Function {
+    let mut f = fun(shared_at(reference, E::Old(0), uint(0)));
+    // Runtime return cannot inspect old; copy the current value first.
+    f.name = "write".into();
+    f.total = true;
+    f.locals = vec![immutable("r", reference.clone()), local("prior", Ty::I64)];
+    f.params = vec![0];
+    f.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(1),
+            value: shared_at(reference, E::Local(0), uint(0)),
+        },
+        Statement::Assign {
+            place: Place::DerefIndex {
+                local: 0,
+                index: uint(0),
+            },
+            value: int(42),
+        },
+    ];
+    f.blocks[0].terminator = Terminator::Return(loc(1));
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(reference, E::Local(0), uint(0)),
+            int(42),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(Ty::I64, E::Result),
+            shared_at(reference, E::Old(0), uint(0)),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(reference, E::Local(0), uint(1)),
+            shared_at(reference, E::Old(0), uint(1)),
+        ),
+    ];
+    f
+}
+fn two_cell_owner(array: &Ty, id: usize, first: i128, second: i128) -> Statement {
+    Statement::Assign {
+        place: Place::Local(id),
+        value: e(array.clone(), E::Array(vec![int(first), int(second)])),
+    }
+}
+#[test]
+fn exclusive_writeback_and_forwarded_nested_old_snapshots_are_exact() {
+    let r = exclusive_ty(Ty::I64, 2);
+    let array = Ty::Array(Box::new(Ty::I64), 2);
+    let mut relay = fun(loc(1));
+    relay.name = "relay".into();
+    relay.total = true;
+    relay.locals = vec![immutable("r", r.clone()), local("prior", Ty::I64)];
+    relay.params = vec![0];
+    relay.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "write".into(),
+        args: vec![e(r.clone(), E::Local(0))],
+    }];
+    relay.ensures = effect_writer(&r).ensures;
+    let mut caller = fun(op(
+        Ty::I64,
+        BinOp::Add,
+        loc(1),
+        array_at(array.clone(), 0, 0),
+    ));
+    caller.locals = vec![local("owner", array.clone()), local("prior", Ty::I64)];
+    caller.blocks[0].statements = vec![
+        two_cell_owner(&array, 0, 9, 17),
+        Statement::Call {
+            dest: 1,
+            function: "relay".into(),
+            args: vec![borrow_exclusive(&r, 0)],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![effect_writer(&r), relay, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(51))
+    );
+    let input = Value::ExclusiveArray(vec![Value::I64(11), Value::I64(17)]);
+    assert_eq!(
+        execute(&p, "relay", std::slice::from_ref(&input), 1000),
+        Outcome::Returned(Value::I64(11))
+    );
+    trapped(
+        execute(
+            &p,
+            "relay",
+            &[Value::SharedArray(vec![Value::I64(11), Value::I64(17)])],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "relay",
+            &[Value::ExclusiveArray(vec![Value::I64(11)])],
+            1000,
+        ),
+        "argument shape mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "relay",
+            &[Value::ExclusiveArray(vec![Value::U64(11), Value::I64(17)])],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+    p.functions[0].ensures[0] = op(
+        Ty::Bool,
+        BinOp::Eq,
+        shared_at(&r, E::Local(0), uint(0)),
+        int(9),
+    );
+    trapped(
+        execute(&p, "run", &[], 1000),
+        "call relay at block 0 statement 1: call write at block 0 statement 0: postcondition false",
+    );
+}
+#[test]
+fn exclusive_mutation_preserves_value_copy_and_unrelated_owners() {
+    let r = exclusive_ty(Ty::I64, 2);
+    let array = Ty::Array(Box::new(Ty::I64), 2);
+    let mut f = fun(op(
+        Ty::I64,
+        BinOp::Add,
+        array_at(array.clone(), 2, 0),
+        array_at(array.clone(), 3, 0),
+    ));
+    f.name = "two".into();
+    f.total = true;
+    f.params = vec![0, 1];
+    f.locals = vec![
+        immutable("a", r.clone()),
+        immutable("b", r.clone()),
+        local("copy_a", array.clone()),
+        local("copy_b", array.clone()),
+    ];
+    f.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(2),
+            value: shared_deref(&r, E::Local(0)),
+        },
+        Statement::Assign {
+            place: Place::Local(3),
+            value: shared_deref(&r, E::Local(1)),
+        },
+        Statement::Assign {
+            place: Place::DerefIndex {
+                local: 0,
+                index: uint(0),
+            },
+            value: int(12),
+        },
+        Statement::Assign {
+            place: Place::DerefIndex {
+                local: 1,
+                index: uint(1),
+            },
+            value: int(42),
+        },
+    ];
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(&r, E::Local(0), uint(0)),
+            int(12),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(&r, E::Local(1), uint(1)),
+            int(42),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(&r, E::Local(0), uint(1)),
+            shared_at(&r, E::Old(0), uint(1)),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            shared_at(&r, E::Local(1), uint(0)),
+            shared_at(&r, E::Old(1), uint(0)),
+        ),
+    ];
+    let mut caller = fun(op(
+        Ty::I64,
+        BinOp::Add,
+        op(Ty::I64, BinOp::Add, loc(2), array_at(array.clone(), 0, 0)),
+        array_at(array.clone(), 1, 1),
+    ));
+    caller.locals = vec![
+        local("a", array.clone()),
+        local("b", array.clone()),
+        local("result", Ty::I64),
+    ];
+    caller.blocks[0].statements = vec![
+        two_cell_owner(&array, 0, 2, 3),
+        two_cell_owner(&array, 1, 7, 9),
+        Statement::Call {
+            dest: 2,
+            function: "two".into(),
+            args: vec![borrow_exclusive(&r, 0), borrow_exclusive(&r, 1)],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![f, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(63))
+    );
+    // A weak postcondition does not change operational effect semantics.
+    p.functions[0].ensures.clear();
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(63))
+    );
+    p.functions[1].ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        array_at(array.clone(), 0, 0),
+        int(2),
+    )];
+    trapped(execute(&p, "run", &[], 1000), "postcondition false");
+    // Duplicate exclusive owners fail even if the call is unreachable.
+    if let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[2] {
+        args[1] = borrow_exclusive(&r, 0);
+    }
+    p.functions[1].entry = 1;
+    p.functions[1]
+        .blocks
+        .push(block(Terminator::Return(int(0))));
+    trapped(
+        execute(&p, "run", &[], 1000),
+        "exclusive reference call argument aliases",
+    );
+}
+#[test]
+fn shared_exclusive_conflicts_and_dead_reference_store_are_rejected() {
+    let r = exclusive_ty(Ty::I64, 2);
+    let shared = shared_array_ty(Ty::I64, 2);
+    let array = Ty::Array(Box::new(Ty::I64), 2);
+    let mut f = effect_writer(&r);
+    f.locals.push(immutable("observer", shared.clone()));
+    f.params.push(2);
+    let mut caller = fun(loc(1));
+    caller.locals = vec![local("owner", array.clone()), local("result", Ty::I64)];
+    caller.blocks[0].statements = vec![
+        two_cell_owner(&array, 0, 1, 2),
+        Statement::Call {
+            dest: 1,
+            function: "write".into(),
+            args: vec![borrow_exclusive(&r, 0), share_local(&shared, 0)],
+        },
+    ];
+    trapped(
+        execute(
+            &Program {
+                functions: vec![f.clone(), caller.clone()],
+            },
+            "run",
+            &[],
+            1000,
+        ),
+        "exclusive reference call argument aliases",
+    );
+    f.blocks.push(block(Terminator::Return(int(0))));
+    f.blocks[1].statements.push(Statement::Assign {
+        place: Place::DerefIndex {
+            local: 2,
+            index: uint(0),
+        },
+        value: int(3),
+    });
+    trapped(
+        execute(&Program { functions: vec![f] }, "write", &[], 1000),
+        "exclusive reference store type mismatch",
+    );
+    // Duplicate exclusive forwarding has the same origin even without Borrow.
+    let mut g = effect_writer(&r);
+    g.name = "relay".into();
+    g.locals.push(local("out", Ty::I64));
+    let mut two = effect_writer(&r);
+    two.locals.push(immutable("second", r.clone()));
+    two.params.push(2);
+    g.blocks[0].statements.push(Statement::Call {
+        dest: 2,
+        function: "write".into(),
+        args: vec![e(r.clone(), E::Local(0)), e(r.clone(), E::Local(0))],
+    });
+    trapped(
+        execute(
+            &Program {
+                functions: vec![two, g],
+            },
+            "relay",
+            &[],
+            1000,
+        ),
+        "exclusive reference call argument aliases",
+    );
+    let mut direct = effect_writer(&r);
+    direct.blocks[0].statements[1] = Statement::Assign {
+        place: Place::DerefIndex {
+            local: 0,
+            index: uint(2),
+        },
+        value: int(42),
+    };
+    trapped(
+        execute(
+            &Program {
+                functions: vec![direct],
+            },
+            "write",
+            &[Value::ExclusiveArray(vec![Value::I64(1), Value::I64(2)])],
+            1000,
+        ),
+        "index out of bounds",
+    );
+    if let Statement::Call { args, .. } = &mut caller.blocks[0].statements[1] {
+        args.pop();
+    }
+    caller.locals[0].mutable = false;
+    trapped(
+        execute(
+            &Program {
+                functions: vec![effect_writer(&r), caller],
+            },
+            "run",
+            &[],
+            1000,
+        ),
+        "invalid shared array borrow",
+    );
+}
+#[test]
+fn exclusive_loop_invariant_observes_post_writeback_and_original_entry_state() {
+    let r = exclusive_ty(Ty::I64, 2);
+    let mut f = fun(shared_at(&r, E::Local(0), uint(0)));
+    f.name = "loop_write".into();
+    f.total = true;
+    f.params = vec![0];
+    f.locals = vec![immutable("r", r.clone()), local("i", Ty::I64)];
+    f.blocks = vec![
+        block(Terminator::Goto(1)),
+        block(Terminator::Branch {
+            condition: op(Ty::Bool, BinOp::Lt, loc(1), int(3)),
+            then_block: 2,
+            else_block: 3,
+        }),
+        block(Terminator::Goto(1)),
+        block(Terminator::Return(shared_at(&r, E::Local(0), uint(0)))),
+    ];
+    f.blocks[0].statements.push(Statement::Assign {
+        place: Place::Local(1),
+        value: int(0),
+    });
+    f.blocks[1].invariants.push(op(
+        Ty::Bool,
+        BinOp::Eq,
+        shared_at(&r, E::Local(0), uint(0)),
+        op(
+            Ty::I64,
+            BinOp::Add,
+            shared_at(&r, E::Old(0), uint(0)),
+            loc(1),
+        ),
+    ));
+    f.blocks[2].statements = vec![
+        Statement::Assign {
+            place: Place::DerefIndex {
+                local: 0,
+                index: uint(0),
+            },
+            value: op(
+                Ty::I64,
+                BinOp::Add,
+                shared_at(&r, E::Local(0), uint(0)),
+                int(1),
+            ),
+        },
+        Statement::Assign {
+            place: Place::Local(1),
+            value: op(Ty::I64, BinOp::Add, loc(1), int(1)),
+        },
+    ];
+    let input = Value::ExclusiveArray(vec![Value::I64(9), Value::I64(3)]);
+    let p = Program {
+        functions: vec![f.clone()],
+    };
+    assert_eq!(
+        execute(&p, "loop_write", std::slice::from_ref(&input), 1000),
+        Outcome::Returned(Value::I64(12))
+    );
+    assert_eq!(
+        execute(&p, "loop_write", std::slice::from_ref(&input), 8),
+        Outcome::StepLimit
+    );
+    f.blocks[2].statements[0] = Statement::Assign {
+        place: Place::DerefIndex {
+            local: 0,
+            index: uint(0),
+        },
+        value: int(42),
+    };
+    trapped(
+        execute(
+            &Program { functions: vec![f] },
+            "loop_write",
+            &[input],
+            1000,
+        ),
+        "loop invariant false",
+    );
 }
