@@ -203,6 +203,8 @@ The [cast fixtures](examples/casts) include signed widening, signed and unsigned
 
 ### Nominal scalar records
 
+For bounded owned records containing other named records, see the [nested storage metadata state](docs/nested-record-storage.md), including exact by-value snapshots and a checked scalar C entry.
+
 Define concrete record types with named, typed scalar fields. Records have nominal identity: two distinct struct names cannot be interchanged just because their fields have the same types.
 
 ```rust
