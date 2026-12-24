@@ -122,9 +122,11 @@ UTF-8 scalar encodings can span two short chunks. Store incomplete text
 as bytes until complete EOF, or explicitly model a separate partial tail;
 never give such a buffer the String invariant. For a future file API,
 reader/writer ownership, open errors, close and offsets are additional
-effects (see [hosted file specifications](hosted-file-design.md), when
-that follow-on component is integrated). Do not expose OS descriptor
-integers or infer seekability, completion, durability or totality.
+effects (see [hosted file specifications](hosted-file-design.md)). The
+[read-only file validator application profile](file-validator-profile.md)
+proposes a separate complete-input UTF-8 CLI and exact lifecycle oracle.
+Do not expose OS descriptor integers or infer seekability, completion,
+durability or totality.
 
 A future bulk output operation requires start<=len and
 requested<=len-start, and returns exact acknowledged count, possibly
