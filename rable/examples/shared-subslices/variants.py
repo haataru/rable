@@ -1,4 +1,4 @@
-"""Inactive near-miss drafts for the pure shared-subslice parser."""
+"""Near-miss programs for the pure shared-subslice parser."""
 from pathlib import Path
 import sys
 
@@ -52,7 +52,7 @@ def main():
         "escape-child": replace_once(source, child, "return &(*r)[offset..end];"),
     }
     for name, result in variants.items():
-        (directory / f"negative-{name}.rb.txt").write_text(result, encoding="utf-8")
+        (directory / f"negative-{name}.rb").write_text(result, encoding="utf-8")
 
 
 if __name__ == "__main__":

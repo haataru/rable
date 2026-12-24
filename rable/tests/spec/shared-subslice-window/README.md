@@ -1,12 +1,11 @@
-# Proposed pure subslice field parser
+# Pure subslice field-parser acceptance
 
-This is an application fixture for the
-[call-only shared subslice design](../../../docs/shared-subslice-reborrow-design.md).
-The source [future-main.rb.txt](future-main.rb.txt) and generated near
-misses are deliberately inactive text until the separate typed MIR,
-proof, reference and native admission routes exist. Do not feed them
-to CI as current supported source. There are no file, allocation,
-host or arbitrary-pointer effects in this fixture.
+This is an application acceptance fixture for the
+[call-only shared subslice profile](../../../docs/shared-subslice-reborrow-design.md).
+The [source parser](../../../examples/shared-subslices/window_parser.rb)
+uses the separately checked typed MIR, proof, reference and native
+subslice routes. There are no file, allocation, host or arbitrary-pointer
+effects in the example.
 
 ## Public behavior of the parser
 
@@ -62,11 +61,14 @@ backing includes an irrelevant leading and trailing byte. This is a
 mathematical/application expectation check, not an interpreter, proof,
 compiler run or native equivalence result.
 
-`variants.py` derives sixteen isolated near misses as inactive .rb.txt
-files. The typed-source audit confirms all sixteen parse normally; five
-unsupported child/storage/coordinate shapes reject during MIR lowering.
-Eleven legal typed shapes retain proof obligations and must later refute.
-Once the full profile is integrated, all must refuse executable admission:
+The [variant generator](../../../examples/shared-subslices/variants.py)
+derives sixteen isolated near misses. All parse normally; five
+unsupported child/storage/coordinate shapes reject during MIR lowering,
+ten refute on actual proof obligations, and the wrong-relative-contract
+case is conservatively refused as Unknown because modular countermodel
+replay is unvalidated. No negative may produce an executable. The pure
+oracle independently shows a concrete value difference for that wrong
+relative-offset contract (258 vs. 2561):
 
 - false byte order or relative-index contract, and false extent;
 - out-of-child index, dropped offset/remaining guard, wrong start/end,
@@ -78,7 +80,7 @@ Once the full profile is integrated, all must refuse executable admission:
 An immediate shared child is valid only for the callee invocation.
 No lexical child binding, escaping reference, exclusive reborrow,
 alias writeback, general collection object or stable runtime memory
-claim follows. When the integrated source route exists, verify these
-exact contracts, check the reference projection separately, and run
-the admitted pure source fixture; do not lower the sibling/parent
-examples through an unchecked array slice path.
+claim follows. The [acceptance harness](../../integration/check-shared-subslice-parser.sh)
+verifies the pure source contracts, validates the MIR/decoded/native
+result 42, runs the actual ELF and refuses every near miss. A checked
+subslice is not an unchecked array slice path.

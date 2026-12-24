@@ -22,6 +22,10 @@ def check_main():
     parent = bytes([99, 10, 1, 2, 255, 255, 8, 7, 88])[1:8]
     before = bytes(parent)
     assert field_in_window(parent, 1, 5, 0) == 258
+    # The deliberately wrong modular postcondition ignores the selected
+    # window offset. Its concrete expected value differs, even if the
+    # proof engine conservatively reports Unknown instead of replaying it.
+    assert field_at(parent, 0) == 2561
     assert field_in_window(parent, 1, 5, 2) == 65535
     assert field_in_window(parent, 1, 5, 3) == TRUNCATED
     assert field_in_window(parent, 6, 2, 0) == BAD_WINDOW

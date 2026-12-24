@@ -1,5 +1,4 @@
-// FUTURE PURE SOURCE CANDIDATE. Requires the call-only shared dynamic
-// subslice profile; do not admit merely because owned-array slices work.
+// Pure checked field parser using call-only shared dynamic subslices.
 // The u32 return domain leaves 65536 and 65537 as distinct errors.
 const TRUNCATED: u32 = 65536;
 const BAD_WINDOW: u32 = 65537;

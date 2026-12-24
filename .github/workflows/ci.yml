@@ -119,6 +119,8 @@ jobs:
         run: bash tests/integration/check-stdlib-text.sh target/debug/rable
       - name: Verify pure Unicode cursor and byte sequence contracts
         run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
+      - name: Validate pure shared-subslice parser, exact windows and negative contracts
+        run: bash tests/integration/check-shared-subslice-parser.sh target/debug/rable
       - name: Compare native buffer runtime and reference model
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
