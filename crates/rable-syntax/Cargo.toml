@@ -1,4 +1,0 @@
-[package]
-name = "rable-syntax"
-version.workspace = true
-edition.workspace = true

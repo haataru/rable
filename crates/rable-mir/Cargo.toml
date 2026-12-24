@@ -1,6 +1,0 @@
-[package]
-name = "rable-mir"
-version.workspace = true
-edition.workspace = true
-[dependencies]
-rable-syntax = { path = "../rable-syntax" }

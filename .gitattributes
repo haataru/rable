@@ -1,0 +1,8 @@
+# Source spans, proof examples and shell drivers use the same bytes on every host.
+*.sh text eol=lf
+*.rb text eol=lf
+*.rproof text eol=lf
+*.rmodule text eol=lf
+*.smt2 text eol=lf
+*.lean text eol=lf
+*.rs text eol=lf
