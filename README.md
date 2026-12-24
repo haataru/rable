@@ -193,6 +193,8 @@ Modules can contain both a parameterized function checked for all legal inputs a
 
 ### Checked fixed-width arithmetic
 
+See [typed compile-time constants and named capacities](docs/named-capacity-artifact.md) for a concrete configured queue, metadata masks, lexical shadowing and native comparison with literal equivalents.
+
 The [finite-width bitfield library](docs/fixed-width-bitwise.md) adds explicit integer masks, checked shifts and a verified page-status codec, not implicit wrapping arithmetic.
 
 Executable scalar integers have distinct types: signed `i8/i16/i32/i64` and unsigned `u8/u16/u32/u64`. Arithmetic is checked at the declared width. Signed division and remainder reject the minimum representable value combined with divisor -1, even when the mathematical remainder would be zero. There are no implicit integer conversions or wrapping arithmetic operators. Explicit finite-width bitwise operators and checked shift counts have their own semantics, described above. Array indices use `i64` or `u64`; `.len()` returns `u64`. Contracts use exact mathematical arithmetic for supported expressions; division and remainder are not yet specification operators.

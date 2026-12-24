@@ -194,6 +194,27 @@ requires independent linear source certificates and has no ordinary fallback.
 See [the scalar ABI contract](scalar-external-abi.md) for C declarations,
 transport encodings, tests and boundaries.
 
+## Typed constants and named fixed capacities
+
+Immutable scalar `const NAME: T = expression;` declarations are evaluated
+with checked finite-width semantics before typed MIR. Public constants can
+be explicitly imported and aliased. A named array capacity must resolve to
+an exact u64 constant and stays subject to the existing storage limits.
+Local bindings and parameters shadow constant expressions, but the array
+length namespace remains constant-only.
+
+```sh
+rable validate examples/named-capacity/main.rb
+rable validate examples/named-capacity/shadow_quantifier.rb
+rable build-scalar-object examples/named-capacity/main.rb --entry exercise -o out/named-queue.o
+```
+
+The [named-capacity artifact](named-capacity-artifact.md) uses shared queue
+bounds and compile-time mask constants across modules. Native tests compare
+the named project against a literal-equivalent source copy and observe the
+same scalar C interface. Invalid constant graphs, types, capacities and checked
+arithmetic fail closed before native output.
+
 ## Checking explicit dependent proofs
 
 `rable prove FILE.rproof` checks one closed theorem in a separate dependent calculus. It accepts a theorem only after checking both the declared type and the proof against that type under the empty context. Successful checking returns 0 and prints the theorem's label; 1 reports an invalid term (including malformed input), a resource-limited inconclusive result, or a file-read error. Invalid invocation syntax returns 2.
