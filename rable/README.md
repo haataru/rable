@@ -1,0 +1,38 @@
+# The Rable language
+
+Rable checks contracts over typed MIR and emits native Linux x86-64 code for the admitted program. The [language guide](docs/guide.md) describes the supported types, call conventions, evidence formats and freestanding target.
+
+## How a program is checked
+
+1. The parser and type checker lower source to typed control flow with explicit checks for bounds, arithmetic and other safety conditions. Rable's MIR uses typed locals; it is not an SSA language.
+2. Preconditions describe legal inputs, postconditions constrain the result, and loop invariants must hold initially and after an iteration. A total loop also needs a decreasing measure. An `unknown` result is not a successful proof.
+3. The verifier checks every function, including those unreachable from `main`. Code generation consumes the admitted MIR rather than an arbitrary success flag.
+4. The Cranelift backend emits the entry point and reachable helpers. Translation validation compares one concrete execution with independent observations; it does not prove a general theorem about the backend.
+
+## Build and run
+
+The commands below assume this directory as the working directory on x86-64 Linux, the Rust toolchain used by [CI](../.github/workflows/ci.yml), GNU binutils, and the Z3 shared library.
+
+```sh
+cargo build --locked -p rable-cli
+target/debug/rable verify examples/answer.rb
+mkdir -p out
+target/debug/rable build examples/answer.rb -o out/answer
+./out/answer
+echo "$?"  # 42: the program's result, not a verification failure
+target/debug/rable validate examples/answer.rb
+```
+
+Use a fresh output filename for each `build`. To inspect a rejected contract, run `target/debug/rable verify --json examples/negative/off_by_one.rb`. The [CLI reference](docs/cli.md) explains the distinction between an invalid program, a counterexample and an inconclusive obligation.
+
+## Reading the implementation
+
+| Path | Start here for |
+| --- | --- |
+| [compiler](compiler/) | Syntax, typed MIR, SMT verification, code generation, reference semantics and CLI. |
+| [examples](examples/) | Runnable programs, including [module imports](examples/modules/demo/main.rb) and [binary search](examples/binary_search.rb). |
+| [docs](docs/) | The [architecture](docs/architecture.md), feature specifications and [roadmap](docs/roadmap.md). |
+| [Tessera](../tessera/) | Standalone explicit proof checking, distinct from MIR verification. |
+| [x86 model](../x86-model/) | The supported machine semantics used by translation validation. |
+
+The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented; a general-purpose allocator, arbitrary raw memory access and a bootable kernel are not.

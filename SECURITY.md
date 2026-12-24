@@ -1,0 +1,13 @@
+# Security
+
+Rable is a research compiler, not a sandbox or a production safety certification. Use trusted source files, proof terms, proof artifacts, binaries and development tools. In particular, `rable run` and `rable validate` execute a freshly generated binary on the host. A step budget in the interpreter is not process isolation.
+
+## What verification covers
+
+Contracts are interpreted over the supported MIR semantics. A wrong specification can be proved, and errors in the frontend, verification-condition generator, solver, proof checker, backend or host tools may invalidate conclusions. The x86 model is partial; an unimplemented instruction or exhausted execution budget is inconclusive, not success. A comparison on a single input is not a theorem about all executions. Tessera checks explicit terms separately and is not the trust anchor for MIR admission.
+
+## Reporting a concern
+
+For a non-sensitive correctness bug, include the revision, a minimal input, the command, and the observed and expected outcomes in a GitHub issue. Remove credentials, private paths and unrelated data.
+
+If a report concerns a possible security issue, do not post sensitive details publicly. Use a private reporting option on the repository's Security tab if one is offered. If no private option is displayed, open an issue asking the maintainer for a private channel without including the details. This project makes no guaranteed response-time or supported-release commitment.
