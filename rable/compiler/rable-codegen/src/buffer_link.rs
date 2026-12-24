@@ -96,20 +96,20 @@ pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, 
         exports.insert("rable_buffer_reserve_additional");
         exports.insert(APPEND_FUNCTION.0);
     }
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk, false)
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk, false, false)
 }
 
 pub(super) fn compile_stream_runtime() -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
     exports.insert(STREAM_READ_FUNCTION.0);
     exports.insert("rable_buffer_write_stdout");
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, false, false, true)
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, false, false, true, false)
 }
 pub(super) fn compile_support_object(
     source: &str,
     exports: &BTreeSet<&str>,
 ) -> Result<Vec<u8>, String> {
-    compile_support_object_configured(source, exports, false, false, false)
+    compile_support_object_configured(source, exports, false, false, false, false)
 }
 
 fn compile_support_object_configured(
@@ -118,6 +118,7 @@ fn compile_support_object_configured(
     utf8: bool,
     bulk: bool,
     stream: bool,
+    file: bool,
 ) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), source).map_err(|e| e.to_string())?;
@@ -148,6 +149,9 @@ fn compile_support_object_configured(
     }
     if stream {
         compiler.args(["--cfg", "rable_buffer_stream"]);
+    }
+    if file {
+        compiler.args(["--cfg", "rable_buffer_file"]);
     }
     run(compiler.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
@@ -311,3 +315,6 @@ fn private_buffer_elf_observes_normal_and_denied_growth() {
         assert!(status.success(), "denied={denied}, status={status}");
     }
 }
+
+#[cfg(test)]
+mod file_preparation;

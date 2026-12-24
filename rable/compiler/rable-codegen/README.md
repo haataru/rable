@@ -369,3 +369,21 @@ allocated and allocation-denied empty owners. It also checks that a false
 postcondition and use of a consumed source cannot produce an ELF artifact.
 These are native behavioral tests of the separately admitted profile,
 not an end-to-end machine-code proof.
+
+## Private read-only file ABI preparation
+
+The file helper remains forbidden to ordinary source code. A fixed,
+test-only Cranelift caller links its no_std object with the ordinary static
+startup. Its object accepts only the compiler-selected file import set;
+the runtime contributes the exact base symbols plus the three file symbols,
+alongside optional UTF-8/append symbols when requested. A file-enabled object
+cannot pass the ordinary buffer export allowlist. Negative open probes import
+only the subset they actually call.
+
+The native probe uses an isolated temporary regular file, confirming the
+high-bit file-token domain, positive partial counts, EOF, initialized-prefix
+preservation, stale-token rejection, and path-owner preservation. A separate
+probe verifies ordinary open failure with a missing file and a restricted
+file-descriptor limit. This tests static linkage and native behavior but
+provides no source-level admission, host confinement, or proof of arbitrary
+Cranelift refinement. See the [runtime contract](../rable-runtime/native/READONLY-FILE.md).
