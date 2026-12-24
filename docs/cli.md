@@ -45,6 +45,34 @@ For a module with acyclic function calls, including supported fixed-array argume
 
 Array arguments are checked against the declared shape. The called function receives an independent value copy and its contract observes that value, including any entry snapshot. Array arguments must contain at most 16 scalar elements; no more than 32 flattened ABI words may be passed to a function. These constraints are internal and do not change the process exit observation.
 
+## Compositional owned records
+
+Named records may contain other named records with scalar integer/Bool
+leaves, including concretely specialized scalar-generic children. A nested
+field path such as `old(state).meta.stamp.generation` or
+`result.meta.address.page` is an ordinary typed projection in a contract.
+Nested record constructors and results are independent owned values; constructor
+evaluation follows source order, not declaration/layout order.
+
+The internal aggregate call ABI recursively flattens scalar slots and counts
+hidden result pointers against the 32-word signature cap. The example
+`examples/nested-records/word_cap.rb` exercises exactly 32 argument words
+with a scalar result and 31 argument words plus a hidden result slot; the corresponding 32-word aggregate-return negative is rejected.
+Cyclic definitions, oversized/deep trees, wrong nominal children, malformed
+field paths, contained arrays/sums/references and in-place field mutation are
+outside this profile.
+
+```sh
+rable validate examples/nested-records/storage_state/main.rb
+rable validate examples/nested-records/snapshot_order.rb
+rable validate examples/nested-records/word_cap.rb
+rable build-scalar-object examples/nested-records/storage_state/main.rb --entry inspect -o out/state.o
+```
+
+See the [nested storage-state example](nested-record-storage.md) for the actual
+module APIs and independent full-width scalar C observation. The private
+record layout is never exposed to C.
+
 ## External scalar object entry
 
 ```sh
