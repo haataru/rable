@@ -282,7 +282,7 @@ fn advance(state: State) -> State
 }
 ```
 
-A `match` evaluates its scrutinee once, and must have exactly one arm for every variant of the scrutinee's nominal type. Each arm has its own scope; non-returning paths join as ordinary control flow. Enum arguments and results use one canonical tag word internally, in declaration order. There is no source-visible tag, integer conversion, arithmetic, wildcard match, generic enum, nested enum in an array/record/reference, or enum process entry result. The separate payload-bearing form is described below.
+A `match` evaluates its scrutinee once, and must have exactly one arm for every variant of the scrutinee's nominal type. Each arm has its own scope; non-returning paths join as ordinary control flow. Enum arguments and results use one canonical tag word internally, in declaration order. There is no source-visible tag, integer conversion, arithmetic, wildcard match, nested enum in an array/record/reference, or enum process entry result. The separate payload-bearing form is described below.
 
 ```sh
 target/debug/rable validate examples/enums/transition.rb
@@ -315,7 +315,7 @@ fn value(m: Maybe) -> i64
 
 Outside matching, `is_variant(value, E::V)` tests the selected variant and `payload(value, E::V, INDEX_LITERAL)` reads a typed field. The latter is partial: the current variant must match, even in a contract. The logic and interpreter enforce this definedness, and native code retains a tag trap on payload reads. A correct short-circuit guard makes the access safe without exposing raw tags.
 
-Payload sums have at most 16 variants and at most 15 total scalar payload slots across all variants. The internal representation stores one canonical tag followed by all variant payload slots in declaration order, with inactive slots defaulted to zero/false. Equality and inequality compare values of the same nominal type; canonical inactive slots ensure equality reflects the selected variant and its active payload. Arguments and results are value copies. A sum result uses the same hidden-result-slot ABI as arrays/records, counting its extra word toward the 32-word argument limit. Recursive/nested payloads, generic sums, non-scalar payloads and process entry sum results remain unsupported.
+Payload sums have at most 16 variants and at most 15 total scalar payload slots across all variants. The internal representation stores one canonical tag followed by all variant payload slots in declaration order, with inactive slots defaulted to zero/false. Equality and inequality compare values of the same nominal type; canonical inactive slots ensure equality reflects the selected variant and its active payload. Arguments and results are value copies. A sum result uses the same hidden-result-slot ABI as arrays/records, counting its extra word toward the 32-word argument limit. Recursive/nested payloads, non-scalar payloads and process entry sum results remain unsupported.
 
 ```sh
 target/debug/rable validate examples/sums/maybe.rb
@@ -352,7 +352,7 @@ fn main() -> i8 {
 
 Before ordinary MIR lowering, the compiler validates each template, including unused declarations, collects explicit uses, and instantiates flat concrete nominal record layouts. Used instances then go through the same checking, proof, calling and native-layout pipeline as ordinary records. No dynamic type information, boxing or allocator is required by this representation.
 
-Type arguments are fixed-width integers or bool, not arrays, nested generic records, references, enums or type expressions. There is no type-argument inference or generic enum support. Explicit generic functions are described below. Every explicit instance retains its full nominal identity: `Box<i8>` and `Box<u8>` are distinct even when their storage occupies the same number of words; even unused type parameters contribute to identity. Generic templates are bounded to 256 concrete instances per program. Compiler-internal nominal names use a reserved prefix that source identifiers may not use.
+Type arguments are fixed-width integers or bool, not arrays, nested generic records, references, enums or type expressions. There is no type-argument inference. Explicit generic functions and scalar generic sums are described below. Every explicit instance retains its full nominal identity: `Box<i8>` and `Box<u8>` are distinct even when their storage occupies the same number of words; even unused type parameters contribute to identity. Generic templates are bounded to 256 concrete instances per program. Compiler-internal nominal names use a reserved prefix that source identifiers may not use.
 
 ```sh
 target/debug/rable validate examples/generics/boxes.rb
@@ -381,7 +381,7 @@ fn main() -> i16 {
 }
 ```
 
-Templates can refer to their own bound type parameters in local declarations, record instances and further explicit generic calls. For example, a function can construct a `Box<T>` or return a `Pair<B,A>` from a `Pair<A,B>`. Type arguments must be fixed-width integers or bool, and must be supplied explicitly; there is no inference, overload resolution, traits or implicit numeric conversion. Generic enums and recursion remain unsupported.
+Templates can refer to their own bound type parameters in local declarations, record instances and further explicit generic calls. For example, a function can construct a `Box<T>` or return a `Pair<B,A>` from a `Pair<A,B>`. Type arguments must be fixed-width integers or bool, and must be supplied explicitly; there is no inference, overload resolution, traits or implicit numeric conversion. Recursion remains unsupported.
 
 The compiler first validates template names and structural type references, including unused declarations. It then expands each reachable concrete instance and checks that concrete function's types, ownership, contracts and termination through ordinary MIR verification. All concrete uses, including dead source branches, are processed. A generic declaration is **not** a universal proof: an otherwise structurally valid but unused body is not checked for every possible type, and one admitted specialization does not establish a different specialization. For example, an arithmetic function may be legal for `i64` but ill-typed for `bool`, while a bounded arithmetic operation can overflow at `i8` and succeed at `i64`.
 

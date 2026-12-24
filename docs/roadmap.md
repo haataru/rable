@@ -10,6 +10,7 @@ Rable is an original Rust implementation inspired by the public architectural co
 - Modular verified acyclic total calls, immutable fixed arrays and flat nominal record arguments and aggregate value results (including explicitly monomorphized scalar generic records and functions), unit enums and payload sums with exhaustive matching, checked integer conversions, zero-copy lexical slice views and shared and exclusive internal array reference ABI with verified mutation effects, verified collection examples.
 - Dynamic read-only scalar slice helper parameters with a bounded exact pointer/length ABI and independent relative-bound and extent checking.
 - Explicit local multi-file modules, visible imports and generic binder hygiene, deterministic symbols and file-local diagnostics.
+- Explicit scalar generic sums and standard Option/Result library examples with typed failure branches, checked contracts and distinct nominal instantiation identities.
 - Independent Lean 4 model and original theorem cross-checks (formal artifacts are separate from implementation proofs).
 - Explicit dependent Pi/Sigma/Nat/transport proof kernel and sequential named modules; independent linear arithmetic certificates on actual UNSAT scripts, with a stricter native build mode.
 
