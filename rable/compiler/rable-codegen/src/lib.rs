@@ -1075,6 +1075,8 @@ mod tests;
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod buffer_link;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod byte_buffer;
 
 /// Emit one independently admitted closed entry as a freestanding x86-64
 /// ELF relocatable object. No process wrapper, linker, or runtime is added.

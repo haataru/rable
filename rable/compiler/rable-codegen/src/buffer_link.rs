@@ -9,7 +9,7 @@ use cranelift_object::object::{
 
 const RUNTIME_SOURCE: &str = include_str!("../../rable-runtime/native/linux-buffer.rs");
 
-const FUNCTIONS: [(&str, usize); 8] = [
+pub(super) const FUNCTIONS: [(&str, usize); 8] = [
     ("rable_buffer_new", 1),
     ("rable_buffer_grow", 2),
     ("rable_buffer_push", 2),
@@ -20,7 +20,7 @@ const FUNCTIONS: [(&str, usize); 8] = [
     ("rable_buffer_release", 1),
 ];
 
-fn validate_object(
+pub(super) fn validate_object(
     bytes: &[u8],
     imports: &BTreeSet<&str>,
     exports: &BTreeSet<&str>,
@@ -77,7 +77,7 @@ fn validate_object(
     Ok(())
 }
 
-fn compile_runtime() -> Result<Vec<u8>, String> {
+pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;
     run(Command::new("rustc").current_dir(tmp.path()).args([
