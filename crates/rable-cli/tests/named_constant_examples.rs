@@ -67,7 +67,7 @@ fn named_capacities_forward_constants_and_shadowing_verify() {
 #[test]
 fn named_and_literal_equivalents_match_full_native_model() {
     let dir = tempfile::tempdir().unwrap();
-    let literal = literal_project(&dir.path().join("literal"));
+    let literal = literal_project(&dir.path().join("literal-source"));
     for (name, path, bits, exit) in [
         ("named", fixture("main.rb"), "0x000000000000002a", 42),
         ("literal", literal, "0x000000000000002a", 42),
@@ -150,7 +150,7 @@ fn constant_errors_and_shadowed_false_claim_never_build() {
 #[test]
 fn named_and_literal_queue_scalar_entries_share_native_c_observations() {
     let dir = tempfile::tempdir().unwrap();
-    let literal = literal_project(&dir.path().join("literal"));
+    let literal = literal_project(&dir.path().join("literal-source"));
     for (name, source) in [("named", fixture("main.rb")), ("literal", literal)] {
         let object = dir.path().join(format!("{name}.o"));
         let build = rable()
