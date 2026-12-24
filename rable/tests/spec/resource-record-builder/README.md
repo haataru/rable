@@ -105,9 +105,12 @@ equal byte contents never merge identities.
 ## Inactive near misses
 
 The [generator](variants.py) produces sixteen .rb.txt near misses, not an
-ordinary compiler workload. Once the source grammar and proof are
-admitted, the same source forms must parse and fail at the appropriate
-typed/proof stage rather than merely fail syntax:
+ordinary compiler workload. The finalized source lowerer and structural
+checker accept the canonical draft's seven functions, 36 entry call sites,
+peak two live owners and call depth two. All sixteen negative drafts parse:
+eight reject structurally and eight retain legal typed shape but must fail
+later proof (no artifact admission). This typed audit is not a proof.
+The variants cover:
 
 - fresh/same-origin owner provenance and false length promises;
 - reserve denial frame and wrong push status/byte;
