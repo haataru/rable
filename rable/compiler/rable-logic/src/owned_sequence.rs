@@ -2,12 +2,19 @@
 //! profile. Every admissible abstract growth outcome is enumerated. This is
 //! not general compositional contract proving, physical storage refinement,
 //! or admission to a source, host or native execution route.
+use ir::LocalDecl;
 use rable_mir::owned_sequence::{
     self as ir, CheckedSequence, Diagnostic, Exit, LocalKind, Op, Operand, SequenceProgram,
     ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId, Ty};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod module;
+pub use module::{
+    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleProofError, SequenceModuleSite,
+    VerifiedSequenceModule, verify_sequence_module,
+};
 
 const MAX_PATHS: usize = 8192;
 const MAX_STEPS: usize = 65_536;
@@ -228,15 +235,15 @@ struct State {
 }
 
 struct Context<'a> {
-    program: &'a SequenceProgram,
+    shapes: &'a [Ty],
+    locals: &'a [LocalDecl],
     checked: &'a CheckedSequence,
     work: usize,
 }
 
 impl Context<'_> {
     fn ty(&self, shape: ShapeId, site: SequenceSite) -> Result<&Ty> {
-        self.program
-            .shapes
+        self.shapes
             .get(shape)
             .ok_or(OwnedSequenceProofError::InvalidState(site))
     }
@@ -251,7 +258,6 @@ impl Context<'_> {
 
     fn validate_value(&mut self, shape: ShapeId, value: &Value, site: SequenceSite) -> Result<()> {
         let ty = self
-            .program
             .shapes
             .get(shape)
             .ok_or(OwnedSequenceProofError::InvalidState(site))?;
@@ -311,7 +317,7 @@ impl Context<'_> {
     }
 
     fn owner_shape(&self, local: LocalId, mutation: bool, site: SequenceSite) -> Result<ShapeId> {
-        let Some(decl) = self.program.locals.get(local) else {
+        let Some(decl) = self.locals.get(local) else {
             return Err(OwnedSequenceProofError::InvalidState(site));
         };
         if mutation && !decl.mutable {
@@ -347,7 +353,7 @@ impl Context<'_> {
         v: TypedValue,
         site: SequenceSite,
     ) -> Result<()> {
-        let Some(decl) = self.program.locals.get(local) else {
+        let Some(decl) = self.locals.get(local) else {
             return Err(OwnedSequenceProofError::InvalidState(site));
         };
         if decl.kind != LocalKind::Value(v.shape) || (!decl.mutable && state.slots[local].is_some())
@@ -367,7 +373,7 @@ impl Context<'_> {
         value: Value,
         site: SequenceSite,
     ) -> Result<()> {
-        let Some(LocalKind::Value(shape)) = self.program.locals.get(local).map(|l| l.kind) else {
+        let Some(LocalKind::Value(shape)) = self.locals.get(local).map(|l| l.kind) else {
             return Err(OwnedSequenceProofError::InvalidState(site));
         };
         if self.ty(shape, site)? != &ty {
@@ -380,9 +386,7 @@ impl Context<'_> {
     // transition. The structural checker and this dynamic check are
     // complementary: no metadata assertion creates authority.
     fn invariant(&mut self, state: &State, site: SequenceSite) -> Result<()> {
-        if state.slots.len() != self.program.locals.len()
-            || state.live.len() > self.checked.peak_owners
-        {
+        if state.slots.len() != self.locals.len() || state.live.len() > self.checked.peak_owners {
             return Err(OwnedSequenceProofError::InvalidState(site));
         }
         charge(&mut self.work, state.slots.len())?;
@@ -394,7 +398,7 @@ impl Context<'_> {
                     self.owner_shape(local, false, site)?;
                 }
                 Some(Slot::Value(v)) => {
-                    if self.program.locals[local].kind != LocalKind::Value(v.shape) {
+                    if self.locals[local].kind != LocalKind::Value(v.shape) {
                         return Err(OwnedSequenceProofError::InvalidState(site));
                     }
                     self.validate_value(v.shape, &v.value, site)?;
@@ -469,7 +473,6 @@ impl Context<'_> {
         let id = self.owner(state, owner, true, site)?;
         let shape = state.live[&id].shape;
         if self
-            .program
             .locals
             .get(dest)
             .is_none_or(|decl| decl.mutable || decl.kind != LocalKind::Value(shape))
@@ -717,7 +720,8 @@ pub fn verify_owned_sequence(
         return Err(OwnedSequenceProofError::InvalidAllowedReturns);
     }
     let mut ctx = Context {
-        program,
+        shapes: &program.shapes,
+        locals: &program.locals,
         checked: &checked,
         work: MAX_PROOF_WORK,
     };
@@ -893,7 +897,7 @@ pub fn verify_owned_sequence(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ir::{Block, LocalDecl};
+    use ir::Block;
 
     fn element(n: u8, flag: bool) -> Value {
         Value::Record {
@@ -1052,7 +1056,8 @@ mod tests {
         };
         let checked = ir::check(&p).unwrap();
         let mut ctx = Context {
-            program: &p,
+            shapes: &p.shapes,
+            locals: &p.locals,
             checked: &checked,
             work: MAX_PROOF_WORK,
         };
@@ -1239,7 +1244,8 @@ mod tests {
         };
         let checked = ir::check(&p).unwrap();
         let mut ctx = Context {
-            program: &p,
+            shapes: &p.shapes,
+            locals: &p.locals,
             checked: &checked,
             work: MAX_PROOF_WORK,
         };
