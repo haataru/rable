@@ -285,6 +285,16 @@ fn admitted_program_passes_public_boundary_and_runs() {
     let bytes = fs::read(&target).unwrap();
     assert_eq!(&bytes[..7], b"\x7fELF\x02\x01\x01");
     assert_eq!(&bytes[16..20], &[2, 0, 62, 0]); // ET_EXEC, EM_X86_64
+    // The ordinary source compilation/link path must not pull in the
+    // experimental private heap runtime or its backing state.
+    {
+        use cranelift_object::object::{Object, ObjectSymbol, read::elf::ElfFile64};
+        let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+        assert!(!elf.symbols().any(|sym| {
+            sym.name()
+                .is_ok_and(|name| name.starts_with("rable_buffer_"))
+        }));
+    }
     let o = Command::new(&target).output().unwrap();
     assert_eq!(o.status.code(), Some(9));
     assert!(o.stdout.is_empty() && o.stderr.is_empty());

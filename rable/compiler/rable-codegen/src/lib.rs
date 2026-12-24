@@ -1029,6 +1029,10 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 }
 
 fn link(object: &[u8], output: &Path) -> Result<(), String> {
+    link_parts(object, None, output)
+}
+
+fn link_parts(object: &[u8], runtime: Option<&[u8]>, output: &Path) -> Result<(), String> {
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1042,7 +1046,8 @@ fn link(object: &[u8], output: &Path) -> Result<(), String> {
     run(Command::new("as")
         .current_dir(tmp.path())
         .args(["--64", "-o", "start.o", "start.s"]))?;
-    run(Command::new("ld").current_dir(tmp.path()).args([
+    let mut linker = Command::new("ld");
+    linker.current_dir(tmp.path()).args([
         "-m",
         "elf_x86_64",
         "-static",
@@ -1055,13 +1060,21 @@ fn link(object: &[u8], output: &Path) -> Result<(), String> {
         "out",
         "start.o",
         "main.o",
-    ]))?;
+    ]);
+    if let Some(runtime) = runtime {
+        fs::write(tmp.path().join("runtime.o"), runtime).map_err(|e| e.to_string())?;
+        linker.arg("runtime.o");
+    }
+    run(&mut linker)?;
     fs::rename(tmp.path().join("out"), output)
         .map_err(|e| format!("installing {}: {e}", output.display()))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod buffer_link;
 
 /// Emit one independently admitted closed entry as a freestanding x86-64
 /// ELF relocatable object. No process wrapper, linker, or runtime is added.

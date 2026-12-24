@@ -82,3 +82,29 @@ limit, inducing actual kernel allocation denial even though the logical
 capacity request is allowed. It checks unchanged state and subsequent
 small allocations. The C harness is not part of the runtime object or any
 Rable output.
+
+## Cranelift link-path check
+
+The Linux x86-64 code generator's internal test module additionally compiles
+the bundled Rust source into an object, checks its exact eight global text
+exports and lack of imports, checks a fixed Cranelift caller's imports and
+entry, and uses the ordinary static startup/linker with that object appended.
+This experiment is available only in the host-side code generator tests.
+The normal source-to-MIR linker supplies no runtime object, and the
+freestanding artifact's unresolved-symbol policy has not changed.
+
+Run with Rust 1.100.1 installed (including its x86-64 Linux target) and on
+x86-64 Linux with GNU as, ld, and Bash:
+
+```sh
+cd rable
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen buffer_link
+```
+
+The check generates native caller code with the System V integer ABI and
+runs normal and actual kernel-denied growth with the same observations:
+push 203, grow (or receive allocation failure), retain length and byte,
+reject an uninitialized read, write and read 255, release and reject the
+released token. Each assertion has its own exit code. This is linkage
+and behavioral evidence for fixed internal fixtures, not a proof of
+arbitrary generated code, heap admission, or a supported public ABI.
