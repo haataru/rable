@@ -64,6 +64,45 @@ fn fits(n: &BigInt, ty: &Ty) -> bool {
     ty.integer_bounds()
         .is_some_and(|(lo, hi)| n >= &BigInt::from(lo) && n <= &BigInt::from(hi))
 }
+fn bitwise_shape(op: B, result: &Ty, left: &Ty, right: &Ty) -> Result<()> {
+    if !numeric(left)
+        || result != left
+        || if matches!(op, B::Shl | B::Shr) {
+            right != &Ty::U64
+        } else {
+            right != left
+        }
+    {
+        return trap("bitwise operand type mismatch");
+    }
+    Ok(())
+}
+fn finite_word(value: BigInt, ty: &Ty) -> Result<u64> {
+    if !fits(&value, ty) {
+        return trap("bitwise operand out of range");
+    }
+    if ty.is_signed_integer() {
+        Ok(value
+            .to_i64()
+            .ok_or_else(|| Stop::Trap("bitwise operand out of range".into()))? as u64)
+    } else {
+        value
+            .to_u64()
+            .ok_or_else(|| Stop::Trap("bitwise operand out of range".into()))
+    }
+}
+fn interpret_word(word: u64, ty: &Ty) -> Result<Data> {
+    let width = ty
+        .integer_width()
+        .ok_or_else(|| Stop::Trap("bitwise operand type mismatch".into()))?;
+    let shift = 64 - width;
+    let value = if ty.is_signed_integer() {
+        BigInt::from(((word << shift) as i64) >> shift)
+    } else {
+        BigInt::from((word << shift) >> shift)
+    };
+    Ok(Data::Int(value))
+}
 fn valid_index(ty: &Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::U64)
 }
@@ -1043,6 +1082,9 @@ impl Frame<'_, '_> {
                 match op {
                     UnOp::Neg if x.ty == e.ty && e.ty.is_signed_integer() => Data::Int(-d.int()?),
                     UnOp::Not if x.ty == Ty::Bool && e.ty == Ty::Bool => Data::Bool(!d.boolean()?),
+                    UnOp::BitNot if x.ty == e.ty && numeric(&x.ty) => {
+                        interpret_word(!finite_word(d.int()?, &x.ty)?, &e.ty)?
+                    }
                     _ => return trap("unary operand type mismatch"),
                 }
             }
@@ -1057,6 +1099,39 @@ impl Frame<'_, '_> {
                         }
                         let eq = left == self.eval(y, mode)?;
                         Data::Bool(if *op == B::Eq { eq } else { !eq })
+                    }
+                    B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr => {
+                        bitwise_shape(*op, &e.ty, &x.ty, &y.ty)?;
+                        let a = finite_word(left.int()?, &x.ty)?;
+                        let right = self.eval(y, mode)?.int()?;
+                        let word = match op {
+                            B::Shl | B::Shr => {
+                                let width = x.ty.integer_width().ok_or_else(|| {
+                                    Stop::Trap("bitwise operand type mismatch".into())
+                                })?;
+                                let count = right
+                                    .to_u32()
+                                    .filter(|n| *n < width)
+                                    .ok_or_else(|| Stop::Trap("shift count out of range".into()))?;
+                                if *op == B::Shl {
+                                    a << count
+                                } else if x.ty.is_signed_integer() {
+                                    ((a as i64) >> count) as u64
+                                } else {
+                                    a >> count
+                                }
+                            }
+                            _ => {
+                                let b = finite_word(right, &y.ty)?;
+                                match op {
+                                    B::BitAnd => a & b,
+                                    B::BitOr => a | b,
+                                    B::BitXor => a ^ b,
+                                    _ => return trap("invalid bitwise operator"),
+                                }
+                            }
+                        };
+                        interpret_word(word, &e.ty)?
                     }
                     _ => {
                         if x.ty != y.ty || !numeric(&x.ty) {
@@ -1818,6 +1893,12 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
             {
                 return trap("invalid result expression");
             }
+            E::Local(id) | E::Old(id) if f.locals.get(*id).is_none_or(|l| l.ty != expr.ty) => {
+                return trap("local type mismatch");
+            }
+            E::Result if expr.ty != f.ret || mode != Mode::Spec => {
+                return trap("invalid result expression");
+            }
             E::EnumVariant(tag) => {
                 let Some((_, variants)) = enum_variants(&expr.ty) else {
                     return trap("invalid enum constructor type");
@@ -1871,6 +1952,9 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 );
             }
             E::Binary(op, a, b) => {
+                if matches!(op, B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr) {
+                    bitwise_shape(*op, &expr.ty, &a.ty, &b.ty)?;
+                }
                 if matches!(op, B::Eq | B::Ne) && (contains_record(&a.ty) || contains_record(&b.ty))
                 {
                     return trap("equality type mismatch");
@@ -1957,7 +2041,13 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 }
                 work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)));
             }
-            E::Unary(_, a) | E::Cast(a) => work.push((a.as_ref(), mode, RefContext::Ordinary)),
+            E::Unary(op, a) => {
+                if *op == UnOp::BitNot && (!numeric(&a.ty) || expr.ty != a.ty) {
+                    return trap("bitwise operand type mismatch");
+                }
+                work.push((a.as_ref(), mode, RefContext::Ordinary));
+            }
+            E::Cast(a) => work.push((a.as_ref(), mode, RefContext::Ordinary)),
             E::Array(xs) => {
                 let Ty::Array(elem, n) = &expr.ty else {
                     return trap("array expression type mismatch");
@@ -2223,6 +2313,7 @@ fn invoke(
                         CheckKind::Bounds => "bounds",
                         CheckKind::Overflow => "overflow",
                         CheckKind::Division => "division",
+                        CheckKind::Shift => "shift",
                         CheckKind::Assertion => "assertion",
                     };
                     if !frame.eval(predicate, Mode::Spec)?.boolean()? {

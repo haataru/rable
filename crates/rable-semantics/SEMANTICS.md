@@ -308,6 +308,7 @@ distinction testable. It never executes the input on the host. Supported
 operations are a deliberately restricted scalar subset: `MOV/MOVZX/MOVSX/MOVSXD`,
 `LEA`, `PUSH/POP` of 64-bit general registers, direct `CALL/JMP`, plain
 64-bit `RET`, `NOP`, `ADD/SUB/CMP`, `AND/OR/XOR/TEST`, `NEG/NOT`,
+32- and 64-bit `SHL/SHR/SAR` (immediate or CL counts),
 two- and three-operand `IMUL`, `CQO`, 64-bit `DIV/IDIV`, signed/unsigned
 and overflow condition codes for `Jcc/SETcc/CMOVcc`, and `SYSCALL`
 with syscall number 60. Other operand forms, high-byte registers, vector
@@ -344,6 +345,26 @@ Unit and integration tests cover old array snapshots, contract failures,
 mathematical overflows beyond i128, signed remainders, quantifier scope and fuel,
 distinguishing equal low bytes, signed versus unsigned x86 branches, and
 rejection of truncated ELF images. The CLI exercises freshly linked artifacts.
+
+## Finite-word operations
+
+The arithmetic specification context still computes ordinary integer
+intermediates in Z. A bitwise operation instead requires a representable
+integer operand at its declared width; both operands have the same exact
+integer type except shifts, whose count is u64 and whose mathematical value
+must be in [0,width). The independently computed finite word is interpreted
+as signed two's-complement or unsigned at the original width. A left shift
+drops upper bits; a signed right shift replicates the sign bit while an
+unsigned right shift fills with zeros. There is no implicit promotion,
+wrapping addition, or reduction of an invalid source count. Explicit
+runtime Shift checks precede ordinary MIR lowering, and the reference
+operation itself also validates the count and word representation.
+Specification short-circuit evaluation skips undefined operands only on
+genuinely unexecuted branches; malformed typed nodes are rejected by the
+annotation scan before execution. Tests cover every eight-bit input and
+valid shift count, wider extrema, false postcondition replay, mathematical
+overflow versus explicit bitwise truncation, and native shift masking as
+distinct from checked source semantics.
 
 ## Source module integration
 
