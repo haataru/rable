@@ -48,6 +48,7 @@ struct Engine<'a, 'g, 't, 'p> {
     old: Vec<Option<Term>>,
     findings: Vec<Finding>,
     seen_checks: BTreeSet<CheckId>,
+    visited_blocks: BTreeSet<BlockId>,
     steps: usize,
     queries: usize,
     trace: Option<&'t mut Trace>,
@@ -85,7 +86,7 @@ pub(super) fn function<'a>(
     admitted: &BTreeSet<&'a str>,
     trace: Option<&mut Trace>,
     portable: Option<&mut crate::portable::Oracle<'_>>,
-) -> (Vec<Finding>, BTreeSet<CheckId>) {
+) -> (Vec<Finding>, BTreeSet<CheckId>, BTreeSet<BlockId>) {
     let mut e = Engine {
         program,
         graph,
@@ -97,20 +98,35 @@ pub(super) fn function<'a>(
         old: vec![],
         findings: vec![],
         seen_checks: BTreeSet::new(),
+        visited_blocks: BTreeSet::new(),
         steps: 0,
         queries: 0,
         trace,
         portable,
     };
-    match e.run() {
-        Ok(()) => e.record(
-            "all reachable checks and contracts",
-            Verdict::Proved,
-            vec![],
-        ),
-        Err(x) => e.record(&x.reason, x.verdict, x.example),
-    }
-    (e.findings, e.seen_checks)
+    let unreachable_blocks = match e.run() {
+        Ok(()) => {
+            e.record(
+                "all reachable checks and contracts",
+                Verdict::Proved,
+                vec![],
+            );
+            // Every branch pruned by the proof traversal has an exact UNSAT
+            // result; any uncertain branch fails the whole function. The
+            // loop cutpoint traversal covers arbitrary invariant states, not
+            // only the first concrete iteration. Thus the complement is a
+            // conservative set of unreachable blocks under this function's
+            // admitted preconditions. Never grant a Check proof to this set.
+            (0..f.blocks.len())
+                .filter(|b| !e.visited_blocks.contains(b))
+                .collect()
+        }
+        Err(x) => {
+            e.record(&x.reason, x.verdict, x.example);
+            BTreeSet::new()
+        }
+    };
+    (e.findings, e.seen_checks, unreachable_blocks)
 }
 impl Engine<'_, '_, '_, '_> {
     fn record(&mut self, reason: &str, verdict: Verdict, counterexample: Vec<(String, String)>) {
@@ -671,6 +687,7 @@ impl Engine<'_, '_, '_, '_> {
         }
         let f = self.f;
         let b = &f.blocks[id];
+        self.visited_blocks.insert(id);
         let label = format!("bb{id}");
         if !b.invariants.is_empty() || b.decreases.is_some() {
             let back = s.anchors.iter().find(|(h, _)| *h == id).cloned();

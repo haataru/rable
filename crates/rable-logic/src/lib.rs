@@ -6,7 +6,7 @@ mod replay;
 mod solver;
 mod term;
 pub use portable::{check_portable, generate_portable};
-use rable_mir::{CheckId, Program};
+use rable_mir::{BlockId, CheckId, Program};
 use std::collections::BTreeSet;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -25,6 +25,9 @@ pub struct Finding {
 pub struct VerifiedProgram {
     program: Program,
     proved_checks: Vec<(String, CheckId)>,
+    // Distinct from check proofs; only the full successful traversal may
+    // establish a block is unreachable in this exact bound Program.
+    unreachable_blocks: Vec<(String, BlockId)>,
     // Set by the whole-program typed scanner, including dead MIR.
     // The independent linear profile excludes finite-word operations.
     uses_finite_words: bool,
@@ -37,6 +40,14 @@ impl VerifiedProgram {
         self.proved_checks
             .iter()
             .any(|(f, c)| f == function && *c == check)
+    }
+    /// Whether this exact block was excluded by a successful complete proof
+    /// traversal. This does not grant proofs to checks inside dead blocks.
+    /// Invalid function or block identity is never treated as unreachable.
+    pub fn block_unreachable(&self, function: &str, block: BlockId) -> bool {
+        self.unreachable_blocks
+            .iter()
+            .any(|(f, b)| f == function && *b == block)
     }
 }
 #[derive(Clone, Debug)]
@@ -105,6 +116,7 @@ fn verify_impl(
 ) -> Report {
     let mut findings = vec![];
     let mut checks = vec![];
+    let mut unreachable_blocks = vec![];
     let graph = match calls::Graph::build(program) {
         Ok(g) => g,
         Err(finding) => {
@@ -145,7 +157,7 @@ fn verify_impl(
             });
             continue;
         }
-        let (fs, ids) = engine::function(
+        let (fs, ids, unreachable) = engine::function(
             program,
             f,
             &graph,
@@ -156,6 +168,7 @@ fn verify_impl(
         if fs.iter().all(|finding| finding.verdict == Verdict::Proved) {
             admitted.insert(f.name.as_str());
             checks.extend(ids.into_iter().map(|id| (f.name.clone(), id)));
+            unreachable_blocks.extend(unreachable.into_iter().map(|block| (f.name.clone(), block)));
         }
         findings.extend(fs);
     }
@@ -165,6 +178,7 @@ fn verify_impl(
         .then(|| VerifiedProgram {
             program: program.clone(),
             proved_checks: checks,
+            unreachable_blocks,
             uses_finite_words: graph.uses_finite_words,
         });
     Report { verified, findings }
