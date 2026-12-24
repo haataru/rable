@@ -382,22 +382,26 @@ budget is rechecked. Validation-only generic function traversal produces
 no executable instances. There are no new generic MIR types or runtime
 slots, and the canonical artifact encoding remains unchanged.
 
-## Explicit scalar generic functions
+## Explicit generic functions
 
-Generic functions with 1..4 bound scalar type parameters use explicit calls
-such as `identity::<i16>(x)`. A generic function may use its parameters in
+Generic functions with 1..4 bound type parameters use explicit calls
+such as `identity::<i16>(x)` or `identity::<Box<i64>>(record)`. Closed
+owned records, enums/sums, scalar arrays of up to 16 elements, and bounded
+one-dimensional arrays of records use the ordinary private call ABI. Its
+layout checks also apply to phantom arguments. References, slices and
+nested arrays cannot be supplied as type arguments. A generic function may use its parameters in
 annotations, scalar casts, field types of explicit generic record instances,
 and further explicit generic calls. No argument inference, implicit
 conversion, trait system, or generic `main` exists.
 
 The preprocessing pass checks every template structurally, including
-unused ones: declaration and binding names, scalar type argument references,
+unused ones: declaration and binding names, type argument references,
 generic call arities, constructor references and lexical scopes. It does
 not prove a universal theorem about unused templates. Concrete instances
 are discovered in deterministic source traversal order and reserved on a
 bounded worklist before expanding bodies. Each instance name is injective,
 e.g. `__rable_mono_fn_8_identity_i16`; at most 256 concrete function instances
-are generated independently of the 256-record cap. A repeated specialization
+are generated independently of the generic nominal instance cap. A repeated specialization
 reuses its single name. All expanded calls are ordinary typed calls, so the
 existing cycle check rejects direct or mutual recursion. Each concrete body
 is independently typechecked and its contracts independently verified;
