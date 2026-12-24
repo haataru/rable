@@ -157,13 +157,49 @@ fn exit_byte(value: Option<Operand>) -> Option<u8> {
     }
 }
 
-fn run(proof: &VerifiedByteBuffer) -> Result<u8, String> {
+fn return_bits(value: Option<Operand>) -> Option<u64> {
+    match value {
+        None => Some(0),
+        Some(Operand::Bool(v)) => Some(u64::from(v)),
+        Some(Operand::U8(v)) => Some(u64::from(v)),
+        Some(Operand::U64(v)) => Some(v),
+        Some(Operand::Local(_)) => None,
+    }
+}
+
+fn run(proof: &VerifiedByteBuffer, validate: bool) -> Result<u8, String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("byte-buffer native run requires Linux x86-64".into());
     }
     let tmp = tempfile::tempdir().map_err(|e| format!("temporary directory: {e}"))?;
     let exe = tmp.path().join("program");
     rable_codegen::emit_byte_buffer_elf(proof, &exe).map_err(|e| format!("codegen: {e}"))?;
+    let mut modeled = Vec::new();
+    if validate {
+        let bytes = fs::read(&exe).map_err(|e| format!("reading emitted ELF: {e}"))?;
+        // Two deterministic modeled allocation policies, not all mixed outcomes.
+        for limit in [0, 1024 * 1024] {
+            let obs = rable_semantics::model_linux_byte_buffer_elf(&bytes, 5_000_000, limit)
+                .map_err(|e| {
+                    format!("byte-buffer ELF model inconclusive (allocation limit {limit}): {e}")
+                })?;
+            if !proof
+                .observed_returns()
+                .iter()
+                .any(|v| return_bits(*v) == Some(obs.exit_arg))
+            {
+                return Err(format!(
+                    "modeled full return {} not in proved/reference return set",
+                    obs.exit_arg
+                ));
+            }
+            eprintln!(
+                "Decoded ELF policy limit={limit}: full return {:#018x}, {} instructions",
+                obs.exit_arg, obs.instructions
+            );
+            modeled.push(obs.exit);
+        }
+    }
     let mut child = Command::new(&exe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -192,6 +228,17 @@ fn run(proof: &VerifiedByteBuffer) -> Result<u8, String> {
             eprintln!(
                 "Native exit {code} agrees with the modeled ordinary outcome set (exit byte only)"
             );
+            if validate {
+                if !modeled.contains(&code) {
+                    return Err(format!(
+                        "native exit {code} not observed in either modeled allocation policy; comparison inconclusive"
+                    ));
+                }
+                eprintln!(
+                    "Native exit byte {code} agrees with a decoded ELF policy; full modeled returns belong to the independently explored set"
+                );
+                return Ok(0);
+            }
             return Ok(code);
         }
         if start.elapsed() >= NATIVE_TIMEOUT {
@@ -235,13 +282,21 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
         let proof = checked
             .map_err(|e| format!("{}: {}: {}", i.input.display(), e.status(), e.describe()))?;
         match &i.action {
-            Action::Verify {..} => {
-                println!("verified {}: closed byte-buffer profile; modeled ordinary returns {:?}",i.input.display(),proof.observed_returns());
+            Action::Verify { .. } => {
+                println!(
+                    "verified {}: closed byte-buffer profile; modeled ordinary returns {:?}",
+                    i.input.display(),
+                    proof.observed_returns()
+                );
                 Ok(0)
             }
-            Action::Build(out) => {publish(&proof,out)?; println!("built {}",out.display()); Ok(0)}
-            Action::Run => run(&proof),
-            Action::Validate => Err("decoded ELF validation of the allocation runtime is currently unsupported; use verify/build/run for the closed byte-buffer profile".into()),
+            Action::Build(out) => {
+                publish(&proof, out)?;
+                println!("built {}", out.display());
+                Ok(0)
+            }
+            Action::Run => run(&proof, false),
+            Action::Validate => run(&proof, true),
             _ => unreachable!("action checked before route selection"),
         }
     })();

@@ -34,4 +34,5 @@ if "$driver" build "$source" -o "$tmp/program"; then exit 1; fi
 status=0
 "$tmp/program" || status=$?
 [[ $status == 42 ]]
-echo 'PASS actual allocation and denial, proof rejection, atomic artifact'
+"$driver" validate "$source"
+echo 'PASS actual allocation and denial, proof rejection, atomic artifact and decoded model'

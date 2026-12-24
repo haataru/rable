@@ -21,6 +21,9 @@ jobs:
       - run: cargo +1.100.1 fmt --manifest-path "$MANIFEST" --all -- --check
       - run: cargo +1.100.1 clippy --manifest-path "$MANIFEST" --locked --workspace --all-targets -- -D warnings
       - run: cargo +1.100.1 test --manifest-path "$MANIFEST" --locked --workspace
+      - name: Check the bounded machine model on native runtime fixtures
+        if: matrix.component == 'x86-model'
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --manifest-path x86-model/Cargo.toml --locked --test byte_runtime -- --ignored --nocapture
       - name: Check an explicit proof with the standalone CLI
         if: matrix.component == 'tessera'
         run: cargo +1.100.1 run --locked --manifest-path tessera/Cargo.toml -- check tessera/examples/identity.rproof
