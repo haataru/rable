@@ -2299,3 +2299,221 @@ fn nominal_generic_instances_with_identical_concrete_layout_do_not_coerce() {
         "different nominal instance parameter"
     );
 }
+
+fn admitted_freestanding_fixture() -> rable_logic::VerifiedProgram {
+    let source = "
+        #[verified] #[total]
+        fn selected()->i64 ensures{result==-301} {return helper(-300);}
+        #[total]
+        fn helper(x:i64)->i64 requires{x>=-1000 && x<=1000} ensures{result==x-1} {return x-1;}
+        #[verified] #[total]
+        fn unused()->i64 ensures{result==42} {return 42;}
+    ";
+    let ast = rable_syntax::parse(source).unwrap();
+    let program = rable_mir::lower(&ast).unwrap();
+    let report = rable_logic::verify(&program);
+    report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings))
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn freestanding_object_symbol_table_and_hosted_harness_match_full_result() {
+    const HARNESS: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    let admitted = admitted_freestanding_fixture();
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("entry.o");
+    emit_freestanding_object(&admitted, "selected", &output).unwrap();
+    let bytes = fs::read(&output).unwrap();
+    freestanding::validate(&bytes).unwrap();
+    assert_eq!(&bytes[..7], b"\x7fELF\x02\x01\x01");
+    assert_eq!(&bytes[16..20], &[1, 0, 62, 0]); // ET_REL + EM_X86_64
+
+    // Inspect the actual artifact with independent binutils readers.
+    let header = Command::new("readelf")
+        .args(["-h", "-W"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(header.status.success());
+    let header = String::from_utf8_lossy(&header.stdout);
+    assert!(
+        header.contains("ELF64")
+            && header.contains("REL (Relocatable file)")
+            && header.contains("X86-64"),
+        "{header}"
+    );
+    let exports = Command::new("nm")
+        .args(["-g", "--defined-only"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(exports.status.success());
+    let exports = String::from_utf8_lossy(&exports.stdout);
+    assert_eq!(exports.lines().count(), 1, "{exports}");
+    assert!(exports.ends_with(" T rable_entry\n"), "{exports}");
+    let imports = Command::new("nm").arg("-u").arg(&output).output().unwrap();
+    assert!(imports.status.success() && imports.stdout.is_empty());
+    let all = Command::new("nm").arg(&output).output().unwrap();
+    assert!(all.status.success());
+    let all = String::from_utf8_lossy(&all.stdout);
+    assert!(
+        all.contains(" t rable_fn_1") && !all.contains("rable_fn_2") && !all.contains("_start"),
+        "{all}"
+    );
+
+    // This Linux-only assembly harness is explicitly external to object
+    // emission. It is not a bootable freestanding runtime.
+    fs::write(tmp.path().join("host.s"), HARNESS).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(admitted.program(), "selected", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    let status = Command::new(&host).status().unwrap();
+    rable_semantics::compare_linux_exit(&expected, status.code().unwrap()).unwrap();
+}
+
+#[test]
+fn freestanding_publication_is_no_clobber_and_linux_path_still_requires_main() {
+    let admitted = admitted_freestanding_fixture();
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("already.o");
+    fs::write(&output, b"keep me").unwrap();
+    assert!(emit_freestanding_object(&admitted, "selected", &output).is_err());
+    assert_eq!(fs::read(&output).unwrap(), b"keep me");
+
+    let new = tmp.path().join("new.o");
+    assert!(emit_freestanding_object(&admitted, "unknown", &new).is_err());
+    assert!(!new.exists());
+    assert!(emit_elf(&admitted, &new).is_err());
+    assert!(!new.exists());
+    emit_freestanding_object(&admitted, "unused", &new).unwrap();
+    let before = fs::read(&new).unwrap();
+    assert!(emit_freestanding_object(&admitted, "selected", &new).is_err());
+    assert_eq!(fs::read(&new).unwrap(), before);
+}
+
+#[test]
+fn freestanding_object_requires_the_explicit_closed_entry_contract() {
+    let fixtures = [
+        ("#[total] fn start()->i64{return 1;}", "explicit"),
+        ("#[verified] fn start()->i64{return 1;}", "explicit"),
+        (
+            "#[verified] #[total] fn start(x:i64)->i64{return x;}",
+            "parameterless",
+        ),
+        (
+            "#[verified] #[total] fn start()->[i64;1]{return [1];}",
+            "result type",
+        ),
+        (
+            "#[verified] #[total] fn start()->i64 requires{1==1}{return 1;}",
+            "literal-true",
+        ),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("entry.o");
+    for (source, want) in fixtures {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        assert!(
+            emit_freestanding_object(&sealed, "start", &output)
+                .unwrap_err()
+                .contains(want),
+            "{source}"
+        );
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn freestanding_metadata_validation_rejects_unexpected_exports_and_undefined_imports() {
+    use cranelift_object::object::{
+        Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+        write::{Object as Writer, Symbol, SymbolSection},
+    };
+    fn artifact(extra: Option<(&str, SymbolScope, bool, bool)>) -> Vec<u8> {
+        let mut writer = Writer::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let section = writer.add_section(vec![], b".text".to_vec(), SectionKind::Text);
+        writer.append_section_data(section, &[0xc3], 1);
+        writer.add_symbol(Symbol {
+            name: b"rable_entry".to_vec(),
+            value: 0,
+            size: 1,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: SymbolFlags::None,
+        });
+        if let Some((name, scope, undefined, weak)) = extra {
+            writer.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value: 0,
+                size: 1,
+                kind: SymbolKind::Text,
+                scope,
+                weak,
+                section: if undefined {
+                    SymbolSection::Undefined
+                } else {
+                    SymbolSection::Section(section)
+                },
+                flags: SymbolFlags::None,
+            });
+        }
+        writer.write().unwrap()
+    }
+    freestanding::validate(&artifact(None)).unwrap();
+    for extra in [
+        ("other", SymbolScope::Dynamic, false, false),
+        ("external", SymbolScope::Dynamic, true, false),
+        ("weak", SymbolScope::Dynamic, false, true),
+    ] {
+        assert!(
+            freestanding::validate(&artifact(Some(extra))).is_err(),
+            "{extra:?}"
+        );
+    }
+    let mut wrong = artifact(None);
+    wrong[16] = 2;
+    assert!(freestanding::validate(&wrong).is_err());
+    let mut wrong = artifact(None);
+    wrong[18] = 3;
+    assert!(freestanding::validate(&wrong).is_err());
+}

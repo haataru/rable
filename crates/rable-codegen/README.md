@@ -5,6 +5,39 @@ through Cranelift into an x86-64 System V object. GNU `as` assembles a fixed
 entry stub and GNU `ld` links a static, libc-free ELF64 image. No LLVM or
 external code downloaded at runtime. Link failure does not replace the target.
 
+## Freestanding computation objects
+
+`emit_freestanding_object(&VerifiedProgram, entry, path)` emits a little-endian
+x86-64 ELF64 ET_REL object for the explicit `x86_64-unknown-none-elf` target.
+It selects a source function through the shared MIR entry policy: explicitly
+verified and total, parameterless, scalar integer/bool/unit return, and
+empty or literal-true preconditions. There need not be a source `main`.
+The only exported function is the fixed symbol `rable_entry`; reachable
+verified total helpers are local symbols, with the same checked lowering
+and stack resource gates as Linux images. Before installing bytes, the
+backend independently inspects object metadata and rejects unresolved
+symbols or relocations, unexpected exports, weak symbols and dynamic
+runtime sections. Output is atomically installed without clobbering an
+existing file.
+
+The host must arrange a valid System V stack and appropriate execution
+environment before calling `rable_entry`: no inputs, result in RAX, canonical
+64-bit representation. All calls use the private Rable ABI internally.
+The emitted object has no process `_start`, syscall or libc wrapper, and
+emission invokes no assembler or linker. It is an embeddable sequential
+computation object, not a bootable kernel. Stack availability, interrupt
+safety, a red-zone-free target, initialization/boot, runtime I/O, memory
+mapping and concurrency guarantees are outside this milestone.
+
+The Linux-only test suite independently inspects the actual object using
+`readelf` and `nm`. A separately assembled and linked **hosted test harness**
+calls `rable_entry` and sends its result to the ordinary Linux exit syscall;
+the independent decoded ELF model compares the full result word, while
+native exit observes its low byte. That harness is not part of freestanding
+object emission and does not establish bare-metal execution.
+
+## Linux execution and private helper ABI
+
 The process calls `main` and exits with Linux syscall 60. The observable
 normal termination is the low eight bits of the result, empty stdout and
 empty stderr. Booleans are 0/1 and unit is 0. A signal is *not* an ordinary
