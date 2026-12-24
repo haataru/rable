@@ -251,3 +251,87 @@ entry!(rable_buffer_write(index, byte) => |b| b.write(index, byte));
 entry!(rable_buffer_len() => |b| b.len as i64);
 entry!(rable_buffer_cap() => |b| b.capacity as i64);
 entry!(rable_buffer_release() => |b| b.release());
+
+// Experimental bulk ABI is deliberately excluded from the compiler's
+// currently admitted eight-export object. Opt-in native tests exercise it.
+#[cfg(rable_buffer_bulk)]
+const ALIAS: i64 = -9;
+
+#[cfg(rable_buffer_bulk)]
+impl Buffer {
+    fn reserve_additional(&mut self, additional: u64) -> i64 {
+        let Some(required) = self.len.checked_add(additional) else {
+            return LIMIT;
+        };
+        if required <= self.capacity {
+            return 0;
+        }
+        self.grow(required)
+    }
+}
+
+#[cfg(rable_buffer_bulk)]
+impl State {
+    fn append_from(&mut self, dst: u64, src: u64, start: u64, count: u64) -> i64 {
+        // Validate both tokens before checking aliasing or range.
+        if self.find(dst).is_none() {
+            return BAD_HANDLE;
+        }
+        let Some(source) = self.find(src) else {
+            return BAD_HANDLE;
+        };
+        if dst == src {
+            return ALIAS;
+        }
+        if start > source.len || count > source.len - start {
+            return UNINITIALIZED;
+        }
+        let pointer = source.data;
+
+        let Some(target) = self.find(dst) else {
+            return BAD_HANDLE;
+        };
+        let Some(end) = target.len.checked_add(count) else {
+            return LIMIT;
+        };
+        // Any fallible allocation/release is finished before copying from
+        // the source. Allocation failure cannot publish a partial append.
+        let result = target.reserve_additional(count);
+        if result != 0 {
+            return result;
+        }
+
+        for i in 0..count as usize {
+            // SAFETY: the source token is distinct, live and unchanged by
+            // target growth. start+i lies in the source initialized prefix;
+            // target.len+i is in its reserved, previously uninitialized
+            // suffix. Zero count executes no pointer operations. Both
+            // mappings are private and non-overlapping by construction.
+            // Volatile transfers keep the object free of libc dependencies.
+            unsafe {
+                target
+                    .data
+                    .add(target.len as usize + i)
+                    .write_volatile(pointer.add(start as usize + i).read_volatile());
+            }
+        }
+        target.len = end;
+        0
+    }
+}
+
+#[cfg(rable_buffer_bulk)]
+entry!(rable_buffer_reserve_additional(additional) => |b| b.reserve_additional(additional));
+
+/// # Safety
+/// Caller must serialize all runtime entries and preserve runtime mappings.
+#[cfg(rable_buffer_bulk)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rable_buffer_append_from(
+    dst: u64,
+    src: u64,
+    start: u64,
+    count: u64,
+) -> i64 {
+    unsafe { with_state(|s| s.append_from(dst, src, start, count)) }
+}
