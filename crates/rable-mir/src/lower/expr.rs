@@ -21,10 +21,30 @@ impl Builder<'_> {
                 _ => None,
             },
             A::Cast { target, .. } => calls::scalar(target).filter(Ty::is_integer),
-            A::Call(name, _) => self
-                .declarations
-                .get(name.as_str())
-                .and_then(|f| calls::result_type(&f.ret, self.nominals)),
+            A::Call(name, _) => {
+                if let Some((n, _)) = name.split_once("::") {
+                    self.nominals.get(n).cloned()
+                } else {
+                    self.declarations
+                        .get(name.as_str())
+                        .and_then(|f| calls::result_type(&f.ret, self.nominals))
+                }
+            }
+            A::IsVariant { .. } => Some(Ty::Bool),
+            A::Payload {
+                enum_name,
+                variant,
+                index,
+                ..
+            } => match self.nominals.get(enum_name)? {
+                Ty::Sum { variants, .. } => variants
+                    .iter()
+                    .find(|(n, _)| n == variant)?
+                    .1
+                    .get(*index)
+                    .cloned(),
+                _ => None,
+            },
             A::Old(x) | A::Unary(UnOp::Neg, x) => self.hint(x),
             A::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
                 self.hint(a).or_else(|| self.hint(b))
@@ -195,7 +215,7 @@ impl Builder<'_> {
                     .or_else(|| self.hint(b))
                     .unwrap_or(Ty::I64);
                 if !(numeric(&operand)
-                    || matches!(operand, Ty::Bool | Ty::Enum { .. })
+                    || matches!(operand, Ty::Bool | Ty::Enum { .. } | Ty::Sum { .. })
                         && matches!(op, BinOp::Eq | BinOp::Ne))
                 {
                     return Err(error(
@@ -263,7 +283,7 @@ impl Builder<'_> {
                     if matches!(v.ty, Ty::Record { .. }) {
                         return Err(error(x.span, "arrays of records are not supported"));
                     }
-                    if matches!(v.ty, Ty::Enum { .. }) {
+                    if matches!(v.ty, Ty::Enum { .. } | Ty::Sum { .. }) {
                         return Err(error(x.span, "arrays of enums are not supported"));
                     }
                     t = Some(v.ty.clone());
@@ -384,7 +404,18 @@ impl Builder<'_> {
                     }
                 }
             }
-            A::EnumVariant { name, variant } => self.enum_variant(name, variant, span)?,
+            A::EnumVariant { name, variant } => self.unit_variant(name, variant, span, mode)?,
+            A::IsVariant {
+                value,
+                enum_name,
+                variant,
+            } => self.is_variant(value, enum_name, variant, span, mode)?,
+            A::Payload {
+                value,
+                enum_name,
+                variant,
+                index,
+            } => self.payload(value, enum_name, variant, *index, span, mode)?,
             A::Record { name, fields } => self.record(name, fields, span, mode)?,
             A::Field(base, name) => self.field(base, name, span, mode)?,
             A::Borrow { .. } => {
@@ -393,7 +424,13 @@ impl Builder<'_> {
                     "a borrow must initialize a lexical loan binding; references may not be stored or escape",
                 ));
             }
-            A::Call(name, args) => self.call(name, args, span, mode)?,
+            A::Call(name, args) => {
+                if let Some((enum_name, variant)) = name.split_once("::") {
+                    self.sum_constructor(enum_name, variant, args, span, mode)?
+                } else {
+                    self.call(name, args, span, mode)?
+                }
+            }
         };
         if let Some(t) = expected {
             needs(&v.ty, t, span)?;

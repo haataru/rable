@@ -220,7 +220,7 @@ Under the private native ABI, a compiler-generated caller-owned result slot is p
 
 ### Unit enums and exhaustive matching
 
-A non-generic enum defines 1–16 distinct unit variants. Enum values are nominal: variants of two different enum definitions are not interchangeable. The permitted operations are typed construction (`State::Ready`), equality/inequality, copying, reassignment of a mutable local, pure total function arguments/results, and exhaustive statement matching.
+A non-generic unit-only enum defines 1–16 distinct unit variants. Enum values are nominal: variants of two different enum definitions are not interchangeable. The permitted operations are typed construction (`State::Ready`), equality/inequality, copying, reassignment of a mutable local, pure total function arguments/results, and exhaustive statement matching.
 
 ```rust
 enum State { Idle, Ready, Done }
@@ -240,7 +240,7 @@ fn advance(state: State) -> State
 }
 ```
 
-A `match` evaluates its scrutinee once, and must have exactly one arm for every variant of the scrutinee's nominal type. Each arm has its own scope; non-returning paths join as ordinary control flow. Enum arguments and results use one canonical tag word internally, in declaration order. There is no source-visible tag, integer conversion, arithmetic, wildcard match, payload or generic enum, nested enum in an array/record/reference, or enum process entry result.
+A `match` evaluates its scrutinee once, and must have exactly one arm for every variant of the scrutinee's nominal type. Each arm has its own scope; non-returning paths join as ordinary control flow. Enum arguments and results use one canonical tag word internally, in declaration order. There is no source-visible tag, integer conversion, arithmetic, wildcard match, generic enum, nested enum in an array/record/reference, or enum process entry result. The separate payload-bearing form is described below.
 
 ```sh
 target/debug/rable validate examples/enums/transition.rb
@@ -250,6 +250,40 @@ target/debug/rable verify --json examples/enums/negative/false_enum_contract.rb
 ```
 
 The [enum examples](examples/enums) exercise calls returning enum values, exhaustive state transitions, independent copies, branches with a common return, and single-variant types. Failing contracts report symbolic counterexamples using named variants (for example `state=Ready`), not raw internal tags.
+
+### Payload-bearing sum types
+
+A flat nominal enum can carry scalar payloads, such as `enum Maybe { None, Some(i64) }`. Use a qualified constructor for a payload variant, `Maybe::Some(value)`, and a bare constructor for its unit variant, `Maybe::None`. Each exhaustive match arm has exactly the declared number of unique, immutable payload bindings; no wildcard or partial pattern is accepted.
+
+```rust
+enum Maybe { None, Some(i64) }
+
+#[verified]
+#[total]
+fn value(m: Maybe) -> i64
+    ensures { !is_variant(m, Maybe::Some) || result == payload(m, Maybe::Some, 0) }
+    ensures { !is_variant(m, Maybe::None) || result == 0 }
+{
+    match m {
+        Maybe::None => { return 0; },
+        Maybe::Some(v) => { return v; },
+    }
+}
+```
+
+Outside matching, `is_variant(value, E::V)` tests the selected variant and `payload(value, E::V, INDEX_LITERAL)` reads a typed field. The latter is partial: the current variant must match, even in a contract. The logic and interpreter enforce this definedness, and native code retains a tag trap on payload reads. A correct short-circuit guard makes the access safe without exposing raw tags.
+
+Payload sums have at most 16 variants and at most 15 total scalar payload slots across all variants. The internal representation stores one canonical tag followed by all variant payload slots in declaration order, with inactive slots defaulted to zero/false. Equality and inequality compare values of the same nominal type; canonical inactive slots ensure equality reflects the selected variant and its active payload. Arguments and results are value copies. A sum result uses the same hidden-result-slot ABI as arrays/records, counting its extra word toward the 32-word argument limit. Recursive/nested payloads, generic sums, non-scalar payloads and process entry sum results remain unsupported.
+
+```sh
+target/debug/rable validate examples/sums/maybe.rb
+target/debug/rable validate examples/sums/reply.rb
+target/debug/rable validate examples/sums/full_abi.rb
+target/debug/rable build-linear examples/sums/linear_sum.rb -o out/sum
+target/debug/rable verify --json examples/sums/negative/false_payload_contract.rb
+```
+
+The [sum examples](examples/sums) exercise guarded payload reads, heterogeneous variants, returned values, independent copies, whole-value equality and the maximum private ABI size. Compatible programs can additionally receive independent linear certificates; guards whose queries are outside that checker’s fragment remain supported only by ordinary verification. A false payload contract can report a named input variant and active field, e.g. `m=Some, m.Some.0=7`.
 
 ## Compiler boundaries
 
@@ -262,9 +296,9 @@ The [enum examples](examples/enums) exercise calls returning enum values, exhaus
 | [rable-semantics](crates/rable-semantics) | Execute checked MIR and a bounded subset of decoded x86-64 machine instructions independently of Cranelift. |
 | [rable-cli](crates/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |
 
-The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, nominal unit enums, structured control flow and acyclic calls with scalar, fixed-array or record arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
+The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
-See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array or scalar-record arguments and a scalar integer/bool/unit-enum or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
 
 ## What is trusted?
 

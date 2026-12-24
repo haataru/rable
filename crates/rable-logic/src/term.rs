@@ -12,6 +12,7 @@ pub(super) enum Repr {
     Unit,
     Array(Vec<Term>),
     Record(Vec<Term>),
+    Sum { tag: Box<Term>, slots: Vec<Term> },
 }
 #[derive(Clone, Debug)]
 pub(super) struct Term {
@@ -50,6 +51,12 @@ impl Term {
             Ok(values)
         } else {
             Err("expected record value".into())
+        }
+    }
+    pub fn sum(&self) -> Res<(&Term, &[Term])> {
+        match &self.repr {
+            Repr::Sum { tag, slots } => Ok((tag, slots)),
+            _ => Err("expected sum value".into()),
         }
     }
     fn checked(self, ty: &Ty) -> Res<Self> {
@@ -102,6 +109,15 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
                 .map(|(x, y)| scalar_eq(x, y))
                 .collect::<Res<Vec<_>>>()?,
         )),
+        (Repr::Sum { tag: ta, slots: sa }, Repr::Sum { tag: tb, slots: sb })
+            if sa.len() == sb.len() =>
+        {
+            let mut eqs = vec![scalar_eq(ta, tb)?];
+            for (x, y) in sa.iter().zip(sb) {
+                eqs.push(scalar_eq(x, y)?);
+            }
+            Ok(conjunction(&eqs))
+        }
         _ => Ok(format!("(= {} {})", a.atom()?, b.atom()?)),
     }
 }
@@ -159,6 +175,18 @@ pub(super) fn default_term(ty: &Ty) -> Res<Term> {
             Ok(Term::a(ty.clone(), "0"))
         }
         Ty::Unit => Ok(Term::unit()),
+        Ty::Sum { .. } => Ok(Term {
+            ty: ty.clone(),
+            repr: Repr::Sum {
+                tag: Box::new(Term::a(Ty::U64, "0")),
+                slots: crate::calls::sum_variants(ty)
+                    .ok_or("invalid sum layout")?
+                    .iter()
+                    .flat_map(|(_, fields)| fields)
+                    .map(default_term)
+                    .collect::<Res<_>>()?,
+            },
+        }),
         Ty::Record { .. } => Ok(Term {
             ty: ty.clone(),
             repr: Repr::Record(
@@ -260,6 +288,53 @@ impl Eval<'_> {
                     ty: e.ty.clone(),
                     repr: Repr::Array(values),
                 }
+            }
+            E::SumVariant { variant, fields } => {
+                let variants = crate::calls::sum_variants(&e.ty).ok_or("invalid sum layout")?;
+                let (_, active) = variants.get(*variant).ok_or("sum variant out of range")?;
+                if active.len() != fields.len() {
+                    return Err("sum constructor payload shape mismatch".into());
+                }
+                let mut slots = Vec::new();
+                for (i, (_, expected)) in variants.iter().enumerate() {
+                    if i == *variant {
+                        for (x, t) in fields.iter().zip(expected) {
+                            slots.push(sub(x, g)?.checked(t)?);
+                        }
+                    } else {
+                        for t in expected {
+                            slots.push(default_term(t)?);
+                        }
+                    }
+                }
+                Term {
+                    ty: e.ty.clone(),
+                    repr: Repr::Sum {
+                        tag: Box::new(Term::a(Ty::U64, variant.to_string())),
+                        slots,
+                    },
+                }
+            }
+            E::SumTag(base) => {
+                let a = sub(base, g)?;
+                let (tag, _) = a.sum()?;
+                tag.clone().checked(&Ty::U64)?
+            }
+            E::SumField {
+                base,
+                variant,
+                field,
+            } => {
+                let a = sub(base, g)?;
+                let (offset, t) = crate::calls::sum_field(&a.ty, *variant, *field)
+                    .ok_or("sum payload projection index out of range")?;
+                let (tag, slots) = a.sum()?;
+                g.push(format!("(= {} {variant})", tag.atom()?));
+                slots
+                    .get(offset)
+                    .ok_or("sum payload slot missing")?
+                    .clone()
+                    .checked(t)?
             }
             E::Record(xs) => {
                 let fields = crate::calls::record_fields(&e.ty)

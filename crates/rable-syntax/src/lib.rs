@@ -78,6 +78,17 @@ pub enum ExprKind {
         name: String,
         variant: String,
     },
+    IsVariant {
+        value: Box<Expr>,
+        enum_name: String,
+        variant: String,
+    },
+    Payload {
+        value: Box<Expr>,
+        enum_name: String,
+        variant: String,
+        index: usize,
+    },
     Borrow {
         mutable: bool,
         expr: Box<Expr>,
@@ -153,6 +164,7 @@ pub enum StmtKind {
 pub struct MatchArm {
     pub enum_name: String,
     pub variant: String,
+    pub bindings: Vec<String>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }

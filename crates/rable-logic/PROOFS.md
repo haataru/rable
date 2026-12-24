@@ -240,3 +240,39 @@ For a SAT witness, replay first decodes the canonical numeric tag against
 the exact variant list into the reference enum value. Only after a concrete
 failure is confirmed do diagnostics display the corresponding user-facing
 variant name, never an unlabeled or invented tag.
+
+### Payload sums
+
+A nominal payload sum uses one mathematical tag and a flattened tuple of
+typed scalar payload slots in declaration order (all variants' slots, not
+just the active variant). A valid layout has 1..16 distinct variants and
+1..15 total scalar payload slots; unit-only enum stays a different type.
+Every fresh symbolic sum has tag in 0..variant_count, type-range
+constraints on all slots, and for each variant slot a disjunction
+(tag == variant || slot == default). Defaults are zero or false. Thus
+inactive slots are canonical even under loop havoc and abstract returned
+values. Constructor terms independently fill non-active slots with the
+same defaults. Equality/inequality compare tag and all slots on identical
+nominal types, exactly representing active-value equality. Sum values
+are not integers and cannot be cast, indexed, nested in existing aggregates
+or used in arithmetic.
+
+The typed internal tag projection has type u64. Payload projection is
+partial in both executable and mathematical contexts: it creates a
+definedness obligation requiring the correct tag, and remains subject to
+ordinary short-circuit guards. Runtime constructor fields obey their
+machine types; spec-field expressions retain mathematical arithmetic.
+Helpers may take sums by value and return canonical sums by value, using
+the same closed DAG admission and hidden result-word cap as other fixed
+aggregates. Source-owned parameters remain immutable; calls and whole
+local replacements do not alias earlier copies. Shape/type/index checks
+are enforced even on MIR in dead blocks.
+
+Raw SAT input witnesses contain a numeric tag and all slots. Replay verifies
+the complete typed model including zero/false inactive fields, reconstructs
+only the active nominal payload in the reference interpreter, and after a
+confirmed failure renders the variant name and active labels such as
+arg.Some.0. Inactive slots do not appear in reports. Simple scalar tag and
+payload formulas can be independently linearly certified; guarded/quantified
+obligations outside that fragment remain unsupported by the certificate path
+but may be proved by ordinary verification.

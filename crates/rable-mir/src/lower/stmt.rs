@@ -4,13 +4,17 @@ use ast::{ExprKind as A, StmtKind as S};
 impl Builder<'_> {
     pub(super) fn body(&mut self, xs: &[ast::Stmt]) -> R<()> {
         self.scopes.push(BTreeMap::new());
+        let res = self.body_in_scope(xs);
+        self.scopes.pop();
+        res
+    }
+    pub(super) fn body_in_scope(&mut self, xs: &[ast::Stmt]) -> R<()> {
         for s in xs {
             if self.current.is_none() {
                 return Err(error(s.span, "unreachable statement after return"));
             }
             self.statement(s)?;
         }
-        self.scopes.pop();
         Ok(())
     }
     fn writable(&self, name: &str, span: Span) -> R<LocalId> {

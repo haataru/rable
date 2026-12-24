@@ -27,6 +27,10 @@ pub enum Ty {
         name: String,
         variants: Vec<String>,
     },
+    Sum {
+        name: String,
+        variants: Vec<(String, Vec<Ty>)>,
+    },
     Ref {
         mutable: bool,
         inner: Box<Ty>,
@@ -82,6 +86,16 @@ pub enum ExprKind {
     Record(Vec<Expr>),
     Field(Box<Expr>, usize),
     EnumVariant(usize),
+    SumVariant {
+        variant: usize,
+        fields: Vec<Expr>,
+    },
+    SumTag(Box<Expr>),
+    SumField {
+        base: Box<Expr>,
+        variant: usize,
+        field: usize,
+    },
     Index(Box<Expr>, Box<Expr>),
     Len(Box<Expr>),
     Array(Vec<Expr>),

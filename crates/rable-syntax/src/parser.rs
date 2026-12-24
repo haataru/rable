@@ -26,6 +26,8 @@ const KEYWORDS: &[&str] = &[
     "assert",
     "len",
     "cast",
+    "is_variant",
+    "payload",
     "old",
     "result",
     "true",
@@ -146,6 +148,23 @@ impl<'s> Parser<'s, '_> {
         self.i += 1;
         Ok(t.text.into())
     }
+    /// These two names were ordinary record fields before the sum accessor
+    /// forms were introduced. They remain identifiers in unambiguous field
+    /// positions only, while their expression-call syntax is still reserved.
+    fn field_ident(&mut self) -> P<String> {
+        let t = self.peek();
+        if matches!(t.text, "payload" | "is_variant") {
+            self.i += 1;
+            return Ok(t.text.into());
+        }
+        self.ident()
+    }
+    fn variant_path(&mut self) -> P<(String, String)> {
+        let enum_name = self.ident()?;
+        self.need("::")?;
+        let variant = self.ident()?;
+        Ok((enum_name, variant))
+    }
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> P<T>) -> P<T> {
         if self.depth >= MAX_NESTING {
             return Err(self.err("syntax nesting limit exceeded"));
@@ -234,7 +253,11 @@ impl<'s> Parser<'s, '_> {
     fn param(&mut self, allow_mut: bool) -> P<Param> {
         let start = self.start();
         let mutable = allow_mut && self.eat("mut");
-        let name = self.ident()?;
+        let name = if allow_mut {
+            self.ident()?
+        } else {
+            self.field_ident()?
+        };
         self.need(":")?;
         let ty = self.ty()?;
         Ok(Param {
@@ -401,14 +424,30 @@ impl<'s> Parser<'s, '_> {
                 p.need("{")?;
                 let arms = p.list("}", |p| {
                     let start = p.start();
-                    let enum_name = p.ident()?;
-                    p.need("::")?;
-                    let variant = p.ident()?;
+                    let (enum_name, variant) = p.variant_path()?;
+                    let bindings = if p.eat("(") {
+                        if p.at(")") {
+                            return Err(p.err(
+                                "empty match payload pattern; omit parentheses for a unit variant",
+                            ));
+                        }
+                        p.list(")", |p| {
+                            if p.at("_") {
+                                return Err(
+                                    p.err("wildcards are not supported in payload patterns")
+                                );
+                            }
+                            p.ident()
+                        })?
+                    } else {
+                        vec![]
+                    };
                     p.need("=>")?;
                     let body = p.block()?;
                     Ok(MatchArm {
                         enum_name,
                         variant,
+                        bindings,
                         body,
                         span: p.span(start),
                     })
@@ -521,7 +560,7 @@ impl<'s> Parser<'s, '_> {
                         self.need(")")?;
                         ExprKind::Len(Box::new(e))
                     } else {
-                        let field = self.ident()?;
+                        let field = self.field_ident()?;
                         ExprKind::Field(Box::new(e), field)
                     };
                     e = Expr {
@@ -567,11 +606,44 @@ impl<'s> Parser<'s, '_> {
             let operand = Box::new(self.expr()?);
             self.need(")")?;
             ExprKind::Cast { target, operand }
+        } else if self.eat("is_variant") {
+            self.need("(")?;
+            let value = Box::new(self.expr()?);
+            self.need(",")?;
+            let (enum_name, variant) = self.variant_path()?;
+            self.need(")")?;
+            ExprKind::IsVariant {
+                value,
+                enum_name,
+                variant,
+            }
+        } else if self.eat("payload") {
+            self.need("(")?;
+            let value = Box::new(self.expr()?);
+            self.need(",")?;
+            let (enum_name, variant) = self.variant_path()?;
+            self.need(",")?;
+            let token = self.peek();
+            if token.kind != Kind::Int {
+                return Err(self.err("payload index must be a nonnegative integer literal"));
+            }
+            let index = token
+                .text
+                .parse::<usize>()
+                .map_err(|_| self.err("payload index too large"))?;
+            self.i += 1;
+            self.need(")")?;
+            ExprKind::Payload {
+                value,
+                enum_name,
+                variant,
+                index,
+            }
         } else if self.eat("new") {
             let name = self.ident()?;
             self.need("{")?;
             let fields = self.list("}", |p| {
-                let name = p.ident()?;
+                let name = p.field_ident()?;
                 p.need(":")?;
                 Ok((name, p.expr()?))
             })?;

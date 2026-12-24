@@ -20,8 +20,19 @@ pub enum Value {
     Bool(bool),
     Unit,
     Array(Vec<Value>),
-    Enum { name: String, variant: String },
-    Record { name: String, fields: Vec<Value> },
+    Enum {
+        name: String,
+        variant: String,
+    },
+    Sum {
+        name: String,
+        variant: String,
+        fields: Vec<Value>,
+    },
+    Record {
+        name: String,
+        fields: Vec<Value>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

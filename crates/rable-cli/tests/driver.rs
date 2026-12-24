@@ -1069,3 +1069,94 @@ fn enum_transitions_build_with_independent_linear_certificates() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
     assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn payload_sums_match_returns_and_abi_cross_native_model() {
+    for (name, expected, bits) in [
+        ("maybe", 12, "0x000000000000000c"),
+        ("reply", 242, "0xfffffffffffffff2"),
+        ("guarded_projection", 248, "0xfffffffffffffff8"),
+        ("full_abi", 42, "0x000000000000002a"),
+        ("linear_sum", 12, "0x000000000000000c"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("sums/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn invalid_sum_shapes_and_wrong_variant_access_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("sums/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if matches!(
+            name.as_ref(),
+            "false_payload_contract" | "wrong_runtime_variant" | "wrong_spec_variant"
+        ) {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        if name == "false_payload_contract" {
+            assert!(
+                json.contains("{\"name\":\"m\",\"value\":\"Some\"}"),
+                "{json}"
+            );
+            assert!(
+                json.contains("{\"name\":\"m.Some.0\",\"value\":\"7\"}"),
+                "{json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid sum program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linear_certification_supports_simple_payload_sums() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("maybe");
+    let o = rable()
+        .arg("build-linear")
+        .arg(example("sums/linear_sum.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
+    assert_eq!(Command::new(out).status().unwrap().code(), Some(12));
+}

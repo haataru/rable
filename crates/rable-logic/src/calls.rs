@@ -60,6 +60,53 @@ pub(super) fn enum_variants(ty: &Ty) -> Option<&[String]> {
 pub(super) fn enum_type(ty: &Ty) -> bool {
     matches!(ty, Ty::Enum { .. })
 }
+pub(super) fn sum_type(ty: &Ty) -> bool {
+    matches!(ty, Ty::Sum { .. })
+}
+pub(super) fn tagged_type(ty: &Ty) -> bool {
+    enum_type(ty) || sum_type(ty)
+}
+/// At least one payload-bearing variant distinguishes a sum from a unit
+/// enum. All fields are flat integer/bool and total slot count is <=15.
+pub(super) fn sum_variants(ty: &Ty) -> Option<&[(String, Vec<Ty>)]> {
+    let Ty::Sum { name, variants } = ty else {
+        return None;
+    };
+    if !identifier(name) || variants.is_empty() || variants.len() > 16 {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    let mut slots = 0usize;
+    for (name, fields) in variants {
+        if !identifier(name) || !names.insert(name.as_str()) || fields.iter().any(|t| !scalar(t)) {
+            return None;
+        }
+        slots = slots.checked_add(fields.len())?;
+        if slots > 15 {
+            return None;
+        }
+    }
+    (slots > 0).then_some(variants)
+}
+pub(super) fn sum_words(ty: &Ty) -> Option<usize> {
+    Some(
+        1 + sum_variants(ty)?
+            .iter()
+            .map(|(_, f)| f.len())
+            .sum::<usize>(),
+    )
+}
+pub(super) fn sum_field(ty: &Ty, variant: usize, field: usize) -> Option<(usize, &Ty)> {
+    let variants = sum_variants(ty)?;
+    let fields = &variants.get(variant)?.1;
+    let offset = variants
+        .iter()
+        .take(variant)
+        .map(|(_, f)| f.len())
+        .sum::<usize>();
+    let ty = fields.get(field)?;
+    Some((offset.checked_add(field)?, ty))
+}
 /// Internal value ABI: each scalar contributes one word, a fixed array
 /// contributes its element count (including zero). No pointer arguments,
 /// nested arrays or unit arguments are modeled.
@@ -71,6 +118,7 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(*n),
         Ty::Record { .. } => record_fields(ty).map(|f| f.len()),
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
+        Ty::Sum { .. } => sum_words(ty),
         _ => None,
     }
 }
@@ -85,6 +133,7 @@ fn result_words(ty: &Ty) -> Option<usize> {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(1),
         Ty::Record { .. } if record_fields(ty).is_some() => Some(1),
         Ty::Enum { .. } if enum_variants(ty).is_some() => Some(0),
+        Ty::Sum { .. } if sum_variants(ty).is_some() => Some(1),
         _ => None,
     }
 }
@@ -319,6 +368,20 @@ fn validate_nominals<'a>(
                         return Err("conflicting layouts for nominal enum name".into());
                     }
                 }
+                Ty::Sum { name, .. } => {
+                    if nested {
+                        return Err("nested sum type is unsupported".into());
+                    }
+                    sum_variants(ty).ok_or("invalid nominal sum layout")?;
+                    if self.functions.contains_key(name.as_str()) {
+                        return Err("nominal sum name conflicts with function".into());
+                    }
+                    if let Some(prior) = self.layouts.insert(name, ty)
+                        && prior != ty
+                    {
+                        return Err("conflicting layouts for nominal sum name".into());
+                    }
+                }
                 Ty::Array(inner, _) | Ty::Ref { inner, .. } => self.ty(inner, true, depth + 1)?,
                 _ => {}
             }
@@ -331,7 +394,45 @@ fn validate_nominals<'a>(
             if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
                 return Err("invalid expression of nominal enum type".into());
             }
+            if sum_type(&e.ty) && !matches!(&e.kind, SumVariant { .. } | Local(_) | Old(_) | Result)
+            {
+                return Err("invalid expression of nominal sum type".into());
+            }
             match &e.kind {
+                SumVariant { variant, fields } => {
+                    let variants = sum_variants(&e.ty)
+                        .ok_or("sum constructor requires valid nominal layout")?;
+                    let (_, expected) = variants
+                        .get(*variant)
+                        .ok_or("sum variant tag out of range")?;
+                    if fields.len() != expected.len()
+                        || fields.iter().zip(expected).any(|(x, t)| x.ty != *t)
+                    {
+                        return Err("sum constructor payload shape or type mismatch".into());
+                    }
+                    for x in fields {
+                        self.expr(x, depth + 1)?;
+                    }
+                }
+                SumTag(base) => {
+                    sum_variants(&base.ty).ok_or("sum tag requires valid nominal sum")?;
+                    if e.ty != Ty::U64 {
+                        return Err("sum tag projection must have u64 type".into());
+                    }
+                    self.expr(base, depth + 1)?;
+                }
+                SumField {
+                    base,
+                    variant,
+                    field,
+                } => {
+                    let (_, t) = sum_field(&base.ty, *variant, *field)
+                        .ok_or("sum payload projection index out of range")?;
+                    if *t != e.ty {
+                        return Err("sum payload projection type mismatch".into());
+                    }
+                    self.expr(base, depth + 1)?;
+                }
                 EnumVariant(tag) => {
                     let variants = enum_variants(&e.ty)
                         .ok_or("enum constructor requires valid nominal enum")?;
@@ -358,7 +459,7 @@ fn validate_nominals<'a>(
                     self.expr(base, depth + 1)?;
                 }
                 Binary(op, a, b) => {
-                    if (enum_type(&a.ty) || enum_type(&b.ty))
+                    if (tagged_type(&a.ty) || tagged_type(&b.ty))
                         && (!matches!(op, rable_mir::BinOp::Eq | rable_mir::BinOp::Ne)
                             || a.ty != b.ty
                             || e.ty != Ty::Bool)
@@ -371,14 +472,14 @@ fn validate_nominals<'a>(
                     self.expr(b, depth + 1)?;
                 }
                 Index(a, b) => {
-                    if enum_type(&a.ty) || enum_type(&b.ty) {
+                    if tagged_type(&a.ty) || tagged_type(&b.ty) {
                         return Err("enum indexing is unsupported".into());
                     }
                     self.expr(a, depth + 1)?;
                     self.expr(b, depth + 1)?;
                 }
                 Unary(_, a) | Cast(a) | Len(a) | Deref(a) => {
-                    if enum_type(&a.ty) {
+                    if tagged_type(&a.ty) {
                         return Err("enum arithmetic, casts and indexing are unsupported".into());
                     }
                     self.expr(a, depth + 1)?;
@@ -395,7 +496,7 @@ fn validate_nominals<'a>(
                     }
                 }
                 Fits { ty, value } => {
-                    if enum_type(ty) || enum_type(&value.ty) {
+                    if tagged_type(ty) || tagged_type(&value.ty) {
                         return Err("enum Fits is unsupported".into());
                     }
                     self.ty(ty, false, 0)?;
@@ -404,7 +505,7 @@ fn validate_nominals<'a>(
                 Quantifier {
                     lower, upper, body, ..
                 } => {
-                    if enum_type(&lower.ty) || enum_type(&upper.ty) {
+                    if tagged_type(&lower.ty) || tagged_type(&upper.ty) {
                         return Err("enum quantifiers are unsupported".into());
                     }
                     self.expr(lower, depth + 1)?;
@@ -416,7 +517,7 @@ fn validate_nominals<'a>(
             Ok(())
         }
         fn function(&mut self, f: &'a Function) -> Result<(), String> {
-            let aggregate = matches!(f.ret, Ty::Record { .. } | Ty::Array(..));
+            let aggregate = matches!(f.ret, Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. });
             if enum_type(&f.ret) && f.name == "main" {
                 return Err("main cannot return enum".into());
             }
@@ -433,10 +534,9 @@ fn validate_nominals<'a>(
             }
             self.ty(&f.ret, false, 0)?;
             for &id in &f.params {
-                if f.locals
-                    .get(id)
-                    .is_some_and(|l| matches!(l.ty, Ty::Record { .. }) && l.mutable)
-                {
+                if f.locals.get(id).is_some_and(|l| {
+                    matches!(l.ty, Ty::Record { .. } | Ty::Sum { .. }) && l.mutable
+                }) {
                     return Err("record parameters must be immutable".into());
                 }
             }
@@ -460,9 +560,9 @@ fn validate_nominals<'a>(
                             };
                             if f.params.contains(&local)
                                 && (aggregate
-                                    || f.locals
-                                        .get(local)
-                                        .is_some_and(|l| matches!(l.ty, Ty::Record { .. })))
+                                    || f.locals.get(local).is_some_and(|l| {
+                                        matches!(l.ty, Ty::Record { .. } | Ty::Sum { .. })
+                                    }))
                             {
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }

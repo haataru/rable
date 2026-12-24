@@ -1,0 +1,2 @@
+enum Big { A(i64,i64,i64,i64,i64,i64,i64,i64), B(i64,i64,i64,i64,i64,i64,i64,i64) }
+fn main() -> i64 { return 0; }

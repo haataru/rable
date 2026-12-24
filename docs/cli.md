@@ -167,7 +167,7 @@ A compatible aggregate-return module may also pass `certify-linear`; the ordinar
 
 ## Unit enum verification and diagnostics
 
-Declare unit variants with `enum State { Idle, Ready, Done }`, construct with `State::Ready`, compare only with values of the same nominal type, and inspect via exhaustive `match expression { State::Idle => { ... }, State::Ready => { ... }, State::Done => { ... } }`. Every variant must have exactly one arm. Missing, duplicate, extra or wrong-enum arms, invalid declarations, unsupported payloads/generics and attempts to use enum values as integers are rejected before execution. Enum parameters and results are allowed for explicitly total nonrecursive helpers, but not as the native process entry result.
+Declare unit variants with `enum State { Idle, Ready, Done }`, construct with `State::Ready`, compare only with values of the same nominal type, and inspect via exhaustive `match expression { State::Idle => { ... }, State::Ready => { ... }, State::Done => { ... } }`. Every variant must have exactly one arm. Missing, duplicate, extra or wrong-enum arms, invalid declarations, unsupported payload shapes/generics and attempts to use enum values as integers are rejected before execution. Enum parameters and results are allowed for explicitly total nonrecursive helpers, but not as the native process entry result.
 
 The verifier models enum tags within the declared finite set; concrete counterexamples reconstruct the original variant name rather than exposing the internal tag. The CLI's JSON format is unchanged.
 
@@ -178,3 +178,19 @@ rable build-linear examples/enums/transition.rb -o out/transition
 ```
 
 The failing example reports a concrete `state=Ready` input. Linear certification is available for enum-based programs whose actual UNSAT scripts stay within the supported fragment.
+
+
+## Payload-bearing sums
+
+A nominal enum may contain unit and scalar-payload variants. Construct with `Maybe::Some(value)` or `Maybe::None`; match with an exhaustive list of variant arms and their exact payload binding counts. Bindings are immutable, and the scrutinee is evaluated once. Test a variant with `is_variant(value, Enum::Variant)`, or access one of its typed scalar fields with `payload(value, Enum::Variant, INDEX_LITERAL)`. The accessor requires the named variant actually to be active, including in specifications. The verifier checks this obligation, its reference interpreter enforces it, and native lowering retains an explicit tag trap on each payload read.
+
+An invalid or unproved access prevents native compilation. A replayed violation of a payload contract names both the active variant and its fields. For example, the negative fixture reports `m=Some` and `m.Some.0=7`. These names and exact values use ordinary JSON counterexample pairs; inactive slots are not reported as user inputs.
+
+```sh
+rable validate examples/sums/guarded_projection.rb
+rable validate examples/sums/full_abi.rb
+rable verify --json examples/sums/negative/wrong_spec_variant.rb
+rable build-linear examples/sums/linear_sum.rb -o out/sum
+```
+
+A payload sum has up to 16 total variants and up to 15 scalar payload slots across all variants. The internal representation uses one tag word plus those slots, with all inactive slots canonicalized to zero/false. A helper argument copies the entire value; a helper return uses the hidden caller-owned result slot, counting its pointer against the 32-word signature bound. Process entry payload results and nested/recursive/aggregate payload fields are rejected. Raw tag values are not source-visible. Ordinary verification can check more payload contracts than independent linear certification, which rejects unsupported actual query shapes instead of falling back.

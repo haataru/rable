@@ -37,6 +37,15 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
         if let Ty::Record { fields, .. } = t {
             return Some((t.clone(), fields.len()));
         }
+        if let Ty::Sum { variants, .. } = t {
+            return Some((
+                t.clone(),
+                1 + variants
+                    .iter()
+                    .map(|(_, fields)| fields.len())
+                    .sum::<usize>(),
+            ));
+        }
         if matches!(t, Ty::Enum { .. }) {
             return Some((t.clone(), 1));
         }
@@ -57,11 +66,14 @@ pub(super) fn parameters(
     nominals: &Nominals,
     span: Span,
 ) -> R<Vec<Ty>> {
-    let mut words = usize::from(matches!(ret, Ty::Array(..) | Ty::Record { .. }));
+    let mut words = usize::from(matches!(
+        ret,
+        Ty::Array(..) | Ty::Record { .. } | Ty::Sum { .. }
+    ));
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
+            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
             p.name
         )))?;
         words+=width;
@@ -109,7 +121,7 @@ impl Builder<'_> {
             return Err(error(span, "generic calls are not supported"));
         }
         let ret = result_type(&f.ret,self.nominals)
-            .ok_or_else(|| error(span, "callee result must be scalar integer, bool or enum, a flat record, or one-dimensional scalar array of length <= 16"))?;
+            .ok_or_else(|| error(span, "callee result must be scalar integer, bool or enum, a flat record or sum, or one-dimensional scalar array of length <= 16"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,

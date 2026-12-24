@@ -1729,3 +1729,395 @@ fn enum_helper_returns_and_exhaustive_matches_agree_with_full_machine_model() {
     )
     .unwrap();
 }
+
+fn sum_ty(name: &str, variants: &[(&str, Vec<Ty>)]) -> Ty {
+    Ty::Sum {
+        name: name.into(),
+        variants: variants
+            .iter()
+            .map(|(n, ts)| ((*n).into(), ts.clone()))
+            .collect(),
+    }
+}
+fn sum_variant(ty: &Ty, variant: usize, fields: Vec<Expr>) -> Expr {
+    expr(ty.clone(), ExprKind::SumVariant { variant, fields })
+}
+fn sum_tag(base: Expr) -> Expr {
+    expr(Ty::U64, ExprKind::SumTag(Box::new(base)))
+}
+fn sum_payload(ty: &Ty, base: Expr, variant: usize, field: usize) -> Expr {
+    expr(
+        ty.clone(),
+        ExprKind::SumField {
+            base: Box::new(base),
+            variant,
+            field,
+        },
+    )
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn sum_tag_active_payload_and_canonical_inactive_slots() {
+    let ty = sum_ty(
+        "Reply",
+        &[
+            ("None", vec![]),
+            ("Fail", vec![Ty::U8]),
+            ("Ok", vec![Ty::I16, Ty::Bool]),
+        ],
+    );
+    let none = sum_variant(&ty, 0, vec![]);
+    let fail = sum_variant(&ty, 1, vec![integer(&Ty::U8, 255)]);
+    let ok = sum_variant(&ty, 2, vec![integer(&Ty::I16, -301), pred(true)]);
+    for (tag, variant) in [none.clone(), fail.clone(), ok.clone()]
+        .into_iter()
+        .enumerate()
+    {
+        let f = main_return(sum_tag(variant.clone()));
+        assert_eq!(run_main(&f, |_| false).status.code(), Some(tag as i32));
+        let f = main_return(bin(BinOp::Eq, variant.clone(), variant, Ty::Bool));
+        assert_eq!(run_main(&f, |_| false).status.code(), Some(1));
+    }
+    assert_eq!(
+        run_main(
+            &main_return(sum_payload(&Ty::U8, fail.clone(), 1, 0)),
+            |_| false
+        )
+        .status
+        .code(),
+        Some(255)
+    );
+    assert_eq!(
+        run_main(
+            &main_return(sum_payload(&Ty::I16, ok.clone(), 2, 0)),
+            |_| false
+        )
+        .status
+        .code(),
+        Some((-301i64) as u8 as i32)
+    );
+    assert_eq!(
+        run_main(
+            &main_return(sum_payload(&Ty::Bool, ok.clone(), 2, 1)),
+            |_| false
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    for (a, b) in [
+        (none.clone(), fail.clone()),
+        (ok.clone(), fail.clone()),
+        (
+            ok.clone(),
+            sum_variant(&ty, 2, vec![integer(&Ty::I16, -300), pred(true)]),
+        ),
+    ] {
+        assert_eq!(
+            run_main(&main_return(bin(BinOp::Ne, a, b, Ty::Bool)), |_| false)
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+    // A replacement must overwrite inactive storage with canonical zero, not
+    // retain bytes from the previous variant. Whole canonical equality would
+    // fail against the fresh literal if stale payloads survived.
+    let mut f = main_return(bin(BinOp::Eq, local(0, ty.clone()), none.clone(), Ty::Bool));
+    f.locals = vec![decl(ty)];
+    f.blocks[0].statements = vec![assign(0, ok), assign(0, fail), assign(0, none)];
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    link(&object(&f, |_| false).unwrap(), &target).unwrap();
+    assert_eq!(
+        rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 10000)
+            .unwrap()
+            .exit_arg,
+        1
+    );
+    assert_eq!(Command::new(&target).status().unwrap().code(), Some(1));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn sum_payload_access_retains_runtime_tag_guard() {
+    let ty = sum_ty("Maybe", &[("None", vec![]), ("Some", vec![Ty::I64])]);
+    let mut f = main_return(sum_payload(&Ty::I64, local(0, ty.clone()), 1, 0));
+    f.locals = vec![decl(ty.clone())];
+    f.blocks[0].statements = vec![assign(0, sum_variant(&ty, 0, vec![]))];
+    assert!(ir(&f, |_| false).unwrap().contains("trapz"));
+    assert!(
+        run_main(&f, |_| false).status.code().is_none(),
+        "inactive local payload"
+    );
+    let f = main_return(sum_payload(&Ty::I64, sum_variant(&ty, 0, vec![]), 1, 0));
+    assert!(
+        run_main(&f, |_| false).status.code().is_none(),
+        "inactive literal payload"
+    );
+
+    // Even an exact prior assertion does not remove this intrinsic guard.
+    let mut f = main_return(sum_payload(&Ty::I64, local(0, ty.clone()), 1, 0));
+    f.locals = vec![decl(ty.clone())];
+    f.blocks[0].statements = vec![
+        assign(0, sum_variant(&ty, 1, vec![num(42)])),
+        chk(
+            1,
+            CheckKind::Assertion,
+            bin(
+                BinOp::Eq,
+                sum_tag(local(0, ty)),
+                integer(&Ty::U64, 1),
+                Ty::Bool,
+            ),
+        ),
+    ];
+    assert!(ir(&f, |id| id == 1).unwrap().contains("trapz"));
+    assert_eq!(run_main(&f, |id| id == 1).status.code(), Some(42));
+}
+
+#[test]
+fn rejects_malformed_sum_layouts_constructors_and_nominal_operations() {
+    let ty = sum_ty("Maybe", &[("None", vec![]), ("Some", vec![Ty::I64])]);
+    let other = sum_ty("Other", &[("None", vec![]), ("Some", vec![Ty::I64])]);
+    let none = sum_variant(&ty, 0, vec![]);
+    let some = sum_variant(&ty, 1, vec![num(1)]);
+    for e in [
+        sum_tag(sum_variant(&ty, 2, vec![])),
+        sum_tag(sum_variant(&ty, 0, vec![num(1)])),
+        sum_tag(sum_variant(&ty, 1, vec![])),
+        sum_tag(sum_variant(&ty, 1, vec![pred(true)])),
+        sum_payload(&Ty::I64, some.clone(), 1, 1),
+        sum_payload(&Ty::Bool, some.clone(), 1, 0),
+        sum_payload(&Ty::I64, none.clone(), 0, 0),
+        sum_tag(expr(ty.clone(), ExprKind::Int(0))),
+        sum_tag(expr(ty.clone(), ExprKind::EnumVariant(0))),
+        bin(
+            BinOp::Eq,
+            none.clone(),
+            sum_variant(&other, 0, vec![]),
+            Ty::Bool,
+        ),
+        bin(BinOp::Lt, none.clone(), some.clone(), Ty::Bool),
+        cast(&Ty::I64, some.clone()),
+        sum_tag(cast(&ty, num(1))),
+        expr(
+            Ty::I64,
+            ExprKind::Index(Box::new(some.clone()), Box::new(num(0))),
+        ),
+    ] {
+        assert!(object(&main_return(e.clone()), |_| false).is_err(), "{e:?}");
+    }
+    assert!(
+        object(&main_return(some), |_| false).is_err(),
+        "sum main result forbidden"
+    );
+    for invalid in [
+        sum_ty("Empty", &[]),
+        sum_ty("UnitOnly", &[("A", vec![])]),
+        sum_ty("Dup", &[("A", vec![Ty::I64]), ("A", vec![])]),
+        sum_ty("TooWide", &[("A", vec![Ty::I64; 16])]),
+        sum_ty("Nested", &[("A", vec![Ty::Array(Box::new(Ty::I64), 1)])]),
+        sum_ty("Nested", &[("A", vec![ty.clone()])]),
+        sum_ty("Nested", &[("A", vec![enumeration("State", &["A", "B"])])]),
+        Ty::Array(Box::new(ty.clone()), 1),
+        record_ty("Holder", &[("s", ty.clone())]),
+    ] {
+        let mut f = main_return(num(0));
+        f.locals = vec![decl(invalid)];
+        assert!(object(&f, |_| false).is_err(), "{f:?}");
+    }
+    let mut f = main_return(sum_payload(&Ty::I64, local(0, ty.clone()), 1, 0));
+    f.locals = vec![decl(ty)];
+    assert!(object(&f, |_| false).is_err(), "uninitialized sum");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_sum_helpers_return_and_match_active_payloads() {
+    let sources=[
+        "
+        enum Reply { Empty, Fail(u8), Ok(i16,bool) }
+        #[total] fn make(x:i16)->Reply
+          ensures {is_variant(result,Reply::Ok) && payload(result,Reply::Ok,0)==x && payload(result,Reply::Ok,1)}
+        {return Reply::Ok(x,true);}
+        #[total] fn copy(r:Reply)->Reply ensures{result==old(r)} {return r;}
+        fn main()->i16 ensures{result==-301} {
+          let mut r:Reply=make(-301);
+          let b:Reply=copy(r);
+          r=Reply::Fail(7);
+          match b {
+            Reply::Empty => {return 0;},
+            Reply::Fail(code) => {return 1;},
+            Reply::Ok(value,ready) => {if ready {return value;} return 2;},
+          }
+        }
+        ",
+        "
+        enum M { None, Some(u64), Other(i64) }
+        fn main()->u64 ensures{result==18446744073709551615} {
+          let x:M=M::Some(18446744073709551615);
+          if is_variant(x,M::Some) {return payload(x,M::Some,0);}
+          return 0;
+        }
+        ",
+        "
+        enum M { None, Some(u64), Other(i64) }
+        fn main()->bool ensures{result} {
+          let mut x:M=M::Some(91);
+          x=M::None;
+          return x==M::None;
+        }
+        ",
+    ];
+    for source in sources {
+        let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let p = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main");
+        emit_elf(&sealed, &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&file).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn sum_aggregate_return_and_exact_32_word_abi() {
+    let payload_types = vec!["u64"; 15].join(",");
+    let payload = (0..15)
+        .map(|i| {
+            if i == 14 {
+                u64::MAX.to_string()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let array = (0..15).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let source = format!(
+        "
+        enum Wide {{ Empty, V({payload_types}) }}
+        #[total] fn pass(a:Wide,b:[i64;15])->Wide ensures{{result==a}} {{return a;}}
+        fn main()->u64 ensures{{result==18446744073709551615}} {{
+            let a:Wide=Wide::V({payload});
+            let b:[i64;15]=[{array}];
+            let out:Wide=pass(a,b);
+            return payload(out,Wide::V,14);
+        }}
+    "
+    );
+    let p = rable_mir::lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn all_16_sum_variants_use_declared_tags_and_distinct_payload_slots() {
+    let variants = (0..16)
+        .map(|i| (format!("V{i}"), if i == 0 { vec![] } else { vec![Ty::U8] }))
+        .collect();
+    let ty = Ty::Sum {
+        name: "Many".into(),
+        variants,
+    };
+    assert_eq!(sum_words(&ty).unwrap(), 16);
+    for tag in 0..16 {
+        let v = sum_variant(
+            &ty,
+            tag,
+            if tag == 0 {
+                vec![]
+            } else {
+                vec![integer(&Ty::U8, tag as i128 + 100)]
+            },
+        );
+        assert_eq!(
+            run_main(&main_return(sum_tag(v.clone())), |_| false)
+                .status
+                .code(),
+            Some(tag as i32)
+        );
+        if tag != 0 {
+            let f = main_return(sum_payload(&Ty::U8, v, tag, 0));
+            assert_eq!(
+                run_main(&f, |_| false).status.code(),
+                Some(tag as i32 + 100)
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_sum_abi_overflow_and_inconsistent_variant_layout_in_dead_branch() {
+    let ty = sum_ty("Wide", &[("Empty", vec![]), ("V", vec![Ty::U64; 15])]);
+    let mut helper = main_return(sum_variant(&ty, 0, vec![]));
+    helper.name = "copy".into();
+    helper.total = true;
+    helper.params = vec![0, 1];
+    helper.locals = vec![
+        Local {
+            name: "a".into(),
+            ty: ty.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "b".into(),
+            ty: Ty::Array(Box::new(Ty::I64), 15),
+            mutable: false,
+        },
+    ];
+    assert_eq!(signature_words(&helper).unwrap(), 32);
+    helper.locals[1].ty = Ty::Array(Box::new(Ty::I64), 16);
+    assert!(
+        signature_words(&helper).is_err(),
+        "sum argument tag and hidden pointer both count"
+    );
+
+    let conflicting = sum_ty("Wide", &[("V", vec![Ty::U64; 15]), ("Empty", vec![])]);
+    let mut f = main_return(sum_tag(sum_variant(&ty, 0, vec![])));
+    f.blocks = vec![
+        bb(
+            vec![],
+            Terminator::Branch {
+                condition: pred(false),
+                then_block: 1,
+                else_block: 2,
+            },
+        ),
+        bb(
+            vec![],
+            Terminator::Return(sum_tag(sum_variant(&conflicting, 1, vec![]))),
+        ),
+        bb(
+            vec![],
+            Terminator::Return(sum_tag(sum_variant(&ty, 0, vec![]))),
+        ),
+    ];
+    assert!(
+        object(&f, |_| false).is_err(),
+        "nominal layout conflict in dead branch"
+    );
+}

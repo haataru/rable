@@ -17,6 +17,7 @@ enum Location {
     Scalar(Variable),
     Array(StackSlot, usize),
     Record(StackSlot, usize),
+    Sum(StackSlot, usize),
 }
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
@@ -84,6 +85,22 @@ pub(super) fn function(
                     n,
                 )
             }
+            Ty::Sum { .. } => {
+                let n = super::sum_words(&l.ty)?;
+                let size = n * 8;
+                frame = frame
+                    .checked_add(size)
+                    .filter(|n| *n <= MAX_FRAME)
+                    .ok_or("native sum exceeds frame budget (256 KiB)")?;
+                Location::Sum(
+                    b.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        size as u32,
+                        3,
+                    )),
+                    n,
+                )
+            }
             _ => return Err(format!("unsupported native local type: {:?}", l.ty)),
         };
         locs.push(loc);
@@ -123,7 +140,9 @@ pub(super) fn function(
             Some(Location::Scalar(var)) => {
                 b.def_var(*var, words.next().ok_or("missing native scalar parameter")?);
             }
-            Some(Location::Array(slot, len) | Location::Record(slot, len)) => {
+            Some(
+                Location::Array(slot, len) | Location::Record(slot, len) | Location::Sum(slot, len),
+            ) => {
                 // All slots are freshly allocated in this callee. Even a
                 // zero-length array is initialized as a value, with no words.
                 for i in 0..*len {
@@ -183,7 +202,7 @@ pub(super) fn function(
                     for e in args {
                         let count = super::argument_words(&e.ty)?;
                         match &e.ty {
-                            Ty::Array(..) | Ty::Record { .. } => {
+                            Ty::Array(..) | Ty::Record { .. } | Ty::Sum { .. } => {
                                 let cells = s.aggregate(e)?;
                                 if cells.len() != count {
                                     return Err("native aggregate argument shape mismatch".into());
@@ -201,7 +220,9 @@ pub(super) fn function(
                             return Err("native aggregate call exceeds 32 ABI words including result pointer".into());
                         }
                         let (dest_slot, dest_len) = match s.loc(*dest)? {
-                            Location::Array(slot, len) | Location::Record(slot, len) => (slot, len),
+                            Location::Array(slot, len)
+                            | Location::Record(slot, len)
+                            | Location::Sum(slot, len) => (slot, len),
                             _ => {
                                 return Err(
                                     "native result destination is not aggregate storage".into()
@@ -439,7 +460,9 @@ impl State<'_, '_> {
                         let v = self.value(value)?;
                         self.b.def_var(var, v);
                     }
-                    Location::Array(slot, _) | Location::Record(slot, _) => {
+                    Location::Array(slot, _)
+                    | Location::Record(slot, _)
+                    | Location::Sum(slot, _) => {
                         let items = self.aggregate(value)?;
                         for (i, v) in items.into_iter().enumerate() {
                             self.b.ins().stack_store(v, slot, (i * 8) as i32);
@@ -511,7 +534,37 @@ impl State<'_, '_> {
                 }
                 xs.iter().map(|x| self.value(x)).collect()
             }
-            (Ty::Record { .. } | Ty::Array(..), E::Local(id)) if self.ty(*id)? == &e.ty => {
+            (Ty::Sum { .. }, E::SumVariant { variant, fields }) => {
+                let variants = super::sum_variants(&e.ty)?;
+                let active = &variants
+                    .get(*variant)
+                    .ok_or("native sum constructor tag outside declaration")?
+                    .1;
+                if active.len() != fields.len()
+                    || !active.iter().zip(fields).all(|(t, e)| *t == e.ty)
+                {
+                    return Err("native sum constructor payload shape mismatch".into());
+                }
+                let active_values = fields
+                    .iter()
+                    .map(|e| self.value(e))
+                    .collect::<R<Vec<_>>>()?;
+                let tag = self.b.ins().iconst(I64, *variant as i64);
+                let mut words = vec![tag];
+                for (i, (_, tys)) in variants.iter().enumerate() {
+                    if i == *variant {
+                        words.extend(&active_values);
+                    } else {
+                        for _ in tys {
+                            words.push(self.b.ins().iconst(I64, 0));
+                        }
+                    }
+                }
+                Ok(words)
+            }
+            (Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. }, E::Local(id))
+                if self.ty(*id)? == &e.ty =>
+            {
                 self.read(*id)?;
                 let (slot, n) = match (self.loc(*id)?, &e.ty) {
                     (Location::Array(slot, n), Ty::Array(elem, len))
@@ -522,6 +575,9 @@ impl State<'_, '_> {
                     (Location::Record(slot, n), Ty::Record { .. })
                         if n == super::record_fields(&e.ty)?.len() =>
                     {
+                        (slot, n)
+                    }
+                    (Location::Sum(slot, n), Ty::Sum { .. }) if n == super::sum_words(&e.ty)? => {
                         (slot, n)
                     }
                     _ => return Err("native aggregate storage does not match type".into()),
@@ -613,6 +669,66 @@ impl State<'_, '_> {
                 Ok(self.b.ins().ineg(a))
             }
             E::Binary(op, x, y) => self.binary(e, *op, x, y),
+            E::SumTag(base) => {
+                let words = super::sum_words(&base.ty)?;
+                if e.ty != Ty::U64 {
+                    return Err("native sum tag type mismatch".into());
+                }
+                if let E::Local(local) = base.kind {
+                    if self.ty(local)? != &base.ty {
+                        return Err("native sum tag base type mismatch".into());
+                    }
+                    self.read(local)?;
+                    let Location::Sum(slot, n) = self.loc(local)? else {
+                        return Err("native tag base is not sum storage".into());
+                    };
+                    if n != words {
+                        return Err("native sum storage mismatch".into());
+                    }
+                    Ok(self.b.ins().stack_load(I64, slot, 0))
+                } else {
+                    self.aggregate(base)?
+                        .first()
+                        .copied()
+                        .ok_or("native sum tag missing".into())
+                }
+            }
+            E::SumField {
+                base,
+                variant,
+                field,
+            } => {
+                let (offset, ty) = super::sum_field(&base.ty, *variant, *field)?;
+                let words = super::sum_words(&base.ty)?;
+                if e.ty != *ty {
+                    return Err("native sum payload type mismatch".into());
+                }
+                if let E::Local(local) = base.kind {
+                    if self.ty(local)? != &base.ty {
+                        return Err("native sum payload base type mismatch".into());
+                    }
+                    self.read(local)?;
+                    let Location::Sum(slot, n) = self.loc(local)? else {
+                        return Err("native payload base is not sum storage".into());
+                    };
+                    if n != words {
+                        return Err("native sum storage mismatch".into());
+                    }
+                    let tag = self.b.ins().stack_load(I64, slot, 0);
+                    self.guard_sum_tag(tag, *variant);
+                    // The tag guard is mandatory even if MIR verification
+                    // established the same active variant at this point.
+                    Ok(self.b.ins().stack_load(I64, slot, (offset * 8) as i32))
+                } else {
+                    let cells = self.aggregate(base)?;
+                    let tag = *cells.first().ok_or("native sum tag missing")?;
+                    self.guard_sum_tag(tag, *variant);
+                    cells
+                        .get(offset)
+                        .copied()
+                        .ok_or("native sum payload missing".into())
+                }
+            }
             E::Field(base, index) => {
                 let fields = super::record_fields(&base.ty)?;
                 if fields.get(*index).is_none_or(|(_, t)| *t != e.ty) {
@@ -694,6 +810,11 @@ impl State<'_, '_> {
             _ => Err("unsupported or ill-typed native value expression".into()),
         }
     }
+    fn guard_sum_tag(&mut self, tag: Value, variant: usize) {
+        let active = self.b.ins().icmp_imm(IntCC::Equal, tag, variant as i64);
+        self.b.ins().trapz(active, TRAP);
+    }
+
     fn fits(&self, e: &Expr) -> bool {
         self.fits_value(&e.ty, e)
     }
@@ -743,6 +864,26 @@ impl State<'_, '_> {
         // would incorrectly evaluate a trapping right-hand expression.
         if matches!(op, And | Or) {
             return Err("runtime logical operator was not lowered to short-circuit CFG".into());
+        }
+        if matches!(x.ty, Ty::Sum { .. }) {
+            if !matches!(op, Eq | Ne) || e.ty != Ty::Bool {
+                return Err("native sums support only exact nominal equality/inequality".into());
+            }
+            let lhs = self.aggregate(x)?;
+            let rhs = self.aggregate(y)?;
+            let len = super::sum_words(&x.ty)?;
+            if lhs.len() != len || rhs.len() != len {
+                return Err("native sum equality shape mismatch".into());
+            }
+            let mut equal = self.b.ins().iconst(cranelift_codegen::ir::types::I8, 1);
+            for (a, b) in lhs.into_iter().zip(rhs) {
+                let cell_equal = self.b.ins().icmp(IntCC::Equal, a, b);
+                equal = self.b.ins().band(equal, cell_equal);
+            }
+            if op == Ne {
+                equal = self.b.ins().bxor_imm(equal, 1);
+            }
+            return Ok(self.b.ins().uextend(I64, equal));
         }
         let a = self.value(x)?;
         let b = self.value(y)?;

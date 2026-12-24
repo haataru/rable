@@ -22,8 +22,9 @@ captured immediately. There are no host pointers in this state.
   parameters. The callee must be total, not `main`; arguments are immutable
   i8/i16/i32/i64/u8/u16/u32/u64/bool values or one-dimensional arrays of those scalars (at most
   16 elements each), nominal scalar records (1–16 fields), or nominal unit
-  enums (1–16 distinct variants). Results may
-  be scalar, enum or one of these fixed aggregates; the process entry cannot
+  enums (1–16 distinct variants), or flat nominal payload sums (1–16
+  variants and a total of 1–15 scalar payload cells). Results may
+  be scalar, unit enum or one of these fixed aggregates; the process entry cannot
   return an aggregate or enum. Every aggregate-return helper is total and
   obeys the internal ABI, even in a standalone replay. The combined argument
   width is limited to 32 machine words and 512 logical parameters. An empty
@@ -92,13 +93,31 @@ captured immediately. There are no host pointers in this state.
   equality branches. They cannot participate in numeric arithmetic,
   conversion or indexing, nor occur in nested aggregate fields/arrays or
   references. They are not a native process result type.
+* Payload sums hold only the active variant's typed fields together with
+  their exact nominal declaration and tag. Import validates the variant
+  name and the exact active payload count and types; supplying even
+  well-typed inactive payload data is an error. The constructor and
+  projection annotations are validated before execution, and a payload read
+  is intrinsically partial: it must match the value's actual variant.
+  An inactive projection traps with `sum payload variant mismatch`, both in
+  executable code and in a mathematical contract. A lazy Boolean guard can
+  therefore protect a valid read. Equality compares the nominal type,
+  current tag and active field values only. Sums are copied by value, may
+  pass and return through internal helpers with the same aggregate ABI,
+  and cannot be nested, cast, used as integers or returned from `main`.
 
 ## Linux observable and x86 subset
 
 Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
 with scalar parameters. A nominal unit enum travels as one canonical 64-bit
-declaration-order tag, without exposing tags to source arithmetic. Native
+declaration-order tag, without exposing tags to source arithmetic. A payload
+sum travels as the tag followed by all variants' scalar slots in declaration
+order; inactive words are canonical zero/false, so equality of those ABI
+words is equivalent to equality of tag and active payload fields. All slots
+count toward the fixed 32-word call bound, even for an active unit variant.
+Unlike this native representation, the interpreter retains no inactive
+payload values and never fabricates a default for a wrong-variant read. Native
 lowering reconstructs local aggregate slots
 from these copied words. Aggregate results have a distinct compiler-private
 caller-owned out-slot; its address is the first ordinary 64-bit ABI argument.

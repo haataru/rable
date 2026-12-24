@@ -25,6 +25,30 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                 .get(values.get(name)?.parse::<usize>().ok()?)?
                 .clone(),
         },
+        Ty::Sum {
+            name: nominal,
+            variants,
+        } => {
+            let tag = values.get(name)?.parse::<usize>().ok()?;
+            let (variant, _) = variants.get(tag)?;
+            let mut active = vec![];
+            for (index, (v, fields)) in variants.iter().enumerate() {
+                for (field, t) in fields.iter().enumerate() {
+                    let label = format!("{name}.{v}.{field}");
+                    let value = decode(t, &label, values)?;
+                    if index == tag {
+                        active.push(value);
+                    } else if *values.get(&label)? != (if *t == Ty::Bool { "false" } else { "0" }) {
+                        return None; // a noncanonical model is not a replay candidate
+                    }
+                }
+            }
+            Value::Sum {
+                name: nominal.clone(),
+                variant: variant.clone(),
+                fields: active,
+            }
+        }
         Ty::Record {
             name: nominal,
             fields,
@@ -42,6 +66,58 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
         ),
         _ => return None,
     })
+}
+
+/// Render only source-observable inputs, after successful concrete replay.
+/// Unused inactive slots are intentionally omitted from the diagnostic.
+pub(super) fn display(f: &Function, model: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    fn show(
+        ty: &Ty,
+        name: &str,
+        values: &BTreeMap<&str, &str>,
+        out: &mut Vec<(String, String)>,
+    ) -> Option<()> {
+        match ty {
+            Ty::Enum { variants, .. } => {
+                let tag = values.get(name)?.parse::<usize>().ok()?;
+                out.push((name.to_owned(), variants.get(tag)?.clone()));
+            }
+            Ty::Sum { variants, .. } => {
+                let tag = values.get(name)?.parse::<usize>().ok()?;
+                let (variant, fields) = variants.get(tag)?;
+                out.push((name.to_owned(), variant.clone()));
+                for (i, t) in fields.iter().enumerate() {
+                    show(t, &format!("{name}.{variant}.{i}"), values, out)?;
+                }
+            }
+            Ty::Record { fields, .. } => {
+                for (field, t) in fields {
+                    show(t, &format!("{name}.{field}"), values, out)?;
+                }
+            }
+            Ty::Array(t, n) => {
+                for i in 0..*n {
+                    show(t, &format!("{name}[{i}]"), values, out)?;
+                }
+            }
+            Ty::Unit => {}
+            _ => out.push((name.to_owned(), values.get(name)?.to_string())),
+        }
+        Some(())
+    }
+    let values: BTreeMap<_, _> = model
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    if values.len() != model.len() {
+        return None;
+    }
+    let mut out = vec![];
+    for p in &f.params {
+        let l = f.locals.get(*p)?;
+        show(&l.ty, &l.name, &values, &mut out)?;
+    }
+    Some(out)
 }
 
 // Direct callee precondition failures include both caller statement location
@@ -106,6 +182,7 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "division by zero"
                 | "signed division overflow"
                 | "cast target out of range"
+                | "sum payload variant mismatch"
                 | "expression type mismatch or machine integer overflow"
         );
     }

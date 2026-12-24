@@ -105,6 +105,57 @@ fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     Ok(variants)
 }
 
+fn sum_variants(ty: &Ty) -> Result<&[(String, Vec<Ty>)], String> {
+    let Ty::Sum { name, variants } = ty else {
+        return Err("native sum type expected".into());
+    };
+    if !identifier(name) || variants.is_empty() || variants.len() > 16 {
+        return Err("unsupported native sum name or variant count (1..=16)".into());
+    }
+    let mut total = 0usize;
+    let mut seen = BTreeSet::new();
+    for (name, fields) in variants {
+        if !identifier(name) || !seen.insert(name) || !fields.iter().all(field_scalar) {
+            return Err(
+                "native sum variants require distinct names and integer/bool payloads".into(),
+            );
+        }
+        total = total
+            .checked_add(fields.len())
+            .filter(|n| *n <= 15)
+            .ok_or("native sum payload slot limit (15)")?;
+    }
+    if total == 0 {
+        return Err("unit-only sum must use the native enum representation".into());
+    }
+    Ok(variants)
+}
+
+fn sum_words(ty: &Ty) -> Result<usize, String> {
+    Ok(1 + sum_variants(ty)?
+        .iter()
+        .map(|(_, fields)| fields.len())
+        .sum::<usize>())
+}
+
+fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, &Ty), String> {
+    let variants = sum_variants(ty)?;
+    let fields = &variants
+        .get(variant)
+        .ok_or("native sum variant index outside declaration")?
+        .1;
+    let ty = fields
+        .get(field)
+        .ok_or("native sum payload index outside variant")?;
+    let slot = 1
+        + variants[..variant]
+            .iter()
+            .map(|(_, xs)| xs.len())
+            .sum::<usize>()
+        + field;
+    Ok((slot, ty))
+}
+
 /// Source-level argument shape, not a pointer ABI.
 fn argument_words(t: &Ty) -> Result<usize, String> {
     match t {
@@ -115,6 +166,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
         }
         Ty::Array(element, len) if field_scalar(element) && *len <= 16 => Ok(*len),
         Ty::Record { .. } => Ok(record_fields(t)?.len()),
+        Ty::Sum { .. } => sum_words(t),
         _ => Err("unsupported native argument type or array length (maximum 16)".into()),
     }
 }
@@ -128,7 +180,7 @@ fn aggregate_result_words(t: &Ty) -> Result<Option<usize>, String> {
             Ok(None)
         }
         Ty::Unit => Ok(None),
-        Ty::Array(..) | Ty::Record { .. } => argument_words(t).map(Some),
+        Ty::Array(..) | Ty::Record { .. } | Ty::Sum { .. } => argument_words(t).map(Some),
         _ => Err("unsupported native result type".into()),
     }
 }
@@ -168,13 +220,18 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 enum_variants(ty)?;
                 name
             }
+            Ty::Sum { name, .. } => {
+                sum_variants(ty)?;
+                name
+            }
             Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
                 let mut inner = inner.as_ref();
                 loop {
                     match inner {
-                        Ty::Enum { .. } => {
+                        Ty::Enum { .. } | Ty::Sum { .. } => {
                             return Err(
-                                "native enum cannot be nested in an array or reference".into()
+                                "native enum or sum cannot be nested in an array or reference"
+                                    .into(),
                             );
                         }
                         Ty::Array(t, _) | Ty::Ref { inner: t, .. } => inner = t,
@@ -237,8 +294,39 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                         return Err("native enum variant index outside declaration".into());
                     }
                 }
-                ExprKind::Int(_) if matches!(e.ty, Ty::Enum { .. }) => {
-                    return Err("native enum cannot be constructed from an integer".into());
+                ExprKind::Int(_) if matches!(e.ty, Ty::Enum { .. } | Ty::Sum { .. }) => {
+                    return Err("native enum or sum cannot be constructed from an integer".into());
+                }
+                ExprKind::SumVariant { variant, fields } => {
+                    let variants = sum_variants(&e.ty)?;
+                    let types = &variants
+                        .get(*variant)
+                        .ok_or("native sum variant index outside declaration")?
+                        .1;
+                    if types.len() != fields.len()
+                        || !types.iter().zip(fields).all(|(t, v)| *t == v.ty)
+                    {
+                        return Err("native sum constructor payload shape mismatch".into());
+                    }
+                    roots.extend(fields);
+                }
+                ExprKind::SumTag(base) => {
+                    sum_variants(&base.ty)?;
+                    if e.ty != Ty::U64 {
+                        return Err("native sum tag must have u64 type".into());
+                    }
+                    roots.push(base);
+                }
+                ExprKind::SumField {
+                    base,
+                    variant,
+                    field,
+                } => {
+                    let (_, ty) = sum_field(&base.ty, *variant, *field)?;
+                    if *ty != e.ty {
+                        return Err("native sum payload type mismatch".into());
+                    }
+                    roots.push(base);
                 }
                 ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
                     roots.push(a);

@@ -1851,3 +1851,334 @@ fn non_nominal_integer_and_aggregate_use_of_enums_is_rejected() {
             .is_err()
     );
 }
+
+fn reply_ty(name: &str) -> Ty {
+    Ty::Sum {
+        name: name.into(),
+        variants: vec![
+            ("Empty".into(), vec![]),
+            ("Fail".into(), vec![Ty::U8]),
+            ("Ok".into(), vec![Ty::I16, Ty::Bool]),
+        ],
+    }
+}
+fn reply_value(name: &str, variant: &str, fields: Vec<Value>) -> Value {
+    Value::Sum {
+        name: name.into(),
+        variant: variant.into(),
+        fields,
+    }
+}
+fn sum_value(ty: &Ty, variant: usize, fields: Vec<Expr>) -> Expr {
+    e(ty.clone(), E::SumVariant { variant, fields })
+}
+fn sum_field(ty: &Ty, base: E, variant: usize, field: usize) -> Expr {
+    let Ty::Sum { variants, .. } = ty else {
+        unreachable!()
+    };
+    e(
+        variants[variant].1[field].clone(),
+        E::SumField {
+            base: Box::new(e(ty.clone(), base)),
+            variant,
+            field,
+        },
+    )
+}
+fn sum_tag(ty: &Ty, base: E) -> Expr {
+    e(Ty::U64, E::SumTag(Box::new(e(ty.clone(), base))))
+}
+fn typed_sum_identity(ty: &Ty) -> Function {
+    let mut f = fun(e(ty.clone(), E::Local(0)));
+    f.name = "identity".into();
+    f.total = true;
+    f.locals = vec![Local {
+        name: "input".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    f.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(ty.clone(), E::Result),
+        e(ty.clone(), E::Old(0)),
+    )];
+    f
+}
+#[test]
+fn active_payloads_copy_by_value_across_calls_and_keep_exact_nominal_shape() {
+    let ty = reply_ty("Reply");
+    let f = typed_sum_identity(&ty);
+    let mut caller = fun(sum_field(&ty, E::Local(0), 2, 0));
+    caller.locals = vec![local("first", ty.clone()), local("second", ty.clone())];
+    let first = sum_value(&ty, 2, vec![e(Ty::I16, E::Int(-42)), b(true)]);
+    let second = sum_value(&ty, 1, vec![e(Ty::U8, E::Int(255))]);
+    caller.blocks[0].statements = vec![
+        Statement::Call {
+            dest: 0,
+            function: "identity".into(),
+            args: vec![first],
+        },
+        Statement::Call {
+            dest: 1,
+            function: "identity".into(),
+            args: vec![second],
+        },
+        Statement::Assign {
+            place: Place::Local(1),
+            value: sum_value(&ty, 0, vec![]),
+        },
+    ];
+    let p = Program {
+        functions: vec![f, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I16(-42))
+    );
+    let inputs = [
+        reply_value("Reply", "Empty", vec![]),
+        reply_value("Reply", "Fail", vec![Value::U8(255)]),
+        reply_value("Reply", "Ok", vec![Value::I16(-42), Value::Bool(true)]),
+    ];
+    for input in inputs {
+        assert_eq!(
+            execute(&p, "identity", std::slice::from_ref(&input), 1000),
+            Outcome::Returned(input)
+        );
+    }
+    let mismatch = reply_value("Other", "Empty", vec![]);
+    trapped(
+        execute(&p, "identity", &[mismatch], 1000),
+        "sum argument type mismatch",
+    );
+    let unknown = reply_value("Reply", "Unknown", vec![]);
+    trapped(
+        execute(&p, "identity", &[unknown], 1000),
+        "unknown sum variant",
+    );
+    let wrong = reply_value("Reply", "Fail", vec![Value::U8(255), Value::Bool(true)]);
+    trapped(
+        execute(&p, "identity", &[wrong], 1000),
+        "sum argument payload shape mismatch",
+    );
+    let wrong = reply_value("Reply", "Fail", vec![Value::I8(3)]);
+    trapped(
+        execute(&p, "identity", &[wrong], 1000),
+        "argument type mismatch",
+    );
+}
+#[test]
+fn sum_tag_and_payload_equality_do_not_expose_inactive_cells() {
+    let ty = reply_ty("Reply");
+    let empty = sum_value(&ty, 0, vec![]);
+    let fail = |n| sum_value(&ty, 1, vec![e(Ty::U8, E::Int(n))]);
+    let ok = |n, bv| sum_value(&ty, 2, vec![e(Ty::I16, E::Int(n)), b(bv)]);
+    for (a, b, eq) in [
+        (empty.clone(), empty.clone(), true),
+        (empty.clone(), fail(0), false),
+        (fail(3), fail(3), true),
+        (fail(3), fail(4), false),
+        (ok(-3, true), ok(-3, false), false),
+        (ok(-3, true), ok(-3, true), true),
+    ] {
+        assert_eq!(
+            run(fun(op(Ty::Bool, BinOp::Eq, a.clone(), b.clone())), &[], 100),
+            Outcome::Returned(Value::Bool(eq))
+        );
+        assert_eq!(
+            run(fun(op(Ty::Bool, BinOp::Ne, a, b)), &[], 100),
+            Outcome::Returned(Value::Bool(!eq))
+        );
+    }
+    assert_eq!(
+        run(fun(e(Ty::U64, E::SumTag(Box::new(ok(-3, true))))), &[], 100),
+        Outcome::Returned(Value::U64(2))
+    );
+}
+#[test]
+fn payload_partiality_applies_in_runtime_and_contracts_with_lazy_guards() {
+    let ty = reply_ty("Reply");
+    let empty = E::SumVariant {
+        variant: 0,
+        fields: vec![],
+    };
+    let projection = sum_field(&ty, empty.clone(), 1, 0);
+    trapped(
+        run(fun(projection.clone()), &[], 100),
+        "sum payload variant mismatch",
+    );
+    let compare = op(Ty::Bool, BinOp::Eq, projection, e(Ty::U8, E::Int(0)));
+    let mut f = fun(int(0));
+    f.ensures = vec![compare.clone()];
+    trapped(run(f, &[], 100), "sum payload variant mismatch");
+    let guard = op(Ty::Bool, BinOp::Ne, sum_tag(&ty, empty), uint(1));
+    let mut f = fun(int(0));
+    f.ensures = vec![op(Ty::Bool, BinOp::Or, guard, compare)];
+    assert_eq!(run(f, &[], 100), Outcome::Returned(Value::I64(0)));
+    let mut f = typed_sum_identity(&ty);
+    // Guarded postcondition may access only the relevant active payload.
+    let guard = op(Ty::Bool, BinOp::Ne, sum_tag(&ty, E::Result), uint(2));
+    let compare = op(
+        Ty::Bool,
+        BinOp::Eq,
+        sum_field(&ty, E::Result, 2, 0),
+        sum_field(&ty, E::Old(0), 2, 0),
+    );
+    f.ensures.push(op(Ty::Bool, BinOp::Or, guard, compare));
+    let p = Program { functions: vec![f] };
+    let v = reply_value("Reply", "Empty", vec![]);
+    assert_eq!(
+        execute(&p, "identity", std::slice::from_ref(&v), 100),
+        Outcome::Returned(v)
+    );
+}
+#[test]
+fn malformed_sum_shape_and_annotations_are_rejected_including_unreachable() {
+    let ty = reply_ty("Reply");
+    let malformed = [
+        Ty::Sum {
+            name: "NoPayload".into(),
+            variants: vec![("A".into(), vec![])],
+        },
+        Ty::Sum {
+            name: "Duplicate".into(),
+            variants: vec![("A".into(), vec![Ty::I8]), ("A".into(), vec![])],
+        },
+        Ty::Sum {
+            name: "TooWide".into(),
+            variants: vec![
+                ("A".into(), vec![Ty::I8; 8]),
+                ("B".into(), vec![Ty::I16; 8]),
+            ],
+        },
+        Ty::Sum {
+            name: "Nested".into(),
+            variants: vec![("A".into(), vec![ty.clone()])],
+        },
+        Ty::Sum {
+            name: "TooMany".into(),
+            variants: (0..17).map(|i| (format!("V{i}"), vec![Ty::U8])).collect(),
+        },
+    ];
+    for ty in malformed {
+        let mut f = fun(int(0));
+        f.locals.push(local("bad", ty));
+        trapped(run(f, &[], 100), "invalid sum layout");
+    }
+    for (bad, label) in [
+        (sum_value(&ty, 3, vec![]), "sum variant out of range"),
+        (
+            sum_value(&ty, 1, vec![]),
+            "sum constructor payload type mismatch",
+        ),
+        (
+            sum_value(&ty, 1, vec![int(3)]),
+            "sum constructor payload type mismatch",
+        ),
+        (
+            e(
+                Ty::U8,
+                E::SumField {
+                    base: Box::new(sum_value(&ty, 0, vec![])),
+                    variant: 0,
+                    field: 0,
+                },
+            ),
+            "sum payload field index out of range",
+        ),
+        (
+            e(
+                Ty::I16,
+                E::SumField {
+                    base: Box::new(sum_value(&ty, 0, vec![])),
+                    variant: 1,
+                    field: 0,
+                },
+            ),
+            "sum payload field type mismatch",
+        ),
+        (
+            e(Ty::I64, E::SumTag(Box::new(sum_value(&ty, 0, vec![])))),
+            "invalid sum tag projection",
+        ),
+    ] {
+        let mut f = fun(int(0));
+        f.blocks.push(block(Terminator::Return(bad)));
+        trapped(run(f, &[], 100), label);
+    }
+    let conflict = Ty::Sum {
+        name: "Reply".into(),
+        variants: vec![("Alt".into(), vec![Ty::I8])],
+    };
+    let mut f = fun(int(0));
+    f.locals = vec![local("one", ty.clone()), local("other", conflict)];
+    trapped(run(f, &[], 100), "inconsistent nominal sum layout");
+    let mut f = fun(int(0));
+    f.locals = vec![local("nested", Ty::Array(Box::new(ty.clone()), 1))];
+    trapped(run(f, &[], 100), "nested enums unsupported");
+    let mut f = fun(sum_value(&ty, 0, vec![]));
+    f.total = true;
+    f.name = "main".into();
+    trapped(
+        execute(&Program { functions: vec![f] }, "main", &[], 100),
+        "aggregate main return unsupported",
+    );
+    trapped(
+        run(
+            fun(e(Ty::U64, E::Cast(Box::new(sum_value(&ty, 0, vec![]))))),
+            &[],
+            100,
+        ),
+        "integer cast type mismatch",
+    );
+    let other = reply_ty("Other");
+    trapped(
+        run(
+            fun(op(
+                Ty::Bool,
+                BinOp::Eq,
+                sum_value(&ty, 0, vec![]),
+                sum_value(&other, 0, vec![]),
+            )),
+            &[],
+            100,
+        ),
+        "equality type mismatch",
+    );
+}
+#[test]
+fn sum_abi_counts_all_inactive_slots_and_hidden_result_word() {
+    let ty = Ty::Sum {
+        name: "Wide".into(),
+        variants: vec![("Empty".into(), vec![]), ("Big".into(), vec![Ty::U8; 15])],
+    };
+    let fixture = |words: usize| {
+        let mut f = typed_sum_identity(&ty);
+        f.params.push(1);
+        f.locals.push(Local {
+            name: "padding".into(),
+            ty: Ty::Array(Box::new(Ty::U8), words),
+            mutable: false,
+        });
+        f
+    };
+    let v = reply_value("Wide", "Empty", vec![]);
+    for (words, valid) in [(15, true), (16, false)] {
+        let args = vec![v.clone(), Value::Array(vec![Value::U8(0); words])];
+        let f = fixture(words);
+        let p = Program { functions: vec![f] };
+        if valid {
+            assert_eq!(
+                execute(&p, "identity", &args, 1000),
+                Outcome::Returned(v.clone())
+            );
+        } else {
+            trapped(
+                execute(&p, "identity", &args, 1000),
+                "call ABI word limit exceeded",
+            );
+        }
+    }
+}

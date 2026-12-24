@@ -55,7 +55,7 @@ impl Builder<'_> {
         if matches!(self.f.locals[id].ty, Ty::Record { .. }) {
             return Err(error(value.span, "record references are not supported"));
         }
-        if matches!(self.f.locals[id].ty, Ty::Enum { .. }) {
+        if matches!(self.f.locals[id].ty, Ty::Enum { .. } | Ty::Sum { .. }) {
             return Err(error(value.span, "enum references are not supported"));
         }
         if exclusive && !self.f.locals[id].mutable {

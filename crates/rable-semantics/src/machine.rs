@@ -25,8 +25,19 @@ enum Data {
     Bool(bool),
     Unit,
     Array(Vec<Data>),
-    Record { ty: Ty, fields: Vec<Data> },
-    Enum { ty: Ty, tag: usize },
+    Record {
+        ty: Ty,
+        fields: Vec<Data>,
+    },
+    Enum {
+        ty: Ty,
+        tag: usize,
+    },
+    Sum {
+        ty: Ty,
+        tag: usize,
+        fields: Vec<Data>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,9 +95,43 @@ fn enum_variants(ty: &Ty) -> Option<(&str, &[String])> {
     }
     Some((name.as_str(), variants.as_slice()))
 }
+type SumLayout = [(String, Vec<Ty>)];
+fn sum_layout(ty: &Ty) -> Option<(&str, &SumLayout, usize)> {
+    let Ty::Sum { name, variants } = ty else {
+        return None;
+    };
+    if name.is_empty() || variants.is_empty() || variants.len() > 16 {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    let mut words = 1usize;
+    for (name, fields) in variants {
+        if name.is_empty() || !names.insert(name) || fields.iter().any(|t| !aggregate_scalar(t)) {
+            return None;
+        }
+        words = words.checked_add(fields.len())?;
+        if words > 16 {
+            return None;
+        }
+    }
+    // A unit-only declaration has a separate scalar Enum representation.
+    if words == 1 {
+        return None;
+    }
+    Some((name.as_str(), variants.as_slice(), words))
+}
+fn sum_payload_types(ty: &Ty, tag: usize) -> Result<&[Ty]> {
+    let Some((_, variants, _)) = sum_layout(ty) else {
+        return trap("invalid sum layout");
+    };
+    variants
+        .get(tag)
+        .map(|(_, types)| types.as_slice())
+        .ok_or_else(|| Stop::Trap("sum variant out of range".into()))
+}
 fn contains_enum(ty: &Ty) -> bool {
     match ty {
-        Ty::Enum { .. } => true,
+        Ty::Enum { .. } | Ty::Sum { .. } => true,
         Ty::Array(elem, _) | Ty::Ref { inner: elem, .. } => contains_enum(elem),
         Ty::Record { fields, .. } => fields.iter().any(|(_, field)| contains_enum(field)),
         _ => false,
@@ -99,6 +144,20 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
         (Data::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == ty => {
             enum_variants(ty).is_some_and(|(_, variants)| *tag < variants.len())
         }
+        (
+            Data::Sum {
+                ty: stored,
+                tag,
+                fields,
+            },
+            Ty::Sum { .. },
+        ) if stored == ty => sum_payload_types(ty, *tag).is_ok_and(|layout| {
+            fields.len() == layout.len()
+                && fields
+                    .iter()
+                    .zip(layout)
+                    .all(|(value, field_ty)| check_sort(value, field_ty, mode))
+        }),
         (Data::Record { ty: stored, fields }, Ty::Record { .. }) if stored == ty => {
             record_fields(ty).is_some_and(|(_, layout)| {
                 fields.len() == layout.len()
@@ -160,6 +219,37 @@ impl Data {
                 Self::Enum {
                     ty: ty.clone(),
                     tag,
+                }
+            }
+            (
+                Value::Sum {
+                    name,
+                    variant,
+                    fields,
+                },
+                Ty::Sum { .. },
+            ) => {
+                let Some((expected, variants, _)) = sum_layout(ty) else {
+                    return trap("invalid sum layout");
+                };
+                if name != expected {
+                    return trap("sum argument type mismatch");
+                }
+                let Some(tag) = variants.iter().position(|(v, _)| v == variant) else {
+                    return trap("unknown sum variant");
+                };
+                let layout = sum_payload_types(ty, tag)?;
+                if fields.len() != layout.len() {
+                    return trap("sum argument payload shape mismatch");
+                }
+                Self::Sum {
+                    ty: ty.clone(),
+                    tag,
+                    fields: fields
+                        .iter()
+                        .zip(layout)
+                        .map(|(value, field_ty)| Self::import(value, field_ty))
+                        .collect::<Result<_>>()?,
                 }
             }
             (Value::Record { name, fields }, Ty::Record { .. }) => {
@@ -236,6 +326,33 @@ impl Data {
                 Value::Enum {
                     name: name.into(),
                     variant: variant.clone(),
+                }
+            }
+            (
+                Self::Sum {
+                    ty: stored,
+                    tag,
+                    fields,
+                },
+                Ty::Sum { .. },
+            ) if stored == *ty => {
+                let Some((name, variants, _)) = sum_layout(ty) else {
+                    return trap("invalid sum layout");
+                };
+                let Some((variant, layout)) = variants.get(tag) else {
+                    return trap("sum variant out of range");
+                };
+                if fields.len() != layout.len() {
+                    return trap("sum result payload shape mismatch");
+                }
+                Value::Sum {
+                    name: name.into(),
+                    variant: variant.clone(),
+                    fields: fields
+                        .into_iter()
+                        .zip(layout)
+                        .map(|(value, field_ty)| value.export(field_ty))
+                        .collect::<Result<_>>()?,
                 }
             }
             (Self::Record { ty: stored, fields }, Ty::Record { .. }) if stored == *ty => {
@@ -325,6 +442,62 @@ impl Frame<'_, '_> {
                     ty: e.ty.clone(),
                     tag: *tag,
                 }
+            }
+            E::SumVariant { variant, fields } => {
+                let layout = sum_payload_types(&e.ty, *variant)?;
+                if fields.len() != layout.len()
+                    || fields.iter().zip(layout).any(|(x, ty)| &x.ty != ty)
+                {
+                    return trap("sum constructor payload type mismatch");
+                }
+                Data::Sum {
+                    ty: e.ty.clone(),
+                    tag: *variant,
+                    fields: fields
+                        .iter()
+                        .map(|x| self.eval(x, mode))
+                        .collect::<Result<_>>()?,
+                }
+            }
+            E::SumTag(base) => {
+                if e.ty != Ty::U64 || sum_layout(&base.ty).is_none() {
+                    return trap("invalid sum tag projection");
+                }
+                let Data::Sum { ty, tag, .. } = self.eval(base, mode)? else {
+                    return trap("invalid sum tag projection");
+                };
+                if ty != base.ty {
+                    return trap("sum tag projection type mismatch");
+                }
+                Data::Int(tag.into())
+            }
+            E::SumField {
+                base,
+                variant,
+                field,
+            } => {
+                let layout = sum_payload_types(&base.ty, *variant)?;
+                let Some(field_ty) = layout.get(*field) else {
+                    return trap("sum payload field index out of range");
+                };
+                if field_ty != &e.ty {
+                    return trap("sum payload field type mismatch");
+                }
+                let Data::Sum { ty, tag, fields } = self.eval(base, mode)? else {
+                    return trap("invalid sum payload projection");
+                };
+                if ty != base.ty {
+                    return trap("sum payload projection type mismatch");
+                }
+                // This guard is intrinsic, not an optional executable check:
+                // even mathematical contracts cannot inspect inactive fields.
+                if tag != *variant {
+                    return trap("sum payload variant mismatch");
+                }
+                fields
+                    .get(*field)
+                    .cloned()
+                    .ok_or_else(|| Stop::Trap("sum payload field index out of range".into()))?
             }
             E::Record(xs) => {
                 let Some((_, layout)) = record_fields(&e.ty) else {
@@ -571,12 +744,13 @@ fn argument_words(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Array(elem, n) if aggregate_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
         Ty::Record { .. } => record_fields(ty).map(|(_, fields)| fields.len()),
+        Ty::Sum { .. } => sum_layout(ty).map(|(_, _, words)| words),
         _ => None,
     }
 }
 
 fn aggregate_result(ty: &Ty) -> bool {
-    matches!(ty, Ty::Array(..) | Ty::Record { .. })
+    matches!(ty, Ty::Array(..) | Ty::Record { .. } | Ty::Sum { .. })
 }
 fn called_result(ty: &Ty) -> bool {
     call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
@@ -658,12 +832,19 @@ fn register_nominal_type<'a>(ty: &'a Ty, nominals: &mut BTreeMap<&'a str, &'a Ty
                 .ok_or_else(|| Stop::Trap("invalid enum layout".into()))?
                 .0
         }
+        Ty::Sum { .. } => {
+            sum_layout(ty)
+                .ok_or_else(|| Stop::Trap("invalid sum layout".into()))?
+                .0
+        }
         _ if contains_record(ty) => return trap("arrays of records unsupported"),
         _ if contains_enum(ty) => return trap("nested enums unsupported"),
         _ => return Ok(()),
     };
     if nominals.insert(name, ty).is_some_and(|old| old != ty) {
-        return trap(if matches!(ty, Ty::Enum { .. }) {
+        return trap(if matches!(ty, Ty::Sum { .. }) {
+            "inconsistent nominal sum layout"
+        } else if matches!(ty, Ty::Enum { .. }) {
             "inconsistent nominal enum layout"
         } else {
             "inconsistent nominal record layout"
@@ -707,6 +888,35 @@ fn scan_nominal_annotations<'a>(
                 if *tag >= variants.len() {
                     return trap("enum variant out of range");
                 }
+            }
+            E::SumVariant { variant, fields } => {
+                let layout = sum_payload_types(&expr.ty, *variant)?;
+                if fields.len() != layout.len()
+                    || fields.iter().zip(layout).any(|(x, ty)| &x.ty != ty)
+                {
+                    return trap("sum constructor payload type mismatch");
+                }
+                work.extend(fields);
+            }
+            E::SumTag(base) => {
+                if expr.ty != Ty::U64 || sum_layout(&base.ty).is_none() {
+                    return trap("invalid sum tag projection");
+                }
+                work.push(base);
+            }
+            E::SumField {
+                base,
+                variant,
+                field,
+            } => {
+                let layout = sum_payload_types(&base.ty, *variant)?;
+                let Some(field_ty) = layout.get(*field) else {
+                    return trap("sum payload field index out of range");
+                };
+                if field_ty != &expr.ty {
+                    return trap("sum payload field type mismatch");
+                }
+                work.push(base);
             }
             E::Binary(_, a, b) | E::Index(a, b) => {
                 work.push(a);

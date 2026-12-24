@@ -69,7 +69,7 @@ allocates a second array nor needs backend pointer tracking. First-class refs,
 ref return/parameters, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Unsized types, payload enums, generics and recursion are
+lowerer. Unsized types, generics and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
@@ -153,7 +153,7 @@ through `old(param)`. Uninitialized aggregate construction is impossible.
 Aggregate main results, non-total aggregate helpers, unsupported layouts,
 and mutable helper parameters reject at lowering.
 
-## Nominal unit enums and exhaustive matches
+## Nominal enumerations and exhaustive matches
 
 Non-generic enums declare 1..16 distinct named unit variants, with a unique
 nominal name shared across structs, enums and function declarations. A
@@ -162,7 +162,7 @@ no integer-to-enum cast or raw tag access exists. Only same-type `==` and
 `!=` are admitted. Values can be copied, returned by helpers and compared
 in contracts (including `old(param)` and `result`). The process entrypoint
 cannot return an enum. Enums occupy one scalar ABI word; nested enum fields,
-arrays of enums, references, payloads, and enum quantification are rejected.
+arrays of enums, references, nested aggregates, and enum quantification are rejected.
 
 A match requires exactly one arm for every variant. The scrutinee is
 evaluated once and materialized into an immutable temporary. Arms are tested
@@ -171,3 +171,29 @@ The unmatched false path is an explicit trapping Unreachable terminator,
 which the verifier must establish impossible.
 Each arm has its own source scope; only live exits reach the shared
 continuation. No unmatched/wildcard fallback or implicit tag coercion exists.
+
+## Flat scalar payload sums
+
+An enum with nonempty scalar payloads is a distinct nominal `Ty::Sum`, not
+a unit enum. There are 1..16 variants and at most 15 total integer/bool payload
+slots, including across alternative variants. The private ABI stores the tag
+and slots in declaration order; inactive slots have canonical zero/false
+representation in later layers. Explicit `R::V(x, y)` constructors evaluate
+the active payload arguments left to right with exact declared types, while
+a unit variant of the same sum uses bare `R::Empty`. Contract constructors
+are pure terms. Same-type sum equality and inequality are supported; no
+integer coercion or nested payload layout exists.
+
+`is_variant(value, R::V)` lowers to an exact tag comparison. A
+`payload(value, R::V, 0)` read is typed but partial, represented by
+`SumField`. The verifier and interpreter enforce active-tag definedness, and
+native lowering retains a tag trap. MIR never supplies an unchecked default
+payload value for the wrong tag.
+
+An exhaustive sum match binds exactly the declared payload fields into fresh,
+immutable locals in that arm only. They are projected after its tag branch
+and cannot escape lexical scope. Sum calls use initialized by-value argument
+copies, and sum-return helpers must be total and non-main. Their hidden
+result word contributes to the same 32-word ABI limit as fixed aggregate
+results. No heap, raw pointers, record fields/arrays of sums or reference
+borrowing of sums is admitted.

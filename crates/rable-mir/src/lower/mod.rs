@@ -28,6 +28,9 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let mut functions = Vec::new();
     let mut declarations = BTreeMap::new();
     for f in &program.functions {
+        if matches!(f.name.as_str(), "is_variant" | "payload") {
+            errors.push(error(f.span, "reserved variant accessor name"));
+        }
         if declarations.insert(f.name.as_str(), f).is_some() {
             errors.push(error(f.span, format!("duplicate function '{}'", f.name)));
         }
@@ -84,7 +87,7 @@ fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {
             if matches!(elem, Ty::Record { .. }) {
                 return Err(error(span, "arrays of records are not supported"));
             }
-            if matches!(elem, Ty::Enum { .. }) {
+            if matches!(elem, Ty::Enum { .. } | Ty::Sum { .. }) {
                 return Err(error(span, "arrays of enums are not supported"));
             }
             Ty::Array(Box::new(elem), *n)
@@ -204,7 +207,7 @@ impl<'a> Builder<'a> {
         if src.name == "main" && matches!(ret, Ty::Enum { .. }) {
             return Err(error(src.span, "process entrypoint cannot return an enum"));
         }
-        if matches!(ret, Ty::Record { .. } | Ty::Array(..)) {
+        if matches!(ret, Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. }) {
             if src.name == "main" {
                 return Err(error(
                     src.span,
@@ -220,7 +223,7 @@ impl<'a> Builder<'a> {
             if calls::result_type(&src.ret, nominals).is_none() {
                 return Err(error(
                     src.span,
-                    "aggregate result must be a flat record or one-dimensional scalar array of length <= 16",
+                    "aggregate result must be a flat record or sum, or one-dimensional scalar array of length <= 16",
                 ));
             }
             // Validate the entire signature even when no source call site
@@ -249,8 +252,11 @@ impl<'a> Builder<'a> {
         };
         for p in &src.params {
             let t = ty(&p.ty, p.span, nominals)?;
-            if p.mutable && matches!(t, Ty::Record { .. }) {
-                return Err(error(p.span, "record parameters must be immutable"));
+            if p.mutable && matches!(t, Ty::Record { .. } | Ty::Sum { .. }) {
+                return Err(error(
+                    p.span,
+                    "record parameters must be immutable; sum parameters must also be immutable",
+                ));
             }
             let id = b.declare(&p.name, t, p.mutable, p.span)?;
             b.f.params.push(id);

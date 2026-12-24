@@ -43,7 +43,8 @@ struct Engine<'a, 'g, 't> {
     admitted: &'g BTreeSet<&'a str>,
     f: &'a Function,
     decls: Vec<(String, Ty)>,
-    inputs: Vec<(String, String, Ty)>,
+    canonical_sums: Vec<String>,
+    inputs: Vec<(String, String)>,
     old: Vec<Option<Term>>,
     findings: Vec<Finding>,
     seen_checks: BTreeSet<CheckId>,
@@ -61,6 +62,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         Ty::Bool | Ty::Unit => Some(1),
         t if integer(t) => Some(1),
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
+        Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
         Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
@@ -80,6 +82,7 @@ pub(super) fn function<'a>(
         admitted,
         f,
         decls: vec![],
+        canonical_sums: vec![],
         inputs: vec![],
         old: vec![],
         findings: vec![],
@@ -120,11 +123,42 @@ impl Engine<'_, '_, '_> {
                 let name = format!("v{}", self.decls.len());
                 self.decls.push((name.clone(), ty.clone()));
                 if let Some(label) = input {
-                    self.inputs.push((label, name.clone(), ty.clone()));
+                    self.inputs.push((label, name.clone()));
                 }
                 Ok(Term::a(ty.clone(), name))
             }
             Ty::Unit => Ok(default_term(ty)?),
+            Ty::Sum { .. } => {
+                let variants =
+                    crate::calls::sum_variants(ty).ok_or("invalid sum symbolic layout")?;
+                let tag = self.fresh(&Ty::U64, input.clone())?;
+                let name = tag.atom()?.to_owned();
+                self.canonical_sums
+                    .push(format!("(< {name} {})", variants.len()));
+                let mut slots = vec![];
+                for (i, (variant, fields)) in variants.iter().enumerate() {
+                    for (field, ty) in fields.iter().enumerate() {
+                        let value = self
+                            .fresh(ty, input.as_ref().map(|s| format!("{s}.{variant}.{field}")))?;
+                        let default = default_term(ty)?;
+                        // Inactive fields are exactly the canonical scalar
+                        // default, not arbitrary ghost payload values.
+                        self.canonical_sums.push(format!(
+                            "(or (= {name} {i}) (= {} {}))",
+                            value.atom()?,
+                            default.atom()?
+                        ));
+                        slots.push(value);
+                    }
+                }
+                Ok(Term {
+                    ty: ty.clone(),
+                    repr: Repr::Sum {
+                        tag: Box::new(tag),
+                        slots,
+                    },
+                })
+            }
             Ty::Record { .. } => {
                 let fields =
                     crate::calls::record_fields(ty).ok_or("invalid record symbolic layout")?;
@@ -171,6 +205,12 @@ impl Engine<'_, '_, '_> {
                 smt += &format!("(assert {})\n", enum_range(t, v)?);
             }
         }
+        for a in &self.canonical_sums {
+            if smt.len() + a.len() > MAX_QUERY {
+                return Err("SMT query size limit".into());
+            }
+            smt += &format!("(assert {a})\n");
+        }
         for a in &s.assumptions {
             if smt.len() + a.len() > MAX_QUERY {
                 return Err("SMT query size limit".into());
@@ -182,7 +222,7 @@ impl Engine<'_, '_, '_> {
         }
         smt += &format!("(assert {extra})\n(check-sat)\n");
         let vars = if model {
-            self.inputs.iter().map(|(_, v, _)| v.clone()).collect()
+            self.inputs.iter().map(|(_, v)| v.clone()).collect()
         } else {
             vec![]
         };
@@ -238,7 +278,7 @@ impl Engine<'_, '_, '_> {
             Answer::Unknown(msg) => Err(format!("{why}: {msg}").into()),
             Answer::Sat(values) => {
                 let mut example = Vec::new();
-                for (n, v, _) in &self.inputs {
+                for (n, v) in &self.inputs {
                     let val = values.get(v).ok_or("incomplete input model")?;
                     example.push((n.clone(), val.clone()));
                 }
@@ -258,20 +298,11 @@ impl Engine<'_, '_, '_> {
                     };
                     return Err(format!("{why}: {reason}").into());
                 }
-                // Replay consumes canonical numeric tags. Only after a
-                // concrete successful replay convert those exact tags to
-                // user-readable nominal variant names.
-                for ((_, value), (_, _, ty)) in example.iter_mut().zip(&self.inputs) {
-                    if crate::calls::enum_type(ty) {
-                        let tag = value
-                            .parse::<usize>()
-                            .map_err(|_| "invalid enum input model tag")?;
-                        let variant = crate::calls::enum_variants(ty)
-                            .and_then(|v| v.get(tag))
-                            .ok_or("enum input model tag out of range")?;
-                        *value = variant.clone();
-                    }
-                }
+                // Raw tags and inactive fields exist only in the solver
+                // witness. After independently replaying the complete value,
+                // present nominal variant names and only active payloads.
+                let example = crate::replay::display(self.f, &example)
+                    .ok_or("cannot format canonical input model")?;
                 Err(Failure {
                     reason: why.to_owned(),
                     verdict: Verdict::Refuted,

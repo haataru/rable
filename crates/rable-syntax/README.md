@@ -16,7 +16,7 @@ function      = { "#", "[", ("total" | "verified"), "]" },
                 { fn-clause }, block ;
 generics      = "<", nonempty-list(ident), ">" ;
 param         = ["mut"], ident, ":", type ;
-field         = ident, ":", type ;
+field         = field-ident, ":", type ;
 struct-decl   = "struct", ident, [generics], "{", list(field), "}" ;
 enum-decl     = "enum", ident, [generics], "{", list(variant), "}" ;
 variant       = ident, ["(", nonempty-list(type), ")"] ;
@@ -35,7 +35,7 @@ stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
               | "match", expr, "{", list(match-arm), "}"
               | expr, ["=", expr], ";" ;
 if-stmt       = "if", expr, block, ["else", (block | if-stmt)] ;
-match-arm     = ident, "::", ident, "=>", block ;
+match-arm     = ident, "::", ident, ["(", nonempty-list(ident), ")"], "=>", block ;
 expr          = disjunction ;
 disjunction   = conjunction, {"||", conjunction} ;
 conjunction   = equality, {"&&", equality} ;
@@ -44,16 +44,19 @@ relation      = sum, {("<" | "<=" | ">" | ">="), sum} ;
 sum           = product, {("+" | "-"), product} ;
 product       = prefix, {("*" | "/" | "%"), prefix} ;
 prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
-postfix       = atom, { "[", expr, "]" | ".", ident | ".", "len", "(", ")" } ;
+postfix       = atom, { "[", expr, "]" | ".", field-ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
               | ident, "::", ident
+              | "is_variant", "(", expr, ",", ident, "::", ident, ")"
+              | "payload", "(", expr, ",", ident, "::", ident, ",", nat, ")"
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
               | "cast", "::", "<", type, ">", "(", expr, ")"
               | "new", ident, "{", list(record-field), "}"
               | ("forall" | "exists"), ident, ":", type,
                 "in", expr, "..", expr, braced-expr ;
-record-field  = ident, ":", expr ;
+record-field  = field-ident, ":", expr ;
+field-ident   = ident | "payload" | "is_variant" ;
 nonempty-list(X) = X, { ",", X }, [","] ;
 list(X)          = [nonempty-list(X)] ;
 ~~~
@@ -78,7 +81,9 @@ list(X)          = [nonempty-list(X)] ;
   `result` have their own AST forms rather than being user-defined calls.
   `len(x)` and `x.len()` produce the same AST kind. A qualified expression
   with call arguments is a call (`Vec::at(xs, i)`); an exactly two-component
-  path without parentheses is a unit enum constructor (`State::Ready`). Other
+  path without parentheses is a unit enum constructor (`State::Ready`). A
+  qualified payload constructor such as `Maybe::Some(1)` shares the qualified
+  call AST and is resolved by nominal type checking. Other
   method-call sugar and bare longer paths are not supported.
 - `cast::<i32>(expr)` is an explicit checked conversion, not a generic function
   call or a syntactic type annotation. It binds as an atom, can be nested,
@@ -128,13 +133,25 @@ list(X)          = [nonempty-list(X)] ;
 - Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
   written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.
   Match arms use qualified variant names, an explicit `=>` and a block;
-  trailing commas are optional. Wildcards and payload patterns are not part
-  of the grammar. Empty, duplicate or wrong-nominal arms are structurally
-  representable but rejected by exhaustive match checking downstream.
+  trailing commas are optional. Flat scalar payload-bearing sums use
+  `enum Maybe { None, Some(i64) }`, constructors `Maybe::Some(x)` and
+  payload-binding arms `Maybe::Some(value) => { ... }`. Parenthesized
+  patterns require a nonempty list of identifiers, and wildcards (`_`),
+  literal patterns, nested patterns and empty parentheses are rejected.
+  Empty, duplicate or wrong-nominal arms and invalid binding counts/names
+  are structurally representable but rejected downstream.
   Unit variants are declared without parentheses; an empty payload such as
   `Idle()` is rejected rather than silently treated as a unit variant.
-  Nonempty payload-bearing enum declarations still parse but are unsupported by MIR,
-  as are enum arithmetic, integer conversions and nested enum fields.
+  The reserved forms `is_variant(value, Maybe::Some)` and
+  `payload(value, Maybe::Some, 0)` have explicit AST nodes, not function
+  calls. Both keywords remain contextual identifiers in record field
+  declarations, initializers and projections (e.g. `p.payload`), preserving
+  existing records without allowing function names or ordinary bindings to
+  shadow the accessor forms. Payload index syntax requires one nonnegative decimal integer
+  literal representable as a host `usize`; MIR checks the index against
+  the particular variant's declared arity. Payload access also requires
+  a matching active tag, including in specifications. Nested sums/payload
+  aggregates, enum arithmetic and integer conversions remain unsupported.
 - MIR supports lexical, immutable, nonescaping loan bindings
   `let r = &local;` and `let r = &mut local;` (optionally with an explicit
   reference type), followed by an admissible dereference `*r` or exclusive

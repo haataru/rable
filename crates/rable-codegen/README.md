@@ -27,6 +27,15 @@ integer casts/arithmetic, arrays and record fields do not accept enums.
 The backend validates consistent nominal declarations in all MIR occurrences,
 including constructors and contracts in unreachable blocks.
 
+Payload-bearing nominal sums use a fixed aggregate layout: one canonical
+tag word and all variants' scalar payload slots in declaration order. Inactive
+slots are explicitly initialized to zero, including on whole sum replacement.
+There are 1–16 distinct variants and at most 15 total payload cells. Matching
+lowers to tag tests, and **every native payload projection emits an explicit
+active-tag guard** before the payload access; there is no proof-elision claim
+for this guard. Exact nominal sum equality compares all canonical words.
+Sums pass by value and may return via the same hidden-pointer aggregate ABI.
+
 Helpers may also return these fixed aggregates. The caller allocates separate
 aligned scratch storage for each aggregate call site, passes its address as a
 hidden first word (counting toward 32), then the flattened source arguments.

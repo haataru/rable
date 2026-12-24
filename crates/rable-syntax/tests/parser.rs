@@ -1055,11 +1055,15 @@ fn match_scrutinee_braces_and_nested_match_statements() {
 }
 
 #[test]
-fn match_grammar_rejects_wildcards_payload_patterns_and_missing_punctuation() {
+fn match_grammar_rejects_wildcards_literal_patterns_and_missing_punctuation() {
     for (text, token, message) in [
         ("match s {_ => {}}", "=>", "expected `::`"),
         ("match s {Idle => {}}", "=>", "expected `::`"),
-        ("match s {State::Idle(x)=>{}}", "(", "expected `=>`"),
+        (
+            "match s {State::Idle(1)=>{}}",
+            "1",
+            "expected an identifier",
+        ),
         ("match s {State::Idle = > {}}", "=", "expected `=>`"),
         ("match s {State::Idle -> {}}", "->", "expected `=>`"),
         ("match s {State::Idle => 1}", "1", "expected `{`"),
@@ -1091,7 +1095,7 @@ fn match_grammar_rejects_wildcards_payload_patterns_and_missing_punctuation() {
 }
 
 #[test]
-fn unsupported_payloads_and_exhaustiveness_are_semantic_not_syntactic() {
+fn duplicate_variants_and_exhaustiveness_are_semantic_not_syntactic() {
     let source = "enum State{Idle,Payload(i64),Duplicate,Duplicate} fn f(s:State) { match s {} match s {State::Idle=>{}, State::Idle=>{}, Other::Foreign=>{},} }";
     let p = parse(source).unwrap();
     assert_eq!(p.enums[0].variants[1], ("Payload".into(), vec![Type::I64]));
@@ -1143,6 +1147,275 @@ fn empty_parenthesized_enum_payload_is_not_silently_admitted_as_unit() {
     assert!(parse("enum State { Idle }").is_ok());
     let p = parse("enum State { Payload(()) }").unwrap();
     // An explicitly unit-valued payload is still a nonempty payload and
-    // remains distinct from the unit enum variant.
+    // remains distinct from the unit enum variant; MIR disallows this type.
     assert_eq!(p.enums[0].variants[0].1, vec![Type::Unit]);
+}
+
+#[test]
+fn payload_sum_constructor_and_match_bindings_preserve_declaration_and_source_order() {
+    let source = "enum Reply {Fail(u8),Ok(i64,bool),Empty} #[total] fn reply(x:Reply)->i64 {match x {Reply::Fail(code)=>{return cast::<i64>(code);}, Reply::Ok(value, accepted,)=>{if accepted {return value;} return 0;}, Reply::Empty=>{return 0;},}} fn main()->i64 {return reply(Reply::Ok(5,true));}";
+    let p = parse(source).unwrap();
+    assert_eq!(
+        p.enums[0].variants,
+        vec![
+            ("Fail".into(), vec![Type::U8]),
+            ("Ok".into(), vec![Type::I64, Type::Bool]),
+            ("Empty".into(), vec![]),
+        ]
+    );
+    let arm_owner = &p.functions[0];
+    let StmtKind::Match { scrutinee, arms } = &arm_owner.body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(scrutinee.kind,ExprKind::Var(ref n) if n=="x"));
+    assert_eq!(arms[0].bindings, ["code"]);
+    assert_eq!(arms[1].bindings, ["value", "accepted"]);
+    assert!(arms[2].bindings.is_empty());
+    assert_eq!(
+        &source[arms[1].span.start..arms[1].span.end],
+        "Reply::Ok(value, accepted,)=>{if accepted {return value;} return 0;}"
+    );
+    let StmtKind::Return(Some(e)) = &p.functions[1].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Call(name, args) = &e.kind else {
+        panic!()
+    };
+    assert_eq!(name, "reply");
+    assert!(
+        matches!(&args[0].kind,ExprKind::Call(n,a) if n=="Reply::Ok" && a.len()==2 && a[0].kind==ExprKind::Int(5) && a[1].kind==ExprKind::Bool(true))
+    );
+    assert_eq!(
+        &source[args[0].span.start..args[0].span.end],
+        "Reply::Ok(5,true)"
+    );
+}
+
+#[test]
+fn variant_predicate_and_payload_contract_access_have_distinct_ast_and_spans() {
+    let source = "enum Maybe {None, Some(i64)} fn wrap(x:i64)->Maybe ensures {is_variant(result, Maybe::Some) && payload(result, Maybe::Some, 0) == old(x)} {return Maybe::Some(x);}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let ExprKind::Binary(BinOp::And, left, right) = &f.ensures[0].kind else {
+        panic!()
+    };
+    let ExprKind::IsVariant {
+        value,
+        enum_name,
+        variant,
+    } = &left.kind
+    else {
+        panic!()
+    };
+    assert_eq!(value.kind, ExprKind::Result);
+    assert_eq!(enum_name, "Maybe");
+    assert_eq!(variant, "Some");
+    assert_eq!(
+        &source[left.span.start..left.span.end],
+        "is_variant(result, Maybe::Some)"
+    );
+    let ExprKind::Binary(BinOp::Eq, left, right) = &right.kind else {
+        panic!()
+    };
+    let ExprKind::Payload {
+        value,
+        enum_name,
+        variant,
+        index,
+    } = &left.kind
+    else {
+        panic!()
+    };
+    assert_eq!(value.kind, ExprKind::Result);
+    assert_eq!(enum_name, "Maybe");
+    assert_eq!(variant, "Some");
+    assert_eq!(*index, 0);
+    assert_eq!(
+        &source[left.span.start..left.span.end],
+        "payload(result, Maybe::Some, 0)"
+    );
+    assert!(matches!(right.kind, ExprKind::Old(_)));
+    assert!(
+        matches!(&f.body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Call(n,_),..})) if n=="Maybe::Some")
+    );
+}
+
+#[test]
+fn payload_access_and_predicate_nesting_precedence_and_exact_integer_index() {
+    let e = ret(
+        "!is_variant(Maybe::Some(payload(p, Maybe::Some, 1) + 1), Maybe::None) || payload(old(p), Maybe::Some, 2) > 0",
+    );
+    let ExprKind::Binary(BinOp::Or, left, right) = e.kind else {
+        panic!()
+    };
+    let ExprKind::Unary(UnOp::Not, tag) = left.kind else {
+        panic!()
+    };
+    let ExprKind::IsVariant {
+        value,
+        enum_name,
+        variant,
+    } = tag.kind
+    else {
+        panic!()
+    };
+    assert_eq!(enum_name, "Maybe");
+    assert_eq!(variant, "None");
+    let ExprKind::Call(n, args) = value.kind else {
+        panic!()
+    };
+    assert_eq!(n, "Maybe::Some");
+    assert!(
+        matches!(&args[0].kind,ExprKind::Binary(BinOp::Add,left,_) if matches!(&left.kind,ExprKind::Payload{index:1,..}))
+    );
+    let ExprKind::Binary(BinOp::Gt, payload, _) = right.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(payload.kind,ExprKind::Payload{value,index:2,..} if matches!(value.kind,ExprKind::Old(_)))
+    );
+    // Actual range is checked against the selected variant's layout by MIR.
+    let max = usize::MAX;
+    let e = ret(&format!("payload(s,E::V,{max})"));
+    assert!(matches!(e.kind,ExprKind::Payload{index,..} if index==max));
+}
+
+#[test]
+fn malformed_payload_patterns_and_accessors_report_exact_offending_tokens() {
+    for (text, token, message) in [
+        (
+            "match s {E::V()=>{}}",
+            ")",
+            "empty match payload pattern; omit parentheses for a unit variant",
+        ),
+        (
+            "match s {E::V(_)=>{}}",
+            "_",
+            "wildcards are not supported in payload patterns",
+        ),
+        ("match s {E::V(1)=>{}}", "1", "expected an identifier"),
+        ("match s {E::V(E::W)=>{}}", "::", "expected `,`"),
+        ("match s {E::V(x y)=>{}}", "y", "expected `,`"),
+        (
+            "return payload(x, E::V, -1);",
+            "-",
+            "payload index must be a nonnegative integer literal",
+        ),
+        (
+            "return payload(x, E::V, i);",
+            "i",
+            "payload index must be a nonnegative integer literal",
+        ),
+        (
+            "return payload(x, E::V, true);",
+            "true",
+            "payload index must be a nonnegative integer literal",
+        ),
+        (
+            "return payload(x, E::V, 9999999999999999999999999999999999);",
+            "9999999999999999999999999999999999",
+            "payload index too large",
+        ),
+        ("return payload(x, E::V, 1+2);", "+", "expected `)`"),
+        ("return payload(x, E::V, 0,);", ",", "expected `)`"),
+        ("return payload(x, E::V);", ")", "expected `,`"),
+        ("return payload(x, V, 0);", ",", "expected `::`"),
+        ("return payload(x, E::V::W, 0);", "::", "expected `,`"),
+        ("return is_variant(x, E::V());", "(", "expected `)`"),
+        ("return is_variant(x, E::V,);", ",", "expected `)`"),
+        ("return is_variant(x);", ")", "expected `,`"),
+        ("return is_variant(x, E::);", ")", "expected an identifier"),
+    ] {
+        let source = format!("fn f() {{{text}}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+}
+
+#[test]
+fn sum_accessors_are_reserved_and_duplicate_payload_bindings_are_semantic_errors() {
+    for name in ["payload", "is_variant"] {
+        for source in [
+            format!("fn {name}() {{}}"),
+            format!("fn f({name}:i64) {{}}"),
+            format!("fn f<{name}>() {{}}"),
+            format!("enum E {{{name}}}"),
+            format!("fn f() {{let {name}=0;}}"),
+            format!("fn f() {{match e {{E::V({name})=>{{}}}}}}"),
+        ] {
+            let err = parse(&source).expect_err(&source).remove(0);
+            assert_eq!(&source[err.span.start..err.span.end], name);
+        }
+        let source = format!("fn {name}_helper() {{return {name}_local;}}");
+        assert!(parse(&source).is_ok());
+    }
+    // Duplicate names and wrong payload arity survive syntax for accurate MIR
+    // diagnostics instead of being silently dropped or deduplicated.
+    let f = parse("fn f(){match s {E::V(x,x)=>{}, E::Unit(y)=>{}}}")
+        .unwrap()
+        .functions
+        .remove(0);
+    let StmtKind::Match { arms, .. } = &f.body[0].kind else {
+        panic!()
+    };
+    assert_eq!(arms[0].bindings, ["x", "x"]);
+    assert_eq!(arms[1].bindings, ["y"]);
+}
+
+#[test]
+fn sum_accessor_names_remain_contextual_record_fields_for_source_compatibility() {
+    let source = "struct Legacy {payload:i64,is_variant:bool} fn f(p:Legacy)->i64 {let q=new Legacy {is_variant:p.is_variant,payload:p.payload}; if q.is_variant {return q.payload;} return 0;}";
+    let p = parse(source).unwrap();
+    let fields = &p.structs[0].fields;
+    assert_eq!(
+        fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["payload", "is_variant"]
+    );
+    let StmtKind::Let { value, .. } = &p.functions[0].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Record { fields, .. } = &value.kind else {
+        panic!()
+    };
+    assert_eq!(
+        fields
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["is_variant", "payload"]
+    );
+    assert!(matches!(&fields[0].1.kind,ExprKind::Field(_,name) if name=="is_variant"));
+    assert!(matches!(&fields[1].1.kind,ExprKind::Field(_,name) if name=="payload"));
+    let StmtKind::If {
+        condition,
+        then_body,
+        ..
+    } = &p.functions[0].body[1].kind
+    else {
+        panic!()
+    };
+    assert!(matches!(&condition.kind,ExprKind::Field(_,name) if name=="is_variant"));
+    let StmtKind::Return(Some(e)) = &then_body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&e.kind,ExprKind::Field(_,name) if name=="payload"));
+    assert_eq!(&source[e.span.start..e.span.end], "q.payload");
+
+    assert!(matches!(
+        ret("payload(x,E::V,0)").kind,
+        ExprKind::Payload { .. }
+    ));
+    assert!(matches!(
+        ret("is_variant(x,E::V)").kind,
+        ExprKind::IsVariant { .. }
+    ));
+    for source in [
+        "fn payload() {}",
+        "fn is_variant() {}",
+        "fn f(payload:i64) {}",
+        "fn f(){return p.payload();}",
+        "fn f(){return p.is_variant();}",
+    ] {
+        assert!(parse(source).is_err(), "{source}");
+    }
 }
