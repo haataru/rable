@@ -284,3 +284,10 @@ rable build-object examples/exclusive-refs/freestanding/entry.rb --entry boot_va
 Duplicate shared reference arguments are allowed, but a mutable argument cannot alias any other shared/exclusive argument to the same owner. Reference reservations apply throughout argument evaluation and nested calls. Scalars and aggregate values are snapshotted at their source argument evaluation before later mutating calls, which preserves evaluation order in compiled code and verification. Writes through shared references, reborrow/escape, invalid shapes, immutable owners, incompatible or aliased reference arguments and invalid index operations are rejected.
 
 Refuted effect postconditions report concrete entry referent values such as `r[0]=7`. A stale post-state or an insufficient frame contract cannot be used to admit code. The exclusive ABI uses a caller-owned internal pointer, not an external input interface. It does not authorize raw pointer arithmetic or concurrent mutation.
+
+
+A verified total internal procedure may declare `-> ()` or omit its return type; `set(&mut data, 42);` executes a unit-valued call as a statement. Normal completion and bare `return;` are both supported. Write effects and old/new referent contracts are checked exactly as for scalar-returning helpers. Unit does not become an ABI argument type.
+
+```sh
+rable validate examples/exclusive-refs/unit_procedure.rb
+```
