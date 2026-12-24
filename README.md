@@ -203,7 +203,7 @@ The [cast fixtures](examples/casts) include signed widening, signed and unsigned
 
 ### Nominal scalar records
 
-For bounded owned records containing other named records, see the [nested storage metadata state](docs/nested-record-storage.md), including exact by-value snapshots and a checked scalar C entry. The [mutable state extension](docs/owned-record-field-state.md) adds direct typed nested field/subrecord assignment on mutable initialized locals and a bounded exact-frame update loop.
+For bounded owned records containing other named records, see the [nested storage metadata state](docs/nested-record-storage.md), including exact by-value snapshots and a checked scalar C entry. The [mutable state extension](docs/owned-record-field-state.md) adds direct typed nested field/subrecord assignment on mutable initialized locals and a bounded exact-frame update loop. The [owned circular queue](docs/owned-queue-artifact.md) uses bounded scalar-array fields and verified dynamic indexed updates for real FIFO transitions.
 
 Define concrete record types with named, typed scalar fields. Records have nominal identity: two distinct struct names cannot be interchanged just because their fields have the same types.
 

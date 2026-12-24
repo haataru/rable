@@ -52,7 +52,7 @@ statements, not expressions.
 
 This milestone is bounded direct mutable owned record fields. It does not
 introduce arbitrary pointers, record references, partial/uninitialized records,
-dynamic field paths or arrays inside records. Existing ownership, exact
+arbitrary dynamic field names. The later [owned queue](owned-queue-artifact.md) adds bounded scalar-array fields and typed indexed places; this original artifact remains record-only. Existing ownership, exact
 nominal identity, source order and proof admission remain mandatory. No
 complete allocator, external memory ABI or universal proof of machine
 translation is implied.
