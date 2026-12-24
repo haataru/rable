@@ -5,6 +5,7 @@
 //! not names. Quantifier binders and compiler temporaries have fresh IDs too.
 //! This is a CFG with mutable locations; it is deliberately not labelled SSA.
 //! See this crate's README for the implemented subset and exact semantics.
+pub mod ownership;
 pub use rable_syntax::{BinOp, Diagnostic, Span, UnOp};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {
