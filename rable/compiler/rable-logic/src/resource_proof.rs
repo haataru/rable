@@ -573,7 +573,7 @@ fn execute_op(
         O::At { owner, index, dest } => {
             let id = s.resource(f, *owner, false)?;
             let index = s.scalar(*index)?;
-            let (v, guard) = s.buffer(id)?.at(&index)?;
+            let (v, guard) = s.buffer(id)?.at(&index, &mut c.work)?;
             c.prove(s, &guard, &format!("{site}: initialized resource index"))?;
             let v = c.compact(s, v)?;
             s.write_scalar(f, *dest, v)?;

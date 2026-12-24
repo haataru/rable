@@ -225,9 +225,12 @@ impl Buffer {
             self.len.text, self.len.text, self.cap.text, self.cap.text
         ))
     }
-    pub fn at(&self, index: &Scalar) -> Result<(Scalar, String), String> {
+    pub fn at(&self, index: &Scalar, work: &mut usize) -> Result<(Scalar, String), String> {
         index.check(T::U64)?;
-        self.invariant()?;
+        self.len.check(T::U64)?;
+        if self.bytes.len() != PREFIX_CELLS {
+            return Err("invalid resource prefix representation".into());
+        }
         // A selected inactive cell is not observable. The caller must
         // establish the initialized-prefix bound independently.
         let guard = format!(
@@ -235,13 +238,16 @@ impl Buffer {
             index.text, index.text, self.len.text
         );
         if let Ok(i) = index.text.parse::<usize>() {
-            return Ok((
-                self.bytes.get(i).cloned().unwrap_or_else(|| Scalar::u8(0)),
-                guard,
-            ));
+            // A literal selects exactly one cell, not a 64-way symbolic term.
+            charge(work, 1)?;
+            let v = self.bytes.get(i).cloned().unwrap_or_else(|| Scalar::u8(0));
+            v.check(T::U8)?;
+            return Ok((v, guard));
         }
         let mut out = String::new();
         for (i, b) in self.bytes.iter().enumerate() {
+            charge(work, 1)?;
+            b.check(T::U8)?;
             if out
                 .len()
                 .checked_add(index.text.len() + b.text.len() + 32)
@@ -353,9 +359,8 @@ pub(super) fn evaluate(
             K::At { owner, index } => {
                 let x = walk(env, index, binders, work, depth + 1)?;
                 guards.extend(x.guards);
-                let (v, g) = env.snapshot(owner)?.at(&x.value)?;
+                let (v, g) = env.snapshot(owner)?.at(&x.value, work)?;
                 guards.push(g);
-                charge(work, PREFIX_CELLS)?;
                 v
             }
             K::Binary { op, left, right } => {
@@ -431,4 +436,42 @@ pub(super) fn evaluate(
         Ok(Evaluated { value, guards })
     }
     walk(env, expr, &mut BTreeMap::new(), work, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_projection_has_exact_guard_and_constant_work() {
+        let mut b = Buffer::empty();
+        b.len = Scalar::u64(1);
+        b.cap = Scalar::u64(2);
+        b.bytes[0] = Scalar::u8(11);
+        b.bytes[1] = Scalar::u8(22);
+        let mut work = 1;
+        let (value, guard) = b.at(&Scalar::u64(0), &mut work).unwrap();
+        assert_eq!(value, Scalar::u8(11));
+        assert_eq!(guard, "(and (<= 0 0) (< 0 1))");
+        assert_eq!(work, 0);
+        assert!(b.at(&Scalar::u64(0), &mut work).is_err());
+        let mut work = 1;
+        let (_, guard) = b.at(&Scalar::u64(1), &mut work).unwrap();
+        // Direct projection of slack is still guarded by initialized length,
+        // never accepted based on capacity or a literal selection.
+        assert_eq!(guard, "(and (<= 0 1) (< 1 1))");
+    }
+
+    #[test]
+    fn symbolic_projection_still_charges_every_cell() {
+        let b = Buffer::empty();
+        let i = Scalar::new(T::U64, "h0".into()).unwrap();
+        let mut insufficient = PREFIX_CELLS - 1;
+        assert!(b.at(&i, &mut insufficient).is_err());
+        let mut work = PREFIX_CELLS;
+        let (value, guard) = b.at(&i, &mut work).unwrap();
+        assert_eq!(work, 0);
+        assert_eq!(value.text.matches("(ite").count(), PREFIX_CELLS);
+        assert_eq!(guard, "(and (<= 0 h0) (< h0 0))");
+    }
 }
