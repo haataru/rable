@@ -1,0 +1,159 @@
+// FUTURE source acceptance draft for the compositional ResourceProgram.
+// No admission or execution claim. Each call observes exact owner state;
+// the entry composes direct owner-local actuals, not borrowed forwarding.
+
+#[verified]
+fn make_empty() -> Vec<u8> effects [Alloc]
+    ensures { proof_fresh_owner(result) }
+    ensures { proof_len(result) == 0 && proof_cap(result) == 0 }
+{
+    let mut v: Vec<u8> = vec_empty::<u8>();
+    return v;
+}
+
+#[verified]
+fn identity(v: Vec<u8>) -> Vec<u8> effects [Alloc]
+    ensures { proof_same_owner(result, old(v)) }
+    ensures { proof_len(result) == proof_len(old(v)) }
+    ensures { proof_cap(result) == proof_cap(old(v)) }
+    ensures { forall i:u64 in 0..proof_len(old(v)) {
+        proof_at(result,i) == proof_at(old(v),i)
+    } }
+{
+    return v;
+}
+
+#[verified]
+fn reserve_to(v: &mut Vec<u8>, target: u64) -> bool effects [Alloc]
+    requires { target <= 64 }
+    ensures { proof_len(v) == proof_len(old(v)) }
+    ensures { forall i:u64 in 0..proof_len(old(v)) {
+        proof_at(v,i) == proof_at(old(v),i)
+    } }
+    ensures { !(target <= proof_cap(old(v))) || result }
+    ensures { !result ||
+              ((target <= proof_cap(old(v)) && proof_cap(v) == proof_cap(old(v))) ||
+               (target > proof_cap(old(v)) && proof_cap(v) == target)) }
+    ensures { result || proof_cap(v) == proof_cap(old(v)) }
+{
+    return vec_try_reserve(v, target);
+}
+
+#[verified]
+fn append_byte(v: &mut Vec<u8>, byte: u8) -> bool effects [Alloc]
+    ensures { result == (proof_len(old(v)) < proof_cap(old(v))) }
+    ensures { proof_cap(v) == proof_cap(old(v)) }
+    ensures { (result && proof_len(v) == proof_len(old(v)) + 1) ||
+              (!result && proof_len(v) == proof_len(old(v))) }
+    ensures { forall i:u64 in 0..proof_len(old(v)) {
+        proof_at(v,i) == proof_at(old(v),i)
+    } }
+    ensures { !result || proof_at(v,proof_len(old(v))) == byte }
+{
+    return vec_try_push(v, byte);
+}
+
+#[verified]
+fn inspect_len(v: &Vec<u8>) -> u64 effects [Alloc]
+    ensures { result == proof_len(v) }
+{
+    return vec_len(v);
+}
+
+#[verified]
+fn inspect_byte(v: &Vec<u8>, index: u64) -> u8 effects [Alloc]
+    requires { index < proof_len(v) }
+    ensures { result == proof_at(v,index) }
+{
+    return vec_at(v,index);
+}
+
+#[verified]
+fn main() -> u8 effects [Alloc]
+    ensures { result == 42 || result == 20 || result == 21 || result == 22 }
+{
+    let mut journal: Vec<u8> = make_empty();
+    let initial: bool = reserve_to(&mut journal, 2);
+    if initial { } else {
+        let remain: u64 = inspect_len(&journal);
+        vec_drop(journal);
+        if remain == 0 { return 20; }
+        return 99;
+    }
+    // A one-byte record, [length=1, payload=A].
+    let first_tag: bool = append_byte(&mut journal, 1);
+    if first_tag { } else { vec_drop(journal); return 99; }
+    let first_data: bool = append_byte(&mut journal, 65);
+    if first_data { } else { vec_drop(journal); return 99; }
+
+    let mut peer: Vec<u8> = make_empty();
+    let peer_reserved: bool = reserve_to(&mut peer, 1);
+    if peer_reserved { } else {
+        let existing: u64 = inspect_len(&journal);
+        let tag0: u8 = inspect_byte(&journal, 0);
+        let data0: u8 = inspect_byte(&journal, 1);
+        let peer_empty: u64 = inspect_len(&peer);
+        vec_drop(peer);
+        vec_drop(journal);
+        if existing == 2 && tag0 == 1 && data0 == 65 && peer_empty == 0 {
+            return 21;
+        }
+        return 99;
+    }
+    let peer_pushed: bool = append_byte(&mut peer, 127);
+    if peer_pushed { } else { vec_drop(peer); vec_drop(journal); return 99; }
+
+    // Full-capacity push is false, with no implicit grow.
+    let unexpected_space: bool = append_byte(&mut journal, 170);
+    if unexpected_space { vec_drop(peer); vec_drop(journal); return 99; }
+    // This call consumes the old journal binding and returns the same
+    // logical origin. The unrelated peer remains owned by this frame.
+    let mut current: Vec<u8> = identity(journal);
+    let before_len: u64 = inspect_len(&current);
+    let before_tag: u8 = inspect_byte(&current, 0);
+    let before_data: u8 = inspect_byte(&current, 1);
+    let before_peer_len: u64 = inspect_len(&peer);
+    let before_peer: u8 = inspect_byte(&peer, 0);
+    if before_len == 2 && before_tag == 1 && before_data == 65 &&
+       before_peer_len == 1 && before_peer == 127 { }
+    else { vec_drop(peer); vec_drop(current); return 99; }
+
+    // Reserve room for the complete two-byte record before its length
+    // octet or payload is written. Denial leaves the previous record.
+    let grown: bool = reserve_to(&mut current, 5);
+    if grown {
+        let next_tag: bool = append_byte(&mut current, 2);
+        if next_tag { } else { vec_drop(peer); vec_drop(current); return 99; }
+        let next_data0: bool = append_byte(&mut current, 0);
+        if next_data0 { } else { vec_drop(peer); vec_drop(current); return 99; }
+        let next_data1: bool = append_byte(&mut current, 255);
+        if next_data1 { } else { vec_drop(peer); vec_drop(current); return 99; }
+        let final_len: u64 = inspect_len(&current);
+        let byte0: u8 = inspect_byte(&current, 0);
+        let byte1: u8 = inspect_byte(&current, 1);
+        let byte2: u8 = inspect_byte(&current, 2);
+        let byte3: u8 = inspect_byte(&current, 3);
+        let byte4: u8 = inspect_byte(&current, 4);
+        let final_peer_len: u64 = inspect_len(&peer);
+        let final_peer: u8 = inspect_byte(&peer, 0);
+        vec_drop(peer);
+        vec_drop(current);
+        if final_len == 5 && byte0 == 1 && byte1 == 65 && byte2 == 2 &&
+           byte3 == 0 && byte4 == 255 && final_peer_len == 1 && final_peer == 127 {
+            return 42;
+        }
+        return 99;
+    }
+    let denied_len: u64 = inspect_len(&current);
+    let denied_tag: u8 = inspect_byte(&current, 0);
+    let denied_data: u8 = inspect_byte(&current, 1);
+    let denied_peer_len: u64 = inspect_len(&peer);
+    let denied_peer: u8 = inspect_byte(&peer, 0);
+    vec_drop(peer);
+    vec_drop(current);
+    if denied_len == 2 && denied_tag == 1 && denied_data == 65 &&
+       denied_peer_len == 1 && denied_peer == 127 {
+        return 22;
+    }
+    return 99;
+}
