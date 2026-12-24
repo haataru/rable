@@ -23,6 +23,7 @@ impl Builder<'_> {
     // Includes loans whose binding names are temporarily shadowed. Those
     // names can be used again after the inner scope exits: hiding != dropping.
     pub(super) fn direct_access(&self, id: LocalId, write: bool, span: Span) -> R<()> {
+        self.transient_access(id, write, span)?;
         for b in self.scopes.iter().flat_map(|s| s.values()) {
             if let Binding::Loan { target, exclusive }
             | Binding::Slice {
@@ -119,14 +120,25 @@ impl Builder<'_> {
             ));
         };
         match self.binding(name) {
-            Some(Binding::Loan { target, exclusive }) if !write || exclusive => Ok(target),
+            Some(Binding::Loan { target, exclusive }) if !write || exclusive => {
+                self.transient_access(target, write, reference.span)?;
+                Ok(target)
+            }
             Some(Binding::Loan { .. }) => {
                 Err(error(reference.span, "cannot write through a shared loan"))
             }
-            Some(Binding::Value(id)) if self.f.locals[id].ty.shared_array().is_some() => {
+            Some(Binding::Value(id)) if self.f.locals[id].ty.borrowed_array().is_some() => {
+                let (_, _, mutable) = self.f.locals[id]
+                    .ty
+                    .borrowed_array()
+                    .expect("checked reference");
                 Err(error(
                     reference.span,
-                    "cannot write through a shared reference parameter",
+                    if mutable {
+                        "whole-reference assignment is not supported"
+                    } else {
+                        "cannot write through a shared reference parameter"
+                    },
                 ))
             }
             _ => Err(error(

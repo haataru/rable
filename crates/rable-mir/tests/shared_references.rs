@@ -95,17 +95,14 @@ fn shared_reference_shapes_and_abi_are_bounded() {
         "#[total] fn f(r:&[bool;257])->u64{return (*r).len();}",
         "0..=256",
     );
-    fail(
-        "#[total] fn f(r:&mut [i64;2])->i64{return (*r)[0];}",
-        "only immutable references",
-    );
+    lower_src("#[total] fn f(r:&mut [i64;2])->i64{return (*r)[0];}").unwrap();
     fail(
         "#[total] fn f(r:&[i64])->i64{return (*r)[0];}",
-        "only immutable references",
+        "only shared or exclusive references",
     );
     fail(
         "#[total] fn f(r:&[[i64;1];1])->i64{return (*r)[0][0];}",
-        "only immutable references",
+        "only shared or exclusive references",
     );
     fail(
         "#[total] fn f(mut r:&[i64;2])->i64{return (*r)[0];}",

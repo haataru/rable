@@ -84,6 +84,11 @@ impl Builder<'_> {
                     if let Some(slice) = self.slice_of(base) {
                         return self.slice_write(slice, index, value, target.span);
                     }
+                    if let A::Deref(r) = &base.kind
+                        && let Some(id) = self.reference_param(r)
+                    {
+                        return self.write_reference_index(id, index, value, target.span);
+                    }
                     let id = self.write_target(base)?;
                     let Ty::Array(elem, n) = self.f.locals[id].ty.clone() else {
                         return Err(error(
@@ -93,6 +98,14 @@ impl Builder<'_> {
                     };
                     // Assignment evaluates the RHS before the index expression.
                     let v = self.expr(value, Some(&elem), Mode::Runtime)?;
+                    // A nested-array element RHS can copy a mutable
+                    // referent. The subsequent index expression must not
+                    // retroactively change that earlier copy.
+                    let v = if matches!(v.ty, Ty::Array(..)) {
+                        self.materialize(v)
+                    } else {
+                        v
+                    };
                     let i = self.expr(index, None, Mode::Runtime)?;
                     if !index_type(&i.ty) {
                         return Err(error(index.span, "array index must be i64 or u64"));
