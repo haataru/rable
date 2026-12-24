@@ -162,32 +162,41 @@ impl Builder<'_> {
     /// backing origin through evaluation of all subsequent call arguments.
     pub(super) fn slice_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {
         let span = arg.span;
-        let elem = expected.shared_slice().expect("checked slice ABI");
+        let (elem, mutable) = expected.borrowed_slice().expect("checked slice ABI");
         if let Some(id) = self.reference_param(arg) {
             let v = self.local(id);
             needs(&v.ty, expected, span)?;
-            self.reserve_reference(id, false, span)?;
+            self.reserve_reference(id, mutable, span)?;
             return Ok(v);
         }
         let s = if let Some(s) = self.slice_of(arg) {
             s
         } else if let ast::ExprKind::Borrow {
-            mutable: false,
+            mutable: actual,
             expr,
         } = &arg.kind
+            && *actual == mutable
             && matches!(expr.kind, ast::ExprKind::RangeIndex { .. })
         {
-            self.capture_range(false, expr, None, span)?
+            self.capture_range(mutable, expr, None, span)?
         } else {
             return Err(error(
                 span,
-                "shared slice argument requires an explicit shared range borrow, shared lexical slice, or exact slice reference parameter",
+                if mutable {
+                    "exclusive slice argument requires an explicit mutable range borrow, exclusive lexical slice, or exact slice reference parameter"
+                } else {
+                    "shared slice argument requires an explicit shared range borrow, shared lexical slice, or exact slice reference parameter"
+                },
             ));
         };
-        if s.exclusive {
+        if s.exclusive != mutable {
             return Err(error(
                 span,
-                "exclusive lexical slice cannot be passed as a shared slice",
+                if mutable {
+                    "shared lexical slice cannot be passed as an exclusive slice"
+                } else {
+                    "exclusive lexical slice cannot be passed as a shared slice"
+                },
             ));
         }
         let (actual, n) = self.slice_element(s)?;
@@ -195,13 +204,16 @@ impl Builder<'_> {
         if n > 256 {
             return Err(error(
                 span,
-                "shared slice argument backing array length exceeds 256",
+                if mutable {
+                    "exclusive slice argument backing array length exceeds 256"
+                } else {
+                    "shared slice argument backing array length exceeds 256"
+                },
             ));
         }
-        self.reserve_reference(s.target, false, span)?;
         let len = self.local(s.len);
         // Existing lexical slices may be longer than the current proof ABI
-        // profile, but entering the shared-slice ABI requires proving the cap.
+        // profile, but entering the slice ABI requires proving the cap.
         self.check(
             CheckKind::Bounds,
             binary(
@@ -212,6 +224,7 @@ impl Builder<'_> {
             ),
             span,
         )?;
+        self.reserve_reference(s.target, mutable, span)?;
         Ok(Expr {
             ty: expected.clone(),
             kind: ExprKind::BorrowSlice {
@@ -230,20 +243,12 @@ impl Builder<'_> {
         mode: Mode,
     ) -> R<Expr> {
         let Ty::Slice(t) = &base.ty else {
-            unreachable!("checked shared slice base")
+            unreachable!("checked slice base")
         };
         let t = (**t).clone();
         let index = self.expr(index, Some(&Ty::U64), mode)?;
         if mode == Mode::Runtime {
-            let len = Expr {
-                ty: Ty::U64,
-                kind: ExprKind::Len(Box::new(base.clone())),
-            };
-            self.check(
-                CheckKind::Bounds,
-                binary(BinOp::Lt, index.clone(), len, Ty::Bool),
-                span,
-            )?;
+            self.slice_param_bounds(&base, &index, span)?;
         }
         let value = Expr {
             ty: t,
@@ -254,6 +259,53 @@ impl Builder<'_> {
         } else {
             value
         })
+    }
+    fn slice_param_bounds(&mut self, base: &Expr, index: &Expr, span: Span) -> R<()> {
+        // The private ABI's logical length is the only relative bound,
+        // never the physical backing array extent.
+        let len = Expr {
+            ty: Ty::U64,
+            kind: ExprKind::Len(Box::new(base.clone())),
+        };
+        self.check(
+            CheckKind::Bounds,
+            binary(BinOp::Lt, index.clone(), len, Ty::Bool),
+            span,
+        )
+    }
+
+    pub(super) fn write_slice_param_index(
+        &mut self,
+        id: LocalId,
+        index: &ast::Expr,
+        value: &ast::Expr,
+        span: Span,
+    ) -> R<()> {
+        let (elem, mutable) = self.f.locals[id]
+            .ty
+            .borrowed_slice()
+            .expect("checked slice parameter");
+        if !mutable {
+            return Err(error(span, "cannot write through a shared slice parameter"));
+        }
+        self.transient_access(id, true, span)?;
+        let elem = elem.clone();
+        let base = Expr {
+            ty: Ty::Slice(Box::new(elem.clone())),
+            kind: ExprKind::Deref(Box::new(self.local(id))),
+        };
+        // Complete the RHS before any effectful index expression. The
+        // indexed store then targets the current referent, whose length
+        // and origin cannot be changed through the reference binding.
+        let value = self.expr(value, Some(&elem), Mode::Runtime)?;
+        let value = self.snapshot_value(value);
+        let index = self.expr(index, Some(&Ty::U64), Mode::Runtime)?;
+        self.slice_param_bounds(&base, &index, span)?;
+        self.emit(Statement::Assign {
+            place: Place::DerefIndex { local: id, index },
+            value,
+        });
+        Ok(())
     }
     fn checked_slice_offset(
         &mut self,

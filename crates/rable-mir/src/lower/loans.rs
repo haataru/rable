@@ -127,10 +127,18 @@ impl Builder<'_> {
             Some(Binding::Loan { .. }) => {
                 Err(error(reference.span, "cannot write through a shared loan"))
             }
-            Some(Binding::Value(id)) if self.f.locals[id].ty.shared_slice().is_some() => {
+            Some(Binding::Value(id)) if self.f.locals[id].ty.borrowed_slice().is_some() => {
+                let (_, mutable) = self.f.locals[id]
+                    .ty
+                    .borrowed_slice()
+                    .expect("checked slice reference");
                 Err(error(
                     reference.span,
-                    "cannot write through a shared slice parameter",
+                    if mutable {
+                        "whole-reference assignment is not supported"
+                    } else {
+                        "cannot write through a shared slice parameter"
+                    },
                 ))
             }
             Some(Binding::Value(id)) if self.f.locals[id].ty.borrowed_array().is_some() => {

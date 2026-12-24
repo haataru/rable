@@ -12,7 +12,7 @@ impl Builder<'_> {
         };
         (self.f.params.contains(&id)
             && (self.f.locals[id].ty.borrowed_array().is_some()
-                || self.f.locals[id].ty.shared_slice().is_some()))
+                || self.f.locals[id].ty.borrowed_slice().is_some()))
         .then_some(id)
     }
     fn referent(&self, id: LocalId) -> Ty {
@@ -87,7 +87,7 @@ impl Builder<'_> {
         let Some(id) = self.reference_param(reference) else {
             return Ok(None);
         };
-        if self.f.locals[id].ty.shared_slice().is_none() {
+        if self.f.locals[id].ty.borrowed_slice().is_none() {
             return Ok(None);
         }
         if old {
@@ -102,7 +102,7 @@ impl Builder<'_> {
 
     pub(super) fn reference_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {
         let span = arg.span;
-        if expected.shared_slice().is_some() {
+        if expected.borrowed_slice().is_some() {
             return self.slice_argument(arg, expected);
         }
         let (_, _, mutable) = expected.borrowed_array().expect("validated ABI reference");
@@ -212,8 +212,8 @@ impl Builder<'_> {
         value: &ast::Expr,
         span: Span,
     ) -> R<()> {
-        if self.f.locals[id].ty.shared_slice().is_some() {
-            return Err(error(span, "cannot write through a shared slice parameter"));
+        if self.f.locals[id].ty.borrowed_slice().is_some() {
+            return self.write_slice_param_index(id, index, value, span);
         }
         let (elem, n, mutable) = self.f.locals[id]
             .ty

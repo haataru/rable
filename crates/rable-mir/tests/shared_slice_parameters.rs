@@ -156,7 +156,7 @@ fn shared_origin_reservations_span_remaining_arguments() {
 fn slice_reference_escapes_wrong_types_mutation_and_unsized_values_reject() {
     for (source, needle) in [
         (
-            "#[total] fn f(r:&mut [i64])->u64{return (*r).len();}",
+            "#[total] fn f(r:&mut [[i64;2]])->u64{return (*r).len();}",
             "only shared or exclusive",
         ),
         (
