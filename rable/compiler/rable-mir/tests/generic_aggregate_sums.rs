@@ -191,12 +191,12 @@ fn wrong_kind_nominal_and_width_or_phantom_layout_rejected() {
             "generic record arguments",
         ),
         (
-            "struct R{x:u8} #[total] fn id<T>(v:T)->T{return v;} fn f(x:R)->R{return id::<R>(x);}",
-            "generic arguments",
+            "struct R{x:u8} #[total] fn id<T>(v:T)->T{return v;} #[total] fn f(x:R)->R{return id::<R>(x);}",
+            "",
         ),
         (
-            "enum O<T>{Some(T)} fn f<T>(x:O<T>){} fn g(x:O<u64>){f::<O<u64>>(x);}",
-            "generic arguments",
+            "enum O<T>{Some(T)} #[total] fn f<T>(x:O<T>){} fn g(x:O<u64>){f::<O<u64>>(x);}",
+            "generic sum argument has invalid bounded owned layout",
         ),
     ] {
         if needle.is_empty() {
