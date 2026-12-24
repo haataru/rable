@@ -32,6 +32,8 @@ pub enum VecOp {
     Len(Place),
     At(Place, u64),
     Utf8Valid(Place),
+    IntoText(Place),
+    IntoBytes(Place),
     Drop(Place, ReleaseOutcome),
 }
 
@@ -50,6 +52,8 @@ pub enum Fault {
     DuplicateOwner,
     AlreadyOwned,
     NoOwner,
+    WrongKind,
+    InvalidUtf8,
     MissingDrop,
     IndexOutsidePrefix,
     MappingReleaseFailed,
@@ -73,13 +77,28 @@ pub enum Stop {
     Inconclusive(Inconclusive),
 }
 
+/// A live owner's representation mode. Text is a strict UTF-8 initialized
+/// prefix, still indexed in bytes and not raw-mutable in this profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerKind {
+    Bytes,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slot {
+    place: Place,
+    live_kind: Option<OwnerKind>,
+}
+
 /// A bounded set of distinct owner declarations. All owners share one
 /// logical allocation identity supply and exact memory store. Each positive
 /// capacity corresponds to a distinct opaque native token; an empty sentinel
 /// owns no physical slot. The logical ID is not a native token or address.
+/// Mode slots follow the lifetime of the represented logical allocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ByteFrame {
-    owners: Vec<Place>,
+    owners: Vec<Slot>,
     memory: Memory,
 }
 
@@ -114,7 +133,13 @@ impl ByteFrame {
             bytes: CAPACITY_LIMIT * owners.len() as u64,
         };
         Ok(Self {
-            owners,
+            owners: owners
+                .into_iter()
+                .map(|place| Slot {
+                    place,
+                    live_kind: None,
+                })
+                .collect(),
             memory: Memory::new(limits),
         })
     }
@@ -124,15 +149,55 @@ impl ByteFrame {
         self.memory.observe(place)
     }
 
+    /// Debug observation of a live owner's mode, not a source operand.
+    pub fn kind(&self, place: Place) -> Option<OwnerKind> {
+        self.owners
+            .iter()
+            .find(|s| s.place == place)
+            .and_then(|s| s.live_kind)
+    }
+
+    fn slot(&self, place: Place) -> Result<usize, Stop> {
+        self.owners
+            .iter()
+            .position(|s| s.place == place)
+            .ok_or(Stop::Fault(Fault::WrongPlace))
+    }
+
     fn check(&self, place: Place) -> Result<(), Stop> {
-        if !self.owners.contains(&place) {
-            return Err(Stop::Fault(Fault::WrongPlace));
+        self.slot(place).map(|_| ())
+    }
+
+    fn require(&self, place: Place, kind: OwnerKind) -> Result<usize, Stop> {
+        let slot = self.slot(place)?;
+        let actual = self.owners[slot]
+            .live_kind
+            .ok_or(Stop::Fault(Fault::NoOwner))?;
+        if actual != kind {
+            return Err(Stop::Fault(Fault::WrongKind));
         }
-        Ok(())
+        Ok(slot)
     }
 
     fn live(&self, place: Place) -> Result<Snapshot<'_>, Stop> {
         self.observe(place).ok_or(Stop::Fault(Fault::NoOwner))
+    }
+
+    fn utf8_valid(&self, p: Place) -> Result<bool, Stop> {
+        let initialized = self.live(p)?.initialized;
+        // Independent standard-library decoder, exactly initialized bytes.
+        // Scratch allocation failure is inconclusive, never invalid text.
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(initialized.len())
+            .map_err(|_| Stop::Inconclusive(Inconclusive::MemoryBudget))?;
+        for &cell in initialized {
+            match cell {
+                Cell::Byte(byte) => bytes.push(byte),
+                _ => return Err(Stop::Fault(Fault::ModelMismatch(Error::WrongType))),
+            }
+        }
+        Ok(std::str::from_utf8(&bytes).is_ok())
     }
 
     fn done(&mut self, op: Op) -> Result<(), Stop> {
@@ -149,18 +214,24 @@ impl ByteFrame {
     pub fn step(&mut self, op: VecOp) -> Result<Value, Stop> {
         match op {
             VecOp::Empty(p) => {
-                self.check(p)?;
+                let slot = self.slot(p)?;
+                if self.owners[slot].live_kind.is_some() {
+                    return Err(Stop::Fault(Fault::AlreadyOwned));
+                }
                 match self
                     .memory
                     .step(&Op::New(p, Element::Byte, 0, Reservation::Available))
                     .map_err(step_error)?
                 {
-                    Event::Allocated(_) => Ok(Value::Unit),
+                    Event::Allocated(_) => {
+                        self.owners[slot].live_kind = Some(OwnerKind::Bytes);
+                        Ok(Value::Unit)
+                    }
                     _ => Err(Stop::Fault(Fault::UnexpectedEvent)),
                 }
             }
             VecOp::ReserveTo(p, target, outcome) => {
-                self.check(p)?;
+                self.require(p, OwnerKind::Bytes)?;
                 let cap = self.live(p)?.capacity;
                 // This higher-level op is an absolute-capacity minimum, not
                 // the raw ABI grow (which rejects decreasing capacity).
@@ -188,7 +259,7 @@ impl ByteFrame {
                 }
             }
             VecOp::Push(p, byte) => {
-                self.check(p)?;
+                self.require(p, OwnerKind::Bytes)?;
                 match self.memory.step(&Op::Push(p, Cell::Byte(byte))) {
                     Ok(Event::Done) => Ok(Value::Bool(true)),
                     Err(Error::Full) => Ok(Value::Bool(false)),
@@ -212,26 +283,27 @@ impl ByteFrame {
                 }
             }
             VecOp::Utf8Valid(p) => {
-                self.check(p)?;
-                let initialized = self.live(p)?.initialized;
-                // The independent standard-library decoder sees exactly the
-                // initialized prefix, never logical capacity or unused slack.
-                // A failed model scratch allocation is inconclusive, not
-                // evidence that the program's bytes are ill-formed.
-                let mut bytes = Vec::new();
-                bytes
-                    .try_reserve_exact(initialized.len())
-                    .map_err(|_| Stop::Inconclusive(Inconclusive::MemoryBudget))?;
-                for &cell in initialized {
-                    match cell {
-                        Cell::Byte(byte) => bytes.push(byte),
-                        _ => return Err(Stop::Fault(Fault::ModelMismatch(Error::WrongType))),
-                    }
+                self.require(p, OwnerKind::Bytes)?;
+                Ok(Value::Bool(self.utf8_valid(p)?))
+            }
+            VecOp::IntoText(p) => {
+                let slot = self.require(p, OwnerKind::Bytes)?;
+                // Proof-side permission cannot substitute for this concrete
+                // observation. Recheck the exact initialized prefix now;
+                // an older successful query need not describe current bytes.
+                if !self.utf8_valid(p)? {
+                    return Err(Stop::Fault(Fault::InvalidUtf8));
                 }
-                Ok(Value::Bool(std::str::from_utf8(&bytes).is_ok()))
+                self.owners[slot].live_kind = Some(OwnerKind::Text);
+                Ok(Value::Unit)
+            }
+            VecOp::IntoBytes(p) => {
+                let slot = self.require(p, OwnerKind::Text)?;
+                self.owners[slot].live_kind = Some(OwnerKind::Bytes);
+                Ok(Value::Unit)
             }
             VecOp::Drop(p, outcome) => {
-                self.check(p)?;
+                let slot = self.slot(p)?;
                 if self.live(p)?.capacity != 0 {
                     match outcome {
                         ReleaseOutcome::Released => (),
@@ -244,6 +316,7 @@ impl ByteFrame {
                     }
                 }
                 self.done(Op::Drop(p))?;
+                self.owners[slot].live_kind = None;
                 Ok(Value::Unit)
             }
         }
@@ -251,7 +324,11 @@ impl ByteFrame {
 
     /// A normal return is allowed only after the owner has been consumed.
     pub fn finish(&self) -> Result<(), Stop> {
-        if self.owners.iter().any(|&p| self.observe(p).is_some()) {
+        if self
+            .owners
+            .iter()
+            .any(|slot| slot.live_kind.is_some() || self.observe(slot.place).is_some())
+        {
             Err(Stop::Fault(Fault::MissingDrop))
         } else {
             Ok(())
@@ -282,6 +359,9 @@ impl ByteVec {
     }
     pub fn observe(&self) -> Option<Snapshot<'_>> {
         self.frame.observe(self.owner)
+    }
+    pub fn kind(&self) -> Option<OwnerKind> {
+        self.frame.kind(self.owner)
     }
     pub fn step(&mut self, op: VecOp) -> Result<Value, Stop> {
         self.frame.step(op)
