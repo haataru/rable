@@ -116,3 +116,27 @@ contracts and downstream clients including independently generated Python
 strict UTF-8/byte cases and false scalar, first-index and frame claims plus a
 same-owner borrow rejection and explicit out-of-profile extent failures.
 No native object or source-program I/O is necessary for these proof tests.
+
+## Hexadecimal octets
+
+The ordinary `text::hex` module provides `hex_octet(&[u8]) -> Result<u8,u8>`
+and `format_hex_octet(u8) -> [u8;2]`. Parsing accepts exactly two ASCII
+hexadecimal digits, including mixed case. It returns `EMPTY` (1) for the
+empty slice, `LENGTH` (2) for other non-two-byte lengths, and `NOT_HEX` (3)
+for any nonhexadecimal byte in a two-byte field. No whitespace, sign,
+`0x` prefix, or non-ASCII digits are accepted. Length errors take precedence.
+
+Formatting always returns two lowercase ASCII bytes, including a leading
+zero for values below sixteen. There is no allocation or terminating NUL.
+The parser's nine digit-pair reconstruction clauses and formatter's four
+lowercase digit-pair reconstruction clauses characterize the exact unsigned
+value. The [example](hex_example.rb) verifies a universal source theorem
+that parsing the formatted representation produces the original octet for
+every `u8`, with a proven successful Result rather than an error fallback.
+
+Run `bash rable/tests/integration/check-pure-hex.sh` from the repository root
+with the built driver to verify concrete source clients generated from
+Python's independent hexadecimal results: formatting and mixed-case parsing
+across all 256 octet values, malformed/shape cases, the universal roundtrip,
+and three deliberately false value/error/case claims. These are pure
+contract checks; no executable object needs to be produced.
