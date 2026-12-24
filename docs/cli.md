@@ -710,3 +710,50 @@ inconclusive when the verifier cannot independently replay a failure
 through an abstract call; it is still rejected, with no executable emitted.
 The separate false-variant claim yields a concrete witness. This distinction
 keeps ordinary verification and concrete translation validation honest.
+
+## Checked ranges and bounded byte-buffer codec
+
+Source loops use `for i:u64 in start..end invariant { P } { ... }`.
+Both endpoints are evaluated once in source order before binding the immutable
+induction variable. The compiler constructs a finite half-open CFG loop with
+generated bounds invariants and ranking measure `end-i`. Equal endpoints
+still enter the invariant proof cutpoint but execute no body; reversed
+endpoints skip that cutpoint and the body. User invariants remain inductive
+obligations. Bounds, arithmetic, postconditions and definedness are verified
+as usual; no iteration sampling or hidden unchecked arithmetic is used.
+
+`examples/range-buffer-codec` consumes and produces a fixed seven-octet
+storage record: version 1, payload length 3, a big-endian u16 reading, flags
+0..7, and a little-endian sum of preceding five bytes. The exact prefix
+invariants prove the checksum and its 1275 upper bound. This additive
+checksum detects some ordinary format errors, not malicious tampering. The
+decoder checks logical slice length before any indexing, then exact version,
+length, flags and checksum, returning an ordinary typed
+`Result<Reading,bool>`. Its contract means acceptance if and only if all
+conditions hold. Encoding specifies the exact recombined reading, flags and
+checksum, and the composed range-copy into a nine-byte envelope preserves
+all bytes outside the selected segment. The consumer proves that encoding,
+copying into the interior and decoding returns exactly the original reading
+and flags.
+
+```sh
+rable validate examples/range-buffer-codec/main.rb
+rable validate examples/range-buffer-codec/extrema.rb
+rable validate examples/range-buffer-codec/roundtrip_exact.rb
+rable validate examples/range-buffer-codec/frame_edges.rb
+rable verify --json examples/range-buffer-codec/invalid_checksum_claim.rb
+rable build-scalar-object examples/range-buffer-codec/main.rb --entry exercise -o out/codec.o
+bash scripts/check-range-buffer-codec.sh target/debug/rable
+```
+
+The concrete C harness independently calculates the seven bytes, packs them
+into a u64 for observation, compares 72 valid reading/flag combinations and
+checks application-level invalid flags, invalid transport words and repeated
+calls. The codec's byte array or owned result are not an external ABI.
+Negative source fixtures assert impossible checksum/truncation acceptance,
+incorrect parsed value or surrounding frame, unsafe index, false invariant
+on an equal range, non-u64 induction type and mutation of the range binder.
+Ordinary source verification and concrete translation validation do not
+imply universal native equivalence or independent linear certificates for
+all codec queries.
+
