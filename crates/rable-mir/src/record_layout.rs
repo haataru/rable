@@ -52,6 +52,38 @@ impl Ty {
         };
         checker.record(self, 1)
     }
+
+    /// Resolve a nonempty declaration-index path within an already owned
+    /// record. Returns its checked word offset and the exact terminal type.
+    /// Both scalar leaves and nested record replacement targets are legal.
+    /// This describes layout only; it confers no write/borrow permission.
+    pub fn record_field_path(&self, path: &[usize]) -> Option<(usize, &Ty)> {
+        if path.is_empty() || path.len() > MAX_RECORD_DEPTH {
+            return None;
+        }
+        let root = self.record_layout()?;
+        let root_words = root.words;
+        let mut current = self;
+        let mut layout = root;
+        let mut offset = 0usize;
+        for (position, &index) in path.iter().enumerate() {
+            let Ty::Record { fields, .. } = current else {
+                return None;
+            };
+            let field = layout.fields.get(index)?;
+            let child = &fields.get(index)?.1;
+            offset = offset.checked_add(field.offset)?;
+            if offset.checked_add(field.words)? > root_words {
+                return None;
+            }
+            if position + 1 == path.len() {
+                return Some((offset, child));
+            }
+            current = child;
+            layout = current.record_layout()?;
+        }
+        None
+    }
 }
 
 struct Checker<'a> {
