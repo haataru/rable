@@ -1082,6 +1082,7 @@ impl<'a> Mono<'a> {
                     body: self.body(body, d)?,
                 }
             }
+            S::ForRange { .. } => return Err(error(span, "range loop lowering not admitted")),
             S::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(scrutinee, d)?;
                 if self.validation_only {

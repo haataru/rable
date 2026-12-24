@@ -300,6 +300,7 @@ impl Builder<'_> {
                 }
                 self.current = Some(exit);
             }
+            S::ForRange { .. } => return Err(error(s.span, "range loop lowering not admitted")),
             S::Match { scrutinee, arms } => self.match_statement(scrutinee, arms, s.span)?,
             S::Return(x) => {
                 let t = self.f.ret.clone();

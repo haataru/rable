@@ -721,6 +721,7 @@ impl Rewrite<'_> {
                 decreases: decreases.as_ref().map(|x| self.expr(x, d)).transpose()?,
                 body: self.scoped_stmts(body, d)?,
             },
+            S::ForRange { .. } => return Err(error(span, "range loop lowering not admitted")),
             S::Match { scrutinee, arms } => S::Match {
                 scrutinee: self.expr(scrutinee, d)?,
                 arms: arms.iter().map(|a| self.arm(a, d)).collect::<R<_>>()?,

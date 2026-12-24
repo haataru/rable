@@ -19,6 +19,7 @@ const KEYWORDS: &[&str] = &[
     "enum",
     "new",
     "while",
+    "for",
     "match",
     "if",
     "else",
@@ -554,6 +555,30 @@ impl<'s> Parser<'s, '_> {
                     condition,
                     invariants,
                     decreases,
+                    body,
+                }
+            } else if p.eat("for") {
+                let name = p.ident()?;
+                p.need(":")?;
+                let ty = p.ty()?;
+                p.need("in")?;
+                let start = p.expr()?;
+                p.need("..")?;
+                let end = p.expr()?;
+                let mut invariants = vec![];
+                while p.eat("invariant") {
+                    invariants.push(p.braced_expr()?);
+                }
+                if p.at("decreases") {
+                    return Err(p.err("range loops have an implicit decreasing measure"));
+                }
+                let body = p.block()?;
+                StmtKind::ForRange {
+                    name,
+                    ty,
+                    start,
+                    end,
+                    invariants,
                     body,
                 }
             } else if p.eat("match") {

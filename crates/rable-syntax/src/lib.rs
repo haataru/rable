@@ -201,6 +201,16 @@ pub enum StmtKind {
         decreases: Option<Expr>,
         body: Vec<Stmt>,
     },
+    /// Half-open range with explicit induction type and pure invariants.
+    /// Endpoints are evaluated before the loop binding enters scope.
+    ForRange {
+        name: String,
+        ty: Type,
+        start: Expr,
+        end: Expr,
+        invariants: Vec<Expr>,
+        body: Vec<Stmt>,
+    },
     Match {
         scrutinee: Expr,
         arms: Vec<MatchArm>,
