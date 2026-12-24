@@ -63,6 +63,18 @@ pub enum Event {
     Drop {
         retired: Snapshot,
     },
+    TryPop {
+        owner: LocalId,
+        dest: LocalId,
+        old: Option<TypedValue>,
+    },
+    TryReplace {
+        owner: LocalId,
+        index: u64,
+        value: TypedValue,
+        dest: LocalId,
+        old: Option<TypedValue>,
+    },
     Return(Option<TypedValue>),
 }
 
@@ -594,18 +606,75 @@ impl Model<'_> {
         }
     }
 
+    /// A conditional payload is immutable and vacant on entry. Its
+    /// exact shape is required even if the operation selects None.
+    fn conditional_shape(&self, owner: LocalId, dest: LocalId) -> Progress<ir::ShapeId> {
+        if !self.local_decl(owner)?.mutable || self.local_decl(dest)?.mutable {
+            return fault(Fault::WrongRole);
+        }
+        let shape = self.owner(owner)?.shape;
+        if self.value_shape(dest)? != shape {
+            return fault(Fault::WrongType);
+        }
+        self.vacant(dest)?;
+        Ok(shape)
+    }
+
+    fn try_pop(&mut self, owner: LocalId, dest: LocalId) -> Progress<Option<TypedValue>> {
+        let shape = self.conditional_shape(owner, dest)?;
+        let Some(last) = self.owner(owner)?.initialized.last() else {
+            return Ok(None);
+        };
+        self.charge(nodes(last)?)?;
+        let old = TypedValue {
+            shape,
+            value: self
+                .owner(owner)?
+                .initialized
+                .last()
+                .expect("nonempty")
+                .clone(),
+        };
+        self.assign(dest, &old)?;
+        self.owner_mut(owner)?.initialized.pop();
+        Ok(Some(old))
+    }
+
+    fn try_replace(
+        &mut self,
+        owner: LocalId,
+        index: &ir::Operand,
+        value: &ir::Operand,
+        dest: LocalId,
+    ) -> Progress<(u64, TypedValue, Option<TypedValue>)> {
+        let shape = self.conditional_shape(owner, dest)?;
+        // Both actual operands are evaluated before selecting the result;
+        // even an out-of-range index cannot hide an invalid new value.
+        let index = scalar_u64(&self.operand(index)?)?;
+        let new = self.operand(value)?;
+        if new.shape != shape {
+            return fault(Fault::WrongType);
+        }
+        let prefix = &self.owner(owner)?.initialized;
+        if index >= prefix.len() as u64 {
+            return Ok((index, new, None));
+        }
+        // Conversion after the exact unsigned comparison is safe because
+        // the index is bounded by the initialized mathematical sequence.
+        let position = usize::try_from(index).map_err(|_| Completion::Fault(Fault::Invariant))?;
+        self.charge(nodes(&prefix[position])?)?;
+        let old = TypedValue {
+            shape,
+            value: self.owner(owner)?.initialized[position].clone(),
+        };
+        self.charge(nodes(&new.value)?)?;
+        self.assign(dest, &old)?;
+        self.owner_mut(owner)?.initialized[position] = new.value.clone();
+        Ok((index, new, Some(old)))
+    }
+
     fn execute(&mut self) -> Progress<Option<ir::Value>> {
         let program = self.program;
-        // Staged interface: no ordinary result if any conditional
-        // sequence operation remains unsupported, even in a dead block.
-        if program.blocks.iter().any(|b| {
-            matches!(
-                b.exit,
-                ir::Exit::TryPop { .. } | ir::Exit::TryReplace { .. }
-            )
-        }) {
-            return incomplete(Incomplete::OutsideProfile);
-        }
         let mut block = program.entry;
         loop {
             self.work()?;
@@ -631,8 +700,55 @@ impl Model<'_> {
                         *else_block
                     }
                 }
-                ir::Exit::TryPop { .. } | ir::Exit::TryReplace { .. } => {
-                    return incomplete(Incomplete::OutsideProfile);
+                ir::Exit::TryPop {
+                    owner,
+                    dest,
+                    some_block,
+                    none_block,
+                } => {
+                    let old = self.try_pop(*owner, *dest)?;
+                    let next = if old.is_some() {
+                        *some_block
+                    } else {
+                        *none_block
+                    };
+                    self.observe(
+                        block,
+                        None,
+                        Event::TryPop {
+                            owner: *owner,
+                            dest: *dest,
+                            old,
+                        },
+                    )?;
+                    block = next;
+                }
+                ir::Exit::TryReplace {
+                    owner,
+                    index,
+                    value,
+                    dest,
+                    some_block,
+                    none_block,
+                } => {
+                    let (index, value, old) = self.try_replace(*owner, index, value, *dest)?;
+                    let next = if old.is_some() {
+                        *some_block
+                    } else {
+                        *none_block
+                    };
+                    self.observe(
+                        block,
+                        None,
+                        Event::TryReplace {
+                            owner: *owner,
+                            index,
+                            value,
+                            dest: *dest,
+                            old,
+                        },
+                    )?;
+                    block = next;
                 }
                 ir::Exit::Return(value) => {
                     let typed = value
