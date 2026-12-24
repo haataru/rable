@@ -393,6 +393,11 @@ impl<'a> Mono<'a> {
                 E::Binary(*op, Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?))
             }
             E::Index(l, r) => E::Index(Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?)),
+            E::RangeIndex { base, start, end } => E::RangeIndex {
+                base: Box::new(self.expr(base, d)?),
+                start: Box::new(self.expr(start, d)?),
+                end: Box::new(self.expr(end, d)?),
+            },
             E::Len(x) => E::Len(Box::new(self.expr(x, d)?)),
             E::Array(xs) => E::Array(self.exprs(xs, d)?),
             E::GenericCall {

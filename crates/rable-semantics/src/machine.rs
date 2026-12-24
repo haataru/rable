@@ -557,6 +557,7 @@ impl Frame<'_, '_> {
                 Data::Array(xs) if e.ty == Ty::U64 => Data::Int(xs.len().into()),
                 _ => return trap("length of non-array"),
             },
+            E::SliceIndex { .. } => return trap("specification slice indexing not implemented"),
             E::Index(a, i) => {
                 if !valid_index(&i.ty) || !matches!(&a.ty,Ty::Array(elem,_) if elem.as_ref()==&e.ty)
                 {
@@ -918,6 +919,12 @@ fn scan_nominal_annotations<'a>(
                 }
                 work.push(base);
             }
+            E::SliceIndex {
+                base,
+                start,
+                len,
+                index,
+            } => work.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]),
             E::Binary(_, a, b) | E::Index(a, b) => {
                 work.push(a);
                 work.push(b);

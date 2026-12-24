@@ -329,6 +329,12 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     }
                     roots.push(base);
                 }
+                ExprKind::SliceIndex {
+                    base,
+                    start,
+                    len,
+                    index,
+                } => roots.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]),
                 ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
                     roots.push(a);
                     roots.push(b);

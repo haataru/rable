@@ -372,6 +372,9 @@ impl Eval<'_> {
                 let a = sub(a, g)?;
                 Term::a(Ty::U64, a.array()?.len().to_string())
             }
+            E::SliceIndex { .. } => {
+                return Err("specification slice indexing not implemented".into());
+            }
             E::Index(a, i) => {
                 let a = sub(a, g)?;
                 let i = sub(i, g)?;

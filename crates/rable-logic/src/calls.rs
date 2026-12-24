@@ -399,6 +399,16 @@ fn validate_nominals<'a>(
                 return Err("invalid expression of nominal sum type".into());
             }
             match &e.kind {
+                SliceIndex {
+                    base,
+                    start,
+                    len,
+                    index,
+                } => {
+                    for x in [base, start, len, index] {
+                        self.expr(x, depth + 1)?;
+                    }
+                }
                 SumVariant { variant, fields } => {
                     let variants = sum_variants(&e.ty)
                         .ok_or("sum constructor requires valid nominal layout")?;

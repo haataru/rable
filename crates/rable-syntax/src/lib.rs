@@ -62,6 +62,11 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Unary(UnOp, Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
+    RangeIndex {
+        base: Box<Expr>,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
     Len(Box<Expr>),
     Array(Vec<Expr>),
     Call(String, Vec<Expr>),

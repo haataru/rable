@@ -294,6 +294,12 @@ impl Builder<'_> {
                     kind: ExprKind::Array(out),
                 }
             }
+            A::RangeIndex { .. } => {
+                return Err(error(
+                    span,
+                    "range indexing requires a lexical slice borrow",
+                ));
+            }
             A::Index(arr, idx) => {
                 // A direct array literal receives the expected element type
                 // from the indexing context, but an existing array value is

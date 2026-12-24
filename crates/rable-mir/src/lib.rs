@@ -97,6 +97,12 @@ pub enum ExprKind {
         field: usize,
     },
     Index(Box<Expr>, Box<Expr>),
+    SliceIndex {
+        base: Box<Expr>,
+        start: Box<Expr>,
+        len: Box<Expr>,
+        index: Box<Expr>,
+    },
     Len(Box<Expr>),
     Array(Vec<Expr>),
     Borrow {
