@@ -89,3 +89,33 @@ cargo test --locked -p rable-semantics --test buffer_runtime_correspondence
 ```
 
 This is bounded host differential evidence, not a Rable MIR or native ELF run.
+
+## Differential checks against the Linux private ABI
+
+The [native correspondence test](../compiler/rable-semantics/tests/native_buffer_correspondence.rs)
+compiles the actual freestanding ABI object and an independent C test driver
+for Linux x86-64. The model generates the expected trace; native tokens are
+related to logical places, not compared to address integers. The driver
+requires fresh increasing positive tokens and checks each operation status,
+then all live capacities, lengths and initialized bytes after each modeled
+transition. It fills the 16-buffer profile once, then runs eight deterministic
+256-round traces within that profile. This is a finite test of the native ABI,
+not Rable-generated code. It does not expose the ABI to Rable source programs.
+
+Capacity and layout rejection project to the native RB_LIMIT status; reads
+outside the initialized prefix project to RB_UNINITIALIZED. No allocator
+failure is induced by this correspondence test (the runtime package separately
+tests actual allocation denial). The model includes loans, which are not
+within the ABI's untyped token interface, so this test does not check loan
+admission. It also does not exercise the unsupported concurrency or external
+memory domains.
+
+Linux x86-64 with Rust, a C compiler and binutils:
+
+```sh
+cargo test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
+```
+
+The driver uses libc for diagnostics; the native runtime object does not use
+libc. The explicit test is ignored in default Cargo test runs because it
+requires the external C toolchain.
