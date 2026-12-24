@@ -29,10 +29,13 @@ fn error(span: Span, message: impl Into<String>) -> Diagnostic {
 
 pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let concrete = mono::preprocess(program).map_err(|e| vec![e])?;
-    lower_concrete(&concrete)
+    lower_concrete(&concrete.program, &concrete.sum_arguments)
 }
 
-fn lower_concrete(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
+fn lower_concrete(
+    program: &ast::Program,
+    sum_arguments: &[(ast::Type, Span)],
+) -> Result<Program, Vec<Diagnostic>> {
     if program.structs.len().saturating_add(program.enums.len()) > 1024 {
         return Err(vec![error(
             Span::default(),
@@ -58,6 +61,16 @@ fn lower_concrete(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
             return Err(errors);
         }
     };
+    // Phantom type arguments must be valid owned layouts too. The nominal
+    // record catalog is already resolved, including every unused DAG edge.
+    for (argument, span) in sum_arguments {
+        if enums::payload_type(argument, &nominals).is_none() {
+            return Err(vec![error(
+                *span,
+                "generic sum argument has invalid bounded owned layout",
+            )]);
+        }
+    }
     if let Err(ds) = enums::collect(&program.enums, &declarations, &mut nominals) {
         errors.extend(ds);
         return Err(errors);

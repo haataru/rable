@@ -1,4 +1,5 @@
-//! Deterministic specialization of explicit scalar generic records, sums and functions. This is
+//! Deterministic explicit specialization: scalar record/function parameters,
+//! bounded owned scalar/aggregate sum parameters. This is
 //! a source AST transformation only; every resulting nominal type and
 //! executable operation is still checked by the existing concrete lowerer.
 use super::*;
@@ -10,6 +11,81 @@ const MAX_INSTANCES: usize = 256;
 const MAX_NOMINALS: usize = 1024;
 const MAX_DEPTH: usize = 128;
 const MAX_NODES: usize = 200_000;
+const MAX_AGGREGATE_NAME_BYTES: usize = 4096;
+
+/// Closed aggregate arguments are checked after concrete record DAG resolution.
+/// Encoding is structural, not a hash. The enclosing specialization name
+/// length-prefixes each argument token; distinct nominal names cannot collide
+/// even if their type layouts coincide.
+fn sum_arg_token(t: &Type, span: Span) -> R<String> {
+    let token = if let Some(scalar) = scalar_token(t) {
+        scalar.to_owned()
+    } else {
+        match t {
+            Type::Named(name, args)
+                if args.is_empty() && name.len() <= MAX_AGGREGATE_NAME_BYTES =>
+            {
+                format!("r{}_{}", name.len(), name)
+            }
+            Type::Array(elem, n) => {
+                // A sum argument admits only one array layer; this is also
+                // checked during resolution rather than trusting this encoding.
+                if matches!(elem.as_ref(), Type::Array(..) | Type::ArrayConst(..)) {
+                    return Err(error(span, "nested generic sum array argument"));
+                }
+                let element = sum_arg_token(elem, span)?;
+                format!("a{n}_{}_{}", element.len(), element)
+            }
+            _ => {
+                return Err(error(
+                    span,
+                    "invalid concrete generic sum argument identity",
+                ));
+            }
+        }
+    };
+    if token.len() > MAX_AGGREGATE_NAME_BYTES {
+        return Err(error(
+            span,
+            "generic aggregate sum argument name exceeds 4096 bytes",
+        ));
+    }
+    Ok(token)
+}
+
+fn sum_instance_name(name: &str, args: &[Type], span: Span) -> R<String> {
+    if args.iter().all(|t| scalar_token(t).is_some()) {
+        // Preserve historical scalar specialization identities exactly.
+        let mut mangled = format!("{PREFIX}enum_{}_{name}", name.len());
+        for arg in args {
+            mangled.push('_');
+            mangled.push_str(scalar_token(arg).expect("scalar argument"));
+        }
+        return Ok(mangled);
+    }
+    if name.len() > MAX_AGGREGATE_NAME_BYTES {
+        return Err(error(span, "generic aggregate sum name exceeds 4096 bytes"));
+    }
+    let mut mangled = format!("{PREFIX}enum_agg_{}_{name}_{}", name.len(), args.len());
+    for arg in args {
+        let token = sum_arg_token(arg, span)?;
+        mangled.push_str(&format!("_{}_{}", token.len(), token));
+        if mangled.len() > MAX_AGGREGATE_NAME_BYTES {
+            return Err(error(
+                span,
+                "generic aggregate sum instance name exceeds 4096 bytes",
+            ));
+        }
+    }
+    Ok(mangled)
+}
+
+/// Sidecar closed type checks for concrete specialization arguments, including
+/// phantom arguments that never appear in a payload. Not executable MIR.
+pub(super) struct Concrete {
+    pub program: ast::Program,
+    pub sum_arguments: Vec<(Type, Span)>,
+}
 
 fn user_name(n: &str, span: Span) -> R<()> {
     if n.starts_with(PREFIX) {
@@ -60,6 +136,7 @@ struct Mono<'a> {
     names: BTreeSet<&'a str>,
     instances: BTreeMap<String, ast::StructDecl>,
     enum_instances: BTreeMap<String, ast::EnumDecl>,
+    sum_arguments: Vec<(Type, Span)>,
     remaining: usize,
     functions: BTreeMap<&'a str, &'a ast::Function>,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
@@ -125,6 +202,72 @@ impl<'a> Mono<'a> {
             ))
         }
     }
+    fn array_capacity(&self, name: &str, span: Span) -> R<usize> {
+        user_name(name, span)?;
+        let value = self
+            .constants
+            .get(name)
+            .ok_or_else(|| error(span, format!("unknown array capacity constant '{name}'")))?;
+        let (Type::U64, ast::ConstScalar::Int(n)) = (&value.ty, value.value) else {
+            return Err(error(
+                span,
+                format!("array capacity constant '{name}' must have exact u64 type"),
+            ));
+        };
+        usize::try_from(n).map_err(|_| {
+            error(
+                span,
+                format!("array capacity '{name}' exceeds the host index range"),
+            )
+        })
+    }
+
+    /// Resolve sum arguments without entering a nested enum specialization.
+    /// Record templates continue to accept only scalar parameters.
+    fn sum_arg(&mut self, t: &Type, span: Span, depth: usize, allow_array: bool) -> R<Type> {
+        self.visit(depth, span)?;
+        if scalar_token(t).is_some() {
+            return Ok(t.clone());
+        }
+        if let Type::Named(name, args) = t {
+            user_name(name, span)?;
+            if let Some(bound) = self.substitution.get(name) {
+                if args.is_empty() && scalar_token(bound).is_some() {
+                    return Ok(bound.clone());
+                }
+            } else if self.structs.contains_key(name.as_str()) {
+                if name.len() > MAX_AGGREGATE_NAME_BYTES {
+                    return Err(error(
+                        span,
+                        "generic aggregate sum argument name exceeds 4096 bytes",
+                    ));
+                }
+                let concrete = self.named(name, args, span, false, depth + 1)?;
+                return Ok(Type::Named(concrete, vec![]));
+            }
+        }
+        if allow_array {
+            let array = match t {
+                Type::Array(elem, n) => Some((elem, *n)),
+                Type::ArrayConst(elem, name) => Some((elem, self.array_capacity(name, span)?)),
+                _ => None,
+            };
+            if let Some((elem, n)) = array {
+                if n > MAX_RECORD_ARRAY_ELEMENTS {
+                    return Err(error(span, "generic sum array argument length exceeds 32"));
+                }
+                return Ok(Type::Array(
+                    Box::new(self.sum_arg(elem, span, depth + 1, false)?),
+                    n,
+                ));
+            }
+        }
+        Err(error(
+            span,
+            "generic sum arguments must be concrete scalar integer or bool, exact bound scalar parameters, owned records or bounded one-dimensional arrays of these types",
+        ))
+    }
+
     fn generic_call(
         &mut self,
         name: &str,
@@ -213,7 +356,7 @@ impl<'a> Mono<'a> {
                 )
             })
     }
-    /// Specialize a closed scalar-payload enum. The tag and payload layout
+    /// Specialize a closed nominal enum. The tag and payload layout
     /// remain the existing concrete nominal layout after this pass.
     fn enum_name(&mut self, name: &str, args: &[Type], span: Span, depth: usize) -> R<String> {
         self.visit(depth, span)?;
@@ -249,20 +392,17 @@ impl<'a> Mono<'a> {
             return Err(error(
                 span,
                 format!(
-                    "generic enum '{name}' requires {} explicit scalar type arguments, found {}",
+                    "generic enum '{name}' requires {} explicit type arguments, found {}",
                     template.generics.len(),
                     args.len()
                 ),
             ));
         }
-        let mut mangled = format!("{PREFIX}enum_{}_{name}", name.len());
-        let mut concrete_args = Vec::with_capacity(args.len());
-        for arg in args {
-            let t = self.scalar_arg(arg, span, depth + 1)?;
-            mangled.push('_');
-            mangled.push_str(scalar_token(&t).expect("checked scalar argument"));
-            concrete_args.push(t);
-        }
+        let concrete_args = args
+            .iter()
+            .map(|arg| self.sum_arg(arg, span, depth + 1, true))
+            .collect::<R<Vec<_>>>()?;
+        let mangled = sum_instance_name(name, &concrete_args, span)?;
         if !self.validation_only && !self.enum_instances.contains_key(&mangled) {
             if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
                 return Err(error(
@@ -294,6 +434,16 @@ impl<'a> Mono<'a> {
                 }
                 variants.push((variant.clone(), concrete));
             }
+            // Check every non-scalar argument, even a phantom parameter.
+            // Validation-only placeholder traversals never add concrete checks
+            // or instances. Actual specialized code goes through typed lowering.
+            self.sum_arguments.extend(
+                concrete_args
+                    .iter()
+                    .filter(|t| scalar_token(t).is_none())
+                    .cloned()
+                    .map(|t| (t, span)),
+            );
             self.enum_instances.insert(
                 mangled.clone(),
                 ast::EnumDecl {
@@ -433,22 +583,7 @@ impl<'a> Mono<'a> {
             }
             Type::Array(elem, n) => Type::Array(Box::new(self.ty(elem, span, depth + 1)?), *n),
             Type::ArrayConst(elem, name) => {
-                user_name(name, span)?;
-                let value = self.constants.get(name).ok_or_else(|| {
-                    error(span, format!("unknown array capacity constant '{name}'"))
-                })?;
-                let (Type::U64, ast::ConstScalar::Int(n)) = (&value.ty, value.value) else {
-                    return Err(error(
-                        span,
-                        format!("array capacity constant '{name}' must have exact u64 type"),
-                    ));
-                };
-                let n = usize::try_from(n).map_err(|_| {
-                    error(
-                        span,
-                        format!("array capacity '{name}' exceeds the host index range"),
-                    )
-                })?;
+                let n = self.array_capacity(name, span)?;
                 Type::Array(Box::new(self.ty(elem, span, depth + 1)?), n)
             }
             Type::Slice(elem) => Type::Slice(Box::new(self.ty(elem, span, depth + 1)?)),
@@ -1065,7 +1200,7 @@ fn enum_template_valid(item: &ast::EnumDecl) -> R<()> {
     Ok(())
 }
 
-pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
+pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
     if program.structs.len().saturating_add(program.enums.len()) > MAX_NOMINALS {
         return Err(error(Span::default(), "nominal declaration limit exceeded"));
     }
@@ -1074,6 +1209,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
         names: BTreeSet::new(),
         instances: BTreeMap::new(),
         enum_instances: BTreeMap::new(),
+        sum_arguments: vec![],
         remaining: MAX_NODES,
         functions: BTreeMap::new(),
         structs: BTreeMap::new(),
@@ -1202,5 +1338,8 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
     }
     out.structs.extend(m.instances.into_values());
     out.enums.extend(m.enum_instances.into_values());
-    Ok(out)
+    Ok(Concrete {
+        program: out,
+        sum_arguments: m.sum_arguments,
+    })
 }

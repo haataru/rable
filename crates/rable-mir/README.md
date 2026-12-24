@@ -226,8 +226,8 @@ retain exactly their previous 16-word maximum including tag. Aggregate
 sums admit at most 32 flattened words including the tag; a zero-length
 array contributes no words but still counts as a declared field and has
 its element layout checked. Recursive/nested sums, contained unit enums,
-references and nested arrays remain rejected. Generic sum templates and
-generic specialization arguments remain scalar-only.
+references and nested arrays remain rejected. Generic sum templates declare only scalar or bound-parameter fields, but
+explicit sum specialization admits bounded owned aggregate arguments.
 
 `Ty::sum_layout()` independently validates the closed layout and reports
 word widths and absolute word offsets for every immediate variant field.
@@ -433,29 +433,57 @@ nested expression/statement/arm spans, with checked arithmetic.
 The resolver neither opens files nor bypasses the verifier; it retains all
 declarations for ordinary concrete lowering and verification.
 
-## Explicit scalar generic sums
+## Explicit owned generic sums
 
-Generic enum declarations use one to four distinct scalar type parameters:
+Generic enum declarations use one to four distinct type parameters:
 `enum Option<T>{None,Some(T)}` or `enum Result<T,E>{Ok(T),Err(E)}`.
-Payload fields are builtin integer/bool or exact bound scalar parameters;
-the existing concrete limits of 1..16 variants and at most 15 total payload
-slots remain. Valid templates need not be instantiated. Malformed templates,
-recursive/nested payloads and non-scalar type arguments are rejected even
-when unused.
+Payload fields in the template are built-in integer/bool or exact bound
+parameters. Valid templates need not be instantiated; a malformed template
+(e.g. recursive fields, nested arrays of bound parameters, references) is
+rejected even when unused. A concrete instance can substitute a scalar,
+bounded owned record (including scalar-generic record specialization), or
+bounded one-dimensional scalar/record array. Generic records and functions
+still accept only scalar parameters, but their scalar substitution can
+resolve an owned generic sum in a concrete function body or result type.
+No nested sum argument, reference, unit type, recursive type application,
+implicit generic inference or unrestricted polymorphism is admitted.
 
 All generic enum paths have explicit type arguments, for example
-`Option::<i64>::None`, `Option::<i64>::Some(1)`,
-`payload(value,Option::<i64>::Some,0)` and
-`match value { Option::<i64>::None => {...}, Option::<i64>::Some(v) => {...} }`.
-The same syntax works with imported enum aliases and scalar parameters inside
-generic function contracts and bodies. Concrete specialization uses an
-injective compiler-only identity `__rable_mono_enum_<length>_<name>_<args>`
-and emits an ordinary concrete enum declaration; no generic path remains
-in MIR. Different type arguments remain distinct even at an identical
-physical layout. Record and enum specializations together share the
-existing 256-nominal-instance budget. Function instantiation retains its own
-256-instance budget. All concrete functions and enum layouts are subject to
-ordinary typing and proof admission, not a bypass for generic instances.
+`Option::<i64>::None`, `Option::<Handle<u16>>::Some(h)`,
+`payload(value,Option::<[u16;CAP]>::Some,0)` and
+`match r { Result::<Handle<u16>,bool>::Ok(h) => {...}, Result::<Handle<u16>,bool>::Err(flag) => {...} }`.
+The same syntax works with imported enum/record/constant aliases and scalar
+parameters inside generic function contracts and bodies. Array capacity is
+resolved to an exact checked u64 value before mangling.
+
+Concrete specialization preserves historical scalar-only names
+`__rable_mono_enum_<length>_<name>_<scalar_args>`. A specialization containing
+any aggregate argument has the distinct prefix and structural encoding
+`__rable_mono_enum_agg_<name_length>_<name>_<arg_count>_<token_length>_<token>...`.
+Each token is the existing scalar spelling, `r<canonical_name_length>_<canonical_name>`
+for a resolved record, or `a<array_length>_<element_token_length>_<element_token>`
+for a one-dimensional array. All lengths are canonical decimal ASCII byte
+counts (the array length is an element count). This encoding uses no hash,
+and aggregate generated names are bounded to 4096 bytes. Length delimiters,
+type tags and compiler-reserved prefixes distinguish exact canonical names,
+array lengths (including zero), scalar signedness and argument order.
+Module aliases resolve before encoding; same-layout distinct declarations
+and different concrete record specializations remain nominally distinct.
+
+Every actual non-scalar argument is checked against the resolved bounded
+record catalog, including phantom parameters that never appear in a payload.
+The generated concrete enum then passes the same `Ty::sum_layout()` checks
+and private ABI limits as any other nominal sum. Unused generic function
+validation uses scalar placeholders only for structural traversal, producing
+neither executable instances nor proof evidence. All actual instances undergo
+typed lowering and proof admission. No generic path remains in MIR, and
+the canonical codec needs no new variant.
+
+Record and enum specializations together share the existing
+256-nominal-instance budget; function specialization has its own existing
+256-instance budget. These are compiler preprocessing bounds, not runtime
+allocation or proof claims.
+
 ## Checked scalar freestanding entry selection
 
 `freestanding_scalar_entry(program, name)` selects a distinct external

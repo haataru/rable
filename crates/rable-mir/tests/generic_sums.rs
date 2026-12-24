@@ -103,7 +103,7 @@ fn unused_templates_and_type_argument_errors_fail_closed() {
         ("enum E<T>{A} struct E{x:i64}", "conflicting enum name"),
         (
             "enum O<T>{None,Some(T)} fn f(x:O){}",
-            "requires 1 explicit scalar type arguments",
+            "requires 1 explicit type arguments",
         ),
         (
             "enum O<T>{None,Some(T)} fn f(x:O<()>){}",

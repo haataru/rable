@@ -55,7 +55,7 @@ pub(super) fn collect(
         Err(errors)
     }
 }
-fn payload_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
+pub(super) fn payload_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
     if let Some(scalar) = calls::scalar(t) {
         return Some(scalar);
     }
