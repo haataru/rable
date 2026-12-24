@@ -275,23 +275,52 @@ captured offset/length. The proof and reference semantics must independently
 check the view extent and dynamic index; native code never executes this
 specification-only node. Empty slices at valid endpoints are permitted.
 
-## Internal shared fixed-array references
+## Internal fixed-array references
 
-A total, internal helper may declare an immutable parameter `r: &[T; N]`
+A total, internal helper may declare an immutable binding `r: &[T; N]`
 for a one-dimensional scalar array of length 0..256. Such a helper has a
 normal callable signature within the flattened 32-word cap; its reference
 uses one ABI word. The caller may pass a direct shared borrow of a live
 owned local, a live shared whole-array lexical loan, or forward an existing
 shared reference parameter. Shared ownership conflict checks remain
-conservative over the whole owner. No dynamic slice argument, mutable loan,
-temporary address, reborrow, reference-valued result or external entry
-parameter is admitted.
+conservative over the whole owner. No dynamic slice argument, temporary address, reborrow, reference-valued
+result or external entry parameter is admitted. An exclusive reference
+`r: &mut [T; N]` grants bounded referent mutation, not reassignment of the
+reference binding.
 
 The MIR call argument is exactly a typed `Borrow` of the owned local or
 the forwarded reference parameter local. No reference-valued temporaries
 are created. Reading `(*r)[i]` or `(*r).len()` uses the typed array
 `Deref` expression; `old(*r)` in a postcondition dereferences the immutable
 entry snapshot. Explicit copying `*r` is an ordinary array value copy,
-subject to existing value ABI limits. The private native ABI and independent
-reference model must preserve the read-only lifetime invariant; this
-lowerer does not support shared-reference mutation or first-class pointers.
+subject to existing value ABI limits. The private native ABI and independent reference model must preserve the
+borrow lifetime invariant. Shared references remain read-only, and no
+first-class pointer operations are admitted.
+
+## Exclusive array reference effects
+
+An exclusive fixed-array parameter `r: &mut [T; N]` permits indexed
+referent stores `(*r)[i] = value`. MIR uses the explicit
+`Place::DerefIndex` after the ordinary checked backing-array index;
+the reference parameter binding remains immutable. Whole-reference
+stores, casts, shared/exclusive coercions, slices as reference arguments,
+reference returns, first-class pointers and external entry references
+remain unsupported. `old(*r)` denotes the entry referent snapshot while
+`(*r)[i]` denotes the current referent, including updated post-state.
+
+Call actuals are lowered left-to-right. Each reference origin is reserved
+as soon as its actual is resolved, through all later expressions and
+nested calls; duplicate shared origins are allowed but any mutable
+conflict rejects. Direct owner accesses and lexical or parameter
+dereferences consult the pending reservation stack. An exclusive lexical
+loan authorizes its own matching transfer once, and resumes access after
+the call. Ordinary value arguments are materialized immediately, including
+array copies, before later mutating calls. The compiler does not silently
+reinterpret an earlier value as the updated referent.
+
+The MIR call's observable write footprint is each exclusive actual origin,
+either a checked `Borrow` of an owned array or a forwarded reference
+parameter. Proof and reference semantics must apply those effects to the
+caller and include them in loop havoc, preserving separately the old
+entry values. Exact effects follow from the admitted callee postconditions;
+the borrow checker does not manufacture an unstated postcondition.

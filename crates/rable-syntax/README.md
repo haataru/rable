@@ -199,8 +199,15 @@ list(X)          = [nonempty-list(X)] ;
   observed with `(*r).len()`. Contracts can read the immutable entry
   referent via `old(*r)[i]`. This uses existing borrow, reference type,
   dereference and call syntax; the internal shared ABI and its restrictions
-  are semantic. Other reference parameters (mutable or unsized), reference
-  returns, reborrows and direct borrows of individual array elements remain
+  are semantic. Exclusive fixed-array reference parameters additionally use
+  `r: &mut [T; N]`, indexed assignment `(*r)[i] = value`, and entry snapshots
+  `old(*r)[i]` in postconditions. Their referent is mutable but the parameter
+  binding is not reassigned. Calls preserve source argument order; earlier
+  by-value expressions snapshot their values, and an earlier exclusive
+  reference argument reserves its owner against later accesses (including
+  nested call arguments). These effects and conflicts are checked by MIR
+  and verification, not by parsing. Unsized reference parameters, reference
+  returns, source reborrows and direct borrows of individual array elements remain
   rejected downstream. MIR restricts `old(name)` and supported referent
   snapshots to function parameters in postconditions, `result` to
   postconditions, and bounded quantifiers

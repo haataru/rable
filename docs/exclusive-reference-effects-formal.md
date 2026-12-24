@@ -19,7 +19,7 @@ formal/lean/check-exclusive-ref-effects.sh --lean-only
 ```
 
 Set `LEAN=/absolute/path/to/lean` if needed. The standalone script checks
-exactly 18 Lean theorem reports, rejecting warnings and unexpected axioms.
+exactly 25 Lean theorem reports, rejecting warnings and unexpected axioms.
 The full compiler fixture mode is for the revision implementing the
 exclusive-reference feature:
 
@@ -43,8 +43,10 @@ feature was planned, not integrated. Only the Lean-only check has run.
 | `weak_effect_has_changed_witness` | A contract not relating the changed element to its old value is compatible with a changed state; an old-value equality is not generally justified after a mutation. |
 | `loop_effect_invariant`, `loop_other_owner_frame`, `loop_stale_entry_refuted` | Repeated increment effects satisfy an invariant counting applied iterations and preserve unrelated owners; the original equality to the entry value is false after one mutation. |
 | `direct_write_fixture`, `disjoint_swap_fixture`, `nested_forward_fixture`, `loop_fixture` | Concrete mathematical observations are respectively 16, 72, 8 and 3. |
+| `snapshot_before_write`, `snapshot_order_fixture` | Materializing the first argument preserves the complete original value even when a later argument grants a write effect; the chosen fixture observes the old scalar 2 and updated value 9, yielding 29. |
+| `exclusive_blocks_later_read`, `exclusive_blocks_later_mutation`, `shared_blocks_later_mutation`, `shared_allows_later_read`, `reservation_disjoint_owner_allows` | The explicit abstract reservation compatibility rule rejects later accesses to a reserved exclusive owner and mutations to a shared-reserved owner, while compatible shared reads and independent owners remain allowed. |
 
-All 18 theorem statements elaborated and were kernel checked with official
+All 25 theorem statements elaborated and were kernel checked with official
 Lean 4.19.0 (x86-64 Linux, commit `6caaee842e94`, Release).
 Every axiom report lists only a subset of Lean's standard dependencies
 `propext` and `Quot.sound`, or no axioms at all. No custom axiom or
@@ -71,10 +73,17 @@ not current compiler observations.
 | `alias_rejected.rb` | Duplicate exclusive owner arguments rejected at MIR lowering. |
 | `weak_postcondition.rb` | After a call mutates an owner, a stale claim that its value is unchanged cannot be verified. |
 | `stale_loop.rb` | A loop's false invariant retaining the entry value cannot be verified. |
+| `snapshot_scalar.rb` | Snapshot the scalar argument before reserving/mutating its owner as a later argument, observe 29. |
+| `snapshot_array.rb` | Snapshot an entire by-value array argument before later mutating its owner, observe 29. |
+| `reserved_read.rb` | Reject a direct owner read after an earlier exclusive argument reserves that owner. |
+| `reserved_mutation.rb` | Reject a nested mutating call on an owner reserved by an earlier exclusive argument. |
+| `shared_reserved_mutation.rb` | Reject a nested mutating call on an owner reserved by an earlier shared argument. |
 
 The full script will require actual MIR, decoded ELF full returned value,
-and real Linux exit agreement for positives, and explicit rejection for
-negatives. It must still be run after integration.
+and real Linux exit agreement for six positives, and explicit rejection for
+six negatives. It must still be run on the integrated revision; neither
+the snapshot theorem nor the abstract compatibility relation substitutes
+for implementation checks that reservations persist across nested calls.
 
 ## Limitations
 

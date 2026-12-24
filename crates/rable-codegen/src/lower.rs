@@ -18,7 +18,7 @@ enum Location {
     Array(StackSlot, usize),
     Record(StackSlot, usize),
     Sum(StackSlot, usize),
-    SharedArray(Variable, usize),
+    BorrowedArray(Variable, usize),
 }
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
@@ -55,13 +55,13 @@ pub(super) fn function(
                 b.declare_var(v, I64);
                 Location::Scalar(v)
             }
-            t if t.shared_array().is_some() && f.params.contains(&i) && !l.mutable => {
-                let (_, len) = t
-                    .shared_array()
-                    .ok_or("invalid native shared array shape")?;
+            t if t.borrowed_array().is_some() && f.params.contains(&i) && !l.mutable => {
+                let (_, len, _) = t
+                    .borrowed_array()
+                    .ok_or("invalid native borrowed array shape")?;
                 let v = Variable::from_u32(u32::try_from(i).map_err(|_| "too many native locals")?);
                 b.declare_var(v, I64);
-                Location::SharedArray(v, len)
+                Location::BorrowedArray(v, len)
             }
             Ty::Array(elem, n) if super::field_scalar(elem) => {
                 let size = n.checked_mul(8).ok_or("native array too large")?.max(8);
@@ -146,7 +146,7 @@ pub(super) fn function(
     };
     for n in &f.params {
         match locs.get(*n) {
-            Some(Location::Scalar(var) | Location::SharedArray(var, _)) => {
+            Some(Location::Scalar(var) | Location::BorrowedArray(var, _)) => {
                 b.def_var(*var, words.next().ok_or("missing native scalar parameter")?);
             }
             Some(
@@ -203,6 +203,7 @@ pub(super) fn function(
                     function,
                     args,
                 } => {
+                    super::shared_ref::validate_aliases(s.f, args)?;
                     let target = *calls
                         .get(function.as_str())
                         .ok_or("unresolved native call")?;
@@ -466,8 +467,8 @@ impl State<'_, '_> {
                     return Err("assignment type mismatch".into());
                 }
                 match self.loc(*n)? {
-                    Location::SharedArray(..) => {
-                        return Err("native shared reference local cannot be assigned".into());
+                    Location::BorrowedArray(..) => {
+                        return Err("native reference local cannot be assigned".into());
                     }
                     Location::Scalar(var) => {
                         let v = self.value(value)?;
@@ -484,8 +485,22 @@ impl State<'_, '_> {
                 }
                 self.initialized[*n] = true;
             }
-            Place::DerefIndex { .. } => {
-                return Err("exclusive native stores not implemented".into());
+            Place::DerefIndex { local, index } => {
+                let (element, len, exclusive) = self
+                    .ty(*local)?
+                    .borrowed_array()
+                    .ok_or("native reference store expects array reference")?;
+                if !exclusive || &value.ty != element {
+                    return Err("native reference store requires exact exclusive parameter".into());
+                }
+                let reference = Expr {
+                    ty: self.ty(*local)?.clone(),
+                    kind: ExprKind::Local(*local),
+                };
+                let base = self.reference_param(&reference, *local, len)?;
+                let v = self.value(value)?;
+                let p = self.index_address(base, len, index)?;
+                self.b.ins().store(MemFlags::new(), v, p, 0);
             }
             Place::Index { local, index } => {
                 self.read(*local)?;
@@ -535,15 +550,14 @@ impl State<'_, '_> {
     /// The pointer value is consumed only by private ABI calls, not by
     /// value(), scalar arithmetic, assignments, or external result returns.
     fn reference_arg(&mut self, e: &Expr) -> R<Value> {
-        let (element, len) =
-            e.ty.shared_array()
+        let (element, len, exclusive) =
+            e.ty.borrowed_array()
                 .ok_or("unsupported native reference argument")?;
         match &e.kind {
-            ExprKind::Borrow {
-                mutable: false,
-                local,
-            } => {
-                if !matches!(self.ty(*local)?,Ty::Array(t,n) if t.as_ref()==element && *n==len) {
+            ExprKind::Borrow { mutable, local } if *mutable == exclusive => {
+                if !matches!(self.ty(*local)?,Ty::Array(t,n) if t.as_ref()==element && *n==len)
+                    || (exclusive && !self.f.locals[*local].mutable)
+                {
                     return Err("native reference borrow must name an exact owned array".into());
                 }
                 self.read(*local)?;
@@ -556,16 +570,19 @@ impl State<'_, '_> {
                 Ok(self.b.ins().stack_addr(I64, slot, 0))
             }
             ExprKind::Local(n) => self.reference_param(e, *n, len),
-            _ => Err("native reference argument is not an immutable borrow or parameter".into()),
+            _ => Err("native reference argument is not an exact borrow or parameter".into()),
         }
     }
 
     fn reference_param(&mut self, e: &Expr, local: usize, len: usize) -> R<Value> {
-        if !self.f.params.contains(&local) || self.ty(local)? != &e.ty {
-            return Err("native reference operand is not an exact shared parameter".into());
+        if !self.f.params.contains(&local)
+            || self.ty(local)? != &e.ty
+            || self.f.locals[local].mutable
+        {
+            return Err("native reference operand is not an exact reference parameter".into());
         }
         self.read(local)?;
-        let Location::SharedArray(pointer, n) = self.loc(local)? else {
+        let Location::BorrowedArray(pointer, n) = self.loc(local)? else {
             return Err("native reference parameter storage missing".into());
         };
         if n != len {
@@ -578,15 +595,15 @@ impl State<'_, '_> {
         let ExprKind::Deref(reference) = &e.kind else {
             return Err("native dereference expected".into());
         };
-        let (element, len) = reference
+        let (element, len, _) = reference
             .ty
-            .shared_array()
-            .ok_or("native dereference must use shared array reference")?;
+            .borrowed_array()
+            .ok_or("native dereference must use array reference")?;
         if !matches!(&e.ty,Ty::Array(t,n) if t.as_ref()==element && *n==len) {
             return Err("native dereference array shape mismatch".into());
         }
         let ExprKind::Local(n) = reference.kind else {
-            return Err("native dereference requires a shared parameter".into());
+            return Err("native dereference requires an exact parameter".into());
         };
         Ok((self.reference_param(reference, n, len)?, len))
     }

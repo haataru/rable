@@ -191,6 +191,7 @@ struct Builder<'a> {
     scopes: Vec<BTreeMap<String, Binding>>,
     current: Option<BlockId>,
     next_check: CheckId,
+    call_loans: Vec<(LocalId, bool)>,
 }
 
 impl<'a> Builder<'a> {
@@ -245,30 +246,30 @@ impl<'a> Builder<'a> {
             .any(|p| matches!(p.ty, ast::Type::Ref { .. }));
         if has_reference {
             for p in &src.params {
-                if matches!(p.ty, ast::Type::Ref { .. }) && calls::shared_reference(&p.ty).is_none()
+                if matches!(p.ty, ast::Type::Ref { .. }) && calls::array_reference(&p.ty).is_none()
                 {
                     return Err(error(
                         p.span,
-                        "only immutable references to fixed scalar arrays of length 0..=256 are supported as parameters",
+                        "only shared or exclusive references to fixed scalar arrays of length 0..=256 are supported as parameters",
                     ));
                 }
             }
             if src.name == "main" {
                 return Err(error(
                     src.span,
-                    "process entrypoint cannot accept shared references",
+                    "process entrypoint cannot accept shared references or exclusive references",
                 ));
             }
             if !src.total {
                 return Err(error(
                     src.span,
-                    "functions with shared reference parameters must be explicitly #[total]",
+                    "functions with array reference parameters must be explicitly #[total]",
                 ));
             }
             if calls::result_type(&src.ret, nominals).is_none() {
                 return Err(error(
                     src.span,
-                    "shared reference helper requires an admissible callable result",
+                    "shared or exclusive reference helper requires an admissible callable result",
                 ));
             }
             calls::parameters(src, &ret, nominals, src.span)?;
@@ -291,9 +292,10 @@ impl<'a> Builder<'a> {
             scopes: vec![BTreeMap::new()],
             current: Some(0),
             next_check: 0,
+            call_loans: vec![],
         };
         for p in &src.params {
-            let t = if let Some(t) = calls::shared_reference(&p.ty) {
+            let t = if let Some(t) = calls::array_reference(&p.ty) {
                 t
             } else {
                 ty(&p.ty, p.span, nominals)?

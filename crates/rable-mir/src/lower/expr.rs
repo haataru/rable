@@ -147,10 +147,10 @@ impl Builder<'_> {
             A::Bool(b) => boolean(*b),
             A::Var(n) => {
                 let id = self.lookup_at(n, span)?;
-                if self.f.locals[id].ty.shared_array().is_some() {
+                if self.f.locals[id].ty.borrowed_array().is_some() {
                     return Err(error(
                         span,
-                        "shared reference parameters are not first-class; dereference or forward to a shared helper parameter",
+                        "reference parameters are not first-class; dereference or forward to a matching helper parameter",
                     ));
                 }
                 self.direct_access(id, false, span)?;
@@ -167,14 +167,14 @@ impl Builder<'_> {
                     return Err(error(span, "old is only valid in a postcondition"));
                 }
                 if let A::Deref(r) = &inner.kind {
-                    self.old_shared_deref(r, span)?
+                    self.old_reference_deref(r, span)?
                 } else {
                     let A::Var(name) = &inner.kind else {
                         return Err(error(span, "old expects a function parameter name"));
                     };
                     let id = self.lookup_at(name, inner.span)?;
-                    if self.f.locals[id].ty.shared_array().is_some() {
-                        return Err(error(span, "old of a shared reference must use old(*r)"));
+                    if self.f.locals[id].ty.borrowed_array().is_some() {
+                        return Err(error(span, "old of a reference must use old(*r)"));
                     }
                     if !self.f.params.contains(&id) {
                         return Err(error(
@@ -303,6 +303,14 @@ impl Builder<'_> {
                         return Err(error(x.span, "arrays of enums are not supported"));
                     }
                     t = Some(v.ty.clone());
+                    // Aggregate elements can be copies of an exclusive
+                    // referent. Snapshot now, before the next element can
+                    // call a mutating helper; specs remain pure.
+                    let v = if mode == Mode::Runtime && matches!(v.ty, Ty::Array(..)) {
+                        self.materialize(v)
+                    } else {
+                        v
+                    };
                     out.push(v);
                 }
                 Expr {
@@ -351,6 +359,7 @@ impl Builder<'_> {
             }
             A::Len(a) => {
                 if let Some(slice) = self.slice_of(a) {
+                    self.slice_access(slice, false, span)?;
                     self.local(slice.len)
                 } else {
                     let a = self.expr(a, None, mode)?;

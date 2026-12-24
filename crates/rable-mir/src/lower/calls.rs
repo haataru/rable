@@ -20,13 +20,9 @@ pub(super) fn scalar(ty: &ast::Type) -> Option<Ty> {
 const MAX_ARRAY_ELEMENTS: usize = 16;
 const MAX_ABI_WORDS: usize = 32;
 
-/// Only internal immutable scalar-array references enter the typed ABI.
-pub(super) fn shared_reference(t: &ast::Type) -> Option<Ty> {
-    let ast::Type::Ref {
-        mutable: false,
-        inner,
-    } = t
-    else {
+/// Only internal bounded scalar-array references enter the typed ABI.
+pub(super) fn array_reference(t: &ast::Type) -> Option<Ty> {
+    let ast::Type::Ref { mutable, inner } = t else {
         return None;
     };
     let ast::Type::Array(elem, n) = inner.as_ref() else {
@@ -34,16 +30,16 @@ pub(super) fn shared_reference(t: &ast::Type) -> Option<Ty> {
     };
     let inner = Ty::Array(Box::new(scalar(elem)?), *n);
     let r = Ty::Ref {
-        mutable: false,
+        mutable: *mutable,
         inner: Box::new(inner),
     };
-    r.shared_array()?;
+    r.borrowed_array()?;
     Some(r)
 }
 
 /// Returns the admitted parameter type and its exact flattened ABI width.
 fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
-    if let Some(t) = shared_reference(ty) {
+    if let Some(t) = array_reference(ty) {
         return Some((t, 1));
     }
     if let Some(t) = scalar(ty) {
@@ -99,7 +95,7 @@ pub(super) fn parameters(
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, or an immutable shared scalar-array reference of length <= 256",
+            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, or a shared/exclusive scalar-array reference of length <= 256",
             p.name
         )))?;
         words+=width;
@@ -159,24 +155,35 @@ impl Builder<'_> {
             ));
         }
         let params = parameters(f, &ret, self.nominals, span)?;
-        let mut values = Vec::with_capacity(args.len());
-        // Exactly one materialization per argument before evaluating the
-        // next argument. Scalars, records and arrays are value copies; no caller
-        // state aliases the callee, even when dereferenced through a loan.
-        for (arg, t) in args.iter().zip(params) {
-            if t.shared_array().is_some() {
-                values.push(self.shared_argument(arg, &t)?);
-            } else {
-                let v = self.expr(arg, Some(&t), mode)?;
-                values.push(self.materialize(v));
+        let marker = self.call_loans.len();
+        // Keep earlier reference actuals reserved while evaluating later
+        // values, including any nested calls in those expressions. Every
+        // ordinary actual is independently materialized before the next.
+        let values = (|| {
+            let mut values = Vec::with_capacity(args.len());
+            for (arg, t) in args.iter().zip(params) {
+                if t.borrowed_array().is_some() {
+                    values.push(self.reference_argument(arg, &t)?);
+                } else {
+                    let v = self.expr(arg, Some(&t), mode)?;
+                    values.push(self.materialize(v));
+                }
             }
+            Ok(values)
+        })();
+        // A failed call does not leave reservations behind. Nested calls
+        // always preserve the reservations owned by their enclosing call.
+        if values.is_err() {
+            self.call_loans.truncate(marker);
         }
+        let values = values?;
         let dest = self.reserve(format!("$call{}", self.f.locals.len()), ret, false);
         self.emit(Statement::Call {
             dest,
             function: name.to_owned(),
             args: values,
         });
+        self.call_loans.truncate(marker);
         Ok(self.local(dest))
     }
 }
