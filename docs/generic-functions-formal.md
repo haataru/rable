@@ -77,9 +77,16 @@ actual native process exit) for positive cases.
 | `unsupported_instance.rb` | An aggregate type argument is outside the permitted scalar domain and must be rejected before admission. |
 | `recursive_instance.rb` | Recursive instantiation/call cycles must be rejected. |
 
-The full script must pass on the integrated revision to establish actual
-compiler observations; the independent Lean-only result does not imply
-the generic MIR frontend has been implemented correctly.
+The full script passed after merging the working generic MIR frontend
+(revision `b2a718a`) and building a fresh CLI. All four positive cases
+returned the listed values in MIR, the decoded ELF's full return argument,
+and the actual Linux process exit. The false i16 instance was independently
+refuted with replayed solver witness `x=0, y=1`; the aggregate type argument
+and recursive call were rejected at MIR lowering. The fixed Lean witness
+`x=1, y=2` demonstrates the same false contract, not the solver's choice.
+The integrated revision should rerun the script after any frontend changes.
+This case-level agreement does not prove that the generic MIR frontend
+is implemented correctly for all programs.
 
 ## Claim boundary
 
