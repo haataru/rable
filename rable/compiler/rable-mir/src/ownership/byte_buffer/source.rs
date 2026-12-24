@@ -381,7 +381,7 @@ impl Builder {
     }
 
     fn result_args(args: &[Type]) -> bool {
-        args == &[
+        args == [
             Type::Named("String".into(), vec![]),
             Type::Named("Vec".into(), vec![Type::U8]),
         ]
