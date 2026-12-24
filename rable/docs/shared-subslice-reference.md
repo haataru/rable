@@ -1,7 +1,6 @@
 # Call-scoped immutable subslice reference model
 
-This is a proposed concrete semantics and acceptance design, not source or
-native admission. It extends the existing internal shared dynamic slice
+This independent concrete semantics extends the existing internal shared dynamic slice
 profile without changing its lifetime or mutable-aliasing restrictions. The
 first scope is a subslice of an already live **shared** dynamic slice parameter,
 created as a direct argument to an internal call. No exclusive reborrow,

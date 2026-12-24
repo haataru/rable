@@ -1,20 +1,15 @@
-# Proposed call-only shared subslice reborrows
+# Call-only shared subslice reborrows
 
-Status: design only (pure reference profile). The existing language has
-bounded lexical loans over owned scalar arrays and internal shared/exclusive
-array/slice parameters. A helper can forward an entire received slice, but
-cannot derive a smaller view of that parameter for another helper. This is
-a real compositional limitation for collection operations that should work
-on caller-provided windows rather than demand the original owned array.
+Status: implemented for the bounded pure reference profile. A helper can derive a smaller immutable view of an existing shared dynamic slice for one internal call. The typed MIR, symbolic proof, independent reference and native consumers agree on this restricted projection.
 
-The next narrow lifetime feature should be a **shared view derived from an
+The supported narrow lifetime feature is a **shared view derived from an
 already live shared dynamic slice for one internal call**. It is not
 general lifetime polymorphism, a first-class reference, an escaping loan,
 an exclusive-to-shared conversion or arbitrary mutable reborrowing.
 Instead of extending the ownership algebra, make the first nested lifetime
 a monotone shared capability with a checked smaller extent and no writeback.
 
-## Proposed source surface
+## Source surface
 
 Existing calls from owned arrays remain:
 `first(&data[lo..hi])`. Existing forwarding remains `first(r)) when

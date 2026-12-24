@@ -1,6 +1,6 @@
 # Proof of call-only shared dynamic subslice reborrows
 
-Design only; no new MIR or source admitted by this document. Extends the
+The implemented proof rule extends the
 existing [shared slice parameter model](shared-slice-parameters-design.md)
 without changing the fixed backing cap, ABI length cap or solver budgets.
 This phase is a shared, immutable, call-lifetime view of an existing
