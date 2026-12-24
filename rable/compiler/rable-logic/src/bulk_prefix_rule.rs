@@ -248,6 +248,7 @@ pub enum Stage {
     Error,
     Exhausted,
     Responses,
+    Probe,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -295,6 +296,15 @@ const WITNESSES: &[[u64; 6]] = &[
 ];
 
 fn prove(stage: Stage, facts: &[Fact], goals: &[Fact]) -> Result<(), Failure> {
+    prove_with_witnesses(stage, facts, goals, WITNESSES)
+}
+
+fn prove_with_witnesses(
+    stage: Stage,
+    facts: &[Fact],
+    goals: &[Fact],
+    witnesses: &[[u64; 6]],
+) -> Result<(), Failure> {
     if facts.len() > 32 || goals.len() > 16 {
         return Err(Failure::Unknown(stage));
     }
@@ -318,7 +328,7 @@ fn prove(stage: Stage, facts: &[Fact], goals: &[Fact]) -> Result<(), Failure> {
     }
     let premise_query = format!("{assumptions}(check-sat)");
     let mut feasible = Vec::new();
-    for witness in WITNESSES {
+    for witness in witnesses {
         let model: Vec<_> = symbols
             .iter()
             .zip(witness)
@@ -503,4 +513,55 @@ pub fn check_rule(rule: &BulkRule) -> Result<(), Failure> {
         response(rule, e)?;
     }
     exhausted(rule)
+}
+
+/// The separate terminal probe after a full main prefix. Its spare capacity
+/// is independent of the main Cap symbol. All numeric claims are replayed;
+/// witnesses establish consistency, never a universal result.
+pub(crate) fn check_full_probe(
+    requested: u64,
+    probe_capacity: u64,
+    probe_initialized: u64,
+    data_count: u64,
+) -> Result<(), Failure> {
+    const FULL_WITNESSES: &[[u64; 6]] = &[
+        [0, 0, 0, 0, 1, 0],
+        [0, 0, 0, 0, 1, 1],
+        [1, 1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 1, 1],
+        [3, 1, 3, 3, 1, 1],
+        [4096, 4096, 4096, 4096, 1, 0],
+        [4096, 4096, 4096, 4096, 1, 1],
+    ];
+    let spare = probe_capacity
+        .checked_sub(probe_initialized)
+        .ok_or(Failure::WrongRelation(Stage::Probe))?;
+    let mut full = header();
+    full.extend([Eq(L, N), Eq(REQ, C(requested))]);
+    // The request and count increment are justified before assuming a
+    // response, independent of whether the successful byte exists.
+    let mut goals = Vec::from(fit(NEXT_REQUEST));
+    goals.extend([
+        Lt(C(0), REQ),
+        Eq(REQ, C(1)),
+        Le(REQ, C(spare)),
+        Le(NEXT_REQUEST, Expr::Inc(Limit)),
+        Le(Expr::Inc(Limit), C(MAX_BULK_BOUND + 1)),
+    ]);
+    prove_with_witnesses(Stage::Probe, &full, &goals, FULL_WITNESSES)?;
+    let mut data = full.clone();
+    data.extend([Lt(C(0), K), Le(K, REQ)]);
+    prove_with_witnesses(
+        Stage::Probe,
+        &data,
+        &[Eq(K, C(data_count)), Eq(K, C(1)), Le(K, C(spare))],
+        FULL_WITNESSES,
+    )?;
+    full.push(Eq(K, C(0)));
+    prove_with_witnesses(
+        Stage::Probe,
+        &full,
+        &[Eq(K, C(0)), Le(NEXT_REQUEST, Expr::Inc(Limit))],
+        FULL_WITNESSES,
+    )
 }
