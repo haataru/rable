@@ -10,9 +10,9 @@ It also cannot return an owning Result variant. In particular, the
 these source operations. A successful demonstration of byte allocation
 does not implement String.
 
-## First incremental source operation
+## Implemented: initialized-prefix observation
 
-Introduce one checked observational operation, provisionally
+The closed profile supports the checked observational operation
 vec_utf8_valid(&v) -> bool, over the complete initialized prefix of a live
 byte owner. It changes neither bytes nor capacity, accepts zero length,
 and determines whether the entire initialized sequence is valid UTF-8.
@@ -20,14 +20,14 @@ The effect declaration still covers the actual allocation operations,
 not a new ambient Io effect. The checker must reject a moved, consumed or
 wrong-typed owner; the token is not constructible from a scalar.
 
-Implement the relation independently in the exact closed proof replay
+The relation is implemented independently in the exact closed proof replay
 and the reference evaluator, scanning scalar boundaries from index zero.
 Reuse the scalar-byte grammar already expressed in
 [utf8.rb](../library/text/utf8.rb); do not infer whole-string validity from
 its existing weaker scanner postcondition alone. Establish exact boundary
 and concat lemmas as specified in the hosted String design.
 
-A native private byte-buffer observation can scan its validated initialized
+A native private byte-buffer observation scans its validated initialized
 extent, never capacity slack. Define a distinct internal success boolean
 and runtime-invalid-token error; the latter cannot silently map to
 "invalid text" after static ownership admission. This native helper must
@@ -36,7 +36,7 @@ use it. Keep independent decode/model validation fail-closed until the
 helper's actual instruction and memory behavior is supported. Exercise
 empty, valid ASCII and multi-byte scalars, overlongs, surrogates, out-of-range
 scalars, incomplete tails, and rejected access to a consumed owner.
-This intermediate operation would enable validating an owned bounded
+This operation enables validating an owned bounded
 byte sequence without exporting a raw pointer or claiming a String type.
 
 ## First typed text owner
@@ -74,3 +74,6 @@ Repeated reads can split a UTF-8 scalar across two chunks; maintain an
 unvalidated byte owner or explicitly represented incomplete tail until
 validity is proved for the complete sequence. No current source feature
 should be advertised as that general-purpose String/stream capability.
+
+
+The [owned UTF-8 example](../examples/owned-utf8/) now exercises proof replay, independent prefix validation, native execution and bounded decoded execution for normal allocation and denial. It is not a general String type or backend correctness theorem.

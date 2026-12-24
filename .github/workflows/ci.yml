@@ -121,6 +121,14 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
+      - name: Validate verified initialized UTF-8 source
+        run: |
+          bash tests/integration/check-owned-utf8-source.sh target/debug/rable
+          target/debug/rable validate examples/owned-utf8/main.rb
+      - name: Compare native UTF-8 and reference prefix
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_utf8_reference -- --ignored --nocapture
+      - name: Validate opt-in Linux UTF-8 runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-utf8.sh
       - name: Validate opt-in Linux bulk byte-buffer runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-bulk.sh
       - name: Install pinned Lean theorem checker
