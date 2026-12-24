@@ -147,8 +147,8 @@ fn unsupported_record_abi_and_mutation_paths_rejected() {
         "arrays of records",
     );
     fail(
-        "struct A{x:i8} fn f(){let mut a=new A{x:0};a.x=1;}",
-        "in-place field assignment",
+        "struct A{x:i8} fn f(){let a=new A{x:0};a.x=1;}",
+        "immutable binding",
     );
     fail(
         "struct A{x:i8} fn f(){let mut a=new A{x:0};let r=&mut a;}",
