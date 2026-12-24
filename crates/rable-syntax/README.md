@@ -1,7 +1,11 @@
 # Rable surface grammar
 
 `rable_syntax::parse(&str)` parses one entire UTF-8 file. Success produces the
-public syntax tree in `src/lib.rs`. Failure returns one deterministic diagnostic
+public syntax tree in `src/lib.rs`. `parse_module(&str)` instead returns a
+`ModuleFile` with the same program, child module declarations, explicit
+imports and public item names; it does not load or resolve files. Standalone
+`parse` rejects module/import directives with a project-resolution diagnostic
+but accepts `pub` on an ordinary item without preserving visibility metadata. Failure returns one deterministic diagnostic
 and no partial program. Spans are half-open **byte** ranges into that original
 file, including a node’s own delimiters and excluding surrounding whitespace.
 Contract braces delimit the clause and are not part of its expression child. EOF has an
@@ -10,15 +14,17 @@ This crate makes *no* assertion that a parsed program type-checks, terminates,
 satisfies its contracts, or can be compiled by the prototype backend.
 
 ~~~ebnf
-file          = { function | struct-decl | enum-decl }, EOF ;
+file          = { function | struct-decl | enum-decl | mod-decl | import-decl }, EOF ;
+mod-decl      = "mod", ident, ";" ;
+import-decl   = "use", "crate", "::", path, ["as", ident], ";" ;
 function      = { "#", "[", ("total" | "verified"), "]" },
-                "fn", ident, [generics], "(", list(param), ")", ["->", type],
+                ["pub"], "fn", ident, [generics], "(", list(param), ")", ["->", type],
                 { fn-clause }, block ;
 generics      = "<", nonempty-list(ident), ">" ;
 param         = ["mut"], ident, ":", type ;
 field         = field-ident, ":", type ;
-struct-decl   = "struct", ident, [generics], "{", list(field), "}" ;
-enum-decl     = "enum", ident, [generics], "{", list(variant), "}" ;
+struct-decl   = ["pub"], "struct", ident, [generics], "{", list(field), "}" ;
+enum-decl     = ["pub"], "enum", ident, [generics], "{", list(variant), "}" ;
 variant       = ident, ["(", nonempty-list(type), ")"] ;
 type          = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
               | "bool" | "(", ")"
@@ -64,9 +70,10 @@ list(X)          = [nonempty-list(X)] ;
 ~~~
 
 - Identifiers are case-sensitive ASCII: a letter or underscore, then letters,
-  decimal digits, or underscores. The generated nominal identity prefix
-  `__rable_mono_` is reserved lexically on every source word, including names
-  inside unreachable branches and explicit paths. Grammar keywords are reserved; attribute
+  decimal digits, or underscores. Generated nominal and module identity prefixes
+  `__rable_mono_` and `__rable_module_` are reserved lexically on every source
+  word, including names inside unreachable branches and explicit paths. Grammar
+  keywords (including `mod`, `use`, `crate`, `as` and `pub`) are reserved; attribute
   names are contextual. Decimal integers are digits without suffix/separators;
   literal magnitudes must fit a positive signed 128-bit integer (or zero),
   and array lengths a host `usize`. Narrowing to a machine type is not parsing.
@@ -99,6 +106,19 @@ list(X)          = [nonempty-list(X)] ;
   determines otherwise. The mathematical value is preserved and the target
   integer representation must be proved; no implicit narrowing, wrapping,
   saturation, `as` syntax, or literal suffix syntax is introduced.
+- Multi-file project source declares a child with `mod memory;` and imports
+  an item by its crate-relative path with `use crate::memory::Arena;` or
+  `use crate::buffer::push as queue_push;`. The import AST stores identifier
+  components after `crate::`, including the final item, and an optional
+  alias; module/import spans include their keyword and semicolon. Only
+  named top-level `fn`, `struct` and `enum` declarations can have `pub`.
+  Function attributes precede `pub` (e.g. `#[total] pub fn ...`); there are
+  no public modules, reexports, inline module bodies, wildcard/grouped
+  imports, string filenames or absolute paths. Duplicate declarations,
+  module collisions, visibility and the existence and kinds of imported
+  items are semantic resolver checks. Imported names appear as ordinary
+  local type/function/enum names in the syntax tree; no automatic import
+  or direct crate-qualified expression syntax is added.
 - A source module need not contain a function named `main`. For example,
   `#[verified] #[total] fn boot_main() -> i64 { return 42; }` is a complete
   source module. Which function can serve as a Linux executable or a

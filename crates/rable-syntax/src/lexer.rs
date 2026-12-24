@@ -83,6 +83,13 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
                 message: "identifier prefix `__rable_mono_` is reserved for generated types".into(),
             });
         }
+        if kind == Kind::Word && spelling.starts_with("__rable_module_") {
+            return Err(Diagnostic {
+                span: Span { start, end: i },
+                message: "identifier prefix `__rable_module_` is reserved for generated module identities"
+                    .into(),
+            });
+        }
         out.push(Token {
             kind,
             text: spelling,
