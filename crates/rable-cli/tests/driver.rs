@@ -1639,7 +1639,10 @@ fn shared_reference_writes_escapes_and_invalid_bounds_block_emission() {
         assert_eq!(verify.status.code(), Some(1), "{}", path.display());
         let json = String::from_utf8(verify.stdout).unwrap();
         let name = path.file_stem().unwrap().to_string_lossy();
-        let wanted = if matches!(name.as_ref(), "out_of_bounds" | "false_reference_contract") {
+        let wanted = if matches!(
+            name.as_ref(),
+            "out_of_bounds" | "false_reference_contract" | "empty_mutable_slice_read"
+        ) {
             "refuted"
         } else {
             "error"
@@ -1651,6 +1654,7 @@ fn shared_reference_writes_escapes_and_invalid_bounds_block_emission() {
         let witness: &[(&str, &str)] = match name.as_ref() {
             "out_of_bounds" => &[("i", "4"), ("r[0]", "7")],
             "false_reference_contract" => &[("r[0]", "2"), ("r[1]", "3")],
+            "empty_mutable_slice_read" => &[("r.len", "0")],
             _ => &[],
         };
         for (binding, value) in witness {
