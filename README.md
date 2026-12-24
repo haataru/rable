@@ -506,6 +506,8 @@ The [exclusive reference examples](examples/exclusive-refs) test mutation, old/n
 
 ### Dynamically sized shared slice helper parameters
 
+For the mutable counterpart and a concrete multi-module storage-page fragment, see the [exclusive slice artifact](docs/exclusive-slice-artifact.md).
+
 An internal verified total helper can receive a read-only slice `&[T]` with a dynamic length. A caller supplies an explicit range borrow of an owned fixed scalar array, or forwards an existing shared slice. This is a separate internal ABI from a fixed-array reference: two canonical words carry the backing pointer and captured logical length. The backing array is not copied by native code.
 
 ```rust
