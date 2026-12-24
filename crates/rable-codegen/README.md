@@ -182,3 +182,7 @@ not infer arbitrary dead paths: verifier-dependent dead blocks with no proof
 for their checks may still be rejected. Proof IDs remain unique over the whole
 function, including skipped blocks. Direct indexing of a scalar array literal
 evaluates its elements before selecting the requested value.
+
+See [freestanding ABI observations](../../docs/freestanding-abi-observations.md)
+for measured hosted call-frame and register-preservation evidence, stack and
+red-zone limitations, and a proposed checked scalar input boundary.
