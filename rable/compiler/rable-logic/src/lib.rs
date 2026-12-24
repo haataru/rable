@@ -1,5 +1,9 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
 pub mod bulk_prefix_rule;
+mod bulk_stream_loop;
+pub use bulk_stream_loop::{
+    BulkStreamProofError, VerifiedBulkStreamLoop, verify_bounded_bulk_stream,
+};
 mod byte_buffer;
 mod byte_utf8;
 pub use byte_buffer::{
