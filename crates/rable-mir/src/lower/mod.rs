@@ -11,6 +11,7 @@ mod expr;
 mod loans;
 mod mono;
 mod records;
+mod references;
 mod slices;
 use loans::Binding;
 use records::Nominals;
@@ -238,6 +239,40 @@ impl<'a> Builder<'a> {
             // ABI word, including zero-length array results.
             calls::parameters(src, &ret, nominals, src.span)?;
         }
+        let has_reference = src
+            .params
+            .iter()
+            .any(|p| matches!(p.ty, ast::Type::Ref { .. }));
+        if has_reference {
+            for p in &src.params {
+                if matches!(p.ty, ast::Type::Ref { .. }) && calls::shared_reference(&p.ty).is_none()
+                {
+                    return Err(error(
+                        p.span,
+                        "only immutable references to fixed scalar arrays of length 0..=256 are supported as parameters",
+                    ));
+                }
+            }
+            if src.name == "main" {
+                return Err(error(
+                    src.span,
+                    "process entrypoint cannot accept shared references",
+                ));
+            }
+            if !src.total {
+                return Err(error(
+                    src.span,
+                    "functions with shared reference parameters must be explicitly #[total]",
+                ));
+            }
+            if calls::result_type(&src.ret, nominals).is_none() {
+                return Err(error(
+                    src.span,
+                    "shared reference helper requires an admissible callable result",
+                ));
+            }
+            calls::parameters(src, &ret, nominals, src.span)?;
+        }
         let mut b = Self {
             declarations,
             nominals,
@@ -258,7 +293,11 @@ impl<'a> Builder<'a> {
             next_check: 0,
         };
         for p in &src.params {
-            let t = ty(&p.ty, p.span, nominals)?;
+            let t = if let Some(t) = calls::shared_reference(&p.ty) {
+                t
+            } else {
+                ty(&p.ty, p.span, nominals)?
+            };
             if p.mutable && matches!(t, Ty::Record { .. } | Ty::Sum { .. }) {
                 return Err(error(
                     p.span,

@@ -376,8 +376,16 @@ impl<'a> Mono<'a> {
                     if !self.in_ensures {
                         return Err(error(span, "old is only valid in a postcondition"));
                     }
-                    let E::Var(n) = &x.kind else {
-                        return Err(error(span, "old expects a function parameter name"));
+                    let inner = if let E::Deref(reference) = &x.kind {
+                        reference.as_ref()
+                    } else {
+                        x.as_ref()
+                    };
+                    let E::Var(n) = &inner.kind else {
+                        return Err(error(
+                            span,
+                            "old expects a function parameter name or dereferenced shared parameter",
+                        ));
                     };
                     if self.scopes.iter().rposition(|scope| scope.contains(n)) != Some(0) {
                         return Err(error(

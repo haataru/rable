@@ -67,6 +67,12 @@ impl Builder<'_> {
             ));
         };
         let id = self.lookup_at(owner, value.span)?;
+        if matches!(self.f.locals[id].ty, Ty::Ref { .. }) {
+            return Err(error(
+                value.span,
+                "shared reference parameter cannot be reborrowed",
+            ));
+        }
         if matches!(self.f.locals[id].ty, Ty::Record { .. }) {
             return Err(error(value.span, "record references are not supported"));
         }
@@ -116,6 +122,12 @@ impl Builder<'_> {
             Some(Binding::Loan { target, exclusive }) if !write || exclusive => Ok(target),
             Some(Binding::Loan { .. }) => {
                 Err(error(reference.span, "cannot write through a shared loan"))
+            }
+            Some(Binding::Value(id)) if self.f.locals[id].ty.shared_array().is_some() => {
+                Err(error(
+                    reference.span,
+                    "cannot write through a shared reference parameter",
+                ))
             }
             _ => Err(error(
                 reference.span,
