@@ -252,6 +252,14 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
             } else {
                 a
             };
+            // Selection and stores may intentionally forget word metadata
+            // while retaining a conditional mathematical interpretation.
+            // Re-encoding such an expression would introduce a nested
+            // int2bv(bv2int(...)) under the conditional and a duplicated
+            // range test. Compare the original exact integers instead.
+            if plain.atom()?.contains("bv2int") {
+                return Ok(format!("(= {} {})", a.atom()?, b.atom()?));
+            }
             let width = plain
                 .ty
                 .integer_width()
