@@ -8,6 +8,7 @@ pub(super) struct Graph<'a> {
     functions: BTreeMap<&'a str, &'a Function>,
     deps: BTreeMap<&'a str, BTreeSet<&'a str>>,
     pub order: Vec<&'a Function>,
+    pub uses_finite_words: bool,
 }
 
 pub(super) fn scalar(ty: &Ty) -> bool {
@@ -202,13 +203,14 @@ impl<'a> Graph<'a> {
             functions: BTreeMap::new(),
             deps: BTreeMap::new(),
             order: vec![],
+            uses_finite_words: false,
         };
         for f in &program.functions {
             if graph.functions.insert(&f.name, f).is_some() {
                 return Err(unknown(&f.name, "duplicate function name"));
             }
         }
-        validate_nominals(program, &graph.functions)?;
+        graph.uses_finite_words = validate_nominals(program, &graph.functions)?;
         let mut called = BTreeSet::new();
         for f in &program.functions {
             let mut deps = BTreeSet::new();
@@ -342,12 +344,13 @@ impl<'a> Graph<'a> {
 fn validate_nominals<'a>(
     program: &'a Program,
     functions: &BTreeMap<&'a str, &'a Function>,
-) -> Result<(), Finding> {
+) -> Result<bool, Finding> {
     struct Scanner<'a, 'f> {
         layouts: BTreeMap<&'a str, &'a Ty>,
         functions: &'f BTreeMap<&'a str, &'a Function>,
         work: usize,
         allow_old_ref: bool,
+        uses_finite_words: bool,
     }
     impl<'a> Scanner<'a, '_> {
         fn tick(&mut self, depth: usize) -> Result<(), String> {
@@ -516,6 +519,21 @@ fn validate_nominals<'a>(
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
             use ExprKind::*;
+            if matches!(
+                &e.kind,
+                Unary(rable_mir::UnOp::BitNot, _)
+                    | Binary(
+                        rable_mir::BinOp::BitAnd
+                            | rable_mir::BinOp::BitOr
+                            | rable_mir::BinOp::BitXor
+                            | rable_mir::BinOp::Shl
+                            | rable_mir::BinOp::Shr,
+                        _,
+                        _
+                    )
+            ) {
+                self.uses_finite_words = true;
+            }
             if matches!(e.ty, Ty::Ref { .. }) {
                 return Err("reference value may not escape its call or dereference".into());
             }
@@ -618,6 +636,18 @@ fn validate_nominals<'a>(
                     self.expr(f, base, depth + 1, math)?;
                 }
                 Binary(op, a, b) => {
+                    use rable_mir::BinOp as B;
+                    if matches!(op, B::BitAnd | B::BitOr | B::BitXor)
+                        && (!a.ty.is_integer() || a.ty != b.ty || a.ty != e.ty)
+                    {
+                        return Err("invalid finite-word bitwise operands or result".into());
+                    }
+                    if matches!(op, B::Shl | B::Shr)
+                        && (!a.ty.is_integer() || b.ty != Ty::U64 || a.ty != e.ty)
+                    {
+                        return Err("invalid finite-word shift operand or count type".into());
+                    }
+
                     if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) {
                         return Err("whole-record binary operations are unsupported".into());
                     }
@@ -677,6 +707,12 @@ fn validate_nominals<'a>(
                         return Err("slice length must be u64".into());
                     }
                     self.slice_operand(f, a, depth + 1, math)?;
+                }
+                Unary(rable_mir::UnOp::BitNot, a) => {
+                    if !a.ty.is_integer() || e.ty != a.ty {
+                        return Err("invalid finite-word complement operand or result".into());
+                    }
+                    self.expr(f, a, depth + 1, math)?;
                 }
                 Unary(_, a) | Cast(a) | Len(a) => {
                     if matches!(a.ty, Ty::Record { .. }) {
@@ -961,9 +997,10 @@ fn validate_nominals<'a>(
         functions,
         work: 1_000_000,
         allow_old_ref: false,
+        uses_finite_words: false,
     };
     for f in &program.functions {
         scan.function(f).map_err(|why| unknown(&f.name, why))?;
     }
-    Ok(())
+    Ok(scan.uses_finite_words)
 }

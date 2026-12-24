@@ -532,3 +532,37 @@ or dynamic path beyond one scalar array index is admitted. Literal cell
 updates can use independent exact linear certificates; general symbolic
 indices and quantified frame properties depend on the ordinary solver
 when outside that fragment.
+
+### Exact finite-word bitwise operators and checked shift counts
+
+A finite bitwise expression is distinct from unbounded mathematical
+specification arithmetic. For each admitted integer width 8/16/32/64,
+the exact mathematical operand must satisfy its declared signed/unsigned
+representation bounds in both Math and Exec modes before conversion to
+the declared finite bitvector (`int2bv(width)`). Same-type bitwise binary
+operations and complement use SMT `bvand`, `bvor`, `bvxor`, `bvnot`.
+Shifts require an exactly typed u64 count and independently prove
+0 <= count < width before conversion and `bvshl`, `bvashr` or `bvlshr`.
+Converting that proven count to the left word cannot lose bits, and no
+proof relies on a processor masking an excessive shift count.
+
+The bitvector result is interpreted back into the mathematical integer
+domain: unsigned uses `bv2int`; signed tests the high bit and subtracts
+2^width exactly when it is set. Consequently left shift truncates the
+word, signed right shift extends its sign, unsigned right shift fills
+with zero, and no ordinary checked arithmetic overflow rule is relaxed.
+These domain/shift guards participate in lazy Boolean and quantified
+definedness exactly like existing partial mathematical operations. A
+failed count or representation obligation is refuted only by genuine
+typed independent reference replay. Mixed width/signedness, noninteger
+operands and mismatched result/count annotations reject even in dead MIR.
+
+Mixed Int/bitvector formulas can be substantially harder than linear
+integer arithmetic. Exact formulas remain subject to the existing solver
+resource/timeout limits; a valid property that returns Unknown is not
+admitted. The independent linear certificate profile explicitly excludes
+all syntactically present finite-word operations (including dead or
+unobserved values), even where the actual safety guards alone are linear.
+The scanner records that presence in the private verified-program token
+bound to the exact MIR, and linear certification refuses it. This avoids
+advertising a linear proof of the unsupported operation semantics.

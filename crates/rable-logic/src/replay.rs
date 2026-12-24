@@ -232,6 +232,8 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "shared slice index out of bounds"
                 | "shared slice borrow extent out of bounds"
                 | "shared slice length exceeds cap"
+                | "bitwise operand out of range"
+                | "shift count out of range"
                 | "expression type mismatch or machine integer overflow"
         );
     }

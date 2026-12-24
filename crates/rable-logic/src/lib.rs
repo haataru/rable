@@ -23,6 +23,9 @@ pub struct Finding {
 pub struct VerifiedProgram {
     program: Program,
     proved_checks: Vec<(String, CheckId)>,
+    // Set by the whole-program typed scanner, including dead MIR.
+    // The independent linear profile excludes finite-word operations.
+    uses_finite_words: bool,
 }
 impl VerifiedProgram {
     pub fn program(&self) -> &Program {
@@ -133,6 +136,7 @@ fn verify_impl(program: &Program, mut trace: Option<&mut Trace>) -> Report {
         .then(|| VerifiedProgram {
             program: program.clone(),
             proved_checks: checks,
+            uses_finite_words: graph.uses_finite_words,
         });
     Report { verified, findings }
 }
@@ -210,6 +214,14 @@ pub fn certify_linear(program: &Program) -> linear::LResult<CertifiedProgram> {
             .unwrap_or_else(|| "ordinary verification did not admit the program".into());
         linear::LinearError::NotCertified(reason)
     })?;
+    // A bitwise operation may need only linear domain guards if no
+    // postcondition observes its value. Do not accidentally advertise
+    // that as an independent certificate for the finite-word profile.
+    if verified.uses_finite_words {
+        return Err(linear::LinearError::Unsupported(
+            "finite-word operations are outside the independent linear certificate profile".into(),
+        ));
+    }
     let total_queries = trace.len();
     let mut certificates = Vec::new();
     // Bound aggregate retained certificate data as well as each individual
