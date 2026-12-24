@@ -259,3 +259,66 @@ fn aggregate_expression_copies_preserve_source_order_before_mutating_indices_or_
         .unwrap();
     assert!(st[mutate+1..copy_after].iter().any(|s|matches!(s,Statement::Assign{value:Expr{kind:ExprKind::Deref(ref_expr),..},..} if ref_expr.kind==ExprKind::Local(0))));
 }
+
+#[test]
+fn binary_and_indexed_store_values_are_completed_before_nested_mutation() {
+    let p=lower_src(&format!("{MUTATE} #[total] fn add(r:&mut [i64;2])->i64{{return (*r)[0]+mutate(r);}} #[total] fn set(r:&mut [i64;2])->i64{{(*r)[mutate(r)-7]=(*r)[0];return (*r)[0];}} fn main()->i64{{let mut a:[i64;2]=[1,2];let mut b:[i64;1]=[0];b[mutate(&mut a)-7]=a[0];return b[0];}}")).unwrap();
+    // A prior scalar read is stored in a fresh immutable local before the
+    // helper call. The consuming expression must refer to that local, not
+    // read the updated referent again.
+    for f in &p.functions[1..] {
+        let st = &f.blocks[0].statements;
+        let at = st
+            .iter()
+            .position(|s| matches!(s,Statement::Call{function,..} if function=="mutate"))
+            .unwrap();
+        let snapshot = st[..at]
+            .iter()
+            .find_map(|s| match s {
+                Statement::Assign {
+                    place: Place::Local(id),
+                    value:
+                        Expr {
+                            kind: ExprKind::Index(..),
+                            ..
+                        },
+                } => Some(*id),
+                _ => None,
+            })
+            .expect("scalar index value snapshotted before call");
+        assert!(!f.locals[snapshot].mutable);
+        match f.name.as_str() {
+            "add" => assert!(st[at+1..].iter().any(|s|matches!(s,Statement::Assign{value:Expr{kind:ExprKind::Binary(BinOp::Add,left,_),..},..} if left.kind==ExprKind::Local(snapshot)))),
+            "set" | "main" => assert!(st[at+1..].iter().any(|s|matches!(s,Statement::Assign{place:Place::Index{..}|Place::DerefIndex{..},value,..} if value.kind==ExprKind::Local(snapshot)))),
+            _=>unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn deferred_scalar_expression_snapshots_include_unary_and_array_elements() {
+    let src = "#[total] fn flip(r:&mut [bool;2])->bool{(*r)[0]=true;return true;} #[total] fn f(r:&mut [bool;2])->bool{let copy=[!(*r)[0],flip(r)];return copy[0];} #[total] fn g(r:&mut [bool;2])->bool{return !(*r)[0]==flip(r);}";
+    let p = lower_src(src).unwrap();
+    for f in &p.functions[1..] {
+        let st = &f.blocks[0].statements;
+        let at = st
+            .iter()
+            .position(|s| matches!(s,Statement::Call{function,..} if function=="flip"))
+            .unwrap();
+        let snapshot = st[..at]
+            .iter()
+            .find_map(|s| match s {
+                Statement::Assign {
+                    place: Place::Local(id),
+                    value:
+                        Expr {
+                            kind: ExprKind::Unary(UnOp::Not, _),
+                            ..
+                        },
+                } => Some(*id),
+                _ => None,
+            })
+            .expect("compound value must complete before evaluation of later call");
+        assert!(!f.locals[snapshot].mutable);
+    }
+}

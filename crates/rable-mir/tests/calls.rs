@@ -134,7 +134,10 @@ fn helper_eligibility_checked_at_call_sites() {
         "fn a()->i64{return b([[1,2]]);} #[total] fn b(x:[[i64;2];1])->i64{return x[0][0];}",
         "scalar",
     );
-    reject("fn a(){b();} #[total] fn b(){}", "result must be scalar");
+    reject(
+        "fn a(){let x=b(); c(x);} #[total] fn b(){} #[total] fn c(x:()){return;}",
+        "scalar",
+    );
     reject(
         "fn a()->i64{return b();} #[total] fn b(x:i64)->i64{return x;}",
         "expects 1 arguments",
@@ -302,4 +305,27 @@ fn array_arguments_preserve_contracts_and_lexical_loan_rules() {
         "fn a(mut x:[i64;1])->i64{let r=&mut x;return b(r);} #[total] fn b(x:[i64;1])->i64{return x[0];}",
         "not first-class",
     );
+}
+
+#[test]
+fn unit_helpers_have_typed_call_destinations_and_explicit_or_implicit_returns() {
+    let p = lower_src("#[total] fn set(r:&mut [i64;2])->() ensures {(*r)[0]==7} {(*r)[0]=7;} #[total] fn relay(r:&mut [i64;2])->(){set(r);return;} fn main()->i64{let mut a:[i64;2]=[0,0];relay(&mut a);return a[0];}").unwrap();
+    for f in &p.functions[..2] {
+        assert_eq!(f.ret, Ty::Unit);
+        assert!(f.blocks.iter().any(|b| matches!(&b.terminator, Terminator::Return(e) if e.ty == Ty::Unit && e.kind == ExprKind::Unit)));
+    }
+    for f in &p.functions[1..] {
+        assert!(
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.statements)
+                .any(|s| matches!(s, Statement::Call {dest, ..} if f.locals[*dest].ty == Ty::Unit))
+        );
+    }
+    lower_src("fn main(){let u=helper();return u;} #[total] fn helper(){}").unwrap();
+    reject(
+        "fn main()->i64{return helper();} #[total] fn helper(){}",
+        "expected I64",
+    );
+    reject("fn main(){helper();} fn helper(){}", "explicitly #[total]");
 }
