@@ -11,7 +11,7 @@ pub(super) struct Graph<'a> {
 }
 
 pub(super) fn scalar(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::U64 | Ty::Bool)
+    ty.is_integer() || *ty == Ty::Bool
 }
 /// Internal value ABI: each scalar contributes one word, a fixed array
 /// contributes its element count (including zero). No pointer arguments,

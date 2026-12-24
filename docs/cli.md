@@ -83,3 +83,9 @@ rable prove-module examples/proof-modules/negative/shadowed_function.rmodule
 ```
 
 The named front end is bounded and fail-closed. It has no imports, I/O, arbitrary axioms, proof search or fallback to Z3; every successful named declaration is checked by the existing term kernel. It is not a compiler certificate mechanism. The proof source input cap is 8 MiB. See [the module grammar and elaboration rules](named-proof-modules.md).
+
+## Fixed-width integer observations
+
+The executable entry function may return any of the signed or unsigned 8-, 16-, 32- or 64-bit integer types (or bool/unit). Native representation is canonical: signed values are sign-extended and unsigned values are zero-extended to the process ABI's 64-bit return register. `validate` prints and compares the entire bit pattern via its decoded ELF model, in addition to comparing the low exit byte observed by the OS. Thus `-128:i8` (written as a contextual literal in Rable, not cast syntax) is modeled as `0xffffffffffffff80`; its actual process exit status is 128. A successful `validate` still exits 0.
+
+Widths are distinct, and the CLI does not coerce mismatched integer arguments, results or array indexes. Overflow, underflow, zero divisors and signed minimum divided by -1 (also for remainder) are checked at each width. Proof counterexamples appear as exact decimal strings.

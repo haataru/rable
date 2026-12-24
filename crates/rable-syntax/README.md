@@ -20,7 +20,8 @@ field         = ident, ":", type ;
 struct-decl   = "struct", ident, [generics], "{", list(field), "}" ;
 enum-decl     = "enum", ident, [generics], "{", list(variant), "}" ;
 variant       = ident, ["(", list(type), ")"] ;
-type          = "i64" | "u64" | "bool" | "(", ")"
+type          = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
+              | "bool" | "(", ")"
               | "&", ["mut"], type | "[", type, [";", nat], "]"
               | path, ["<", nonempty-list(type), ">"] ;
 path          = ident, { "::", ident } ;
@@ -56,6 +57,10 @@ list(X)          = [nonempty-list(X)] ;
   names are contextual. Decimal integers are digits without suffix/separators;
   literal magnitudes must fit a positive signed 128-bit integer (or zero),
   and array lengths a host `usize`. Narrowing to a machine type is not parsing.
+  Signed and unsigned integer type keywords are reserved at each width (8, 16,
+  32, 64). Literal suffixes and implicit casts are not introduced; the later
+  type checker selects a contextual type and checks representability. In the
+  executable subset, array indices remain i64/u64 and `len` is u64.
 - Longest-match operators, ASCII whitespace, `//` line comments and non-nesting
   `/* ... */` comments; text in comments may use any Unicode. For example,
   write `Box<T> = ...` with a space so the lexer does not form `>=`. Likewise,
@@ -76,7 +81,8 @@ list(X)          = [nonempty-list(X)] ;
   Arguments remain in source order; calls bind as tightly as other atoms,
   so `helper(a) * 2` multiplies the call result. The verified-calls subset
   admits only direct, nonrecursive calls to named, explicitly `#[total]`
-  scalar functions, in executable expressions. There is no method dispatch,
+  scalar functions, in executable expressions. Integer types of all four
+  supported widths and bool can appear in supported signatures. There is no method dispatch,
   first-class callable value, external call, or call in a pure specification.
   Qualified paths (such as `Vec::at(a, i)`) parse but are not resolved as
   callable namespace members. Call signatures, preconditions, termination,

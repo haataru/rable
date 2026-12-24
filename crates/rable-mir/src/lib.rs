@@ -8,12 +8,40 @@
 pub use rable_syntax::{BinOp, Diagnostic, Span, UnOp};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {
+    I8,
+    I16,
+    I32,
     I64,
+    U8,
+    U16,
+    U32,
     U64,
     Bool,
     Unit,
     Array(Box<Ty>, usize),
     Ref { mutable: bool, inner: Box<Ty> },
+}
+impl Ty {
+    /// Inclusive mathematical bounds of a fixed-width integer representation.
+    pub fn integer_bounds(&self) -> Option<(i128, i128)> {
+        Some(match self {
+            Self::I8 => (i8::MIN as i128, i8::MAX as i128),
+            Self::I16 => (i16::MIN as i128, i16::MAX as i128),
+            Self::I32 => (i32::MIN as i128, i32::MAX as i128),
+            Self::I64 => (i64::MIN as i128, i64::MAX as i128),
+            Self::U8 => (0, u8::MAX as i128),
+            Self::U16 => (0, u16::MAX as i128),
+            Self::U32 => (0, u32::MAX as i128),
+            Self::U64 => (0, u64::MAX as i128),
+            _ => return None,
+        })
+    }
+    pub fn is_integer(&self) -> bool {
+        self.integer_bounds().is_some()
+    }
+    pub fn is_signed_integer(&self) -> bool {
+        self.integer_bounds().is_some_and(|(lo, _)| lo < 0)
+    }
 }
 pub type LocalId = usize;
 pub type BlockId = usize;

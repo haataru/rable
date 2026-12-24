@@ -84,7 +84,7 @@ impl Builder<'_> {
                     // Assignment evaluates the RHS before the index expression.
                     let v = self.expr(value, Some(&elem), Mode::Runtime)?;
                     let i = self.expr(index, None, Mode::Runtime)?;
-                    if !numeric(&i.ty) {
+                    if !index_type(&i.ty) {
                         return Err(error(index.span, "array index must be i64 or u64"));
                     }
                     self.bounds(&i, n, target.span)?;

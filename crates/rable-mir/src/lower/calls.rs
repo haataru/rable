@@ -4,7 +4,13 @@ use super::*;
 
 pub(super) fn scalar(ty: &ast::Type) -> Option<Ty> {
     match ty {
+        ast::Type::I8 => Some(Ty::I8),
+        ast::Type::I16 => Some(Ty::I16),
+        ast::Type::I32 => Some(Ty::I32),
         ast::Type::I64 => Some(Ty::I64),
+        ast::Type::U8 => Some(Ty::U8),
+        ast::Type::U16 => Some(Ty::U16),
+        ast::Type::U32 => Some(Ty::U32),
         ast::Type::U64 => Some(Ty::U64),
         ast::Type::Bool => Some(Ty::Bool),
         _ => None,
@@ -66,7 +72,7 @@ impl Builder<'_> {
             return Err(error(span, "generic calls are not supported"));
         }
         let ret = scalar(&f.ret)
-            .ok_or_else(|| error(span, "callee result must be scalar i64, u64 or bool"))?;
+            .ok_or_else(|| error(span, "callee result must be scalar integer or bool"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,
@@ -92,7 +98,7 @@ impl Builder<'_> {
                     error(
                         span,
                         format!(
-                            "callee parameter '{}' must be scalar i64, u64 or bool, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
+                            "callee parameter '{}' must be scalar integer or bool, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
                             p.name
                         ),
                     )

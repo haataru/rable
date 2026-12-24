@@ -6,6 +6,12 @@ use std::collections::BTreeMap;
 
 fn expected_abi_bits(outcome: &Outcome) -> Result<u64, String> {
     match outcome {
+        Outcome::Returned(Value::I8(x)) => Ok(*x as u64),
+        Outcome::Returned(Value::I16(x)) => Ok(*x as u64),
+        Outcome::Returned(Value::I32(x)) => Ok(*x as u64),
+        Outcome::Returned(Value::U8(x)) => Ok(*x as u64),
+        Outcome::Returned(Value::U16(x)) => Ok(*x as u64),
+        Outcome::Returned(Value::U32(x)) => Ok(*x as u64),
         Outcome::Returned(Value::I64(x)) => Ok(*x as u64),
         Outcome::Returned(Value::U64(x)) => Ok(*x),
         Outcome::Returned(Value::Bool(b)) => Ok(u64::from(*b)),

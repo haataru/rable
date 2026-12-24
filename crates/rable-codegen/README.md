@@ -13,7 +13,7 @@ entry contracts must be empty or literally true; otherwise a vacuous proof
 could be applied outside its preconditions.
 
 Verified helpers may receive scalar parameters or one-dimensional arrays
-of i64, u64 or bool (length 0–16) by value, and return a scalar. Each array
+of i8/i16/i32/i64, u8/u16/u32/u64 or bool (length 0–16) by value, and return a scalar. Each array
 contributes its elements in source order to the internal System V ABI
 (zero words for an empty array), with a maximum of 32 machine words total
 per helper. The callee reconstructs independently allocated local array
@@ -29,7 +29,13 @@ budget (Cranelift reported frame bytes plus per-frame allowance) is limited to
 2 MiB. This is a compilation resource limit, not a proof of the stack supplied
 by Linux. Unused helpers are still verified, but are not emitted.
 
-Scalars are SSA registers via Cranelift's frontend; local arrays of scalars
+Scalars are canonical 64-bit SSA words: signed values sign-extended, unsigned
+values zero-extended, and bool 0/1. This same representation is used in
+array stores, calls and return values. For all integer widths, literals are
+range-checked and fallback arithmetic guards check both machine-word
+overflow and the declared target-width range. No implicit truncation.
+Signed min/-1 division and remainder use the declared width.
+Local arrays of scalars
 are fixed-size stack slots with eight-byte elements and by-value copy
 semantics. The backend rejects nested arrays, executable references and
 unlowered operators, and caps array slots at 256 KiB combined. Native checked

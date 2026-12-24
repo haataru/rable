@@ -657,3 +657,180 @@ fn flat_array_abi_word_limit_includes_scalar_words() {
         "unsupported call parameter ABI",
     );
 }
+
+#[test]
+fn narrow_machine_arithmetic_matches_rust_at_representation_boundaries() {
+    macro_rules! compare_width {
+        ($prim:ty,$variant:ident,$edges:expr) => {{
+            let ty = Ty::$variant;
+            let wrap = Value::$variant;
+            let edges: &[$prim] = $edges;
+            for operator in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem] {
+                let mut f = fun(op(
+                    ty.clone(),
+                    operator,
+                    e(ty.clone(), E::Local(0)),
+                    e(ty.clone(), E::Local(1)),
+                ));
+                f.locals = vec![local("a", ty.clone()), local("b", ty.clone())];
+                f.params = vec![0, 1];
+                let p = Program { functions: vec![f] };
+                for &a in edges {
+                    for &b in edges {
+                        let expected = match operator {
+                            BinOp::Add => a.checked_add(b),
+                            BinOp::Sub => a.checked_sub(b),
+                            BinOp::Mul => a.checked_mul(b),
+                            BinOp::Div => a.checked_div(b),
+                            BinOp::Rem => a.checked_rem(b),
+                            _ => unreachable!(),
+                        };
+                        let actual = execute(&p, "run", &[wrap(a), wrap(b)], 100);
+                        match expected {
+                            Some(v) => assert_eq!(actual, Outcome::Returned(wrap(v))),
+                            None => assert!(
+                                matches!(actual, Outcome::Trapped(_)),
+                                "{} {a} {operator:?} {b}: {actual:?}",
+                                stringify!($variant)
+                            ),
+                        }
+                    }
+                }
+            }
+        }};
+    }
+    compare_width!(
+        i8,
+        I8,
+        &[i8::MIN, i8::MIN + 1, -2, -1, 0, 1, 2, i8::MAX - 1, i8::MAX]
+    );
+    compare_width!(
+        i16,
+        I16,
+        &[
+            i16::MIN,
+            i16::MIN + 1,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            i16::MAX - 1,
+            i16::MAX
+        ]
+    );
+    compare_width!(
+        i32,
+        I32,
+        &[
+            i32::MIN,
+            i32::MIN + 1,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            i32::MAX - 1,
+            i32::MAX
+        ]
+    );
+    compare_width!(u8, U8, &[0, 1, 2, u8::MAX / 2, u8::MAX - 1, u8::MAX]);
+    compare_width!(u16, U16, &[0, 1, 2, u16::MAX / 2, u16::MAX - 1, u16::MAX]);
+    compare_width!(u32, U32, &[0, 1, 2, u32::MAX / 2, u32::MAX - 1, u32::MAX]);
+}
+
+#[test]
+fn exact_width_parameters_literals_and_spec_intermediate_values() {
+    for ty in [Ty::I8, Ty::I16, Ty::I32, Ty::U8, Ty::U16, Ty::U32] {
+        let (_, max) = ty.integer_bounds().unwrap();
+        let value = |n| e(ty.clone(), E::Int(n));
+        let sum = op(ty.clone(), BinOp::Add, value(max), value(1));
+        let mut f = fun(b(true));
+        f.requires = vec![op(Ty::Bool, BinOp::Gt, sum.clone(), value(max))];
+        f.ensures = vec![e(
+            Ty::Bool,
+            E::Unary(
+                rable_mir::UnOp::Not,
+                Box::new(e(
+                    Ty::Bool,
+                    E::Fits {
+                        ty: ty.clone(),
+                        value: Box::new(sum.clone()),
+                    },
+                )),
+            ),
+        )];
+        assert_eq!(run(f, &[], 100), Outcome::Returned(Value::Bool(true)));
+        trapped(run(fun(sum), &[], 100), "machine integer overflow");
+        trapped(
+            run(fun(value(max + 1)), &[], 100),
+            "integer literal outside representation",
+        );
+    }
+    let mut f = fun(e(Ty::U16, E::Local(0)));
+    f.locals = vec![local("x", Ty::U16)];
+    f.params = vec![0];
+    trapped(run(f, &[Value::U8(7)], 100), "argument type mismatch");
+    let wrong = op(
+        Ty::U16,
+        BinOp::Add,
+        e(Ty::U8, E::Int(1)),
+        e(Ty::U8, E::Int(2)),
+    );
+    trapped(run(fun(wrong), &[], 100), "integer result type mismatch");
+    let wrong = e(
+        Ty::I8,
+        E::Index(
+            Box::new(e(
+                Ty::Array(Box::new(Ty::I8), 1),
+                E::Array(vec![e(Ty::I8, E::Int(-1))]),
+            )),
+            Box::new(e(Ty::I8, E::Int(0))),
+        ),
+    );
+    trapped(run(fun(wrong), &[], 100), "index expression type mismatch");
+}
+#[test]
+fn arrays_and_calls_preserve_narrow_signed_values_and_element_types() {
+    let a = Ty::Array(Box::new(Ty::I8), 2);
+    let at = |kind| {
+        e(
+            Ty::I8,
+            E::Index(Box::new(e(a.clone(), kind)), Box::new(int(1))),
+        )
+    };
+    let mut f = fun(at(E::Local(0)));
+    f.name = "narrow".into();
+    f.total = true;
+    f.locals = vec![Local {
+        name: "a".into(),
+        ty: a.clone(),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    f.ensures = vec![op(Ty::Bool, BinOp::Eq, e(Ty::I8, E::Result), at(E::Old(0)))];
+    let mut main = fun(e(Ty::I8, E::Local(0)));
+    main.locals = vec![local("result", Ty::I8)];
+    main.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "narrow".into(),
+        args: vec![e(
+            a.clone(),
+            E::Array(vec![e(Ty::I8, E::Int(127)), e(Ty::I8, E::Int(-128))]),
+        )],
+    }];
+    let mut program = Program {
+        functions: vec![f, main],
+    };
+    assert_eq!(
+        execute(&program, "run", &[], 100),
+        Outcome::Returned(Value::I8(-128))
+    );
+    if let Statement::Call { args, .. } = &mut program.functions[1].blocks[0].statements[0] {
+        args[0].kind = E::Array(vec![e(Ty::I8, E::Int(127)), e(Ty::I16, E::Int(-128))]);
+    }
+    trapped(
+        execute(&program, "run", &[], 100),
+        "expression type mismatch",
+    );
+}

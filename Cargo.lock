@@ -390,6 +390,7 @@ dependencies = [
  "cranelift-object",
  "rable-logic",
  "rable-mir",
+ "rable-semantics",
  "rable-syntax",
  "tempfile",
 ]

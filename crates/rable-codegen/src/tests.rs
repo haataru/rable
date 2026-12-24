@@ -650,3 +650,192 @@ fn rejects_invalid_array_call_signature_shapes() {
         "write to immutable array parameter"
     );
 }
+
+fn integer(ty: &Ty, n: i128) -> Expr {
+    expr(ty.clone(), ExprKind::Int(n))
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn all_integer_widths_preserve_canonical_full_return_words() {
+    // Checking only exit status cannot distinguish sign extension from
+    // zero-extension for narrow negative values. Decode the actual ELF
+    // independently and check the full syscall argument too.
+    let types = [
+        Ty::I8,
+        Ty::I16,
+        Ty::I32,
+        Ty::I64,
+        Ty::U8,
+        Ty::U16,
+        Ty::U32,
+        Ty::U64,
+    ];
+    for ty in types {
+        let (lo, hi) = ty.integer_bounds().unwrap();
+        for n in [lo, hi] {
+            let f = main_return(integer(&ty, n));
+            let tmp = tempfile::tempdir().unwrap();
+            let target = tmp.path().join("main");
+            link(&object(&f, |_| false).unwrap(), &target).unwrap();
+            let model =
+                rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 1000).unwrap();
+            assert_eq!(model.exit_arg, n as u64, "{ty:?} value {n}");
+            assert_eq!(
+                Command::new(&target).status().unwrap().code(),
+                Some(n as u8 as i32)
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn fallback_arithmetic_enforces_the_declared_width_without_implicit_casts() {
+    for ty in [Ty::I8, Ty::I16, Ty::I32, Ty::U8, Ty::U16, Ty::U32] {
+        let (lo, hi) = ty.integer_bounds().unwrap();
+        let op = |op, a, b| main_return(bin(op, integer(&ty, a), integer(&ty, b), ty.clone()));
+        for (f, want) in [
+            (op(BinOp::Add, hi - 1, 1), hi),
+            (op(BinOp::Sub, lo + 1, 1), lo),
+            (op(BinOp::Mul, 2, 3), 6),
+            (op(BinOp::Div, hi, 2), hi / 2),
+            (op(BinOp::Rem, hi, 2), hi % 2),
+        ] {
+            assert_eq!(
+                run_main(&f, |_| false).status.code(),
+                Some(want as u8 as i32),
+                "{ty:?} {f:?}"
+            );
+        }
+        for f in [
+            op(BinOp::Add, hi, 1),
+            op(BinOp::Sub, lo, 1),
+            op(BinOp::Mul, hi, 2),
+            op(BinOp::Div, 1, 0),
+            op(BinOp::Rem, 1, 0),
+        ] {
+            assert!(
+                run_main(&f, |_| false).status.code().is_none(),
+                "{ty:?} {f:?}"
+            );
+        }
+        if ty.is_signed_integer() {
+            for op_kind in [BinOp::Div, BinOp::Rem] {
+                assert!(
+                    run_main(&op(op_kind, lo, -1), |_| false)
+                        .status
+                        .code()
+                        .is_none(),
+                    "{ty:?} {op_kind:?}"
+                );
+            }
+            let neg = |n| {
+                main_return(expr(
+                    ty.clone(),
+                    ExprKind::Unary(UnOp::Neg, Box::new(integer(&ty, n))),
+                ))
+            };
+            assert!(run_main(&neg(lo), |_| false).status.code().is_none());
+            assert_eq!(run_main(&neg(7), |_| false).status.code(), Some(249));
+            assert_eq!(
+                run_main(&op(BinOp::Rem, -7, 3), |_| false).status.code(),
+                Some(255)
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_literals_and_index_types_rejected_at_native_boundary() {
+    for ty in [Ty::I8, Ty::U8, Ty::I16, Ty::U16, Ty::I32, Ty::U32] {
+        let (lo, hi) = ty.integer_bounds().unwrap();
+        assert!(object(&main_return(integer(&ty, lo - 1)), |_| false).is_err());
+        assert!(object(&main_return(integer(&ty, hi + 1)), |_| false).is_err());
+    }
+    let mut f = indexed();
+    f.blocks[0].terminator = Terminator::Return(expr(
+        Ty::I64,
+        ExprKind::Index(
+            Box::new(local(0, f.locals[0].ty.clone())),
+            Box::new(integer(&Ty::U8, 1)),
+        ),
+    ));
+    assert!(object(&f, |_| true).is_err());
+    let f = main_return(bin(
+        BinOp::Add,
+        integer(&Ty::I8, 1),
+        integer(&Ty::I16, 1),
+        Ty::I16,
+    ));
+    assert!(object(&f, |_| false).is_err());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_narrow_arithmetic_calls_and_arrays_match_full_model() {
+    for source in [
+        "fn main()->i8 ensures{result == -128} {let x:i8=-127; return x-1;}",
+        "fn main()->u16 ensures{result == 65535} {let x:u16=65534; return x+1;}",
+        "fn main()->i32 ensures{result == -2147483648} {let x:i32=-1073741824; return x*2;}",
+        "fn main()->u32 ensures{result == 4294967295} {let x:u32=4294967290; return x+5;}",
+        "
+        fn main()->i16 ensures{result == -301}
+        {let a:[i16;3]=[-301,2,4]; let u:[u8;2]=[0,255]; return first(a,u);}
+        #[total] fn first(a:[i16;3], u:[u8;2])->i16
+          requires {u[1]==255} ensures{result==a[0]}
+        { if u[1] > u[0] { return a[0]; } return a[0]; }
+        ",
+        "
+        fn main()->u32 ensures{result==4294967295} {return identity(4294967295);}
+        #[total] fn identity(x:u32)->u32 ensures{result==x} {return x;}
+        ",
+    ] {
+        let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let program = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let report = rable_logic::verify(&program);
+        let admitted = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("main");
+        emit_elf(&admitted, &target).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&program, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&target).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn narrow_overflow_guard_elision_uses_exact_typed_expression() {
+    let a = integer(&Ty::I8, 20);
+    let b = integer(&Ty::I8, 30);
+    let sum = bin(BinOp::Add, a, b, Ty::I8);
+    let mut f = main_return(sum.clone());
+    let predicate = expr(
+        Ty::Bool,
+        ExprKind::Fits {
+            ty: Ty::I8,
+            value: Box::new(sum.clone()),
+        },
+    );
+    assert!(ir(&f, |_| false).unwrap().contains("trapnz"));
+    f.blocks[0].statements = vec![chk(1, CheckKind::Overflow, predicate)];
+    assert!(!ir(&f, |id| id == 1).unwrap().contains("trapnz"));
+    assert!(ir(&f, |_| false).is_err());
+    let predicate = expr(
+        Ty::Bool,
+        ExprKind::Fits {
+            ty: Ty::I16,
+            value: Box::new(sum),
+        },
+    );
+    f.blocks[0].statements = vec![chk(1, CheckKind::Overflow, predicate)];
+    assert!(ir(&f, |id| id == 1).unwrap().contains("trapnz"));
+}

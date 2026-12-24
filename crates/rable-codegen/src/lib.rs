@@ -43,7 +43,7 @@ fn entry(program: &Program) -> Result<&Function, String> {
     if mains.next().is_some() || !main.params.is_empty() {
         return Err("native entry requires exactly one parameterless main".into());
     }
-    if !matches!(main.ret, Ty::Unit | Ty::Bool | Ty::I64 | Ty::U64) {
+    if !(main.ret.is_integer() || matches!(main.ret, Ty::Unit | Ty::Bool)) {
         return Err("unsupported native entry result type".into());
     }
     // A verified body is conditional on its contract. There is no caller to
@@ -59,7 +59,7 @@ fn entry(program: &Program) -> Result<&Function, String> {
 }
 
 fn call_scalar(t: &Ty) -> bool {
-    matches!(t, Ty::I64 | Ty::U64 | Ty::Bool)
+    t.is_integer() || *t == Ty::Bool
 }
 
 const MAX_ABI_WORDS: usize = 32;

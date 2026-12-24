@@ -20,9 +20,12 @@ enum Location {
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
 fn scalar(t: &Ty) -> bool {
-    matches!(t, Ty::I64 | Ty::U64 | Ty::Bool | Ty::Unit)
+    t.is_integer() || matches!(t, Ty::Bool | Ty::Unit)
 }
 fn numeric(t: &Ty) -> bool {
+    t.is_integer()
+}
+fn wide_index(t: &Ty) -> bool {
     matches!(t, Ty::I64 | Ty::U64)
 }
 
@@ -368,8 +371,8 @@ impl State<'_, '_> {
         let Location::Array(slot, len) = self.loc(n)? else {
             return Err("indexing non-array".into());
         };
-        if !numeric(&i.ty) {
-            return Err("noninteger index".into());
+        if !wide_index(&i.ty) {
+            return Err("native index must be i64 or u64".into());
         }
         let admitted = self
             .facts
@@ -416,14 +419,15 @@ impl State<'_, '_> {
     fn value(&mut self, e: &Expr) -> R<Value> {
         use ExprKind as E;
         match &e.kind {
-            E::Int(n) if e.ty == Ty::I64 => Ok(self.b.ins().iconst(
-                I64,
-                i64::try_from(*n).map_err(|_| "i64 literal out of range")?,
-            )),
-            E::Int(n) if e.ty == Ty::U64 => Ok(self.b.ins().iconst(
-                I64,
-                u64::try_from(*n).map_err(|_| "u64 literal out of range")? as i64,
-            )),
+            E::Int(n) if numeric(&e.ty) => {
+                let (lo, hi) = e.ty.integer_bounds().ok_or("integer literal type")?;
+                if !(*n >= lo && *n <= hi) {
+                    return Err("integer literal out of declared type range".into());
+                }
+                // Valid signed values cast to a sign-extended canonical word;
+                // valid unsigned values preserve all bits (including u64).
+                Ok(self.b.ins().iconst(I64, *n as i64))
+            }
             E::Bool(v) if e.ty == Ty::Bool => Ok(self.b.ins().iconst(I64, *v as i64)),
             E::Unit if e.ty == Ty::Unit => Ok(self.b.ins().iconst(I64, 0)),
             E::Local(n) if self.ty(*n)? == &e.ty => {
@@ -437,10 +441,11 @@ impl State<'_, '_> {
                 let a = self.value(x)?;
                 Ok(self.b.ins().bxor_imm(a, 1))
             }
-            E::Unary(UnOp::Neg, x) if e.ty == Ty::I64 && x.ty == Ty::I64 => {
+            E::Unary(UnOp::Neg, x) if e.ty.is_signed_integer() && e.ty == x.ty => {
                 let a = self.value(x)?;
                 if !self.fits(e) {
-                    let bad = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                    let (lo, _) = e.ty.integer_bounds().ok_or("noninteger negation")?;
+                    let bad = self.b.ins().icmp_imm(IntCC::Equal, a, lo as i64);
                     self.b.ins().trapnz(bad, TRAP);
                 }
                 Ok(self.b.ins().ineg(a))
@@ -450,7 +455,7 @@ impl State<'_, '_> {
                 let Ty::Array(inner, n) = &base.ty else {
                     return Err("indexing non-array".into());
                 };
-                if inner.as_ref() != &e.ty || !scalar(inner) || !numeric(&i.ty) {
+                if inner.as_ref() != &e.ty || !scalar(inner) || !wide_index(&i.ty) {
                     return Err("ill-typed index".into());
                 }
                 if let E::Local(local) = base.kind {
@@ -509,6 +514,35 @@ impl State<'_, '_> {
         })
     }
 
+    /// Fallback guard after checked machine-word arithmetic. Narrow signed
+    /// words are represented canonically by sign extension, and narrow
+    /// unsigned words by zero extension; truncation is never a cast.
+    fn guard_range(&mut self, value: Value, ty: &Ty) -> R<()> {
+        let (lo, hi) = ty.integer_bounds().ok_or("noninteger arithmetic result")?;
+        if matches!(ty, Ty::I64 | Ty::U64) {
+            return Ok(());
+        }
+        if ty.is_signed_integer() {
+            let below = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::SignedLessThan, value, lo as i64);
+            let above = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::SignedGreaterThan, value, hi as i64);
+            let bad = self.b.ins().bor(below, above);
+            self.b.ins().trapnz(bad, TRAP);
+        } else {
+            let bad = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::UnsignedGreaterThan, value, hi as i64);
+            self.b.ins().trapnz(bad, TRAP);
+        }
+        Ok(())
+    }
+
     fn binary(&mut self, e: &Expr, op: BinOp, x: &Expr, y: &Expr) -> R<Value> {
         use BinOp::*;
         if x.ty != y.ty {
@@ -521,7 +555,7 @@ impl State<'_, '_> {
         }
         let a = self.value(x)?;
         let b = self.value(y)?;
-        let signed = x.ty == Ty::I64;
+        let signed = x.ty.is_signed_integer();
         match op {
             Add | Sub | Mul if e.ty == x.ty && numeric(&x.ty) => {
                 if self.fits(e) {
@@ -540,13 +574,15 @@ impl State<'_, '_> {
                     _ => self.b.ins().umul_overflow(a, b),
                 };
                 self.b.ins().trapnz(overflow, TRAP);
+                self.guard_range(v, &e.ty)?;
                 Ok(v)
             }
             Div | Rem if e.ty == x.ty && numeric(&x.ty) => {
                 // In particular CLIF srem(MIN,-1) is zero, unlike MIR's trap.
                 self.b.ins().trapz(b, TRAP);
                 if signed {
-                    let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                    let (lo, _) = x.ty.integer_bounds().ok_or("noninteger division")?;
+                    let min = self.b.ins().icmp_imm(IntCC::Equal, a, lo as i64);
                     let neg1 = self.b.ins().icmp_imm(IntCC::Equal, b, -1);
                     let bad = self.b.ins().band(min, neg1);
                     self.b.ins().trapnz(bad, TRAP);

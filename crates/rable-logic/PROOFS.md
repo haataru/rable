@@ -18,11 +18,11 @@ successful proof. A failed initialization, undefined expression, failed
 invariant, inconclusive query, unsupported construct or unmodeled cycle never
 grants an admission token.
 
-- Integer inputs range over exactly i64/u64. Contracts interpret arithmetic in
+- Integer inputs range over exactly the declared i8/i16/i32/i64 or u8/u16/u32/u64 representation. Contracts interpret arithmetic in
   the mathematical integers; executable arithmetic separately proves bounds at
   every operation, even if a malformed MIR omitted an explicit check.
   Signed division truncates toward zero. Both machine division and remainder
-  exclude division by zero and the signed MIN/-1 pair.
+  exclude division by zero and the signed MIN/-1 pair at the declared width.
 - Fixed-size arrays are finite tuples, with symbolic select/store implemented
   by conditional expressions. Element access first proves the index is in
   range, including inside contracts. Boolean operators short circuit. Bounded
@@ -114,7 +114,7 @@ still requires its own separate backend correctness checks.
 
 ### Immutable fixed-array call arguments
 
-Helpers also accept one-dimensional fixed arrays of bool/i64/u64, each
+Helpers also accept one-dimensional fixed arrays of bool or any supported fixed-width integer, each
 length from zero through 16 inclusive, provided the signature consumes at
 most 32 flattened ABI words (each scalar counts one, each array counts its
 length). No nested arrays, references, mutable parameters or array returns
@@ -130,3 +130,18 @@ must still prove bounds, which is impossible on a reachable path.
 Modeled counterexamples expand array input names into individual typed
 elements, reconstruct the complete argument shapes and replay the whole
 call graph in the reference interpreter.
+
+### Fixed-width arithmetic
+
+All eight integer widths share a single source of representation bounds,
+`Ty::integer_bounds()`. Entry variables, loop havoc, modular result variables
+and array elements use that exact inclusive interval. Runtime operations
+must remain in range; there is no wrap or hidden narrowing. The explicit
+MIR signed minimum/-1 division and remainder guards use the operand's actual
+width, and executable expression definedness independently checks that pair
+if a handwritten MIR omitted a guard. Specification arithmetic operates in
+the mathematical integers, including bounded quantifier domains, while
+literal nodes must represent a value in their annotated type. Negation
+requires a signed integer type. Array indexes remain i64/u64; len remains u64.
+Concrete witness replay decodes each scalar and array element at its actual
+machine width instead of coercing everything to i64/u64.

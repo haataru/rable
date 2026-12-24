@@ -55,14 +55,11 @@ impl Term {
     }
 }
 pub(super) fn integer(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::U64)
+    ty.is_integer()
 }
 pub(super) fn range(ty: &Ty, s: &str) -> Res<String> {
-    let (a, b) = match ty {
-        Ty::I64 => ("(- 9223372036854775808)", "9223372036854775807"),
-        Ty::U64 => ("0", "18446744073709551615"),
-        _ => return Err("expected integer range".into()),
-    };
+    let (lo, hi) = ty.integer_bounds().ok_or("expected integer range")?;
+    let (a, b) = (numeral(lo), numeral(hi));
     Ok(format!("(and (<= {a} {s}) (<= {s} {b}))"))
 }
 fn numeral(n: i128) -> String {
@@ -118,8 +115,8 @@ fn choose(cond: &str, a: &Term, b: &Term) -> Res<Term> {
     }
 }
 pub(super) fn valid_index(i: &Term, n: usize) -> Res<String> {
-    if !integer(&i.ty) {
-        return Err("noninteger index".into());
+    if !matches!(i.ty, Ty::I64 | Ty::U64) {
+        return Err("array index must be i64 or u64".into());
     }
     let s = i.atom()?;
     Ok(format!("(and (<= 0 {s}) (< {s} {n}))"))
@@ -142,7 +139,7 @@ pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
 }
 pub(super) fn default_term(ty: &Ty) -> Res<Term> {
     match ty {
-        Ty::I64 | Ty::U64 => Ok(Term::a(ty.clone(), "0")),
+        t if integer(t) => Ok(Term::a(t.clone(), "0")),
         Ty::Bool => Ok(Term::a(Ty::Bool, "false")),
         Ty::Unit => Ok(Term::unit()),
         Ty::Array(t, n) if *n <= MAX_CELLS => Ok(Term {
@@ -183,6 +180,10 @@ impl Eval<'_> {
         let mut sub = |e: &Expr, g: &mut Vec<String>| self.visit(e, mode, g, bindings, depth + 1);
         let t = match &e.kind {
             E::Int(i) if integer(&e.ty) => {
+                let (lo, hi) = e.ty.integer_bounds().ok_or("noninteger literal")?;
+                if !(lo..=hi).contains(i) {
+                    return Err("integer literal outside its declared representation".into());
+                }
                 let t = Term::a(e.ty.clone(), numeral(*i));
                 if mode == Mode::Exec {
                     g.push(range(&t.ty, t.atom()?)?);
@@ -260,7 +261,7 @@ impl Eval<'_> {
                     UnOp::Not if a.ty == Ty::Bool => {
                         Term::a(Ty::Bool, format!("(not {})", a.atom()?))
                     }
-                    UnOp::Neg if integer(&a.ty) => {
+                    UnOp::Neg if a.ty.is_signed_integer() => {
                         let t = Term::a(a.ty, format!("(- {})", x_atom(&a.repr)?));
                         if mode == Mode::Exec {
                             g.push(range(&t.ty, t.atom()?)?);
@@ -331,10 +332,14 @@ impl Eval<'_> {
                             B::Mul => format!("(* {x} {y})"),
                             B::Div | B::Rem => {
                                 g.push(format!("(distinct {y} 0)"));
-                                if mode == Mode::Exec && a.ty == Ty::I64 {
-                                    g.push(format!(
-                                        "(not (and (= {x} (- 9223372036854775808)) (= {y} (- 1))))"
-                                    ));
+                                if mode == Mode::Exec && a.ty.is_signed_integer() {
+                                    let (lo, _) =
+                                        a.ty.integer_bounds().ok_or("signed division type")?;
+                                    let min = numeral(lo);
+                                    // The underlying machine's division/remainder
+                                    // domain excludes the signed min/-1 pair at
+                                    // every integer width, even when remainder is 0.
+                                    g.push(format!("(not (and (= {x} {min}) (= {y} (- 1))))"));
                                 }
                                 // SMT integer div is Euclidean, Rable uses truncation toward zero.
                                 let ax = format!("(ite (< {x} 0) (- {x}) {x})");

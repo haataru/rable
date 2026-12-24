@@ -493,3 +493,99 @@ fn exhausted_module_resource_limit_is_inconclusive() {
     assert!(o.stdout.is_empty());
     assert!(errors(&o).contains("inconclusive"), "{}", errors(&o));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn narrow_integer_examples_match_full_model_and_real_process() {
+    for (name, expected) in [
+        ("signed8", 128),
+        ("signed16", 86),
+        ("signed32", 255),
+        ("unsigned8", 255),
+        ("unsigned16", 255),
+        ("unsigned32", 255),
+        ("signed_array", 251),
+        ("remainder", 254),
+        ("multiply", 252),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("numeric/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains("decoded ELF model"));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+        let bits = match name {
+            "signed8" => Some("0xffffffffffffff80"),
+            "signed16" => Some("0xffffffffffffd556"),
+            "unsigned32" => Some("0x00000000ffffffff"),
+            _ => None,
+        };
+        if let Some(bits) = bits {
+            assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        }
+    }
+}
+
+#[test]
+fn narrow_invalid_arithmetic_and_types_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    let base = example("numeric/negative");
+    for entry in fs::read_dir(base).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if matches!(
+            name.as_ref(),
+            "literal_out_of_range" | "mixed_types" | "narrow_index"
+        ) {
+            "error"
+        } else {
+            "refuted"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{}: {json}",
+            path.display()
+        );
+        if let Some(value) = match name.as_ref() {
+            "overflow_i8" => Some("127"),
+            "overflow_i16" => Some("32767"),
+            "overflow_i32" => Some("2147483647"),
+            "overflow_u8" => Some("255"),
+            "overflow_u16" => Some("65535"),
+            "overflow_u32" => Some("4294967295"),
+            _ => None,
+        } {
+            assert!(
+                json.contains(&format!(
+                    "\"counterexample\":[{{\"name\":\"x\",\"value\":\"{value}\"}}]"
+                )),
+                "{name}: {json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{} invalid program compiled",
+            path.display()
+        );
+        assert!(!out.exists());
+    }
+}

@@ -396,3 +396,102 @@ fn call_punctuation_errors_are_not_accepted_as_partial_expressions() {
         assert!(source.get(d[0].span.start..d[0].span.end).is_some());
     }
 }
+
+fn integer_type_tokens() -> [(&'static str, Type); 8] {
+    [
+        ("i8", Type::I8),
+        ("i16", Type::I16),
+        ("i32", Type::I32),
+        ("i64", Type::I64),
+        ("u8", Type::U8),
+        ("u16", Type::U16),
+        ("u32", Type::U32),
+        ("u64", Type::U64),
+    ]
+}
+
+#[test]
+fn all_fixed_width_types_in_arrays_signatures_and_quantified_contracts() {
+    // Surface syntax records the type precisely, leaving semantic bounds and
+    // contextual literal typing to the MIR/type checker.
+    for (spelling, expected) in integer_type_tokens() {
+        let source = format!(
+            "fn f(x:{spelling}, data:[{spelling};4], r:&[{spelling}]) -> {spelling} \
+             requires {{ x >= 0 }} \
+             ensures {{ forall j: {spelling} in 0..2 {{ result >= old(x) }} }} \
+             {{ let t:{spelling} = x; return t; }}"
+        );
+        let f = parse(&source).unwrap().functions.remove(0);
+        assert_eq!(f.params[0].ty, expected);
+        assert_eq!(f.params[1].ty, Type::Array(Box::new(expected.clone()), 4));
+        assert_eq!(
+            f.params[2].ty,
+            Type::Ref {
+                mutable: false,
+                inner: Box::new(Type::Slice(Box::new(expected.clone())))
+            }
+        );
+        assert_eq!(f.ret, expected);
+        let ExprKind::Quantifier { ty, universal, .. } = &f.ensures[0].kind else {
+            panic!("expected quantified contract")
+        };
+        assert!(*universal);
+        assert_eq!(ty, &expected);
+        let StmtKind::Let { ty: Some(ty), .. } = &f.body[0].kind else {
+            panic!("expected typed local")
+        };
+        assert_eq!(ty, &expected);
+    }
+}
+
+#[test]
+fn primitive_type_names_are_reserved_in_every_identifier_position() {
+    for (spelling, _) in integer_type_tokens()
+        .into_iter()
+        .chain([("bool", Type::Bool)])
+    {
+        for source in [
+            format!("fn {spelling}() {{}}"),
+            format!("fn f({spelling}: i64) {{}}"),
+            format!("fn f<{spelling}>() {{}}"),
+            format!("struct {spelling} {{}}"),
+            format!("enum E {{ {spelling} }}"),
+            format!("fn f() {{ let {spelling} = 0; }}"),
+            format!("fn f() ensures {{forall {spelling}: i64 in 0..1 {{true}}}} {{}}"),
+            format!("fn f() {{ return {spelling}; }}"),
+        ] {
+            let error = parse(&source).expect_err(&source).remove(0);
+            assert_eq!(&source[error.span.start..error.span.end], spelling);
+        }
+        // Prefixes of keywords must not be interpreted as built-in types.
+        let source = format!("fn {spelling}_helper(x: {spelling}_box) {{}}");
+        let f = parse(&source).unwrap().functions.remove(0);
+        assert_eq!(f.name, format!("{spelling}_helper"));
+        assert_eq!(
+            f.params[0].ty,
+            Type::Named(format!("{spelling}_box"), vec![])
+        );
+    }
+}
+
+#[test]
+fn narrow_integer_literals_and_mixed_types_have_no_new_syntactic_coercions() {
+    let source = "fn f(x:i8,y:u8)->i8 { let a:i8 = -128; let b:u8 = 255; return x + y; }";
+    let p = parse(source).unwrap();
+    let f = &p.functions[0];
+    let StmtKind::Let { value: a, .. } = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(a.kind,ExprKind::Unary(UnOp::Neg, ref n) if n.kind == ExprKind::Int(128)));
+    let StmtKind::Let { value: b, .. } = &f.body[1].kind else {
+        panic!()
+    };
+    assert!(matches!(b.kind, ExprKind::Int(255)));
+    let StmtKind::Return(Some(e)) = &f.body[2].kind else {
+        panic!()
+    };
+    assert!(matches!(e.kind, ExprKind::Binary(BinOp::Add, _, _)));
+    // A type-suffixed literal or explicit cast is not part of this phase.
+    assert!(parse("fn f()->i8{return 7i8;}").is_err());
+    assert!(parse("fn f(x:i16)->i8{return x as i8;}").is_err());
+}

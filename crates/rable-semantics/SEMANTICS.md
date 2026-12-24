@@ -20,7 +20,7 @@ captured immediately. There are no host pointers in this state.
 * `Call`: check the graph of all internal calls for cycles, duplicate or
   missing function names, unsupported signatures and assignment to callee
   parameters. The callee must be total, not `main`; arguments are immutable
-  i64/u64/bool values or one-dimensional arrays of those scalars (at most
+  i8/i16/i32/i64/u8/u16/u32/u64/bool values or one-dimensional arrays of those scalars (at most
   16 elements each), and results are scalar only. The internal ABI limits
   the combined argument width to 32 machine words and 512 logical parameters
   (an empty array contributes zero machine words). Evaluate arguments
@@ -38,13 +38,18 @@ captured immediately. There are no host pointers in this state.
   to assume that this particular execution returns. Fuel is consumed at every
   block/statement/expression and quantified iteration. Exhaustion produces
   `StepLimit`, distinct from a language trap; fuel is not a time bound.
-* Checked runtime operations use fixed-width i64/u64 values. Division and
-  remainder truncate toward zero; zero divisors and signed MIN/-1 trap (both
-  division and remainder). Bounds are checked independently of native codegen.
+* Checked runtime operations preserve the exact fixed-width signed/unsigned
+  integer type (8, 16, 32, or 64 bits). Argument values and scalar array
+  element types must match exactly; no silent widening/truncation. Division
+  and remainder truncate toward zero; zero divisors and the corresponding
+  signed width's MIN/-1 trap (both division and remainder). Bounds are
+  checked independently of native codegen, with i64/u64 indexes and u64
+  length values only.
   Pure specification integers, including intermediate expressions inside
   `Fits`, are arbitrary-precision mathematical integers; no host overflow can
   turn a true range obligation into a false one. All numeric operators retain
-  their MIR sort, and division by zero remains undefined.
+  their MIR sort, contextual literals must be representable, and division by
+  zero remains undefined.
 * Boolean operators short-circuit. Bounded quantifiers iterate `[lo,hi)` in
   increasing order; an empty universal is true and an empty existential is
   false. Bindings are local to the quantifier. Arrays are fixed-length values.
@@ -63,8 +68,11 @@ and returns. The model does not certify the ABI transformation universally.
 
 The emitted closed, parameterless scalar entry returns its value bits in RAX;
 the startup stub passes them unchanged in RDI to Linux `exit` (syscall 60).
-Unit is 0; bool is 0 or 1. The native process exit status reveals **only eight
-bits**. For example, 298 and 42 both exit 42; comparing native status cannot
+Unit is 0; bool is 0 or 1. The canonical ABI gives signed values a
+64-bit sign extension and unsigned values a zero extension, including narrow
+integers in arrays and internal calls. This preserves the mathematical value
+and allows full-bit validation. For example, i8(-1) must use all 64 bits set,
+not 0xff. The native process exit status reveals **only eight bits**. For example, 298 and 42 both exit 42; comparing native status cannot
 detect that change.
 
 `model_linux_elf` reads the program headers of an actual ELF64 x86-64 ET_EXEC

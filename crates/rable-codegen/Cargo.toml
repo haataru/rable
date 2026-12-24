@@ -13,3 +13,4 @@ tempfile = "3"
 
 [dev-dependencies]
 rable-syntax = { path = "../rable-syntax" }
+rable-semantics = { path = "../rable-semantics" }

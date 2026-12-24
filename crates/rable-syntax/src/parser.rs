@@ -27,10 +27,28 @@ const KEYWORDS: &[&str] = &[
     "result",
     "true",
     "false",
-    "i64",
-    "u64",
-    "bool",
 ];
+
+/// Keep primitive type recognition and identifier reservation in sync.
+fn primitive_type(text: &str) -> Option<Type> {
+    Some(match text {
+        "i8" => Type::I8,
+        "i16" => Type::I16,
+        "i32" => Type::I32,
+        "i64" => Type::I64,
+        "u8" => Type::U8,
+        "u16" => Type::U16,
+        "u32" => Type::U32,
+        "u64" => Type::U64,
+        "bool" => Type::Bool,
+        _ => return None,
+    })
+}
+
+fn reserved(text: &str) -> bool {
+    KEYWORDS.contains(&text) || primitive_type(text).is_some()
+}
+
 // Explicit limits keep recursive descent and the recursively owned AST bounded.
 const MAX_NESTING: usize = 48;
 const MAX_EXPR_TOKENS: usize = 192;
@@ -119,7 +137,7 @@ impl<'s> Parser<'s, '_> {
     }
     fn ident(&mut self) -> P<String> {
         let t = self.peek();
-        if t.kind != Kind::Word || KEYWORDS.contains(&t.text) {
+        if t.kind != Kind::Word || reserved(t.text) {
             return Err(self.err("expected an identifier"));
         }
         self.i += 1;
@@ -190,14 +208,9 @@ impl<'s> Parser<'s, '_> {
                 p.need(")")?;
                 return Ok(Type::Unit);
             }
-            if p.eat("i64") {
-                return Ok(Type::I64);
-            }
-            if p.eat("u64") {
-                return Ok(Type::U64);
-            }
-            if p.eat("bool") {
-                return Ok(Type::Bool);
+            if let Some(primitive) = primitive_type(p.peek().text) {
+                p.i += 1;
+                return Ok(primitive);
             }
             let mut name = p.ident()?;
             while p.eat("::") {
@@ -546,7 +559,7 @@ impl<'s> Parser<'s, '_> {
                 upper,
                 body,
             }
-        } else if t.kind == Kind::Word && !KEYWORDS.contains(&t.text) {
+        } else if t.kind == Kind::Word && !reserved(t.text) {
             let mut name = self.ident()?;
             let mut path = false;
             while self.eat("::") {

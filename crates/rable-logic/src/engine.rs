@@ -58,7 +58,8 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         return None;
     }
     match ty {
-        Ty::I64 | Ty::U64 | Ty::Bool | Ty::Unit => Some(1),
+        Ty::Bool | Ty::Unit => Some(1),
+        t if integer(t) => Some(1),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
     }
@@ -113,7 +114,7 @@ impl Engine<'_, '_, '_> {
             return Err("symbolic variable limit".into());
         }
         match ty {
-            Ty::I64 | Ty::U64 | Ty::Bool => {
+            t if integer(t) || *t == Ty::Bool => {
                 let name = format!("v{}", self.decls.len());
                 self.decls.push((name.clone(), ty.clone()));
                 if let Some(label) = input {

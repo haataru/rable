@@ -106,6 +106,17 @@ The elaborator resolves each name to its nearest lexical binder or a previously 
 
 Modules can contain both a parameterized function checked for all legal inputs and a closed `main` fixture. Native code for `main` and its reachable callees is emitted; the verifier does not infer a general property from a single fixture.
 
+### Checked fixed-width arithmetic
+
+Executable scalar integers have distinct types: signed `i8/i16/i32/i64` and unsigned `u8/u16/u32/u64`. Arithmetic is checked at the declared width. Signed division and remainder reject the minimum representable value combined with divisor -1, even when the mathematical remainder would be zero. There are no implicit integer conversions, wrapping operators or bitwise operations. Array indices use `i64` or `u64`; `.len()` returns `u64`. Contracts use exact mathematical arithmetic for supported expressions; division and remainder are not yet specification operators.
+
+```sh
+target/debug/rable validate examples/numeric/signed8.rb
+target/debug/rable verify --json examples/numeric/negative/overflow_i8.rb
+```
+
+The first example returns signed -128. Validation compares the full canonical sign-extended representation `0xffffffffffffff80` in the decoded machine model with the reference semantics, and the OS-visible exit code 128 with the actual Linux process. Narrow unsigned values are zero-extended. The second example produces the concrete boundary counterexample `x=127` for `x+1` in an `i8` body. [Numeric examples](examples/numeric) exercise every narrow width, array argument passing, multiplication, division and remainder; the [negative suite](examples/numeric/negative) includes overflow, signed division/remainder edge cases and type mismatches.
+
 ## Compiler boundaries
 
 | Crate | Responsibility |
@@ -119,7 +130,7 @@ Modules can contain both a parameterized function checked for all legal inputs a
 
 The intended prototype subset is finite-width scalar arithmetic, fixed arrays, structured control flow and acyclic calls with scalar or fixed-array arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
-See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar or one-dimensional fixed-array arguments and an `i64`, `u64` or `bool` result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function; zero-length arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments, reference arguments and array results are rejected. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar or one-dimensional fixed-array arguments and a fixed-width integer or `bool` result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function; zero-length arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments, reference arguments and array results are rejected. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
 
 ## What is trusted?
 

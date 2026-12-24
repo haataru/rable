@@ -39,11 +39,9 @@ impl Builder<'_> {
 
     fn literal(&self, n: i128, expected: Option<&Ty>, span: Span) -> R<Expr> {
         let t = expected.unwrap_or(&Ty::I64);
-        let fits = match t {
-            Ty::I64 => i64::try_from(n).is_ok(),
-            Ty::U64 => u64::try_from(n).is_ok(),
-            _ => false,
-        };
+        let fits = t
+            .integer_bounds()
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&n));
         if !fits {
             return Err(error(
                 span,
@@ -150,13 +148,24 @@ impl Builder<'_> {
                 unary(UnOp::Not, self.expr(x, Some(&Ty::Bool), mode)?, Ty::Bool)
             }
             A::Unary(UnOp::Neg, x) => {
-                // -2^63 is a single representable literal even though +2^63
-                // would not be a valid i64 operand.
+                // A minimum signed literal can fit the target type even
+                // though its positive magnitude cannot. No widening or
+                // unsigned negation is implicit.
+                let t = expected
+                    .cloned()
+                    .or_else(|| self.hint(x))
+                    .unwrap_or(Ty::I64);
+                if !t.is_signed_integer() {
+                    return Err(error(
+                        span,
+                        format!("negation requires a signed integer, not {t:?}"),
+                    ));
+                }
                 if let A::Int(n @ 0..) = x.kind {
-                    self.literal(-n, Some(&Ty::I64), span)?
+                    self.literal(-n, Some(&t), span)?
                 } else {
-                    let e = self.expr(x, Some(&Ty::I64), mode)?;
-                    self.checked_arith(unary(UnOp::Neg, e, Ty::I64), mode, span)?
+                    let e = self.expr(x, Some(&t), mode)?;
+                    self.checked_arith(unary(UnOp::Neg, e, t), mode, span)?
                 }
             }
             A::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
@@ -197,14 +206,18 @@ impl Builder<'_> {
                         ));
                     }
                     let nonzero = binary(BinOp::Ne, r.clone(), int(0, operand.clone()), Ty::Bool);
-                    let valid = if operand == Ty::I64 {
+                    let valid = if operand.is_signed_integer() {
                         let min = binary(
                             BinOp::Eq,
                             l.clone(),
-                            int(i128::from(i64::MIN), Ty::I64),
+                            int(
+                                operand.integer_bounds().expect("signed integer bounds").0,
+                                operand.clone(),
+                            ),
                             Ty::Bool,
                         );
-                        let neg_one = binary(BinOp::Eq, r.clone(), int(-1, Ty::I64), Ty::Bool);
+                        let neg_one =
+                            binary(BinOp::Eq, r.clone(), int(-1, operand.clone()), Ty::Bool);
                         let safe = unary(
                             UnOp::Not,
                             binary(BinOp::And, min, neg_one, Ty::Bool),
@@ -247,12 +260,19 @@ impl Builder<'_> {
                 }
             }
             A::Index(arr, idx) => {
-                let a = self.expr(arr, None, mode)?;
+                // A direct array literal receives the expected element type
+                // from the indexing context, but an existing array value is
+                // never converted to a different element width.
+                let array_hint = match (&arr.kind, expected) {
+                    (A::Array(xs), Some(t)) => Some(Ty::Array(Box::new(t.clone()), xs.len())),
+                    _ => None,
+                };
+                let a = self.expr(arr, array_hint.as_ref(), mode)?;
                 let Ty::Array(elem, n) = &a.ty else {
                     return Err(error(arr.span, "indexing requires a fixed-size array"));
                 };
                 let i = self.expr(idx, None, mode)?;
-                if !numeric(&i.ty) {
+                if !index_type(&i.ty) {
                     return Err(error(idx.span, "array index must be i64 or u64"));
                 }
                 if mode == Mode::Runtime {

@@ -6,10 +6,13 @@ function's contracts and its output is not authorization to omit a check.
 
 ## Values and control flow
 
-* Values are `i64`, `u64`, `bool`, unit, and fixed-size arrays of values.
+* Values are `i8/i16/i32/i64`, `u8/u16/u32/u64`, `bool`, unit, and
+  fixed-size arrays of values.
   Arrays have value (copy/snapshot) semantics, not an implicit pointer.
   There are no implicit numeric casts. An unsuffixed integer literal uses its
-  context, otherwise `i64`. A fixed array's `len` is a `u64`.
+  context, otherwise `i64`. A folded minimum signed literal such as
+  `-128` at type `i8` is accepted; unsigned negation is not. A fixed array's
+  `len` is a `u64`, and indices must be explicitly `i64` or `u64`.
 * Local IDs are fresh, including shadowed names, temporaries, and bounded
   quantifier binders. A let initializer runs before the binding becomes
   visible. All local reads resolve to a parameter, a binder, or a lexical
@@ -30,12 +33,14 @@ function's contracts and its output is not authorization to omit a check.
   signed negation (except a representable folded negative literal) emits
   `Check(Overflow, Fits(target, exact expression))`. Every division and
   remainder emits a check excluding zero divisors and signed `MIN / -1`
-  or `MIN % -1`. Every executable indexed read or write emits a check for
+  or `MIN % -1`, with MIN taken from the actual signed width. Every
+  executable indexed read or write emits a check for
   `0 <= index && index < length`. Assertions also get a check.
   Check IDs are unique **per function**, monotonically assigned while lowering.
 * Preconditions, postconditions, invariants, and measures are typed pure
   expressions, not extra executable instructions. Their integer arithmetic
-  is mathematical. The proof consumer must check definedness before using
+  is mathematical, but literal constants must still fit their contextual
+  width. The proof consumer must check definedness before using
   them, including spec array accesses and quantifier bodies. It must not
   assume an implicit stronger input domain. Division/remainder in specs are
   rejected in this language subset rather than leaving partiality implicit.
@@ -73,7 +78,7 @@ Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
 Named helper calls may target functions declared anywhere in the same
 source program. Parameters must be immutable and passed by value, either
-scalar i64/u64/bool or one-dimensional arrays of those scalars (0 to 16
+scalar fixed-width integer/bool or one-dimensional arrays of those scalars (0 to 16
 elements inclusive). The signature is capped at 32 flattened ABI words
 (one word per scalar or array element). Results must be scalar. A called helper must explicitly declare `#[total]`; the verifier must
 actually prove termination and contracts before using those contracts.

@@ -58,7 +58,13 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
 
 fn ty(t: &ast::Type, span: Span) -> R<Ty> {
     Ok(match t {
+        ast::Type::I8 => Ty::I8,
+        ast::Type::I16 => Ty::I16,
+        ast::Type::I32 => Ty::I32,
         ast::Type::I64 => Ty::I64,
+        ast::Type::U8 => Ty::U8,
+        ast::Type::U16 => Ty::U16,
+        ast::Type::U32 => Ty::U32,
         ast::Type::U64 => Ty::U64,
         ast::Type::Bool => Ty::Bool,
         ast::Type::Unit => Ty::Unit,
@@ -98,6 +104,10 @@ fn needs(found: &Ty, expected: &Ty, span: Span) -> R<()> {
 }
 
 fn numeric(t: &Ty) -> bool {
+    t.is_integer()
+}
+
+fn index_type(t: &Ty) -> bool {
     matches!(t, Ty::I64 | Ty::U64)
 }
 

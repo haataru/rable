@@ -34,14 +34,14 @@ enum Mode {
 }
 
 fn numeric(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::U64)
+    ty.is_integer()
 }
 fn fits(n: &BigInt, ty: &Ty) -> bool {
-    match ty {
-        Ty::I64 => n.to_i64().is_some(),
-        Ty::U64 => n.to_u64().is_some(),
-        _ => false,
-    }
+    ty.integer_bounds()
+        .is_some_and(|(lo, hi)| n >= &BigInt::from(lo) && n <= &BigInt::from(hi))
+}
+fn valid_index(ty: &Ty) -> bool {
+    matches!(ty, Ty::I64 | Ty::U64)
 }
 fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
     match (d, ty) {
@@ -73,7 +73,13 @@ impl Data {
     }
     fn import(v: &Value, ty: &Ty) -> Result<Self> {
         Ok(match (v, ty) {
+            (Value::I8(x), Ty::I8) => Self::Int((*x).into()),
+            (Value::I16(x), Ty::I16) => Self::Int((*x).into()),
+            (Value::I32(x), Ty::I32) => Self::Int((*x).into()),
             (Value::I64(x), Ty::I64) => Self::Int((*x).into()),
+            (Value::U8(x), Ty::U8) => Self::Int((*x).into()),
+            (Value::U16(x), Ty::U16) => Self::Int((*x).into()),
+            (Value::U32(x), Ty::U32) => Self::Int((*x).into()),
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
@@ -87,9 +93,33 @@ impl Data {
     }
     fn export(self, ty: &Ty) -> Result<Value> {
         Ok(match (self, ty) {
+            (Self::Int(n), Ty::I8) => Value::I8(
+                n.to_i8()
+                    .ok_or_else(|| Stop::Trap("i8 out of range".into()))?,
+            ),
+            (Self::Int(n), Ty::I16) => Value::I16(
+                n.to_i16()
+                    .ok_or_else(|| Stop::Trap("i16 out of range".into()))?,
+            ),
+            (Self::Int(n), Ty::I32) => Value::I32(
+                n.to_i32()
+                    .ok_or_else(|| Stop::Trap("i32 out of range".into()))?,
+            ),
             (Self::Int(n), Ty::I64) => Value::I64(
                 n.to_i64()
                     .ok_or_else(|| Stop::Trap("i64 out of range".into()))?,
+            ),
+            (Self::Int(n), Ty::U8) => Value::U8(
+                n.to_u8()
+                    .ok_or_else(|| Stop::Trap("u8 out of range".into()))?,
+            ),
+            (Self::Int(n), Ty::U16) => Value::U16(
+                n.to_u16()
+                    .ok_or_else(|| Stop::Trap("u16 out of range".into()))?,
+            ),
+            (Self::Int(n), Ty::U32) => Value::U32(
+                n.to_u32()
+                    .ok_or_else(|| Stop::Trap("u32 out of range".into()))?,
             ),
             (Self::Int(n), Ty::U64) => Value::U64(
                 n.to_u64()
@@ -127,7 +157,13 @@ impl Frame<'_, '_> {
     fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
         self.tick()?;
         let data = match &e.kind {
-            E::Int(i) => Data::Int((*i).into()),
+            E::Int(i) => {
+                let n = BigInt::from(*i);
+                if !fits(&n, &e.ty) {
+                    return trap("integer literal outside representation");
+                }
+                Data::Int(n)
+            }
             E::Bool(b) => Data::Bool(*b),
             E::Unit => Data::Unit,
             E::Local(i) | E::Old(i) => {
@@ -149,16 +185,28 @@ impl Frame<'_, '_> {
                 .clone()
                 .ok_or_else(|| Stop::Trap("result unavailable".into()))?,
             E::Result => return trap("invalid result expression"),
-            E::Array(xs) => Data::Array(
-                xs.iter()
-                    .map(|x| self.eval(x, mode))
-                    .collect::<Result<_>>()?,
-            ),
+            E::Array(xs) => {
+                let Ty::Array(elem, n) = &e.ty else {
+                    return trap("array expression type mismatch");
+                };
+                if *n != xs.len() || xs.iter().any(|x| &x.ty != elem.as_ref()) {
+                    return trap("expression type mismatch");
+                }
+                Data::Array(
+                    xs.iter()
+                        .map(|x| self.eval(x, mode))
+                        .collect::<Result<_>>()?,
+                )
+            }
             E::Len(a) => match self.eval(a, mode)? {
-                Data::Array(xs) => Data::Int(xs.len().into()),
+                Data::Array(xs) if e.ty == Ty::U64 => Data::Int(xs.len().into()),
                 _ => return trap("length of non-array"),
             },
             E::Index(a, i) => {
+                if !valid_index(&i.ty) || !matches!(&a.ty,Ty::Array(elem,_) if elem.as_ref()==&e.ty)
+                {
+                    return trap("index expression type mismatch");
+                }
                 let v = self.eval(a, mode)?;
                 let i = self.eval(i, mode)?.index()?;
                 match v {
@@ -179,8 +227,9 @@ impl Frame<'_, '_> {
             E::Unary(op, x) => {
                 let d = self.eval(x, mode)?;
                 match op {
-                    UnOp::Neg => Data::Int(-d.int()?),
-                    UnOp::Not => Data::Bool(!d.boolean()?),
+                    UnOp::Neg if x.ty == e.ty && e.ty.is_signed_integer() => Data::Int(-d.int()?),
+                    UnOp::Not if x.ty == Ty::Bool && e.ty == Ty::Bool => Data::Bool(!d.boolean()?),
+                    _ => return trap("unary operand type mismatch"),
                 }
             }
             E::Binary(op, x, y) => {
@@ -199,6 +248,10 @@ impl Frame<'_, '_> {
                         if x.ty != y.ty || !numeric(&x.ty) {
                             return trap("integer operand type mismatch");
                         }
+                        let arithmetic = matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Rem);
+                        if (arithmetic && e.ty != x.ty) || (!arithmetic && e.ty != Ty::Bool) {
+                            return trap("integer result type mismatch");
+                        }
                         let a = left.int()?;
                         let b = self.eval(y, mode)?.int()?;
                         match op {
@@ -214,8 +267,10 @@ impl Frame<'_, '_> {
                                     return trap("division by zero");
                                 }
                                 if mode == Mode::Machine
-                                    && x.ty == Ty::I64
-                                    && a == BigInt::from(i64::MIN)
+                                    && x.ty.is_signed_integer()
+                                    && x.ty
+                                        .integer_bounds()
+                                        .is_some_and(|(lo, _)| a == BigInt::from(lo))
                                     && b == BigInt::from(-1)
                                 {
                                     return trap("signed division overflow");
@@ -282,6 +337,9 @@ impl Frame<'_, '_> {
                 self.slots[*id] = Some(v);
             }
             Place::Index { local, index } => {
+                if !valid_index(&index.ty) {
+                    return trap("index expression type mismatch");
+                }
                 let i = self.eval(index, Mode::Machine)?.index()?;
                 match self.local_ty(*local)? {
                     Ty::Array(t, _) if **t == value.ty => {}
@@ -304,7 +362,7 @@ const MAX_CALL_WORDS: usize = 32;
 const MAX_ARRAY_WORDS: usize = 16;
 const MAX_LOGICAL_PARAMS: usize = 512;
 fn call_scalar(t: &Ty) -> bool {
-    matches!(t, Ty::I64 | Ty::U64 | Ty::Bool)
+    t.is_integer() || *t == Ty::Bool
 }
 
 fn argument_words(ty: &Ty) -> Option<usize> {

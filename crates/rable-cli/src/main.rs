@@ -164,11 +164,8 @@ fn check_entry(p: &VerifiedProgram) -> Result<(), String> {
     if !f.params.is_empty() {
         return Err("native main must have no parameters".into());
     }
-    if !matches!(
-        f.ret,
-        rable_mir::Ty::I64 | rable_mir::Ty::U64 | rable_mir::Ty::Bool | rable_mir::Ty::Unit
-    ) {
-        return Err("native main must return i64, u64, bool, or ()".into());
+    if !f.ret.is_integer() && !matches!(f.ret, rable_mir::Ty::Bool | rable_mir::Ty::Unit) {
+        return Err("native main must return a fixed-width integer, bool, or ()".into());
     }
     if !f
         .requires
@@ -221,8 +218,8 @@ fn run(p: &VerifiedProgram, validate: bool) -> Result<u8, String> {
         rable_semantics::compare_model_return(&mir, &observed)
             .map_err(|e| format!("decoded ELF model: {e}"))?;
         eprintln!(
-            "MIR and decoded ELF model agree on full return (exit {}, {} instructions)",
-            observed.exit, observed.instructions
+            "MIR and decoded ELF model agree on full return (exit {}, {} instructions, bits {:#018x})",
+            observed.exit, observed.instructions, observed.exit_arg
         );
     }
     let mut child = Command::new(&exe)

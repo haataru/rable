@@ -21,16 +21,20 @@ These properties are relative to the written specifications and the implementati
 
 ## Contract and supported subset
 
-- Checked i64/u64, booleans, fixed arrays, typed local storage, branches and loops.
+- Checked 8/16/32/64-bit signed and unsigned integers, booleans, fixed arrays, typed local storage, branches and loops.
 - Explicit requires/ensures/invariant/decreases, old/result, bounded quantified logical expressions.
 - Nonrecursive calls to verified explicitly total pure helpers, with immutable scalar or small fixed-array arguments by value and scalar results; callee-first admission, call-site checks and imported postconditions.
 - Lexical shared/exclusive borrowing of supported nonescaping locals; no heap, general reference ABI or unrestricted aliasing.
 - SMT proof admission for modeled arithmetic, fixed arrays and inductive loops. Solver unavailable, timeout or unknown results fail closed.
 - Independent concrete translation validation, not a universally quantified machine-level refinement theorem.
 
+## Independent dependent proof layer
+
+The explicit predicative term kernel checks `Pi`, `Sigma`, natural-number induction, equality and transport. Named modules elaborate transparent declarations to closed kernel terms and admit only previously checked definitions. This layer is separate from SMT admission and not yet a proof-certificate format for MIR. The independent Lean models cross-check concrete mathematical statements and compiler examples, not the implementation as a whole.
+
 ## Research roadmap
 
-1. Separately checkable proof certificates and a small explicit proof kernel; dependent type terms and elaboration beyond refinement contracts.
+1. Connect the checked dependent language to a precisely specified MIR proof-certificate fragment.
 2. Extend the restricted scalar and fixed-array call ABI to general aggregate types, monomorphization, and independently specified ownership transitions.
 3. SSA conversion with a separately specified equivalence relation; prove backend refinement for a carefully bounded instruction set instead of relying solely on concrete validation.
 4. Heap/allocator model and verified collection APIs with precise resource invariants; extend operating-system observation semantics only after defining the corresponding trusted boundary.
