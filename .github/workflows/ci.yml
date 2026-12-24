@@ -36,8 +36,24 @@ jobs:
       - name: Install host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libz3-4 binutils zstd
+          sudo apt-get install -y --no-install-recommends binutils zstd unzip
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Install pinned Z3
+        run: |
+          # Noble's 4.8.12 exhausts the existing budget on the page-flags
+          # roundtrip proof; use the tested 4.13.3 release without changing
+          # obligations or accepting unknown as proved.
+          z3_name=z3-4.13.3-x64-glibc-2.35
+          zip="$RUNNER_TEMP/$z3_name.zip"
+          curl --fail --location --retry 3 "https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/$z3_name.zip" -o "$zip"
+          echo "32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f  $zip" | sha256sum --check
+          unzip -q "$zip" -d "$RUNNER_TEMP"
+          z3_dir="$RUNNER_TEMP/$z3_name/bin"
+          # The compiler tries libz3.so.4 before libz3.so. Make the preferred
+          # name resolve here even on a runner with another Z3 installed.
+          ln -s libz3.so "$z3_dir/libz3.so.4"
+          echo "LD_LIBRARY_PATH=$z3_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          LD_LIBRARY_PATH="$z3_dir" python3 -c 'import ctypes; z = ctypes.CDLL("libz3.so.4"); z.Z3_get_full_version.restype = ctypes.c_char_p; v = z.Z3_get_full_version(); print(v.decode()); assert v == b"Z3 4.13.3.0"'
       - name: Format
         run: cargo +1.100.1 fmt --all -- --check
       - name: Lint

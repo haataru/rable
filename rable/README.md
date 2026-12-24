@@ -11,7 +11,10 @@ Rable checks contracts over typed MIR and emits native Linux x86-64 code for the
 
 ## Build and run
 
-The commands below assume this directory as the working directory on x86-64 Linux, the Rust toolchain used by [CI](../.github/workflows/ci.yml), GNU binutils, and the Z3 shared library.
+The commands below assume this directory as the working directory on x86-64 Linux, the Rust toolchain used by [CI](../.github/workflows/ci.yml), GNU binutils, and the Z3 shared library. CI pins Z3 4.13.3; older
+solvers (notably Ubuntu 24.04's 4.8.12) can report `unknown` on valid
+finite-word contracts within the same resource budget. The workflow records
+the release archive and SHA-256 digest so local tests can use the same library.
 
 ```sh
 cargo build --locked -p rable-cli
