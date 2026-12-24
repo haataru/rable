@@ -1,0 +1,473 @@
+//! Strict source boundary for the first closed byte-buffer program.
+use super::{Block, BufferFunction, Exit, LocalType, Op, Operand, check};
+use crate::ownership::cfg::Location;
+use crate::{BlockId, LocalId};
+use rable_syntax::{self as ast, BinOp, Diagnostic, Expr, ExprKind, Span, Stmt, StmtKind, Type};
+use std::collections::BTreeMap;
+
+type Result<T> = std::result::Result<T, Diagnostic>;
+
+fn error(span: Span, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        span,
+        message: message.into(),
+    }
+}
+
+fn local_type(ty: &Type, span: Span) -> Result<LocalType> {
+    match ty {
+        Type::U8 => Ok(LocalType::U8),
+        Type::U64 => Ok(LocalType::U64),
+        Type::Bool => Ok(LocalType::Bool),
+        Type::Named(name, args) if name == "Vec" && args == &[Type::U8] => Ok(LocalType::Owner),
+        _ => Err(error(
+            span,
+            "byte-buffer profile supports only Vec<u8>, u8, u64 and bool locals",
+        )),
+    }
+}
+
+fn literal(expr: &Expr, ty: LocalType) -> Result<Operand> {
+    match (&expr.kind, ty) {
+        (ExprKind::Int(n), LocalType::U8) => u8::try_from(*n).ok().map(Operand::U8),
+        (ExprKind::Int(n), LocalType::U64) => u64::try_from(*n).ok().map(Operand::U64),
+        (ExprKind::Bool(b), LocalType::Bool) => Some(Operand::Bool(*b)),
+        _ => None,
+    }
+    .ok_or_else(|| error(expr.span, "expected a literal within the exact scalar type"))
+}
+
+fn contract(expr: &Expr, ty: LocalType, out: &mut Vec<Option<Operand>>) -> Result<()> {
+    match &expr.kind {
+        ExprKind::Binary(BinOp::Or, lhs, rhs) => {
+            contract(lhs, ty, out)?;
+            contract(rhs, ty, out)
+        }
+        ExprKind::Binary(BinOp::Eq, lhs, rhs) if lhs.kind == ExprKind::Result => {
+            let value = Some(literal(rhs, ty)?);
+            if !out.contains(&value) {
+                out.push(value);
+            }
+            Ok(())
+        }
+        _ => Err(error(
+            expr.span,
+            "expected a disjunction of result == typed-literal equalities",
+        )),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Binding {
+    id: LocalId,
+    ty: LocalType,
+    mutable: bool,
+}
+
+#[derive(Default)]
+struct Draft {
+    ops: Vec<Op>,
+    spans: Vec<Span>,
+    exit: Option<(Exit, Span)>,
+}
+
+struct Builder {
+    locals: Vec<LocalType>,
+    scopes: Vec<BTreeMap<String, Binding>>,
+    blocks: Vec<Draft>,
+    at: Option<BlockId>,
+    return_type: Option<LocalType>,
+}
+
+impl Builder {
+    fn new(return_type: Option<LocalType>) -> Self {
+        Self {
+            locals: vec![],
+            scopes: vec![BTreeMap::new()],
+            blocks: vec![Draft::default()],
+            at: Some(0),
+            return_type,
+        }
+    }
+
+    fn lookup(&self, name: &str, span: Span) -> Result<Binding> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name).copied())
+            .ok_or_else(|| error(span, format!("unknown local '{name}'")))
+    }
+
+    fn direct(&self, expr: &Expr) -> Result<Binding> {
+        let ExprKind::Var(name) = &expr.kind else {
+            return Err(error(expr.span, "expected a direct local"));
+        };
+        self.lookup(name, expr.span)
+    }
+
+    fn scalar(&self, expr: &Expr, ty: LocalType) -> Result<Operand> {
+        if ty == LocalType::Owner {
+            return Err(error(expr.span, "owners are not scalar operands"));
+        }
+        if let ExprKind::Var(name) = &expr.kind {
+            let binding = self.lookup(name, expr.span)?;
+            if binding.ty != ty {
+                return Err(error(expr.span, "local has the wrong scalar type"));
+            }
+            Ok(Operand::Local(binding.id))
+        } else {
+            literal(expr, ty)
+        }
+    }
+
+    fn owner(&self, expr: &Expr, mode: Option<bool>) -> Result<LocalId> {
+        let target = match mode {
+            None => expr,
+            Some(expected) => {
+                let ExprKind::Borrow {
+                    mutable,
+                    expr: target,
+                } = &expr.kind
+                else {
+                    return Err(error(expr.span, "expected a direct borrow of the owner"));
+                };
+                if *mutable != expected {
+                    return Err(error(expr.span, "incorrect mutability for owner borrow"));
+                }
+                target
+            }
+        };
+        let binding = self.direct(target)?;
+        if binding.ty != LocalType::Owner {
+            return Err(error(target.span, "expected Vec<u8> owner"));
+        }
+        if mode == Some(true) && !binding.mutable {
+            return Err(error(target.span, "owner is immutable"));
+        }
+        Ok(binding.id)
+    }
+
+    fn emit(&mut self, op: Op, span: Span) {
+        let block = &mut self.blocks[self.at.expect("active statement block")];
+        block.ops.push(op);
+        block.spans.push(span);
+    }
+
+    fn terminate(&mut self, exit: Exit, span: Span) {
+        let block = &mut self.blocks[self.at.take().expect("active statement block")];
+        block.exit = Some((exit, span));
+    }
+
+    fn block(&mut self) -> BlockId {
+        let id = self.blocks.len();
+        self.blocks.push(Draft::default());
+        id
+    }
+
+    fn rhs(&mut self, dest: Binding, expr: &Expr) -> Result<()> {
+        if dest.ty == LocalType::Owner {
+            return Err(error(
+                expr.span,
+                "owner must be created with a mutable Vec<u8> declaration",
+            ));
+        }
+        let op = if let ExprKind::Call(name, args) = &expr.kind {
+            match (name.as_str(), args.as_slice(), dest.ty) {
+                ("vec_try_reserve", [owner, capacity], LocalType::Bool) => Op::ReserveTo {
+                    owner: self.owner(owner, Some(true))?,
+                    capacity: self.scalar(capacity, LocalType::U64)?,
+                    success: dest.id,
+                },
+                ("vec_try_push", [owner, byte], LocalType::Bool) => Op::Push {
+                    owner: self.owner(owner, Some(true))?,
+                    byte: self.scalar(byte, LocalType::U8)?,
+                    success: dest.id,
+                },
+                ("vec_len", [owner], LocalType::U64) => Op::Len {
+                    owner: self.owner(owner, Some(false))?,
+                    dest: dest.id,
+                },
+                ("vec_at", [owner, index], LocalType::U8) => Op::At {
+                    owner: self.owner(owner, Some(false))?,
+                    index: self.scalar(index, LocalType::U64)?,
+                    dest: dest.id,
+                },
+                _ => {
+                    return Err(error(
+                        expr.span,
+                        "unsupported byte-buffer call, result type, or argument list",
+                    ));
+                }
+            }
+        } else {
+            Op::Assign {
+                dest: dest.id,
+                value: self.scalar(expr, dest.ty)?,
+            }
+        };
+        self.emit(op, expr.span);
+        Ok(())
+    }
+
+    fn body(&mut self, stmts: &[Stmt]) -> Result<()> {
+        for stmt in stmts {
+            if self.at.is_none() {
+                return Err(error(
+                    stmt.span,
+                    "statements after unconditional return are unsupported",
+                ));
+            }
+            self.statement(stmt)?;
+        }
+        Ok(())
+    }
+
+    fn scoped_body(&mut self, stmts: &[Stmt]) -> Result<()> {
+        self.scopes.push(BTreeMap::new());
+        self.body(stmts)?;
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn statement(&mut self, stmt: &Stmt) -> Result<()> {
+        match &stmt.kind {
+            StmtKind::Let {
+                name,
+                ty,
+                mutable,
+                value,
+            } => {
+                if self
+                    .scopes
+                    .last()
+                    .expect("lexical scope")
+                    .contains_key(name)
+                {
+                    return Err(error(stmt.span, format!("duplicate local '{name}'")));
+                }
+                let ty = local_type(
+                    ty.as_ref()
+                        .ok_or_else(|| error(stmt.span, "explicit local type required"))?,
+                    stmt.span,
+                )?;
+                let dest = Binding {
+                    id: self.locals.len(),
+                    ty,
+                    mutable: *mutable,
+                };
+                if ty == LocalType::Owner {
+                    if !mutable
+                        || !matches!(&value.kind, ExprKind::GenericCall { name, type_args, args }
+                            if name == "vec_empty" && type_args == &[Type::U8] && args.is_empty())
+                    {
+                        return Err(error(
+                            value.span,
+                            "expected let mut owner: Vec<u8> = vec_empty::<u8>()",
+                        ));
+                    }
+                    if self.locals.contains(&LocalType::Owner) {
+                        return Err(error(
+                            stmt.span,
+                            "only one Vec<u8> declaration is supported",
+                        ));
+                    }
+                    self.emit(Op::Empty { owner: dest.id }, stmt.span);
+                } else {
+                    self.rhs(dest, value)?;
+                }
+                self.locals.push(ty);
+                self.scopes
+                    .last_mut()
+                    .expect("lexical scope")
+                    .insert(name.clone(), dest);
+            }
+            StmtKind::Assign { target, value } => {
+                let dest = self.direct(target)?;
+                if !dest.mutable {
+                    return Err(error(target.span, "cannot assign immutable binding"));
+                }
+                self.rhs(dest, value)?;
+            }
+            StmtKind::Expr(expr) => {
+                let ExprKind::Call(name, args) = &expr.kind else {
+                    return Err(error(
+                        expr.span,
+                        "only vec_drop(owner) is supported as an expression statement",
+                    ));
+                };
+                let (name, [arg]) = (name.as_str(), args.as_slice()) else {
+                    return Err(error(expr.span, "expected vec_drop(owner)"));
+                };
+                if name != "vec_drop" {
+                    return Err(error(expr.span, "expected vec_drop(owner)"));
+                }
+                self.emit(
+                    Op::Drop {
+                        owner: self.owner(arg, None)?,
+                    },
+                    stmt.span,
+                );
+            }
+            StmtKind::Return(value) => {
+                let operand = match (value, self.return_type) {
+                    (None, None) => None,
+                    (Some(expr), Some(ty)) => Some(self.scalar(expr, ty)?),
+                    _ => {
+                        return Err(error(
+                            stmt.span,
+                            "return does not match the declared scalar or unit type",
+                        ));
+                    }
+                };
+                self.terminate(Exit::Return(operand), stmt.span);
+            }
+            StmtKind::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                let cond = self.scalar(condition, LocalType::Bool)?;
+                let then_block = self.block();
+                let else_block = self.block();
+                self.terminate(
+                    Exit::Branch {
+                        condition: cond,
+                        then_block,
+                        else_block,
+                    },
+                    condition.span,
+                );
+                self.at = Some(then_block);
+                self.scoped_body(then_body)?;
+                let then_end = self.at;
+                self.at = Some(else_block);
+                self.scoped_body(else_body)?;
+                let else_end = self.at;
+                if then_end.is_some() || else_end.is_some() {
+                    let join = self.block();
+                    for end in [then_end, else_end].into_iter().flatten() {
+                        self.at = Some(end);
+                        self.terminate(Exit::Goto(join), stmt.span);
+                    }
+                    self.at = Some(join);
+                }
+            }
+            _ => {
+                return Err(error(
+                    stmt.span,
+                    "unsupported statement in closed acyclic byte-buffer profile",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>)> {
+    let span = program
+        .functions
+        .first()
+        .map_or(Span::default(), |f| f.span);
+    if !program.structs.is_empty()
+        || !program.enums.is_empty()
+        || !program.constants.is_empty()
+        || program.functions.len() != 1
+    {
+        return Err(error(
+            span,
+            "byte-buffer profile requires a standalone program with only main",
+        ));
+    }
+    let f = &program.functions[0];
+    if f.name != "main"
+        || !f.verified
+        || f.total
+        || !f.generics.is_empty()
+        || !f.params.is_empty()
+        || f.effects != [ast::Effect::Alloc]
+        || f.decreases.is_some()
+    {
+        return Err(error(
+            span,
+            "expected #[verified] parameterless non-total main with effects [Alloc]",
+        ));
+    }
+    for req in &f.requires {
+        if req.kind != ExprKind::Bool(true) {
+            return Err(error(
+                req.span,
+                "closed byte-buffer main requires absent or literal true preconditions",
+            ));
+        }
+    }
+    let return_type = if f.ret == Type::Unit {
+        None
+    } else {
+        let ty = local_type(&f.ret, span)?;
+        if ty == LocalType::Owner {
+            return Err(error(span, "owner return is unsupported"));
+        }
+        Some(ty)
+    };
+    let [ensures] = f.ensures.as_slice() else {
+        return Err(error(
+            span,
+            "exactly one explicit ensures contract required",
+        ));
+    };
+    let mut allowed_returns = vec![];
+    if let Some(ty) = return_type {
+        contract(ensures, ty, &mut allowed_returns)?;
+    } else if ensures.kind == ExprKind::Bool(true) {
+        allowed_returns.push(None);
+    } else {
+        return Err(error(ensures.span, "unit return requires ensures { true }"));
+    }
+
+    let mut builder = Builder::new(return_type);
+    builder.body(&f.body)?;
+    if builder.at.is_some() {
+        return Err(error(span, "every ordinary path needs an explicit return"));
+    }
+    let blocks = builder
+        .blocks
+        .iter()
+        .map(|b| Block {
+            ops: b.ops.clone(),
+            exit: b
+                .exit
+                .as_ref()
+                .expect("all source paths explicitly terminated")
+                .0
+                .clone(),
+        })
+        .collect();
+    let function = BufferFunction {
+        locals: builder.locals,
+        params: vec![],
+        return_type,
+        entry: 0,
+        blocks,
+    };
+    check(&function).map_err(|d| {
+        let at = match d.location {
+            Location::Setup => span,
+            Location::Event { block, index } => builder.blocks[block].spans[index],
+            Location::Terminator(block) | Location::Edge { from: block, .. } => {
+                builder.blocks[block].exit.as_ref().expect("terminated").1
+            }
+        };
+        error(at, format!("byte-buffer structural check: {:?}", d.issue))
+    })?;
+    Ok((function, allowed_returns))
+}
+
+/// Lower an already parsed standalone source file. This is intentionally a
+/// separate route from pure MIR. Passing this structural gate is NOT proof
+/// of the ensures clauses or any byte access bound. The returned literals
+/// encode the exact accepted normal-return contract for a subsequent VC pass.
+pub fn lower_source(
+    program: &ast::Program,
+) -> std::result::Result<(BufferFunction, Vec<Option<Operand>>), Vec<Diagnostic>> {
+    lower(program).map_err(|d| vec![d])
+}

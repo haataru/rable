@@ -1,12 +1,15 @@
 //! Typed operation IR for the first single-owner byte-buffer profile.
 //!
-//! This is an independent, staged CFG. It has no source lowering, executable
+//! This is an independent, staged CFG with restricted source lowering, no executable
 //! MIR representation, encoder, or native admission. Structural checking
 //! generates ownership events directly from operations; it is NOT VC checking.
 use super::cfg::{Event, FlowState, Issue as OwnershipIssue, Location};
 use super::{Access, Frame, OwnedPlace};
 use crate::{BlockId, Local, LocalId, Ty};
 use std::collections::{BTreeSet, VecDeque};
+
+mod source;
+pub use source::lower_source;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalType {
