@@ -63,3 +63,52 @@ bash formal/lean/check-bulk-stream-loop.sh
 
 The script checks exactly 33 theorem reports and rejects unfinished proofs
 and custom axioms.
+
+## Paired source and native observations
+
+The actual [bulk-stream fixture](../../examples/bulk-stream/main.rb)
+reserves one byte owner with logical capacity 4096 and explicitly tracks
+total initialized bytes, proof_read_byte_count, proof_read_count,
+proof_len, exact capacity and proof_matches_successful_reads. The guard
+requires total < N, and the request is exactly N-total. That request
+is positive and within the remainder by the independent remaining_guard
+theorem. The source invokes the checked bulk-read operation directly into
+spare storage, with successful actual count supplied by the normal host
+response; the loop advances total by the actual count, not the requested
+count. This corresponds to the model's chunk transition. A normal EOF or
+error stops without appending and without another request. Exactly filling
+the capacity is exhaustion, not proof of EOF. Raw partial UTF-8 bytes are
+legitimate input. Source reserve denial and explicit owner cleanup occur
+outside the isolated Lean loop abstraction.
+
+The paired harness verifies and builds the actual source at N=4096, 64
+and 0 as static Linux x86-64 ELF binaries. Positive bounds are inspected
+for a backward machine branch and one static reference to the bulk-read
+helper, not replicated literal bodies. It exercises arbitrary byte
+values, partial chunks, EOF/error, exact and surplus streams, split
+UTF-8, shared input cursor and unconsumed pipe data. Nineteen invalid
+source variants must reject before artifact emission. The initial reserve
+denial window is reported only when observed; failure to find that
+particular native window is not a proof of allocation availability.
+
+A native Linux process exit exposes only the low eight bits of the full
+returned count, so returning 4096 may look like native exit zero. The
+shared input cursor provides independent full-width evidence of consumption;
+decoded reference policies also compare the full count and modeled read
+trace. Neither a native exit nor cursor alone observes the live buffer
+contents. Exact-prefix evidence belongs to the symbolic rule and the
+independent reference/runtime checks, not a purported compiler theorem
+derived from these native fixtures.
+
+Run the paired test on Linux x86-64 after compiling the pinned CLI:
+
+```sh
+bash formal/lean/check-bulk-stream-loop.sh --with-native "$(realpath target/debug/rable)"
+```
+
+This rechecks the 33 Lean theorem reports and then invokes the actual
+bulk-stream acceptance suite with decoded-machine validation enabled.
+It establishes corresponding concrete observations, not a refinement
+theorem for the compiler or universal host I/O behavior. CI schedules
+the independent formal and native source checks separately; default script
+mode is Lean-only.

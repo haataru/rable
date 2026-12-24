@@ -40,3 +40,26 @@ fi
 
 echo "Independent bulk stream-loop check passed: 33 Lean theorems."
 
+
+# Lean-only is the default used by CI. The optional paired run exercises
+# the actual bounded bulk-stream source and admission/native/decoded checks.
+case "${1:---lean-only}" in
+    --lean-only)
+        [[ $# -le 1 ]]
+        ;;
+    --with-native)
+        [[ $# -eq 2 || $# -eq 3 ]] || {
+            echo "Usage: $0 --with-native ABSOLUTE_DRIVER [RABLE_SOURCE_ROOT]" >&2
+            exit 64
+        }
+        driver="$(realpath "$2")"
+        root="$(realpath "${3:-$here/../..}")"
+        [[ -x "$driver" ]]
+        bash "$root/tests/integration/check-bulk-stream-source.sh" "$driver" validate
+        echo "Independent bulk stream-loop theorems and actual source acceptance passed."
+        ;;
+    *)
+        echo "Usage: $0 [--lean-only | --with-native ABSOLUTE_DRIVER [RABLE_SOURCE_ROOT]]" >&2
+        exit 64
+        ;;
+esac
