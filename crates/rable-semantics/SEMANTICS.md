@@ -161,9 +161,12 @@ captured immediately. There are no host pointers in this state.
   Runtime or malformed typed `SliceIndex` nodes are rejected by the
   pre-execution annotation scan, even in unreachable/dead syntax.
 * Records contain 1–16 named fields in declaration order. A field may be
-  a scalar integer/bool or an owned nested record. The shared layout
-  descriptor admits acyclic, consistent nominal trees with at most eight
-  record levels and 32 flattened scalar words; each immediate field's
+  a scalar integer/bool, fixed scalar array of length 0..32, or owned
+  nested record. The shared layout descriptor admits acyclic, consistent
+  nominal trees with at most eight record levels and 1..32 flattened
+  scalar words. A zero-length array field occupies no words; it is still
+  an exact typed empty value, including at a trailing offset equal to the
+  whole record's word count. Each immediate field's
   index is relative to that record's declaration, not a flattened leaf
   offset. Independently validate every constructed, imported, projected
   and returned field by exact type and nominal identity, recursively.
@@ -183,8 +186,10 @@ captured immediately. There are no host pointers in this state.
   replacing a mutable local or modifying a distinct owner cannot affect
   an earlier child or entry snapshot. Logical projections from old/current
   and result follow the same immediate-field typing and deep-copy model.
-  Whole-record equality, record arrays, arrays inside records, owned
-  references/slices, and nested sum types remain unsupported. Independent
+  Whole-record equality, arrays of records, nested arrays inside records,
+  owned references/slices, and nested sum types remain unsupported. Scalar
+  array fields retain exact element types and extents; deep snapshots,
+  projection, Len and relative Index use the ordinary typed array semantics. Independent
   nested-record tests compare against a hand-flattened equivalent across
   width extrema, with a concrete generic child through module aliases and
   constructor-order mutation effects.
@@ -200,12 +205,27 @@ captured immediately. There are no host pointers in this state.
   path, immutable or borrowed/parameter root, or incompatible terminal
   type is rejected by the annotation scan even in dead MIR. An
   uninitialized root traps on an attempted write: field assignment
-  never initializes a partially constructed record. No indexed field
-  paths, record dereference assignment, or reference identity is
-  modeled. Independent tests compare against a hand-flattened state
+  never initializes a partially constructed record. Record dereference
+  assignment and reference identity are not modeled. Independent tests compare against a hand-flattened state
   update, exercise deep sibling replacement, effects in RHS
   constructor order and structured-state loops, and reject false
   frame claims on actual execution.
+* `Place::FieldIndex` uses a nonempty static field path ending at a scalar
+  array field, followed by exactly one checked relative i64/u64 index.
+  The RHS is completed first, the index is evaluated next, then the
+  current initialized owned root and exact array child are accessed.
+  The index must be mathematically nonnegative and strictly less than
+  the field's own extent, even if an adjacent sibling occupies the
+  otherwise physically reachable word. Empty arrays have no writable
+  elements, but whole empty-array assignment is a valid owned copy.
+  A valid element store changes exactly one cell, preserving all other
+  cells, nested fields and old snapshots; there is no pointer offset in
+  the interpreter. Dead malformed indexed places, array constructors
+  and projections reject before execution. The independent bounded queue
+  fixture checks all head/count states for full/empty/wrap, exact frame
+  properties and order against a hand-written flat array update, plus
+  real module source and effectful index order. This finite cross-check
+  does not claim arbitrary allocation, unbounded capacity or concurrency.
 * Unit enums store their exact nominal type (name and declaration-ordered
   variant names) plus one valid tag. Public reference values use names and
   named variants, never a raw untyped integer. The pre-execution annotation
@@ -232,7 +252,7 @@ captured immediately. There are no host pointers in this state.
 ## Linux observable and x86 subset
 
 Internal helpers pass fixed array elements and recursively flattened owned
-record scalar leaves as ABI words, in source parameter order and recursive
+record scalar leaves and scalar array-field cells as ABI words, in source parameter order and recursive
 declared field order, together
 with scalar parameters. Each admitted fixed-array reference parameter takes
 exactly one internal pointer word, independent of its backing length; a
