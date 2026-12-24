@@ -191,7 +191,13 @@ fn depth_word_count_and_invalid_child_shapes_are_bounded() {
     for invalid in [
         deep,
         record("Words33", vec![("child", ok), ("extra", Ty::Bool)]),
-        record("BadArray", vec![("bad", Ty::Array(Box::new(Ty::I64), 1))]),
+        record(
+            "BadArray",
+            vec![(
+                "bad",
+                Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1),
+            )],
+        ),
         record(
             "BadRef",
             vec![(

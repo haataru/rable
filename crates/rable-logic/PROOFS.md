@@ -172,9 +172,9 @@ implicit conversion is modeled.
 A symbolic record is a heterogeneous finite value tree carrying its exact nominal
 name and ordered field layout. The shared MIR layout helper independently bounds
 depth (8), immediate field count (1..16), and flattened scalar word count (32).
-Only scalar integer/Boolean leaves and recursively owned nominal record fields
-are admitted; references, slices, arrays and sums are not record fields in this
-phase. The verifier reconstructs a consistent nominal type table recursively
+Scalar integer/Boolean leaves, recursively owned nominal records, and bounded
+one-dimensional scalar arrays are admitted as fields. References, slices,
+arrays of records, nested arrays and sums are not record fields. The verifier reconstructs a consistent nominal type table recursively
 from all MIR type annotations, including those in dead blocks; conflicting
 layouts under one name (also across nested children), recursive nominal
 trees, empty/oversized records, duplicate field names, unsupported aggregate
@@ -591,3 +591,36 @@ so any preserved sibling properties needed across a loop must be made
 explicit in its invariant. Whole-record equality remains unsupported.
 False field-frame contracts are refuted only by typed independent replay
 of their actual nested input leaves, not by an abstract SAT model alone.
+
+
+### Bounded owned scalar-array fields and indexed places
+
+The same bounded recursive record layout permits scalar-array fields of
+length 0..32 (all element words count toward the complete 32-word record
+budget). An empty array field is a legitimate zero-width owned value when
+the complete record has positive storage. All record identities include
+the exact array element type and extent. The symbolic tree retains an
+exact typed tuple for each array field, so projection, length, indexing,
+whole-field replacement and nested snapshots compose without aliases or
+pointer identities. Replay labels each active scalar as a full path such
+as `p.inner.data[1]`, rebuilding both nested record and array values in
+the independent interpreter.
+
+A FieldIndex place must identify a nonempty statically valid record
+field path whose exact terminal type is a scalar array. The root must be
+an initialized mutable owned nonparameter record. Static validation
+rejects malformed or wrong-mode paths and element/index annotations
+even in dead statements, while reachable writes also prove independent
+relative bounds 0 <= i < terminal length, including the impossible
+empty-array store. A larger flattened parent layout is not evidence that
+an out-of-range relative index is valid. The RHS is evaluated first and
+captured before the index; the current root is read after the index.
+Only the selected array cell is updated, the array tuple is recursively
+written back into the original path, and every other field/cell and old
+snapshot is unchanged. Loop abstraction conservatively havocs the whole
+owned root so an explicit invariant must retain any required frame
+property. No partially initialized record, heap allocation, raw pointer,
+or dynamic path beyond one scalar array index is admitted. Literal cell
+updates can use independent exact linear certificates; general symbolic
+indices and quantified frame properties depend on the ordinary solver
+when outside that fragment.

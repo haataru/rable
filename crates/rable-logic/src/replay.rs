@@ -259,7 +259,8 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
     if why.ends_with(" store bounds") {
         return reason == "index out of bounds"
             || reason == "index out of range"
-            || reason == "exclusive slice index out of bounds";
+            || reason == "exclusive slice index out of bounds"
+            || reason == "record array field index out of bounds";
     }
     false
 }

@@ -134,7 +134,10 @@ fn malformed_nominal_shape_and_projection_fail_closed_even_in_dead_mir() {
         },
         Ty::Record {
             name: "Nested".into(),
-            fields: vec![("x".into(), Ty::Array(Box::new(Ty::U8), 1))],
+            fields: vec![(
+                "x".into(),
+                Ty::Array(Box::new(Ty::Array(Box::new(Ty::U8), 1)), 1),
+            )],
         },
     ] {
         let mut bad = p.clone();

@@ -291,7 +291,8 @@ impl<'a> Graph<'a> {
                             place:
                                 Place::Local(l)
                                 | Place::Index { local: l, .. }
-                                | Place::Field { local: l, .. },
+                                | Place::Field { local: l, .. }
+                                | Place::FieldIndex { local: l, .. },
                             ..
                         } => Some(*l),
                         Statement::Call { dest, .. } => Some(*dest),
@@ -381,7 +382,10 @@ fn validate_nominals<'a>(
                     // types. Validate them as nominal declarations rather
                     // than treating a flattened word layout as identity.
                     for (_, child) in fields {
-                        if !scalar(child) && !matches!(child, Ty::Record { .. }) {
+                        if !scalar(child)
+                            && !matches!(child, Ty::Record { .. })
+                            && !matches!(child,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
+                        {
                             return Err("unsupported record field type".into());
                         }
                         self.ty(child, false, depth + 1)?;
@@ -632,6 +636,11 @@ fn validate_nominals<'a>(
                     self.expr(f, b, depth + 1, math)?;
                 }
                 Index(a, b) => {
+                    if matches!(a.kind, Field(..))
+                        && !matches!(&a.ty,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS && elem.as_ref()==&e.ty && matches!(b.ty,Ty::I64|Ty::U64))
+                    {
+                        return Err("invalid record array projection index type".into());
+                    }
                     if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) {
                         return Err("record indexing is unsupported".into());
                     }
@@ -656,6 +665,14 @@ fn validate_nominals<'a>(
                         return Err("dereference result type mismatch".into());
                     }
                     self.ref_operand(f, a, depth + 1, math && self.allow_old_ref, false)?;
+                }
+                Len(a) if matches!(a.kind, Field(..)) => {
+                    if e.ty != Ty::U64
+                        || !matches!(&a.ty,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
+                    {
+                        return Err("invalid record array length projection".into());
+                    }
+                    self.expr(f, a, depth + 1, math)?;
                 }
                 Len(a) if matches!(a.ty, Ty::Slice(_)) => {
                     if e.ty != Ty::U64 {
@@ -814,7 +831,8 @@ fn validate_nominals<'a>(
                                 Place::Local(l)
                                 | Place::Index { local: l, .. }
                                 | Place::DerefIndex { local: l, .. }
-                                | Place::Field { local: l, .. } => *l,
+                                | Place::Field { local: l, .. }
+                                | Place::FieldIndex { local: l, .. } => *l,
                             };
                             let decl = f.locals.get(local).ok_or("invalid assignment local")?;
                             if let Place::Field { path, .. } = place {
@@ -829,6 +847,22 @@ fn validate_nominals<'a>(
                                     return Err(
                                         "record field update requires exact nominal terminal type"
                                             .into(),
+                                    );
+                                }
+                            } else if let Place::FieldIndex { path, index, .. } = place {
+                                if !decl.mutable || f.params.contains(&local) {
+                                    return Err("record array field update requires mutable owned nonparameter root".into());
+                                }
+                                let (_, terminal) = decl
+                                    .ty
+                                    .record_field_path(path)
+                                    .ok_or("invalid record array field assignment path")?;
+                                if !matches!(terminal,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS && elem.as_ref()==&value.ty)
+                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                    || matches!(index.kind,ExprKind::Local(id) if f.locals.get(id).is_none_or(|l|l.ty!=index.ty))
+                                {
+                                    return Err(
+                                        "record array field index or element type mismatch".into(),
                                     );
                                 }
                             } else if (matches!(decl.ty, Ty::Record { .. })
@@ -870,8 +904,9 @@ fn validate_nominals<'a>(
                             {
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }
-                            if let Place::Index { index, .. } | Place::DerefIndex { index, .. } =
-                                place
+                            if let Place::Index { index, .. }
+                            | Place::DerefIndex { index, .. }
+                            | Place::FieldIndex { index, .. } = place
                             {
                                 self.expr(f, index, 0, false)?;
                             }
