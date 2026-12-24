@@ -419,6 +419,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "rable-mir",
+ "rable-syntax",
 ]
 
 [[package]]
