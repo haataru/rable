@@ -271,6 +271,9 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
             ))
         }
         (Repr::Unit, Repr::Unit) => Ok("true".into()),
+        (Repr::Array(_), Repr::Array(_)) if matches!(&a.ty,Ty::Array(elem,_) if matches!(elem.as_ref(),Ty::Record {..})) => {
+            Err("whole-record array equality is unsupported".into())
+        }
         (Repr::Array(aa), Repr::Array(bb)) if aa.len() == bb.len() => Ok(conjunction(
             &aa.iter()
                 .zip(bb)
@@ -296,15 +299,49 @@ pub(super) fn choose(cond: &str, a: &Term, b: &Term) -> Res<Term> {
     let ty = a.ty.clone();
     match (&a.repr, &b.repr) {
         (Repr::Unit, Repr::Unit) => Ok(Term::unit()),
-        (Repr::Array(aa), Repr::Array(bb)) if aa.len() == bb.len() => Ok(Term {
-            ty,
-            repr: Repr::Array(
-                aa.iter()
+        (Repr::Array(aa), Repr::Array(bb)) => {
+            let Ty::Array(elem, n) = &ty else {
+                return Err("conditional array type mismatch".into());
+            };
+            if aa.len() != *n
+                || bb.len() != *n
+                || aa.iter().chain(bb).any(|x| &x.ty != elem.as_ref())
+            {
+                return Err("conditional array shape mismatch".into());
+            }
+            Ok(Term {
+                ty,
+                repr: Repr::Array(
+                    aa.iter()
+                        .zip(bb)
+                        .map(|(x, y)| choose(cond, x, y))
+                        .collect::<Res<_>>()?,
+                ),
+            })
+        }
+        (Repr::Record(aa), Repr::Record(bb)) => {
+            let fields =
+                crate::calls::record_fields(&ty).ok_or("invalid conditional record layout")?;
+            if aa.len() != fields.len()
+                || bb.len() != fields.len()
+                || fields
+                    .iter()
+                    .zip(aa)
                     .zip(bb)
-                    .map(|(x, y)| choose(cond, x, y))
-                    .collect::<Res<_>>()?,
-            ),
-        }),
+                    .any(|(((_, t), a), b)| &a.ty != t || &b.ty != t)
+            {
+                return Err("conditional record shape mismatch".into());
+            }
+            Ok(Term {
+                ty: ty.clone(),
+                repr: Repr::Record(
+                    aa.iter()
+                        .zip(bb)
+                        .map(|(x, y)| choose(cond, x, y))
+                        .collect::<Res<_>>()?,
+                ),
+            })
+        }
         _ => Term::a(
             ty.clone(),
             format!("(ite {cond} {} {})", a.atom()?, b.atom()?),
@@ -452,9 +489,12 @@ pub(super) fn replace_record_field(root: &Term, path: &[usize], value: &Term) ->
     update(root, path, value)
 }
 pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
-    let Ty::Array(ty, _) = &a.ty else {
+    let Ty::Array(ty, n) = &a.ty else {
         return Err("expected array".into());
     };
+    if a.array()?.len() != *n || a.array()?.iter().any(|cell| &cell.ty != ty.as_ref()) {
+        return Err("store array shape mismatch".into());
+    }
     if ty.as_ref() != &v.ty {
         return Err("store type mismatch".into());
     }

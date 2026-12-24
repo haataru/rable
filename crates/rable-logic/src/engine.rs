@@ -70,6 +70,9 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         }
         Ty::Ref { .. } if depth == 0 => ty.borrowed_array().map(|(_, n, _)| n),
         Ty::Array(t, n) if depth == 0 && *n <= MAX_CELLS && crate::calls::scalar(t) => Some(*n),
+        Ty::Array(t, _) if matches!(t.as_ref(), Ty::Record { .. }) => {
+            ty.owned_record_array_layout().map(|l| l.words)
+        }
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
     }
@@ -807,9 +810,8 @@ impl Engine<'_, '_, '_, '_> {
                             let Ty::Array(elem, n) = &array.ty else {
                                 return Err("record indexed field must be an array".into());
                             };
-                            if !crate::calls::scalar(elem)
+                            if !crate::calls::record_field_array(&array.ty)
                                 || elem.as_ref() != &v.ty
-                                || *n > rable_mir::MAX_RECORD_ARRAY_ELEMENTS
                                 || array.array()?.len() != *n
                             {
                                 return Err("invalid indexed record field shape".into());

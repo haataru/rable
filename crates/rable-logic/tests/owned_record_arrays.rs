@@ -252,7 +252,7 @@ fn malformed_record_index_owner_and_array_layout_fail_closed() {
                     name: "Leaf".into(),
                     fields: vec![("x".into(), Ty::U64)],
                 }),
-                1,
+                33,
             ),
         )],
     ] {

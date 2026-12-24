@@ -11,6 +11,18 @@ pub(super) struct Graph<'a> {
     pub uses_finite_words: bool,
 }
 
+/// Owned nominal values, including zero-length arrays whose element
+/// declaration still determines their exact type identity.
+fn record_value(ty: &Ty) -> bool {
+    matches!(ty, Ty::Record { .. })
+        || matches!(ty, Ty::Array(elem, _) if matches!(elem.as_ref(), Ty::Record { .. }))
+}
+/// Exact array field shape; unlike the ordinary scalar array limit, owned
+/// record cells are bounded by their full recursively flattened layout.
+pub(super) fn record_field_array(ty: &Ty) -> bool {
+    matches!(ty, Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
+        || ty.owned_record_array_layout().is_some()
+}
 pub(super) fn scalar(ty: &Ty) -> bool {
     ty.is_integer() || *ty == Ty::Bool
 }
@@ -114,6 +126,7 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(*n),
+        Ty::Array(..) => ty.owned_record_array_layout().map(|l| l.words),
         Ty::Record { .. } => ty.record_layout().map(|layout| layout.words),
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } => sum_words(ty),
@@ -148,6 +161,7 @@ fn result_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(1),
+        Ty::Array(..) => ty.owned_record_array_layout().map(|_| 1),
         Ty::Record { .. } if record_fields(ty).is_some() => Some(1),
         Ty::Enum { .. } if enum_variants(ty).is_some() => Some(0),
         Ty::Sum { .. } if sum_variants(ty).is_some() => Some(1),
@@ -387,7 +401,7 @@ fn validate_nominals<'a>(
                     for (_, child) in fields {
                         if !scalar(child)
                             && !matches!(child, Ty::Record { .. })
-                            && !matches!(child,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
+                            && !record_field_array(child)
                         {
                             return Err("unsupported record field type".into());
                         }
@@ -421,6 +435,13 @@ fn validate_nominals<'a>(
                     {
                         return Err("conflicting layouts for nominal sum name".into());
                     }
+                }
+                Ty::Array(inner, _) if matches!(inner.as_ref(), Ty::Record { .. }) => {
+                    if nested || ty.owned_record_array_layout().is_none() {
+                        return Err("invalid owned record array layout".into());
+                    }
+                    // Validate the element declaration even at length zero.
+                    self.ty(inner, false, depth + 1)?;
                 }
                 Ty::Array(inner, _) => self.ty(inner, true, depth + 1)?,
                 Ty::Slice(_) => return Err("unsized slice cannot be a value type".into()),
@@ -540,9 +561,18 @@ fn validate_nominals<'a>(
                 return Err("reference value may not escape its call or dereference".into());
             }
             if matches!(e.ty, Ty::Record { .. })
-                && !matches!(&e.kind, Record(_) | Field(..) | Local(_) | Old(_) | Result)
+                && !matches!(
+                    &e.kind,
+                    Record(_) | Field(..) | Index(..) | Local(_) | Old(_) | Result
+                )
             {
                 return Err("invalid expression of nominal record type".into());
+            }
+            if matches!(e.ty, Ty::Array(..))
+                && record_value(&e.ty)
+                && !matches!(&e.kind, Array(_) | Field(..) | Local(_) | Old(_) | Result)
+            {
+                return Err("invalid expression of owned record array type".into());
             }
             if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
                 return Err("invalid expression of nominal enum type".into());
@@ -650,8 +680,11 @@ fn validate_nominals<'a>(
                         return Err("invalid finite-word shift operand or count type".into());
                     }
 
-                    if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) {
-                        return Err("whole-record binary operations are unsupported".into());
+                    if record_value(&a.ty) || record_value(&b.ty) {
+                        return Err(
+                            "whole-record and record-array binary operations are unsupported"
+                                .into(),
+                        );
                     }
                     if (tagged_type(&a.ty) || tagged_type(&b.ty))
                         && (!matches!(op, rable_mir::BinOp::Eq | rable_mir::BinOp::Ne)
@@ -666,8 +699,12 @@ fn validate_nominals<'a>(
                     self.expr(f, b, depth + 1, math)?;
                 }
                 Index(a, b) => {
-                    if matches!(a.kind, Field(..))
-                        && !matches!(&a.ty,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS && elem.as_ref()==&e.ty && matches!(b.ty,Ty::I64|Ty::U64))
+                    if (matches!(a.kind, Field(..))
+                        || record_value(&a.ty)
+                        || matches!(e.ty, Ty::Record { .. }))
+                        && !(record_field_array(&a.ty)
+                            && matches!(&a.ty,Ty::Array(elem,_) if elem.as_ref()==&e.ty)
+                            && matches!(b.ty, Ty::I64 | Ty::U64))
                     {
                         return Err("invalid record array projection index type".into());
                     }
@@ -696,10 +733,11 @@ fn validate_nominals<'a>(
                     }
                     self.ref_operand(f, a, depth + 1, math && self.allow_old_ref, false)?;
                 }
-                Len(a) if matches!(a.kind, Field(..)) => {
-                    if e.ty != Ty::U64
-                        || !matches!(&a.ty,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
-                    {
+                Len(a)
+                    if matches!(a.kind, Field(..))
+                        || matches!(&a.ty, Ty::Array(..)) && record_value(&a.ty) =>
+                {
+                    if e.ty != Ty::U64 || !record_field_array(&a.ty) {
                         return Err("invalid record array length projection".into());
                     }
                     self.expr(f, a, depth + 1, math)?;
@@ -776,8 +814,7 @@ fn validate_nominals<'a>(
                     if local.is_some_and(|l| matches!(l.ty, Ty::Ref { .. })) {
                         return Err("forged reference local annotation or escaped reference".into());
                     }
-                    if (matches!(e.ty, Ty::Record { .. })
-                        || local.is_some_and(|l| matches!(l.ty, Ty::Record { .. })))
+                    if (record_value(&e.ty) || local.is_some_and(|l| record_value(&l.ty)))
                         && (local.is_none_or(|l| l.ty != e.ty)
                             || (matches!(e.kind, Old(_))
                                 && (!math || !self.allow_old_ref || !f.params.contains(id))))
@@ -786,7 +823,7 @@ fn validate_nominals<'a>(
                     }
                 }
                 Result => {
-                    if (matches!(f.ret, Ty::Record { .. }) || matches!(e.ty, Ty::Record { .. }))
+                    if (record_value(&f.ret) || record_value(&e.ty))
                         && (f.ret != e.ty || !math || !self.allow_old_ref)
                     {
                         return Err("record result annotation mismatch".into());
@@ -837,7 +874,7 @@ fn validate_nominals<'a>(
             }
             for &id in &f.params {
                 if f.locals.get(id).is_some_and(|l| {
-                    matches!(l.ty, Ty::Record { .. } | Ty::Sum { .. }) && l.mutable
+                    (record_value(&l.ty) || matches!(l.ty, Ty::Sum { .. })) && l.mutable
                 }) {
                     return Err("record parameters must be immutable".into());
                 }
@@ -893,7 +930,8 @@ fn validate_nominals<'a>(
                                     .ty
                                     .record_field_path(path)
                                     .ok_or("invalid record array field assignment path")?;
-                                if !matches!(terminal,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS && elem.as_ref()==&value.ty)
+                                if !(record_field_array(terminal)
+                                    && matches!(terminal,Ty::Array(elem,_) if elem.as_ref()==&value.ty))
                                     || !matches!(index.ty, Ty::I64 | Ty::U64)
                                     || matches!(index.kind,ExprKind::Local(id) if f.locals.get(id).is_none_or(|l|l.ty!=index.ty))
                                 {
@@ -901,8 +939,19 @@ fn validate_nominals<'a>(
                                         "record array field index or element type mismatch".into(),
                                     );
                                 }
-                            } else if (matches!(decl.ty, Ty::Record { .. })
-                                || matches!(value.ty, Ty::Record { .. }))
+                            } else if let Place::Index { index, .. } = place
+                                && (record_value(&decl.ty) || record_value(&value.ty))
+                            {
+                                if !decl.mutable
+                                    || f.params.contains(&local)
+                                    || decl.ty.owned_record_array_layout().is_none()
+                                    || !matches!(&decl.ty,Ty::Array(elem,_) if elem.as_ref()==&value.ty)
+                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                    || matches!(index.kind,ExprKind::Local(id) if f.locals.get(id).is_none_or(|l|l.ty!=index.ty))
+                                {
+                                    return Err("record array cell update requires mutable owned nonparameter root and exact element/index type".into());
+                                }
+                            } else if (record_value(&decl.ty) || record_value(&value.ty))
                                 && (!matches!(place, Place::Local(_)) || decl.ty != value.ty)
                             {
                                 return Err(
@@ -935,7 +984,7 @@ fn validate_nominals<'a>(
                                 && f.params.contains(&local)
                                 && (aggregate
                                     || f.locals.get(local).is_some_and(|l| {
-                                        matches!(l.ty, Ty::Record { .. } | Ty::Sum { .. })
+                                        record_value(&l.ty) || matches!(l.ty, Ty::Sum { .. })
                                     }))
                             {
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
@@ -956,7 +1005,10 @@ fn validate_nominals<'a>(
                             {
                                 return Err("reference call result destination forbidden".into());
                             }
-                            if aggregate && f.params.contains(dest) {
+                            if (aggregate
+                                || f.locals.get(*dest).is_some_and(|l| record_value(&l.ty)))
+                                && f.params.contains(dest)
+                            {
                                 return Err(
                                     "aggregate-return parameters cannot receive call results"
                                         .into(),
