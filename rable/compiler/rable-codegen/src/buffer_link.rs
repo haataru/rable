@@ -1,6 +1,7 @@
 //! Experimental compiler-private buffer linkage.
-//! Only fixed test fixtures can reach this module; source compilation cannot.
+//! Only the closed byte-buffer admission path and fixed test fixtures can reach this module.
 use super::*;
+#[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC};
 use cranelift_object::object::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
@@ -109,6 +110,7 @@ pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+#[cfg(test)]
 fn call(
     module: &mut ObjectModule,
     builder: &mut FunctionBuilder<'_>,
@@ -123,6 +125,7 @@ fn call(
 
 // Return a distinct error code if an observed result is wrong. Every success
 // takes the next edge, avoiding the use of uninitialized or failed handles.
+#[cfg(test)]
 fn check(
     builder: &mut FunctionBuilder<'_>,
     value: ir::Value,
@@ -140,6 +143,7 @@ fn check(
     builder.switch_to_block(passed);
 }
 
+#[cfg(test)]
 fn fixture(denied: bool) -> Result<Vec<u8>, String> {
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
@@ -213,6 +217,7 @@ fn fixture(denied: bool) -> Result<Vec<u8>, String> {
     module.finish().emit().map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn link_fixture(denied: bool, output: &Path) -> Result<(), String> {
     let object = fixture(denied)?;
     validate_object(

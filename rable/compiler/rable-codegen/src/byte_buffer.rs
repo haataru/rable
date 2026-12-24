@@ -299,7 +299,7 @@ impl Lower<'_, '_> {
     }
 }
 
-fn object(f: &BufferFunction) -> Result<Vec<u8>, String> {
+fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool), String> {
     let order = order(f)?;
     let needed = imports(f, &order);
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -377,19 +377,34 @@ fn object(f: &BufferFunction) -> Result<Vec<u8>, String> {
     module
         .define_function(entry, &mut context)
         .map_err(|e| e.to_string())?;
+    let frame = context
+        .compiled_code()
+        .ok_or("missing byte-buffer machine code")?
+        .frame_size;
+    if frame > 256 * 1024 {
+        return Err("byte-buffer frame exceeds native budget".into());
+    }
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
+    let needs_runtime = !needed.is_empty();
     let names = needed
         .into_iter()
         .map(|i| buffer_link::FUNCTIONS[i].0)
         .collect();
     buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
-    Ok(bytes)
+    Ok((bytes, needs_runtime))
 }
 
-fn emit_checked_cfg(function: &BufferFunction, output: &Path) -> Result<(), String> {
-    let caller = object(function)?;
-    let runtime = buffer_link::compile_runtime()?;
-    link_parts(&caller, Some(&runtime), output)
+pub(super) fn emit(
+    verified: &rable_logic::VerifiedByteBuffer,
+    output: &Path,
+) -> Result<(), String> {
+    let (caller, needs_runtime) = object(verified.function())?;
+    if needs_runtime {
+        let runtime = buffer_link::compile_runtime()?;
+        link_parts(&caller, Some(&runtime), output)
+    } else {
+        link(&caller, output)
+    }
 }
 
 #[cfg(test)]
@@ -473,7 +488,12 @@ mod tests {
     fn native_closed_cfg_success_and_denial() {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("buffer");
-        emit_checked_cfg(&function(), &output).unwrap();
+        let verified = rable_logic::verify_byte_buffer(
+            &function(),
+            &[Some(Operand::U8(0)), Some(Operand::U8(42))],
+        )
+        .unwrap();
+        emit_byte_buffer_elf(&verified, &output).unwrap();
         assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
         let denied = Command::new("bash")
             .args(["-c", "ulimit -v 512 && exec \"$1\"", "rable-buffer-cfg"])
@@ -484,13 +504,125 @@ mod tests {
     }
 
     #[test]
+    fn sentinel_and_limit_failure_do_not_create_native_owner() {
+        let f = BufferFunction {
+            locals: vec![LocalType::Owner, LocalType::Bool, LocalType::U64],
+            params: vec![],
+            return_type: Some(LocalType::U64),
+            entry: 0,
+            blocks: vec![
+                Block {
+                    ops: vec![
+                        Op::Empty { owner: 0 },
+                        Op::Push {
+                            owner: 0,
+                            success: 1,
+                            byte: Operand::U8(7),
+                        },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 4,
+                        else_block: 1,
+                    },
+                },
+                Block {
+                    ops: vec![Op::ReserveTo {
+                        owner: 0,
+                        capacity: Operand::U64(u64::MAX),
+                        success: 1,
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 4,
+                        else_block: 2,
+                    },
+                },
+                Block {
+                    ops: vec![Op::ReserveTo {
+                        owner: 0,
+                        capacity: Operand::U64(0),
+                        success: 1,
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 3,
+                        else_block: 4,
+                    },
+                },
+                Block {
+                    ops: vec![Op::Len { owner: 0, dest: 2 }, Op::Drop { owner: 0 }],
+                    exit: Exit::Return(Some(Operand::Local(2))),
+                },
+                Block {
+                    ops: vec![Op::Drop { owner: 0 }],
+                    exit: Exit::Return(Some(Operand::U64(1))),
+                },
+            ],
+        };
+        let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::U64(0))]).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("sentinel");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        assert_eq!(Command::new(output).status().unwrap().code(), Some(0));
+    }
+
+    #[test]
+    fn at_of_empty_owner_is_not_admitted_even_if_structural_cfg_passes() {
+        let f = BufferFunction {
+            locals: vec![LocalType::Owner, LocalType::U8],
+            params: vec![],
+            return_type: Some(LocalType::U8),
+            entry: 0,
+            blocks: vec![Block {
+                ops: vec![
+                    Op::Empty { owner: 0 },
+                    Op::At {
+                        owner: 0,
+                        index: Operand::U64(0),
+                        dest: 1,
+                    },
+                    Op::Drop { owner: 0 },
+                ],
+                exit: Exit::Return(Some(Operand::Local(1))),
+            }],
+        };
+        assert!(byte_buffer::check(&f).is_ok());
+        assert!(rable_logic::verify_byte_buffer(&f, &[Some(Operand::U8(0))]).is_err());
+    }
+
+    #[test]
+    fn scalar_closed_cfg_does_not_link_runtime() {
+        let f = BufferFunction {
+            locals: vec![],
+            params: vec![],
+            return_type: Some(LocalType::Bool),
+            entry: 0,
+            blocks: vec![Block {
+                ops: vec![],
+                exit: Exit::Return(Some(Operand::Bool(true))),
+            }],
+        };
+        let (_, runtime) = object(&f).unwrap();
+        assert!(!runtime);
+        let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::Bool(true))]).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("scalar");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        assert_eq!(Command::new(output).status().unwrap().code(), Some(1));
+    }
+    #[test]
     fn invalid_cfg_does_not_replace_artifact() {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("preserve");
         fs::write(&output, b"old").unwrap();
         let mut f = function();
         f.blocks[2].ops.pop(); // missing owner drop
-        assert!(emit_checked_cfg(&f, &output).is_err());
+        assert!(object(&f).is_err());
+        assert!(
+            rable_logic::verify_byte_buffer(&f, &[Some(Operand::U8(0)), Some(Operand::U8(42))])
+                .is_err()
+        );
         assert_eq!(fs::read(output).unwrap(), b"old");
         let mut f = function();
         f.blocks[3].exit = Exit::Goto(3);
