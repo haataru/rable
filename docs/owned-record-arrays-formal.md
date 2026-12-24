@@ -73,7 +73,8 @@ record, over-cap layout, nested arrays or arrays of records, immutable
 or forbidden loaned roots, and refutation of an incorrect nested
 old-field postcondition with a labelled input witness.
 
-The 31 Lean theorems and all 19 source syntax checks pass. The
-scalar-host C fixture passes strict C11 syntax checking. Integrated
-source verification, native validation and scalar-object linking
-remain pending implementation.
+The full integrated check passes: 31 Lean theorems, five verified native
+full-return observations, one actual hosted scalar-object observation
+and twelve expected rejections. The separate real FIFO example also
+passes native and hosted tests of wrap-around, full/empty and exact
+logical order and physical frame.
