@@ -104,6 +104,25 @@ No promise of totality, wall time, external file stability or signal
 survival is made. A lost process or abnormal kernel contract violation
 is outside ordinary modeled returns.
 
+## Optional application pathname predicate
+
+The independent `--cfg rable_buffer_path_valid` option adds the single
+`rable_file_path_valid(buffer: u64) -> i64` symbol. It returns 1 for a
+nonempty, NUL-free, strict UTF-8 initialized prefix of at most 4095 bytes,
+0 for any other live buffer, and -1 for an invalid native token (including
+zero or stale tokens). It never resolves a path, accesses a file, allocates,
+or modifies an owner. The compiler source empty sentinel is handled before
+calling this native helper. The predicate does **not** constrain the raw
+file-open primitive, which accepts non-UTF-8 Linux pathnames. Neither result
+confers authorization to access a path or proves its existence.
+
+The existing native UTF-8 corpus check now independently validates the
+path-only object against the same Python strict Unicode decoder and
+NUL/length condition, including both 4095 and 4096 bytes, grown capacity,
+uninitialized slack, stale tokens and unchanged peer storage. Exact symbol
+sets are checked separately for the original base and UTF-8 objects, the
+path-only object and combined UTF-8/path object. Ordinary file-only exports
+remain unchanged.
 ## Native test
 
 ```sh

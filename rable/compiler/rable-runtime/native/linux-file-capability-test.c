@@ -149,6 +149,20 @@ int test_buffer(void)
     }
     CHECK(rable_buffer_release(a) == 0 && rable_buffer_release(b) == 0, 55);
     CHECK(rable_buffer_release(t) == 0 && rable_buffer_release(p) == 0, 56);
+    /* Raw Linux open does not impose the independent application UTF-8
+       predicate. This is a local temporary regular file with a non-UTF8
+       pathname; it does not select or inspect any actual user path. */
+    const unsigned char raw_path[] = {'r', 'a', 'w', '-', 0xff};
+    unsigned long raw = path_bytes(raw_path, sizeof raw_path);
+    CHECK(raw, 57);
+    unsigned long raw_file = rable_file_open_readonly(raw);
+    CHECK(raw_file & FILE_BIT, 58);
+    long raw_target = rable_buffer_new(2);
+    CHECK(raw_target > 0, 59);
+    CHECK(rable_file_read_into(raw_file, (unsigned long)raw_target, 2) == 1, 60);
+    CHECK(rable_buffer_read((unsigned long)raw_target, 0) == 17, 83);
+    CHECK(rable_file_close(raw_file) == 0 && rable_buffer_release(raw) == 0
+          && rable_buffer_release((unsigned long)raw_target) == 0, 84);
     return 0;
 }
 #elif CASE == 2

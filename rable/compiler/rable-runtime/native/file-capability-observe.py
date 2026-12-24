@@ -18,6 +18,7 @@ def main():
         data = {
             a: bytes([0, 255, 42, 128, 65, 66, 67]),
             b: bytes([9, 8, 7]),
+            root / os.fsdecode(b"raw-\xff"): bytes([17]),
         }
         for file, contents in data.items():
             file.write_bytes(contents)

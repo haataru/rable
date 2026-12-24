@@ -338,7 +338,7 @@ pub unsafe extern "C" fn rable_buffer_append_from(
 
 // Explicitly opt-in, separate from the admitted eight-export object and
 // from the experimental bulk operation profile.
-#[cfg(rable_buffer_utf8)]
+#[cfg(any(rable_buffer_utf8, rable_buffer_path_valid))]
 fn valid_utf8(mut bytes: &[u8]) -> bool {
     while let Some((&lead, tail)) = bytes.split_first() {
         // Canonical Unicode scalar encoding. In addition to continuation
@@ -397,6 +397,36 @@ impl Buffer {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rable_buffer_utf8_valid(handle: u64) -> i64 {
     unsafe { with_state(|s| s.find(handle).map_or(-1, |b| b.utf8_valid())) }
+}
+
+#[cfg(any(rable_buffer_file, rable_buffer_path_valid))]
+const PATH_MAX: u64 = 4095;
+
+// A pure application pathname predicate, independently selected from the
+// raw file-open ABI. Linux raw pathnames need not contain valid UTF-8.
+#[cfg(rable_buffer_path_valid)]
+impl Buffer {
+    fn path_valid(&self) -> i64 {
+        if self.len == 0 || self.len > PATH_MAX {
+            return 0;
+        }
+        // SAFETY: this live buffer owns a private mapping and all bytes in
+        // 0..len are initialized; entries are serialized. No slack inspected.
+        let bytes = unsafe { core::slice::from_raw_parts(self.data, self.len as usize) };
+        i64::from(!bytes.contains(&0) && valid_utf8(bytes))
+    }
+}
+
+/// Application predicate: nonempty <=4095-byte NUL-free strict UTF-8 prefix.
+/// No path resolution or authorization is performed; no owner is modified.
+///
+/// # Safety
+/// Caller must serialize all runtime entries and preserve runtime mappings.
+/// Invalid tokens (including zero) return -1 rather than false.
+#[cfg(rable_buffer_path_valid)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rable_file_path_valid(handle: u64) -> i64 {
+    unsafe { with_state(|s| s.find(handle).map_or(-1, |b| b.path_valid())) }
 }
 
 // The separate stream opt-in performs bounded ordinary Linux I/O on the
@@ -510,7 +540,6 @@ mod file_capability {
 
     const FILE_BIT: u64 = 1 << 63;
     const FILE_MAX: usize = 16;
-    const PATH_MAX: u64 = 4095;
     const OPEN_HOST_ERROR: u64 = 1;
     const OPEN_BAD_BUFFER: u64 = 2;
     const OPEN_BAD_PATH: u64 = 3;
