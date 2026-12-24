@@ -646,17 +646,20 @@ impl Frame<'_, '_> {
         }
         Ok((data, s, l))
     }
-    /// A shared child is a call-only denotational view of the parent's
-    /// active sequence, never the owner's full backing extent. It has no
-    /// writeback. Evaluate the immutable captured coordinates exactly once.
-    fn borrow_shared_subslice(
+    /// Project the immediate parent's active sequence, never its original
+    /// backing extent. Evaluate the captured coordinates exactly once and
+    /// retain the original parent extent for any exclusive writeback.
+    fn borrow_subslice(
         &mut self,
         ty: &Ty,
         parent: usize,
         start: &Expr,
         len: &Expr,
-    ) -> Result<Data> {
-        validate_shared_subslice(self.f, ty, parent, start, len)?;
+        mutable: bool,
+    ) -> Result<ProjectedSubslice> {
+        validate_subslice(self.f, ty, parent, start, len, mutable)?;
+        let tag = subslice_tag(mutable);
+        let extent = format!("{tag} extent out of bounds");
         let start = self.eval(start, Mode::Machine)?.int()?;
         let len = self.eval(len, Mode::Machine)?.int()?;
         let Some(Data::SliceReference {
@@ -664,45 +667,50 @@ impl Frame<'_, '_> {
             elements,
         }) = self.slots.get(parent).and_then(Option::as_ref)
         else {
-            return trap("uninitialized shared subslice parent");
+            return trap(&format!("uninitialized {tag} parent"));
         };
         if parent_ty != ty || elements.len() > MAX_SHARED_SLICE_LEN {
-            return trap("shared subslice parent type mismatch");
+            return trap(&format!("{tag} parent type mismatch"));
         }
+        let parent_len = elements.len();
         let zero = BigInt::zero();
-        if start < zero || len < zero || &start + &len > BigInt::from(elements.len()) {
-            return trap("shared subslice extent out of bounds");
+        if start < zero || len < zero || &start + &len > BigInt::from(parent_len) {
+            return trap(&extent);
         }
-        if len > BigInt::from(MAX_SHARED_SLICE_LEN) {
-            return trap("shared subslice length exceeds cap");
-        }
-        let s = start
-            .to_usize()
-            .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?;
-        let n = len
-            .to_usize()
-            .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?;
-        let end = s
-            .checked_add(n)
-            .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?;
+        let s = start.to_usize().ok_or_else(|| Stop::Trap(extent.clone()))?;
+        let n = len.to_usize().ok_or_else(|| Stop::Trap(extent.clone()))?;
+        let end = s.checked_add(n).ok_or_else(|| Stop::Trap(extent.clone()))?;
         let child = Data::SliceReference {
             ty: ty.clone(),
-            elements: elements
-                .get(s..end)
-                .ok_or_else(|| Stop::Trap("shared subslice extent out of bounds".into()))?
-                .to_vec(),
+            elements: elements.get(s..end).ok_or(Stop::Trap(extent))?.to_vec(),
         };
         if !check_sort(&child, ty, Mode::Machine) {
-            return trap("shared subslice element type mismatch");
+            return trap(&format!("{tag} element type mismatch"));
         }
-        Ok(child)
+        Ok(ProjectedSubslice {
+            child,
+            start: s,
+            len: n,
+            parent_len,
+        })
     }
 
     fn eval_call_arg(&mut self, arg: &Expr) -> Result<(Value, Option<CallWriteback>)> {
         if let E::BorrowSharedSubslice { parent, start, len } = &arg.kind {
             self.tick()?;
-            let child = self.borrow_shared_subslice(&arg.ty, *parent, start, len)?;
-            return Ok((child.export(&arg.ty)?, None));
+            let child = self.borrow_subslice(&arg.ty, *parent, start, len, false)?;
+            return Ok((child.child.export(&arg.ty)?, None));
+        }
+        if let E::BorrowExclusiveSubslice { parent, start, len } = &arg.kind {
+            self.tick()?;
+            let projected = self.borrow_subslice(&arg.ty, *parent, start, len, true)?;
+            let plan = CallWriteback::ParentSlice {
+                local: *parent,
+                start: projected.start,
+                len: projected.len,
+                parent_len: projected.parent_len,
+            };
+            return Ok((projected.child.export(&arg.ty)?, Some(plan)));
         }
         // BorrowSlice is evaluated exactly once, including its endpoint
         // expressions, and the same fuel tick as normal expression eval.
@@ -788,6 +796,45 @@ impl Frame<'_, '_> {
                 // entire owned backing array, including an empty view.
                 segment.clone_from_slice(&elements);
             }
+            (
+                CallWriteback::ParentSlice {
+                    local,
+                    start,
+                    len,
+                    parent_len,
+                },
+                Data::SliceReference { ty, elements },
+            ) => {
+                if !self.f.params.contains(&local)
+                    || self
+                        .f
+                        .locals
+                        .get(local)
+                        .is_none_or(|p| p.mutable || p.ty != ty)
+                    || ty.borrowed_slice().is_none_or(|(_, mutable)| !mutable)
+                {
+                    return trap("exclusive subslice parent effect type mismatch");
+                }
+                let Some(Data::SliceReference {
+                    ty: parent_ty,
+                    elements: parent,
+                }) = self.slots.get_mut(local).and_then(Option::as_mut)
+                else {
+                    return trap("missing exclusive subslice parent");
+                };
+                if *parent_ty != ty || parent.len() != parent_len || elements.len() != len {
+                    return trap("exclusive subslice effect shape mismatch");
+                }
+                let end = start.checked_add(len).ok_or_else(|| {
+                    Stop::Trap("exclusive subslice effect extent mismatch".into())
+                })?;
+                let child = parent.get_mut(start..end).ok_or_else(|| {
+                    Stop::Trap("exclusive subslice effect extent mismatch".into())
+                })?;
+                // Recompose the original parent, not a shortened descriptor.
+                // All cells outside this relative interval remain exact.
+                child.clone_from_slice(&elements);
+            }
             (CallWriteback::Forwarded(local), data) => {
                 if self.local_ty(local)? != expected {
                     return trap("exclusive parameter effect type mismatch");
@@ -818,7 +865,7 @@ impl Frame<'_, '_> {
         self.tick()?;
         let data = match &e.kind {
             E::BorrowExclusiveSubslice { .. } => {
-                return trap("exclusive subslice reference admission is not implemented");
+                return trap("exclusive subslice outside executable direct call");
             }
             E::BorrowSharedSubslice { .. } => {
                 return trap("shared subslice outside executable direct call");
@@ -1552,6 +1599,13 @@ fn slice_index_error(mutable: bool) -> &'static str {
         "shared slice index out of bounds"
     }
 }
+struct ProjectedSubslice {
+    child: Data,
+    start: usize,
+    len: usize,
+    parent_len: usize,
+}
+
 #[derive(Clone, Copy)]
 enum CallWriteback {
     OwnerArray(usize),
@@ -1559,6 +1613,12 @@ enum CallWriteback {
         local: usize,
         start: usize,
         len: usize,
+    },
+    ParentSlice {
+        local: usize,
+        start: usize,
+        len: usize,
+        parent_len: usize,
     },
     Forwarded(usize),
 }
@@ -1593,27 +1653,43 @@ fn validate_slice_borrow(
     }
     Ok(*n)
 }
-fn validate_shared_subslice(
+fn subslice_tag(mutable: bool) -> &'static str {
+    if mutable {
+        "exclusive subslice"
+    } else {
+        "shared subslice"
+    }
+}
+
+fn validate_subslice(
     f: &Function,
     reference: &Ty,
     parent: usize,
     start: &Expr,
     len: &Expr,
+    mutable: bool,
 ) -> Result<()> {
-    let Some(element) = reference.shared_slice() else {
-        return trap("shared subslice child type mismatch");
+    let tag = subslice_tag(mutable);
+    let Some((element, child_mutable)) = reference.borrowed_slice() else {
+        return trap(&format!("{tag} child type mismatch"));
     };
+    if child_mutable != mutable {
+        return trap(&format!("{tag} child type mismatch"));
+    }
     if !aggregate_scalar(element)
         || !f.params.contains(&parent)
         || f.locals
             .get(parent)
             .is_none_or(|p| p.mutable || &p.ty != reference)
     {
-        return trap("shared subslice parent must be an immutable shared slice parameter");
+        let permission = if mutable { "exclusive" } else { "shared" };
+        return trap(&format!(
+            "{tag} parent must be an immutable {permission} slice parameter"
+        ));
     }
     for endpoint in [start, len] {
         if endpoint.ty != Ty::U64 {
-            return trap("shared subslice endpoint must be u64");
+            return trap(&format!("{tag} endpoint must be u64"));
         }
         match endpoint.kind {
             E::Int(value) if (0..=u64::MAX as i128).contains(&value) => {}
@@ -1621,7 +1697,7 @@ fn validate_shared_subslice(
                 if f.locals
                     .get(id)
                     .is_some_and(|l| !l.mutable && l.ty == Ty::U64) => {}
-            _ => return trap("shared subslice endpoint must be an immutable u64 capture"),
+            _ => return trap(&format!("{tag} endpoint must be an immutable u64 capture")),
         }
     }
     Ok(())
@@ -1639,7 +1715,8 @@ fn validate_subslice_captures(f: &Function) -> Result<()> {
         };
         args.iter().flat_map(|arg| {
             let pair = match &arg.kind {
-                E::BorrowSharedSubslice { start, len, .. } => {
+                E::BorrowSharedSubslice { start, len, .. }
+                | E::BorrowExclusiveSubslice { start, len, .. } => {
                     [Some(start.as_ref()), Some(len.as_ref())]
                 }
                 _ => [None, None],
@@ -1769,11 +1846,87 @@ fn validate_exclusive_store(f: &Function, local: usize, index: &Ty, value: &Ty) 
     }
     Ok(())
 }
+/// A child reservation excludes even scalar reads through that parent in
+/// later raw call actuals. Source captures may have materialized a scalar
+/// before acquisition; a local value with no reference to the parent is
+/// independent of the suspended capability.
+fn validate_suspended_parents(
+    arg: &Expr,
+    suspended: &BTreeSet<usize>,
+    remaining: &mut usize,
+) -> Result<()> {
+    if suspended.is_empty() {
+        return Ok(());
+    }
+    let mut pending = vec![arg];
+    while let Some(expr) = pending.pop() {
+        *remaining = remaining.checked_sub(1).ok_or(Stop::Limit)?;
+        let origin = match &expr.kind {
+            E::Local(local) | E::Old(local) | E::Borrow { local, .. } => Some(*local),
+            E::BorrowSlice { local, start, len } => {
+                pending.extend([start.as_ref(), len.as_ref()]);
+                Some(*local)
+            }
+            E::BorrowSharedSubslice { parent, start, len }
+            | E::BorrowExclusiveSubslice { parent, start, len } => {
+                pending.extend([start.as_ref(), len.as_ref()]);
+                Some(*parent)
+            }
+            E::Binary(_, a, b) | E::Index(a, b) => {
+                pending.extend([a.as_ref(), b.as_ref()]);
+                None
+            }
+            E::SliceIndex {
+                base,
+                start,
+                len,
+                index,
+            } => {
+                pending.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]);
+                None
+            }
+            E::Unary(_, child)
+            | E::Cast(child)
+            | E::Field(child, _)
+            | E::SumTag(child)
+            | E::SumField { base: child, .. }
+            | E::Len(child)
+            | E::Deref(child)
+            | E::Fits { value: child, .. } => {
+                pending.push(child.as_ref());
+                None
+            }
+            E::Array(children)
+            | E::Record(children)
+            | E::SumVariant {
+                fields: children, ..
+            } => {
+                pending.extend(children);
+                None
+            }
+            E::Quantifier {
+                lower, upper, body, ..
+            } => {
+                pending.extend([lower.as_ref(), upper.as_ref(), body.as_ref()]);
+                None
+            }
+            E::Int(_) | E::Bool(_) | E::Unit | E::Result | E::EnumVariant(_) => None,
+        };
+        if origin.is_some_and(|id| suspended.contains(&id)) {
+            return trap("exclusive subslice parent suspended during later call argument");
+        }
+    }
+    Ok(())
+}
+
 /// Provenance is a whole owned local or a forwarded reference parameter.
 /// Distinct formal parameters are independent except shared-only aliases.
 fn validate_call_aliases(args: &[Expr]) -> Result<()> {
     let mut origins = BTreeMap::<usize, bool>::new();
+    let mut suspended = BTreeSet::new();
+    let mut remaining = 1_000_000;
     for arg in args {
+        validate_suspended_parents(arg, &suspended, &mut remaining)?;
         let mutable = if let Some((_, _, mutable)) = arg.ty.borrowed_array() {
             mutable
         } else if let Some((_, mutable)) = arg.ty.borrowed_slice() {
@@ -1793,6 +1946,11 @@ fn validate_call_aliases(args: &[Expr]) -> Result<()> {
             {
                 parent
             }
+            E::BorrowExclusiveSubslice { parent, .. }
+                if mutable && arg.ty.borrowed_slice().is_some() =>
+            {
+                parent
+            }
             E::Local(local) => local,
             _ => return trap("invalid reference call provenance"),
         };
@@ -1801,6 +1959,9 @@ fn validate_call_aliases(args: &[Expr]) -> Result<()> {
             .is_some_and(|old| old || mutable)
         {
             return trap("exclusive reference call argument aliases");
+        }
+        if let E::BorrowExclusiveSubslice { parent, .. } = arg.kind {
+            suspended.insert(parent);
         }
     }
     Ok(())
@@ -1922,14 +2083,17 @@ enum RefContext {
 /// Only a direct immutable param expression, old(param) under a logical
 /// dereference, or a fresh call-only borrow may carry a reference type.
 fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefContext) -> Result<()> {
-    if matches!(e.kind, E::BorrowExclusiveSubslice { .. }) {
-        return trap("exclusive subslice reference admission is not implemented");
+    if let E::BorrowExclusiveSubslice { parent, start, len } = &e.kind {
+        if context != RefContext::CallArgument || mode != Mode::Machine {
+            return trap("exclusive subslice outside executable direct call");
+        }
+        return validate_subslice(f, &e.ty, *parent, start, len, true);
     }
     if let E::BorrowSharedSubslice { parent, start, len } = &e.kind {
         if context != RefContext::CallArgument || mode != Mode::Machine {
             return trap("shared subslice outside executable direct call");
         }
-        return validate_shared_subslice(f, &e.ty, *parent, start, len);
+        return validate_subslice(f, &e.ty, *parent, start, len, false);
     }
     if matches!(&e.ty, Ty::Slice(_)) {
         if context != RefContext::SliceBase || !matches!(e.kind, E::Deref(_)) {
@@ -2260,14 +2424,19 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 work.push((a.as_ref(), mode, usage));
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
             }
-            E::BorrowExclusiveSubslice { .. } => {
-                return trap("exclusive subslice reference admission is not implemented");
+            E::BorrowExclusiveSubslice { parent, start, len } => {
+                if context != RefContext::CallArgument || mode != Mode::Machine {
+                    return trap("exclusive subslice outside executable direct call");
+                }
+                validate_subslice(f, &expr.ty, *parent, start, len, true)?;
+                work.push((start.as_ref(), mode, RefContext::Ordinary));
+                work.push((len.as_ref(), mode, RefContext::Ordinary));
             }
             E::BorrowSharedSubslice { parent, start, len } => {
                 if context != RefContext::CallArgument || mode != Mode::Machine {
                     return trap("shared subslice outside executable direct call");
                 }
-                validate_shared_subslice(f, &expr.ty, *parent, start, len)?;
+                validate_subslice(f, &expr.ty, *parent, start, len, false)?;
                 work.push((start.as_ref(), mode, RefContext::Ordinary));
                 work.push((len.as_ref(), mode, RefContext::Ordinary));
             }
