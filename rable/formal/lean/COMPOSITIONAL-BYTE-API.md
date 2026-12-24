@@ -63,3 +63,6 @@ on `sorryAx`. The model is independent mathematical evidence for these
 relations, not an admission token, arbitrary-call theorem or resource-peak
 proof. The typed ResourceProgram checker and modular summary/resource
 proof must still establish their own correspondence.
+
+The related [abstract resource-call frame model](RESOURCE-CALL-FRAME.md)
+checks authority transitions, identity generation and peer frames across calls.
