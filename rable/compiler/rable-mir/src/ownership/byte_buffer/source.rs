@@ -120,6 +120,44 @@ impl Builder {
         }
     }
 
+    fn equality(&self, left: &Expr, right: &Expr) -> Result<(Operand, Operand)> {
+        let typed = |expr: &Expr| -> Result<Option<LocalType>> {
+            match &expr.kind {
+                ExprKind::Var(name) => Ok(Some(self.lookup(name, expr.span)?.ty)),
+                ExprKind::Bool(_) => Ok(Some(LocalType::Bool)),
+                _ => Ok(None),
+            }
+        };
+        let ty = typed(left)?.or(typed(right)?).ok_or_else(|| {
+            error(
+                left.span,
+                "scalar equality needs a typed local or bool operand",
+            )
+        })?;
+        Ok((self.scalar(left, ty)?, self.scalar(right, ty)?))
+    }
+
+    fn mutable_byte(&self, expr: &Expr) -> Result<LocalId> {
+        let ExprKind::Borrow {
+            mutable: true,
+            expr: target,
+        } = &expr.kind
+        else {
+            return Err(error(
+                expr.span,
+                "io_read_byte requires &mut of a direct byte local",
+            ));
+        };
+        let binding = self.direct(target)?;
+        if binding.ty != LocalType::U8 || !binding.mutable {
+            return Err(error(
+                target.span,
+                "io_read_byte requires a mutable u8 local",
+            ));
+        }
+        Ok(binding.id)
+    }
+
     fn owner(&self, expr: &Expr, mode: Option<bool>) -> Result<LocalId> {
         let target = match mode {
             None => expr,
@@ -171,8 +209,26 @@ impl Builder {
                 "owner must be created with a mutable Vec<u8> declaration",
             ));
         }
-        let op = if let ExprKind::Call(name, args) = &expr.kind {
+        let op = if let ExprKind::Binary(BinOp::Eq, left, right) = &expr.kind {
+            if dest.ty != LocalType::Bool {
+                return Err(error(expr.span, "equality requires a bool destination"));
+            }
+            let (left, right) = self.equality(left, right)?;
+            Op::Eq {
+                dest: dest.id,
+                left,
+                right,
+            }
+        } else if let ExprKind::Call(name, args) = &expr.kind {
             match (name.as_str(), args.as_slice(), dest.ty) {
+                ("io_read_byte", [byte], LocalType::U8) => Op::ReadStdinByte {
+                    byte: self.mutable_byte(byte)?,
+                    status: dest.id,
+                },
+                ("io_write_byte", [byte], LocalType::Bool) => Op::WriteStdoutByte {
+                    byte: self.scalar(byte, LocalType::U8)?,
+                    success: dest.id,
+                },
                 ("vec_try_reserve", [owner, capacity], LocalType::Bool) => Op::ReserveTo {
                     owner: self.owner(owner, Some(true))?,
                     capacity: self.scalar(capacity, LocalType::U64)?,
@@ -384,12 +440,14 @@ fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>
         || f.total
         || !f.generics.is_empty()
         || !f.params.is_empty()
-        || f.effects != [ast::Effect::Alloc]
+        || f.effects.is_empty()
+        || f.effects.len() > 2
+        || (f.effects.len() == 2 && f.effects[0] == f.effects[1])
         || f.decreases.is_some()
     {
         return Err(error(
             span,
-            "expected #[verified] parameterless non-total main with effects [Alloc]",
+            "expected #[verified] parameterless non-total main with explicit Alloc and/or Io effects",
         ));
     }
     for req in &f.requires {
@@ -449,6 +507,28 @@ fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>
         entry: 0,
         blocks,
     };
+    let mut alloc = false;
+    let mut io = false;
+    for op in function.blocks.iter().flat_map(|b| &b.ops) {
+        match op {
+            Op::Empty { .. }
+            | Op::ReserveTo { .. }
+            | Op::Push { .. }
+            | Op::Len { .. }
+            | Op::At { .. }
+            | Op::Drop { .. } => alloc = true,
+            Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } => io = true,
+            Op::Assign { .. } | Op::Eq { .. } => (),
+        }
+    }
+    if alloc != f.effects.contains(&ast::Effect::Alloc)
+        || io != f.effects.contains(&ast::Effect::Io)
+    {
+        return Err(error(
+            span,
+            "declared effects must exactly cover buffer and stdio operations",
+        ));
+    }
     check(&function).map_err(|d| {
         let at = match d.location {
             Location::Setup => span,
