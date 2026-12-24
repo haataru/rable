@@ -1,4 +1,4 @@
-use crate::stdlib::result::Result;
+use crate::stdlib::result_types::Result;
 
 // Err(true) is positive overflow and Err(false) is negative overflow. All
 // machine i8 operands, not only already safe sums, are accepted.

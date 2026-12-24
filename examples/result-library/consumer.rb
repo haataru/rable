@@ -1,6 +1,6 @@
 use crate::stdlib::option::Option as Maybe;
-use crate::stdlib::result::Result;
-use crate::stdlib::result::is_ok;
+use crate::stdlib::result_types::Result;
+use crate::stdlib::result_types::is_ok;
 use crate::arithmetic::checked_add_i8;
 use crate::arithmetic::checked_add_u16;
 use crate::lookup::get;

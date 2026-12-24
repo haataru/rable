@@ -338,7 +338,7 @@ module-resolution and MIR diagnostics use each real file with local byte ranges.
 
 - `option.rb`: `pub enum Option<T> { None, Some(T) }` plus proved generic
   constructors `some` / `none` and `unwrap_or`.
-- `result.rb`: `pub enum Result<T, E> { Ok(T), Err(E) }` plus proved generic
+- `result_types.rb`: `pub enum Result<T, E> { Ok(T), Err(E) }` plus proved generic
   `is_ok`.
 
 The generic nominal types have no privileged compiler treatment. Explicit
