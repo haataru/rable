@@ -41,7 +41,8 @@ stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
               | "match", expr, "{", list(match-arm), "}"
               | expr, ["=", expr], ";" ;
 if-stmt       = "if", expr, block, ["else", (block | if-stmt)] ;
-match-arm     = ident, "::", ident, ["(", nonempty-list(ident), ")"], "=>", block ;
+match-arm     = enum-path, ["(", nonempty-list(ident), ")"], "=>", block ;
+enum-path     = ident, "::", ["<", nonempty-list(type), ">", "::"], ident ;
 expr          = disjunction ;
 disjunction   = conjunction, {"||", conjunction} ;
 conjunction   = equality, {"&&", equality} ;
@@ -56,8 +57,10 @@ atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
               | ident, "::", "<", nonempty-list(type), ">", "(", list(expr), ")"
               | ident, "::", ident
-              | "is_variant", "(", expr, ",", ident, "::", ident, ")"
-              | "payload", "(", expr, ",", ident, "::", ident, ",", nat, ")"
+              | ident, "::", "<", nonempty-list(type), ">", "::", ident,
+                ["(", nonempty-list(expr), ")"]
+              | "is_variant", "(", expr, ",", enum-path, ")"
+              | "payload", "(", expr, ",", enum-path, ",", nat, ")"
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
               | "cast", "::", "<", type, ">", "(", expr, ")"
               | "new", ident, ["<", nonempty-list(type), ">"], "{", list(record-field), "}"
@@ -149,9 +152,9 @@ list(X)          = [nonempty-list(X)] ;
   `::<...>` is required for a generic call, the type argument list is nonempty,
   and the call AST preserves ordered type arguments separately from ordinary
   value arguments. Within a generic template the type arguments may name
-  its own bound scalar type parameters. Qualified namespace calls and enum
-  constructors retain their original syntax; generic calls name a direct
-  function. There is no implicit type inference or overload resolution;
+  its own bound scalar type parameters. Generic calls name a direct function;
+  an additional `::Variant` after the type arguments instead explicitly
+  constructs a nominal enum variant. There is no implicit type inference or overload resolution;
   actual scalar type-argument domains, arity, instantiation, signatures,
   preconditions, termination and expression evaluation order are checked
   downstream, not by syntax.
@@ -176,7 +179,7 @@ list(X)          = [nonempty-list(X)] ;
   accepts only concrete fixed-width integers and bool. Template fields may
   be scalar types or bound type parameters, without nested aggregates.
   Nested, empty or invalid records, unsupported field types, field assignment,
-  generic enums and function-level decreases remain rejected
+  and function-level decreases remain rejected
   downstream.
 - Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
   written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.
@@ -198,8 +201,25 @@ list(X)          = [nonempty-list(X)] ;
   shadow the accessor forms. Payload index syntax requires one nonnegative decimal integer
   literal representable as a host `usize`; MIR checks the index against
   the particular variant's declared arity. Payload access also requires
-  a matching active tag, including in specifications. Nested sums/payload
-  aggregates, enum arithmetic and integer conversions remain unsupported.
+  a matching active tag, including in specifications.
+- Generic sums use `enum Option<T> { None, Some(T) }` or
+  `enum Result<T,E> { Ok(T), Err(E) }`. Types use `Option<i64>`;
+  variant paths in expressions, match patterns and specification accessors
+  use an explicit turbofish, e.g. `Option::<i64>::None`,
+  `Option::<i64>::Some(1)`, `Option::<i64>::Some(x) => { ... }`,
+  `is_variant(result, Option::<i64>::Some)` and
+  `payload(result, Option::<i64>::Some, 0)`. Unit constructors omit
+  parentheses and an explicit generic payload constructor must have at
+  least one argument. The syntax tree stores type arguments on enum
+  paths in their original order; generic payload construction has its own
+  node, distinct from generic function calls. Nongeneric paths have no
+  type arguments, and their existing constructor syntax is unchanged.
+  Type arguments may include bound template parameters or other
+  grammar-accepted types; the checker, not parsing, determines which
+  concrete instantiations and payload layouts are supported and requires
+  exact nominal identity in contracts and exhaustive match arms. No
+  implicit inference, wildcard patterns, arbitrary qualified paths,
+  enum arithmetic or integer conversions are added.
 - MIR supports lexical, immutable, nonescaping loan bindings
   `let r = &local;` and `let r = &mut local;` (optionally with an explicit
   reference type), followed by an admissible dereference `*r` or exclusive
