@@ -44,7 +44,8 @@ relation      = sum, {("<" | "<=" | ">" | ">="), sum} ;
 sum           = product, {("+" | "-"), product} ;
 product       = prefix, {("*" | "/" | "%"), prefix} ;
 prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
-postfix       = atom, { "[", expr, "]" | ".", field-ident | ".", "len", "(", ")" } ;
+postfix       = atom, { "[", expr, ["..", expr], "]"
+                       | ".", field-ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
               | ident, "::", "<", nonempty-list(type), ">", "(", list(expr), ")"
@@ -182,9 +183,16 @@ list(X)          = [nonempty-list(X)] ;
 - MIR supports lexical, immutable, nonescaping loan bindings
   `let r = &local;` and `let r = &mut local;` (optionally with an explicit
   reference type), followed by an admissible dereference `*r` or exclusive
-  write `*r = value;` / `(*r)[i] = value;`. Other references, including
-  parameters, returns, reborrows, and borrows of array elements, are parse-only
-  and rejected downstream. MIR restricts `old(name)` to function parameter
+  write `*r = value;` / `(*r)[i] = value;`. Lexical array slice borrows use
+  `let s: &[i64] = &data[start..end];` or
+  `let s: &mut [i64] = &mut data[start..end];`. Explicit half-open endpoints
+  are required: open ends, inclusive ranges and standalone range expressions
+  are not part of the grammar. A range-index postfix is represented in the AST
+  even outside a borrow, but only the corresponding lexical slice declaration
+  is admitted by MIR. Slice annotations and the start/end/index types are
+  checked downstream, along with interval bounds and borrow conflicts.
+  Other references, including parameters, returns, reborrows, and direct
+  borrows of individual array elements, are parse-only and rejected downstream. MIR restricts `old(name)` to function parameter
   names in postconditions, `result` to postconditions, and bounded quantifiers
   to specification expressions. See the [MIR crate](../rable-mir) for the
   supported lowering and static loan rules.
