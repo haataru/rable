@@ -1,0 +1,253 @@
+//! Standalone compiler-private Linux x86-64 byte buffer runtime.
+//!
+//! Every entry requires exclusive access to this runtime (one thread,
+//! no reentrant signal callbacks) and sole ownership of its mappings.
+#![no_std]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(not(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+)))]
+compile_error!("requires Linux x86-64 LP64");
+
+use core::{arch::asm, ptr};
+
+const LIMIT: i64 = -1;
+const BAD_HANDLE: i64 = -2;
+const SHRINK: i64 = -3;
+const FULL: i64 = -4;
+const UNINITIALIZED: i64 = -5;
+const BYTE_RANGE: i64 = -6;
+const ALLOCATION: i64 = -7;
+const RELEASE: i64 = -8;
+
+const CAPACITY_MAX: u64 = 1024 * 1024;
+const LIVE_MAX: usize = 16;
+
+struct Buffer {
+    handle: u64,
+    data: *mut u8,
+    capacity: u64,
+    len: u64,
+}
+
+impl Buffer {
+    const EMPTY: Self = Self {
+        handle: 0,
+        data: ptr::null_mut(),
+        capacity: 0,
+        len: 0,
+    };
+}
+
+struct State {
+    buffers: [Buffer; LIVE_MAX],
+    next_handle: u64,
+}
+
+static mut STATE: State = State {
+    buffers: [const { Buffer::EMPTY }; LIVE_MAX],
+    next_handle: 1,
+};
+
+// Linux x86-64: mmap(NULL, size, PROT_READ|PROT_WRITE,
+// MAP_PRIVATE|MAP_ANONYMOUS, -1, 0). The kernel chooses the address.
+fn map_bytes(size: u64) -> i64 {
+    let result: i64;
+    // SAFETY: exactly the scalar Linux mmap syscall ABI. No user pointer.
+    unsafe {
+        asm!("syscall",
+            inlateout("rax") 9_i64 => result,
+            in("rdi") 0_u64,
+            in("rsi") size,
+            in("rdx") 3_u64,
+            in("r10") 0x22_u64,
+            in("r8") u64::MAX,
+            in("r9") 0_u64,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}
+
+/// Release one entire runtime-owned mapping.
+/// The caller must exclusively own the mapping and its exact original size.
+unsafe fn unmap_bytes(address: *mut u8, size: u64) -> i64 {
+    let result: i64;
+    // SAFETY: the caller establishes address ownership and size.
+    unsafe {
+        asm!("syscall",
+            inlateout("rax") 11_i64 => result,
+            in("rdi") address,
+            in("rsi") size,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}
+
+// The returned non-null pointer is a fresh writable mapping of at least size.
+fn allocate(size: u64) -> *mut u8 {
+    if size == 0 {
+        return ptr::null_mut();
+    }
+    let result = map_bytes(size);
+    if result == 0 {
+        // SAFETY: address zero was returned by our mmap call; release it
+        // rather than use it as an address in the Rust representation.
+        let _ = unsafe { unmap_bytes(ptr::null_mut(), size) };
+    }
+    if result <= 0 {
+        return ptr::null_mut();
+    }
+    ptr::with_exposed_provenance_mut(result as usize)
+}
+
+// SAFETY requirement: no concurrent or reentrant entry. Never return a
+// reference to a caller; all accesses to STATE pass through this function.
+unsafe fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    // SAFETY: no other entry can access STATE during this call.
+    f(unsafe { &mut *(&raw mut STATE) })
+}
+
+impl State {
+    fn find(&mut self, handle: u64) -> Option<&mut Buffer> {
+        if handle == 0 {
+            return None;
+        }
+        self.buffers.iter_mut().find(|b| b.handle == handle)
+    }
+
+    fn new_buffer(&mut self, capacity: u64) -> i64 {
+        if capacity > CAPACITY_MAX || self.next_handle > i64::MAX as u64 {
+            return LIMIT;
+        }
+        let Some(slot) = self.buffers.iter_mut().find(|b| b.handle == 0) else {
+            return LIMIT;
+        };
+        let data = allocate(capacity);
+        if capacity != 0 && data.is_null() {
+            return ALLOCATION;
+        }
+        *slot = Buffer {
+            handle: self.next_handle,
+            data,
+            capacity,
+            len: 0,
+        };
+        // Bounded above by i64::MAX before increment; no token reuse.
+        self.next_handle = self.next_handle.wrapping_add(1);
+        slot.handle as i64
+    }
+}
+
+impl Buffer {
+    fn grow(&mut self, capacity: u64) -> i64 {
+        if capacity > CAPACITY_MAX {
+            return LIMIT;
+        }
+        if capacity < self.capacity {
+            return SHRINK;
+        }
+        if capacity == self.capacity {
+            return 0;
+        }
+        let data = allocate(capacity);
+        if data.is_null() {
+            return ALLOCATION;
+        }
+
+        for i in 0..self.len as usize {
+            // SAFETY: i is within both mappings, which are distinct;
+            // this reads only the initialized prefix. Use explicit volatile
+            // byte transfers to keep this freestanding object self-contained
+            // (no hidden libc memcpy call).
+            unsafe { data.add(i).write_volatile(self.data.add(i).read_volatile()) };
+        }
+        // SAFETY: old mapping has exactly the saved capacity and sole owner.
+        if self.capacity != 0 && unsafe { unmap_bytes(self.data, self.capacity) } != 0 {
+            // SAFETY: the replacement mapping has no other owner.
+            let _ = unsafe { unmap_bytes(data, capacity) };
+            return RELEASE;
+        }
+        self.data = data;
+        self.capacity = capacity;
+        0
+    }
+
+    fn push(&mut self, byte: u64) -> i64 {
+        if byte > 255 {
+            return BYTE_RANGE;
+        }
+        if self.len >= self.capacity {
+            return FULL;
+        }
+        // SAFETY: the next slot lies within the mapping and is exclusively
+        // owned. The write precedes publishing its initializedness.
+        unsafe { self.data.add(self.len as usize).write(byte as u8) };
+        self.len = self.len.wrapping_add(1); // <= capacity <= CAPACITY_MAX
+        0
+    }
+
+    fn read(&self, index: u64) -> i64 {
+        if index >= self.len {
+            return UNINITIALIZED;
+        }
+        // SAFETY: the requested slot is inside the initialized prefix.
+        unsafe { self.data.add(index as usize).read() as i64 }
+    }
+
+    fn write(&mut self, index: u64, byte: u64) -> i64 {
+        if byte > 255 {
+            return BYTE_RANGE;
+        }
+        if index >= self.len {
+            return UNINITIALIZED;
+        }
+        // SAFETY: the requested slot is inside the initialized prefix.
+        unsafe { self.data.add(index as usize).write(byte as u8) };
+        0
+    }
+
+    fn release(&mut self) -> i64 {
+        // SAFETY: only this buffer owns its private mapping.
+        if self.capacity != 0 && unsafe { unmap_bytes(self.data, self.capacity) } != 0 {
+            return RELEASE;
+        }
+        *self = Self::EMPTY;
+        0
+    }
+}
+
+/// # Safety
+/// Caller must serialize all runtime entries and preserve runtime mappings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rable_buffer_new(capacity: u64) -> i64 {
+    unsafe { with_state(|s| s.new_buffer(capacity)) }
+}
+
+// All token-taking entry points share exactly the same lookup and liveness test.
+macro_rules! entry {
+    ($name:ident($($arg:ident),*) => $body:expr) => {
+        /// # Safety
+        /// Caller must serialize all runtime entries and preserve runtime mappings.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(handle: u64, $($arg: u64),*) -> i64 {
+            unsafe { with_state(|s| s.find(handle).map_or(BAD_HANDLE, $body)) }
+        }
+    };
+}
+
+entry!(rable_buffer_grow(capacity) => |b| b.grow(capacity));
+entry!(rable_buffer_push(byte) => |b| b.push(byte));
+entry!(rable_buffer_read(index) => |b| b.read(index));
+entry!(rable_buffer_write(index, byte) => |b| b.write(index, byte));
+entry!(rable_buffer_len() => |b| b.len as i64);
+entry!(rable_buffer_cap() => |b| b.capacity as i64);
+entry!(rable_buffer_release() => |b| b.release());
