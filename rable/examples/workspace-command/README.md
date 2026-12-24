@@ -35,7 +35,8 @@ bash src/scripts/check-workspace-command.sh /absolute/path/to/rable
 ```
 
 The acceptance script tests all 256 byte commands both ordinarily and under a
-512 KiB Linux address-space limit that forces actual reservation denial. It
+512 KiB Linux address-space limit (util-linux prlimit, applied immediately
+before exec) that forces actual reservation denial. It
 also tests EOF, reading and writing with closed descriptors, and extra input.
 Two near-miss programs are generated in scratch storage: one excludes the
 allocation-denial return value, and the other corrupts the stored

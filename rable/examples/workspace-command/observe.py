@@ -1,7 +1,5 @@
 """Independent protocol oracle for the real mixed-effect static executable."""
-import os
 from pathlib import Path
-import resource
 import subprocess
 import sys
 
@@ -15,20 +13,22 @@ def expected(command, deny):
 
 
 def invoke(program, data, status, output, deny=False, close=()):
-    def setup():
-        if deny:
-            # Matches the bounded allocator's actual Linux denial fixture.
-            # Static program entry still runs; the 1 MiB request cannot fit.
-            resource.setrlimit(resource.RLIMIT_AS, (512 * 1024, 512 * 1024))
-        for fd in close:
-            os.close(fd)
+    command = [program]
+    if deny:
+        # Apply the limit immediately before executing the static target,
+        # not while a loaded Python or shell process still needs memory.
+        command = ["prlimit", "--as=524288:524288", "--", *command]
+    if close:
+        # Fixed test-only fd redirections. The shell runs before prlimit
+        # and forwards arguments verbatim; no source is interpolated.
+        redirection = {(0,): 'exec "$@" 0<&-', (1,): 'exec "$@" 1>&-'}[close]
+        command = ["bash", "-c", redirection, "rable-workspace-test", *command]
 
     observed = subprocess.run(
-        [program],
+        command,
         input=data,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        preexec_fn=setup if deny or close else None,
         timeout=5,
         check=False,
     )
