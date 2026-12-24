@@ -85,7 +85,7 @@ fn bitwise_and_keeps_prefix_borrow_and_logical_operators_distinct() {
 }
 
 #[test]
-fn nested_type_closers_and_explicit_generic_sum_paths_keep_existing_meaning() {
+fn nested_type_closers_and_explicit_generic_paths_keep_existing_meaning() {
     let e = ret("helper::<Outer<Inner<u8>>>(x) >> 3");
     let (call, _) = bin(&e, BinOp::Shr);
     let ExprKind::GenericCall { type_args, .. } = &call.kind else {
@@ -98,8 +98,8 @@ fn nested_type_closers_and_explicit_generic_sum_paths_keep_existing_meaning() {
             vec![Type::Named("Inner".into(), vec![Type::U8])]
         )]
     );
-    let e = ret("Option::<Box<u16>>::Some(x << 2)");
-    let ExprKind::EnumConstruct {
+    let e = ret("helper::<Box<u16>>(x << 2)");
+    let ExprKind::GenericCall {
         type_args, args, ..
     } = &e.kind
     else {

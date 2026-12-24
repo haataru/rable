@@ -8,6 +8,7 @@ pub(super) struct Graph<'a> {
     functions: BTreeMap<&'a str, &'a Function>,
     deps: BTreeMap<&'a str, BTreeSet<&'a str>>,
     pub order: Vec<&'a Function>,
+    pub uses_finite_words: bool,
 }
 
 pub(super) fn scalar(ty: &Ty) -> bool {
@@ -20,20 +21,16 @@ fn identifier(s: &str) -> bool {
             .is_some_and(|x| x.is_ascii_alphabetic() || x == b'_')
         && b.all(|x| x.is_ascii_alphanumeric() || x == b'_')
 }
-/// Valid record layouts are flat, heterogeneous scalar tuples of 1..16
-/// named fields. Keep the nominal name and field order as part of the type.
+/// Shared canonical record shape is a bounded tree of owned scalar leaves.
+/// Keep the exact nominal type and immediate field order, never just the
+/// flattened word count. The scanner separately checks all child names
+/// across the entire program, including dead MIR annotations.
 pub(super) fn record_fields(ty: &Ty) -> Option<&[(String, Ty)]> {
     let Ty::Record { name, fields } = ty else {
         return None;
     };
-    if !identifier(name) || fields.is_empty() || fields.len() > 16 {
-        return None;
-    }
-    let mut names = BTreeSet::new();
-    if fields
-        .iter()
-        .any(|(n, t)| !identifier(n) || !scalar(t) || !names.insert(n.as_str()))
-    {
+    ty.record_layout()?;
+    if !identifier(name) || fields.iter().any(|(n, _)| !identifier(n)) {
         return None;
     }
     Some(fields)
@@ -117,7 +114,7 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(*n),
-        Ty::Record { .. } => record_fields(ty).map(|f| f.len()),
+        Ty::Record { .. } => ty.record_layout().map(|layout| layout.words),
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } => sum_words(ty),
         Ty::Ref { .. } if ty.borrowed_array().is_some() => Some(1),
@@ -206,13 +203,14 @@ impl<'a> Graph<'a> {
             functions: BTreeMap::new(),
             deps: BTreeMap::new(),
             order: vec![],
+            uses_finite_words: false,
         };
         for f in &program.functions {
             if graph.functions.insert(&f.name, f).is_some() {
                 return Err(unknown(&f.name, "duplicate function name"));
             }
         }
-        validate_nominals(program, &graph.functions)?;
+        graph.uses_finite_words = validate_nominals(program, &graph.functions)?;
         let mut called = BTreeSet::new();
         for f in &program.functions {
             let mut deps = BTreeSet::new();
@@ -290,7 +288,11 @@ impl<'a> Graph<'a> {
                 for s in &block.statements {
                     let dest = match s {
                         Statement::Assign {
-                            place: Place::Local(l) | Place::Index { local: l, .. },
+                            place:
+                                Place::Local(l)
+                                | Place::Index { local: l, .. }
+                                | Place::Field { local: l, .. }
+                                | Place::FieldIndex { local: l, .. },
                             ..
                         } => Some(*l),
                         Statement::Call { dest, .. } => Some(*dest),
@@ -342,12 +344,13 @@ impl<'a> Graph<'a> {
 fn validate_nominals<'a>(
     program: &'a Program,
     functions: &BTreeMap<&'a str, &'a Function>,
-) -> Result<(), Finding> {
+) -> Result<bool, Finding> {
     struct Scanner<'a, 'f> {
         layouts: BTreeMap<&'a str, &'a Ty>,
         functions: &'f BTreeMap<&'a str, &'a Function>,
         work: usize,
         allow_old_ref: bool,
+        uses_finite_words: bool,
     }
     impl<'a> Scanner<'a, '_> {
         fn tick(&mut self, depth: usize) -> Result<(), String> {
@@ -367,7 +370,7 @@ fn validate_nominals<'a>(
                     if nested {
                         return Err("nested record type is unsupported".into());
                     }
-                    record_fields(ty).ok_or("invalid nominal record layout")?;
+                    let fields = record_fields(ty).ok_or("invalid nominal record layout")?;
                     if self.functions.contains_key(name.as_str()) {
                         return Err("nominal record name conflicts with function".into());
                     }
@@ -375,6 +378,18 @@ fn validate_nominals<'a>(
                         && prior != ty
                     {
                         return Err("conflicting layouts for nominal record name".into());
+                    }
+                    // Record children are the only newly supported nested
+                    // types. Validate them as nominal declarations rather
+                    // than treating a flattened word layout as identity.
+                    for (_, child) in fields {
+                        if !scalar(child)
+                            && !matches!(child, Ty::Record { .. })
+                            && !matches!(child,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
+                        {
+                            return Err("unsupported record field type".into());
+                        }
+                        self.ty(child, false, depth + 1)?;
                     }
                 }
                 Ty::Enum { name, .. } => {
@@ -504,8 +519,28 @@ fn validate_nominals<'a>(
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
             use ExprKind::*;
+            if matches!(
+                &e.kind,
+                Unary(rable_mir::UnOp::BitNot, _)
+                    | Binary(
+                        rable_mir::BinOp::BitAnd
+                            | rable_mir::BinOp::BitOr
+                            | rable_mir::BinOp::BitXor
+                            | rable_mir::BinOp::Shl
+                            | rable_mir::BinOp::Shr,
+                        _,
+                        _
+                    )
+            ) {
+                self.uses_finite_words = true;
+            }
             if matches!(e.ty, Ty::Ref { .. }) {
                 return Err("reference value may not escape its call or dereference".into());
+            }
+            if matches!(e.ty, Ty::Record { .. })
+                && !matches!(&e.kind, Record(_) | Field(..) | Local(_) | Old(_) | Result)
+            {
+                return Err("invalid expression of nominal record type".into());
             }
             if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
                 return Err("invalid expression of nominal enum type".into());
@@ -601,6 +636,21 @@ fn validate_nominals<'a>(
                     self.expr(f, base, depth + 1, math)?;
                 }
                 Binary(op, a, b) => {
+                    use rable_mir::BinOp as B;
+                    if matches!(op, B::BitAnd | B::BitOr | B::BitXor)
+                        && (!a.ty.is_integer() || a.ty != b.ty || a.ty != e.ty)
+                    {
+                        return Err("invalid finite-word bitwise operands or result".into());
+                    }
+                    if matches!(op, B::Shl | B::Shr)
+                        && (!a.ty.is_integer() || b.ty != Ty::U64 || a.ty != e.ty)
+                    {
+                        return Err("invalid finite-word shift operand or count type".into());
+                    }
+
+                    if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) {
+                        return Err("whole-record binary operations are unsupported".into());
+                    }
                     if (tagged_type(&a.ty) || tagged_type(&b.ty))
                         && (!matches!(op, rable_mir::BinOp::Eq | rable_mir::BinOp::Ne)
                             || a.ty != b.ty
@@ -614,6 +664,14 @@ fn validate_nominals<'a>(
                     self.expr(f, b, depth + 1, math)?;
                 }
                 Index(a, b) => {
+                    if matches!(a.kind, Field(..))
+                        && !matches!(&a.ty,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS && elem.as_ref()==&e.ty && matches!(b.ty,Ty::I64|Ty::U64))
+                    {
+                        return Err("invalid record array projection index type".into());
+                    }
+                    if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) {
+                        return Err("record indexing is unsupported".into());
+                    }
                     if tagged_type(&a.ty) || tagged_type(&b.ty) {
                         return Err("enum indexing is unsupported".into());
                     }
@@ -636,13 +694,32 @@ fn validate_nominals<'a>(
                     }
                     self.ref_operand(f, a, depth + 1, math && self.allow_old_ref, false)?;
                 }
+                Len(a) if matches!(a.kind, Field(..)) => {
+                    if e.ty != Ty::U64
+                        || !matches!(&a.ty,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS)
+                    {
+                        return Err("invalid record array length projection".into());
+                    }
+                    self.expr(f, a, depth + 1, math)?;
+                }
                 Len(a) if matches!(a.ty, Ty::Slice(_)) => {
                     if e.ty != Ty::U64 {
                         return Err("slice length must be u64".into());
                     }
                     self.slice_operand(f, a, depth + 1, math)?;
                 }
+                Unary(rable_mir::UnOp::BitNot, a) => {
+                    if !a.ty.is_integer() || e.ty != a.ty {
+                        return Err("invalid finite-word complement operand or result".into());
+                    }
+                    self.expr(f, a, depth + 1, math)?;
+                }
                 Unary(_, a) | Cast(a) | Len(a) => {
+                    if matches!(a.ty, Ty::Record { .. }) {
+                        return Err(
+                            "record unary operations, casts and length are unsupported".into()
+                        );
+                    }
                     if tagged_type(&a.ty) {
                         return Err("enum arithmetic, casts and indexing are unsupported".into());
                     }
@@ -660,6 +737,9 @@ fn validate_nominals<'a>(
                     }
                 }
                 Fits { ty, value } => {
+                    if matches!(ty, Ty::Record { .. }) || matches!(value.ty, Ty::Record { .. }) {
+                        return Err("record Fits is unsupported".into());
+                    }
                     if tagged_type(ty) || tagged_type(&value.ty) {
                         return Err("enum Fits is unsupported".into());
                     }
@@ -690,14 +770,27 @@ fn validate_nominals<'a>(
                     return Err("borrow only allowed as direct reference call argument".into());
                 }
                 Local(id) | Old(id) => {
-                    if f.locals
-                        .get(*id)
-                        .is_some_and(|l| matches!(l.ty, Ty::Ref { .. }))
-                    {
+                    let local = f.locals.get(*id);
+                    if local.is_some_and(|l| matches!(l.ty, Ty::Ref { .. })) {
                         return Err("forged reference local annotation or escaped reference".into());
                     }
+                    if (matches!(e.ty, Ty::Record { .. })
+                        || local.is_some_and(|l| matches!(l.ty, Ty::Record { .. })))
+                        && (local.is_none_or(|l| l.ty != e.ty)
+                            || (matches!(e.kind, Old(_))
+                                && (!math || !self.allow_old_ref || !f.params.contains(id))))
+                    {
+                        return Err("record local or old annotation mismatch".into());
+                    }
                 }
-                Int(_) | Bool(_) | Unit | Result => {}
+                Result => {
+                    if (matches!(f.ret, Ty::Record { .. }) || matches!(e.ty, Ty::Record { .. }))
+                        && (f.ret != e.ty || !math || !self.allow_old_ref)
+                    {
+                        return Err("record result annotation mismatch".into());
+                    }
+                }
+                Int(_) | Bool(_) | Unit => {}
             }
             Ok(())
         }
@@ -771,9 +864,49 @@ fn validate_nominals<'a>(
                             let local = match place {
                                 Place::Local(l)
                                 | Place::Index { local: l, .. }
-                                | Place::DerefIndex { local: l, .. } => *l,
+                                | Place::DerefIndex { local: l, .. }
+                                | Place::Field { local: l, .. }
+                                | Place::FieldIndex { local: l, .. } => *l,
                             };
                             let decl = f.locals.get(local).ok_or("invalid assignment local")?;
+                            if let Place::Field { path, .. } = place {
+                                if !decl.mutable || f.params.contains(&local) {
+                                    return Err("record field update requires mutable owned nonparameter root".into());
+                                }
+                                let (_, terminal) = decl
+                                    .ty
+                                    .record_field_path(path)
+                                    .ok_or("invalid record field assignment path")?;
+                                if terminal != &value.ty {
+                                    return Err(
+                                        "record field update requires exact nominal terminal type"
+                                            .into(),
+                                    );
+                                }
+                            } else if let Place::FieldIndex { path, index, .. } = place {
+                                if !decl.mutable || f.params.contains(&local) {
+                                    return Err("record array field update requires mutable owned nonparameter root".into());
+                                }
+                                let (_, terminal) = decl
+                                    .ty
+                                    .record_field_path(path)
+                                    .ok_or("invalid record array field assignment path")?;
+                                if !matches!(terminal,Ty::Array(elem,n) if scalar(elem) && *n<=rable_mir::MAX_RECORD_ARRAY_ELEMENTS && elem.as_ref()==&value.ty)
+                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                    || matches!(index.kind,ExprKind::Local(id) if f.locals.get(id).is_none_or(|l|l.ty!=index.ty))
+                                {
+                                    return Err(
+                                        "record array field index or element type mismatch".into(),
+                                    );
+                                }
+                            } else if (matches!(decl.ty, Ty::Record { .. })
+                                || matches!(value.ty, Ty::Record { .. }))
+                                && (!matches!(place, Place::Local(_)) || decl.ty != value.ty)
+                            {
+                                return Err(
+                                    "record assignment requires exact owned nominal type".into()
+                                );
+                            }
                             let referent_write = matches!(place, Place::DerefIndex { .. });
                             if referent_write {
                                 let (elem, _, exclusive) = decl
@@ -803,8 +936,9 @@ fn validate_nominals<'a>(
                             {
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }
-                            if let Place::Index { index, .. } | Place::DerefIndex { index, .. } =
-                                place
+                            if let Place::Index { index, .. }
+                            | Place::DerefIndex { index, .. }
+                            | Place::FieldIndex { index, .. } = place
                             {
                                 self.expr(f, index, 0, false)?;
                             }
@@ -863,9 +997,10 @@ fn validate_nominals<'a>(
         functions,
         work: 1_000_000,
         allow_old_ref: false,
+        uses_finite_words: false,
     };
     for f in &program.functions {
         scan.function(f).map_err(|why| unknown(&f.name, why))?;
     }
-    Ok(())
+    Ok(scan.uses_finite_words)
 }

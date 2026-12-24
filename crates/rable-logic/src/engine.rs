@@ -63,7 +63,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         t if integer(t) => Some(1),
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
-        Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
+        Ty::Record { .. } if depth == 0 => ty.record_layout().map(|l| l.words),
         Ty::Ref { .. } if depth == 0 && ty.shared_slice().is_some() => {
             Some(MAX_SHARED_SLICE_LEN + 3)
         }
@@ -652,6 +652,60 @@ impl Engine<'_, '_, '_> {
                             }
                             s.env[*l] = Some(v);
                         }
+                        Place::Field { local, path } => {
+                            let decl = f.locals.get(*local).ok_or("invalid record field owner")?;
+                            if !decl.mutable || f.params.contains(local) {
+                                return Err(
+                                    "record field update requires mutable owned nonparameter root"
+                                        .into(),
+                                );
+                            }
+                            let root = s
+                                .env
+                                .get(*local)
+                                .and_then(Option::as_ref)
+                                .ok_or("uninitialized record field owner")?;
+                            if root.ty != decl.ty {
+                                return Err("record field owner type mismatch".into());
+                            }
+                            s.env[*local] = Some(replace_record_field(root, path, &v)?);
+                        }
+                        Place::FieldIndex { local, path, index } => {
+                            let decl = f
+                                .locals
+                                .get(*local)
+                                .ok_or("invalid record array field owner")?;
+                            if !decl.mutable || f.params.contains(local) {
+                                return Err("record array field update requires mutable owned nonparameter root".into());
+                            }
+                            // The RHS was evaluated before entering this
+                            // arm. The index is evaluated next, then read
+                            // the current root (source effects producing
+                            // either operand have already been lowered).
+                            let ix = self.eval(&s, index, Mode::Exec, None, &loc)?;
+                            let root = s
+                                .env
+                                .get(*local)
+                                .and_then(Option::as_ref)
+                                .ok_or("uninitialized record array field owner")?;
+                            if root.ty != decl.ty {
+                                return Err("record array field owner type mismatch".into());
+                            }
+                            let array = record_field_at(root, path)?;
+                            let Ty::Array(elem, n) = &array.ty else {
+                                return Err("record indexed field must be an array".into());
+                            };
+                            if !crate::calls::scalar(elem)
+                                || elem.as_ref() != &v.ty
+                                || *n > rable_mir::MAX_RECORD_ARRAY_ELEMENTS
+                                || array.array()?.len() != *n
+                            {
+                                return Err("invalid indexed record field shape".into());
+                            }
+                            self.prove(&s, &valid_index(&ix, *n)?, &format!("{loc} store bounds"))?;
+                            let updated = store(array, &ix, &v)?;
+                            s.env[*local] = Some(replace_record_field(root, path, &updated)?);
+                        }
                         Place::DerefIndex { local, index } => {
                             let reference = s
                                 .env
@@ -773,7 +827,9 @@ impl Engine<'_, '_, '_> {
                         kill.insert(match place {
                             Place::Local(l)
                             | Place::Index { local: l, .. }
-                            | Place::DerefIndex { local: l, .. } => *l,
+                            | Place::DerefIndex { local: l, .. }
+                            | Place::Field { local: l, .. }
+                            | Place::FieldIndex { local: l, .. } => *l,
                         });
                     }
                     Statement::Call { dest, args, .. } => {

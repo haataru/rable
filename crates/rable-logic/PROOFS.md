@@ -167,35 +167,41 @@ interpreted using the original value's width and replayed against the
 reference cast operation. No truncation, saturation, reinterpretation or
 implicit conversion is modeled.
 
-### Nominal scalar records
+### Bounded compositional nominal records
 
-A symbolic record is a heterogeneous finite tuple carrying its exact nominal
-name and ordered field layout. The verifier reconstructs a consistent nominal
-type table from all MIR type annotations, including those in dead blocks;
-conflicting layouts under one name, empty/oversized records, duplicate field
-names, non-scalar fields, nesting, unsupported aggregate return types, and malformed
-construction or projection indices/types are rejected. Each input record
-field becomes a separate typed SMT variable, constrained by its own width
-or Boolean sort. Construction checks each field in the current evaluation
-mode. Projection reads the corresponding exact value; records have no
+A symbolic record is a heterogeneous finite value tree carrying its exact nominal
+name and ordered field layout. The shared MIR layout helper independently bounds
+depth (8), immediate field count (1..16), and flattened scalar word count (32).
+Scalar integer/Boolean leaves, recursively owned nominal records, and bounded
+one-dimensional scalar arrays are admitted as fields. References, slices,
+arrays of records, nested arrays and sums are not record fields. The verifier reconstructs a consistent nominal type table recursively
+from all MIR type annotations, including those in dead blocks; conflicting
+layouts under one name (also across nested children), recursive nominal
+trees, empty/oversized records, duplicate field names, unsupported aggregate
+return types, and malformed construction or projection indices/types are
+rejected. Each input record leaf becomes a separate typed SMT variable,
+constrained by its own width or Boolean sort. Construction checks each field in the current evaluation
+mode. Projection reads the corresponding exact immediate value (which can itself be
+a complete checked subrecord); records have no
 pointer identity or field-mutation operation in the modeled MIR.
 
 Assignments and loop havoc preserve record value semantics. An old snapshot
 or local copy keeps its previous field tuple when the original local is
 reassigned. Immutable record parameters can cross the verified call boundary
-by value, charged one ABI word per field against the existing 32-word cap;
+by value, charged one ABI word per flattened scalar leaf against the existing 32-word cap;
 postconditions use the copied typed field terms. Nominally different records
 cannot be substituted merely because their layouts coincide. As before,
 callee-before-caller admission and replay remain required. Counterexamples
-name record fields `parameter.field`, reconstructing their exact nominal
-type and typed field values in the reference interpreter. Linear arithmetic
+name complete record paths such as `parameter.inner.field`, reconstructing
+the exact nested nominal type and typed scalar leaves in the reference interpreter. Linear arithmetic
 on scalar fields can use the existing independent linear certificate path;
 no new solver theory or unsupported whole-record equality is assumed.
 
 ### Checked aggregate results
 
 A verified, explicitly total helper may also return a one-dimensional fixed
-scalar array (0..16 elements) or flat nominal record (1..16 scalar fields).
+scalar array (0..16 elements) or bounded compositional nominal record
+(1..32 flattened scalar words, at most 8 record levels).
 Process entry remains non-aggregate. All aggregate-return signatures require
 immutable ABI-admitted parameters, including for standalone functions; the
 existing 32-word cap includes one hidden caller-owned result-slot argument
@@ -210,7 +216,7 @@ preserve previous tuples, and a weak contract does not magically imply
 identity. A SAT model of this overapproximation becomes Refuted only when
 whole-program replay reproduces the failure at an unambiguous obligation.
 Malformed constructor shapes, mismatched nominal/array returns, aggregate
-main results, nested shapes, and wrong arity/flattened ABI signatures cannot
+main results, unsupported nested shapes, and wrong arity/flattened ABI signatures cannot
 produce an admission token. Linear formulas involving the scalar fields
 of an aggregate result remain eligible for independent contradiction
 certificate replay.
@@ -467,3 +473,104 @@ not assert hardware pointer provenance or guarantee unrestricted slice
 size. The 64-cell limit is a current proof profile; dynamic selections
 often fall outside the independent linear certificate grammar, while
 length-only contracts and some constant selections remain certifiable.
+
+### Typed owned record field updates
+
+A field assignment uses a nonempty bounded path of declaration field
+indices, not flattened memory offsets. The independently validated root
+must be an initialized mutable owned record local (never a parameter or
+reference). The shared structural layout helper determines the exact
+terminal type, including nominal identity for a whole subrecord. The
+verifier checks mutability, exact path/type and nonparameter status even
+in syntactically present dead blocks, and checks initialization before an
+actual reachable update. Constructor/field shapes and all nominal
+identities remain independently validated.
+
+The RHS is evaluated first, with its normal safety/definedness
+obligations, then the update recursively rebuilds the exact record value
+tree along one path. At each ancestor only the selected immediate child
+is replaced; every sibling term is preserved, and all prior copies or
+entry snapshots retain their earlier values. A source RHS call can
+mutate a disjoint owner before the final field assignment without changing
+that evaluation order. Record parameters and references are not mutable
+record roots; field updates create no new alias or pointer semantics.
+Loop abstraction conservatively havocs the whole changed record root,
+so any preserved sibling properties needed across a loop must be made
+explicit in its invariant. Whole-record equality remains unsupported.
+False field-frame contracts are refuted only by typed independent replay
+of their actual nested input leaves, not by an abstract SAT model alone.
+
+
+### Bounded owned scalar-array fields and indexed places
+
+The same bounded recursive record layout permits scalar-array fields of
+length 0..32 (all element words count toward the complete 32-word record
+budget). An empty array field is a legitimate zero-width owned value when
+the complete record has positive storage. All record identities include
+the exact array element type and extent. The symbolic tree retains an
+exact typed tuple for each array field, so projection, length, indexing,
+whole-field replacement and nested snapshots compose without aliases or
+pointer identities. Replay labels each active scalar as a full path such
+as `p.inner.data[1]`, rebuilding both nested record and array values in
+the independent interpreter.
+
+A FieldIndex place must identify a nonempty statically valid record
+field path whose exact terminal type is a scalar array. The root must be
+an initialized mutable owned nonparameter record. Static validation
+rejects malformed or wrong-mode paths and element/index annotations
+even in dead statements, while reachable writes also prove independent
+relative bounds 0 <= i < terminal length, including the impossible
+empty-array store. A larger flattened parent layout is not evidence that
+an out-of-range relative index is valid. The RHS is evaluated first and
+captured before the index; the current root is read after the index.
+Only the selected array cell is updated, the array tuple is recursively
+written back into the original path, and every other field/cell and old
+snapshot is unchanged. Loop abstraction conservatively havocs the whole
+owned root so an explicit invariant must retain any required frame
+property. No partially initialized record, heap allocation, raw pointer,
+or dynamic path beyond one scalar array index is admitted. Literal cell
+updates can use independent exact linear certificates; general symbolic
+indices and quantified frame properties depend on the ordinary solver
+when outside that fragment.
+
+### Exact finite-word bitwise operators and checked shift counts
+
+A finite bitwise expression is distinct from unbounded mathematical
+specification arithmetic. For each admitted integer width 8/16/32/64,
+the exact mathematical operand must satisfy its declared signed/unsigned
+representation bounds in both Math and Exec modes before conversion to
+the declared finite bitvector (`int2bv(width)`) when a nontrivial
+bitvector operation is needed. Same-type bitwise binary operations use
+SMT `bvand`, `bvor`, `bvxor`. Complement has the exact arithmetic
+identity -1-x for a signed representable word and (2^width-1)-x for an
+unsigned representable word. Shifts require an exactly typed u64 count and independently prove
+0 <= count < width before conversion and `bvshl`, `bvashr` or `bvlshr`.
+Converting that proven count to the left word cannot lose bits, and no
+proof relies on a processor masking an excessive shift count.
+
+The bitvector result is interpreted back into the mathematical integer
+domain: unsigned uses `bv2int`; signed tests the high bit and subtracts
+2^width exactly when it is set. Consequently left shift truncates the
+word, signed right shift extends its sign, unsigned right shift fills
+with zero, and no ordinary checked arithmetic overflow rule is relaxed.
+The translator also uses exact same-word identities for literal zero,
+literal all-ones, syntactically identical operands, and a literal zero
+shift; these identities are applied only after emitting every operand
+and count guard, including those for logically eliminated operands.
+There is no speculative equivalence, ordinary overflow relaxation or
+nontrivial shift rewrite. These domain/shift guards participate in lazy
+Boolean and quantified definedness exactly like existing partial
+mathematical operations. A
+failed count or representation obligation is refuted only by genuine
+typed independent reference replay. Mixed width/signedness, noninteger
+operands and mismatched result/count annotations reject even in dead MIR.
+
+Mixed Int/bitvector formulas can be substantially harder than linear
+integer arithmetic. Exact formulas remain subject to the existing solver
+resource/timeout limits; a valid property that returns Unknown is not
+admitted. The independent linear certificate profile explicitly excludes
+all syntactically present finite-word operations (including dead or
+unobserved values), even where the actual safety guards alone are linear.
+The scanner records that presence in the private verified-program token
+bound to the exact MIR, and linear certification refuses it. This avoids
+advertising a linear proof of the unsupported operation semantics.

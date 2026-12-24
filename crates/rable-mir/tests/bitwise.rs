@@ -310,3 +310,139 @@ fn bitwise_left_snapshot_precedes_effectful_right_and_ordinary_add_still_checked
         .collect::<Vec<_>>();
     assert_eq!(checks, [CheckKind::Shift, CheckKind::Overflow]);
 }
+
+fn lower_source(source: &str) -> Result<Program, Vec<Diagnostic>> {
+    lower(&ast::parse(source).expect("bitwise source parses"))
+}
+#[test]
+fn parsed_precedence_preserves_operator_order_and_shift_guard() {
+    let p =
+        lower_source("fn blend(x:u8,y:u8,z:u8,n:u64)->u8{return x | y ^ z & x << n + 1;}").unwrap();
+    let st = &p.functions[0].blocks[0].statements;
+    let ops = st
+        .iter()
+        .filter_map(|s| match s {
+            Statement::Assign {
+                value:
+                    Expr {
+                        kind: ExprKind::Binary(op, ..),
+                        ..
+                    },
+                ..
+            } => Some(*op),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ops,
+        [
+            BinOp::Add,
+            BinOp::Shl,
+            BinOp::BitAnd,
+            BinOp::BitXor,
+            BinOp::BitOr
+        ]
+    );
+    let checks = st
+        .iter()
+        .filter_map(|s| match s {
+            Statement::Check { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(checks, [CheckKind::Overflow, CheckKind::Shift]);
+    let p = lower_source("fn f(x:u8,y:u8)->bool{return x & 1 == 0 && y >> 1 == 0;}").unwrap();
+    let f = &p.functions[0];
+    assert!(matches!(f.blocks[0].terminator, Terminator::Branch { .. }));
+    assert!(
+        f.blocks
+            .iter()
+            .skip(1)
+            .flat_map(|b| &b.statements)
+            .any(|s| matches!(
+                s,
+                Statement::Check {
+                    kind: CheckKind::Shift,
+                    ..
+                }
+            ))
+    );
+    assert!(!f.blocks[0].statements.iter().any(|s| matches!(
+        s,
+        Statement::Check {
+            kind: CheckKind::Shift,
+            ..
+        }
+    )));
+}
+#[test]
+fn parsed_contextual_complement_and_generic_closers() {
+    let p=lower_source("#[total] fn clean(word:u8)->u8 ensures{result & ~64 == old(word) & ~96}{return word & ~32;}").unwrap();
+    let f = &p.functions[0];
+    assert!(f.blocks[0].statements.iter().any(|s|matches!(s,Statement::Assign{value:Expr{kind:ExprKind::Unary(UnOp::BitNot,x),ty:Ty::U8},..} if x.ty==Ty::U8&&x.kind==ExprKind::Int(32))));
+    let ExprKind::Binary(BinOp::Eq, left, right) = &f.ensures[0].kind else {
+        panic!()
+    };
+    for side in [left, right] {
+        assert!(
+            matches!(&side.kind,ExprKind::Binary(BinOp::BitAnd,_,r) if matches!(&r.kind,ExprKind::Unary(UnOp::BitNot,operand) if operand.ty==Ty::U8))
+        );
+    }
+    let p =
+        lower_source("#[total] fn id<T>(x:T)->T{return x;} fn f(x:u8)->u8{return id::<u8>(x)<<2;}")
+            .unwrap();
+    let f = &p.functions[0];
+    assert!(f.blocks[0].statements.iter().any(
+        |s| matches!(s,Statement::Call{function,..} if function.starts_with("__rable_mono_fn_"))
+    ));
+    assert!(f.blocks[0].statements.iter().any(|s| matches!(
+        s,
+        Statement::Check {
+            kind: CheckKind::Shift,
+            ..
+        }
+    )));
+    // Adjacent generic closers are parsed as type delimiters, and the
+    // existing scalar-only generic specialization policy rejects nested
+    // nominal arguments during lowering, not syntax parsing.
+    let parsed = ast::parse("struct Wrap<T>{x:T} fn f(v:Wrap<Wrap<i64>>){}").unwrap();
+    let errors = lower(&parsed).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.message.contains("concrete scalar integer or bool"))
+    );
+}
+#[test]
+fn parsed_type_error_and_nonadjacent_angle_rejections() {
+    for (source, needle) in [
+        ("fn f(a:u8,b:u16)->u8{return a&b;}", "expected U8"),
+        ("fn f(a:i8,b:i64)->i8{return a>>b;}", "expected U64"),
+        (
+            "fn f(a:i8)->i8{return a<<-1;}",
+            "negation requires a signed integer",
+        ),
+        ("fn f(a:bool)->bool{return ~a;}", "fixed-width integer"),
+        (
+            "fn f(a:bool,b:bool)->bool{return a|b;}",
+            "fixed-width integer",
+        ),
+        (
+            "fn f(a:u8)->u8{return a&256;}",
+            "cannot be represented as U8",
+        ),
+    ] {
+        let errors = lower_source(source).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.message.contains(needle)),
+            "{source}: {errors:?}"
+        );
+    }
+    for source in [
+        "fn f(a:u8)->u8{return a > > 1;}",
+        "fn f(a:u8)->u8{return a < < 1;}",
+        "fn f(a:u8)->u8{return a >/* gap */> 1;}",
+    ] {
+        assert!(ast::parse(source).is_err(), "{source}");
+    }
+}
