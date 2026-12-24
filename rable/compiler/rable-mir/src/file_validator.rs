@@ -3,7 +3,7 @@
 //! Ordinary acyclic file and scalar/bulk stdin profiles remain unchanged.
 use crate::byte_buffer::{Exit, LocalType, Op, Operand};
 use crate::{BlockId, LocalId};
-use rable_syntax::Effect;
+pub use rable_syntax::Effect;
 
 mod source;
 pub use source::lower_source;
