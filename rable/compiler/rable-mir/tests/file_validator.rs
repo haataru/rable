@@ -1,7 +1,7 @@
 use rable_mir::byte_buffer::{Exit, LocalType, Op, Operand, lower_source_file};
 use rable_mir::file_validator::{
     CORE_BLOCKS, FileValidatorError, FileValidatorInvariant, FileValidatorOp, FileValidatorPlan,
-    MAX_PATH_BYTES, check, lower_source,
+    MAX_PATH_BYTES, MAX_VALIDATOR_BYTES, check, lower_source,
 };
 
 const SOURCE: &str = include_str!("fixtures/byte-buffer/file-validator.rb");
@@ -346,4 +346,259 @@ fn old_profile_source_routes_still_reject_validator() {
     assert!(lower_source_file(&ast).is_err());
     assert!(rable_mir::stream_loop::lower_source(&ast).is_err());
     assert!(rable_mir::bulk_stream_loop::lower_source(&ast).is_err());
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StructuralState {
+    resources: std::collections::BTreeSet<usize>,
+    initialized: std::collections::BTreeSet<usize>,
+}
+
+impl StructuralState {
+    fn read(&self, p: &FileValidatorPlan, op: Operand) -> LocalType {
+        match op {
+            Operand::Local(id) => {
+                let t = p.locals[id];
+                assert!(!matches!(t, LocalType::Owner | LocalType::File));
+                assert!(
+                    self.initialized.contains(&id),
+                    "scalar {id} not definitely initialized"
+                );
+                t
+            }
+            Operand::U8(_) => LocalType::U8,
+            Operand::U64(_) => LocalType::U64,
+            Operand::Bool(_) => LocalType::Bool,
+        }
+    }
+    fn scalar(&mut self, p: &FileValidatorPlan, id: usize, t: LocalType) {
+        assert_eq!(p.locals[id], t);
+        assert!(!matches!(t, LocalType::Owner | LocalType::File));
+        self.initialized.insert(id);
+    }
+    fn live(&self, p: &FileValidatorPlan, id: usize, t: LocalType) {
+        assert_eq!(p.locals[id], t);
+        assert!(self.resources.contains(&id), "resource {id} not live");
+    }
+    fn acquire(&mut self, p: &FileValidatorPlan, id: usize, t: LocalType) {
+        assert_eq!(p.locals[id], t);
+        assert!(self.resources.insert(id), "duplicate resource {id}");
+    }
+    fn consume(&mut self, p: &FileValidatorPlan, id: usize, t: LocalType) {
+        self.live(p, id, t);
+        assert!(self.resources.remove(&id));
+    }
+    fn step(&mut self, p: &FileValidatorPlan, op: &FileValidatorOp) {
+        use FileValidatorOp::*;
+        match *op {
+            Base(Op::Empty { owner }) => self.acquire(p, owner, LocalType::Owner),
+            Base(Op::ReserveTo {
+                owner,
+                capacity,
+                success,
+            }) => {
+                self.live(p, owner, LocalType::Owner);
+                assert_eq!(self.read(p, capacity), LocalType::U64);
+                self.scalar(p, success, LocalType::Bool);
+            }
+            Base(Op::Push {
+                owner,
+                byte,
+                success,
+            }) => {
+                self.live(p, owner, LocalType::Owner);
+                assert_eq!(self.read(p, byte), LocalType::U8);
+                self.scalar(p, success, LocalType::Bool);
+            }
+            Base(Op::PathValid { path: owner, dest }) | Base(Op::Utf8Valid { owner, dest }) => {
+                self.live(p, owner, LocalType::Owner);
+                self.scalar(p, dest, LocalType::Bool);
+            }
+            Base(Op::Assign { dest, value }) => {
+                let t = self.read(p, value);
+                self.scalar(p, dest, t);
+            }
+            Base(Op::Eq { dest, left, right }) => {
+                assert_eq!(self.read(p, left), self.read(p, right));
+                self.scalar(p, dest, LocalType::Bool);
+            }
+            Base(Op::FileReadInto {
+                file,
+                owner,
+                requested,
+                actual,
+                status,
+            }) => {
+                self.live(p, file, LocalType::File);
+                self.live(p, owner, LocalType::Owner);
+                assert_eq!(self.read(p, requested), LocalType::U64);
+                assert_eq!(self.read(p, Operand::Local(actual)), LocalType::U64);
+                self.scalar(p, actual, LocalType::U64);
+                self.scalar(p, status, LocalType::U8);
+            }
+            Base(Op::FileClose { file, success }) => {
+                self.consume(p, file, LocalType::File);
+                self.scalar(p, success, LocalType::Bool);
+            }
+            Base(Op::Drop { owner }) => self.consume(p, owner, LocalType::Owner),
+            LtU64 { dest, left, right }
+            | CheckedAddU64 { dest, left, right }
+            | CheckedSubU64 { dest, left, right } => {
+                assert_eq!(self.read(p, left), LocalType::U64);
+                assert_eq!(self.read(p, right), LocalType::U64);
+                self.scalar(
+                    p,
+                    dest,
+                    if matches!(op, LtU64 { .. }) {
+                        LocalType::Bool
+                    } else {
+                        LocalType::U64
+                    },
+                );
+            }
+            Base(_) => panic!("operation outside independent structural validator audit: {op:?}"),
+        }
+    }
+}
+
+// Independently traverse the generated graph, including both structural
+// successors even for constant conditions and the actual back edge. No
+// contents/arithmetical facts, path-valid test result or host status assumed.
+fn audit_graph_state(p: &FileValidatorPlan) {
+    use std::collections::VecDeque;
+    let mut incoming = vec![None; p.blocks.len()];
+    let mut queue = VecDeque::from([0]);
+    incoming[0] = Some(StructuralState::default());
+    let mut returns = std::collections::BTreeSet::new();
+    while let Some(block) = queue.pop_front() {
+        let mut state = incoming[block].clone().unwrap();
+        for op in &p.blocks[block].ops {
+            state.step(p, op);
+        }
+        let edges = match p.blocks[block].exit {
+            Exit::Goto(next) => vec![(next, state)],
+            Exit::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                assert_eq!(state.read(p, condition), LocalType::Bool);
+                assert_ne!(then_block, else_block);
+                vec![(then_block, state.clone()), (else_block, state)]
+            }
+            Exit::TryOpenReadonly {
+                path,
+                file,
+                error,
+                ok_block,
+                err_block,
+            } => {
+                state.live(p, path, LocalType::Owner);
+                assert!(!state.initialized.contains(&error));
+                let mut ok = state.clone();
+                ok.acquire(p, file, LocalType::File);
+                state.scalar(p, error, LocalType::U8);
+                assert_ne!(ok_block, err_block);
+                vec![(ok_block, ok), (err_block, state)]
+            }
+            Exit::Return(value) => {
+                assert!(
+                    state.resources.is_empty(),
+                    "live resource at return block {block}"
+                );
+                assert_eq!(state.read(p, value.expect("scalar return")), LocalType::U8);
+                returns.insert(block);
+                vec![]
+            }
+            Exit::TryIntoText { .. } => {
+                panic!("unexpected linear UTF-8 conversion in file profile")
+            }
+        };
+        for (next, state) in edges {
+            match &mut incoming[next] {
+                Some(previous) => {
+                    assert_eq!(
+                        previous.resources, state.resources,
+                        "resource-state mismatch at join {next}"
+                    );
+                    let before = previous.initialized.len();
+                    previous
+                        .initialized
+                        .retain(|id| state.initialized.contains(id));
+                    if previous.initialized.len() != before {
+                        queue.push_back(next);
+                    }
+                }
+                empty @ None => {
+                    *empty = Some(state);
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    assert!(
+        incoming.iter().all(Option::is_some),
+        "canonical graph contains structural dead block"
+    );
+    assert_eq!(
+        returns.into_iter().collect::<Vec<_>>(),
+        vec![2, 4, 6, 25, 26, 27]
+    );
+}
+#[test]
+fn independent_state_flow_all_path_lengths_and_bounds() {
+    for len in 0..=MAX_PATH_BYTES {
+        for bound in [0, 1, MAX_VALIDATOR_BYTES] {
+            let path = vec![0; len];
+            let p = FileValidatorPlan::canonical(&path, bound).unwrap();
+            audit_graph_state(&p);
+        }
+    }
+}
+#[test]
+fn consuming_match_arm_order_independent_and_extra_scope_effects_rejected() {
+    let mut ast = rable_syntax::parse(SOURCE).unwrap();
+    let stmt = ast.functions[0].body.last_mut().unwrap();
+    let rable_syntax::StmtKind::Match { arms, .. } = &mut stmt.kind else {
+        panic!("expected exhaustive match")
+    };
+    arms.swap(0, 1);
+    assert_eq!(lower_source(&ast).unwrap(), lower(SOURCE).unwrap());
+    for src in [
+        SOURCE.replace(
+            "let mut main_bytes: Vec<u8> = vec_empty::<u8>();",
+            "let mut main_bytes: Vec<u8> = path;",
+        ),
+        SOURCE.replace(
+            "let mut probe: Vec<u8> = vec_empty::<u8>();",
+            "let mut probe: Vec<u8> = main_bytes;",
+        ),
+        SOURCE.replace(
+            "let path_ok: bool = file_path_valid(&path);",
+            "let path_ok: bool = file_path_valid(&path); let extra:bool=true;",
+        ),
+        SOURCE.replace(
+            "let mut reader: File = f;",
+            "let mut reader: File = f; let returned:bool=file_close(reader);",
+        ),
+        SOURCE.replace(
+            "let probe_status: u8 = file_read_into(&mut reader, &mut probe,",
+            "let probe_status: u8 = file_read_into(&mut f, &mut probe,",
+        ),
+        SOURCE.replace(
+            "let closed: bool = file_close(reader);",
+            "let closed: bool = file_close(reader); let again:bool=file_close(reader);",
+        ),
+        SOURCE.replace(
+            "proof_file_read_bytes(&reader) == total",
+            "proof_file_read_bytes(&reader) >= total",
+        ),
+        SOURCE.replace(
+            "let probe_reserved: bool = vec_try_reserve(&mut probe, 1);",
+            "let probe_reserved: bool = vec_try_reserve(&mut probe, 2);",
+        ),
+    ] {
+        assert_ne!(src, SOURCE);
+        rejects(&src);
+    }
 }
