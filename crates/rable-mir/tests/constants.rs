@@ -395,3 +395,106 @@ fn generic_helper_uses_named_capacity_and_const_dependency_budget() {
         .collect();
     fail(&with_constants("fn f(){}", cs), "depth limit");
 }
+
+#[test]
+fn parsed_constant_source_named_capacity_and_bitwise_contract_crosscheck() {
+    let source = "const CAP:u64=3; const MASK:u8=1<<SHIFT; const SHIFT:u64=7; const INDEX:u64=1; struct Buf{data:[u8;CAP],count:u64} #[total] fn set(x:Buf)->Buf ensures{result.data[INDEX]==MASK&&result.count==old(x).count}{let mut s=x;s.data[INDEX]=MASK;return s;} fn main()->u8{let CAP:u8=1;let a:[u8;CAP]=[0,0,0];let b=new Buf{data:a,count:0};return set(b).data[INDEX]+CAP;}";
+    let ast = ast::parse(source).unwrap();
+    let m = lower(&ast).unwrap();
+    let f = &m.functions[0];
+    assert_eq!(f.ret.record_layout().unwrap().words, 4);
+    assert!(f.blocks[0].statements.iter().any(|s|matches!(s,Statement::Assign{place:Place::FieldIndex{path,index,..},..} if path==&[0]&&index.kind==ExprKind::Int(1)&&index.ty==Ty::U64)));
+    let ExprKind::Binary(BinOp::And, left, _) = &f.ensures[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&left.kind,ExprKind::Binary(BinOp::Eq,_,mask) if mask.ty==Ty::U8&&mask.kind==ExprKind::Int(128))
+    );
+    let main = &m.functions[1];
+    assert_eq!(
+        main.locals.iter().find(|l| l.name == "a").unwrap().ty,
+        Ty::Array(Box::new(Ty::U8), 3)
+    );
+    assert_eq!(decode_program(&encode_program(&m).unwrap()).unwrap(), m);
+}
+#[test]
+fn parsed_modules_import_constant_capacity_and_visibility_with_exact_hygiene() {
+    let root = "mod child; pub const CAP:u64=2; const PRIVATE:u64=4;";
+    let child = "use crate::CAP as SIZE; const NEXT:u64=SIZE+1; pub fn run(CAP:u8)->u64{let SIZE:u64=SIZE;let a:[u8;SIZE]=[1,2];return SIZE+a.len()+NEXT;}";
+    let flat = resolve_modules(&[
+        ModuleUnit {
+            path: vec![],
+            offset: 0,
+            file: ast::parse_module(root).unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["child".into()],
+            offset: 100,
+            file: ast::parse_module(child).unwrap(),
+        },
+    ])
+    .unwrap();
+    let m = lower(&flat).unwrap();
+    let f = &m.functions[0];
+    assert!(
+        matches!(&f.blocks[0].statements[0],Statement::Assign{value,..} if value.ty==Ty::U64&&value.kind==ExprKind::Int(2))
+    );
+    assert_eq!(
+        f.locals.iter().find(|l| l.name == "a").unwrap().ty,
+        Ty::Array(Box::new(Ty::U8), 2)
+    );
+    let err = resolve_modules(&[
+        ModuleUnit {
+            path: vec![],
+            offset: 0,
+            file: ast::parse_module(root).unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["child".into()],
+            offset: 100,
+            file: ast::parse_module("use crate::PRIVATE;").unwrap(),
+        },
+    ])
+    .unwrap_err();
+    assert!(err[0].message.contains("private") && err[0].span.start == 100);
+}
+#[test]
+fn parsed_cross_module_cycle_and_precise_initializer_error() {
+    let flat = resolve_modules(&[
+        ModuleUnit {
+            path: vec![],
+            offset: 0,
+            file: ast::parse_module("mod a; mod b;").unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["a".into()],
+            offset: 100,
+            file: ast::parse_module("use crate::b::B; pub const A:bool=false&&B;").unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["b".into()],
+            offset: 200,
+            file: ast::parse_module("use crate::a::A; pub const B:bool=A;").unwrap(),
+        },
+    ])
+    .unwrap();
+    let error = lower(&flat).unwrap_err();
+    assert!(error[0].message.contains("dependency cycle"));
+    let child = "const BAD:u8=255+1;";
+    let flat = resolve_modules(&[
+        ModuleUnit {
+            path: vec![],
+            offset: 0,
+            file: ast::parse_module("mod a;").unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["a".into()],
+            offset: 200,
+            file: ast::parse_module(child).unwrap(),
+        },
+    ])
+    .unwrap();
+    let d = lower(&flat).unwrap_err();
+    assert!(d[0].message.contains("overflow"));
+    assert_eq!(&child[d[0].span.start - 200..d[0].span.end - 200], "255+1");
+}
