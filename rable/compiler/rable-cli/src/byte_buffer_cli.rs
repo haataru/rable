@@ -3,7 +3,7 @@
 use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
 use rable_logic::{ByteBufferError, VerifiedByteBuffer, verify_byte_buffer};
 use rable_mir::byte_buffer::{Op, Operand};
-use rable_semantics::byte_buffer_cfg::{Value, explore_closed};
+use rable_semantics::byte_buffer_cfg::explore_closed;
 use std::{
     fs,
     path::Path,
@@ -13,34 +13,16 @@ use std::{
 
 type Source = project::BufferSource;
 
-fn from_value(value: Value) -> Option<Operand> {
-    match value {
-        Value::Unit => None,
-        Value::Bool(v) => Some(Operand::Bool(v)),
-        Value::U8(v) => Some(Operand::U8(v)),
-        Value::U64(v) => Some(Operand::U64(v)),
-    }
-}
-
 fn checked(source: Source) -> Result<VerifiedByteBuffer, Failure> {
     let (function, allowed) = source;
     let proof = verify_byte_buffer(&function, &allowed).map_err(Failure::Proof)?;
     let report = explore_closed(proof.function(), 200_000)
         .map_err(|e| Failure::Observation(format!("reference CFG rejected: {e:?}")))?;
-    let exact = report.complete_normal_returns().ok_or_else(|| {
+    proof.check_reference_observations(&report).map_err(|e| {
         Failure::Observation(format!(
-            "reference CFG did not complete: {:?}",
-            report.stopped()
+            "proof/reference exact normal-observation relation disagrees: {e:?}"
         ))
     })?;
-    let observed: Vec<_> = exact.iter().copied().map(from_value).collect();
-    let proved = proof.observed_returns();
-    if !observed.iter().all(|v| proved.contains(v)) || !proved.iter().all(|v| observed.contains(v))
-    {
-        return Err(Failure::Observation(
-            "proof/reference normal-return sets disagree".into(),
-        ));
-    }
     Ok(proof)
 }
 
