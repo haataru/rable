@@ -65,6 +65,11 @@ pub enum ExprKind {
     Len(Box<Expr>),
     Array(Vec<Expr>),
     Call(String, Vec<Expr>),
+    GenericCall {
+        name: String,
+        type_args: Vec<Type>,
+        args: Vec<Expr>,
+    },
     Cast {
         target: Type,
         operand: Box<Expr>,

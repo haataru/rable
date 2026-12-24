@@ -210,6 +210,12 @@ impl<'a> Mono<'a> {
             E::Index(l, r) => E::Index(Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?)),
             E::Len(x) => E::Len(Box::new(self.expr(x, d)?)),
             E::Array(xs) => E::Array(self.exprs(xs, d)?),
+            E::GenericCall { .. } => {
+                return Err(error(
+                    span,
+                    "generic function instantiation not implemented",
+                ));
+            }
             E::Call(n, xs) => {
                 path(n, span)?;
                 E::Call(n.clone(), self.exprs(xs, d)?)

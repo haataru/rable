@@ -433,6 +433,7 @@ impl Builder<'_> {
                     "a borrow must initialize a lexical loan binding; references may not be stored or escape",
                 ));
             }
+            A::GenericCall { .. } => return Err(error(span, "generic call was not monomorphized")),
             A::Call(name, args) => {
                 if let Some((enum_name, variant)) = name.split_once("::") {
                     self.sum_constructor(enum_name, variant, args, span, mode)?
