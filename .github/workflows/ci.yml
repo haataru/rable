@@ -35,6 +35,8 @@ jobs:
         run: bash scripts/check-scalar-abi.sh target/debug/rable
       - name: Validate nested record storage artifact
         run: bash scripts/check-nested-records.sh target/debug/rable
+      - name: Validate mutable owned record state
+        run: bash scripts/check-record-fields.sh target/debug/rable
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -64,3 +66,4 @@ jobs:
           bash formal/lean/check-exclusive-slice-refs.sh
           bash formal/lean/check-scalar-abi.sh
           bash formal/lean/check-compositional-records.sh
+          bash formal/lean/check-owned-record-fields.sh
