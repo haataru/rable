@@ -8,7 +8,8 @@ use rable_semantics::resource_reference::{
 };
 use std::collections::BTreeMap;
 
-const SOURCE: &str = include_str!("../../../tests/spec/resource-record-builder/future-main.rb.txt");
+pub const SOURCE: &str =
+    include_str!("../../../tests/spec/resource-record-builder/future-main.rb.txt");
 const EXPECTED: &str = include_str!("../../../tests/spec/resource-record-builder/journal.trace");
 
 struct Invocation<'a> {
@@ -313,10 +314,7 @@ fn project(p: &ResourceProgram, bits: &str, report: &Report) -> String {
     lines.join("\n")
 }
 
-#[test]
-fn actual_record_builder_source_matches_pure_oracle_trace() {
-    let source = rable_syntax::parse(SOURCE).expect("record-builder source parses");
-    let program = lower_source(&source).expect("record-builder typed lowering");
+pub fn assert_traces(program: &ResourceProgram) {
     let mut all = Vec::new();
     for initial in [false, true] {
         for peer in [false, true] {
@@ -334,10 +332,17 @@ fn actual_record_builder_source_matches_pure_oracle_trace() {
                         ReserveResponse::Denied
                     }
                 });
-                let report = run(&program, &schedule, 65536).expect("typed graph checks");
-                all.push(project(&program, &bits, &report));
+                let report = run(program, &schedule, 65536).expect("typed graph checks");
+                all.push(project(program, &bits, &report));
             }
         }
     }
     assert_eq!(all.join("\n"), EXPECTED.replace("\r\n", "\n").trim_end());
+}
+
+#[test]
+fn actual_record_builder_source_matches_pure_oracle_trace() {
+    let source = rable_syntax::parse(SOURCE).expect("record-builder source parses");
+    let program = lower_source(&source).expect("record-builder typed lowering");
+    assert_traces(&program);
 }
