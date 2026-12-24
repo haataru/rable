@@ -457,6 +457,89 @@ impl Context<'_> {
         Ok(())
     }
 
+    // A conditional old-value producer has a dedicated immutable slot.
+    // Validate it even on None: malformed destinations are not absence.
+    fn payload_owner(
+        &self,
+        state: &State,
+        owner: LocalId,
+        dest: LocalId,
+        site: SequenceSite,
+    ) -> Result<(Identity, ShapeId)> {
+        let id = self.owner(state, owner, true, site)?;
+        let shape = state.live[&id].shape;
+        if self
+            .program
+            .locals
+            .get(dest)
+            .is_none_or(|decl| decl.mutable || decl.kind != LocalKind::Value(shape))
+            || !state.slots.get(dest).is_some_and(Option::is_none)
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        Ok((id, shape))
+    }
+
+    fn try_pop(
+        &mut self,
+        state: &mut State,
+        owner: LocalId,
+        dest: LocalId,
+        site: SequenceSite,
+    ) -> Result<bool> {
+        let (id, shape) = self.payload_owner(state, owner, dest, site)?;
+        let b = &state.live[&id];
+        let Some(old) = b.prefix.last() else {
+            // No mutation, allocation response, or payload, even when
+            // capacity is nonzero.
+            self.invariant(state, site)?;
+            return Ok(false);
+        };
+        value_work(old, &mut self.work)?;
+        let value = state
+            .live
+            .get_mut(&id)
+            .and_then(|b| b.prefix.pop())
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        self.write(state, dest, TypedValue { shape, value }, site)?;
+        self.invariant(state, site)?;
+        Ok(true)
+    }
+
+    fn try_replace(
+        &mut self,
+        state: &mut State,
+        owner: LocalId,
+        index: &Operand,
+        replacement: &Operand,
+        dest: LocalId,
+        site: SequenceSite,
+    ) -> Result<bool> {
+        let (id, shape) = self.payload_owner(state, owner, dest, site)?;
+        // Both copy operands are materialized from the prestate, even on
+        // None. The index is checked as U64 before conversion to usize.
+        let i = self.u64(state, index, site)?;
+        let new = self.value(state, replacement, site)?;
+        if new.shape != shape {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        let b = &state.live[&id];
+        if i >= b.prefix.len() as u64 {
+            self.invariant(state, site)?;
+            return Ok(false);
+        }
+        value_work(&b.prefix[i as usize], &mut self.work)?;
+        let entry = state
+            .live
+            .get_mut(&id)
+            .and_then(|b| b.prefix.get_mut(i as usize))
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        let value = std::mem::replace(entry, new.value);
+        self.write(state, dest, TypedValue { shape, value }, site)?;
+        self.invariant(state, site)?;
+        Ok(true)
+    }
+
     fn apply(&mut self, state: &mut State, op: &Op, site: SequenceSite) -> Result<Option<State>> {
         match op {
             Op::Copy { dest, value } => {
@@ -629,18 +712,6 @@ pub fn verify_owned_sequence(
     allowed_returns: &[Option<Value>],
 ) -> Result<VerifiedOwnedSequence> {
     let checked = ir::check(program).map_err(OwnedSequenceProofError::Structural)?;
-    // Staged interface: reject even dead conditional sequence operations
-    // until the independent proof transitions are implemented.
-    if let Some(block) = program
-        .blocks
-        .iter()
-        .position(|b| matches!(b.exit, Exit::TryPop { .. } | Exit::TryReplace { .. }))
-    {
-        return Err(OwnedSequenceProofError::InvalidState(SequenceSite {
-            block,
-            op: None,
-        }));
-    }
     if allowed_returns.is_empty() || allowed_returns.len() > MAX_ALLOWED_RETURNS {
         return Err(OwnedSequenceProofError::InvalidAllowedReturns);
     }
@@ -733,8 +804,33 @@ pub fn verify_owned_sequence(
                     };
                     index = 0;
                 }
-                Exit::TryPop { .. } | Exit::TryReplace { .. } => {
-                    return Err(OwnedSequenceProofError::InvalidState(site));
+                Exit::TryPop {
+                    owner,
+                    dest,
+                    some_block,
+                    none_block,
+                } => {
+                    block = if ctx.try_pop(&mut state, *owner, *dest, site)? {
+                        *some_block
+                    } else {
+                        *none_block
+                    };
+                    index = 0;
+                }
+                Exit::TryReplace {
+                    owner,
+                    index: at,
+                    value,
+                    dest,
+                    some_block,
+                    none_block,
+                } => {
+                    block = if ctx.try_replace(&mut state, *owner, at, value, *dest, site)? {
+                        *some_block
+                    } else {
+                        *none_block
+                    };
+                    index = 0;
                 }
                 Exit::Return(value) => {
                     ctx.invariant(&state, site)?;
@@ -821,6 +917,245 @@ mod tests {
             target: literal(1, Value::U64(target)),
             success: 3,
         }
+    }
+
+    #[test]
+    fn conditional_old_values_preserve_exact_peers_identity_capacity_and_empty_frames() {
+        let x = element(1, true);
+        let y = element(2, false);
+        let z = element(3, true);
+        let ty = Ty::Record {
+            name: "Outer".into(),
+            fields: vec![
+                (
+                    "inner".into(),
+                    Ty::Record {
+                        name: "Inner".into(),
+                        fields: vec![("v".into(), Ty::U8), ("flag".into(), Ty::Bool)],
+                    },
+                ),
+                ("bytes".into(), Ty::Array(Box::new(Ty::U8), 2)),
+            ],
+        };
+        let p = SequenceProgram {
+            shapes: vec![ty, Ty::U64, Ty::Bool],
+            locals: vec![
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Owner(0),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(2),
+                    mutable: true,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(0),
+                    mutable: false,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(0),
+                    mutable: false,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(0),
+                    mutable: false,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(0),
+                    mutable: false,
+                },
+                LocalDecl {
+                    kind: LocalKind::Value(0),
+                    mutable: false,
+                },
+            ],
+            entry: 0,
+            result: None,
+            blocks: vec![
+                Block {
+                    ops: vec![
+                        Op::Empty { owner: 0 },
+                        Op::Empty { owner: 1 },
+                        Op::Empty { owner: 2 },
+                        reserve(0, 3),
+                        reserve(1, 1),
+                    ],
+                    exit: Exit::TryReplace {
+                        owner: 0,
+                        index: literal(1, Value::U64(0)),
+                        value: literal(0, z.clone()),
+                        dest: 4,
+                        some_block: 1,
+                        none_block: 2,
+                    },
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::TryPop {
+                        owner: 0,
+                        dest: 5,
+                        some_block: 2,
+                        none_block: 3,
+                    },
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::TryReplace {
+                        owner: 0,
+                        index: literal(1, Value::U64(u64::MAX)),
+                        value: literal(0, y.clone()),
+                        dest: 6,
+                        some_block: 3,
+                        none_block: 4,
+                    },
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::TryPop {
+                        owner: 2,
+                        dest: 7,
+                        some_block: 4,
+                        none_block: 5,
+                    },
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::TryPop {
+                        owner: 0,
+                        dest: 8,
+                        some_block: 5,
+                        none_block: 6,
+                    },
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Goto(6),
+                },
+                Block {
+                    ops: vec![
+                        Op::Drop { owner: 0 },
+                        Op::Drop { owner: 1 },
+                        Op::Drop { owner: 2 },
+                    ],
+                    exit: Exit::Return(None),
+                },
+            ],
+        };
+        let checked = ir::check(&p).unwrap();
+        let mut ctx = Context {
+            program: &p,
+            checked: &checked,
+            work: MAX_PROOF_WORK,
+        };
+        let mut state = State {
+            slots: vec![None; p.locals.len()],
+            live: BTreeMap::new(),
+            next_id: 0,
+            growth: vec![],
+        };
+        for (index, op) in p.blocks[0].ops.iter().enumerate() {
+            ctx.apply(
+                &mut state,
+                op,
+                SequenceSite {
+                    block: 0,
+                    op: Some(index),
+                },
+            )
+            .unwrap();
+        }
+        let site = SequenceSite { block: 0, op: None };
+        let before = state.clone();
+        assert!(!ctx.try_pop(&mut state, 0, 4, site).unwrap());
+        assert!(
+            !ctx.try_replace(
+                &mut state,
+                0,
+                &literal(1, Value::U64(0)),
+                &literal(0, z.clone()),
+                4,
+                site
+            )
+            .unwrap()
+        );
+        assert_eq!(state.slots, before.slots);
+        assert_eq!(state.live, before.live);
+        assert_eq!(state.growth, before.growth);
+        assert_eq!(state.next_id, before.next_id);
+        // Select representative successful prefixes in the same abstract
+        // typed model; then check each operation's exact local frame.
+        for (owner, value) in [(0, x.clone()), (0, y.clone()), (1, z.clone())] {
+            ctx.apply(
+                &mut state,
+                &Op::Push {
+                    owner,
+                    value: literal(0, value),
+                    success: 3,
+                },
+                site,
+            )
+            .unwrap();
+        }
+        let before = state.clone();
+        assert!(
+            ctx.try_replace(
+                &mut state,
+                0,
+                &literal(1, Value::U64(0)),
+                &literal(0, z.clone()),
+                4,
+                site
+            )
+            .unwrap()
+        );
+        assert_eq!(state.live[&0].prefix, [z.clone(), y.clone()]);
+        assert_eq!(state.live[&0].capacity, 3);
+        assert_eq!(
+            state.slots[4],
+            Some(Slot::Value(TypedValue { shape: 0, value: x }))
+        );
+        assert_eq!(state.live[&1], before.live[&1]);
+        assert_eq!(state.live[&2], before.live[&2]);
+        assert!(ctx.try_pop(&mut state, 0, 5, site).unwrap());
+        assert_eq!(state.live[&0].prefix.as_slice(), std::slice::from_ref(&z));
+        assert_eq!(
+            state.slots[5],
+            Some(Slot::Value(TypedValue {
+                shape: 0,
+                value: y.clone()
+            }))
+        );
+        let after = state.clone();
+        assert!(
+            !ctx.try_replace(
+                &mut state,
+                0,
+                &literal(1, Value::U64(u64::MAX)),
+                &literal(0, y),
+                6,
+                site
+            )
+            .unwrap()
+        );
+        assert!(!ctx.try_pop(&mut state, 2, 7, site).unwrap());
+        assert_eq!(state.live, after.live);
+        assert_eq!(state.slots, after.slots);
+        assert!(ctx.try_pop(&mut state, 0, 8, site).unwrap());
+        assert!(state.live[&0].prefix.is_empty());
+        assert_eq!(state.live[&0].capacity, 3);
+        assert_eq!(state.live[&1], before.live[&1]);
+        assert_eq!(state.live[&2], before.live[&2]);
+        assert_eq!(&state.slots[..4], &before.slots[..4]);
+        assert_eq!(state.growth, before.growth);
+        assert_eq!(state.next_id, before.next_id);
     }
 
     #[test]
