@@ -1703,6 +1703,7 @@ fn exclusive_references_apply_verified_effects_to_native_callers() {
         ("shared_and_exclusive", 42, "0x000000000000002a"),
         ("loop_effect", 5, "0x0000000000000005"),
         ("nested_distinct_effects", 42, "0x000000000000002a"),
+        ("unit_procedure", 42, "0x000000000000002a"),
     ] {
         let o = rable()
             .arg("validate")
