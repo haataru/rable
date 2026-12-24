@@ -85,7 +85,7 @@ fn invalid_nested_layouts_nominals_and_false_postconditions_never_build() {
         "word_cap",
         "hidden_word_cap",
         "depth_cap",
-        "contained_array",
+        "overwidth_record_array",
         "contained_sum",
         "contained_reference",
         "missing_nested_field",
