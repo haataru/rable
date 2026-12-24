@@ -517,16 +517,25 @@ A dynamic slice length is an integer in the inclusive interval 0..64 by
 the current admitted ABI/proof profile. In straight-line function proofs,
 including their modular callee pre/postcondition substitutions, a
 mathematical quantifier with an exact nonnegative literal lower endpoint
-L and a direct typed slice length upper endpoint H can be translated to a
-finite guarded formula over candidate integers L through 63. We emit a
-separate obligation 0 <= H <= 64. Under that established invariant,
+L and a direct typed slice length upper endpoint H represented by a fresh
+scalar symbol can be translated to a finite guarded formula over candidate
+integers L through 63. We emit a separate obligation 0 <= H <= 64. Under
+that established invariant,
 
 * universal truth is the conjunction of `k < H => body(k)`;
 * existential truth is the disjunction of `k < H && body(k)`.
 
-An empty candidate list gives true for universal and false for existential.
-This is exact enumeration of the mathematical half-open interval, not
-sampling or a chosen test bound. Body-definedness is separately translated
+Fully literal mathematical intervals of at most 64 elements also admit
+exact enumeration (including negative bounds, or values beyond the
+machine representation in mathematical specifications), with every
+enumerated member unconditionally active. An empty candidate list gives
+true for universal and false for existential. Exact non-overflowing host
+i128 addition/subtraction of SMT numeral atoms is folded mathematically;
+if host arithmetic cannot represent the result the original SMT term is
+retained. In executable expressions the existing representation guards
+are still mandatory, independently of folding. This makes captured
+literal slice endpoints and len-1 literal values without assuming any
+machine wrap. The enumeration is exact, not sampling or a test bound. Body-definedness is separately translated
 as a finite suffix chain: when k is inactive, every later candidate is
 inactive; otherwise establish the body's definedness and require the next
 suffix only when the universal body remains true or the existential body
@@ -539,10 +548,15 @@ In functions with loop annotations we uniformly retain the original
 SMT quantified translation (including callee contracts) so inductive
 invariants and consequences retain the same quantified form. The two
 formula strategies are logically equivalent on the bounded slice domain;
-the choice affects solver usability, not proof semantics. All other
-quantifier bounds retain the general mathematical translation. Expression
-translation has a deterministic work budget and existing size/resource
-caps; no solver timeout was raised and an exhausted budget is still
-inconclusive. The finite translation enables modular composition of the
+the choice affects solver usability, not proof semantics. All other quantifier bounds (including composite substituted extent
+expressions that cannot be folded) retain the general mathematical
+translation. Finite expansion is transactional: provisional guards and
+bound-variable environments are isolated, and a local formula-size or
+translation-work failure falls back to the exact original quantified
+formula. Other translation/type failures propagate. Attempted work is
+charged against the existing deterministic expression budget, with a
+bounded allocation for the attempt and budget left for fallback. No
+solver timeout or proof size limit was raised; an exhausted overall
+budget is still inconclusive. The finite translation enables modular composition of the
 actual page-buffer fill and header frame contracts, while independently
 checked false frames still refute with concrete typed replay witnesses.
