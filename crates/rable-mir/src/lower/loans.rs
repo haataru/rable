@@ -127,6 +127,12 @@ impl Builder<'_> {
             Some(Binding::Loan { .. }) => {
                 Err(error(reference.span, "cannot write through a shared loan"))
             }
+            Some(Binding::Value(id)) if self.f.locals[id].ty.shared_slice().is_some() => {
+                Err(error(
+                    reference.span,
+                    "cannot write through a shared slice parameter",
+                ))
+            }
             Some(Binding::Value(id)) if self.f.locals[id].ty.borrowed_array().is_some() => {
                 let (_, _, mutable) = self.f.locals[id]
                     .ty

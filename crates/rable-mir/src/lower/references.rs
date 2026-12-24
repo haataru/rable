@@ -10,8 +10,10 @@ impl Builder<'_> {
         let Binding::Value(id) = self.binding(name)? else {
             return None;
         };
-        (self.f.params.contains(&id) && self.f.locals[id].ty.borrowed_array().is_some())
-            .then_some(id)
+        (self.f.params.contains(&id)
+            && (self.f.locals[id].ty.borrowed_array().is_some()
+                || self.f.locals[id].ty.shared_slice().is_some()))
+        .then_some(id)
     }
     fn referent(&self, id: LocalId) -> Ty {
         let Ty::Ref { inner, .. } = &self.f.locals[id].ty else {
@@ -35,7 +37,7 @@ impl Builder<'_> {
         }
         Ok(())
     }
-    fn reserve_reference(&mut self, id: LocalId, mutable: bool, span: Span) -> R<()> {
+    pub(super) fn reserve_reference(&mut self, id: LocalId, mutable: bool, span: Span) -> R<()> {
         self.transient_access(id, mutable, span)?;
         self.call_loans.push((id, mutable));
         Ok(())
@@ -71,8 +73,38 @@ impl Builder<'_> {
             kind: ExprKind::Deref(Box::new(old)),
         })
     }
+    /// Unsized logical slice values cannot be copied or stored. Only Index
+    /// and Len may request this checked base expression.
+    pub(super) fn slice_param_base(&self, base: &ast::Expr, mode: Mode) -> R<Option<Expr>> {
+        let (reference, old) = match &base.kind {
+            ast::ExprKind::Deref(reference) => (reference.as_ref(), false),
+            ast::ExprKind::Old(e) => match &e.kind {
+                ast::ExprKind::Deref(reference) => (reference.as_ref(), true),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let Some(id) = self.reference_param(reference) else {
+            return Ok(None);
+        };
+        if self.f.locals[id].ty.shared_slice().is_none() {
+            return Ok(None);
+        }
+        if old {
+            if mode != Mode::Ensures {
+                return Err(error(base.span, "old is only valid in a postcondition"));
+            }
+            Ok(Some(self.old_reference_deref(reference, base.span)?))
+        } else {
+            Ok(Some(self.read_deref(reference)?))
+        }
+    }
+
     pub(super) fn reference_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {
         let span = arg.span;
+        if expected.shared_slice().is_some() {
+            return self.slice_argument(arg, expected);
+        }
         let (_, _, mutable) = expected.borrowed_array().expect("validated ABI reference");
         if let Some(id) = self.reference_param(arg) {
             let v = self.local(id);
@@ -180,6 +212,9 @@ impl Builder<'_> {
         value: &ast::Expr,
         span: Span,
     ) -> R<()> {
+        if self.f.locals[id].ty.shared_slice().is_some() {
+            return Err(error(span, "cannot write through a shared slice parameter"));
+        }
         let (elem, n, mutable) = self.f.locals[id]
             .ty
             .borrowed_array()

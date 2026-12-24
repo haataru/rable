@@ -246,11 +246,10 @@ impl<'a> Builder<'a> {
             .any(|p| matches!(p.ty, ast::Type::Ref { .. }));
         if has_reference {
             for p in &src.params {
-                if matches!(p.ty, ast::Type::Ref { .. }) && calls::array_reference(&p.ty).is_none()
-                {
+                if matches!(p.ty, ast::Type::Ref { .. }) && calls::reference_type(&p.ty).is_none() {
                     return Err(error(
                         p.span,
-                        "only shared or exclusive references to fixed scalar arrays of length 0..=256 are supported as parameters",
+                        "only shared or exclusive references to fixed scalar arrays of length 0..=256, or shared scalar slices are supported as parameters",
                     ));
                 }
             }
@@ -295,7 +294,7 @@ impl<'a> Builder<'a> {
             call_loans: vec![],
         };
         for p in &src.params {
-            let t = if let Some(t) = calls::array_reference(&p.ty) {
+            let t = if let Some(t) = calls::reference_type(&p.ty) {
                 t
             } else {
                 ty(&p.ty, p.span, nominals)?
