@@ -245,9 +245,15 @@ impl Lower<'_, '_> {
             }
             Op::ReadStdinByte { byte, status } => {
                 let value = self.call(READ_STDIN, &[]);
-                let valid = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, value, 257);
+                let valid = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThanOrEqual, value, 257);
                 self.require(valid);
-                let data = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, value, 255);
+                let data = self
+                    .b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThanOrEqual, value, 255);
                 let zero = self.b.ins().iconst(I64, 0);
                 let initialized_byte = self.b.ins().select(data, value, zero);
                 let non_data_status = self.b.ins().iadd_imm(value, -255);
@@ -427,10 +433,7 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool), String> {
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
     let needs_runtime = needed.iter().any(|&i| i < READ_STDIN);
     let needs_io = needed.iter().any(|&i| i >= READ_STDIN);
-    let names = needed
-        .into_iter()
-        .map(|i| runtime_function(i).0)
-        .collect();
+    let names = needed.into_iter().map(|i| runtime_function(i).0).collect();
     buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
     Ok((bytes, needs_runtime, needs_io))
 }
@@ -440,7 +443,9 @@ pub(super) fn emit(
     output: &Path,
 ) -> Result<(), String> {
     let (caller, needs_runtime, needs_io) = object(verified.function())?;
-    let runtime = needs_runtime.then(buffer_link::compile_runtime).transpose()?;
+    let runtime = needs_runtime
+        .then(buffer_link::compile_runtime)
+        .transpose()?;
     let io = needs_io.then(io_link::compile_runtime).transpose()?;
     link_parts(&caller, runtime.as_deref(), io.as_deref(), output)
 }
@@ -638,17 +643,64 @@ mod tests {
             return_type: Some(LocalType::U8),
             entry: 0,
             blocks: vec![
-                Block { ops: vec![
-                    Op::Assign { dest: 0, value: Operand::U8(201) },
-                    Op::ReadStdinByte { byte: 0, status: 1 },
-                    Op::Eq { dest: 2, left: Operand::Local(1), right: Operand::U8(0) },
-                ], exit: Exit::Branch { condition: Operand::Local(2), then_block: 1, else_block: 2 } },
-                Block { ops: vec![Op::WriteStdoutByte { byte: Operand::Local(0), success: 2 }], exit: Exit::Branch { condition: Operand::Local(2), then_block: 3, else_block: 4 } },
-                Block { ops: vec![Op::Eq { dest: 2, left: Operand::Local(0), right: Operand::U8(0) }], exit: Exit::Branch { condition: Operand::Local(2), then_block: 5, else_block: 6 } },
-                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(0))) },
-                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(3))) },
-                Block { ops: vec![], exit: Exit::Return(Some(Operand::Local(1))) },
-                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(4))) },
+                Block {
+                    ops: vec![
+                        Op::Assign {
+                            dest: 0,
+                            value: Operand::U8(201),
+                        },
+                        Op::ReadStdinByte { byte: 0, status: 1 },
+                        Op::Eq {
+                            dest: 2,
+                            left: Operand::Local(1),
+                            right: Operand::U8(0),
+                        },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(2),
+                        then_block: 1,
+                        else_block: 2,
+                    },
+                },
+                Block {
+                    ops: vec![Op::WriteStdoutByte {
+                        byte: Operand::Local(0),
+                        success: 2,
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(2),
+                        then_block: 3,
+                        else_block: 4,
+                    },
+                },
+                Block {
+                    ops: vec![Op::Eq {
+                        dest: 2,
+                        left: Operand::Local(0),
+                        right: Operand::U8(0),
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(2),
+                        then_block: 5,
+                        else_block: 6,
+                    },
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Return(Some(Operand::U8(0))),
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Return(Some(Operand::U8(3))),
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Return(Some(Operand::Local(1))),
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Return(Some(Operand::U8(4))),
+                },
             ],
         };
         let allowed = [0, 1, 2, 3].map(|v| Some(Operand::U8(v)));
@@ -659,7 +711,11 @@ mod tests {
         let output = temp.path().join("admitted-io");
         emit_byte_buffer_elf(&verified, &output).unwrap();
         for byte in [0u8, 201, 255] {
-            let mut child = Command::new(&output).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut child = Command::new(&output)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
             child.stdin.take().unwrap().write_all(&[byte, 17]).unwrap();
             let result = child.wait_with_output().unwrap();
             assert_eq!(result.status.code(), Some(0));
@@ -668,10 +724,18 @@ mod tests {
         let eof = Command::new(&output).stdin(Stdio::null()).output().unwrap();
         assert_eq!(eof.status.code(), Some(1));
         assert!(eof.stdout.is_empty());
-        let error = Command::new("bash").args(["-c", "exec \"$1\" 0<&-", "rable-io"]).arg(&output).output().unwrap();
+        let error = Command::new("bash")
+            .args(["-c", "exec \"$1\" 0<&-", "rable-io"])
+            .arg(&output)
+            .output()
+            .unwrap();
         assert_eq!(error.status.code(), Some(2));
         assert!(error.stdout.is_empty());
-        let denied = Command::new("bash").args(["-c", "printf X | \"$1\" 1>&-", "rable-io"]).arg(&output).output().unwrap();
+        let denied = Command::new("bash")
+            .args(["-c", "printf X | \"$1\" 1>&-", "rable-io"])
+            .arg(&output)
+            .output()
+            .unwrap();
         assert_eq!(denied.status.code(), Some(3));
         assert!(denied.stdout.is_empty());
     }
@@ -685,12 +749,64 @@ mod tests {
             return_type: Some(LocalType::U8),
             entry: 0,
             blocks: vec![
-                Block { ops: vec![Op::Empty { owner: 0 }, Op::ReserveTo { owner: 0, capacity: Operand::U64(1), success: 1 }], exit: Exit::Branch { condition: Operand::Local(1), then_block: 1, else_block: 3 } },
-                Block { ops: vec![Op::Push { owner: 0, byte: Operand::U8(255), success: 1 }], exit: Exit::Branch { condition: Operand::Local(1), then_block: 2, else_block: 3 } },
-                Block { ops: vec![Op::At { owner: 0, index: Operand::U64(0), dest: 2 }, Op::WriteStdoutByte { byte: Operand::Local(2), success: 1 }, Op::Drop { owner: 0 }], exit: Exit::Branch { condition: Operand::Local(1), then_block: 4, else_block: 5 } },
-                Block { ops: vec![Op::Drop { owner: 0 }], exit: Exit::Return(Some(Operand::U8(1))) },
-                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(0))) },
-                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(2))) },
+                Block {
+                    ops: vec![
+                        Op::Empty { owner: 0 },
+                        Op::ReserveTo {
+                            owner: 0,
+                            capacity: Operand::U64(1),
+                            success: 1,
+                        },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 1,
+                        else_block: 3,
+                    },
+                },
+                Block {
+                    ops: vec![Op::Push {
+                        owner: 0,
+                        byte: Operand::U8(255),
+                        success: 1,
+                    }],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 2,
+                        else_block: 3,
+                    },
+                },
+                Block {
+                    ops: vec![
+                        Op::At {
+                            owner: 0,
+                            index: Operand::U64(0),
+                            dest: 2,
+                        },
+                        Op::WriteStdoutByte {
+                            byte: Operand::Local(2),
+                            success: 1,
+                        },
+                        Op::Drop { owner: 0 },
+                    ],
+                    exit: Exit::Branch {
+                        condition: Operand::Local(1),
+                        then_block: 4,
+                        else_block: 5,
+                    },
+                },
+                Block {
+                    ops: vec![Op::Drop { owner: 0 }],
+                    exit: Exit::Return(Some(Operand::U8(1))),
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Return(Some(Operand::U8(0))),
+                },
+                Block {
+                    ops: vec![],
+                    exit: Exit::Return(Some(Operand::U8(2))),
+                },
             ],
         };
         let allowed = [0, 1, 2].map(|v| Some(Operand::U8(v)));
@@ -700,7 +816,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("mixed");
         emit_byte_buffer_elf(&verified, &output).unwrap();
-        let result = Command::new(&output).stdout(Stdio::piped()).output().unwrap();
+        let result = Command::new(&output)
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
         assert_eq!(result.status.code(), Some(0));
         assert_eq!(result.stdout, [255]);
     }

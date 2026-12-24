@@ -44,6 +44,12 @@ The separate Cranelift fixture uses the ordinary static executable linker
 with only the I/O support object appended (no buffer runtime). It verifies
 exact caller imports, runtime exports, actual kernel I/O and ordinary exit
 status. It is not proof of machine-code refinement and does not by itself
-admit any source-language effects. Ordinary pure and existing freestanding
-object emission do not load this runtime. A future admitted mixed-effect
-caller can request both separately validated runtime objects.
+admit any source-language effects. Ordinary pure and existing freestanding object emission do not load this
+runtime. The separate closed CFG emitter requires VerifiedByteBuffer and
+selects either or both validated runtime objects according to the actual
+reachable operations. Status conversion in the caller is explicit: a data
+read initializes the caller byte and status zero, EOF or error initializes
+the byte to zero and status one or two. An unexpected ABI result traps
+rather than inventing an allowed ordinary return. Typed scalar equality
+compares canonical ABI words. Native admitted fixtures check both echo and
+mixed heap-to-stdout behavior, including closed stdin/stdout and EOF.
