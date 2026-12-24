@@ -708,6 +708,7 @@ impl Rewrite<'_> {
         self.visit(depth, span)?;
         let d = depth + 1;
         let kind = match &s.kind {
+            S::Block(body) => S::Block(self.scoped_stmts(body, d)?),
             S::Let {
                 name,
                 ty,

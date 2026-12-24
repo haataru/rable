@@ -196,6 +196,8 @@ pub struct Stmt {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StmtKind {
+    /// A statement-only lexical scope, not a value or loop target.
+    Block(Vec<Stmt>),
     Let {
         name: String,
         ty: Option<Type>,

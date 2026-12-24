@@ -562,7 +562,9 @@ impl<'s> Parser<'s, '_> {
     fn stmt(&mut self) -> P<Stmt> {
         self.nested(|p| {
             let start = p.start();
-            let kind = if p.eat("let") {
+            let kind = if p.at("{") {
+                StmtKind::Block(p.block()?)
+            } else if p.eat("let") {
                 let mutable = p.eat("mut");
                 let name = p.ident()?;
                 let ty = if p.eat(":") { Some(p.ty()?) } else { None };

@@ -162,6 +162,7 @@ fn file_hint_expr(e: &rable_syntax::Expr) -> bool {
 fn file_hint(body: &[rable_syntax::Stmt]) -> bool {
     use rable_syntax::StmtKind;
     body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Block(body) => file_hint(body),
         StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Assert(value) => {
             file_hint_expr(value)
         }
@@ -232,6 +233,7 @@ pub(crate) fn load_file_buffer(path: &Path) -> Option<Result<BufferSource, Front
 fn contains_while(body: &[rable_syntax::Stmt]) -> bool {
     use rable_syntax::StmtKind;
     body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Block(body) => contains_while(body),
         StmtKind::While { .. } => true,
         StmtKind::If {
             then_body,
@@ -292,6 +294,7 @@ fn bulk_hint_expr(e: &rable_syntax::Expr) -> bool {
 fn bulk_hint(body: &[rable_syntax::Stmt]) -> bool {
     use rable_syntax::StmtKind;
     body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Block(body) => bulk_hint(body),
         StmtKind::Let { value, .. }
         | StmtKind::Assign { value, .. }
         | StmtKind::Expr(value)

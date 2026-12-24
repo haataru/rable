@@ -263,6 +263,7 @@ impl Builder<'_> {
 
     fn statement(&mut self, s: &ast::Stmt) -> R<()> {
         match &s.kind {
+            S::Block(body) => self.body(body)?,
             S::Let {
                 name,
                 ty: t,

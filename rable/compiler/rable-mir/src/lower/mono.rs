@@ -1172,6 +1172,7 @@ impl<'a> Mono<'a> {
         let d = depth + 1;
         let span = s.span;
         let kind = match &s.kind {
+            S::Block(body) => S::Block(self.body(body, d)?),
             S::Let {
                 name,
                 ty,

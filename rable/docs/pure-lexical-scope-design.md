@@ -1,6 +1,6 @@
 # Explicit lexical lifetime scopes for fixed-value programs
 
-Status: design proposal, documentation only. This is a narrow usability
+Status: implemented for the ordinary pure fixed-value source profile. This is a narrow usability
 extension of existing pure-language loans, not a new lifetime calculus
 or a claim about dynamic owned resources.
 
@@ -59,7 +59,7 @@ ensures { result == 12 }
 }
 ~~~
 
-This illustrates proposed syntax, not an already admitted program.
+This illustrates the supported syntax and is covered by the pure proof regression.
 Braces enter a new lexical scope containing ordinary statements and exit
 it on normal fallthrough or control transfer. They are not an expression,
 do not evaluate to a tail value, and cannot introduce a result reference.
