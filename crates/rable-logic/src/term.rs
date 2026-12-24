@@ -181,6 +181,17 @@ pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
     if ty.as_ref() != &v.ty {
         return Err("store type mismatch".into());
     }
+    // A concrete nonnegative index can update just one symbolic cell,
+    // rather than constructing a redundant ite for every cell. The
+    // independent bounds VC has already been proved in the caller.
+    if let Ok(index) = i.atom()?.parse::<usize>() {
+        let mut xs = a.array()?.to_vec();
+        *xs.get_mut(index).ok_or("constant store out of bounds")? = v.clone();
+        return Ok(Term {
+            ty: a.ty.clone(),
+            repr: Repr::Array(xs),
+        });
+    }
     let mut xs = vec![];
     for (j, old) in a.array()?.iter().enumerate() {
         xs.push(choose(&format!("(= {} {j})", i.atom()?), v, old)?);
