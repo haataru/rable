@@ -137,7 +137,7 @@ A checked raw certificate establishes a contradiction of that query in the suppo
 
 A non-generic `struct` declares a nominal scalar record type with 1–16 fields. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested fields/generics and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
 
-Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Aggregate results (including record results) are not supported.
+Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Flat record results are supported for explicitly total non-entry helpers; aggregate results from the process entry are rejected.
 
 Verification findings for a refuted record contract include replayed exact field values using name paths such as `p.x`, `p.y`, and `p.active`. They appear as decimal or boolean strings, preserving width-independent precision.
 
@@ -148,3 +148,19 @@ rable build-linear examples/records/linear_record.rb -o out/record
 ```
 
 Linear certification can check record-based arithmetic when its actual UNSAT queries are in the supported fragment; it is not guaranteed for all record contracts.
+
+
+## Returned aggregates
+
+A helper declared `#[total]` can return an exact flat nominal record or fixed scalar array of length 0–16. It may inspect all result fields or indices in `ensures` and compare against entry snapshots. Wrong nominal identity, incompatible array length, nested or oversized return shape and an aggregate process entry result are MIR errors. False field or index contracts produce replayed input witness paths in the same verification JSON format as other failures.
+
+The native ABI passes an internal caller-owned result pointer as its first argument word, never a source-visible pointer or an aliased argument. Each returned field is initialized before use; independent returned values may be copied, reassigned or passed onward. The pointer counts toward the 32-word signature limit. A zero-length array occupies a minimum temporary stack slot but writes no elements. `validate` still compares the scalar process result after the program's aggregate helper calls.
+
+```sh
+rable validate examples/aggregate-results/full_abi.rb
+rable validate examples/aggregate-results/empty_array.rb
+rable verify --json examples/aggregate-results/negative/false_field_contract.rb
+rable build-linear examples/aggregate-results/returned_records.rb -o out/points
+```
+
+A compatible aggregate-return module may also pass `certify-linear`; the ordinary conditions and supported-query restriction remain unchanged.

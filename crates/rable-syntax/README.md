@@ -97,9 +97,12 @@ list(X)          = [nonempty-list(X)] ;
   functions in executable expressions. Integer types of all four supported
   widths and bool are supported scalar parameter/result types. Immutable
   fixed scalar arrays and supported nominal records can also be passed
-  by value; aggregate returns remain unsupported. There is no method
-  dispatch, first-class callable value, external call, or call in a pure
-  specification.
+  by value, and supported aggregate results can be returned by value from
+  helpers. Record and array result expressions use ordinary postfix
+  syntax, such as `make_point(x).x` or `make_array(x)[0]`; postconditions
+  can observe `result.x` or `result[0]`. Aggregate process entry returns
+  remain unsupported. There is no method dispatch, first-class callable
+  value, external call, or call in a pure specification.
   Qualified paths (such as `Vec::at(a, i)`) parse but are not resolved as
   callable namespace members. Call signatures, preconditions, termination,
   and expression evaluation order are checked downstream, not by syntax.

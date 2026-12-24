@@ -1,4 +1,4 @@
-//! Calls use copied values and a fresh scalar destination local. A separate global
+//! Calls use copied values and a fresh typed destination local. A separate global
 //! DAG check rejects even unreachable recursive call sites before admission.
 use super::*;
 
@@ -41,6 +41,27 @@ fn parameter_type(ty: &ast::Type, records: &Records) -> Option<(Ty, usize)> {
     None
 }
 
+/// Aggregate ABI results share the same closed, flat shape restrictions as
+/// arguments. An aggregate result pointer is a private backend convention;
+/// no pointer is present in the returned MIR type or local.
+pub(super) fn result_type(t: &ast::Type, records: &Records) -> Option<Ty> {
+    parameter_type(t, records).map(|(ty, _)| ty)
+}
+
+pub(super) fn parameters(f: &ast::Function, ret: &Ty, records: &Records, span: Span) -> R<Vec<Ty>> {
+    let mut words = usize::from(matches!(ret, Ty::Array(..) | Ty::Record { .. }));
+    f.params.iter().map(|p|{
+        if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
+        let (t,width)=parameter_type(&p.ty,records).ok_or_else(||error(span,format!(
+            "callee parameter '{}' must be scalar integer or bool, a nominal scalar record, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
+            p.name
+        )))?;
+        words+=width;
+        if words>MAX_ABI_WORDS{return Err(error(span,format!("callee '{}' exceeds {MAX_ABI_WORDS} flattened ABI words (including hidden aggregate result word)",f.name)));}
+        Ok(t)
+    }).collect()
+}
+
 impl Builder<'_> {
     pub(super) fn call(
         &mut self,
@@ -79,8 +100,8 @@ impl Builder<'_> {
         if !f.generics.is_empty() {
             return Err(error(span, "generic calls are not supported"));
         }
-        let ret = scalar(&f.ret)
-            .ok_or_else(|| error(span, "callee result must be scalar integer or bool"))?;
+        let ret = result_type(&f.ret,self.records)
+            .ok_or_else(|| error(span, "callee result must be scalar integer or bool, a flat record, or one-dimensional scalar array of length <= 16"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,
@@ -91,31 +112,7 @@ impl Builder<'_> {
                 ),
             ));
         }
-        let mut words = 0usize;
-        let params = f
-            .params
-            .iter()
-            .map(|p| {
-                if p.mutable {
-                    return Err(error(
-                        span,
-                        format!("callee parameter '{}' must be immutable", p.name),
-                    ));
-                }
-                let (t, width) = parameter_type(&p.ty,self.records).ok_or_else(|| {
-                    error(
-                        span,
-                        format!(
-                            "callee parameter '{}' must be scalar integer or bool, a nominal scalar record, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
-                            p.name
-                        ),
-                    )
-                })?;
-                words += width;
-                if words > MAX_ABI_WORDS { return Err(error(span, format!("callee '{name}' exceeds {MAX_ABI_WORDS} flattened ABI words"))); }
-                Ok(t)
-            })
-            .collect::<R<Vec<_>>>()?;
+        let params = parameters(f, &ret, self.records, span)?;
         let mut values = Vec::with_capacity(args.len());
         // Exactly one materialization per argument before evaluating the
         // next argument. Scalars, records and arrays are value copies; no caller

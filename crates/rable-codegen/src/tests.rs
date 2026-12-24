@@ -1314,3 +1314,238 @@ fn exact_record_abi_word_limit_and_constructor_literal_projection() {
     assert_eq!(model.exit_arg, u64::MAX);
     assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn aggregate_result_slot_is_fresh_and_copied_after_the_call() {
+    // Direct private MIR witness: overwrite a source local with a returned
+    // value. Even though source lowering normally uses a fresh call temporary,
+    // a separate hidden scratch slot keeps the two locations independent.
+    let ty = record_ty("Pair", &[("n", Ty::I16), ("u", Ty::U64)]);
+    let mut helper = main_return(local(0, ty.clone()));
+    helper.name = "copy".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "p".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    let mut main = main_return(field(&Ty::I16, local(1, ty.clone()), 0));
+    main.locals = vec![decl(ty.clone()), decl(ty.clone())];
+    main.blocks[0].statements = vec![
+        assign(
+            0,
+            record(
+                &ty,
+                vec![integer(&Ty::I16, -301), integer(&Ty::U64, u64::MAX as i128)],
+            ),
+        ),
+        Statement::Call {
+            dest: 1,
+            function: "copy".into(),
+            args: vec![local(0, ty.clone())],
+        },
+        assign(
+            0,
+            record(&ty, vec![integer(&Ty::I16, 7), integer(&Ty::U64, 0)]),
+        ),
+        Statement::Call {
+            dest: 0,
+            function: "copy".into(),
+            args: vec![local(0, ty.clone())],
+        },
+    ];
+    let p = Program {
+        functions: vec![main, helper],
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    assert_eq!(
+        Command::new(&file).status().unwrap().code(),
+        Some((-301i64) as u8 as i32)
+    );
+    assert_eq!(
+        rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 10000)
+            .unwrap()
+            .exit_arg,
+        (-301i64) as u64
+    );
+}
+
+#[test]
+fn aggregate_result_signature_hidden_word_and_shape_validation() {
+    let a = Ty::Array(Box::new(Ty::I64), 16);
+    let b = Ty::Array(Box::new(Ty::I64), 15);
+    let mut helper = main_return(expr(
+        Ty::Array(Box::new(Ty::I64), 0),
+        ExprKind::Array(vec![]),
+    ));
+    helper.name = "helper".into();
+    helper.total = true;
+    helper.locals = vec![
+        Local {
+            name: "a".into(),
+            ty: a.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "b".into(),
+            ty: b,
+            mutable: false,
+        },
+    ];
+    helper.params = vec![0, 1];
+    assert_eq!(
+        signature_words(&helper).unwrap(),
+        32,
+        "empty result still consumes hidden pointer"
+    );
+    helper.locals[1].ty = a;
+    assert!(
+        signature_words(&helper).is_err(),
+        "32 source words plus hidden pointer"
+    );
+    helper.params.clear();
+    helper.ret = Ty::Array(Box::new(Ty::I64), 17);
+    assert!(signature_words(&helper).is_err());
+    helper.ret = Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1);
+    assert!(signature_words(&helper).is_err());
+    helper.ret = record_ty("Empty", &[]);
+    assert!(signature_words(&helper).is_err());
+
+    let rec = record_ty("One", &[("value", Ty::I64)]);
+    helper = main_return(record(&rec, vec![num(8)]));
+    helper.name = "copy".into();
+    helper.total = true;
+    let mut main = main_return(num(0));
+    main.locals = vec![decl(record_ty("Other", &[("value", Ty::I64)]))];
+    main.blocks[0].statements.push(Statement::Call {
+        dest: 0,
+        function: helper.name.clone(),
+        args: vec![],
+    });
+    let mut p = Program {
+        functions: vec![main, helper],
+    };
+    assert!(
+        graph(&p).is_err(),
+        "aggregate destinations are nominally typed"
+    );
+    p.functions[0].locals[0].ty = rec.clone();
+    assert!(graph(&p).is_ok());
+    // Forged/incomplete return or coercion must fail despite an exact signature.
+    p.functions[1].blocks[0].terminator = Terminator::Return(record(&rec, vec![]));
+    assert!(object_program(&p, |_, _| false).is_err());
+    p.functions[1].locals = vec![decl(rec.clone())];
+    p.functions[1].blocks[0].terminator = Terminator::Return(local(0, rec));
+    assert!(
+        object_program(&p, |_, _| false).is_err(),
+        "uninitialized return"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_aggregate_returns_match_full_model() {
+    let sources=[
+        "
+        struct Reading { ready:bool, payload:i16, other:u64 }
+        #[total] fn make(x:i16)->Reading ensures{result.payload==x && result.ready && result.other==18446744073709551615} {
+            return new Reading { other:18446744073709551615, ready:true, payload:x };
+        }
+        #[total] fn identity(r:Reading)->Reading
+            ensures {result.payload==old(r).payload && result.ready==r.ready && result.other==r.other} { return r; }
+        fn main()->i16 ensures{result==-301} {
+            let mut a:Reading=make(-301);
+            let b:Reading=identity(a);
+            a=make(5);
+            return b.payload;
+        }
+        ",
+        "
+        #[total] fn wrap(x:u64)->[u64;2] ensures{result[0]==x && result[1]==7} {
+            return [x,7];
+        }
+        #[total] fn identity(a:[u64;2])->[u64;2] ensures{result[0]==a[0] && result[1]==a[1]} {return a;}
+        fn main()->u64 ensures{result==18446744073709551615} {
+            let mut a:[u64;2]=wrap(18446744073709551615);
+            let b:[u64;2]=identity(a);
+            a=wrap(3);
+            return b[0];
+        }
+        ",
+        "
+        #[total] fn empty()->[i64;0] ensures{len(result)==0} {return [];}
+        fn main()->u64 ensures{result==0} {let a:[i64;0]=empty(); return len(a);}
+        ",
+        "
+        #[total] fn one(x:i16)->[i16;1] ensures{result[0]==x} {return [x];}
+        fn main()->i16 ensures{result==-301} {return one(-301)[0];}
+        ",
+    ];
+    for source in sources {
+        let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let p = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main");
+        emit_elf(&sealed, &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&file).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn aggregate_return_hidden_pointer_crosses_exact_32_word_abi_boundary() {
+    let fields = (0..16)
+        .map(|i| format!("f{i}:u64"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let record = (0..16)
+        .map(|i| format!("f{i}:{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let array = (0..15)
+        .map(|i| {
+            if i == 14 {
+                u64::MAX.to_string()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let source=format!("
+        struct Wide {{{fields}}}
+        #[total] fn unpack(a:Wide,b:[u64;15])->[u64;1] ensures{{result[0]==b[14]}} {{return [b[14]];}}
+        fn main()->u64 ensures{{result==18446744073709551615}} {{
+            let a:Wide=new Wide {{{record}}};
+            let b:[u64;15]=[{array}];
+            return unpack(a,b)[0];
+        }}
+    ");
+    let p = rable_mir::lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
+}

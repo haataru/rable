@@ -106,6 +106,15 @@ pub(super) fn function(
         return Err("native parameter arity mismatch".into());
     }
     let mut words = params.into_iter();
+    let return_ptr = if super::aggregate_result_words(&f.ret)?.is_some() {
+        Some(
+            words
+                .next()
+                .ok_or("missing native aggregate result pointer")?,
+        )
+    } else {
+        None
+    };
     for n in &f.params {
         match locs.get(*n) {
             Some(Location::Scalar(var)) => {
@@ -132,6 +141,8 @@ pub(super) fn function(
         f,
         blocks,
         locs,
+        frame,
+        return_ptr,
         initialized: vec![],
         facts: vec![],
     };
@@ -164,6 +175,7 @@ pub(super) fn function(
                     let target = *calls
                         .get(function.as_str())
                         .ok_or("unresolved native call")?;
+                    let aggregate_size = super::aggregate_result_words(s.ty(*dest)?)?;
                     let mut values = Vec::new();
                     for e in args {
                         let count = super::argument_words(&e.ty)?;
@@ -181,15 +193,45 @@ pub(super) fn function(
                             return Err("native call exceeds 32 flattened ABI words".into());
                         }
                     }
-                    let inst = s.b.ins().call(target, &values);
-                    let value =
-                        *s.b.inst_results(inst)
-                            .first()
-                            .ok_or("native call missing scalar return")?;
-                    let Location::Scalar(var) = s.loc(*dest)? else {
-                        return Err("native call destination is not scalar".into());
-                    };
-                    s.b.def_var(var, value);
+                    if let Some(len) = aggregate_size {
+                        if values.len() >= super::MAX_ABI_WORDS {
+                            return Err("native aggregate call exceeds 32 ABI words including result pointer".into());
+                        }
+                        let (dest_slot, dest_len) = match s.loc(*dest)? {
+                            Location::Array(slot, len) | Location::Record(slot, len) => (slot, len),
+                            _ => {
+                                return Err(
+                                    "native result destination is not aggregate storage".into()
+                                );
+                            }
+                        };
+                        if dest_len != len {
+                            return Err("native aggregate destination shape mismatch".into());
+                        }
+                        // A separate statically allocated scratch slot per
+                        // call site keeps the hidden pointer distinct from
+                        // every source-level local, including destination
+                        // and arguments. These words are read only after the
+                        // callee completes every result store and returns.
+                        let scratch = s.result_slot(len)?;
+                        let ptr = s.b.ins().stack_addr(I64, scratch, 0);
+                        values.insert(0, ptr);
+                        s.b.ins().call(target, &values);
+                        for i in 0..len {
+                            let cell = s.b.ins().stack_load(I64, scratch, (8 * i) as i32);
+                            s.b.ins().stack_store(cell, dest_slot, (8 * i) as i32);
+                        }
+                    } else {
+                        let inst = s.b.ins().call(target, &values);
+                        let value =
+                            *s.b.inst_results(inst)
+                                .first()
+                                .ok_or("native call missing scalar return")?;
+                        let Location::Scalar(var) = s.loc(*dest)? else {
+                            return Err("native call destination is not scalar".into());
+                        };
+                        s.b.def_var(var, value);
+                    }
                     s.initialized[*dest] = true;
                     s.facts.clear();
                 }
@@ -225,8 +267,24 @@ pub(super) fn function(
                 if e.ty != f.ret {
                     return Err("native return type mismatch".into());
                 }
-                let value = s.value(e)?;
-                s.b.ins().return_(&[value]);
+                if let Some(ptr) = s.return_ptr {
+                    let cells = s.aggregate(e)?;
+                    let len = super::aggregate_result_words(&f.ret)?
+                        .ok_or("native aggregate return shape")?;
+                    if cells.len() != len {
+                        return Err("native aggregate return length mismatch".into());
+                    }
+                    // Evaluate the complete value before touching the hidden
+                    // caller slot. This pointer never enters a source local.
+                    for (i, v) in cells.into_iter().enumerate() {
+                        s.b.ins().store(MemFlags::new(), v, ptr, (8 * i) as i32);
+                    }
+                    let sentinel = s.b.ins().iconst(I64, 0);
+                    s.b.ins().return_(&[sentinel]);
+                } else {
+                    let value = s.value(e)?;
+                    s.b.ins().return_(&[value]);
+                }
             }
             Terminator::Unreachable => {
                 s.b.ins().trap(TRAP);
@@ -323,11 +381,30 @@ struct State<'b, 'p> {
     f: &'p Function,
     blocks: Vec<Block>,
     locs: Vec<Location>,
+    frame: usize,
+    return_ptr: Option<Value>,
     initialized: Vec<bool>,
     facts: Vec<(CheckKind, &'p Expr)>,
 }
 
 impl State<'_, '_> {
+    fn result_slot(&mut self, len: usize) -> R<StackSlot> {
+        let size = len
+            .checked_mul(8)
+            .ok_or("native aggregate result size overflow")?
+            .max(8);
+        self.frame = self
+            .frame
+            .checked_add(size)
+            .filter(|n| *n <= MAX_FRAME)
+            .ok_or("native aggregate result exceeds frame budget (256 KiB)")?;
+        Ok(self.b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            size as u32,
+            3,
+        )))
+    }
+
     fn loc(&self, n: usize) -> R<Location> {
         self.locs
             .get(n)

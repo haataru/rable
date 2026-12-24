@@ -894,3 +894,95 @@ fn linear_certificate_build_supports_compatible_record_fields() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
     assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn aggregate_returns_use_independent_values_and_match_machine() {
+    for (name, expected, bits) in [
+        ("returned_records", 19, "0x0000000000000013"),
+        ("returned_arrays", 17, "0x0000000000000011"),
+        ("wide_record", 239, "0xffffffffffffffef"),
+        ("empty_array", 0, "0x0000000000000000"),
+        ("large_array", 255, "0x000000000000ffff"),
+        ("full_abi", 42, "0x000000000000002a"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("aggregate-results/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn wrong_aggregate_results_and_contracts_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("aggregate-results/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if name.starts_with("false_") {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        let witness = match name.as_ref() {
+            "false_field_contract" => Some([("p.x", "2"), ("p.y", "3")]),
+            "false_index_contract" => Some([("a[0]", "2"), ("a[1]", "3")]),
+            _ => None,
+        };
+        if let Some(witness) = witness {
+            for (field, val) in witness {
+                assert!(
+                    json.contains(&format!("{{\"name\":\"{field}\",\"value\":\"{val}\"}}")),
+                    "{json}"
+                );
+            }
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid aggregate-result program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linear_certificate_build_supports_aggregate_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("record");
+    let o = rable()
+        .arg("build-linear")
+        .arg(example("aggregate-results/returned_records.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
+    assert_eq!(Command::new(out).status().unwrap().code(), Some(19));
+}

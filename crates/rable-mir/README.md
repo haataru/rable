@@ -74,19 +74,21 @@ also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
-## Direct scalar results and immutable array arguments
+## Direct calls with immutable value arguments
 
 Named helper calls may target functions declared anywhere in the same
 source program. Parameters must be immutable and passed by value, either
 scalar fixed-width integer/bool, nominal scalar records, or one-dimensional
 arrays of those scalars (0 to 16 elements inclusive). The signature is capped at 32 flattened ABI words
-(one word per scalar or array element). Results must be scalar. A called helper must explicitly declare `#[total]`; the verifier must
+(one word per scalar, array element, or record field). Results may be scalar
+or a supported aggregate; an aggregate result counts one additional hidden
+ABI word. A called helper must explicitly declare `#[total]`; the verifier must
 actually prove termination and contracts before using those contracts.
 Function names occupy a separate namespace from locals. The call graph is a
 DAG: direct and indirect recursion are rejected even in unreachable branches.
 The process entrypoint `main`, unknown/external functions, and calls inside
 specifications are not supported. No references, nested arrays, or unit
-parameters may cross a call boundary; no reference, aggregate or unit results.
+parameters may cross a call boundary; no reference or unit results.
 An array parameter cannot be mutated or borrowed exclusively. A local array
 copy may be mutated independently, leaving the entry parameter unchanged.
 
@@ -127,7 +129,26 @@ field index and exact type into MIR; contracts may project `old(param).field`.
 
 Record storage is by value, so a mutable whole-local replacement changes
 neither its previously copied locals nor helper parameters. No in-place
-field writes, record arrays, nested fields, record references, record
-returns, or whole-record equality are admitted. Helpers may receive
+field writes, record arrays, nested fields, record references, or
+whole-record equality are admitted. Helpers may receive
 immutable records, counted as one ABI word per field within the existing
 32-word limit. No implicit layout or type conversion exists.
+
+
+## Aggregate helper results
+
+Explicitly total, non-entrypoint helpers may return a flat nominal record or
+a one-dimensional fixed scalar array (0..16 elements). The entire helper
+signature is validated at declaration even when the helper is uncalled; all
+parameters must be immutable and ABI-admitted. A result reserves one extra
+word in the 32-word call limit, including an empty array result. Source and
+MIR retain value semantics and do not expose this backend-private word
+as a pointer.
+
+Every return expression has the declared exact layout and type. Call results
+are fresh typed locals, suitable for direct field/index projection, ordinary
+copy/reassignment and onward by-value calls. Postconditions can inspect
+`result.field` and `result[index]`; the input entry snapshot remains available
+through `old(param)`. Uninitialized aggregate construction is impossible.
+Aggregate main results, non-total aggregate helpers, unsupported layouts,
+and mutable helper parameters reject at lowering.

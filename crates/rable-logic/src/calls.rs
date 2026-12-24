@@ -51,12 +51,27 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
         _ => None,
     }
 }
+/// Result ABI contributes no additional words for a scalar, or one hidden
+/// caller-owned result slot argument for a fixed scalar aggregate. The
+/// compiler-generated pointer is not a symbolic source-level value.
+fn result_words(ty: &Ty) -> Option<usize> {
+    if scalar(ty) {
+        return Some(0);
+    }
+    match ty {
+        Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(1),
+        Ty::Record { .. } if record_fields(ty).is_some() => Some(1),
+        _ => None,
+    }
+}
 pub(super) fn signature_valid(f: &Function) -> bool {
-    if !f.total || !scalar(&f.ret) || f.params.len() > 512 {
+    if !f.total || f.params.len() > 512 {
         return false;
     }
+    let Some(mut words) = result_words(&f.ret) else {
+        return false;
+    };
     let mut ids = BTreeSet::new();
-    let mut words = 0usize;
     for &p in &f.params {
         if !ids.insert(p) {
             return false;
@@ -133,17 +148,19 @@ impl<'a> Graph<'a> {
                             format!("callee {function} must be explicitly total"),
                         ));
                     }
-                    if !scalar(&callee.ret) {
+                    if result_words(&callee.ret).is_none() {
                         return Err(unknown(
                             &f.name,
-                            format!("callee {function} must have scalar result"),
+                            format!(
+                                "callee {function} must have supported scalar or fixed scalar aggregate result"
+                            ),
                         ));
                     }
                     if !signature_valid(callee) {
                         return Err(unknown(
                             &f.name,
                             format!(
-                                "callee {function}: invalid immutable value signature (scalar, flat records, or fixed scalar arrays <=16, <=32 ABI words)"
+                                "callee {function}: invalid immutable value signature (scalar, flat records, or fixed scalar arrays <=16, <=32 ABI words including aggregate result slot)"
                             ),
                         ));
                     }
@@ -298,6 +315,12 @@ fn validate_nominals<'a>(
                 }
                 Unary(_, a) | Cast(a) | Len(a) | Deref(a) => self.expr(a, depth + 1)?,
                 Array(xs) => {
+                    let Ty::Array(elem, n) = &e.ty else {
+                        return Err("array constructor requires array type".into());
+                    };
+                    if xs.len() != *n || xs.iter().any(|x| x.ty != **elem) {
+                        return Err("array constructor shape or element type mismatch".into());
+                    }
                     for x in xs {
                         self.expr(x, depth + 1)?;
                     }
@@ -318,8 +341,17 @@ fn validate_nominals<'a>(
             Ok(())
         }
         fn function(&mut self, f: &'a Function) -> Result<(), String> {
-            if matches!(f.ret, Ty::Record { .. }) {
-                return Err("record results are unsupported".into());
+            let aggregate = matches!(f.ret, Ty::Record { .. } | Ty::Array(..));
+            if aggregate {
+                if f.name == "main" {
+                    return Err("main cannot return an aggregate".into());
+                }
+                if result_words(&f.ret).is_none() {
+                    return Err("unsupported aggregate result shape".into());
+                }
+                if !signature_valid(f) {
+                    return Err("aggregate result requires total immutable value signature (<=32 ABI words including result slot)".into());
+                }
             }
             self.ty(&f.ret, false, 0)?;
             for &id in &f.params {
@@ -349,11 +381,12 @@ fn validate_nominals<'a>(
                                 Place::Local(l) | Place::Index { local: l, .. } => *l,
                             };
                             if f.params.contains(&local)
-                                && f.locals
-                                    .get(local)
-                                    .is_some_and(|l| matches!(l.ty, Ty::Record { .. }))
+                                && (aggregate
+                                    || f.locals
+                                        .get(local)
+                                        .is_some_and(|l| matches!(l.ty, Ty::Record { .. })))
                             {
-                                return Err("record parameters cannot be assigned".into());
+                                return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }
                             if let Place::Index { index, .. } = place {
                                 self.expr(index, 0)?;
@@ -361,7 +394,13 @@ fn validate_nominals<'a>(
                             self.expr(value, 0)?;
                         }
                         Statement::Check { predicate, .. } => self.expr(predicate, 0)?,
-                        Statement::Call { args, .. } => {
+                        Statement::Call { dest, args, .. } => {
+                            if aggregate && f.params.contains(dest) {
+                                return Err(
+                                    "aggregate-return parameters cannot receive call results"
+                                        .into(),
+                                );
+                            }
                             for x in args {
                                 self.expr(x, 0)?;
                             }
@@ -370,7 +409,12 @@ fn validate_nominals<'a>(
                 }
                 match &b.terminator {
                     Terminator::Branch { condition, .. } => self.expr(condition, 0)?,
-                    Terminator::Return(e) => self.expr(e, 0)?,
+                    Terminator::Return(e) => {
+                        if e.ty != f.ret {
+                            return Err("return type mismatch".into());
+                        }
+                        self.expr(e, 0)?;
+                    }
                     _ => {}
                 }
             }

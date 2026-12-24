@@ -177,3 +177,35 @@ fn full_exit_arg_distinguishes_sign_extended_from_truncated_narrow_result() {
         );
     }
 }
+
+#[test]
+fn caller_owned_out_slot_is_written_across_call_and_read_only_after_return() {
+    // Entry stub calls main; main reserves two stack words, passes RSP as the
+    // helper's private output pointer, and reads only the second result word.
+    let mut trace = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    trace.extend_from_slice(&[
+        0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp,rsp
+        0x48, 0x83, 0xec, 0x10, // sub rsp,16
+        0x48, 0x89, 0xe7, // mov rdi,rsp
+        0xe8, 11, 0, 0, 0, // call helper
+        0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax,[rsp+8]
+        0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3, // add rsp,16; pop rbp; ret
+        0x48, 0xc7, 0x07, 1, 0, 0, 0, // helper: mov qword ptr [rdi],1
+    ]);
+    let second = trace.len();
+    trace.extend_from_slice(&[
+        0x48, 0xc7, 0x47, 0x08, 42, 0, 0, 0, // mov qword ptr [rdi+8],42
+        0x31, 0xc0, 0xc3, // xor eax,eax; ret
+    ]);
+    let got = model_linux_elf(&elf(&trace), 64).unwrap();
+    assert_eq!(got.exit_arg, 42);
+    // In a fresh frame, absence of a store cannot be treated as initialized.
+    trace[second..second + 8].fill(0x90);
+    assert!(
+        model_linux_elf(&elf(&trace), 64)
+            .unwrap_err()
+            .contains("uninitialized stack read")
+    );
+}

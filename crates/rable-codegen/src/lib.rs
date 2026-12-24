@@ -98,8 +98,18 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
     }
 }
 
+/// None is the scalar RAX result convention. Some(n) is a private
+/// caller-owned result pointer, including Some(0) for an empty array.
+fn aggregate_result_words(t: &Ty) -> Result<Option<usize>, String> {
+    match t {
+        t if call_scalar(t) || *t == Ty::Unit => Ok(None),
+        Ty::Array(..) | Ty::Record { .. } => argument_words(t).map(Some),
+        _ => Err("unsupported native result type".into()),
+    }
+}
+
 fn signature_words(f: &Function) -> Result<usize, String> {
-    let mut total = 0usize;
+    let mut total = usize::from(aggregate_result_words(&f.ret)?.is_some());
     for n in &f.params {
         let local = f.locals.get(*n).ok_or("invalid parameter local")?;
         if local.mutable {
@@ -134,9 +144,14 @@ fn graph(p: &Program) -> Result<Graph, String> {
     }
     let mut layouts: BTreeMap<&str, &[(String, Ty)]> = BTreeMap::new();
     for f in &p.functions {
-        for local in &f.locals {
-            if let Ty::Record { name, .. } = &local.ty {
-                let fields = record_fields(&local.ty)?;
+        for ty in f
+            .locals
+            .iter()
+            .map(|l| &l.ty)
+            .chain(std::iter::once(&f.ret))
+        {
+            if let Ty::Record { name, .. } = ty {
+                let fields = record_fields(ty)?;
                 if names.contains_key(name.as_str())
                     || layouts.get(name.as_str()).is_some_and(|old| *old != fields)
                 {
@@ -171,7 +186,8 @@ fn graph(p: &Program) -> Result<Graph, String> {
                 let callee = &p.functions[j];
                 if j == main
                     || !callee.total
-                    || !call_scalar(&callee.ret)
+                    || callee.ret == Ty::Unit
+                    || aggregate_result_words(&callee.ret).is_err()
                     || args.len() != callee.params.len()
                     || local(*dest)?.ty != callee.ret
                 {

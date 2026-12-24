@@ -1234,7 +1234,20 @@ fn malformed_record_layouts_and_record_result_abi_fail_closed() {
         good,
         E::Record(vec![e(Ty::I8, E::Int(-4)), e(Ty::U32, E::Int(17)), b(true)]),
     );
-    trapped(run(fun(record), &[], 100), "record return unsupported");
+    let mut main = fun(record);
+    main.name = "main".into();
+    main.total = true;
+    trapped(
+        execute(
+            &Program {
+                functions: vec![main],
+            },
+            "main",
+            &[],
+            100,
+        ),
+        "aggregate main return unsupported",
+    );
 }
 #[test]
 fn mixed_record_abi_word_limit_matches_source_field_count() {
@@ -1313,4 +1326,279 @@ fn literal_annotation_cannot_redefine_an_existing_nominal_record() {
     let mut f = fun(expr);
     f.locals.push(local("declared", ty));
     trapped(run(f, &[], 100), "inconsistent nominal record layout");
+}
+
+#[test]
+fn aggregate_record_returns_copy_independent_values_and_old_snapshots() {
+    let ty = reading_ty("Reading");
+    let mut helper = fun(e(ty.clone(), E::Local(0)));
+    helper.total = true;
+    helper.name = "identity".into();
+    helper.locals = vec![Local {
+        name: "input".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    helper.params = vec![0];
+    helper.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            reading_field(&ty, E::Result, 0),
+            reading_field(&ty, E::Old(0), 0),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            reading_field(&ty, E::Result, 1),
+            reading_field(&ty, E::Old(0), 1),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            reading_field(&ty, E::Result, 2),
+            reading_field(&ty, E::Old(0), 2),
+        ),
+    ];
+    let mut caller = fun(op(
+        Ty::U32,
+        BinOp::Add,
+        reading_field(&ty, E::Local(0), 1),
+        reading_field(&ty, E::Local(2), 1),
+    ));
+    caller.locals = vec![
+        local("original", ty.clone()),
+        local("a", ty.clone()),
+        local("b", ty.clone()),
+    ];
+    caller.params = vec![0];
+    let literal = |n| {
+        e(
+            ty.clone(),
+            E::Record(vec![e(Ty::I8, E::Int(-4)), e(Ty::U32, E::Int(n)), b(true)]),
+        )
+    };
+    caller.blocks[0].statements = vec![
+        Statement::Call {
+            dest: 1,
+            function: "identity".into(),
+            args: vec![e(ty.clone(), E::Local(0))],
+        },
+        Statement::Call {
+            dest: 2,
+            function: "identity".into(),
+            args: vec![literal(25)],
+        },
+        Statement::Assign {
+            place: Place::Local(1),
+            value: literal(99),
+        },
+    ];
+    let p = Program {
+        functions: vec![helper, caller],
+    };
+    assert_eq!(
+        execute(&p, "identity", &[reading_value("Reading", 17, true)], 1000),
+        Outcome::Returned(reading_value("Reading", 17, true))
+    );
+    assert_eq!(
+        execute(&p, "run", &[reading_value("Reading", 17, true)], 1000),
+        Outcome::Returned(Value::U32(42))
+    );
+    let mut bad = p.clone();
+    bad.functions[0].ensures[1] = b(false);
+    trapped(
+        execute(&bad, "run", &[reading_value("Reading", 17, true)], 1000),
+        "call identity at block 0 statement 0: postcondition false",
+    );
+}
+#[test]
+fn returned_arrays_pass_onward_without_aliasing_and_empty_result_is_initialized() {
+    let a = Ty::Array(Box::new(Ty::U8), 2);
+    let at = |base: E, i: i128| {
+        e(
+            Ty::U8,
+            E::Index(Box::new(e(a.clone(), base)), Box::new(int(i))),
+        )
+    };
+    let mut helper = fun(e(a.clone(), E::Local(1)));
+    helper.total = true;
+    helper.name = "replace".into();
+    helper.locals = vec![
+        Local {
+            name: "input".into(),
+            ty: a.clone(),
+            mutable: false,
+        },
+        local("copy", a.clone()),
+    ];
+    helper.params = vec![0];
+    helper.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(1),
+            value: e(a.clone(), E::Local(0)),
+        },
+        Statement::Assign {
+            place: Place::Index {
+                local: 1,
+                index: int(1),
+            },
+            value: e(Ty::U8, E::Int(25)),
+        },
+    ];
+    helper.ensures = vec![
+        op(Ty::Bool, BinOp::Eq, at(E::Result, 0), at(E::Old(0), 0)),
+        op(Ty::Bool, BinOp::Eq, at(E::Result, 1), e(Ty::U8, E::Int(25))),
+    ];
+    let empty_ty = Ty::Array(Box::new(Ty::U8), 0);
+    let mut empty = fun(e(empty_ty.clone(), E::Array(vec![])));
+    empty.total = true;
+    empty.name = "empty".into();
+    empty.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(Ty::U64, E::Len(Box::new(e(empty_ty.clone(), E::Result)))),
+        uint(0),
+    )];
+    let mut pick = fun(at(E::Local(0), 1));
+    pick.total = true;
+    pick.name = "pick".into();
+    pick.locals = vec![
+        Local {
+            name: "arr".into(),
+            ty: a.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "empty".into(),
+            ty: empty_ty.clone(),
+            mutable: false,
+        },
+    ];
+    pick.params = vec![0, 1];
+    let mut caller = fun(op(
+        Ty::U8,
+        BinOp::Add,
+        e(Ty::U8, E::Local(3)),
+        at(E::Local(0), 1),
+    ));
+    caller.locals = vec![
+        local("original", a.clone()),
+        local("copy", a.clone()),
+        local("empty", empty_ty.clone()),
+        local("out", Ty::U8),
+    ];
+    caller.params = vec![0];
+    caller.blocks[0].statements = vec![
+        Statement::Call {
+            dest: 1,
+            function: "replace".into(),
+            args: vec![e(a.clone(), E::Local(0))],
+        },
+        Statement::Call {
+            dest: 2,
+            function: "empty".into(),
+            args: vec![],
+        },
+        Statement::Call {
+            dest: 3,
+            function: "pick".into(),
+            args: vec![e(a, E::Local(1)), e(empty_ty, E::Local(2))],
+        },
+    ];
+    let p = Program {
+        functions: vec![helper, empty, pick, caller],
+    };
+    let data = Value::Array(vec![Value::U8(7), Value::U8(17)]);
+    assert_eq!(
+        execute(&p, "replace", std::slice::from_ref(&data), 1000),
+        Outcome::Returned(Value::Array(vec![Value::U8(7), Value::U8(25)]))
+    );
+    assert_eq!(
+        execute(&p, "empty", &[], 1000),
+        Outcome::Returned(Value::Array(vec![]))
+    );
+    assert_eq!(
+        execute(&p, "run", &[data], 1000),
+        Outcome::Returned(Value::U8(42))
+    );
+}
+#[test]
+fn hidden_result_pointer_counts_towards_signature_word_limit_even_for_empty_result() {
+    let arr = |n| Ty::Array(Box::new(Ty::U8), n);
+    let fixture = |words: usize, returned_len: usize| {
+        let mut f = fun(e(
+            arr(returned_len),
+            E::Array((0..returned_len).map(|_| e(Ty::U8, E::Int(0))).collect()),
+        ));
+        f.total = true;
+        f.name = "empty_or_array".into();
+        f.locals = vec![
+            Local {
+                name: "first".into(),
+                ty: arr(16),
+                mutable: false,
+            },
+            Local {
+                name: "second".into(),
+                ty: arr(words - 16),
+                mutable: false,
+            },
+        ];
+        f.params = vec![0, 1];
+        f
+    };
+    let args = |words: usize| {
+        vec![
+            Value::Array(vec![Value::U8(0); 16]),
+            Value::Array(vec![Value::U8(0); words - 16]),
+        ]
+    };
+    for result_len in [0, 16] {
+        let f = fixture(31, result_len);
+        assert_eq!(
+            execute(
+                &Program { functions: vec![f] },
+                "empty_or_array",
+                &args(31),
+                1000
+            ),
+            Outcome::Returned(Value::Array(vec![Value::U8(0); result_len]))
+        );
+        let f = fixture(32, result_len);
+        trapped(
+            execute(
+                &Program { functions: vec![f] },
+                "empty_or_array",
+                &args(32),
+                1000,
+            ),
+            "call ABI word limit exceeded",
+        );
+    }
+}
+#[test]
+fn aggregate_return_rejects_bad_shape_non_total_and_main_abi() {
+    let arr = Ty::Array(Box::new(Ty::U8), 1);
+    let mut f = fun(e(arr.clone(), E::Array(vec![e(Ty::U8, E::Int(1))])));
+    trapped(
+        run(f.clone(), &[], 100),
+        "aggregate-return helper must be total",
+    );
+    f.total = true;
+    f.blocks[0].terminator = Terminator::Return(e(arr.clone(), E::Array(vec![])));
+    trapped(run(f, &[], 100), "expression type mismatch");
+    let mut f = fun(e(Ty::Array(Box::new(Ty::U8), 17), E::Array(vec![])));
+    f.total = true;
+    trapped(run(f, &[], 100), "unsupported aggregate return type");
+    let mut f = fun(e(Ty::Array(Box::new(arr.clone()), 2), E::Array(vec![])));
+    f.total = true;
+    trapped(run(f, &[], 100), "unsupported aggregate return type");
+    let mut f = fun(e(arr, E::Array(vec![e(Ty::U8, E::Int(1))])));
+    f.name = "main".into();
+    f.total = true;
+    trapped(
+        execute(&Program { functions: vec![f] }, "main", &[], 100),
+        "aggregate main return unsupported",
+    );
 }

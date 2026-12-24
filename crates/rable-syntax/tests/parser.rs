@@ -870,3 +870,87 @@ fn new_keyword_is_reserved_and_prefixes_are_ordinary_identifiers() {
         matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Field(_,name),..})) if name=="new_x")
     );
 }
+
+#[test]
+fn aggregate_result_contracts_and_direct_call_indexing() {
+    let source = "#[total] fn make(x:i64)->[i64;2] ensures {result[0]==old(x)} ensures {result.len()==2} {return [x,x+1];} fn main()->i64 {return make(4)[1];}";
+    let p = parse(source).unwrap();
+    let make = &p.functions[0];
+    assert_eq!(make.ret, Type::Array(Box::new(Type::I64), 2));
+    let ExprKind::Binary(BinOp::Eq, left, right) = &make.ensures[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&left.kind,ExprKind::Index(base,index) if base.kind==ExprKind::Result && index.kind==ExprKind::Int(0))
+    );
+    assert!(matches!(&right.kind, ExprKind::Old(_)));
+    let ExprKind::Binary(BinOp::Eq, left, _) = &make.ensures[1].kind else {
+        panic!()
+    };
+    assert!(matches!(&left.kind,ExprKind::Len(base) if base.kind==ExprKind::Result));
+    let StmtKind::Return(Some(e)) = &p.functions[1].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Index(call, index) = &e.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&call.kind,ExprKind::Call(name,args) if name=="make" && args[0].kind==ExprKind::Int(4))
+    );
+    assert_eq!(index.kind, ExprKind::Int(1));
+    assert_eq!(&source[call.span.start..call.span.end], "make(4)");
+    assert_eq!(&source[e.span.start..e.span.end], "make(4)[1]");
+}
+
+#[test]
+fn nominal_return_contract_and_direct_call_projection() {
+    let source = "struct Pair{x:i64,ok:bool} #[total] fn make(x:i64)->Pair ensures {result.x==old(x)} ensures {result.ok} {return new Pair {ok:true,x:x};} #[total] fn copy(p:Pair)->Pair ensures {result.x==old(p).x} {return p;} fn main()->i64 {return copy(make(6)).x;}";
+    let p = parse(source).unwrap();
+    let make = &p.functions[0];
+    assert_eq!(make.ret, Type::Named("Pair".into(), vec![]));
+    let ExprKind::Binary(BinOp::Eq, left, _) = &make.ensures[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&left.kind,ExprKind::Field(base,name) if base.kind==ExprKind::Result && name=="x")
+    );
+    assert!(
+        matches!(&make.ensures[1].kind,ExprKind::Field(base,name) if base.kind==ExprKind::Result && name=="ok")
+    );
+    let ExprKind::Binary(BinOp::Eq, _, right) = &p.functions[1].ensures[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&right.kind,ExprKind::Field(base,name) if matches!(base.kind,ExprKind::Old(_)) && name=="x")
+    );
+    let StmtKind::Return(Some(e)) = &p.functions[2].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Field(call, name) = &e.kind else {
+        panic!()
+    };
+    assert_eq!(name, "x");
+    let ExprKind::Call(copy, args) = &call.kind else {
+        panic!()
+    };
+    assert_eq!(copy, "copy");
+    assert!(
+        matches!(&args[0].kind,ExprKind::Call(name,args) if name=="make" && args[0].kind==ExprKind::Int(6))
+    );
+    assert_eq!(&source[e.span.start..e.span.end], "copy(make(6)).x");
+}
+
+#[test]
+fn empty_array_return_and_copied_aggregate_result_syntax() {
+    let p=parse("#[total] fn empty()->[u8;0] ensures {result.len()==0} {return [];} fn main()->i64 {let a:[u8;0]=empty(); let b=a; assert(b.len()==0); return 0;}").unwrap();
+    assert_eq!(p.functions[0].ret, Type::Array(Box::new(Type::U8), 0));
+    assert!(
+        matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Array(elements),..})) if elements.is_empty())
+    );
+    assert!(
+        matches!(&p.functions[1].body[0].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Call(name,args) if name=="empty" && args.is_empty()))
+    );
+    assert!(
+        matches!(&p.functions[1].body[1].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Var(name) if name=="a"))
+    );
+}

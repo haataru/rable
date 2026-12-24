@@ -240,8 +240,8 @@ fn array_types_are_exact_and_elements_infer_from_signature() {
         "expected I64",
     );
     reject(
-        "fn a()->i64{return b([1])[0];} #[total] fn b(x:[i64;1])->[i64;1]{return x;}",
-        "result must be scalar",
+        "fn a()->i64{return b([1])[0][0];} #[total] fn b(x:[i64;1])->[[i64;1];1]{return [x];}",
+        "aggregate result must be",
     );
 }
 #[test]

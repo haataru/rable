@@ -134,8 +134,8 @@ fn invalid_declarations_and_initializers_fail_closed() {
 #[test]
 fn unsupported_record_abi_and_mutation_paths_rejected() {
     fail(
-        "struct A{x:i8} fn f()->A{return new A{x:0};}",
-        "record return",
+        "struct A{x:i8} #[total] fn main()->A{return new A{x:0};}",
+        "entrypoint cannot return an aggregate",
     );
     fail(
         "struct A{x:i8} fn f(mut a:A){}",

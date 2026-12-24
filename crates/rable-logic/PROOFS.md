@@ -88,7 +88,7 @@ explicit partial-trace reason rather than silently dropping a solver call.
 
 Call graph validation includes syntactic edges in dead blocks and checks name
 uniqueness, known callees, immutable scalar or fixed scalar-array parameters, exact arity/type,
-scalar result, explicit totality, no use of main as callee, and absence of
+supported scalar or fixed scalar aggregate result, explicit totality, no use of main as callee, and absence of
 cycles. Call destinations are treated as assignments for loop havoc; callable
 parameters cannot be written even by manually constructed MIR. The proof
 order is deterministic and callee-first.
@@ -117,7 +117,7 @@ still requires its own separate backend correctness checks.
 Helpers also accept one-dimensional fixed arrays of bool or any supported fixed-width integer, each
 length from zero through 16 inclusive, provided the signature consumes at
 most 32 flattened ABI words (each scalar counts one, each array counts its
-length). No nested arrays, references, mutable parameters or array returns
+length). No nested arrays, references or mutable parameters
 cross this boundary. The proof substitutes the complete finite tuple, not
 an opaque array symbol or pointer; every element retains its type range.
 A caller's later updates to its own array cannot change the substituted
@@ -174,7 +174,7 @@ A symbolic record is a heterogeneous finite tuple carrying its exact nominal
 name and ordered field layout. The verifier reconstructs a consistent nominal
 type table from all MIR type annotations, including those in dead blocks;
 conflicting layouts under one name, empty/oversized records, duplicate field
-names, non-scalar fields, nesting, record return types, and malformed
+names, non-scalar fields, nesting, unsupported aggregate return types, and malformed
 construction or projection indices/types are rejected. Each input record
 field becomes a separate typed SMT variable, constrained by its own width
 or Boolean sort. Construction checks each field in the current evaluation
@@ -192,3 +192,26 @@ name record fields `parameter.field`, reconstructing their exact nominal
 type and typed field values in the reference interpreter. Linear arithmetic
 on scalar fields can use the existing independent linear certificate path;
 no new solver theory or unsupported whole-record equality is assumed.
+
+### Checked aggregate results
+
+A verified, explicitly total helper may also return a one-dimensional fixed
+scalar array (0..16 elements) or flat nominal record (1..16 scalar fields).
+Process entry remains non-aggregate. All aggregate-return signatures require
+immutable ABI-admitted parameters, including for standalone functions; the
+existing 32-word cap includes one hidden caller-owned result-slot argument
+for an aggregate return. There is no source-visible pointer or alias.
+
+The helper must prove every postcondition `result[index]` or `result.field`
+against the complete exact returned tuple. At a verified call boundary, the
+caller receives a fresh type-bounded tuple and assumes only independently
+admitted postconditions and their definedness, just as for scalar results.
+Each call has independent fresh fields/elements. Copies and old snapshots
+preserve previous tuples, and a weak contract does not magically imply
+identity. A SAT model of this overapproximation becomes Refuted only when
+whole-program replay reproduces the failure at an unambiguous obligation.
+Malformed constructor shapes, mismatched nominal/array returns, aggregate
+main results, nested shapes, and wrong arity/flattened ABI signatures cannot
+produce an admission token. Linear formulas involving the scalar fields
+of an aggregate result remain eligible for independent contradiction
+certificate replay.

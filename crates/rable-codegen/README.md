@@ -14,11 +14,21 @@ could be applied outside its preconditions.
 
 Verified helpers may receive scalar parameters, one-dimensional arrays of
 i8/i16/i32/i64, u8/u16/u32/u64 or bool (length 0–16), or nominal flat records
-of 1–16 scalar fields by value, and return a scalar. Arrays contribute their
-elements in order (zero words for an empty array); records contribute fields
-in declaration order to the internal System V ABI, with a maximum of 32
-machine words total per helper. Callees reconstruct independent local slots.
-There are no shared pointers or aggregate result ABI.
+of 1–16 scalar fields by value. Arrays contribute their elements in order
+(zero words for an empty array); records contribute fields in declaration
+order to the internal System V ABI, with a maximum of 32 machine words total
+per helper. Callees reconstruct independent local slots.
+
+Helpers may also return these fixed aggregates. The caller allocates separate
+aligned scratch storage for each aggregate call site, passes its address as a
+hidden first word (counting toward 32), then the flattened source arguments.
+After evaluating the complete return expression, the callee writes every cell
+to that caller-owned storage and returns a zero sentinel in RAX. The caller
+copies the completed cells into its destination local. A zero-length array
+uses a minimum eight-byte slot with zero stores or reads. Hidden pointers do
+not enter the source local table and are never passed as source arguments.
+This is a private internal convention, not a C/extern aggregate ABI; main
+remains scalar.
 The entire module must be admitted by the verifier, which establishes callee
 termination and preconditions for each reachable call. The native backend
 independently checks the closed acyclic graph, immutable bounded parameter types,
@@ -45,7 +55,7 @@ by-value copy semantics. A record field projection is a statically typed
 offset read; the entire nominal shape and field index/type must agree.
 MIR materializes source initializer evaluations before arranging field cells
 in declaration order. The backend rejects nested aggregates, executable
-references and unlowered operators, and caps aggregate slots at 256 KiB combined. Native checked
+references and unlowered operators, and caps aggregate slots (including result scratch slots) at 256 KiB combined. Native checked
 arithmetic and indexing retain a trap unless the immediately applicable,
 numbered proof concerns exactly this expression and type/array length.
 Facts never survive a local write or basic-block boundary. Signed negative

@@ -196,7 +196,7 @@ fn noninteger_values_and_targets_rejected() {
         "cast operand must be an integer",
     );
     fail(
-        "fn f()->[i64;1]{return cast::<[i64;1]>(1);}",
+        "#[total] fn f()->[i64;1]{return cast::<[i64;1]>(1);}",
         "cast target must be an integer",
     );
     fail("fn f(){cast::<()>(1);}", "cast target must be an integer");

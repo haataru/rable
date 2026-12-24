@@ -21,15 +21,20 @@ captured immediately. There are no host pointers in this state.
   missing function names, unsupported signatures and assignment to callee
   parameters. The callee must be total, not `main`; arguments are immutable
   i8/i16/i32/i64/u8/u16/u32/u64/bool values or one-dimensional arrays of those scalars (at most
-  16 elements each), or nominal scalar records (1–16 fields), and results
-  are scalar only. The internal ABI limits
-  the combined argument width to 32 machine words and 512 logical parameters
-  (an empty array contributes zero machine words). Evaluate arguments
+  16 elements each), or nominal scalar records (1–16 fields). Results may
+  be scalar or one of these fixed aggregates; the process entry cannot
+  return an aggregate. Every aggregate-return helper is total and
+  obeys the internal ABI, even in a standalone replay. The combined argument
+  width is limited to 32 machine words and 512 logical parameters. An empty
+  array argument contributes zero words, but an aggregate result contributes
+  one hidden output pointer word (including an empty array result). Evaluate arguments
   in caller order, copy their values into a fresh frame, and execute its
   preconditions, body and postconditions. A callee's mutable local array
   copy never aliases its parameter, caller storage or immutable entry
-  snapshot. Successful return assigns the value to the destination in
-  the resumed caller. Traps retain the zero-based caller block and statement
+  snapshot. A successful return copies its complete scalar or aggregate
+  value to the destination in the resumed caller. Each returned field or
+  element is typed and initialized; subsequent invocations, mutation of a
+  caller copy, or passage to another helper cannot modify an older result. Traps retain the zero-based caller block and statement
   index, including nested traces. All frames consume the same fuel; maximum
   active invocation depth is 128 (exceeding it is inconclusive).
 * `Goto` and `Branch` choose a successor in the same function. A return evaluates
@@ -73,17 +78,27 @@ captured immediately. There are no host pointers in this state.
   each name. Imports validate names, field count and each exact value type,
   and projections check both index and expected field type. Assignments
   copy whole records, so replacing a mutable local cannot change a distinct
-  caller value or the old snapshot. No field mutation, record returns,
-  record arrays/nesting or whole-record equality are modeled.
+  caller value or the old snapshot. Record results are likewise whole copied
+  values, with the exact nominal type. No field mutation, record
+  arrays/nesting or whole-record equality are modeled.
 
 ## Linux observable and x86 subset
 
 Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
 with scalar parameters. Native lowering reconstructs local aggregate slots
-from these copied words, not from shared pointers; model stack
-and register instructions therefore suffice to observe these ordinary calls
-and returns. The model does not certify the ABI transformation universally.
+from these copied words. Aggregate results have a distinct compiler-private
+caller-owned out-slot; its address is the first ordinary 64-bit ABI argument.
+The helper writes every declared element/field in layout order after evaluating
+the result and returns a zero sentinel in RAX. The caller copies the complete
+result after the call. For an empty array, the allocated slot has no observable
+element writes. This is not a source-level pointer or general reference ABI.
+
+The model follows actual stack stores, loads and call/return instructions to
+check the observed scalar process result, including across caller-owned out-slots.
+A missing store into otherwise uninitialized modeled memory is rejected by
+the model. It does not generally prove every aggregate slot was written in
+all invocations, or certify the ABI conversion universally.
 
 The emitted closed, parameterless scalar entry returns its value bits in RAX;
 the startup stub passes them unchanged in RDI to Linux `exit` (syscall 60).

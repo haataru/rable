@@ -181,7 +181,7 @@ fn main() -> i16 ensures { result == 12 } {
 }
 ```
 
-Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. Field access is read-only; a mutable record local can be replaced as a whole value. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 scalar fields and count against the existing 32-word argument limit; nested records, arrays of records, references in record fields, record returns, generic records and in-place field mutation are not supported.
+Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. Field access is read-only; a mutable record local can be replaced as a whole value. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 scalar fields and count against the existing 32-word argument limit; nested records, arrays of records, references in record fields, generic records and in-place field mutation are not supported. Verified total helpers may also return these flat records by value.
 
 ```sh
 target/debug/rable validate examples/records/point.rb
@@ -191,6 +191,32 @@ target/debug/rable verify --json examples/records/negative/bad_field_contract.rb
 ```
 
 The [record examples](examples/records) exercise whole-value replacement, heterogeneous arguments crossing the register/stack boundary, contracts on entry snapshots and linear certification of compatible field arithmetic. In the failing contract, replay yields `p.x=2, p.y=3, p.active=true`.
+
+### Aggregate returns
+
+A verified total helper can return a flat nominal record or a fixed scalar array of 0–16 elements by value. Its postconditions can inspect the complete result and compare it with entry snapshots. The same rules for nominal identity and exact array shape apply to returned values.
+
+```rust
+#[verified]
+#[total]
+fn reverse_pair(a: [i64; 2]) -> [i64; 2]
+    ensures { result[0] == old(a)[1] }
+    ensures { result[1] == old(a)[0] }
+{
+    return [a[1], a[0]];
+}
+```
+
+A caller can assign or copy the returned value, index/project it directly, or pass it to another verified helper. Independent returned copies do not alias. The process entry remains scalar or unit; array and record results from `main` are rejected.
+
+```sh
+target/debug/rable validate examples/aggregate-results/returned_arrays.rb
+target/debug/rable validate examples/aggregate-results/returned_records.rb
+target/debug/rable validate examples/aggregate-results/full_abi.rb
+target/debug/rable build-linear examples/aggregate-results/returned_records.rb -o out/points
+```
+
+Under the private native ABI, a compiler-generated caller-owned result slot is passed as the first 64-bit argument word, followed by the flattened ordinary arguments. The helper populates every field/element before returning; a zero-length array requires no element writes. This hidden word counts toward the 32-word signature bound, so 31 ordinary words fit and 32 do not when returning an aggregate. No pointer is source-visible. These semantics are exercised by the [aggregate-return examples](examples/aggregate-results), including independent result copies, empty and 16-element arrays, and the 32-word ABI boundary; no external C aggregate ABI compatibility is claimed.
 
 ## Compiler boundaries
 
@@ -205,7 +231,7 @@ The [record examples](examples/records) exercise whole-value replacement, hetero
 
 The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, structured control flow and acyclic calls with scalar, fixed-array or record arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
-See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar, one-dimensional fixed-array or scalar-record arguments and a fixed-width integer or `bool` result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function; zero-length arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments, reference arguments, array or record results are rejected. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar, one-dimensional fixed-array or scalar-record arguments and a scalar integer/bool or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
 
 ## What is trusted?
 

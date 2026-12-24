@@ -196,8 +196,29 @@ impl<'a> Builder<'a> {
             ));
         }
         let ret = ty(&src.ret, src.span, records)?;
-        if matches!(ret, Ty::Record { .. }) {
-            return Err(error(src.span, "record return types are not supported"));
+        if matches!(ret, Ty::Record { .. } | Ty::Array(..)) {
+            if src.name == "main" {
+                return Err(error(
+                    src.span,
+                    "process entrypoint cannot return an aggregate",
+                ));
+            }
+            if !src.total {
+                return Err(error(
+                    src.span,
+                    "aggregate result functions must be explicitly #[total]",
+                ));
+            }
+            if calls::result_type(&src.ret, records).is_none() {
+                return Err(error(
+                    src.span,
+                    "aggregate result must be a flat record or one-dimensional scalar array of length <= 16",
+                ));
+            }
+            // Validate the entire signature even when no source call site
+            // refers to this helper. Aggregate results consume one hidden
+            // ABI word, including zero-length array results.
+            calls::parameters(src, &ret, records, src.span)?;
         }
         let mut b = Self {
             declarations,

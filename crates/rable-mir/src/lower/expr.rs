@@ -22,7 +22,7 @@ impl Builder<'_> {
             A::Call(name, _) => self
                 .declarations
                 .get(name.as_str())
-                .and_then(|f| calls::scalar(&f.ret)),
+                .and_then(|f| calls::result_type(&f.ret, self.records)),
             A::Old(x) | A::Unary(UnOp::Neg, x) => self.hint(x),
             A::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
                 self.hint(a).or_else(|| self.hint(b))

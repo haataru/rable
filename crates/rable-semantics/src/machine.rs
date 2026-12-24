@@ -497,6 +497,72 @@ fn argument_words(ty: &Ty) -> Option<usize> {
     }
 }
 
+fn aggregate_result(ty: &Ty) -> bool {
+    matches!(ty, Ty::Array(..) | Ty::Record { .. })
+}
+fn called_result(ty: &Ty) -> bool {
+    call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
+}
+fn immutable_parameters(f: &Function) -> Result<()> {
+    let ids = f.params.iter().copied().collect::<BTreeSet<_>>();
+    if ids.len() != f.params.len() {
+        return trap("duplicate callee parameter");
+    }
+    for st in f.blocks.iter().flat_map(|b| &b.statements) {
+        let write = match st {
+            Statement::Assign {
+                place: Place::Local(id) | Place::Index { local: id, .. },
+                ..
+            }
+            | Statement::Call { dest: id, .. } => Some(*id),
+            _ => None,
+        };
+        if write.is_some_and(|id| ids.contains(&id)) {
+            return trap("assignment to callee parameter");
+        }
+    }
+    Ok(())
+}
+/// Aggregate results always use the internal fixed-value ABI, including when
+/// an isolated helper is executed as a replay witness. The hidden output word
+/// is counted for every aggregate, even a zero-length array.
+fn validate_aggregate_result(f: &Function) -> Result<()> {
+    if !aggregate_result(&f.ret) {
+        if call_scalar(&f.ret) || f.ret == Ty::Unit {
+            return Ok(());
+        }
+        return trap("unsupported function result");
+    }
+    if f.name == "main" {
+        return trap("aggregate main return unsupported");
+    }
+    if !f.total {
+        return trap("aggregate-return helper must be total");
+    }
+    if !called_result(&f.ret) {
+        return trap("unsupported aggregate return type");
+    }
+    if f.params.len() > MAX_LOGICAL_PARAMS {
+        return trap("callee logical parameter limit exceeded");
+    }
+    let mut words = 1usize;
+    for id in &f.params {
+        let Some(param) = f.locals.get(*id) else {
+            return trap("invalid callee parameter");
+        };
+        if param.mutable {
+            return trap("callee parameter must be immutable");
+        }
+        let Some(n) = argument_words(&param.ty) else {
+            return trap("unsupported call parameter ABI");
+        };
+        words += n;
+        if words > MAX_CALL_WORDS {
+            return trap("call ABI word limit exceeded");
+        }
+    }
+    immutable_parameters(f)
+}
 /// Keep the same nominal declaration shape for a name throughout direct MIR,
 /// including literal/projection annotations absent from the local table.
 fn register_record_type<'a>(ty: &'a Ty, records: &mut BTreeMap<&'a str, &'a Ty>) -> Result<()> {
@@ -571,9 +637,8 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
     let mut names = Functions::new();
     let mut record_types = BTreeMap::<&str, &Ty>::new();
     for f in &program.functions {
-        if contains_record(&f.ret) {
-            return trap("record return unsupported");
-        }
+        validate_aggregate_result(f)?;
+        register_record_type(&f.ret, &mut record_types)?;
         for local in &f.locals {
             register_record_type(&local.ty, &mut record_types)?;
         }
@@ -599,7 +664,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
                 let Some(&callee) = names.get(function.as_str()) else {
                     return trap("unknown callee");
                 };
-                if function == "main" || !callee.total || !call_scalar(&callee.ret) {
+                if function == "main" || !callee.total || !called_result(&callee.ret) {
                     return trap("unsupported callee");
                 }
                 if callee.params.len() != args.len() {
@@ -611,7 +676,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
                 if callee.params.len() > MAX_LOGICAL_PARAMS {
                     return trap("callee logical parameter limit exceeded");
                 }
-                let mut words = 0usize;
+                let mut words = usize::from(aggregate_result(&callee.ret));
                 for (id, arg) in callee.params.iter().zip(args) {
                     let Some(param) = callee.locals.get(*id) else {
                         return trap("invalid callee parameter");
@@ -631,23 +696,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
                     }
                 }
                 if checked_callees.insert(function.as_str()) {
-                    let ids = callee.params.iter().copied().collect::<BTreeSet<_>>();
-                    if ids.len() != callee.params.len() {
-                        return trap("duplicate callee parameter");
-                    }
-                    for st in callee.blocks.iter().flat_map(|b| &b.statements) {
-                        let write = match st {
-                            Statement::Assign {
-                                place: Place::Local(id) | Place::Index { local: id, .. },
-                                ..
-                            }
-                            | Statement::Call { dest: id, .. } => Some(*id),
-                            _ => None,
-                        };
-                        if write.is_some_and(|id| ids.contains(&id)) {
-                            return trap("assignment to callee parameter");
-                        }
-                    }
+                    immutable_parameters(callee)?;
                 }
                 let callee_name = callee.name.as_str();
                 *incoming
