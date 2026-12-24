@@ -53,3 +53,4 @@ jobs:
           bash formal/lean/check-generic-functions.sh
           bash formal/lean/check-lexical-slices.sh
           bash formal/lean/check-shared-refs.sh
+          bash formal/lean/check-exclusive-ref-effects.sh

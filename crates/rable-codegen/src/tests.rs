@@ -3755,7 +3755,7 @@ fn verified_exclusive_reference_calls_preserve_old_copies_and_update_disjoint_ow
         fn main()->i64 ensures{result==-997} {
           let mut a:[i16;2]=[303,4]; let mut b:[i16;2]=[5,6];
           let original:[i16;2]=relay(&mut a,&mut b);
-          return (a[0] as i64)+(b[0] as i64)+(original[0] as i64)+(original[1] as i64)-1;
+          return cast::<i64>(a[0])+cast::<i64>(b[0])+cast::<i64>(original[0])+cast::<i64>(original[1])-1;
         }
     ";
     let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
