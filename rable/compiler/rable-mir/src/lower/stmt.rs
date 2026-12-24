@@ -290,6 +290,12 @@ impl Builder<'_> {
             }
             S::Assign { target, value } => match &target.kind {
                 A::Var(_) | A::Deref(_) => {
+                    if let A::Deref(r) = &target.kind
+                        && let Some(id) = self.reference_param(r)
+                        && self.scalar_ref_params.contains(&id)
+                    {
+                        return self.write_scalar_ref(id, value, target.span);
+                    }
                     let id = self.write_target(target)?;
                     let t = self.f.locals[id].ty.clone();
                     let v = self.expr(value, Some(&t), Mode::Runtime)?;

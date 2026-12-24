@@ -1,5 +1,6 @@
-//! Internal reference parameters are bounded views into existing owned
-//! arrays. Only the referent can be mutated through an exclusive reference.
+//! Internal reference parameters are bounded nonescaping views. Scalar
+//! references normalize to singleton private cells; the source checker keeps
+//! their identity distinct from references to user arrays.
 use super::*;
 
 impl Builder<'_> {
@@ -44,19 +45,45 @@ impl Builder<'_> {
     }
     pub(super) fn deref_hint(&self, e: &ast::Expr) -> Option<Ty> {
         if let Some(id) = self.reference_param(e) {
-            return Some(self.referent(id));
+            let referent = self.referent(id);
+            if self.scalar_ref_params.contains(&id) {
+                let Ty::Array(elem, 1) = referent else {
+                    unreachable!("scalar reference cell")
+                };
+                return Some(*elem);
+            }
+            return Some(referent);
         }
         self.loan_target(e, false)
             .ok()
             .map(|id| self.f.locals[id].ty.clone())
     }
+    pub(super) fn cell_element(cell: Expr) -> Expr {
+        let Ty::Array(ref elem, 1) = cell.ty else {
+            unreachable!("compiler-owned singleton cell")
+        };
+        Expr {
+            ty: (**elem).clone(),
+            kind: ExprKind::Index(Box::new(cell), Box::new(int(0, Ty::U64))),
+        }
+    }
+
+    fn logical_deref(&self, id: LocalId, reference: Expr) -> Expr {
+        let deref = Expr {
+            ty: self.referent(id),
+            kind: ExprKind::Deref(Box::new(reference)),
+        };
+        if self.scalar_ref_params.contains(&id) {
+            Self::cell_element(deref)
+        } else {
+            deref
+        }
+    }
+
     pub(super) fn read_deref(&self, e: &ast::Expr) -> R<Expr> {
         if let Some(id) = self.reference_param(e) {
             self.transient_access(id, false, e.span)?;
-            return Ok(Expr {
-                ty: self.referent(id),
-                kind: ExprKind::Deref(Box::new(self.local(id))),
-            });
+            return Ok(self.logical_deref(id, self.local(id)));
         }
         Ok(self.local(self.loan_target(e, false)?))
     }
@@ -68,10 +95,7 @@ impl Builder<'_> {
             ty: self.f.locals[id].ty.clone(),
             kind: ExprKind::Old(id),
         };
-        Ok(Expr {
-            ty: self.referent(id),
-            kind: ExprKind::Deref(Box::new(old)),
-        })
+        Ok(self.logical_deref(id, old))
     }
     /// Unsized logical slice values cannot be copied or stored. Only Index
     /// and Len may request this checked base expression.
@@ -100,13 +124,25 @@ impl Builder<'_> {
         }
     }
 
-    pub(super) fn reference_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {
+    pub(super) fn reference_argument(
+        &mut self,
+        arg: &ast::Expr,
+        expected: &Ty,
+        scalar: Option<Ty>,
+        writebacks: &mut Vec<(LocalId, LocalId)>,
+    ) -> R<Expr> {
         let span = arg.span;
         if expected.borrowed_slice().is_some() {
             return self.slice_argument(arg, expected);
         }
         let (_, _, mutable) = expected.borrowed_array().expect("validated ABI reference");
         if let Some(id) = self.reference_param(arg) {
+            if self.scalar_ref_params.contains(&id) != scalar.is_some() {
+                return Err(error(
+                    span,
+                    "a scalar reference is not a one-element array reference",
+                ));
+            }
             let v = self.local(id);
             needs(&v.ty, expected, span)?;
             self.reserve_reference(id, mutable, span)?;
@@ -160,10 +196,7 @@ impl Builder<'_> {
                     ));
                 }
                 let ast::ExprKind::Var(name) = &expr.kind else {
-                    return Err(error(
-                        span,
-                        "reference borrow requires a whole owned local array",
-                    ));
+                    return Err(error(span, "reference borrow requires a whole owned local"));
                 };
                 let id = self.lookup_at(name, expr.span)?;
                 if matches!(self.f.locals[id].ty, Ty::Ref { .. }) {
@@ -185,6 +218,35 @@ impl Builder<'_> {
                 ));
             }
         };
+        if let Some(elem) = scalar {
+            needs(&self.f.locals[owner].ty, &elem, span)?;
+            // Reserve the ORIGINAL place before other arguments are evaluated.
+            // No address identity is observable in the source language.
+            self.reserve_reference(owner, mutable, span)?;
+            let cell_ty = Ty::Array(Box::new(elem), 1);
+            let cell = self.reserve(
+                format!("$cell{}", self.f.locals.len()),
+                cell_ty.clone(),
+                mutable,
+            );
+            self.emit(Statement::Assign {
+                place: Place::Local(cell),
+                value: Expr {
+                    ty: cell_ty,
+                    kind: ExprKind::Array(vec![self.local(owner)]),
+                },
+            });
+            if mutable {
+                writebacks.push((owner, cell));
+            }
+            return Ok(Expr {
+                ty: expected.clone(),
+                kind: ExprKind::Borrow {
+                    mutable,
+                    local: cell,
+                },
+            });
+        }
         let ty = Ty::Ref {
             mutable,
             inner: Box::new(self.f.locals[owner].ty.clone()),
@@ -205,6 +267,30 @@ impl Builder<'_> {
             },
         })
     }
+    pub(super) fn write_scalar_ref(&mut self, id: LocalId, value: &ast::Expr, span: Span) -> R<()> {
+        let (elem, _, mutable) = self.f.locals[id]
+            .ty
+            .borrowed_array()
+            .expect("scalar reference cell");
+        if !mutable {
+            return Err(error(
+                span,
+                "cannot write through a shared scalar reference",
+            ));
+        }
+        self.transient_access(id, true, span)?;
+        let elem = elem.clone();
+        let value = self.expr(value, Some(&elem), Mode::Runtime)?;
+        self.emit(Statement::Assign {
+            place: Place::DerefIndex {
+                local: id,
+                index: int(0, Ty::U64),
+            },
+            value,
+        });
+        Ok(())
+    }
+
     pub(super) fn write_reference_index(
         &mut self,
         id: LocalId,
@@ -212,6 +298,9 @@ impl Builder<'_> {
         value: &ast::Expr,
         span: Span,
     ) -> R<()> {
+        if self.scalar_ref_params.contains(&id) {
+            return Err(error(span, "a scalar reference cannot be indexed"));
+        }
         if self.f.locals[id].ty.borrowed_slice().is_some() {
             return self.write_slice_param_index(id, index, value, span);
         }
