@@ -274,3 +274,37 @@ fn forwarded_exclusive_stack_reference_write_is_visible_to_caller() {
     assert_eq!(stale.exit_arg, 9);
     assert!(compare_model_return(&expected, &stale).is_err());
 }
+
+#[test]
+fn dynamic_shared_slice_pointer_and_length_are_forwarded_as_two_words() {
+    // A caller forms the address of an initialized interior cell, supplies
+    // length 1 as a separate argument, and forwards both plus index 0.
+    // The final helper checks the relative length and reads the signed cell.
+    let mut trace = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    trace.extend_from_slice(&[
+        0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp,rsp
+        0x48, 0x83, 0xec, 0x10, // sub rsp,16
+        0x48, 0xc7, 0x44, 0x24, 0x08, 0xd3, 0xfe, 0xff, 0xff, // [rsp+8] = -301
+        0x48, 0x8d, 0x7c, 0x24, 0x08, // lea rdi,[rsp+8]
+        0xbe, // mov esi,len
+    ]);
+    let len = trace.len();
+    trace.extend_from_slice(&[
+        1, 0, 0, 0, 0x31, 0xd2, // len=1; xor edx,edx
+        0xe8, 6, 0, 0, 0, // call relay
+        0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3, // add rsp,16; pop rbp; ret
+        0xe8, 1, 0, 0, 0, 0xc3, // relay: call read; ret
+        0x48, 0x39, 0xf2, // cmp rdx,rsi
+        0x73, 5, // jae invalid
+        0x48, 0x8b, 0x04, 0xd7, 0xc3, // mov rax,[rdi+rdx*8]; ret
+        0x0f, 0x0b, // invalid: ud2
+    ]);
+    let expected = Outcome::Returned(Value::I64(-301));
+    let observed = model_linux_elf(&elf(&trace), 100).unwrap();
+    assert!(compare_model_return(&expected, &observed).is_ok());
+    // The same initialized physical cell is not readable from an empty view.
+    trace[len] = 0;
+    assert!(model_linux_elf(&elf(&trace), 100).is_err());
+}

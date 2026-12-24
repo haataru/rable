@@ -3821,3 +3821,467 @@ fn unit_parameters_and_incompatible_result_destinations_remain_unsupported() {
         "unit parameter ABI is unsupported",
     );
 }
+
+fn shared_slice_ty(element: Ty) -> Ty {
+    Ty::Ref {
+        mutable: false,
+        inner: Box::new(Ty::Slice(Box::new(element))),
+    }
+}
+fn dynamic_at(reference: &Ty, base: E, index: Expr) -> Expr {
+    e(
+        reference.shared_slice().unwrap().clone(),
+        E::Index(Box::new(shared_deref(reference, base)), Box::new(index)),
+    )
+}
+fn dynamic_len(reference: &Ty, base: E) -> Expr {
+    e(Ty::U64, E::Len(Box::new(shared_deref(reference, base))))
+}
+fn slice_borrow(reference: &Ty, local: usize, start: Expr, len: Expr) -> Expr {
+    e(
+        reference.clone(),
+        E::BorrowSlice {
+            local,
+            start: Box::new(start),
+            len: Box::new(len),
+        },
+    )
+}
+fn dynamic_reader(reference: &Ty) -> Function {
+    let i = e(Ty::U64, E::Local(1));
+    let mut f = fun(dynamic_at(reference, E::Local(0), i.clone()));
+    f.name = "read_slice".into();
+    f.total = true;
+    f.locals = vec![immutable("r", reference.clone()), immutable("i", Ty::U64)];
+    f.params = vec![0, 1];
+    f.requires = vec![op(
+        Ty::Bool,
+        BinOp::Lt,
+        i.clone(),
+        dynamic_len(reference, E::Local(0)),
+    )];
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(f.ret.clone(), E::Result),
+            dynamic_at(reference, E::Old(0), i),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_len(reference, E::Local(0)),
+            dynamic_len(reference, E::Old(0)),
+        ),
+    ];
+    f
+}
+#[test]
+fn shared_slice_exact_active_values_and_boundaries_through_forwarded_calls() {
+    let r = shared_slice_ty(Ty::I64);
+    let read = dynamic_reader(&r);
+    let mut forward = read.clone();
+    forward.name = "forward_slice".into();
+    forward.locals.push(local("result", Ty::I64));
+    forward.blocks[0].statements = vec![Statement::Call {
+        dest: 2,
+        function: "read_slice".into(),
+        args: vec![e(r.clone(), E::Local(0)), e(Ty::U64, E::Local(1))],
+    }];
+    forward.blocks[0].terminator = Terminator::Return(loc(2));
+    let a = Ty::Array(Box::new(Ty::I64), 256);
+    let mut caller = fun(loc(4));
+    caller.locals = vec![
+        local("start", Ty::U64),
+        local("length", Ty::U64),
+        local("index", Ty::U64),
+        local("owner", a.clone()),
+        local("result", Ty::I64),
+    ];
+    caller.params = vec![0, 1, 2];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(3),
+            value: e(a.clone(), E::Array((0..256).map(int).collect())),
+        },
+        Statement::Call {
+            dest: 4,
+            function: "forward_slice".into(),
+            args: vec![
+                slice_borrow(&r, 3, e(Ty::U64, E::Local(0)), e(Ty::U64, E::Local(1))),
+                e(Ty::U64, E::Local(2)),
+            ],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![read, forward, caller],
+    };
+    for (start, len) in [(0, 1), (0, 64), (17, 34), (192, 64), (255, 1)] {
+        for i in [0, len - 1] {
+            assert_eq!(
+                execute(
+                    &p,
+                    "run",
+                    &[Value::U64(start), Value::U64(len), Value::U64(i)],
+                    2000
+                ),
+                Outcome::Returned(Value::I64((start + i) as i64))
+            );
+        }
+        // Index == len fails even if the absolute backing address happens
+        // to be within the physical array.
+        trapped(
+            execute(
+                &p,
+                "run",
+                &[Value::U64(start), Value::U64(len), Value::U64(len)],
+                2000,
+            ),
+            "precondition false",
+        );
+    }
+    for (start, len) in [(256, 1), (255, 2), (u64::MAX, 1), (1, u64::MAX)] {
+        trapped(
+            execute(
+                &p,
+                "run",
+                &[Value::U64(start), Value::U64(len), Value::U64(0)],
+                2000,
+            ),
+            "shared slice borrow extent out of bounds",
+        );
+    }
+    trapped(
+        execute(
+            &p,
+            "run",
+            &[Value::U64(0), Value::U64(65), Value::U64(0)],
+            2000,
+        ),
+        "shared slice length exceeds cap",
+    );
+    // Make the helper executable without an explicit precondition to exercise
+    // intrinsic relative bounds and ensure the interpreter never wraps.
+    p.functions[0].requires.clear();
+    p.functions[1].requires.clear();
+    trapped(
+        execute(
+            &p,
+            "run",
+            &[Value::U64(20), Value::U64(2), Value::U64(2)],
+            2000,
+        ),
+        "shared slice index out of bounds",
+    );
+    trapped(
+        execute(
+            &p,
+            "run",
+            &[Value::U64(256), Value::U64(0), Value::U64(0)],
+            2000,
+        ),
+        "shared slice index out of bounds",
+    );
+    trapped(
+        execute(
+            &p,
+            "run",
+            &[Value::U64(0), Value::U64(1), Value::U64(u64::MAX)],
+            2000,
+        ),
+        "shared slice index out of bounds",
+    );
+    let values = Value::SharedSlice(vec![Value::I64(-301), Value::I64(5)]);
+    assert_eq!(
+        execute(&p, "forward_slice", &[values.clone(), Value::U64(0)], 1000),
+        Outcome::Returned(Value::I64(-301))
+    );
+    trapped(
+        execute(
+            &p,
+            "forward_slice",
+            &[Value::SharedSlice(vec![Value::I64(0); 65]), Value::U64(0)],
+            1000,
+        ),
+        "shared slice length exceeds cap",
+    );
+    trapped(
+        execute(
+            &p,
+            "forward_slice",
+            &[Value::SharedSlice(vec![Value::U64(0)]), Value::U64(0)],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "forward_slice",
+            &[Value::SharedArray(vec![Value::I64(0)]), Value::U64(0)],
+            1000,
+        ),
+        "unsupported shared reference shape",
+    );
+}
+#[test]
+fn shared_slice_empty_length_and_old_snapshot_allow_typed_aggregate_result() {
+    let r = shared_slice_ty(Ty::Bool);
+    let a = Ty::Array(Box::new(Ty::Bool), 0);
+    let pair = Ty::Array(Box::new(Ty::U64), 2);
+    let out = e(
+        pair.clone(),
+        E::Array(vec![dynamic_len(&r, E::Local(0)), uint(42)]),
+    );
+    let mut f = fun(out);
+    f.name = "length_pair".into();
+    f.total = true;
+    f.locals = vec![immutable("r", r.clone())];
+    f.params = vec![0];
+    f.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(
+            Ty::U64,
+            E::Index(Box::new(e(pair.clone(), E::Result)), Box::new(uint(0))),
+        ),
+        dynamic_len(&r, E::Old(0)),
+    )];
+    let mut caller = fun(array_at(pair.clone(), 1, 1));
+    caller.locals = vec![local("owner", a.clone()), local("out", pair)];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(0),
+            value: e(a, E::Array(vec![])),
+        },
+        Statement::Call {
+            dest: 1,
+            function: "length_pair".into(),
+            args: vec![slice_borrow(&r, 0, uint(0), uint(0))],
+        },
+    ];
+    let p = Program {
+        functions: vec![f, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::U64(42))
+    );
+    assert_eq!(
+        execute(&p, "length_pair", &[Value::SharedSlice(vec![])], 1000),
+        Outcome::Returned(Value::Array(vec![Value::U64(0), Value::U64(42)]))
+    );
+    assert_eq!(
+        execute(
+            &p,
+            "length_pair",
+            &[Value::SharedSlice(vec![Value::Bool(true); 64])],
+            1000
+        ),
+        Outcome::Returned(Value::Array(vec![Value::U64(64), Value::U64(42)]))
+    );
+}
+#[test]
+fn shared_slice_math_relative_index_and_lazy_guards() {
+    let r = shared_slice_ty(Ty::I64);
+    let mut f = fun(int(42));
+    f.name = "math".into();
+    f.total = true;
+    f.locals = vec![immutable("r", r.clone())];
+    f.params = vec![0];
+    let negative = op(Ty::U64, BinOp::Sub, uint(0), uint(1));
+    let invalid = op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_at(&r, E::Old(0), negative),
+        int(42),
+    );
+    f.ensures = vec![op(Ty::Bool, BinOp::Or, b(true), invalid.clone())];
+    let input = Value::SharedSlice(vec![Value::I64(42)]);
+    assert_eq!(
+        execute(
+            &Program {
+                functions: vec![f.clone()]
+            },
+            "math",
+            std::slice::from_ref(&input),
+            200
+        ),
+        Outcome::Returned(Value::I64(42))
+    );
+    f.ensures = vec![invalid];
+    trapped(
+        execute(&Program { functions: vec![f] }, "math", &[input], 200),
+        "shared slice index out of bounds",
+    );
+}
+#[test]
+fn shared_slice_alias_conflicts_with_exclusive_owner_even_in_dead_calls() {
+    let shared = shared_slice_ty(Ty::I64);
+    let exclusive = exclusive_ty(Ty::I64, 2);
+    let a = Ty::Array(Box::new(Ty::I64), 2);
+    let mut f = effect_writer(&exclusive);
+    f.locals.push(immutable("observer", shared.clone()));
+    f.params.push(2);
+    let mut caller = fun(loc(1));
+    caller.locals = vec![local("owner", a.clone()), local("result", Ty::I64)];
+    caller.blocks[0].statements = vec![
+        two_cell_owner(&a, 0, 9, 17),
+        Statement::Call {
+            dest: 1,
+            function: "write".into(),
+            args: vec![
+                borrow_exclusive(&exclusive, 0),
+                slice_borrow(&shared, 0, uint(1), uint(1)),
+            ],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![f, caller],
+    };
+    trapped(
+        execute(&p, "run", &[], 1000),
+        "exclusive reference call argument aliases",
+    );
+    p.functions[1].entry = 1;
+    p.functions[1]
+        .blocks
+        .push(block(Terminator::Return(int(0))));
+    trapped(
+        execute(&p, "run", &[], 1000),
+        "exclusive reference call argument aliases",
+    );
+    // Shared-only aliases, including independent ranges into the same
+    // owner, are valid and retain their distinct active contents.
+    let mut f = fun(op(
+        Ty::I64,
+        BinOp::Add,
+        dynamic_at(&shared, E::Local(0), uint(0)),
+        dynamic_at(&shared, E::Local(1), uint(0)),
+    ));
+    f.name = "pair".into();
+    f.total = true;
+    f.locals = vec![
+        immutable("left", shared.clone()),
+        immutable("right", shared.clone()),
+    ];
+    f.params = vec![0, 1];
+    p.functions[0] = f;
+    p.functions[1].entry = 0;
+    p.functions[1].blocks[0].statements[1] = Statement::Call {
+        dest: 1,
+        function: "pair".into(),
+        args: vec![
+            slice_borrow(&shared, 0, uint(0), uint(1)),
+            slice_borrow(&shared, 0, uint(1), uint(1)),
+        ],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(26))
+    );
+}
+#[test]
+fn malformed_shared_slice_types_escapes_and_abi_shape_reject_before_execution() {
+    let r = shared_slice_ty(Ty::U8);
+    let slice = Ty::Slice(Box::new(Ty::U8));
+    let mut f = dynamic_reader(&r);
+    // Standalone replay cannot reinterpret unsized views as ordinary slots.
+    f.locals.push(local("bad", slice.clone()));
+    trapped(
+        execute(&Program { functions: vec![f] }, "read_slice", &[], 100),
+        "unsized shared slice local unsupported",
+    );
+    let mut f = dynamic_reader(&r);
+    f.blocks
+        .push(block(Terminator::Return(e(Ty::U8, E::Int(0)))));
+    f.locals.push(local("ordinary", Ty::U64));
+    f.blocks[1].statements.push(Statement::Assign {
+        place: Place::Local(2),
+        value: shared_deref(&r, E::Local(0)),
+    });
+    trapped(
+        execute(&Program { functions: vec![f] }, "read_slice", &[], 100),
+        "unsized shared slice value escapes index or length",
+    );
+    let mut f = dynamic_reader(&r);
+    f.blocks.push(block(Terminator::Return(dynamic_at(
+        &r,
+        E::Local(0),
+        int(0),
+    ))));
+    trapped(
+        execute(&Program { functions: vec![f] }, "read_slice", &[], 100),
+        "shared slice index type mismatch",
+    );
+    let mut f = dynamic_reader(&r);
+    f.locals
+        .push(local("nested", Ty::Array(Box::new(slice.clone()), 0)));
+    trapped(
+        execute(&Program { functions: vec![f] }, "read_slice", &[], 100),
+        "nested unsized slices unsupported",
+    );
+    let mut f = dynamic_reader(&r);
+    f.locals[0].ty = Ty::Ref {
+        mutable: true,
+        inner: Box::new(slice),
+    };
+    trapped(
+        execute(&Program { functions: vec![f] }, "read_slice", &[], 100),
+        "unsupported shared reference shape",
+    );
+    // Dynamic shared reference ABI uses two machine words per parameter,
+    // including empty slices, regardless of active length.
+    for count in [16, 17] {
+        let mut f = fun(int(42));
+        f.name = "many".into();
+        f.total = true;
+        f.locals = (0..count)
+            .map(|i| immutable(&format!("r{i}"), r.clone()))
+            .collect();
+        f.params = (0..count).collect();
+        let outcome = execute(
+            &Program { functions: vec![f] },
+            "many",
+            &vec![Value::SharedSlice(vec![]); count],
+            100,
+        );
+        if count == 16 {
+            assert_eq!(outcome, Outcome::Returned(Value::I64(42)));
+        } else {
+            trapped(outcome, "call ABI word limit exceeded");
+        }
+    }
+    let mut f = fun(uint(0));
+    f.name = "len".into();
+    f.total = true;
+    f.locals = vec![immutable("r", r.clone())];
+    f.params = vec![0];
+    let mut caller = fun(e(Ty::U64, E::Local(1)));
+    caller.locals = vec![
+        local("owner", Ty::Array(Box::new(Ty::U8), 2)),
+        local("out", Ty::U64),
+    ];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "len".into(),
+        args: vec![slice_borrow(&r, 0, uint(0), uint(1))],
+    }];
+    let mut p = Program {
+        functions: vec![f, caller],
+    };
+    trapped(
+        execute(&p, "run", &[], 100),
+        "uninitialized shared slice owner",
+    );
+    p.functions[1].locals[0].ty = Ty::Array(Box::new(Ty::U8), 257);
+    trapped(
+        execute(&p, "run", &[], 100),
+        "shared slice borrow owner type mismatch",
+    );
+    p.functions[1].locals[0].ty = Ty::Array(Box::new(Ty::Bool), 2);
+    trapped(
+        execute(&p, "run", &[], 100),
+        "shared slice borrow owner type mismatch",
+    );
+}
