@@ -387,7 +387,7 @@ fn validate_nominals<'a>(
             }
             Ok(())
         }
-        fn expr(&mut self, e: &'a Expr, depth: usize) -> Result<(), String> {
+        fn expr(&mut self, e: &'a Expr, depth: usize, math: bool) -> Result<(), String> {
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
             use ExprKind::*;
@@ -405,8 +405,22 @@ fn validate_nominals<'a>(
                     len,
                     index,
                 } => {
+                    if !math {
+                        return Err("slice logical index is specification-only".into());
+                    }
+                    let Ty::Array(elem, n) = &base.ty else {
+                        return Err(
+                            "slice logical index requires fixed scalar array backing".into()
+                        );
+                    };
+                    if !scalar(elem) || *n > crate::term::MAX_CELLS || **elem != e.ty {
+                        return Err("slice logical index backing or result type mismatch".into());
+                    }
+                    if [start, len, index].iter().any(|e| e.ty != Ty::U64) {
+                        return Err("slice logical index coordinates must be u64".into());
+                    }
                     for x in [base, start, len, index] {
-                        self.expr(x, depth + 1)?;
+                        self.expr(x, depth + 1, math)?;
                     }
                 }
                 SumVariant { variant, fields } => {
@@ -421,7 +435,7 @@ fn validate_nominals<'a>(
                         return Err("sum constructor payload shape or type mismatch".into());
                     }
                     for x in fields {
-                        self.expr(x, depth + 1)?;
+                        self.expr(x, depth + 1, math)?;
                     }
                 }
                 SumTag(base) => {
@@ -429,7 +443,7 @@ fn validate_nominals<'a>(
                     if e.ty != Ty::U64 {
                         return Err("sum tag projection must have u64 type".into());
                     }
-                    self.expr(base, depth + 1)?;
+                    self.expr(base, depth + 1, math)?;
                 }
                 SumField {
                     base,
@@ -441,7 +455,7 @@ fn validate_nominals<'a>(
                     if *t != e.ty {
                         return Err("sum payload projection type mismatch".into());
                     }
-                    self.expr(base, depth + 1)?;
+                    self.expr(base, depth + 1, math)?;
                 }
                 EnumVariant(tag) => {
                     let variants = enum_variants(&e.ty)
@@ -457,7 +471,7 @@ fn validate_nominals<'a>(
                         return Err("record constructor shape or field type mismatch".into());
                     }
                     for x in xs {
-                        self.expr(x, depth + 1)?;
+                        self.expr(x, depth + 1, math)?;
                     }
                 }
                 Field(base, k) => {
@@ -466,7 +480,7 @@ fn validate_nominals<'a>(
                     if fields.get(*k).is_none_or(|(_, t)| *t != e.ty) {
                         return Err("record projection index or field type mismatch".into());
                     }
-                    self.expr(base, depth + 1)?;
+                    self.expr(base, depth + 1, math)?;
                 }
                 Binary(op, a, b) => {
                     if (tagged_type(&a.ty) || tagged_type(&b.ty))
@@ -478,21 +492,21 @@ fn validate_nominals<'a>(
                             "enum operands require equality on identical nominal type".into()
                         );
                     }
-                    self.expr(a, depth + 1)?;
-                    self.expr(b, depth + 1)?;
+                    self.expr(a, depth + 1, math)?;
+                    self.expr(b, depth + 1, math)?;
                 }
                 Index(a, b) => {
                     if tagged_type(&a.ty) || tagged_type(&b.ty) {
                         return Err("enum indexing is unsupported".into());
                     }
-                    self.expr(a, depth + 1)?;
-                    self.expr(b, depth + 1)?;
+                    self.expr(a, depth + 1, math)?;
+                    self.expr(b, depth + 1, math)?;
                 }
                 Unary(_, a) | Cast(a) | Len(a) | Deref(a) => {
                     if tagged_type(&a.ty) {
                         return Err("enum arithmetic, casts and indexing are unsupported".into());
                     }
-                    self.expr(a, depth + 1)?;
+                    self.expr(a, depth + 1, math)?;
                 }
                 Array(xs) => {
                     let Ty::Array(elem, n) = &e.ty else {
@@ -502,7 +516,7 @@ fn validate_nominals<'a>(
                         return Err("array constructor shape or element type mismatch".into());
                     }
                     for x in xs {
-                        self.expr(x, depth + 1)?;
+                        self.expr(x, depth + 1, math)?;
                     }
                 }
                 Fits { ty, value } => {
@@ -510,7 +524,7 @@ fn validate_nominals<'a>(
                         return Err("enum Fits is unsupported".into());
                     }
                     self.ty(ty, false, 0)?;
-                    self.expr(value, depth + 1)?;
+                    self.expr(value, depth + 1, math)?;
                 }
                 Quantifier {
                     lower, upper, body, ..
@@ -518,9 +532,9 @@ fn validate_nominals<'a>(
                     if tagged_type(&lower.ty) || tagged_type(&upper.ty) {
                         return Err("enum quantifiers are unsupported".into());
                     }
-                    self.expr(lower, depth + 1)?;
-                    self.expr(upper, depth + 1)?;
-                    self.expr(body, depth + 1)?;
+                    self.expr(lower, depth + 1, math)?;
+                    self.expr(upper, depth + 1, math)?;
+                    self.expr(body, depth + 1, math)?;
                 }
                 Int(_) | Bool(_) | Unit | Local(_) | Result | Old(_) | Borrow { .. } => {}
             }
@@ -554,12 +568,12 @@ fn validate_nominals<'a>(
                 self.ty(&l.ty, false, 0)?;
             }
             for e in f.requires.iter().chain(&f.ensures) {
-                self.expr(e, 0)?;
+                self.expr(e, 0, true)?;
             }
             for b in &f.blocks {
                 self.tick(0)?;
                 for e in b.invariants.iter().chain(&b.decreases) {
-                    self.expr(e, 0)?;
+                    self.expr(e, 0, true)?;
                 }
                 for st in &b.statements {
                     self.tick(0)?;
@@ -577,11 +591,11 @@ fn validate_nominals<'a>(
                                 return Err("immutable aggregate-return or record parameters cannot be assigned".into());
                             }
                             if let Place::Index { index, .. } = place {
-                                self.expr(index, 0)?;
+                                self.expr(index, 0, false)?;
                             }
-                            self.expr(value, 0)?;
+                            self.expr(value, 0, false)?;
                         }
-                        Statement::Check { predicate, .. } => self.expr(predicate, 0)?,
+                        Statement::Check { predicate, .. } => self.expr(predicate, 0, true)?,
                         Statement::Call { dest, args, .. } => {
                             if aggregate && f.params.contains(dest) {
                                 return Err(
@@ -590,18 +604,18 @@ fn validate_nominals<'a>(
                                 );
                             }
                             for x in args {
-                                self.expr(x, 0)?;
+                                self.expr(x, 0, false)?;
                             }
                         }
                     }
                 }
                 match &b.terminator {
-                    Terminator::Branch { condition, .. } => self.expr(condition, 0)?,
+                    Terminator::Branch { condition, .. } => self.expr(condition, 0, false)?,
                     Terminator::Return(e) => {
                         if e.ty != f.ret {
                             return Err("return type mismatch".into());
                         }
-                        self.expr(e, 0)?;
+                        self.expr(e, 0, false)?;
                     }
                     _ => {}
                 }
