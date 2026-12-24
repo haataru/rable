@@ -671,6 +671,41 @@ bash scripts/check-owned-result-library.sh target/debug/rable
 ```
 
 
+
+### Explicit owned initializedness arena
+
+The [owned arena](examples/owned-arena) builds a two-slot resource API from
+ordinary const-generic owned records, typed sums and functions with exact
+frame contracts. A handle stores explicit arena identity, slot index and
+nonwrapping generation. Allocation chooses an available generation as
+`Result<Handle,bool>`; a separate reserve operation checks that choice
+against the supplied current state and resets initializedness. Write accepts
+only a live identity/index/generation match and sets initializedness. Read
+returns `Option<u16>`, never an initialized value from a dead, uninitialized,
+stale or foreign handle. Release clears live/initialized/value, retaining the
+generation. All failed operations preserve the entire state; successful
+mutations preserve the identity and every unrelated cell.
+
+The verified consumer exercises duplicate reserve/release, full and exhausted
+storage, release/reuse, a nonwrapping transition from generation 65534 to
+65535, invalid indices, stale reads/writes/releases, explicit distinct arena
+identities with equal index/generation, and independent owned snapshots.
+A separate checked scalar C entry exposes only the primitive input/result.
+
+This is an **explicit bounded value API**, not an allocator or general memory
+lifetime guarantee. Arena identities are caller-provided, not globally
+unique; independent copies retain identity and may diverge. Handles are
+ordinary values and record fields are not an opaque language capability.
+Validity is checked against the particular supplied state; no raw pointers,
+heap allocation, external aggregate ABI or verified platform memory
+management is claimed.
+
+```sh
+target/debug/rable validate examples/owned-arena/main.rb
+target/debug/rable validate examples/owned-arena/generation_limit.rb
+bash scripts/check-owned-arena.sh target/debug/rable
+```
+
 ## Compiler boundaries
 
 | Crate | Responsibility |
