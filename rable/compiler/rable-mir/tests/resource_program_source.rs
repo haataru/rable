@@ -217,3 +217,44 @@ fn old_profile_lowering_routes_and_unsupported_source_forms() {
         "resource calls must be complete",
     );
 }
+
+#[test]
+fn lexical_shadowing_does_not_consume_outer_owner() {
+    let source = format!(
+        "{LIB} #[verified] fn main() effects [Alloc] ensures {{true}} {{
+        let v:Vec<u8>=make();
+        if true {{let v:Vec<u8>=make(); vec_drop(v);}} else {{}}
+        vec_drop(v);
+        return;
+    }}"
+    );
+    let p = lower(&source).unwrap();
+    assert_eq!(check(&p).unwrap().functions[p.entry].peak_owners, 2);
+    rejects(
+        &source.replace("vec_drop(v);} else", "} else"),
+        "scope exit",
+    );
+}
+#[test]
+fn alias_take_order_and_result_provenance_near_misses() {
+    let source = format!("{LIB} #[verified] fn use_two(a:&Vec<u8>,b:Vec<u8>) effects [Alloc] ensures {{true}} {{vec_drop(b);return;}}
+        #[verified] fn main() effects [Alloc] ensures {{true}} {{let v:Vec<u8>=make(); use_two(&v,v); return;}}");
+    rejects(&source, "aliasing take");
+    let source = format!("{LIB} #[verified] fn use_two(a:Vec<u8>,b:&Vec<u8>) effects [Alloc] ensures {{true}} {{vec_drop(a);return;}}
+        #[verified] fn main() effects [Alloc] ensures {{true}} {{let v:Vec<u8>=make(); use_two(v,&v); return;}}");
+    rejects(&source, "use after move");
+    let source = source.replace(
+        "proof_same_owner(result,old(v))",
+        "proof_same_owner(result,old(v)) } ensures { proof_fresh_owner(result)",
+    );
+    rejects(&source, "exactly one owner return provenance");
+}
+#[test]
+fn branch_locals_must_be_accounted_for_on_early_return() {
+    let source = format!(
+        "{LIB} #[verified] fn main() effects [Alloc] ensures {{true}} {{
+        if true {{let v:Vec<u8>=make(); return;}} else {{return;}}
+    }}"
+    );
+    rejects(&source, "OutstandingOwner");
+}
