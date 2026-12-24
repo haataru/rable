@@ -95,3 +95,80 @@ fn actual_source_pilot_lowers_to_the_same_checked_plan() {
     let proof = verify_bounded_stream(&plan).unwrap();
     assert_eq!(proof.plan(), &checked(64));
 }
+#[test]
+fn proven_plan_agrees_with_independent_concrete_reference_cutpoints() {
+    use rable_semantics::byte_vec::{ReleaseOutcome, ReserveOutcome};
+    use rable_semantics::stream_loop_reference::{
+        Completion, Exit, ReadOutcome, Schedule, run_checked_stream,
+    };
+    let proof = verify_bounded_stream(&checked(64)).unwrap();
+    // Independently exercise every possible nondata exit position with a
+    // concrete arbitrary-byte pattern. These are correspondence examples,
+    // not the universal symbolic argument in verify_bounded_stream.
+    let bytes: Vec<_> = (0..64).map(|i| (i as u8).wrapping_mul(173)).collect();
+    for len in 0..64 {
+        for (end, exit) in [
+            (ReadOutcome::Eof, Exit::Eof),
+            (ReadOutcome::Error, Exit::ReadError),
+        ] {
+            let reads: Vec<_> = bytes[..len]
+                .iter()
+                .copied()
+                .map(ReadOutcome::Byte)
+                .chain([end])
+                .collect();
+            let report = run_checked_stream(
+                proof.plan(),
+                Schedule {
+                    reserve: ReserveOutcome::Available,
+                    reads: &reads,
+                    release: ReleaseOutcome::Released,
+                },
+                1000,
+            )
+            .unwrap();
+            assert_eq!(report.completion, Completion::Returned(exit));
+            assert_eq!(report.returned_length(), Some(len as u64));
+            assert_eq!(report.prefix.unwrap().bytes, &bytes[..len]);
+            assert_eq!(report.reads.len(), len + 1);
+            assert!(!report.owner_live);
+        }
+    }
+    let schedule: Vec<_> = bytes
+        .iter()
+        .copied()
+        .map(ReadOutcome::Byte)
+        .chain([ReadOutcome::Error])
+        .collect();
+    let report = run_checked_stream(
+        proof.plan(),
+        Schedule {
+            reserve: ReserveOutcome::Available,
+            reads: &schedule,
+            release: ReleaseOutcome::Released,
+        },
+        1000,
+    )
+    .unwrap();
+    assert_eq!(report.completion, Completion::Returned(Exit::BoundReached));
+    assert_eq!(report.returned_length(), Some(64));
+    assert_eq!(report.prefix.unwrap().bytes, bytes);
+    assert_eq!(report.reads.len(), 64);
+    let denied = run_checked_stream(
+        proof.plan(),
+        Schedule {
+            reserve: ReserveOutcome::Denied,
+            reads: &[],
+            release: ReleaseOutcome::Released,
+        },
+        1000,
+    )
+    .unwrap();
+    assert_eq!(
+        denied.completion,
+        Completion::Returned(Exit::AllocationDenied)
+    );
+    assert_eq!(denied.returned_length(), Some(0));
+    assert!(denied.reads.is_empty());
+    assert!(!denied.owner_live);
+}
