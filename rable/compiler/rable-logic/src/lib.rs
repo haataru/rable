@@ -12,6 +12,8 @@ pub mod portable;
 pub mod read_prefix_rule;
 mod replay;
 mod solver;
+mod stream_loop;
+pub use stream_loop::{StreamProofError, VerifiedStreamLoop, verify_bounded_stream};
 mod term;
 pub mod vec_contract;
 pub use portable::{check_portable, generate_portable};
