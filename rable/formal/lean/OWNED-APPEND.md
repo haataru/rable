@@ -53,3 +53,31 @@ bash formal/lean/check-owned-append.sh
 The script rebuilds the UTF-8 dependency into a fresh temporary directory,
 checks its 33 axiom reports and checks this module's 19 reports. It rejects
 unfinished proofs and custom axioms; no cached olean is trusted.
+
+## Paired source and native observations
+
+The concrete [owned-append source](../../examples/owned-append/main.rb)
+concatenates ASCII A with Euro-sign UTF-8 bytes in one Text destination and
+raw octets 7 with 255 and 0 in a separate Bytes destination. The existing
+source acceptance harness checks exact prefix preservation and source
+owner frames, success and allocation-denial outcomes, separately typed
+empty owners and rejection of alias, phase mismatch, incomplete denial
+contract, old-owner use and raw Text mutation. Exit 42 denotes success,
+20 initial allocation denial, and 21/22/23 append-growth denial
+combinations. The independent theorem suite covers abstract append
+transitions, not the initial allocation steps or native allocation
+availability.
+
+Run the paired test on Linux x86-64 after compiling the pinned CLI:
+
+```sh
+bash formal/lean/check-owned-append.sh --with-native "$(realpath target/debug/rable)"
+```
+
+This checks the same Lean theorem reports and then invokes the actual
+source/native acceptance harness for main and empty cases. The harness
+verifies the programs, inspects and runs static ELF binaries, compares
+ordinary and denial outcomes with decoded machine validation, explicitly
+reports whether a native append-time allocation-denial window is observed,
+and rejects invalid source before native emission. CI schedules these
+checks separately; the default script mode is Lean-only.

@@ -45,3 +45,28 @@ fi
 cat "$tmp/append.log"
 check_reports OwnedAppendModel 19 "$tmp/append.log"
 echo "Independent owned append model: 19 theorems, plus 33 rebuilt UTF-8 dependency theorems."
+
+# CI invokes the theorem check by default; the native suite is registered
+# separately. The explicit mode below ties the same formal run to actual
+# compiler verification, decoded validation, normal native execution,
+# allocation-denial observations and negative admission.
+case "${1:---lean-only}" in
+    --lean-only)
+        [[ $# -le 1 ]]
+        ;;
+    --with-native)
+        [[ $# -eq 2 || $# -eq 3 ]] || {
+            echo "Usage: $0 --with-native ABSOLUTE_DRIVER [RABLE_SOURCE_ROOT]" >&2
+            exit 64
+        }
+        driver="$(realpath "$2")"
+        root="$(realpath "${3:-$here/../..}")"
+        [[ -x "$driver" ]]
+        bash "$root/tests/integration/check-owned-append-source.sh" "$driver"
+        echo "Independent append theorem check and actual owned-append acceptance suite passed."
+        ;;
+    *)
+        echo "Usage: $0 [--lean-only | --with-native ABSOLUTE_DRIVER [RABLE_SOURCE_ROOT]]" >&2
+        exit 64
+        ;;
+esac
