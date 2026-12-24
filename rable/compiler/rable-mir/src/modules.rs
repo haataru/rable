@@ -466,6 +466,7 @@ impl Rewrite<'_> {
             ret: self.typ(&f.ret, span, 1)?,
             total: f.total,
             verified: f.verified,
+            effects: f.effects.clone(),
             requires: self.exprs(&f.requires, 1)?,
             ensures: self.exprs(&f.ensures, 1)?,
             decreases: f.decreases.as_ref().map(|e| self.expr(e, 1)).transpose()?,

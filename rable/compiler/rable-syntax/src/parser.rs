@@ -30,6 +30,7 @@ const KEYWORDS: &[&str] = &[
     "in",
     "requires",
     "ensures",
+    "effects",
     "decreases",
     "invariant",
     "assert",
@@ -453,11 +454,35 @@ impl<'s> Parser<'s, '_> {
             Type::Unit
         };
         let (mut requires, mut ensures, mut decreases) = (vec![], vec![], None);
+        let mut effects = None;
         loop {
             if self.eat("requires") {
                 requires.push(self.braced_expr()?);
             } else if self.eat("ensures") {
                 ensures.push(self.braced_expr()?);
+            } else if self.eat("effects") {
+                if effects.is_some() {
+                    return Err(self.err("repeated effects clause"));
+                }
+                self.need("[")?;
+                let names = self.list("]", |p| {
+                    let effect = if p.eat("Alloc") {
+                        Effect::Alloc
+                    } else if p.eat("Io") {
+                        Effect::Io
+                    } else {
+                        return Err(p.err("unknown effect (expected Alloc or Io)"));
+                    };
+                    Ok(effect)
+                })?;
+                let mut unique = Vec::new();
+                for name in names {
+                    if unique.contains(&name) {
+                        return Err(self.err("duplicate effect"));
+                    }
+                    unique.push(name);
+                }
+                effects = Some(unique);
             } else if self.at("decreases") {
                 if decreases.is_some() {
                     return Err(self.err("repeated decreases clause"));
@@ -476,6 +501,7 @@ impl<'s> Parser<'s, '_> {
             ret,
             total,
             verified,
+            effects: effects.unwrap_or_default(),
             requires,
             ensures,
             decreases,

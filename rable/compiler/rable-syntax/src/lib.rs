@@ -159,6 +159,14 @@ pub struct Param {
     pub mutable: bool,
     pub span: Span,
 }
+/// Explicitly declared host effects. Nonempty declarations are not yet admitted
+/// by the ordinary pure MIR pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Alloc,
+    Io,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
@@ -167,6 +175,7 @@ pub struct Function {
     pub ret: Type,
     pub total: bool,
     pub verified: bool,
+    pub effects: Vec<Effect>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub decreases: Option<Expr>,

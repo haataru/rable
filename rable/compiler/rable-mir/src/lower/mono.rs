@@ -1298,6 +1298,7 @@ impl<'a> Mono<'a> {
             ret,
             total: f.total,
             verified: f.verified,
+            effects: f.effects.clone(),
             requires,
             ensures,
             decreases,

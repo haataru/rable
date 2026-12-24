@@ -28,6 +28,14 @@ fn error(span: Span, message: impl Into<String>) -> Diagnostic {
 }
 
 pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
+    // Until typed effect operations are admitted by every consumer, never
+    // erase a nonempty declared effect into the pure MIR pipeline.
+    if let Some(function) = program.functions.iter().find(|f| !f.effects.is_empty()) {
+        return Err(vec![Diagnostic {
+            span: function.span,
+            message: "nonempty effects are not supported by the pure MIR pipeline".into(),
+        }]);
+    }
     let concrete = mono::preprocess(program).map_err(|e| vec![e])?;
     lower_concrete(
         &concrete.program,
