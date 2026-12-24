@@ -45,4 +45,3 @@ fi
 cat "$tmp/result.log"
 check_reports OwningUtf8ResultModel 38 "$tmp/result.log"
 echo "Independent owning UTF-8 Result model: 38 theorems, plus 33 rebuilt UTF-8 dependency theorems."
-
