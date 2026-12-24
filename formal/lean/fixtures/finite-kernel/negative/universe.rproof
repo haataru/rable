@@ -1,0 +1,2 @@
+(theorem universe (sort 16)
+  (bool-elim (lam bool (sort 16)) (sort 15) (sort 15) false))
