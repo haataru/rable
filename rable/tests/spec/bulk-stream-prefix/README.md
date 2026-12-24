@@ -1,12 +1,11 @@
-# Bulk prefix pilot: proposed application acceptance
+# Bulk prefix pilot: independent acceptance matrix
 
-**Design fixtures only.** The source sketch
-[future-main.rb.txt](future-main.rb.txt) follows the proposed
-`BulkStreamPlan` canonical schema (single owner, pre-reservation, exact
-remaining request, one loop, no output). Its .txt suffix is deliberate:
-do not run it through existing native source CI before the separate bulk
-route admits it. This is a raw prefix reader, not a complete-input
-UTF-8 validator or file API.
+The [bulk stream example](../../../examples/bulk-stream/main.rb) follows
+the `BulkStreamPlan` canonical schema (single owner, pre-reservation,
+exact remaining request, one loop, no output). Run the separate
+[integration harness](../../integration/check-bulk-stream-source.sh)
+only with a compiler implementing the bulk admission route. This is a
+raw prefix reader, not a complete-input UTF-8 validator or file API.
 
 ## Logical matrix
 
@@ -51,16 +50,17 @@ acceptance obligation. A partial scalar is simply ordinary byte data.
 | 257-byte and 4096-byte returns | Exact full count in reference/decoded model, Unix exit 1 and 0 respectively. |
 | Count exceeding remaining, zero-data pseudo-response, unprovided response, hidden write, nonliteral chunk or cap>4096 | Reject/inconclusive; never synthesize EOF or append unread capacity. |
 
-## Future source and concrete native transport
+## Concrete native transport
 
 The [native observer](observe-native.py) deliberately accepts three
 already-built Linux static pilot executables (bounds 64, 0 and 4096).
-It does not compile the draft. Once admitted, derive the two smaller
-bounds by replacing the U64 literal 4096 consistently, not the type or
-invariant semantics. Invoke the observer under the pinned guarded test
-environment, with absolute executable paths.
+It does not compile the source. The integration harness derives the
+two smaller bounds by replacing the U64 literal 4096 consistently,
+not the type or invariant semantics, checks the compiler's admission
+and static ELF shape, and invokes the observer with absolute paths.
 
-- Regular scratch files: empty, short, exact and over-bound input. Parent
+- Regular scratch files: all 256 individual byte values, empty, short,
+  exact and over-bound input. Parent
   and child share the input offset, so total data consumption (including
   beyond the Unix exit byte's range) is observed precisely.
 - Ordinary prefilled pipe at bounds 0/64: leave the writer open while the
@@ -77,6 +77,8 @@ environment, with absolute executable paths.
   which must yield the three accepted bytes' count, not EOF or a fourth
   byte. The pipe remains open and empty. A separate true O_WRONLY
   descriptor yields a first-read error.
+- An optional bounded address-space scan seeks a normal no-read return
+  consistent with reserve denial. Abnormal process startup is not counted.
 - Check empty stdout and no implicit retries. Real process exit comparisons
   for large bounds use only low eight bits; do not claim that they alone
   prove the full length or the exact internal prefix.
@@ -89,18 +91,18 @@ read followed by real EAGAIN. It uses
 [controlled regular files and ordinary pipes](../../../compiler/rable-runtime/native/stream-observe.py).
 The companion repeated-read runtime fixture can check full prefix content
 through successive host-synchronized short transfers. This is separate
-from the future source program's count-only observable return. Pipe
+from the source program's count-only observable return. Pipe
 delivery plus an exit count cannot prove the source's in-memory prefix;
 the symbolic sequence proof and the independent reference/decoded model
 must carry that evidence.
 
 ## Negative admission matrix
 
-Once typed bulk source lowering is enabled, require explicit rejection
+The separate integration harness requires explicit rejection
 of zero/overremaining request, mismatched type or aliased count/status
 destination, adding requested instead of actual, increment on nondata,
 wrong byte-prefix invariant, missing request-count<=total, wrong variant,
 hidden output or extra read, incorrect return relation, too-large
 literal, and missing cleanup. A wrong input count must not succeed
-merely because its low-byte exit matches. No negative .rb fixtures enter
-current CI until the corresponding source profile is admitted.
+merely because its low-byte exit matches. The generated mutations are not ordinary executable examples; each
+must be rejected before publication of an executable.

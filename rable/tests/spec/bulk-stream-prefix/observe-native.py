@@ -1,4 +1,4 @@
-"""FUTURE transport observer for supplied native bulk pilot binaries.
+"""Transport observer for supplied native bulk pilot binaries.
 
 No source is compiled here. The program under test returns length only:
 real exit observations are low-byte counts, never proof of its internal
@@ -17,7 +17,7 @@ import time
 
 
 def expect(result, expected, context):
-    assert (result.returncode, result.stdout) == (expected & 255, b""), (
+    assert (result.returncode, result.stdout, result.stderr) == (expected & 255, b"", b""), (
         context, expected, result.returncode, result.stdout, result.stderr,
     )
 
@@ -127,7 +127,7 @@ def packet_mode_split_utf8(program):
         os.close(write_fd)
         write_fd = None
         stdout, stderr = process.communicate(timeout=5)
-        assert (process.returncode, stdout) == (len(payload), b""), (
+        assert (process.returncode, stdout, stderr) == (len(payload), b"", b""), (
             "split UTF-8 packets", process.returncode, stdout, stderr,
         )
         return True
@@ -156,6 +156,35 @@ def wrong_direction(program, scratch):
         path.unlink()
 
 
+def find_allocation_denial(program, scratch):
+    # The fixture has a positive reservation. Probe only a bounded window
+    # and keep the input cursor visible, so abnormal loader startup cannot
+    # be misreported as an ordinary no-read allocation denial.
+    for limit in range(64 * 1024, 512 * 1024 + 1, 4096):
+        with tempfile.TemporaryFile(mode="w+b", dir=scratch) as incoming:
+            incoming.write(b"A")
+            incoming.seek(0)
+            result = subprocess.run(
+                ["prlimit", "--core=0:0", f"--as={limit}:{limit}", "--", program],
+                stdin=incoming, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=5, check=False,
+            )
+            offset = incoming.tell()
+        observation = (result.returncode, result.stdout, result.stderr, offset)
+        if observation == (0, b"", b"", 0):
+            print(f"Native ordinary no-read return at AS limit={limit}, consistent with reservation denial.")
+            return
+        if observation == (1, b"", b"", 1):
+            continue
+        if offset == 0 and (
+            result.returncode < 0 or result.returncode in (126, 127)
+            or result.stderr.startswith(b"prlimit:")
+        ):
+            continue
+        raise AssertionError((program, limit, observation))
+    print("NOTE no ordinary native reserve-denial window observed; abnormal startup not counted.")
+
+
 def main():
     if len(sys.argv) != 4:
         raise SystemExit("usage: observe-native.py N64_EXE N0_EXE N4096_EXE")
@@ -164,6 +193,9 @@ def main():
     count = 0
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory)
+        for byte in range(256):
+            regular_file(programs[64], 64, bytes([byte]), scratch)
+            count += 1
         for bound, program in programs.items():
             lengths = {0, 1, 3, 8, max(0, bound - 1), bound, bound + 1, bound + 9}
             if bound == 4096:
@@ -181,6 +213,7 @@ def main():
         count += 1
         if packet_mode_split_utf8(programs[64]):
             count += 1
+        find_allocation_denial(programs[4096], scratch)
     print(f"PASS {count} concrete native bulk-pilot transport cases (prefix content remains model/runtime evidence).")
 
 

@@ -1,5 +1,3 @@
-// FUTURE SOURCE DRAFT ONLY. Do not feed this to the current source CI
-// before the separately admitted bulk-loop profile is complete.
 #[verified]
 fn main() -> u64 effects [Alloc, Io]
     ensures { result == proof_read_byte_count() }
