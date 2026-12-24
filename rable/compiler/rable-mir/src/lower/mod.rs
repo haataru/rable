@@ -29,12 +29,17 @@ fn error(span: Span, message: impl Into<String>) -> Diagnostic {
 
 pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let concrete = mono::preprocess(program).map_err(|e| vec![e])?;
-    lower_concrete(&concrete.program, &concrete.sum_arguments)
+    lower_concrete(
+        &concrete.program,
+        &concrete.sum_arguments,
+        &concrete.function_arguments,
+    )
 }
 
 fn lower_concrete(
     program: &ast::Program,
     sum_arguments: &[(ast::Type, Span)],
+    function_arguments: &[(ast::Type, Span)],
 ) -> Result<Program, Vec<Diagnostic>> {
     if program.structs.len().saturating_add(program.enums.len()) > 1024 {
         return Err(vec![error(
@@ -74,6 +79,17 @@ fn lower_concrete(
     if let Err(ds) = enums::collect(&program.enums, &declarations, &mut nominals) {
         errors.extend(ds);
         return Err(errors);
+    }
+    for (argument, span) in function_arguments {
+        // Unit and borrowed values are not in the source type-argument grammar.
+        // result_type is the private call ABI's closed owned-value check; unlike
+        // a payload slot, this domain includes independently validated sums.
+        if calls::result_type(argument, &nominals).is_none() {
+            return Err(vec![error(
+                *span,
+                "generic function argument has unsupported owned ABI layout",
+            )]);
+        }
     }
     for f in &program.functions {
         if !names.insert(&f.name) {

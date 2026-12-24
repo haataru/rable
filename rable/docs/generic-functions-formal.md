@@ -29,7 +29,7 @@ Lean's `Type` permits polymorphic function definitions. The model's
 specific mathematical implementations. Their proofs quantify over arbitrary
 Lean types. **This does not make a Rable generic function universally
 verified.** Rable's design verifies each used concrete instantiated function
-with its actual scalar types and contracts.
+with its actual types and contracts.
 
 The separate `Shape n` model has explicit integer-width/Boolean labels,
 parameters indexed by `Fin n`, and mathematical box/product structure.
@@ -74,7 +74,8 @@ actual native process exit) for positive cases.
 | `swap_product.rb` | `Pair<i16,bool>` becomes `Pair<bool,i16>`, preserving the values in opposite fields and yielding 7. |
 | `box_result.rb` | Generic function returns a concrete box by value; direct field projection yields 42. |
 | `false_instance.rb` | Concrete i16 instance refutes its postcondition, with a replayed counterexample (the model has a fixed witness; the solver may choose another). |
-| `unsupported_instance.rb` | An aggregate type argument is outside the permitted scalar domain and must be rejected before admission. |
+| `owned_instance.rb` | A closed `Box<i64>` specialization returns the owned record; projecting the field yields 1. This is a concrete frontend/ABI regression, not an additional Lean theorem. |
+| `unsupported_instance.rb` | A borrowed phantom type argument must be rejected before admission. |
 | `recursive_instance.rb` | Recursive instantiation/call cycles must be rejected. |
 
 The full script passed after merging the working generic MIR frontend

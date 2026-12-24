@@ -1411,6 +1411,7 @@ fn object_build_rejects_nonclosed_or_unmarked_entry() {
 #[test]
 fn explicit_generic_function_instances_match_native_model() {
     for (name, expected, bits) in [
+        ("owned_values", 32, "0x0000000000000020"),
         ("identity", 249, "0xfffffffffffffff9"),
         ("generic_records", 42, "0x000000000000002a"),
         ("nested_calls", 255, "0x000000000000ffff"),

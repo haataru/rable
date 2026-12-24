@@ -135,8 +135,8 @@ fn invalid_specialization_and_structural_uses_fail_closed() {
         "requires 1 explicit",
     );
     fail(
-        "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<[i8;1]>(1);}",
-        "concrete scalar integer or bool",
+        "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<&i8>(1);}",
+        "concrete bounded owned type",
     );
     fail(
         "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<i8>(true);}",
@@ -160,7 +160,7 @@ fn invalid_specialization_and_structural_uses_fail_closed() {
     );
     fail(
         "#[total] fn id<T>(x:T)->T{return x;} fn f<T>(x:T)->T{return id::<Unknown>(x);}",
-        "concrete scalar",
+        "unknown nominal type",
     );
     fail("fn f<T>(x:T)->T{return result;}", "postcondition");
     fail("fn f<T>(x:T)->T{return old(x);}", "postcondition");
@@ -205,4 +205,98 @@ fn function_instance_limit_and_generated_entry_boundary() {
     assert!(freestanding_entry(&p, "entry").is_ok());
     assert!(freestanding_entry(&p, "g").is_err());
     assert!(freestanding_entry(&p, "__rable_mono_fn_1_g_i8").is_err());
+}
+
+#[test]
+fn aggregate_instance_keys_are_nominal_ordered_and_deduplicated() {
+    let source = "
+        struct A{x:u8} struct B{x:u8} enum E{A,B}
+        #[total] fn marker<X,Y>()->i64{return 0;}
+        const CAP:u64=0;
+        fn main()->i64{
+            let a=marker::<A,B>(); let b=marker::<B,A>();
+            let c=marker::<A,[B;CAP]>(); let d=marker::<A,[B;0]>();
+            let e=marker::<A,[A;0]>(); let f=marker::<E,B>();
+            return 0;
+        }";
+    let p = lower_src(source).unwrap();
+    let main = &p.functions[0];
+    let targets: Vec<_> = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| {
+            if let Statement::Call { function, .. } = s {
+                Some(function.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(targets.len(), 6);
+    assert_eq!(targets[2], targets[3]);
+    assert_eq!(
+        targets
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        5
+    );
+    assert_eq!(p.functions.len(), 6);
+    let bytes = encode_program(&p).unwrap();
+    assert_eq!(decode_program(&bytes).unwrap(), p);
+    assert_eq!(bytes, encode_program(&lower_src(source).unwrap()).unwrap());
+}
+
+#[test]
+fn function_arguments_obey_the_ordinary_owned_abi_even_when_phantom() {
+    let marker = "struct R{n:i64} enum E{A,B} #[total] fn marker<T>()->u8{return 0;}";
+    for arg in ["&i64", "&mut [i64;2]", "[i64]", "[[i64;1];1]"] {
+        fail(
+            &format!("{marker} fn main()->u8{{return marker::<{arg}>();}}"),
+            "concrete bounded owned type",
+        );
+    }
+    for arg in ["[u8;17]", "[R;33]", "[E;0]"] {
+        fail(
+            &format!("{marker} fn main()->u8{{return marker::<{arg}>();}}"),
+            "unsupported owned ABI layout",
+        );
+    }
+    lower_src(&format!(
+        "{marker} fn main()->u8{{return marker::<[u8;16]>();}}"
+    ))
+    .unwrap();
+    fail(
+        "struct A{x:u8} struct B{x:u8} #[total] fn id<T>(v:T)->T{return v;}
+          #[total] fn sample()->B{return id::<A>(new B{x:1});}",
+        "expected",
+    );
+    // Monomorphic record templates still require scalar parameters (no panic
+    // or coercion when an owned function argument flows into such a position).
+    fail(
+        "struct B<U>{x:U} struct A{x:u8} #[total] fn wrap<T>(v:T)->B<T>{return new B<T>{x:v};}
+          fn main()->u8{let x=wrap::<A>(new A{x:1});return 0;}",
+        "generic record arguments",
+    );
+    fail(
+        "#[total] fn id<T>(v:T,other:T)->T{return v;}
+          #[total] fn sample(x:[u8;16])->[u8;16]{return id::<[u8;16]>(x,x);}",
+        "32 flattened ABI words",
+    );
+}
+
+#[test]
+fn aggregate_bound_can_be_forwarded_to_a_sum_but_not_nested_in_one() {
+    let wrap = "struct R{value:i64} enum Maybe<T>{None,Some(T)}
+                #[total] fn wrap<T>(x:T)->Maybe<T>{return Maybe::<T>::Some(x);}";
+    let p = lower_src(&format!(
+        "{wrap} #[total] fn sample()->Maybe<R>{{return wrap::<R>(new R{{value:42}});}}"
+    ))
+    .unwrap();
+    assert_eq!(p.functions[0].ret, p.functions[1].ret);
+    fail(
+        &format!("{wrap} fn main()->u8{{let x=wrap::<Maybe<R>>(Maybe::<R>::None);return 0;}}"),
+        "generic sum argument has invalid bounded owned layout",
+    );
 }

@@ -441,7 +441,7 @@ bash ../src/scripts/check-const-generic-buffer.sh target/debug/rable
 
 ### Explicit generic functions
 
-Generic function templates use 1–4 distinct scalar type parameters and are called with explicit type arguments:
+Generic function templates use 1–4 distinct type parameters and are called with explicit type arguments:
 
 ```rust
 #[verified]
@@ -458,7 +458,7 @@ fn main() -> i16 {
 }
 ```
 
-Templates can refer to their own bound type parameters in local declarations, record instances and further explicit generic calls. For example, a function can construct a `Box<T>` or return a `Pair<B,A>` from a `Pair<A,B>`. Type arguments must be fixed-width integers or bool, and must be supplied explicitly; there is no inference, overload resolution, traits or implicit numeric conversion. Recursion remains unsupported.
+Templates can refer to their own bound type parameters in local declarations, record instances and further explicit generic calls. For example, a function can construct a `Box<T>` or return a `Pair<B,A>` from a `Pair<A,B>`. Function type arguments can be fixed-width integers, bool, or a bounded owned value admitted by the private call ABI: a nominal record, enum/sum, a scalar array of length at most 16, or a one-dimensional array of records within the existing layout limits. Even a phantom argument must fit this domain. References, slices, nested arrays and heap handles are not type arguments. For example, `pass::<[u8; 2]>([3, 5])` and `pass::<Box<u8>>(box_value)` are distinct specializations. A record template like `Box<T>` still requires its own scalar arguments. Calls must supply all type arguments explicitly; there is no inference, overload resolution, traits or implicit numeric conversion. Recursion remains unsupported.
 
 The compiler first validates template names and structural type references, including unused declarations. It then expands each reachable concrete instance and checks that concrete function's types, ownership, contracts and termination through ordinary MIR verification. All concrete uses, including dead source branches, are processed. A generic declaration is **not** a universal proof: an otherwise structurally valid but unused body is not checked for every possible type, and one admitted specialization does not establish a different specialization. For example, an arithmetic function may be legal for `i64` but ill-typed for `bool`, while a bounded arithmetic operation can overflow at `i8` and succeed at `i64`.
 

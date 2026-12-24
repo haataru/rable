@@ -77,7 +77,8 @@ positive mixed_identity 7
 positive nested_identity 9
 positive swap_product 7
 positive box_result 42
+positive owned_instance 1
 negative false_instance 'refuted' 'ensures' 'counterexample'
 negative unsupported_instance 'scalar|unsupported.*(type|argument)|generic.*argument'
 negative recursive_instance 'recursive|recursion|cycle'
-echo "Independent generic-function check passed: 17 Lean theorems, four validated Rable cases, one refutation and two semantic rejections."
+echo "Independent generic-function check passed: 17 Lean theorems, five validated Rable cases, one refutation and two semantic rejections."
