@@ -95,6 +95,20 @@ its contracts and checks), rather than generating or importing a proof.
 The bounded artifact cannot grant native admission. See the [artifact
 identity and JSON interface](docs/canonical-mir-cli.md).
 
+## Portable independently replayed linear proofs
+
+```sh
+target/debug/rable generate-portable examples/linear/affine.rb -o out/affine.rprf
+target/debug/rable check-portable examples/linear/affine.rb out/affine.rprf --json
+target/debug/rable build-portable examples/linear/affine.rb out/affine.rprf -o out/affine
+```
+
+The supported linear proof profile records exact canonical typed MIR and
+complete SAT/UNSAT query evidence. Checking and building independently
+replay the original source-derived obligations without a solver fallback;
+unlike the identity-only MIR artifact, successful replay creates a fresh
+private proof admission. See the [portable evidence format and boundaries](docs/portable-proof-envelope.md).
+
 ## Verification diagnostics
 
 ```sh

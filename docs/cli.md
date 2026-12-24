@@ -29,6 +29,25 @@ artifact-to-native build or portable proof replay is provided. See
 [canonical artifact identity](canonical-mir-cli.md) for precise exit codes,
 framing and machine-readable fields.
 
+## Portable independently replayed linear proofs
+
+```sh
+rable generate-portable examples/linear/affine.rb -o out/affine.rprf
+rable check-portable examples/linear/affine.rb out/affine.rprf --json
+rable build-portable examples/linear/affine.rb out/affine.rprf -o out/affine
+```
+
+Generation may use a solver for evidence discovery, then independently replays
+the evidence before publishing. Imported checks and builds regenerate the
+actual source-derived MIR and query sequence and independently check complete
+SAT witnesses and UNSAT contradiction certificates. There is no ordinary
+solver fallback. A successful replay issues a fresh private admission; a
+stored token is never deserialized. The binary envelope is bounded and
+canonical, outputs are no-clobber, and stale/altered/incomplete evidence fails
+closed. Check JSON reports `solver_used:false` and admission only on
+successful independent replay. See the [portable evidence envelope](portable-proof-envelope.md)
+for exact framing, exit codes and supported linear fragment.
+
 ## Replaying solver queries
 
 When investigating a verification decision, collect the *actual* SMT-LIB strings supplied to the solver:

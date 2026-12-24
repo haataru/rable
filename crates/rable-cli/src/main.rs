@@ -2,6 +2,7 @@
 //! reach native code generation; "unknown" is not a request to run unchecked.
 mod linear_file;
 mod mir_file;
+mod portable_commands;
 mod project;
 mod report_json;
 use rable_logic::{Verdict, VerifiedProgram};
@@ -19,6 +20,9 @@ const HELP: &str = "\
 Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable emit-mir FILE.rb -o OUTPUT.rmir
        rable check-mir FILE.rb ARTIFACT.rmir [--json]
+       rable generate-portable FILE.rb -o OUTPUT.rprf
+       rable check-portable FILE.rb ARTIFACT.rprf [--json]
+       rable build-portable FILE.rb ARTIFACT.rprf -o OUTPUT
        rable build FILE.rb [-o OUTPUT]
        rable build-object FILE.rb --entry NAME -o OUTPUT.o
        rable build-linear-object FILE.rb --entry NAME -o OUTPUT.o
@@ -36,6 +40,9 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
 emit-mir  Emit canonical typed MIR after source lowering (not proof admission).
 check-mir  Compare exact artifact bytes and typed values with fresh source; not a proof check.
+generate-portable  Generate and independently replay complete supported linear proof evidence.
+check-portable  Independently replay actual source obligations and evidence; no solver.
+build-portable  Build from the independently replayed source admission; no solver fallback.
 build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
         Never overwrites an existing output.
 build-object  Emit verified freestanding x86-64 ELF relocatable object.
@@ -87,6 +94,15 @@ enum Action {
     CheckMir {
         artifact: PathBuf,
         json: bool,
+    },
+    GeneratePortable(PathBuf),
+    CheckPortable {
+        artifact: PathBuf,
+        json: bool,
+    },
+    BuildPortable {
+        artifact: PathBuf,
+        output: PathBuf,
     },
     Build(PathBuf),
     BuildObject {
@@ -219,6 +235,41 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
             _ => return Err(HELP.into()),
         };
         Action::CheckMir { artifact, json }
+    } else if cmd == "generate-portable" {
+        if args.next().is_none_or(|arg| arg != "-o") {
+            return Err("generate-portable requires -o OUTPUT.rprf".into());
+        }
+        let output = PathBuf::from(args.next().ok_or("missing output after -o")?);
+        if output.to_string_lossy().starts_with('-')
+            || output.extension().is_none_or(|ext| ext != "rprf")
+        {
+            return Err("portable output must be an explicit .rprf file path".into());
+        }
+        Action::GeneratePortable(output)
+    } else if cmd == "check-portable" || cmd == "build-portable" {
+        let artifact = PathBuf::from(args.next().ok_or("missing ARTIFACT.rprf")?);
+        if artifact.to_string_lossy().starts_with('-')
+            || artifact.extension().is_none_or(|ext| ext != "rprf")
+        {
+            return Err("portable proof must be an explicit .rprf file path".into());
+        }
+        if cmd == "check-portable" {
+            let json = match args.next() {
+                None => false,
+                Some(arg) if arg == "--json" => true,
+                _ => return Err(HELP.into()),
+            };
+            Action::CheckPortable { artifact, json }
+        } else {
+            if args.next().is_none_or(|arg| arg != "-o") {
+                return Err("build-portable requires -o OUTPUT".into());
+            }
+            let output = PathBuf::from(args.next().ok_or("missing output after -o")?);
+            if output.to_string_lossy().starts_with('-') {
+                return Err("portable build requires an explicit output file path".into());
+            }
+            Action::BuildPortable { artifact, output }
+        }
     } else if cmd == "certify-linear" {
         let certificates = match args.next() {
             None => None,
@@ -567,6 +618,11 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
         Action::EmitMir(out) => mir_file::emit(path, &out),
         Action::CheckMir { artifact, json } => mir_file::check(path, &artifact, json),
+        Action::GeneratePortable(out) => portable_commands::generate(path, &out),
+        Action::CheckPortable { artifact, json } => portable_commands::check(path, &artifact, json),
+        Action::BuildPortable { artifact, output } => {
+            portable_commands::build(path, &artifact, &output)
+        }
         Action::Prove => prove(path),
         Action::ProveModule => prove_module(path),
         Action::CertifyLinear { certificates } => {

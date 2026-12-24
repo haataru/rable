@@ -1,9 +1,9 @@
 # Portable proof envelope, version 1 (structural format)
 
 This envelope is an untrusted evidence container, not a proof admission
-token. The future replay command must freshly lower the actual source,
-compare exact canonical MIR, regenerate the original obligation sequence,
-and independently check every item of evidence. A successful binary
+token. The independent replay command freshly lowers the actual source,
+compares exact canonical MIR, regenerates the original obligation sequence,
+and independently checks every item of evidence. A successful binary
 decode alone demonstrates only framing and canonical ordering.
 
 ## Binary layout
@@ -76,6 +76,45 @@ not a crash-durability guarantee.
 This format's pure tests check canonical roundtrip, exact byte changes,
 all truncations, malformed tags/UTF-8/order/value/row evidence, aggregate
 budgets and bounded/no-clobber publication. They do not prove any supplied
-SMT formula. Artifact checking/build commands require the subsequent logic
-replay interface; until that is integrated the envelope is deliberately
-only a codec.
+SMT formula. The codec is deliberately distinct from the logic replay API.
+
+## CLI generation, independent replay and build
+
+```sh
+rable generate-portable examples/linear/affine.rb -o out/affine.rprf
+rable check-portable examples/linear/affine.rb out/affine.rprf --json
+rable build-portable examples/linear/affine.rb out/affine.rprf -o out/affine
+```
+
+Generation may ask Z3 for candidate evidence. Before publication the driver
+independently replays the generated evidence; failed or unsupported requests
+cannot emit a proof artifact. Imported check and build paths do **not** call
+the ordinary solver verifier: they load the bounded envelope, freshly lower
+source, invoke the independent replay API and use only its returned private
+admission witness. A build additionally checks the ordinary native entry
+boundary and never overwrites an existing output.
+
+The actual replay checks exact source-derived canonical MIR bytes and
+regenerates the full query sequence. SAT assignments must be complete and
+satisfy the actual query; UNSAT certificates independently contradict every
+normalized branch. Changed labels, query text, witness/row data, missing or
+extra evidence and stale source are rejected. There is no ordinary solver
+fallback or direct executable build from decoded proof bytes. The logic
+crate has a dedicated regression test that forbids any solver call during
+replay; the CLI calls only that replay API for `check-portable` and
+`build-portable`.
+
+The check JSON schema (version 1) contains `source`, `artifact`,
+`solver_used:false`, `status:verified|error`, `admitted`, total `queries`,
+`sat_witnesses`, `unsat_certificates` and `stage`/`message`. The latter
+are null on success; counts are null on failure. The success status applies
+only after independent traversal and evidence checking, unlike identity-only
+`check-mir`. Exit code 0 means independently replayed proof, 1 means
+rejected/inconclusive proof or I/O error, and 2 means invalid invocation.
+
+The replay profile is the supported independent linear fragment, not general
+SMT, bitvectors, unrestricted Rable or full AnTT. Native lowering and target
+machine correctness remain separate trusted components. The artifact is not a
+cryptographic signature, and deterministic envelope encoding does not imply
+a solver must choose the same satisfying assignment on separate generation
+runs.
