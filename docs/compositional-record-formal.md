@@ -70,8 +70,8 @@ budget violations; and a refuted nested-field postcondition with a
 concrete field-labelled input witness. The syntax crate successfully
 parses all 18 source files before semantic admission.
 
-The thirty Lean theorems and all paired syntax fixtures currently
-pass. The closed-entry C harness passes strict C11 syntax checks.
-Integrated verification, native execution and object linking remain
-pending implementation and integration of the compositional layout
-feature.
+The full integrated check passes: thirty Lean theorems, three native
+full-return validations, one hosted closed-entry object and twelve
+rejections. An additional independent regression exercises an exact
+32-word mixed nested-record and shared/exclusive-slice ABI and rejects
+the 33-word variant.

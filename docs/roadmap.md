@@ -11,6 +11,7 @@ Rable is an original Rust implementation inspired by the public architectural co
 - Dynamic shared and exclusive scalar slice helper parameters with a bounded exact pointer/length ABI, independent relative-bound and extent checking, and precise mutation frames. Modular page-buffer initialization and full-capacity boundary cases execute natively.
 - Explicit local multi-file modules, visible imports and generic binder hygiene, deterministic symbols and file-local diagnostics.
 - Explicit scalar generic sums and standard Option/Result library examples with typed failure branches, checked contracts and distinct nominal instantiation identities.
+- Bounded compositional owned records with exact nominal identities, recursive field projections and flattened private ABI.
 - Checked external scalar freestanding ABI with actual hosted C/assembly full-word arguments, separate status/value return convention, canonical validation and unchanged closed-entry mode.
 - Independent Lean 4 model and original theorem cross-checks (formal artifacts are separate from implementation proofs).
 - Explicit dependent Pi/Sigma/Nat/transport proof kernel and sequential named modules; independent linear arithmetic certificates on actual UNSAT scripts, with a stricter native build mode.
