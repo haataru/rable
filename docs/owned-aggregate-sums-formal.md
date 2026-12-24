@@ -57,13 +57,4 @@ aggregate sums, ABI or layout overflow, immutable match binding, unsupported
 generic aggregate payload and a false postcondition with active fields in
 its concrete counterexample.
 
-The original complete multi-module record/array response program verifies,
-but the base backend rejects `validate` with
-`main: missing or invalid proof for check #4`. Two preserved minimal legal
-programs (`unreachable_match.rb`, `unreachable_scalar_guard.rb`) also
-verify and expose the same preexisting boundary issue at check #0. These
-are normal unreachable source branches containing ordinary checked accesses.
-The full runner intentionally requires native correctness on them and stays
-red pending a backend repair; no proof token is manufactured to avoid the
-check. After repair, all six positive programs must validate and the ten
-negative programs must remain rejected.
+The original multi-module record/array response program exposed a backend rejection of a legitimate verified program (missing proof for a check in an unreachable match arm). The preserved minimal scalar and aggregate cases reproduced this. The repair tracks exact proven-unreachable CFG blocks separately from individual check evidence during successful verifier traversal, including portable replay. Native code emits a trap ahead of all effects in such blocks, never grants absent check proofs, and continues structural validation. A missing proof in a visited block still rejects emission. The full runner now passes all six native/reference fixtures and rejects all ten negative cases. This is a checked local compiler regression, not a universal proof of native equivalence.
