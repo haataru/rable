@@ -693,6 +693,17 @@ fn validate_nominals<'a>(
                     }
                     self.expr(f, base, depth + 1, math)?;
                 }
+                ValueEq(left, right) => {
+                    if !math
+                        || e.ty != Ty::Bool
+                        || left.ty != right.ty
+                        || !left.ty.proof_value_equality()
+                    {
+                        return Err("owned value equality requires exact same admitted type in a specification".into());
+                    }
+                    self.expr(f, left, depth + 1, math)?;
+                    self.expr(f, right, depth + 1, math)?;
+                }
                 Binary(op, a, b) => {
                     use rable_mir::BinOp as B;
                     if matches!(op, B::BitAnd | B::BitOr | B::BitXor)

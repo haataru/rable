@@ -338,7 +338,11 @@ impl Builder<'_> {
                     .or_else(|| self.hint(a))
                     .or_else(|| self.hint(b))
                     .unwrap_or(Ty::I64);
-                if !(numeric(&operand)
+                let ghost_equality = mode != Mode::Runtime
+                    && matches!(op, BinOp::Eq | BinOp::Ne)
+                    && operand.proof_value_equality();
+                if !(ghost_equality
+                    || numeric(&operand)
                     || (matches!(operand, Ty::Bool | Ty::Enum { .. })
                         || operand
                             .sum_layout()
@@ -357,7 +361,17 @@ impl Builder<'_> {
                     l
                 };
                 let r = self.expr(b, Some(&operand), mode)?;
-                if !arithmetic {
+                if ghost_equality {
+                    let equality = Expr {
+                        ty: Ty::Bool,
+                        kind: ExprKind::ValueEq(Box::new(l), Box::new(r)),
+                    };
+                    if *op == BinOp::Ne {
+                        unary(UnOp::Not, equality, Ty::Bool)
+                    } else {
+                        equality
+                    }
+                } else if !arithmetic {
                     binary(*op, l, r, Ty::Bool)
                 } else if matches!(op, BinOp::Div | BinOp::Rem) {
                     if mode != Mode::Runtime {

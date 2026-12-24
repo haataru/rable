@@ -671,6 +671,12 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     }
                     roots.extend([a.as_ref(), b.as_ref()]);
                 }
+                ExprKind::ValueEq(..) => {
+                    return Err(
+                        "owned value equality is proof-only; native admission is not implemented"
+                            .into(),
+                    );
+                }
                 ExprKind::Binary(_, a, b) if record_or_array(&a.ty) || record_or_array(&b.ty) => {
                     return Err("native whole-record operators are not supported".into());
                 }
@@ -1203,5 +1209,26 @@ pub fn emit_bulk_stream_loop_elf(
     {
         let _ = (verified, output);
         Err("bulk-stream-loop native emission requires a Linux x86-64 host".into())
+    }
+}
+
+#[cfg(test)]
+mod ghost_value_equality_tests {
+    use super::*;
+
+    #[test]
+    fn nominal_native_validation_refuses_ghost_value_equality() {
+        let source = "struct Cell{v:u8} #[total] fn same(a:Cell)->Cell ensures{result==old(a)}{return a;} fn main()->u8{return 0;}";
+        let program = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let names = program
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.as_str(), i))
+            .collect();
+        assert_eq!(
+            validate_nominals(&program, &names).unwrap_err(),
+            "owned value equality is proof-only; native admission is not implemented"
+        );
     }
 }

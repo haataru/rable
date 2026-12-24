@@ -49,6 +49,17 @@ pub enum Ty {
 pub const MAX_SHARED_SLICE_LEN: usize = 64;
 
 impl Ty {
+    /// Domain of the ghost-only structural equality extension. Layouts
+    /// remain those already admitted for closed initialized owned values;
+    /// this is neither runtime equality nor a new ABI permission.
+    pub fn proof_value_equality(&self) -> bool {
+        match self {
+            Self::Record { .. } => self.record_layout().is_some(),
+            Self::Array(..) => self.owned_record_array_layout().is_some(),
+            _ => false,
+        }
+    }
+
     /// Element shape of an admissible read-only dynamic slice reference.
     pub fn shared_slice(&self) -> Option<&Ty> {
         let (element, mutable) = self.borrowed_slice()?;
@@ -139,6 +150,9 @@ pub enum ExprKind {
     Result,
     Old(LocalId),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// Specification-only exact equality of closed initialized owned records
+    /// or record arrays. Both operands must have the same nominal type.
+    ValueEq(Box<Expr>, Box<Expr>),
     Unary(UnOp, Box<Expr>),
     Cast(Box<Expr>),
     Record(Vec<Expr>),

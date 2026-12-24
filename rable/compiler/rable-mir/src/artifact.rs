@@ -5,7 +5,7 @@ use crate::*;
 use std::fmt;
 
 const MAGIC: &[u8; 8] = b"RABLEMIR";
-pub const ARTIFACT_VERSION: u16 = 3;
+pub const ARTIFACT_VERSION: u16 = 4;
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ARTIFACT_NODES: usize = 200_000;
 pub const MAX_ARTIFACT_DEPTH: usize = 128;
@@ -360,6 +360,11 @@ impl Writer {
                 self.usize(*parent)?;
                 self.expr(start, d)?;
                 self.expr(len, d)
+            }
+            ExprKind::ValueEq(a, b) => {
+                self.tag(26)?;
+                self.expr(a, d)?;
+                self.expr(b, d)
             }
             ExprKind::Deref(x) => {
                 self.tag(21)?;
@@ -780,6 +785,7 @@ impl<'a> Reader<'a> {
                 start: self.boxed_expr(d)?,
                 len: self.boxed_expr(d)?,
             },
+            26 => ExprKind::ValueEq(self.boxed_expr(d)?, self.boxed_expr(d)?),
             _ => {
                 return Err(error(
                     at,

@@ -295,6 +295,69 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
         _ => Ok(format!("(= {} {})", a.atom()?, b.atom()?)),
     }
 }
+/// Compare the exact closed value tree, not flattened words or hidden
+/// identity. Operand evaluation has already produced all definedness
+/// guards. Charge each recursive node to the existing translation budget.
+fn owned_value_eq(a: &Term, b: &Term, ty: &Ty, budget: &std::cell::Cell<usize>) -> Res<String> {
+    budget.set(
+        budget
+            .get()
+            .checked_sub(1)
+            .ok_or("expression translation work limit")?,
+    );
+    if &a.ty != ty || &b.ty != ty {
+        return Err("owned value equality type mismatch".into());
+    }
+    let expression = match ty {
+        t if crate::calls::scalar(t) => {
+            a.atom()?;
+            b.atom()?;
+            scalar_eq(a, b)?
+        }
+        Ty::Record { .. } => {
+            let fields = crate::calls::record_fields(ty).ok_or("invalid owned equality record")?;
+            let aa = a.record()?;
+            let bb = b.record()?;
+            if aa.len() != fields.len() || bb.len() != fields.len() {
+                return Err("owned equality record shape mismatch".into());
+            }
+            let mut eqs = Vec::new();
+            for ((x, y), (_, field)) in aa.iter().zip(bb).zip(fields) {
+                eqs.push(owned_value_eq(x, y, field, budget)?);
+            }
+            bounded_value_eq_conjunction(&eqs)?
+        }
+        Ty::Array(elem, n) => {
+            let aa = a.array()?;
+            let bb = b.array()?;
+            if aa.len() != *n || bb.len() != *n || *n > MAX_CELLS {
+                return Err("owned equality array shape mismatch".into());
+            }
+            let mut eqs = Vec::new();
+            for (x, y) in aa.iter().zip(bb) {
+                eqs.push(owned_value_eq(x, y, elem, budget)?);
+            }
+            bounded_value_eq_conjunction(&eqs)?
+        }
+        _ => return Err("unsupported owned equality leaf type".into()),
+    };
+    if expression.len() > MAX_TERM {
+        return Err("symbolic expression size limit".into());
+    }
+    Ok(expression)
+}
+
+fn bounded_value_eq_conjunction(eqs: &[String]) -> Res<String> {
+    let bytes = eqs
+        .iter()
+        .try_fold(7usize, |n, e| n.checked_add(e.len() + 1))
+        .ok_or("symbolic expression size limit")?;
+    if bytes > MAX_TERM {
+        return Err("symbolic expression size limit".into());
+    }
+    Ok(conjunction(eqs))
+}
+
 pub(super) fn choose(cond: &str, a: &Term, b: &Term) -> Res<Term> {
     if a.ty != b.ty {
         return Err("ite type mismatch".into());
@@ -1201,6 +1264,21 @@ impl Eval<'_> {
                         Term::a(a.ty, s)
                     }
                 }
+            }
+            E::ValueEq(left, right) => {
+                if mode != Mode::Math
+                    || e.ty != Ty::Bool
+                    || left.ty != right.ty
+                    || !left.ty.proof_value_equality()
+                {
+                    return Err(
+                        "owned value equality requires exact same admitted type in a specification"
+                            .into(),
+                    );
+                }
+                let a = sub(left, g)?;
+                let b = sub(right, g)?;
+                Term::a(Ty::Bool, owned_value_eq(&a, &b, &left.ty, budget)?)
             }
             E::Quantifier {
                 universal,

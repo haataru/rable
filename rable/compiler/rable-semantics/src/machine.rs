@@ -301,6 +301,43 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
         _ => false,
     }
 }
+// Independent comparison of the two complete evaluated value trees.
+// The domain is already checked by the expression boundary. No access
+// to inactive payloads or backing storage is implied by equality.
+fn owned_value_eq(a: &Data, b: &Data, ty: &Ty, fuel: &mut u64) -> Result<bool> {
+    *fuel = fuel.checked_sub(1).ok_or(Stop::Limit)?;
+    match (a, b, ty) {
+        (Data::Int(x), Data::Int(y), t) if numeric(t) => Ok(x == y),
+        (Data::Bool(x), Data::Bool(y), Ty::Bool) => Ok(x == y),
+        (
+            Data::Record { ty: ta, fields: a },
+            Data::Record { ty: tb, fields: b },
+            Ty::Record { .. },
+        ) if ta == ty && tb == ty => {
+            let (_, fields) = record_fields(ty)
+                .ok_or_else(|| Stop::Trap("invalid ghost equality record layout".into()))?;
+            if a.len() != fields.len() || b.len() != fields.len() {
+                return trap("ghost equality record shape mismatch");
+            }
+            let mut same = true;
+            for ((x, y), (_, field)) in a.iter().zip(b).zip(fields) {
+                same &= owned_value_eq(x, y, field, fuel)?;
+            }
+            Ok(same)
+        }
+        (Data::Array(a), Data::Array(b), Ty::Array(elem, n))
+            if valid_owned_array(ty) && a.len() == *n && b.len() == *n =>
+        {
+            let mut same = true;
+            for (x, y) in a.iter().zip(b) {
+                same &= owned_value_eq(x, y, elem, fuel)?;
+            }
+            Ok(same)
+        }
+        _ => trap("ghost equality value shape/type mismatch"),
+    }
+}
+
 impl Data {
     fn int(self) -> Result<BigInt> {
         match self {
@@ -1177,6 +1214,20 @@ impl Frame<'_, '_> {
                     _ => return trap("unary operand type mismatch"),
                 }
             }
+            E::ValueEq(x, y) => {
+                if mode != Mode::Spec
+                    || e.ty != Ty::Bool
+                    || x.ty != y.ty
+                    || !x.ty.proof_value_equality()
+                {
+                    return trap(
+                        "owned value equality requires exact same admitted type in a specification",
+                    );
+                }
+                let left = self.eval(x, mode)?;
+                let right = self.eval(y, mode)?;
+                Data::Bool(owned_value_eq(&left, &right, &x.ty, self.fuel)?)
+            }
             E::Binary(op, x, y) => {
                 let left = self.eval(x, mode)?;
                 match op {
@@ -1875,7 +1926,7 @@ fn validate_suspended_parents(
                 pending.extend([start.as_ref(), len.as_ref()]);
                 Some(*parent)
             }
-            E::Binary(_, a, b) | E::Index(a, b) => {
+            E::Binary(_, a, b) | E::Index(a, b) | E::ValueEq(a, b) => {
                 pending.extend([a.as_ref(), b.as_ref()]);
                 None
             }
@@ -2396,6 +2447,19 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                     [base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]
                         .map(|e| (e, mode, RefContext::Ordinary)),
                 );
+            }
+            E::ValueEq(a, b) => {
+                if mode != Mode::Spec
+                    || expr.ty != Ty::Bool
+                    || a.ty != b.ty
+                    || !a.ty.proof_value_equality()
+                {
+                    return trap(
+                        "owned value equality requires exact same admitted type in a specification",
+                    );
+                }
+                work.push((a.as_ref(), mode, RefContext::Ordinary));
+                work.push((b.as_ref(), mode, RefContext::Ordinary));
             }
             E::Binary(op, a, b) => {
                 if matches!(op, B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr) {

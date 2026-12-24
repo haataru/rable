@@ -170,6 +170,7 @@ fn all_variants() -> Program {
                 len: boxed(15),
             },
         ),
+        expr(Ty::Bool, ExprKind::ValueEq(boxed(14), boxed(15))),
         expr(Ty::I64, ExprKind::Deref(boxed(16))),
         expr(
             Ty::Bool,
@@ -338,11 +339,11 @@ fn all_variants() -> Program {
 fn golden_header_and_minimal_program_byte_order() {
     let empty = roundtrip(&Program::default());
     let mut expected = b"RABLEMIR".to_vec();
-    expected.extend_from_slice(&3u16.to_le_bytes());
+    expected.extend_from_slice(&4u16.to_le_bytes());
     expected.extend_from_slice(&0u64.to_le_bytes());
     assert_eq!(empty, expected);
     let bytes = roundtrip(&minimal());
-    assert_eq!(&bytes[..10], b"RABLEMIR\x03\x00");
+    assert_eq!(&bytes[..10], b"RABLEMIR\x04\x00");
     assert_eq!(&bytes[10..18], &1u64.to_le_bytes());
     assert_eq!(&bytes[18..26], &1u64.to_le_bytes());
     assert_eq!(bytes[26], b'f');
@@ -436,7 +437,7 @@ fn malformed_header_tags_utf8_truncation_and_trailing_bytes_are_structured() {
             kind: EncodingErrorKind::UnsupportedVersion(1)
         }
     );
-    for version in [2, 4] {
+    for version in [2, 3, 5] {
         let mut bytes = orig.clone();
         bytes[8] = version;
         assert_eq!(

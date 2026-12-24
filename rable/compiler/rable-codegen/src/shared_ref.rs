@@ -225,7 +225,7 @@ fn reject_suspended(
                 stack.extend([start.as_ref(), len.as_ref()]);
                 Some(*local)
             }
-            E::Binary(_, a, b) | E::Index(a, b) => {
+            E::Binary(_, a, b) | E::Index(a, b) | E::ValueEq(a, b) => {
                 stack.extend([a.as_ref(), b.as_ref()]);
                 None
             }
@@ -406,6 +406,11 @@ fn validate_node<'a>(
     }
     let mut child = |x: &'a Expr| roots.push((x, Use::Value, spec));
     match &e.kind {
+        E::ValueEq(..) => {
+            return Err(
+                "owned value equality is proof-only; native admission is not implemented".into(),
+            );
+        }
         E::Borrow { .. }
         | E::BorrowSlice { .. }
         | E::BorrowSharedSubslice { .. }

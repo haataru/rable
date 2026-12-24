@@ -1,4 +1,4 @@
-# Canonical MIR artifact, version 3
+# Canonical MIR artifact, version 4
 
 This is a structural interchange representation for an ordered MIR
 `Program`. It contains no proof token, signature, implicit external
@@ -10,7 +10,7 @@ invalid IDs, malformed types, false contracts, or dishonest attributes.
 ## Primitive framing
 
 * Header: eight ASCII bytes `RABLEMIR`, then unsigned 16-bit version
-  (little endian, currently 3). Versions 1 and 2 are explicitly rejected; recompile source.
+  (little endian, currently 4). Versions 1, 2 and 3 are explicitly rejected; recompile source.
 * Every ID, vector/string length, field/variant index, array length, and
   byte-span endpoint is unsigned 64-bit little endian. Conversion to/from
   host `usize` is checked.
@@ -31,7 +31,7 @@ Each local encodes name, type, mutable flag. Each basic block encodes
 statement vector, terminator, invariant expression vector, optional
 decreases expression.
 
-## Version 2 explicit tags
+## Version 4 explicit tags
 
 Tags are fixed by this table, not by Rust enum memory layout. A type is its
 tag followed by its fields in the listed order.
@@ -80,6 +80,7 @@ and the following fields:
 | 23 | Fits | target type, value expr |
 | 24 | BorrowSharedSubslice | shared parent parameter local ID, relative start expr, len expr |
 | 25 | BorrowExclusiveSubslice | exclusive parent parameter local ID, relative start expr, len expr |
+| 26 | ValueEq (specification only) | left expr, right expr |
 
 Binary operator tags, consecutively from 0 through 17:
 `Add Sub Mul Div Rem Eq Ne Lt Le Gt Ge And Or BitAnd BitOr BitXor Shl Shr`.
