@@ -110,7 +110,10 @@ fn malformed_direct_nominal_trees_fail_closed() {
         rec("Bad-Name", vec![("x", Ty::I8)]),
         rec("BadField", vec![("bad-field", Ty::I8)]),
         rec("Unit", vec![("x", Ty::Unit)]),
-        rec("ArrayField", vec![("x", Ty::Array(Box::new(Ty::I8), 1))]),
+        rec(
+            "ArrayField",
+            vec![("x", Ty::Array(Box::new(Ty::Array(Box::new(Ty::I8), 1)), 1))],
+        ),
         rec(
             "RefField",
             vec![(
@@ -277,7 +280,7 @@ fn unused_invalid_declaration_graphs_and_unsupported_shapes_rejected() {
         ("struct A{x:Missing}", "unknown nominal type"),
         ("struct A{x:i8,x:bool}", "duplicate record field"),
         ("struct A{x:i8} struct A{x:u8}", "conflicting record name"),
-        ("struct A{x:[i8;1]}", "record fields"),
+        ("struct A{x:[[i8;1];1]}", "record fields"),
         ("struct A{x:&i8}", "record fields"),
         ("struct A{x:()}", "record fields"),
         ("enum E{A} struct R{e:E}", "record fields"),

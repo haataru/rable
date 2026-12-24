@@ -185,6 +185,13 @@ pub enum Place {
         local: LocalId,
         path: Vec<usize>,
     },
+    /// A statically checked owned scalar-array field and a checked relative
+    /// dynamic index. The path never contains an index or a dereference.
+    FieldIndex {
+        local: LocalId,
+        path: Vec<usize>,
+        index: Expr,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckKind {
@@ -257,5 +264,6 @@ pub use modules::{ModuleUnit, resolve_modules};
 
 mod record_layout;
 pub use record_layout::{
-    MAX_RECORD_DEPTH, MAX_RECORD_FIELDS, MAX_RECORD_WORDS, RecordFieldLayout, RecordLayout,
+    MAX_RECORD_ARRAY_ELEMENTS, MAX_RECORD_DEPTH, MAX_RECORD_FIELDS, MAX_RECORD_WORDS,
+    RecordFieldLayout, RecordLayout,
 };

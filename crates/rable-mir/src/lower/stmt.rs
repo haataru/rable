@@ -40,7 +40,7 @@ impl Builder<'_> {
     }
     /// Field places are direct paths rooted in an existing mutable owned
     /// local; never evaluate arbitrary dereferences or computed bases.
-    fn write_field(&mut self, target: &ast::Expr, value: &ast::Expr) -> R<()> {
+    fn field_target(&self, target: &ast::Expr) -> R<(LocalId, Vec<usize>, Ty)> {
         let span = target.span;
         let mut names = Vec::new();
         let mut root = target;
@@ -94,7 +94,10 @@ impl Builder<'_> {
         let (_, expected) = root_ty
             .record_field_path(&path)
             .ok_or_else(|| error(span, "invalid record field assignment path"))?;
-        let expected = expected.clone();
+        Ok((id, path, expected.clone()))
+    }
+    fn write_field(&mut self, target: &ast::Expr, value: &ast::Expr) -> R<()> {
+        let (id, path, expected) = self.field_target(target)?;
         let rhs = self.expr(value, Some(&expected), Mode::Runtime)?;
         // Materialize the exact scalar or full subrecord before writing any
         // destination words. Overlapping copies within the same root are
@@ -102,6 +105,40 @@ impl Builder<'_> {
         let rhs = self.materialize(rhs);
         self.emit(Statement::Assign {
             place: Place::Field { local: id, path },
+            value: rhs,
+        });
+        Ok(())
+    }
+    fn write_field_index(
+        &mut self,
+        base: &ast::Expr,
+        index: &ast::Expr,
+        value: &ast::Expr,
+        span: Span,
+    ) -> R<()> {
+        let (id, path, ty) = self.field_target(base)?;
+        let Ty::Array(elem, n) = ty else {
+            return Err(error(
+                base.span,
+                "indexed field assignment requires a scalar array field",
+            ));
+        };
+        // Finish evaluation of the RHS before any effectful index. The
+        // destination path is static and the index is relative to that exact
+        // field, not to the total record's flattened backing.
+        let rhs = self.expr(value, Some(&elem), Mode::Runtime)?;
+        let rhs = self.materialize(rhs);
+        let i = self.expr(index, None, Mode::Runtime)?;
+        if !index_type(&i.ty) {
+            return Err(error(index.span, "array index must be i64 or u64"));
+        }
+        self.bounds(&i, n, span)?;
+        self.emit(Statement::Assign {
+            place: Place::FieldIndex {
+                local: id,
+                path,
+                index: i,
+            },
             value: rhs,
         });
         Ok(())
@@ -149,6 +186,9 @@ impl Builder<'_> {
                     });
                 }
                 A::Index(base, index) => {
+                    if matches!(base.kind, A::Field(..)) {
+                        return self.write_field_index(base, index, value, target.span);
+                    }
                     if let Some(slice) = self.slice_of(base) {
                         return self.slice_write(slice, index, value, target.span);
                     }
