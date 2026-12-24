@@ -398,3 +398,105 @@ impl Buffer {
 pub unsafe extern "C" fn rable_buffer_utf8_valid(handle: u64) -> i64 {
     unsafe { with_state(|s| s.find(handle).map_or(-1, |b| b.utf8_valid())) }
 }
+
+// The separate stream opt-in performs bounded ordinary Linux I/O on the
+// runtime's private storage. No source-level native admission exists yet.
+#[cfg(rable_buffer_stream)]
+const IO_ERROR: i64 = -10;
+#[cfg(rable_buffer_stream)]
+const IO_PROTOCOL: i64 = -11;
+
+#[cfg(rable_buffer_stream)]
+unsafe fn stdin_read(data: *mut u8, count: u64) -> i64 {
+    let result: i64;
+    // SAFETY: caller provides a private writable spare range of count bytes.
+    // The syscall is fixed read(0, data, count); memory clobber retained.
+    unsafe {
+        asm!("syscall",
+            inlateout("rax") 0_i64 => result,
+            in("rdi") 0_u64,
+            in("rsi") data,
+            in("rdx") count,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}
+
+#[cfg(rable_buffer_stream)]
+unsafe fn stdout_write(data: *const u8, count: u64) -> i64 {
+    let result: i64;
+    // SAFETY: caller provides a private initialized range of count bytes.
+    // The syscall is fixed write(1, data, count); memory clobber retained.
+    unsafe {
+        asm!("syscall",
+            inlateout("rax") 1_i64 => result,
+            in("rdi") 1_u64,
+            in("rsi") data,
+            in("rdx") count,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack),
+        );
+    }
+    result
+}
+
+#[cfg(rable_buffer_stream)]
+fn transfer_result(result: i64, requested: u64) -> i64 {
+    if result < 0 {
+        IO_ERROR
+    } else if result as u64 > requested {
+        // Linux's count contract is trusted; a contradictory return is
+        // not an ordinary I/O error that an admitted source may handle.
+        IO_PROTOCOL
+    } else {
+        result
+    }
+}
+
+#[cfg(rable_buffer_stream)]
+impl Buffer {
+    fn read_stdin(&mut self, requested: u64) -> i64 {
+        // Difference is nonnegative by the live buffer invariant.
+        if requested > self.capacity - self.len {
+            return FULL;
+        }
+        if requested == 0 {
+            return 0;
+        }
+        // SAFETY: requested > 0 proves nonempty mapping. The range starts
+        // exactly at len and ends no later than capacity; existing prefix
+        // cannot be touched by this kernel operation.
+        let result = unsafe { stdin_read(self.data.add(self.len as usize), requested) };
+        let actual = transfer_result(result, requested);
+        if actual > 0 {
+            // Publish initializedness only for the positive byte count
+            // returned by Linux; len + actual <= capacity <= CAPACITY_MAX.
+            self.len = self.len.wrapping_add(actual as u64);
+        }
+        actual
+    }
+
+    fn write_stdout(&self, start: u64, requested: u64) -> i64 {
+        if start > self.len || requested > self.len - start {
+            return UNINITIALIZED;
+        }
+        if requested == 0 {
+            return 0;
+        }
+        // SAFETY: start + requested lies in the initialized prefix,
+        // requested > 0 guarantees a non-null mapping. The fixed syscall
+        // reads that range; no owner or buffer metadata is mutated.
+        let result = unsafe { stdout_write(self.data.add(start as usize), requested) };
+        transfer_result(result, requested)
+    }
+}
+
+#[cfg(rable_buffer_stream)]
+entry!(rable_buffer_read_stdin(requested) => |b| b.read_stdin(requested));
+
+#[cfg(rable_buffer_stream)]
+entry!(rable_buffer_write_stdout(start, requested) => |b| b.write_stdout(start, requested));
