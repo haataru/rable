@@ -1,5 +1,5 @@
 //! Admission of the closed acyclic byte-buffer CFG profile. Enumerates all
-//! modeled allocator responses, not just one test execution. Does not
+//! modeled allocator and bounded stdio responses, not just one execution. Does not
 //! establish native-runtime refinement or admit the existing general MIR.
 use crate::vec_contract::MAX_CAPACITY;
 use rable_mir::byte_buffer::{self, BufferFunction, Exit, LocalType, Op, Operand};
@@ -12,6 +12,7 @@ const MAX_OPS: usize = 4096;
 const MAX_PATH_STEPS: usize = 65_536;
 const MAX_STATES: usize = 8192;
 const MAX_RETURNS: usize = 256;
+const EXTRA_READ_OUTCOMES: usize = 257;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ByteBufferError {
@@ -59,7 +60,7 @@ impl VerifiedByteBuffer {
     pub fn allowed_returns(&self) -> &[Option<Operand>] {
         &self.allowed_returns
     }
-    /// Distinct ordinary results found across all modeled allocation outcomes.
+    /// Distinct ordinary results found across all modeled allocation and I/O outcomes.
     pub fn observed_returns(&self) -> &[Option<Operand>] {
         &self.observed_returns
     }
@@ -128,6 +129,8 @@ struct Path {
     op: usize,
     locals: Vec<Option<Operand>>,
     buffer: Option<Buffer>,
+    read_used: bool,
+    write_used: bool,
 }
 
 impl Path {
@@ -183,13 +186,63 @@ impl Path {
         self.buffer.as_mut().filter(|b| b.owner == owner).ok_or(e)
     }
 
-    /// Take one normal operation, returning a distinct second state only
-    /// when a positive legal reservation has both modeled outcomes.
+    /// Take one normal operation and return each other modeled ordinary
+    /// outcome. Check the remaining branch budget before cloning states.
     /// Drop's abnormal host failure cannot return; only its ordinary
     /// consuming successor is explored here.
-    fn apply(&mut self, op: &Op) -> Result<Option<Self>, ByteBufferError> {
+    fn apply(&mut self, op: &Op, extra_budget: usize) -> Result<Vec<Self>, ByteBufferError> {
         match *op {
             Op::Assign { dest, value } => self.write(dest, self.value(value)?)?,
+            Op::Eq { dest, left, right } => {
+                let left = self.value(left)?;
+                let right = self.value(right)?;
+                if literal_type(left) != literal_type(right) || literal_type(left).is_none() {
+                    return Err(self.invalid());
+                }
+                self.write(dest, Operand::Bool(left == right))?;
+            }
+            Op::ReadStdinByte { byte, status } => {
+                // Initial profile: at most one read and one write request per
+                // execution path. These caps cover failed requests too.
+                if self.read_used || extra_budget < EXTRA_READ_OUTCOMES {
+                    return Err(ByteBufferError::ResourceLimit);
+                }
+                if byte == status {
+                    return Err(self.invalid());
+                }
+                self.byte(Operand::Local(byte))?;
+                self.read_used = true;
+                let mut outcomes = Vec::with_capacity(EXTRA_READ_OUTCOMES);
+                for value in 1..=u8::MAX {
+                    let mut outcome = self.clone();
+                    outcome.write(byte, Operand::U8(value))?;
+                    outcome.write(status, Operand::U8(0))?;
+                    outcomes.push(outcome);
+                }
+                // EOF and error each replace the by-reference byte with zero.
+                for code in [1, 2] {
+                    let mut outcome = self.clone();
+                    outcome.write(byte, Operand::U8(0))?;
+                    outcome.write(status, Operand::U8(code))?;
+                    outcomes.push(outcome);
+                }
+                self.write(byte, Operand::U8(0))?;
+                self.write(status, Operand::U8(0))?;
+                return Ok(outcomes);
+            }
+            Op::WriteStdoutByte { byte, success } => {
+                if self.write_used || extra_budget == 0 {
+                    return Err(ByteBufferError::ResourceLimit);
+                }
+                self.byte(byte)?;
+                self.write_used = true;
+                let mut failed = self.clone();
+                failed.write(success, Operand::Bool(false))?;
+                self.write(success, Operand::Bool(true))?;
+                // No output-equivalence proof: status is modeled exactly,
+                // external observations are deliberately not authenticated.
+                return Ok(vec![failed]);
+            }
             Op::Empty { owner } => {
                 if self.buffer.is_some() {
                     return Err(self.invalid());
@@ -214,11 +267,14 @@ impl Path {
                 } else {
                     // Failure preserves the entire buffer, contents and
                     // unrelated scalars; only the result destination changes.
+                    if extra_budget == 0 {
+                        return Err(ByteBufferError::ResourceLimit);
+                    }
                     let mut denied = self.clone();
                     denied.write(success, Operand::Bool(false))?;
                     self.buffer_mut(owner)?.capacity = target;
                     self.write(success, Operand::Bool(true))?;
-                    return Ok(Some(denied));
+                    return Ok(vec![denied]);
                 }
             }
             Op::Push {
@@ -257,7 +313,7 @@ impl Path {
                 self.buffer = None;
             }
         }
-        Ok(None)
+        Ok(Vec::new())
     }
 }
 
@@ -269,6 +325,8 @@ impl Path {
 ///
 /// The abstract allocator may deny *each* otherwise legal positive grow.
 /// Both outcomes are explored; scalar branches then follow their exact value.
+/// A bounded stdin read has 256 byte and two non-success outcomes; a bounded
+/// stdout write has two outcomes. No output-equivalence theorem is implied.
 /// Normal-return cleanup is mandatory. Host/process faults and unexpected
 /// mapping-release failures may abort and are outside the ordinary-return
 /// theorem; this token does not establish a totality guarantee.
@@ -304,7 +362,11 @@ pub fn verify_byte_buffer(
     {
         return Err(InvalidAllowedReturns);
     }
-    byte_buffer::check(function).map_err(Structural)?;
+    byte_buffer::check(function).map_err(|diagnostic| match diagnostic.issue {
+        byte_buffer::Issue::IoOperationCount => ResourceLimit,
+        byte_buffer::Issue::IoCycle => Cycle,
+        _ => Structural(diagnostic),
+    })?;
     if !acyclic(function) {
         return Err(Cycle);
     }
@@ -314,6 +376,8 @@ pub fn verify_byte_buffer(
         op: 0,
         locals: vec![None; function.locals.len()],
         buffer: None,
+        read_used: false,
+        write_used: false,
     }];
     let mut states = 1usize;
     let mut steps = 0usize;
@@ -326,15 +390,12 @@ pub fn verify_byte_buffer(
             steps += 1;
             let block = &function.blocks[path.block];
             if let Some(op) = block.ops.get(path.op) {
-                let second = path.apply(op)?;
+                let other = path.apply(op, MAX_STATES - states)?;
                 path.op += 1;
-                if let Some(mut denied) = second {
-                    if states >= MAX_STATES {
-                        return Err(ResourceLimit);
-                    }
-                    states += 1;
-                    denied.op = path.op;
-                    pending.push(denied);
+                states += other.len();
+                for mut outcome in other {
+                    outcome.op = path.op;
+                    pending.push(outcome);
                 }
                 continue;
             }
