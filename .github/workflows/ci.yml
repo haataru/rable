@@ -107,6 +107,8 @@ jobs:
           target/debug/rable validate examples/workspace-command/main.rb
       - name: Validate native mixed workspace command
         run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-workspace-command.sh target/debug/rable
+      - name: Validate four-owner source isolation and partial allocation failure
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-four-owner-source.sh target/debug/rable
       - name: Validate consuming owner binding
         run: target/debug/rable validate compiler/rable-mir/tests/fixtures/byte-buffer/moved-owner.rb
       - name: Validate standalone Linux byte I/O runtime
