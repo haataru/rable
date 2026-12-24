@@ -11,7 +11,7 @@ encoding at entry.
 | Function | Contract |
 | --- | --- |
 | `decimal_octet(&[u8]) -> Result<u8,u8>` | Accept one to three ASCII digits, including leading zeroes, with decimal value at most 255. Zero bytes yield `EMPTY`; four or more yield `TOO_LONG` even if nondigits are present. For admitted lengths, a nondigit yields `NOT_DIGIT` before overflow is considered; an all-digit value above 255 yields `OVERFLOW`. Only a successful result contains the value. No trimming, signs, or Unicode digits. |
-| `utf8_width_at(&[u8], i: u64) -> u64` | Decode the first scalar beginning **at** byte offset `i`. Yield its width (1–4) or 0 for an invalid start, invalid continuation, missing tail, or out-of-range offset. Overlong encodings, surrogates and scalars above U+10FFFF are rejected; embedded NUL, BOM and noncharacters are legal. Bytes before the offset are not inspected. |
+| `utf8_width_at(&[u8], i: u64) -> u64` | Decode the first scalar beginning **at** byte offset `i`. Yield its width (1-4) or 0 for an invalid start, invalid continuation, missing tail, or out-of-range offset. Overlong encodings, surrogates and scalars above U+10FFFF are rejected; embedded NUL, BOM and noncharacters are legal. Bytes before the offset are not inspected. |
 | `utf8_valid_up_to(&[u8]) -> u64` | Scan scalar boundaries. Returns the first invalid **sequence start**, not the index of the offending continuation, or the input length when well-formed. A truncated final sequence is invalid. No normalization, grapheme counting or lossy replacement. |
 
 Rable checks the decimal success values and exact error conditions for every
@@ -33,3 +33,41 @@ checked scalar ABI. Python and the system C linker are test tools only.
 
 The [owned collection and file API proposal](../docs/stdlib-owned-api.md)
 describes planned behavior; it is not implemented by these borrowed APIs.
+
+
+
+## Unsigned 64-bit decimal
+
+Copy [wide_decimal.rb](wide_decimal.rb) alongside the earlier modules and
+declare `mod wide_decimal;`. The [maximum-value client](wide_example.rb)
+demonstrates source-level composition; it returns all 64 bits set.
+
+- `parse_u64(&[u8]) -> Result<u64,u8>` parses one to twenty ASCII digits,
+  including leading zeroes, with no signs or whitespace. The error codes
+  and priority are identical to the octet parser except for the wider
+  length/range. A 21-byte field is too long even if all zeroes.
+- `format_u64(u64) -> FormattedDecimal` returns exactly twenty ASCII digits,
+  left-padded with zeroes, plus five base-10000 limbs witnessing the value.
+  It does not allocate or produce a variable-length string. Trimming leading
+  zeroes (while preserving one digit for zero) is a caller choice.
+- For a caller that needs the exact arithmetic relation in its own proof,
+  `normalize` proves right alignment with ASCII-zero padding,
+  `decode_parts` proves the exact four-digit value of each limb or rejects
+  any nondigit, and `combine` proves that success is equivalent to the
+  weighted limb sum fitting in u64, with exactly that returned value.
+  `format_u64` proves the reverse relation using its limb witness, and
+  `roundtrip(x)` proves that decoding and combining those formatted digits
+  returns x for every u64 (including the maximum). The convenience parser
+  directly promises exact empty, length and nondigit errors, absence of
+  overflow below twenty digits, and the admitted error domain. Its single
+  postcondition is not a full twenty-digit polynomial; use the compositional
+  contracts when that relationship matters to a caller.
+
+Run `bash src/scripts/check-stdlib-wide-decimal.sh` (optionally with the CLI's
+absolute path first) for the concrete ELF/MIR/native maximum-value example,
+the refuted maximum-plus-one case, and independent Python-u64 decimal
+comparisons against native scalar-object entry points. Tests exercise every
+substitution byte at each position of the maximum input, decimal powers,
+leading zeroes, malformed and oversize inputs, and deterministic random
+u64 values. The test linker and Python are observation tools, not runtime
+dependencies of the source library.
