@@ -5,6 +5,11 @@ work on borrowed bytes; they neither allocate nor reserve storage. The
 [memory/effect RFC](core-stdlib-rfc.md) is the prerequisite for the following
 public API. Spellings here describe contracts, not new accepted syntax.
 
+For the narrower staged interprocedural byte-owner library, see
+[compositional owned stdlib design](compositional-owned-stdlib-design.md).
+That design distinguishes the explicit proof-bound Vec<u8> API from these
+longer-term generic and text proposals.
+
 ## Ownership first
 
 An owned vector contains a logical allocation identity (or the empty
