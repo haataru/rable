@@ -251,7 +251,9 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
         return reason == "unreachable executed";
     }
     if why.ends_with(" store bounds") {
-        return reason == "index out of bounds" || reason == "index out of range";
+        return reason == "index out of bounds"
+            || reason == "index out of range"
+            || reason == "record array field index out of bounds";
     }
     false
 }

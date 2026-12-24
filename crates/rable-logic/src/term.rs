@@ -205,6 +205,28 @@ fn select_at(a: &Term, index: &str) -> Res<Term> {
     }
     value.checked(elem)
 }
+/// Read an exact owned nested field by declaration indices; independently
+/// validate the current symbolic tree's shape along the bounded path.
+pub(super) fn record_field_at<'a>(root: &'a Term, path: &[usize]) -> Res<&'a Term> {
+    let (_, terminal) = root
+        .ty
+        .record_field_path(path)
+        .ok_or("invalid record field read path")?;
+    let mut value = root;
+    for &index in path {
+        let fields =
+            crate::calls::record_fields(&value.ty).ok_or("invalid record field read shape")?;
+        let cells = value.record()?;
+        if fields.len() != cells.len() || fields.iter().zip(cells).any(|((_, ty), v)| ty != &v.ty) {
+            return Err("record field read value shape mismatch".into());
+        }
+        value = cells.get(index).ok_or("invalid record field read index")?;
+    }
+    if &value.ty != terminal {
+        return Err("record field read terminal mismatch".into());
+    }
+    Ok(value)
+}
 /// Replace one exact owned nominal field path. The path consists of
 /// declaration indices, not flattened ABI offsets. The shared layout
 /// helper establishes its bounded shape and terminal type; the recursive
