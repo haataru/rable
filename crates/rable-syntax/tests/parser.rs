@@ -1624,3 +1624,168 @@ fn entry_eligibility_is_not_a_source_grammar_restriction() {
         ExprKind::Binary(BinOp::Eq, _, _)
     ));
 }
+
+#[test]
+fn explicit_generic_call_types_arguments_and_spans() {
+    let source =
+        "#[total] fn identity<T>(x:T)->T {return x;} fn f(x:i16)->i16 {return identity::<i16>(x);}";
+    let program = parse(source).unwrap();
+    let generic = &program.functions[0];
+    assert_eq!(generic.generics, ["T"]);
+    assert_eq!(generic.params[0].ty, Type::Named("T".into(), vec![]));
+    assert_eq!(generic.ret, Type::Named("T".into(), vec![]));
+    let StmtKind::Return(Some(e)) = &program.functions[1].body[0].kind else {
+        panic!("expected return")
+    };
+    let ExprKind::GenericCall {
+        name,
+        type_args,
+        args,
+    } = &e.kind
+    else {
+        panic!("expected explicit generic call")
+    };
+    assert_eq!(name, "identity");
+    assert_eq!(type_args, &[Type::I16]);
+    assert_eq!(args[0].kind, ExprKind::Var("x".into()));
+    assert_eq!(&source[e.span.start..e.span.end], "identity::<i16>(x)");
+    assert_eq!(&source[args[0].span.start..args[0].span.end], "x");
+}
+
+#[test]
+fn generic_calls_preserve_bound_type_parameters_and_argument_order() {
+    let source = "struct Box<T>{value:T} #[total] fn make<T>(x:T)->Box<T> {return new Box<T> {value:identity::<T>(x)};} #[total] fn swap<A,B>(x:A,y:B)->Pair<B,A> {return make_pair::<B,A>(y,x);}";
+    let p = parse(source).unwrap();
+    let StmtKind::Return(Some(value)) = &p.functions[0].body[0].kind else {
+        panic!("expected return")
+    };
+    let ExprKind::Record {
+        type_args, fields, ..
+    } = &value.kind
+    else {
+        panic!("expected constructor")
+    };
+    assert_eq!(type_args, &[Type::Named("T".into(), vec![])]);
+    assert!(
+        matches!(&fields[0].1.kind,ExprKind::GenericCall{name,type_args,args}
+            if name=="identity" && type_args==&[Type::Named("T".into(),vec![])] && args[0].kind==ExprKind::Var("x".into()))
+    );
+    let StmtKind::Return(Some(value)) = &p.functions[1].body[0].kind else {
+        panic!("expected return")
+    };
+    let ExprKind::GenericCall {
+        type_args, args, ..
+    } = &value.kind
+    else {
+        panic!("expected generic call")
+    };
+    assert_eq!(
+        type_args,
+        &[
+            Type::Named("B".into(), vec![]),
+            Type::Named("A".into(), vec![])
+        ]
+    );
+    assert_eq!(
+        args.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
+        [ExprKind::Var("y".into()), ExprKind::Var("x".into())]
+    );
+}
+
+#[test]
+fn generic_call_atom_composes_with_postfix_precedence_and_existing_paths() {
+    let e = ret("make::<i16,bool>(1,true).field + identity::<i16>(4) * 2");
+    let ExprKind::Binary(BinOp::Add, left, right) = e.kind else {
+        panic!()
+    };
+    let ExprKind::Field(base, name) = left.kind else {
+        panic!()
+    };
+    assert_eq!(name, "field");
+    assert!(
+        matches!(base.kind,ExprKind::GenericCall{name,type_args,args} if name=="make" && type_args==[Type::I16,Type::Bool] && args.len()==2)
+    );
+    assert!(
+        matches!(right.kind,ExprKind::Binary(BinOp::Mul,call,_) if matches!(&call.kind,ExprKind::GenericCall{name,..} if name=="identity"))
+    );
+    assert!(matches!(ret("pkg::helper(1)").kind,ExprKind::Call(name,_) if name=="pkg::helper"));
+    assert!(matches!(ret("Enum::Some(1)").kind,ExprKind::Call(name,_) if name=="Enum::Some"));
+    assert!(
+        matches!(ret("Enum::None").kind,ExprKind::EnumVariant{name,variant} if name=="Enum" && variant=="None")
+    );
+    assert!(matches!(ret("identity(1)").kind,ExprKind::Call(name,_) if name=="identity"));
+    assert!(
+        matches!(ret("empty::<u8,>()").kind,ExprKind::GenericCall{name,type_args,args} if name=="empty" && type_args==[Type::U8] && args.is_empty())
+    );
+}
+
+#[test]
+fn generic_arguments_parse_types_without_implying_semantic_admission() {
+    let e = ret("f::<Box<i64>,&[u8;2],()>(1)");
+    let ExprKind::GenericCall { type_args, .. } = e.kind else {
+        panic!()
+    };
+    assert_eq!(
+        type_args,
+        vec![
+            Type::Named("Box".into(), vec![Type::I64]),
+            Type::Ref {
+                mutable: false,
+                inner: Box::new(Type::Array(Box::new(Type::U8), 2))
+            },
+            Type::Unit,
+        ]
+    );
+    // Nested/aggregate args, unknown type names, generic call contract use and
+    // missing/inapplicable args are semantic errors, never inferred at parsing.
+    let p =
+        parse("fn f()->i64 ensures {identity::<Unknown>(result)==result} {return identity(0);}")
+            .unwrap();
+    assert!(
+        matches!(&p.functions[0].ensures[0].kind,ExprKind::Binary(BinOp::Eq,left,_) if matches!(&left.kind,ExprKind::GenericCall{type_args,..} if type_args==&[Type::Named("Unknown".into(),vec![])]))
+    );
+    assert!(
+        matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Call(n,_),..})) if n=="identity")
+    );
+}
+
+#[test]
+fn malformed_generic_calls_fail_at_the_offending_token() {
+    for (text, token, message) in [
+        ("f::<>(0)", ">", "empty type argument list"),
+        ("f::<,i8>(0)", ",", "expected an identifier"),
+        ("f::<i8,,bool>(0)", ",", "expected an identifier"),
+        ("f::<i8 bool>(0)", "bool", "expected `,`"),
+        ("f::<i8(0)", "(", "expected `,`"),
+        ("f::<i8>> (0)", ">", "expected `(`"),
+        ("f::<i8>0", "0", "expected `(`"),
+        ("f::<i8>::g(0)", "::", "expected `(`"),
+        (
+            "pkg::f::<i8>(0)",
+            "<",
+            "generic call requires a direct function name",
+        ),
+        ("f::(0)", "(", "expected an identifier"),
+        ("f<i8>(0)", "i8", "expected an expression"),
+        ("f::<i8>(0,,1)", ",", "expected an expression"),
+    ] {
+        let source = format!("fn f() {{return {text};}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+}
+
+#[test]
+fn generated_nominal_prefix_is_rejected_in_generic_function_calls_and_types() {
+    let name = "__rable_mono_fn_8_identity_i16";
+    for source in [
+        format!("fn f() {{return {name}::<i16>(1);}}"),
+        format!("fn f() {{return identity::<{name}>(1);}}"),
+        format!("fn f<{name}>(x:i16) {{return;}}"),
+    ] {
+        let error = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[error.span.start..error.span.end], name);
+        assert!(error.message.contains("reserved for generated types"));
+    }
+}

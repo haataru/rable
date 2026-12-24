@@ -47,6 +47,7 @@ prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
 postfix       = atom, { "[", expr, "]" | ".", field-ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
+              | ident, "::", "<", nonempty-list(type), ">", "(", list(expr), ")"
               | ident, "::", ident
               | "is_variant", "(", expr, ",", ident, "::", ident, ")"
               | "payload", "(", expr, ",", ident, "::", ident, ",", nat, ")"
@@ -122,8 +123,17 @@ list(X)          = [nonempty-list(X)] ;
   remain unsupported. There is no method dispatch, first-class callable
   value, external call, or call in a pure specification.
   Qualified paths (such as `Vec::at(a, i)`) parse but are not resolved as
-  callable namespace members. Call signatures, preconditions, termination,
-  and expression evaluation order are checked downstream, not by syntax.
+  callable namespace members. A generic function is called explicitly,
+  e.g. `identity::<i16>(x)` after `fn identity<T>(x: T) -> T`. The
+  `::<...>` is required for a generic call, the type argument list is nonempty,
+  and the call AST preserves ordered type arguments separately from ordinary
+  value arguments. Within a generic template the type arguments may name
+  its own bound scalar type parameters. Qualified namespace calls and enum
+  constructors retain their original syntax; generic calls name a direct
+  function. There is no implicit type inference or overload resolution;
+  actual scalar type-argument domains, arity, instantiation, signatures,
+  preconditions, termination and expression evaluation order are checked
+  downstream, not by syntax.
 - Nominal value records use `struct Point { x: i32, y: i32 }`,
   `let p: Point = new Point { y: 2, x: 1 };`, and `p.x`.
   The `new` keyword explicitly introduces a constructor; an ordinary
@@ -145,7 +155,7 @@ list(X)          = [nonempty-list(X)] ;
   accepts only concrete fixed-width integers and bool. Template fields may
   be scalar types or bound type parameters, without nested aggregates.
   Nested, empty or invalid records, unsupported field types, field assignment,
-  generic functions/enums, and function-level decreases remain rejected
+  generic enums and function-level decreases remain rejected
   downstream.
 - Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
   written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.

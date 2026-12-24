@@ -314,3 +314,22 @@ function still blocks the entire module, even if the native target would
 emit only the chosen entry's reachable helper graph. The relocatable object
 does not by itself establish stack setup, interrupt safety, OS integration,
 or bootability.
+
+### Explicit generic function instances
+
+As with scalar generic records, a generic function template is not a
+universally quantified proof term or a theorem available for other
+instantiations. The frontend emits concrete functions with deterministic
+distinct names, fully substituted parameters, return types, contracts
+and callee names. Ordinary MIR verification checks each instantiated
+function independently, with its own exact scalar widths and nominal
+aggregate types, and admits callers only after their actual concrete
+callee contracts have been established. A good integer instantiation
+cannot confer admission on a failing different width or Boolean
+instantiation. The whole program is rejected if any emitted instance
+cannot be admitted; traces and concrete counterexamples may identify
+the generated instance name. Uninstantiated templates have no executable
+MIR and provide no theorem or proof capability. They are subject to
+frontend structural validation, not universal operation correctness.
+Independent linear certification likewise checks actual queries generated
+for concrete admitted instances, not a generic proof claim.

@@ -2517,3 +2517,307 @@ fn freestanding_metadata_validation_rejects_unexpected_exports_and_undefined_imp
     wrong[18] = 3;
     assert!(freestanding::validate(&wrong).is_err());
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_scalar_identity_instances_preserve_canonical_native_results() {
+    // All three concrete instantiations are used in each module; the signed,
+    // unsigned and Bool result types should never share an instance identity.
+    let templates = "
+        #[total] fn identity<T>(x:T)->T ensures{result==old(x)} {return x;}
+        #[total] fn relay<T>(x:T)->T ensures{result==x} {return identity::<T>(x);}
+    ";
+    for (ret, contract, value, bits) in [
+        ("i8", "result==-128", "a", (-128i64) as u64),
+        ("u64", "result==18446744073709551615", "b", u64::MAX),
+        ("bool", "result", "c", 1),
+    ] {
+        let source = format!(
+            "
+            {templates}
+            fn main()->{ret} ensures{{{contract}}} {{
+              let a:i8=relay::<i8>(-128);
+              let b:u64=relay::<u64>(18446744073709551615);
+              let c:bool=relay::<bool>(true);
+              return {value};
+            }}
+        "
+        );
+        let p = rable_mir::lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+        let names = p
+            .functions
+            .iter()
+            .filter(|f| f.name.starts_with("__rable_mono_fn_"))
+            .map(|f| f.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            names.len(),
+            6,
+            "identity and relay, each at three concrete types"
+        );
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main");
+        emit_elf(&sealed, &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model).unwrap();
+        assert_eq!(model.exit_arg, bits);
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&file).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_swap_and_nested_calls_preserve_aggregate_copy() {
+    let source = "
+        struct Box<T> { value:T }
+        struct Pair<A,B> { left:A, right:B }
+        #[total] fn make<T>(x:T)->Box<T> ensures{result.value==x}
+        {return new Box<T> {value:x};}
+        #[total] fn swap<A,B>(p:Pair<A,B>)->Pair<B,A>
+          ensures{result.left==old(p).right && result.right==old(p).left}
+        {return new Pair<B,A> {right:p.left, left:p.right};}
+        #[total] fn swap_again<A,B>(p:Pair<A,B>)->Pair<A,B>
+          ensures{result.left==p.left && result.right==p.right}
+        {return swap::<B,A>(swap::<A,B>(p));}
+        fn main()->u64 ensures{result==18446744073709551615} {
+          let a:Box<i8> = make::<i8>(-128);
+          let b:Box<u64> = make::<u64>(18446744073709551615);
+          let mut pair:Pair<i8,u64> = new Pair<i8,u64> { left:a.value, right:b.value };
+          let flipped:Pair<u64,i8> = swap::<i8,u64>(pair);
+          let original:Pair<i8,u64> = swap_again::<i8,u64>(pair);
+          pair = new Pair<i8,u64> {left:1,right:0};
+          if flipped.right==-128 && original.left==-128 && pair.right==0 {
+            return flipped.left;
+          }
+          return 0;
+        }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_specialization_uses_exact_32_word_aggregate_result_abi() {
+    let fields = (0..16)
+        .map(|i| format!("f{i}:T"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let wide = (0..16)
+        .map(|i| format!("f{i}:{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let array = (0..15)
+        .map(|i| {
+            if i == 14 {
+                u64::MAX.to_string()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(
+        "
+        struct Wide<T>{{{fields}}}
+        struct Box<T>{{value:T}}
+        #[total] fn last<T>(a:Wide<T>, b:[T;15])->Box<T>
+          ensures{{result.value==b[14]}}
+        {{return new Box<T>{{value:b[14]}};}}
+        fn main()->u64 ensures{{result==18446744073709551615}} {{
+            let a:Wide<u64> = new Wide<u64>{{{wide}}};
+            let b:[u64;15]=[{array}];
+            return last::<u64>(a,b).value;
+        }}
+    "
+    );
+    let p = rable_mir::lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+    let last = p
+        .functions
+        .iter()
+        .find(|f| f.name.starts_with("__rable_mono_fn_"))
+        .unwrap();
+    assert_eq!(signature_words(last).unwrap(), 32);
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
+}
+
+#[test]
+fn generic_wrong_instances_never_get_an_admitted_native_program() {
+    for source in [
+        "
+        struct Phantom<T> { fixed:i64 }
+        #[total] fn read<T>(a:Phantom<T>)->i64 {return a.fixed;}
+        fn main()->i64 {let a:Phantom<i8> = new Phantom<i8>{fixed:1}; return read::<u8>(a);}
+        ",
+        "
+        #[total] fn identity<T>(x:T)->T {return x;}
+        fn main()->i64 {return identity::<i64>(true);}
+        ",
+        "
+        #[total] fn plus<T>(x:T)->T {return x+1;}
+        fn main()->i64 {let x:i64=plus::<i64>(1); let y:bool=plus::<bool>(true);return x;}
+        ",
+        "
+        struct Box<T>{value:T}
+        #[total] fn identity<T>(x:T)->T {return x;}
+        fn main()->i64 {let x:Box<i64> = new Box<i64>{value:1}; return identity::<Box<i64>>(x).value;}
+        ",
+        "
+        #[total] fn identity<T>(x:T)->T {return x;}
+        fn main()->i64 {return identity::<i64,bool>(1);}
+        ",
+    ] {
+        let ast=rable_syntax::parse(source).unwrap_or_else(|e|panic!("test expected to reach type admission: {source}: {e:?}"));
+        assert!(rable_mir::lower(&ast).is_err(),"unexpected concrete instance admission: {source}");
+    }
+
+    // A concrete instance name is still part of the call signature. Forged
+    // MIR with identical physical field layouts but different instantiation
+    // identity cannot cross the independent native graph boundary.
+    let a = record_ty("__rable_mono_7_Phantom_i8", &[("fixed", Ty::I64)]);
+    let b = record_ty("__rable_mono_7_Phantom_u8", &[("fixed", Ty::I64)]);
+    let mut helper = main_return(num(1));
+    helper.name = "__rable_mono_fn_4_read_i8".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "a".into(),
+        ty: a,
+        mutable: false,
+    }];
+    let mut main = main_return(local(0, Ty::I64));
+    main.locals = vec![decl(Ty::I64)];
+    main.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: helper.name.clone(),
+        args: vec![record(&b, vec![num(8)])],
+    }];
+    assert!(
+        graph(&Program {
+            functions: vec![main, helper]
+        })
+        .is_err()
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_private_instance_is_not_exported_by_freestanding_entry_selection() {
+    let source = "
+        #[verified] #[total] fn constant<T>()->T
+          ensures{result==cast::<T>(-301)} {return cast::<T>(-301);}
+        #[verified] #[total] fn selected()->i64 ensures{result==-301} {return constant::<i64>();}
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let private = p
+        .functions
+        .iter()
+        .find(|f| f.name.starts_with("__rable_mono_fn_"))
+        .unwrap()
+        .name
+        .clone();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("entry.o");
+    assert!(
+        emit_freestanding_object(&sealed, &private, &output).is_err(),
+        "generated instance is not an external entry"
+    );
+    assert!(!output.exists());
+    emit_freestanding_object(&sealed, "selected", &output).unwrap();
+    freestanding::validate(&fs::read(&output).unwrap()).unwrap();
+    let exports = Command::new("nm")
+        .args(["-g", "--defined-only"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(exports.status.success());
+    let exports = String::from_utf8_lossy(&exports.stdout);
+    assert_eq!(exports.lines().count(), 1, "{exports}");
+    assert!(exports.ends_with(" T rable_entry\n"));
+    let imports = Command::new("nm").arg("-u").arg(&output).output().unwrap();
+    assert!(imports.status.success() && imports.stdout.is_empty());
+
+    // A separately assembled hosted harness compares the scalar returned
+    // by the freestanding object; this is not part of object emission.
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}

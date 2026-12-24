@@ -67,6 +67,14 @@ infers source type parameters nor shares incompatible nominal instances.
 After elaboration they use the existing record local storage, flattened
 parameter words and private aggregate result ABI without special machine code.
 
+Concrete generic function instantiations likewise arrive as separately
+named, fully checked ordinary MIR functions. No universal generic theorem is
+assumed: each used scalar specialization has its own typed contracts and proof
+identities. The existing private helper ABI and selected reachability graph
+compile these functions without template-specific codegen. Compiler-generated
+instance names cannot be chosen as a freestanding export; a closed explicitly
+verified/total concrete source wrapper may call them.
+
 Payload-bearing nominal sums use a fixed aggregate layout: one canonical
 tag word and all variants' scalar payload slots in declaration order. Inactive
 slots are explicitly initialized to zero, including on whole sum replacement.
