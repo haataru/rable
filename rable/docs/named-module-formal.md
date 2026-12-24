@@ -3,7 +3,7 @@
 The named module surface is checked by elaborating names to explicit closed
 terms, then applying Rable's existing experimental dependent proof kernel.
 The independently authored Lean 4 model
-[`NamedModuleModel.lean`](../../src/formal/lean/NamedModuleModel.lean) provides an
+[`NamedModuleModel.lean`](../formal/lean/NamedModuleModel.lean) provides an
 additional statement-level comparison corpus. It uses no proof text from
 other verifying compilers, no Mathlib, and no new axioms or unfinished proofs.
 It is not a verified elaborator, an extraction from Rable, nor a proof that
@@ -11,11 +11,11 @@ its Rust kernel is sound.
 
 ## Reproduce
 
-Install Lean 4.19.0 (pinned in `../src/formal/lean/lean-toolchain`) and build the CLI:
+Install Lean 4.19.0 (pinned in `formal/lean/lean-toolchain`) and build the CLI:
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-modules.sh
+formal/lean/check-modules.sh
 ```
 
 Set `LEAN=/path/to/bin/lean` or `RABLE=/path/to/rable` to select explicitly

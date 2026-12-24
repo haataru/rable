@@ -59,7 +59,7 @@ rable validate examples/owned-queue/main.rb
 rable validate examples/owned-queue/field_index_order.rb
 rable validate examples/owned-queue/empty_field.rb
 rable build-scalar-object examples/owned-queue/main.rb --entry exercise -o out/queue.o
-bash ../src/scripts/check-owned-queue.sh target/debug/rable
+bash tests/integration/check-owned-queue.sh target/debug/rable
 ```
 
 The independent C harness calls only the documented scalar interface. It

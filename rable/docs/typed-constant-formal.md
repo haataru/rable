@@ -1,6 +1,6 @@
 # Independent typed constant evaluation model
 
-`../src/formal/lean/TypedConstantModel.lean` checks an original mathematical model
+`formal/lean/TypedConstantModel.lean` checks an original mathematical model
 against Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
 It defines declared integer widths and their exact mathematical bounds,
 typed scalar values, checked finite arithmetic, casts, guarded finite-word
@@ -39,7 +39,7 @@ remain the responsibility of the compiler; the model cap is a parameter.
 Run the independent proof checks:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-typed-constants.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-typed-constants.sh --lean-only
 ~~~
 
 The script requires all 44 theorem axiom reports, accepts only the standard
@@ -50,7 +50,7 @@ After integrating the Rust evaluator/resolver and all required features:
 
 ~~~sh
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-typed-constants.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-typed-constants.sh
 ~~~
 
 The second stage checks actual Rable verification, MIR execution, independent

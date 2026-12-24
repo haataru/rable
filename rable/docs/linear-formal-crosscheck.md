@@ -1,6 +1,6 @@
 # Formal cross-check of independent linear contradiction certificates
 
-The original [Lean model](../../src/formal/lean/LinearCertificateModel.lean)
+The original [Lean model](../formal/lean/LinearCertificateModel.lean)
 formalizes a narrow mathematical basis of the experimental Rable linear
 certificate layer. It does not import proof text from other verifying
 compilers, nor does it rely on Mathlib. The concrete script and independent
@@ -114,7 +114,7 @@ root:
 ```sh
 cargo build --locked -p rable-cli
 cargo test --locked -p rable-logic --test linear_audit
-../src/formal/lean/check-linear-certs.sh
+formal/lean/check-linear-certs.sh
 ```
 
 Select installed binaries with `LEAN=/path/to/bin/lean` and

@@ -17,7 +17,7 @@ dependencies and GNU binutils:
 
 ```sh
 cargo build --locked -p rable-cli
-bash ../src/scripts/check-freestanding.sh target/debug/rable
+bash tests/integration/check-freestanding.sh target/debug/rable
 cargo test --locked -p rable-semantics
 ```
 

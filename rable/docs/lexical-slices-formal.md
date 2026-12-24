@@ -1,6 +1,6 @@
 # Independent lexical slice mathematical cross-check
 
-[`../src/formal/lean/LexicalSliceModel.lean`](../../src/formal/lean/LexicalSliceModel.lean)
+[`formal/lean/LexicalSliceModel.lean`](../formal/lean/LexicalSliceModel.lean)
 defines original finite-array and half-open interval mathematics for the
 [lexical slice design](lexical-slices-design.md). It is independent of the
 Rust compiler, not extracted from Rable's MIR and not a proof of its
@@ -12,8 +12,8 @@ From the `rable/` Cargo workspace with the pinned official Lean 4.19.0 distribut
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-lexical-slices.sh --lean-only
-../src/formal/lean/check-lexical-slices.sh
+formal/lean/check-lexical-slices.sh --lean-only
+formal/lean/check-lexical-slices.sh
 ```
 
 Set `LEAN=/absolute/path/to/lean` and/or `RABLE=/absolute/path/to/rable`
@@ -48,7 +48,7 @@ basis or none at all.
 
 ## Paired source fixtures
 
-The [fixture directory](../../src/formal/lean/fixtures/lexical-slices/) contains
+The [fixture directory](../formal/lean/fixtures/lexical-slices/) contains
 three positive and two negative programs. Full validation is required on
 the integrated compiler revision.
 

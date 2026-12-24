@@ -53,7 +53,7 @@ Incomplete proofs, missing input slots and exhausted resource caps return
 unknown. Proving a conditional implication does not authenticate the
 source of its premises. No existing verifier limit was changed.
 
-The [independent Lean list model](../../src/formal/lean/FirstVecProfile.lean)
+The [independent Lean list model](../formal/lean/FirstVecProfile.lean)
 proves reserve preserves exact contents, failed reserve is the identity,
 reserve and push preserve the numeric invariant, push has the stated
 success/failure frame, and the previous initialized prefix remains readable.
@@ -64,5 +64,5 @@ From `rable/` run:
 
 ```sh
 cargo test --locked -p rable-logic --test vec_contract
-lean ../src/formal/lean/FirstVecProfile.lean
+lean formal/lean/FirstVecProfile.lean
 ```

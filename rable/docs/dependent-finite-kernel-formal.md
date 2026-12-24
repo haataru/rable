@@ -1,6 +1,6 @@
 # Independent finite dependent kernel examples
 
-`../src/formal/lean/FiniteKernelModel.lean` checks 22 original declarations
+`formal/lean/FiniteKernelModel.lean` checks 22 original declarations
 under Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
 All 22 report **no axiom dependencies**. Both Lean and Rable are asked
 to check independently written explicit definitions and proof terms; no SMT
@@ -27,9 +27,9 @@ and Empty has no introduction rule.
 Run:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-finite-kernel.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-finite-kernel.sh --lean-only
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-finite-kernel.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-finite-kernel.sh
 ~~~
 
 The script requires the exact axiom-free reports and actual accepted

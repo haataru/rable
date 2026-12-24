@@ -18,7 +18,7 @@ an operating system read or write may block.
 The verified return contract covers the modeled ordinary I/O outcomes.
 It is not a theorem about output bytes across arbitrary native
 environments. The acceptance script
-`bash src/scripts/check-stdio-source.sh /absolute/path/to/rable` (from
+`bash rable/tests/integration/check-stdio-source.sh /absolute/path/to/rable` (from
 the repository root) checks actual stdout and exit status on the emitted
 static x86-64 Linux ELF against an independent Python oracle: every byte,
 EOF, extra input, and closed input/output. It confirms the artifact

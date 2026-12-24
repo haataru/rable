@@ -52,7 +52,7 @@ Failure to find a certificate is unknown, even when the example happened to
 pass. A caller must justify the assumptions on the actual MIR path; proving a
 conditional arithmetic implication does not establish that the path has them.
 
-The [independent Lean notes](../../src/formal/lean/OwnedBufferFootprint.lean)
+The [independent Lean notes](../formal/lean/OwnedBufferFootprint.lean)
 prove selected properties over arbitrary natural indices and states:
 half-open separation is equivalent to having no index in common; a common
 index between compatible loans implies both are shared; a valid relative
@@ -66,5 +66,5 @@ Run from `rable/`:
 
 ```sh
 cargo test --locked -p rable-logic --test owned_shape
-lean ../src/formal/lean/OwnedBufferFootprint.lean
+lean formal/lean/OwnedBufferFootprint.lean
 ```

@@ -1,6 +1,6 @@
 # Independent const-generic record model
 
-`../src/formal/lean/ConstGenericRecordModel.lean` checks 36 original theorems
+`formal/lean/ConstGenericRecordModel.lean` checks 36 original theorems
 under Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
 It models explicit named/literal const capacity arguments, normalized
 concrete structural identities and exact bounded owned storage.
@@ -42,9 +42,9 @@ boundaries independently.
 Run:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-const-generic-records.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-const-generic-records.sh --lean-only
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-const-generic-records.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-const-generic-records.sh
 ~~~
 
 Both stages pass on the shared stage34 integration `58164b3`; all 19

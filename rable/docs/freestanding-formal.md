@@ -1,19 +1,19 @@
 # Independent closed-entry model
 
-[`../src/formal/lean/FreestandingModel.lean`](../../src/formal/lean/FreestandingModel.lean)
+[`formal/lean/FreestandingModel.lean`](../formal/lean/FreestandingModel.lean)
 models the freestanding target's closed scalar computation boundary. It is
 an independent, original mathematical model, not an extracted verifier,
 native code model, or proof of the compiler.
 
 ## Reproduce
 
-With official Lean 4.19.0 pinned by `../src/formal/lean/lean-toolchain`, from the
+With official Lean 4.19.0 pinned by `formal/lean/lean-toolchain`, from the
 integrated Rable workspace root:
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-freestanding-model.sh --lean-only
-../src/formal/lean/check-freestanding-model.sh
+formal/lean/check-freestanding-model.sh --lean-only
+formal/lean/check-freestanding-model.sh
 ```
 
 Set `LEAN=/absolute/path/to/lean` and `RABLE=/absolute/path/to/rable` to
@@ -50,7 +50,7 @@ subsets of `propext`, `Classical.choice`, and `Quot.sound`.
 
 ## Paired object fixtures
 
-The [fixture directory](../../src/formal/lean/fixtures/freestanding/) contains
+The [fixture directory](../formal/lean/fixtures/freestanding/) contains
 ordinary modules without `main`. The intended checks are:
 
 | Fixture | Independent expectation |

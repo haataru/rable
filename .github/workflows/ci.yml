@@ -68,53 +68,53 @@ jobs:
       - name: Build compiler
         run: cargo +1.100.1 build --locked -p rable-cli
       - name: Validate executable examples
-        run: bash ../src/scripts/check-examples.sh target/debug/rable
+        run: bash tests/integration/check-examples.sh target/debug/rable
       - name: Validate independent linear certificates
-        run: bash ../src/scripts/check-linear.sh target/debug/rable
+        run: bash tests/integration/check-linear.sh target/debug/rable
       - name: Validate freestanding relocatable target
-        run: bash ../src/scripts/check-freestanding.sh target/debug/rable
+        run: bash tests/integration/check-freestanding.sh target/debug/rable
       - name: Validate checked scalar external ABI
-        run: bash ../src/scripts/check-scalar-abi.sh target/debug/rable
+        run: bash tests/integration/check-scalar-abi.sh target/debug/rable
       - name: Validate nested record storage artifact
-        run: bash ../src/scripts/check-nested-records.sh target/debug/rable
+        run: bash tests/integration/check-nested-records.sh target/debug/rable
       - name: Validate mutable owned record state
-        run: bash ../src/scripts/check-record-fields.sh target/debug/rable
+        run: bash tests/integration/check-record-fields.sh target/debug/rable
       - name: Validate verified bounded queue artifact
-        run: bash ../src/scripts/check-owned-queue.sh target/debug/rable
+        run: bash tests/integration/check-owned-queue.sh target/debug/rable
       - name: Validate finite-width bitwise metadata artifact
-        run: bash ../src/scripts/check-bitwise.sh target/debug/rable
+        run: bash tests/integration/check-bitwise.sh target/debug/rable
       - name: Validate named capacity constants and literal equivalence
-        run: bash ../src/scripts/check-named-constants.sh target/debug/rable
+        run: bash tests/integration/check-named-constants.sh target/debug/rable
       - name: Validate bounded slot-table lifecycle and stale handles
-        run: bash ../src/scripts/check-slot-table.sh target/debug/rable
+        run: bash tests/integration/check-slot-table.sh target/debug/rable
       - name: Validate generic owned result library
-        run: bash ../src/scripts/check-owned-result-library.sh target/debug/rable
+        run: bash tests/integration/check-owned-result-library.sh target/debug/rable
       - name: Validate const generic buffer and checked capacity identity
-        run: bash ../src/scripts/check-const-generic-buffer.sh target/debug/rable
+        run: bash tests/integration/check-const-generic-buffer.sh target/debug/rable
       - name: Validate bounded arena initialization and lifetime API
-        run: bash ../src/scripts/check-owned-arena.sh target/debug/rable
+        run: bash tests/integration/check-owned-arena.sh target/debug/rable
       - name: Validate bounded range buffer codec
-        run: bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
+        run: bash tests/integration/check-range-buffer-codec.sh target/debug/rable
       - name: Validate composed bounded storage journal
-        run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
+        run: bash tests/integration/check-bounded-record-journal.sh target/debug/rable
       - name: Verify and execute the closed owned byte-buffer source profile
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-byte-buffer-source.sh target/debug/rable
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-byte-buffer-source.sh target/debug/rable
       - name: Verify native one-byte standard I/O source
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-stdio-source.sh target/debug/rable
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-stdio-source.sh target/debug/rable
       - name: Validate decoded and native controlled standard I/O observations
         run: |
           target/debug/rable validate examples/stdio-byte/main.rb
           target/debug/rable validate examples/workspace-command/main.rb
       - name: Validate native mixed workspace command
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-workspace-command.sh target/debug/rable
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-workspace-command.sh target/debug/rable
       - name: Validate consuming owner binding
         run: target/debug/rable validate compiler/rable-mir/tests/fixtures/byte-buffer/moved-owner.rb
       - name: Validate standalone Linux byte I/O runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-byte-io.sh
       - name: Validate wide decimal parsing and formatting
-        run: bash ../src/scripts/check-stdlib-wide-decimal.sh target/debug/rable
+        run: bash tests/integration/check-stdlib-wide-decimal.sh target/debug/rable
       - name: Validate source library text functions
-        run: bash ../src/scripts/check-stdlib-text.sh target/debug/rable
+        run: bash tests/integration/check-stdlib-text.sh target/debug/rable
       - name: Compare native buffer runtime and reference model
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
@@ -128,39 +128,39 @@ jobs:
           echo "$RUNNER_TEMP/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
       - name: Cross-check independent theorem examples
         run: |
-          bash ../src/formal/lean/check.sh
-          bash ../src/formal/lean/check-kernel.sh
-          bash ../src/formal/lean/check-finite-kernel.sh
-          bash ../src/formal/lean/check-modules.sh
-          bash ../src/formal/lean/check-widths.sh
-          bash ../src/formal/lean/check-casts.sh
-          bash ../src/formal/lean/check-linear-certs.sh
-          bash ../src/formal/lean/check-records.sh
-          bash ../src/formal/lean/check-aggregate-results.sh
-          bash ../src/formal/lean/check-enums.sh
-          bash ../src/formal/lean/check-sums.sh
-          bash ../src/formal/lean/check-generic-records.sh
-          bash ../src/formal/lean/check-freestanding-model.sh
-          bash ../src/formal/lean/check-generic-functions.sh
-          bash ../src/formal/lean/check-lexical-slices.sh
-          bash ../src/formal/lean/check-shared-refs.sh
-          bash ../src/formal/lean/check-exclusive-ref-effects.sh
-          bash ../src/formal/lean/check-shared-slice-refs.sh
-          bash ../src/formal/lean/check-source-modules.sh
-          bash ../src/formal/lean/check-generic-sums.sh
-          bash ../src/formal/lean/check-exclusive-slice-refs.sh
-          bash ../src/formal/lean/check-scalar-abi.sh
-          bash ../src/formal/lean/check-compositional-records.sh
-          bash ../src/formal/lean/check-owned-record-fields.sh
-          bash ../src/formal/lean/check-owned-record-arrays.sh
-          bash ../src/formal/lean/check-fixed-bitwise.sh
-          bash ../src/formal/lean/check-canonical-mir.sh
-          bash ../src/formal/lean/check-portable-proof.sh
-          bash ../src/formal/lean/check-typed-constants.sh
-          bash ../src/formal/lean/check-const-generic-records.sh
-          bash ../src/formal/lean/check-checked-range-loops.sh
-          bash ../src/formal/lean/check-structured-loop-control.sh
-          bash ../src/formal/lean/check-owned-record-tables.sh
-          bash ../src/formal/lean/check-owned-aggregate-sums.sh
-          lean -DwarningAsError=true ../src/formal/lean/OwnedBufferFootprint.lean
-          lean -DwarningAsError=true ../src/formal/lean/FirstVecProfile.lean
+          bash formal/lean/check.sh
+          bash formal/lean/check-kernel.sh
+          bash formal/lean/check-finite-kernel.sh
+          bash formal/lean/check-modules.sh
+          bash formal/lean/check-widths.sh
+          bash formal/lean/check-casts.sh
+          bash formal/lean/check-linear-certs.sh
+          bash formal/lean/check-records.sh
+          bash formal/lean/check-aggregate-results.sh
+          bash formal/lean/check-enums.sh
+          bash formal/lean/check-sums.sh
+          bash formal/lean/check-generic-records.sh
+          bash formal/lean/check-freestanding-model.sh
+          bash formal/lean/check-generic-functions.sh
+          bash formal/lean/check-lexical-slices.sh
+          bash formal/lean/check-shared-refs.sh
+          bash formal/lean/check-exclusive-ref-effects.sh
+          bash formal/lean/check-shared-slice-refs.sh
+          bash formal/lean/check-source-modules.sh
+          bash formal/lean/check-generic-sums.sh
+          bash formal/lean/check-exclusive-slice-refs.sh
+          bash formal/lean/check-scalar-abi.sh
+          bash formal/lean/check-compositional-records.sh
+          bash formal/lean/check-owned-record-fields.sh
+          bash formal/lean/check-owned-record-arrays.sh
+          bash formal/lean/check-fixed-bitwise.sh
+          bash formal/lean/check-canonical-mir.sh
+          bash formal/lean/check-portable-proof.sh
+          bash formal/lean/check-typed-constants.sh
+          bash formal/lean/check-const-generic-records.sh
+          bash formal/lean/check-checked-range-loops.sh
+          bash formal/lean/check-structured-loop-control.sh
+          bash formal/lean/check-owned-record-tables.sh
+          bash formal/lean/check-owned-aggregate-sums.sh
+          lean -DwarningAsError=true formal/lean/OwnedBufferFootprint.lean
+          lean -DwarningAsError=true formal/lean/FirstVecProfile.lean

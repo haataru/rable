@@ -29,13 +29,13 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked -p rable-cli
-bash ../src/scripts/check-examples.sh target/debug/rable
-bash ../src/scripts/check-linear.sh target/debug/rable
-bash ../src/scripts/check-scalar-abi.sh target/debug/rable
-bash ../src/scripts/check-nested-records.sh target/debug/rable
-bash ../src/scripts/check-record-fields.sh target/debug/rable
-bash ../src/scripts/check-owned-queue.sh target/debug/rable
-bash ../src/scripts/check-bitwise.sh target/debug/rable
+bash tests/integration/check-examples.sh target/debug/rable
+bash tests/integration/check-linear.sh target/debug/rable
+bash tests/integration/check-scalar-abi.sh target/debug/rable
+bash tests/integration/check-nested-records.sh target/debug/rable
+bash tests/integration/check-record-fields.sh target/debug/rable
+bash tests/integration/check-owned-queue.sh target/debug/rable
+bash tests/integration/check-bitwise.sh target/debug/rable
 ```
 
 Run the independent Lean checks listed in `.github/workflows/ci.yml` with the pinned Lean toolchain. CI must check the same integrated revision that will be published, not a different local tree. The working compiler requires the documented host dependencies. Report any unexecuted platform or unavailable tool as a limitation.

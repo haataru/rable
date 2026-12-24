@@ -34,7 +34,7 @@ other fields remain independent.
 rable validate examples/nested-records/storage_state/mutable_main.rb
 rable validate examples/record-fields/subrecord_snapshot.rb
 rable build-scalar-object examples/nested-records/storage_state/mutable_main.rb --entry inspect -o out/state.o
-bash ../src/scripts/check-record-fields.sh target/debug/rable
+bash tests/integration/check-record-fields.sh target/debug/rable
 ```
 
 The C transport exposes only a canonical u32 count. Count 0 returns status

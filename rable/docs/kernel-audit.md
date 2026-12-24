@@ -21,7 +21,7 @@ indices in the body are calculated after all intervening binders.
 | Parser | Exact single theorem; reject missing/trailing/unknown constructors and invalid integer indices |
 
 Corresponding original mathematical statements are present in
-`../src/formal/lean/KernelModel.lean`, notably dependent composition, Sigma
+`formal/lean/KernelModel.lean`, notably dependent composition, Sigma
 projection, equality transport, indexed reflexivity and addition induction.
 Their statement-level comparison is useful but not a proof of implementation
 equivalence: Lean uses its own calculus, representation and reduction rules.

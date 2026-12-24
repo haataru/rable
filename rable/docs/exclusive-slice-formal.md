@@ -1,6 +1,6 @@
 # Independent exclusive-slice writeback model
 
-`../src/formal/lean/ExclusiveSliceModel.lean` models a finite initialized owner
+`formal/lean/ExclusiveSliceModel.lean` models a finite initialized owner
 `Fin n → Int` and an immutable logical view with start, length,
 `start + len ≤ n`, and `len ≤ 64`. A view snapshot is a function on
 `Fin len`. Splicing a new view into the owner updates exactly those
@@ -40,7 +40,7 @@ lifetime or alias checking of arbitrary source programs.
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-exclusive-slice-refs.sh
+  bash formal/lean/check-exclusive-slice-refs.sh
 ```
 
 The check requires five ordinary verified/native/decoded-ELF results:

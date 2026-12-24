@@ -1,6 +1,6 @@
 # Independent scalar external ABI model
 
-`../src/formal/lean/ScalarAbiModel.lean` begins with mathematical integers. A
+`formal/lean/ScalarAbiModel.lean` begins with mathematical integers. A
 transport word is constrained to `0 ≤ w < 2^64`. Signed scalar
 decoding interprets a full word as its mathematical value (subtract
 `2^64` when the high bit is set), then checks the exact source width.
@@ -45,7 +45,7 @@ implementation; it is not a universal proof of ABI conformance.
 Run the independent theorem check now:
 
 ```sh
-LEAN=/path/to/lean bash ../src/formal/lean/check-scalar-abi.sh --lean-only
+LEAN=/path/to/lean bash formal/lean/check-scalar-abi.sh --lean-only
 ```
 
 After the scalar object compiler command is implemented:
@@ -53,7 +53,7 @@ After the scalar object compiler command is implemented:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-scalar-abi.sh
+  bash formal/lean/check-scalar-abi.sh
 ```
 
 On Linux x86-64, the full check will use an ordinary C11 caller of the

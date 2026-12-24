@@ -1,6 +1,6 @@
 # Independent exclusive-reference effect model
 
-[`../src/formal/lean/ExclusiveReferenceModel.lean`](../../src/formal/lean/ExclusiveReferenceModel.lean)
+[`formal/lean/ExclusiveReferenceModel.lean`](../formal/lean/ExclusiveReferenceModel.lean)
 is an original mathematical model in preparation for exclusive fixed-array
 reference parameters. Owners are abstract finite indices, not addresses.
 A store maps an owner index to a fixed-size mathematical array. A write is
@@ -15,7 +15,7 @@ an explicit premise, not a result inferred by Lean from compiler code.
 From the `rable/` Cargo workspace with the pinned official Lean 4.19.0 distribution:
 
 ```sh
-../src/formal/lean/check-exclusive-ref-effects.sh --lean-only
+formal/lean/check-exclusive-ref-effects.sh --lean-only
 ```
 
 Set `LEAN=/absolute/path/to/lean` if needed. The standalone script checks
@@ -25,7 +25,7 @@ exclusive-reference feature:
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-exclusive-ref-effects.sh
+formal/lean/check-exclusive-ref-effects.sh
 ```
 
 At the time this independent model was authored, the exclusive-reference
@@ -60,7 +60,7 @@ represents the entry-state value.
 
 ## Anticipatory source fixtures
 
-The [fixture directory](../../src/formal/lean/fixtures/exclusive-ref-effects/) is
+The [fixture directory](../formal/lean/fixtures/exclusive-ref-effects/) is
 prepared for the planned source semantics. These are expected results,
 not current compiler observations.
 

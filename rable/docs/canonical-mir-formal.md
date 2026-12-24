@@ -1,6 +1,6 @@
 # Independent canonical MIR framing model
 
-`../src/formal/lean/CanonicalMirModel.lean` treats bytes as `Fin 256` and
+`formal/lean/CanonicalMirModel.lean` treats bytes as `Fin 256` and
 writes natural numbers in fixed-width little-endian order. It models
 a version header and ordered vectors of explicitly tagged,
 eight-byte length-delimited payloads. Its three abstract tags
@@ -44,7 +44,7 @@ Identity is the canonical byte sequence itself.
 ## Paired source regressions
 
 ```sh
-LEAN=/path/to/lean bash ../src/formal/lean/check-canonical-mir.sh --lean-only
+LEAN=/path/to/lean bash formal/lean/check-canonical-mir.sh --lean-only
 ```
 
 With the integrated canonical MIR CLI:
@@ -52,7 +52,7 @@ With the integrated canonical MIR CLI:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-canonical-mir.sh
+  bash formal/lean/check-canonical-mir.sh
 ```
 
 The runner uses `emit-mir FILE.rb -o ARTIFACT.rmir` and

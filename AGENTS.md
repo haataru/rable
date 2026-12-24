@@ -7,7 +7,7 @@ Use the narrowest change that establishes the intended property. The project is 
 - `rable/compiler/` and `rable/examples/`: source semantics, MIR admission and compiler behavior. See the [Rable workflow](skills/rable/SKILL.md).
 - `tessera/`: explicit dependent proofs. See the [Tessera workflow](skills/tessera/SKILL.md).
 - `x86-model/`: modeled instruction and process behavior. Keep the model independent of native code generation.
-- `src/`: shared integration checks and independent formalizations.
+- `rable/tests/integration/` and `rable/formal/lean/`: shared integration checks and independent formalizations.
 
 ## Review and testing
 

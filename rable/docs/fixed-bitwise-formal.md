@@ -1,6 +1,6 @@
 # Independent finite-width bitwise model
 
-`../src/formal/lean/FixedBitwiseModel.lean` uses Lean's mathematical
+`formal/lean/FixedBitwiseModel.lean` uses Lean's mathematical
 `BitVec w`, with explicit signed and unsigned interpretation and
 representability bounds for the four supported widths. It proves exact
 finite-word behavior separately from ordinary mathematical arithmetic.
@@ -42,7 +42,7 @@ linear-arithmetic certificate is assumed to prove a bitvector formula.
 ## Paired source regressions
 
 ```sh
-LEAN=/path/to/lean bash ../src/formal/lean/check-fixed-bitwise.sh --lean-only
+LEAN=/path/to/lean bash formal/lean/check-fixed-bitwise.sh --lean-only
 ```
 
 With the integrated compiler:
@@ -50,7 +50,7 @@ With the integrated compiler:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-fixed-bitwise.sh
+  bash formal/lean/check-fixed-bitwise.sh
 ```
 
 Eleven native/MIR/decoded ELF full-return cases cover all eight

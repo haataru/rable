@@ -1,6 +1,6 @@
 # Independent compositional record layout model
 
-`../src/formal/lean/CompositionalRecordModel.lean` defines mutually recursive,
+`formal/lean/CompositionalRecordModel.lean` defines mutually recursive,
 finite value and ordered field-list trees with abstract nominal and
 scalar-kind identities. It independently computes recursive word counts
 and flattened scalar words, in declaration order. The model has no
@@ -41,7 +41,7 @@ not a proof of the Rust compiler's ownership checker.
 ## Paired source regressions
 
 ```sh
-LEAN=/path/to/lean bash ../src/formal/lean/check-compositional-records.sh --lean-only
+LEAN=/path/to/lean bash formal/lean/check-compositional-records.sh --lean-only
 ```
 
 With the integrated compiler, run:
@@ -49,7 +49,7 @@ With the integrated compiler, run:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-compositional-records.sh
+  bash formal/lean/check-compositional-records.sh
 ```
 
 Three positive programs require actual MIR, decoded ELF full-return

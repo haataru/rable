@@ -138,9 +138,9 @@ target/debug/rable prove examples/proofs/negative/wrong_refl.rproof  # expected 
 
 The mathematical fragment includes [dependent composition](../examples/proofs/dependent_composition.rproof), [induction on natural numbers](../examples/proofs/nat_zero_add.rproof), [equality transport](../examples/proofs/dependent_transport.rproof), and [dependent Sigma projection](../examples/proofs/sigma_second.rproof). The checker accepts only closed explicit terms, without assumed axioms, proof holes, SMT fallback or proof search. Exceeding a resource budget is inconclusive, never acceptance.
 
-The [finite dependent kernel checks](../../src/formal/lean/check-finite-kernel.sh) compare original corresponding Bool, Unit and Empty theorem statements in Lean and Rable, including dependent families and invalid branches. The two checkers run independently.
+The [finite dependent kernel checks](../formal/lean/check-finite-kernel.sh) compare original corresponding Bool, Unit and Empty theorem statements in Lean and Rable, including dependent families and invalid branches. The two checkers run independently.
 
-For comparison, [independent Lean models](../../src/formal/lean/) formalize mathematical properties and corresponding theorem statements. Neither the Lean model nor this dependent-term kernel establishes the correctness of the Rust compiler as a whole. In particular `rable prove` does **not** certify MIR, generate an executable, or certify solver answers. It is an exploratory dependent-calculus fragment, not an implementation of AnTT.
+For comparison, [independent Lean models](../formal/lean/) formalize mathematical properties and corresponding theorem statements. Neither the Lean model nor this dependent-term kernel establishes the correctness of the Rust compiler as a whole. In particular `rable prove` does **not** certify MIR, generate an executable, or certify solver answers. It is an exploratory dependent-calculus fragment, not an implementation of AnTT.
 
 ### Named proof modules
 
@@ -436,7 +436,7 @@ only a scalar input and result, not a public record ABI.
 ```sh
 target/debug/rable validate examples/const-generic-buffer/main.rb
 target/debug/rable validate examples/const-generic-buffer/shadow.rb
-bash ../src/scripts/check-const-generic-buffer.sh target/debug/rable
+bash tests/integration/check-const-generic-buffer.sh target/debug/rable
 ```
 
 ### Explicit generic functions
@@ -722,7 +722,7 @@ is a bounded value model, not an allocator or raw memory interface.
 ```sh
 target/debug/rable validate examples/owned-result-library/main.rb
 target/debug/rable validate examples/owned-result-library/wide.rb
-bash ../src/scripts/check-owned-result-library.sh target/debug/rable
+bash tests/integration/check-owned-result-library.sh target/debug/rable
 ```
 
 
@@ -758,7 +758,7 @@ management is claimed.
 ```sh
 target/debug/rable validate examples/owned-arena/main.rb
 target/debug/rable validate examples/owned-arena/generation_limit.rb
-bash ../src/scripts/check-owned-arena.sh target/debug/rable
+bash tests/integration/check-owned-arena.sh target/debug/rable
 ```
 
 ### Checked half-open range loops and bounded record codec
@@ -796,7 +796,7 @@ noncanonical transport parameters.
 ```sh
 target/debug/rable validate examples/range-buffer-codec/main.rb
 target/debug/rable validate examples/range-buffer-codec/roundtrip_exact.rb
-bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
+bash tests/integration/check-range-buffer-codec.sh target/debug/rable
 
 ```
 
@@ -834,7 +834,7 @@ Only a verified scalar observation is exposed to the independent C harness.
 ```sh
 target/debug/rable validate examples/range-buffer-codec/journal_main.rb
 target/debug/rable validate examples/range-buffer-codec/journal_generation_limit.rb
-bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
+bash tests/integration/check-bounded-record-journal.sh target/debug/rable
 ```
 
 ## Compiler boundaries

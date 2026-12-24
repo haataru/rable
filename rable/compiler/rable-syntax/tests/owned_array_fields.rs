@@ -95,6 +95,6 @@ fn paired_owned_array_field_sources_parse_before_verification() {
         1
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../src/formal/lean/fixtures/owned-record-arrays");
+        .join("../../formal/lean/fixtures/owned-record-arrays");
     assert_eq!(check(&root), 19);
 }

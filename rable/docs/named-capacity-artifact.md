@@ -55,7 +55,7 @@ rable validate examples/named-capacity/shadow_quantifier.rb
 rable validate examples/named-capacity/zero_field.rb
 rable validate examples/named-capacity/max_field.rb
 rable build-scalar-object examples/named-capacity/main.rb --entry exercise -o out/named-queue.o
-bash ../src/scripts/check-named-constants.sh target/debug/rable
+bash tests/integration/check-named-constants.sh target/debug/rable
 ```
 
 The independent C harness checks canonical u16 inputs, including the full

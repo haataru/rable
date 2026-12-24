@@ -58,7 +58,7 @@ rable validate examples/slot-table/exhausted.rb
 rable validate examples/slot-table/cell_order.rb
 rable validate examples/slot-table/empty_cells.rb
 rable build-scalar-object examples/slot-table/main.rb --entry exercise -o out/slots.o
-bash ../src/scripts/check-slot-table.sh target/debug/rable
+bash tests/integration/check-slot-table.sh target/debug/rable
 ```
 
 The independent C harness calls only the documented scalar boundary:

@@ -262,7 +262,7 @@ All variables are zero-based de Bruijn indices: `(var 0)` refers to the nearest 
 
 See [the dependent kernel design](dependent-kernel-design.md) for precise typing and equality rules. The name is diagnostic only; there are no global theorem declarations, recursive definitions, imported axioms, tactics or inference holes. Default limits include 8 MiB input, depth 128, 100000 structural nodes, a 200000-step budget per checking invocation and universe bound 16. The parser and checker enforce their own resource limits independently. These bounds are implementation constraints, not theoretical restrictions on the mathematics.
 
-Proof documents are not compiler certificates: they carry no relationship to any specific `.rb` source, MIR, native ELF, or SMT-LIB query. The `prove` command neither calls Z3 nor grants an admission witness for codegen. See [the proof fixtures](../examples/proofs/) and [independent Lean models](../../src/formal/lean/) for comparisons.
+Proof documents are not compiler certificates: they carry no relationship to any specific `.rb` source, MIR, native ELF, or SMT-LIB query. The `prove` command neither calls Z3 nor grants an admission witness for codegen. See [the proof fixtures](../examples/proofs/) and [independent Lean models](../formal/lean/) for comparisons.
 
 ## Named proof modules
 
@@ -619,7 +619,7 @@ rable validate examples/owned-result-library/wide.rb
 rable validate examples/owned-result-library/exhausted.rb
 rable verify --json examples/owned-result-library/negative/wrong_guard.rb
 rable build-scalar-object examples/owned-result-library/main.rb --entry exercise -o out/owned-result.o
-bash ../src/scripts/check-owned-result-library.sh target/debug/rable
+bash tests/integration/check-owned-result-library.sh target/debug/rable
 ```
 
 The independent C harness checks full-width values (including 65576),
@@ -659,7 +659,7 @@ rable validate examples/const-generic-buffer/wide.rb
 rable validate examples/const-generic-buffer/zero.rb
 rable validate examples/const-generic-buffer/shadow.rb
 rable verify --json examples/const-generic-buffer/negative/false_frame.rb
-bash ../src/scripts/check-const-generic-buffer.sh target/debug/rable
+bash tests/integration/check-const-generic-buffer.sh target/debug/rable
 ```
 
 All examples use ordinary verification of concrete typed MIR and concrete
@@ -699,7 +699,7 @@ rable validate examples/owned-arena/generation_limit.rb
 rable verify --json examples/owned-arena/invalid_uninitialized_claim.rb
 rable verify --json examples/owned-arena/invalid_uninitialized_read.rb
 rable build-scalar-object examples/owned-arena/main.rb --entry exercise -o out/arena.o
-bash ../src/scripts/check-owned-arena.sh target/debug/rable
+bash tests/integration/check-owned-arena.sh target/debug/rable
 ```
 
 Counterexamples to false API claims include `a.slots[0].initialized=false`,
@@ -743,7 +743,7 @@ rable validate examples/range-buffer-codec/roundtrip_exact.rb
 rable validate examples/range-buffer-codec/frame_edges.rb
 rable verify --json examples/range-buffer-codec/invalid_checksum_claim.rb
 rable build-scalar-object examples/range-buffer-codec/main.rb --entry exercise -o out/codec.o
-bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
+bash tests/integration/check-range-buffer-codec.sh target/debug/rable
 ```
 
 The concrete C harness independently calculates the seven bytes, packs them
@@ -792,7 +792,7 @@ rable validate examples/range-buffer-codec/journal_wide.rb
 rable validate examples/range-buffer-codec/journal_generation_limit.rb
 rable verify --json examples/range-buffer-codec/journal_invalid_first_fit.rb
 rable build-scalar-object examples/range-buffer-codec/journal_main.rb --entry exercise -o out/journal.o
-bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
+bash tests/integration/check-bounded-record-journal.sh target/debug/rable
 ```
 
 The independent C harness checks 72 valid full-width scalar observations,

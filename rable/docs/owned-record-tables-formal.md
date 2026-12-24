@@ -1,6 +1,6 @@
 # Independent bounded owned record table model
 
-`../src/formal/lean/OwnedRecordTableModel.lean` checks 34 original theorems under
+`formal/lean/OwnedRecordTableModel.lean` checks 34 original theorems under
 Lean 4.19.0 (official Linux release, commit `6caaee842e94`). The model uses
 mathematical scalar words and finite indices, not addresses or pointers.
 
@@ -46,9 +46,9 @@ recursive nominal declaration validation and integer scalar typing.
 Run:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-owned-record-tables.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-owned-record-tables.sh --lean-only
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-owned-record-tables.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-owned-record-tables.sh
 ~~~
 
 The Lean-only stage passes and the script requires every theorem's

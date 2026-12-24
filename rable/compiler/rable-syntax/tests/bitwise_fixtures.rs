@@ -3,7 +3,7 @@ use rable_syntax::parse;
 #[test]
 fn paired_bitwise_source_fixtures_parse_before_semantic_admission() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../src/formal/lean/fixtures/fixed-bitwise");
+        .join("../../formal/lean/fixtures/fixed-bitwise");
     let mut count = 0;
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();

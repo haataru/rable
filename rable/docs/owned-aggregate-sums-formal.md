@@ -1,6 +1,6 @@
 # Independent aggregate sum layout and guarded payload model
 
-`../src/formal/lean/OwnedAggregateSumModel.lean` checks 38 original theorems under
+`formal/lean/OwnedAggregateSumModel.lean` checks 38 original theorems under
 Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
 It represents typed integer/Boolean leaves, empty owned arrays and recursively
 concatenated product shapes. Array repetition accounts for the complete
@@ -36,14 +36,14 @@ lowering or native machine decoder; those have separate implementation tests.
 Run the independent proof check:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-owned-aggregate-sums.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-owned-aggregate-sums.sh --lean-only
 ~~~
 
 After compiler integration:
 
 ~~~sh
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-owned-aggregate-sums.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-owned-aggregate-sums.sh
 ~~~
 
 The script requires all 38 theorem axiom reports with only standard Lean

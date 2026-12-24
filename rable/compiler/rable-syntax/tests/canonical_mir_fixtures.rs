@@ -14,6 +14,6 @@ fn canonical_mir_fixtures_parse_before_artifact_or_proof_checks() {
         1
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../src/formal/lean/fixtures/canonical-mir");
+        .join("../../formal/lean/fixtures/canonical-mir");
     assert_eq!(check(&root), 5);
 }

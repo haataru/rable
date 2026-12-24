@@ -1,6 +1,6 @@
 # Independent checked range-loop model
 
-`../src/formal/lean/CheckedRangeLoopModel.lean` checks 36 original theorems under
+`formal/lean/CheckedRangeLoopModel.lean` checks 36 original theorems under
 Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
 It models a sequential state and mathematical natural counters for explicit
 `for i:u64 in lo..hi` loops. The two endpoint state functions are each
@@ -45,9 +45,9 @@ that an enormous interval finishes under a fixed execution fuel budget.
 Run:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-checked-range-loops.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-checked-range-loops.sh --lean-only
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-checked-range-loops.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-checked-range-loops.sh
 ~~~
 
 Both stages pass on shared stage36 integration `4497e17`. All 17 source

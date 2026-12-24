@@ -1,6 +1,6 @@
 # Independent aggregate-result mathematical cross-check
 
-[`../src/formal/lean/ReturnedAggregateModel.lean`](../../src/formal/lean/ReturnedAggregateModel.lean)
+[`formal/lean/ReturnedAggregateModel.lean`](../formal/lean/ReturnedAggregateModel.lean)
 is an original, separately written Lean model of selected mathematical
 properties of pure returned values. It compares with the supported
 [aggregate return design](aggregate-results-design.md) at the level of finite
@@ -12,8 +12,8 @@ With the pinned official Lean 4.19.0 binary, from the workspace root:
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-aggregate-results.sh --lean-only
-../src/formal/lean/check-aggregate-results.sh
+formal/lean/check-aggregate-results.sh --lean-only
+formal/lean/check-aggregate-results.sh
 ```
 
 Set `LEAN=/absolute/path/to/lean` and/or `RABLE=/absolute/path/to/rable` to
@@ -49,7 +49,7 @@ or the exact number of stack writes from these abstract functions.
 ## Paired actual compiler observations
 
 The fixture directory is
-[`../src/formal/lean/fixtures/aggregate-results/`](../../src/formal/lean/fixtures/aggregate-results/).
+[`formal/lean/fixtures/aggregate-results/`](../formal/lean/fixtures/aggregate-results/).
 The two independently implemented checkers accept/refute statements in the
 corresponding cases, and the actual Rable CLI additionally compares the
 MIR result with the decoded ELF's full return argument and the real Linux
@@ -57,14 +57,14 @@ process exit.
 
 | Rable fixture | Paired independent property | Verified result |
 | --- | --- | --- |
-| [direct_index.rb](../../src/formal/lean/fixtures/aggregate-results/direct_index.rb) | `make_pair_verified`, direct returned-call indexing | 5 |
-| [copy_array.rb](../../src/formal/lean/fixtures/aggregate-results/copy_array.rb) | Copy/update independence | 14 |
-| [empty_array.rb](../../src/formal/lean/fixtures/aggregate-results/empty_array.rb) | Zero-length array result | 0 |
-| [record_copy.rb](../../src/formal/lean/fixtures/aggregate-results/record_copy.rb) | Record recomposition and independent copy | 17 |
-| [direct_record.rb](../../src/formal/lean/fixtures/aggregate-results/direct_record.rb) | Nested returned record passed to a helper then projected | 6 |
-| [wide_abi.rb](../../src/formal/lean/fixtures/aggregate-results/wide_abi.rb) | Eight ordered returned elements and two independent call results | 78 |
-| [bad_array_post.rb](../../src/formal/lean/fixtures/aggregate-results/bad_array_post.rb) | Incorrect aggregate-index postcondition | Refuted, x=1 |
-| [bad_record_post.rb](../../src/formal/lean/fixtures/aggregate-results/bad_record_post.rb) | Incorrect aggregate-field postcondition | Refuted |
+| [direct_index.rb](../formal/lean/fixtures/aggregate-results/direct_index.rb) | `make_pair_verified`, direct returned-call indexing | 5 |
+| [copy_array.rb](../formal/lean/fixtures/aggregate-results/copy_array.rb) | Copy/update independence | 14 |
+| [empty_array.rb](../formal/lean/fixtures/aggregate-results/empty_array.rb) | Zero-length array result | 0 |
+| [record_copy.rb](../formal/lean/fixtures/aggregate-results/record_copy.rb) | Record recomposition and independent copy | 17 |
+| [direct_record.rb](../formal/lean/fixtures/aggregate-results/direct_record.rb) | Nested returned record passed to a helper then projected | 6 |
+| [wide_abi.rb](../formal/lean/fixtures/aggregate-results/wide_abi.rb) | Eight ordered returned elements and two independent call results | 78 |
+| [bad_array_post.rb](../formal/lean/fixtures/aggregate-results/bad_array_post.rb) | Incorrect aggregate-index postcondition | Refuted, x=1 |
+| [bad_record_post.rb](../formal/lean/fixtures/aggregate-results/bad_record_post.rb) | Incorrect aggregate-field postcondition | Refuted |
 
 The wide native fixture passes eight ordinary scalar arguments and an
 additional compiler-generated hidden result pointer, crossing the six

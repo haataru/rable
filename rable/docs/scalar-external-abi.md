@@ -60,7 +60,7 @@ certify Cranelift or the transport wrapper itself.
 ## Independent hosted test
 
 ```sh
-bash ../src/scripts/check-scalar-abi.sh target/debug/rable
+bash tests/integration/check-scalar-abi.sh target/debug/rable
 ```
 
 The script uses a native C compiler, `readelf`, `nm` and `timeout` on

@@ -25,7 +25,7 @@ strings. The ELF/model comparison is on the concrete clients, not a proof of
 the native backend.
 
 On x86-64 Linux, using the repository's pinned solver and built CLI, run
-`bash src/scripts/check-stdlib-text.sh` from the repository root. Supply the
+`bash rable/tests/integration/check-stdlib-text.sh` from the repository root. Supply the
 absolute path to the CLI as the first argument to test another build. The
 harness checks downstream source imports, compiles and executes both clients,
 requires two false claims to be refuted, and calls native objects via the
@@ -63,7 +63,7 @@ demonstrates source-level composition; it returns all 64 bits set.
   postcondition is not a full twenty-digit polynomial; use the compositional
   contracts when that relationship matters to a caller.
 
-Run `bash src/scripts/check-stdlib-wide-decimal.sh` (optionally with the CLI's
+Run `bash rable/tests/integration/check-stdlib-wide-decimal.sh` (optionally with the CLI's
 absolute path first) for the concrete ELF/MIR/native maximum-value example,
 the refuted maximum-plus-one case, and independent Python-u64 decimal
 comparisons against native scalar-object entry points. Tests exercise every

@@ -11,10 +11,9 @@ The experiment separates three questions: does a function meet its contract, doe
 
 | Directory | Contents |
 | --- | --- |
-| [rable](rable/) | The language, compiler, examples and reference. Start here to write a program. |
+| [rable](rable/) | The language, compiler, examples, integration checks and independent Lean formalizations. Start here to write a program. |
 | [tessera](tessera/) | A checker for explicit proofs in dependent type theory. |
 | [x86-model](x86-model/) | A bounded execution model for a subset of x86-64 Linux ELF programs. |
-| [src](src/) | Shared integration checks and independent Lean formalizations. |
 | [skills](skills/) | Working notes for agents writing Rable programs and Tessera proofs. |
 
 ## Overview
@@ -61,7 +60,7 @@ For a failure you can inspect, run `target/debug/rable verify --json examples/ne
 
 ## Security considerations
 
-A successful check concerns the stated contract and the implemented model. It does not show that the contract captures the intent, that Cranelift preserves every MIR program, or that arbitrary binaries can run safely. The linear certificate profile independently checks evidence for a restricted fragment; the [Lean models](src/formal/lean/) establish properties of their own definitions rather than certify the Rust toolchain. See [SECURITY.md](SECURITY.md) before running unfamiliar inputs.
+A successful check concerns the stated contract and the implemented model. It does not show that the contract captures the intent, that Cranelift preserves every MIR program, or that arbitrary binaries can run safely. The linear certificate profile independently checks evidence for a restricted fragment; the [Lean models](rable/formal/lean/) establish properties of their own definitions rather than certify the Rust toolchain. See [SECURITY.md](SECURITY.md) before running unfamiliar inputs.
 
 ## Open questions
 

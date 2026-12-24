@@ -24,7 +24,7 @@ rable validate examples/nested-records/storage_state/main.rb
 rable validate examples/nested-records/snapshot_order.rb
 rable validate examples/nested-records/word_cap.rb
 rable build-scalar-object examples/nested-records/storage_state/main.rb --entry inspect -o out/state.o
-bash ../src/scripts/check-nested-records.sh target/debug/rable
+bash tests/integration/check-nested-records.sh target/debug/rable
 ```
 
 The independent C harness calls only the documented scalar transport entry:

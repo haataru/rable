@@ -31,7 +31,7 @@ test oracle separately checks exact response bytes and status for each input.
 From the repository root, using the pinned compiler and host toolchain:
 
 ```sh
-bash src/scripts/check-workspace-command.sh /absolute/path/to/rable
+bash rable/tests/integration/check-workspace-command.sh /absolute/path/to/rable
 ```
 
 The acceptance script tests all 256 byte commands both ordinarily and under a

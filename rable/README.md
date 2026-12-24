@@ -36,6 +36,8 @@ Use a fresh output filename for each `build`. To inspect a rejected contract, ru
 | [library](library/) | Verified borrowed byte/text routines and explicit error values. |
 | [examples](examples/) | Runnable programs, including [module imports](examples/modules/demo/main.rb) and [binary search](examples/binary_search.rb). |
 | [docs](docs/) | The [architecture](docs/architecture.md), feature specifications and [roadmap](docs/roadmap.md). |
+| [formal/lean](formal/lean/) | Independent Lean definitions, theorem checks and paired source fixtures. |
+| [tests](tests/) | Linux integration checks for emitted executables and objects. |
 | [Tessera](../tessera/) | Standalone explicit proof checking, distinct from MIR verification. |
 | [x86 model](../x86-model/) | The supported machine semantics used by translation validation. |
 

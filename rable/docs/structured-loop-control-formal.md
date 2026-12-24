@@ -1,6 +1,6 @@
 # Independent structured loop-control model
 
-`../src/formal/lean/StructuredLoopControlModel.lean` checks 35 original theorems
+`formal/lean/StructuredLoopControlModel.lean` checks 35 original theorems
 under Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
 It models abstract structured targets, lexical scopes and sequential
 control transitions, not Rust CFG construction or machine instructions.
@@ -43,9 +43,9 @@ not a real-time instruction-cycle WCET.
 Run:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-structured-loop-control.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-structured-loop-control.sh --lean-only
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-structured-loop-control.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-structured-loop-control.sh
 ~~~
 
 Both stages pass on shared integration `c5e769d`, requiring all 35

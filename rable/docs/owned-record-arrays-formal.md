@@ -1,6 +1,6 @@
 # Independent owned scalar-array field and bounded queue model
 
-`../src/formal/lean/OwnedRecordArrayModel.lean` describes a finite record extent
+`formal/lean/OwnedRecordArrayModel.lean` describes a finite record extent
 as prefix words, contiguous scalar array cells and suffix words. The
 whole extent must have between one and 32 words. The field itself may
 be empty. All indices into a finite mathematical value are represented
@@ -44,7 +44,7 @@ external memory.
 ## Paired source regressions
 
 ```sh
-LEAN=/path/to/lean bash ../src/formal/lean/check-owned-record-arrays.sh --lean-only
+LEAN=/path/to/lean bash formal/lean/check-owned-record-arrays.sh --lean-only
 ```
 
 With the integrated compiler, including the scalar object ABI:
@@ -52,7 +52,7 @@ With the integrated compiler, including the scalar object ABI:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-owned-record-arrays.sh
+  bash formal/lean/check-owned-record-arrays.sh
 ```
 
 Five ordinary positive programs require actual MIR, decoded ELF

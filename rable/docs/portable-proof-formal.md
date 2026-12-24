@@ -1,6 +1,6 @@
 # Independent portable linear replay model
 
-`../src/formal/lean/PortableProofModel.lean` contains 35 original theorems under
+`formal/lean/PortableProofModel.lean` contains 35 original theorems under
 Lean 4.19.0 (official Linux release, commit `6caaee842e94`). It imports
 Rable's earlier independent `LinearCertificateModel.lean` (21 theorems)
 for the finite weighted linear contradiction theorem; the runner compiles
@@ -45,9 +45,9 @@ abstracts the verifier's own traversal and outcome requirements.
 Run:
 
 ~~~sh
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-portable-proof.sh --lean-only
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-portable-proof.sh --lean-only
 cargo build --locked -p rable-cli
-LEAN=/path/to/lean-4.19.0/bin/lean bash ../src/formal/lean/check-portable-proof.sh
+LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-portable-proof.sh
 ~~~
 
 Both stages pass on the portable CLI feature integration at `cb9c7f0`.

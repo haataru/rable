@@ -1,6 +1,6 @@
 # Independent shared-slice model
 
-`../src/formal/lean/SharedSliceModel.lean` treats an initialized backing array as
+`formal/lean/SharedSliceModel.lean` treats an initialized backing array as
 `Fin n → Int`, and a slice as a captured pair `(start, len)` with
 `start + len ≤ n` and `len ≤ 64`. It distinguishes the *relative* index
 condition `i < len` from the physical backing extent. A logical pointer
@@ -39,7 +39,7 @@ With the integrated Rable CLI, run:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=target/debug/rable \
-  bash ../src/formal/lean/check-shared-slice-refs.sh
+  bash formal/lean/check-shared-slice-refs.sh
 ```
 
 Set `RABLE` to an absolute path when using an isolated target directory.

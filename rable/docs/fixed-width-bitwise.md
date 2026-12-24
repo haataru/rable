@@ -40,7 +40,7 @@ rable validate examples/bitwise/signed64.rb
 rable validate examples/bitwise/unsigned64.rb
 rable validate examples/bitwise/precedence_snapshot.rb
 rable build-scalar-object examples/bitwise/page_flags/main.rb --entry exercise -o out/flags.o
-bash ../src/scripts/check-bitwise.sh target/debug/rable
+bash tests/integration/check-bitwise.sh target/debug/rable
 ```
 
 The independent C harness calls the actual scalar object for all 256

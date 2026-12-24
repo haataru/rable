@@ -1,6 +1,6 @@
 # Independent generic-function mathematical cross-check
 
-[`../src/formal/lean/GenericFunctionModel.lean`](../../src/formal/lean/GenericFunctionModel.lean)
+[`formal/lean/GenericFunctionModel.lean`](../formal/lean/GenericFunctionModel.lean)
 contains an original mathematical model of polymorphic functions and finite
 bound-type substitution. It is separate from the Rust preprocessing pass
 described in [generic-functions-design.md](generic-functions-design.md).
@@ -8,13 +8,13 @@ The model does not read or translate Rable source or MIR.
 
 ## Reproduce
 
-Use the official Lean 4.19.0 binary pinned by `../src/formal/lean/lean-toolchain`.
+Use the official Lean 4.19.0 binary pinned by `formal/lean/lean-toolchain`.
 From the `rable/` Cargo workspace:
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-generic-functions.sh --lean-only
-../src/formal/lean/check-generic-functions.sh
+formal/lean/check-generic-functions.sh --lean-only
+formal/lean/check-generic-functions.sh
 ```
 
 Set `LEAN=/absolute/path/to/lean` and/or `RABLE=/absolute/path/to/rable` to
@@ -62,7 +62,7 @@ resolution, generated layouts, or native ABI.
 
 ## Paired concrete Rable cases
 
-The [fixture directory](../../src/formal/lean/fixtures/generic-functions/) contains
+The [fixture directory](../formal/lean/fixtures/generic-functions/) contains
 the following paired source programs. The full script requires both
 verification and strict validation (MIR return, full decoded ELF result,
 actual native process exit) for positive cases.

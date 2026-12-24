@@ -1,6 +1,6 @@
 # Independent shared fixed-array reference model
 
-[`../src/formal/lean/SharedReferenceModel.lean`](../../src/formal/lean/SharedReferenceModel.lean)
+[`formal/lean/SharedReferenceModel.lean`](../formal/lean/SharedReferenceModel.lean)
 defines original mathematical observations for pure shared fixed-array
 reference parameters. The model is separate from the Rust compiler and
 [shared-reference design](shared-array-references-design.md). It is not
@@ -13,8 +13,8 @@ With pinned official Lean 4.19.0, from the integrated workspace root:
 
 ```sh
 cargo build --locked -p rable-cli
-../src/formal/lean/check-shared-refs.sh --lean-only
-../src/formal/lean/check-shared-refs.sh
+formal/lean/check-shared-refs.sh --lean-only
+formal/lean/check-shared-refs.sh
 ```
 
 Set `LEAN=/absolute/path/to/lean` and `RABLE=/absolute/path/to/rable` to
@@ -48,7 +48,7 @@ all. No unfinished proofs or custom axioms are admitted.
 
 ## Paired source fixtures
 
-The [fixture directory](../../src/formal/lean/fixtures/shared-refs/) contains
+The [fixture directory](../formal/lean/fixtures/shared-refs/) contains
 the following intended observations:
 
 | Rable fixture | Independent expectation |

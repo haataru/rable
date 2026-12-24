@@ -70,6 +70,6 @@ fn independent_field_path_fixtures_parse_before_type_and_ownership_checks() {
         1
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../src/formal/lean/fixtures/owned-record-fields");
+        .join("../../formal/lean/fixtures/owned-record-fields");
     assert_eq!(check(&root), 14);
 }

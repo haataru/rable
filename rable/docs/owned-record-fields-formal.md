@@ -1,6 +1,6 @@
 # Independent owned field-path context model
 
-`../src/formal/lean/OwnedRecordFieldModel.lean` describes a nominal tree
+`formal/lean/OwnedRecordFieldModel.lean` describes a nominal tree
 layout and a dependent value indexed by that layout and its exact
 flattened word count. A field context holds ordered sibling layouts and
 their word sequences, with exact width proofs. A sequence of contexts
@@ -41,7 +41,7 @@ lifetime checks, machine-width encoding, CFG proofs or native ABI.
 ## Paired source regressions
 
 ```sh
-LEAN=/path/to/lean bash ../src/formal/lean/check-owned-record-fields.sh --lean-only
+LEAN=/path/to/lean bash formal/lean/check-owned-record-fields.sh --lean-only
 ```
 
 With the integrated compiler:
@@ -49,7 +49,7 @@ With the integrated compiler:
 ```sh
 cargo build --locked -p rable-cli
 LEAN=/path/to/lean RABLE=/absolute/path/to/target/debug/rable \
-  bash ../src/formal/lean/check-owned-record-fields.sh
+  bash formal/lean/check-owned-record-fields.sh
 ```
 
 Three positive programs require actual MIR, decoded ELF full-return
