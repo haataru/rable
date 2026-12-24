@@ -66,6 +66,9 @@ pub(crate) struct Names {
     // positions, and no name may denote two different role IDs. References
     // are always checked against the role in scope at that exact AST site.
     ids: BTreeMap<String, LocalId>,
+    // Linear wrappers and consumed aliases remain unavailable (including for
+    // later declarations); they have no runtime LocalId.
+    consumed: BTreeSet<String>,
 }
 impl Names {
     pub(crate) fn bind<'a>(
@@ -89,13 +92,39 @@ impl Names {
             stmt.span,
             "incorrect declared type or mutability in stream loop",
         )?;
-        if self.ids.insert(name.clone(), id).is_some() {
-            return Err(error(
-                stmt.span,
-                "stream-loop bindings must have distinct lexical names",
-            ));
-        }
+        self.bind_role(name, id, stmt.span)?;
         Ok(value)
+    }
+
+    pub(crate) fn bind_role(&mut self, name: &str, id: LocalId, span: Span) -> Result<()> {
+        require(
+            !self.ids.contains_key(name) && !self.consumed.contains(name),
+            span,
+            "effect-loop bindings must have distinct lexical names",
+        )?;
+        self.ids.insert(name.to_owned(), id);
+        Ok(())
+    }
+
+    pub(crate) fn reserve_consumed(&mut self, name: &str, span: Span) -> Result<()> {
+        require(
+            !self.ids.contains_key(name) && !self.consumed.contains(name),
+            span,
+            "effect-loop bindings must have distinct lexical names",
+        )?;
+        self.consumed.insert(name.to_owned());
+        Ok(())
+    }
+
+    pub(crate) fn consume_role(&mut self, name: &str, id: LocalId, span: Span) -> Result<()> {
+        require(
+            self.ids.get(name) == Some(&id),
+            span,
+            "expected exact available owner binding",
+        )?;
+        self.ids.remove(name);
+        self.consumed.insert(name.to_owned());
+        Ok(())
     }
 
     pub(crate) fn var(&self, expr: &Expr, id: LocalId) -> bool {

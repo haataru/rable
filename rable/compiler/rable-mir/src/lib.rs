@@ -7,6 +7,7 @@
 //! See this crate's README for the implemented subset and exact semantics.
 pub mod bulk_stream_loop;
 mod effect_loop_source;
+pub mod file_validator;
 pub mod ownership;
 pub mod stream_loop;
 pub use ownership::byte_buffer;

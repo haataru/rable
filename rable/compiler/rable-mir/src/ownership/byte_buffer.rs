@@ -117,8 +117,9 @@ pub enum Op {
         path: LocalId,
         dest: LocalId,
     },
-    /// Exclusive read into Bytes spare capacity. Proof must establish request=1
-    /// in this acyclic pilot (positive and <= spare). Status 0/1/2 is Data/EOF/error;
+    /// Exclusive read into Bytes spare capacity. Proof must establish positive
+    /// request <= spare; the separate acyclic pilot admits only request=1.
+    /// Status 0/1/2 is Data/EOF/error;
     /// actual is initialized on every ordinary edge, zero on EOF/error.
     FileReadInto {
         file: LocalId,
