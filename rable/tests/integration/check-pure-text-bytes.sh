@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pure source contracts and concrete source clients; no native artifact step.
+# Pure source contracts, concrete source clients, and representative decoded/native execution.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../.."
@@ -38,4 +38,6 @@ else:
 print("Rejected:", sys.argv[1])
 PY
 done
+"$driver" validate library/utf8_step_example.rb
+"$driver" validate library/bytes_example.rb
 echo "PASS pure Unicode cursor and byte-sequence contracts."
