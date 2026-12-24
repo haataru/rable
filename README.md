@@ -540,6 +540,43 @@ target/debug/rable build-object examples/shared-slices/freestanding/entry.rb --e
 
 The [shared-slice examples](examples/shared-slices) include forwarded same-owner aliases, captured endpoints, an invariant over dynamic length, independent fixed aggregate results, zero-length slices, and the 64-element cap. Counterexamples include exact slice length and active cell values, for example `r.len=2, r[0]=7, i=2` for a relative bounds violation. No independent linear certificate claim is made for unsupported dynamic-slice queries.
 
+### Generic Option and Result as ordinary library types
+
+Explicit scalar-parameter generic sums make typed success/failure possible
+without a special compiler-provided `Option` or `Result`:
+
+```rust
+pub enum Option<T> { None, Some(T) }
+pub enum Result<T, E> { Ok(T), Err(E) }
+```
+
+Constructors, exhaustive patterns and contract projections explicitly identify
+the concrete specialization. For example, `Option::<i64>::Some(42)`,
+`Result::<i8, bool>::Err(false)`, and
+`payload(value, Option::<i64>::Some, 0)`. Distinct type arguments remain
+nominally distinct even when their storage layouts happen to coincide. Payload
+projection must be defined under the matching variant.
+
+The [result library example](examples/result-library) keeps its declarations
+and APIs in separate source modules. Its checked arithmetic returns typed
+success at the signed/unsigned endpoints and explicit errors for overflow;
+its lookup returns `None` at or beyond the logical slice bound instead of
+requiring an in-range index. A consumer handles every variant, and the wide
+example instantiates the same generic library with `u64` and `bool`. These are
+ordinary bounded value APIs, not a heap allocator or a general standard library.
+
+```sh
+target/debug/rable validate examples/result-library/main.rb
+target/debug/rable validate examples/result-library/wide.rb
+target/debug/rable verify --json examples/result-library/negative/wrong_contract.rb
+target/debug/rable build-object examples/result-library/main.rb --entry main -o out/result-library.o
+```
+
+Generic sum parameters and instantiated payloads are currently scalar-only;
+nested owned aggregate layouts and recursively defined sums are outside this
+milestone. Verification checks concrete executable specializations, not a
+universal theorem over every possible generic type.
+
 ## Compiler boundaries
 
 | Crate | Responsibility |
@@ -553,7 +590,7 @@ The [shared-slice examples](examples/shared-slices) include forwarded same-owner
 
 The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
-See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit scalar-parameter record and function templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows, bounded lexical slices and internal shared/exclusive fixed-array reference and shared dynamic-slice parameters are narrower supported features. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, shared/exclusive fixed-array reference, shared dynamic slice, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum, unit, or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments outside the supported internal fixed-array and shared-slice ABI are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays, lexical slices, and these internal reference parameters do not stand in for an implemented allocator, general external pointer ABI or full Rust lifetime system.
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit scalar-parameter record, sum and function templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows, bounded lexical slices and internal shared/exclusive fixed-array reference and shared dynamic-slice parameters are narrower supported features. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, shared/exclusive fixed-array reference, shared dynamic slice, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum, unit, or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments outside the supported internal fixed-array and shared-slice ABI are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays, lexical slices, and these internal reference parameters do not stand in for an implemented allocator, general external pointer ABI or full Rust lifetime system.
 
 ## What is trusted?
 
