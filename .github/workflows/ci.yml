@@ -141,6 +141,8 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-bounded-stream-source.sh target/debug/rable validate
       - name: Validate consuming owning UTF-8 Result
         run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owning-result-source.sh target/debug/rable validate
+      - name: Verify and execute the closed read-only file source profile
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-readonly-file-source.sh target/debug/rable
       - name: Validate opt-in read-only file capability runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-file-capability.sh
       - name: Validate repeated native bulk stream reads

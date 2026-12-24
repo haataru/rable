@@ -1,11 +1,6 @@
-# Proposed typed read-only File capability
+# Typed read-only File capability
 
-Status: staged acyclic MIR/source foundation; not admitted to proof or native
-execution by this change. The private file object already has an opt-in
-native implementation; see [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md).
-Neither the safe Rust host prototype nor successful native ABI tests admit
-file operations to Rable. This proposal starts with one bounded read-only
-local-file profile, not a general filesystem library, raw fd API, or sandbox.
+Status: the closed, acyclic, one-file/one-byte-read profile is implemented in source lowering, proof, independent reference and native code generation. Decoded machine validation is not yet admitted. See [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md). This is not a general filesystem library, raw fd API, or sandbox. The bounded cyclic validator below remains a design.
 The [file validator](file-validator-profile.md) is the intended first
 application. Its reference oracle does not establish compiler correctness.
 
@@ -28,7 +23,7 @@ Every successful open creates a fresh, never-reused file identity, even
 if it later uses a recycled native storage slot. A consuming source move
 only relabels the same physical File local.
 
-Proposed source signatures (builtin syntax, not present stdlib functions):
+Supported source signatures (closed-profile builtins, not general stdlib functions):
 
 ~~~rb
 fn file_path_valid(path: &Vec<u8>) -> bool
@@ -346,8 +341,11 @@ termination, guaranteed close success or filesystem stability.
 | Unsupported raw loop, missing invariant, wrong variant or postcondition | Reject or Unknown, no native artifact |
 | Ordinary native ELF on trusted scratch files | Compare exact allowed transfer and cleanup observations; no content write or stdout, atime may change |
 
-The staged checking entry points are `byte_buffer::check_file` and
+The structural checking entry points are `byte_buffer::check_file` and
 `byte_buffer::lower_source_file`; legacy check/check_multi and source
-routes reject this profile. Passing the new structural gate does not
+routes reject this profile. Passing the structural gate alone does not
 establish any File proof obligation or native behavior. The cyclic
 validator remains design-only.
+
+
+The executable [marker example](../examples/readonly-file/) demonstrates the admitted erify, uild, and un profile. Verification compares exact correlated ordinary host-response observations with an independent reference model. Native acceptance tests use private scratch files. alidate remains fail-closed until decoded machine file semantics are implemented; no general backend theorem is claimed.
