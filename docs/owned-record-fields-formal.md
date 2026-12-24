@@ -71,7 +71,7 @@ being misreported as a concrete counterexample. Numeric and empty field steps ar
 the parser tests. A record loan is forbidden at this stage, before
 any later write can acquire a legal such loan.
 
-The twenty-four Lean theorems and all fourteen paired source syntax
-checks pass. Integrated proof and native execution remain pending
-implementation and integration of the mutable owned field path
-feature.
+The full integrated check passes: twenty-four Lean theorems, three native
+full-return validations and nine rejections. An additional independent
+mixed-loop regression combines a nested subrecord update and a disjoint
+exclusive slice, preserving both exact frame invariants and old copies.
