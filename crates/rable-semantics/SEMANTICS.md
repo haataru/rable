@@ -73,23 +73,41 @@ captured immediately. There are no host pointers in this state.
   Nonescaping lexical loans are resolved statically by MIR lowering to
   direct accesses to their owner locations, so the interpreter needs no host
   pointers or reference values for them.
-* Immutable shared fixed-array helper parameters `&[T;N]` (scalar T,
-  N at most 256) are the sole materialized reference type. An immediate
+* Fixed-array helper parameters `&[T;N]` and `&mut [T;N]` (scalar T,
+  N at most 256) are the sole materialized reference types. An immediate
   call-argument borrow reads a live initialized owned array local of the
-  exact shape, and a forwarded parameter reuses its immutable denotation.
-  The interpreter represents this as a typed `SharedArray` snapshot, with
-  no host address. `Deref(Local(param))` produces an array value for
-  reading/indexing or explicit value copying; `Deref(Old(param))` in a
-  contract uses the original immutable entry snapshot. Call arguments and
-  reference values must match exact shape and element types. A helper with
-  reference parameters must be total, non-main, and obey the internal ABI
-  caps. Reference values cannot be stored, returned, assigned, compared,
-  indexed directly, cast, or nested in aggregates; only direct shared
-  borrows/parameter forwarding and parameter dereference are admitted.
-  The annotation scan enforces these use restrictions including dead
-  syntax. Sequential immutable calls cannot mutate an aliased source
-  owner, so snapshots model their visible denotation without claiming
-  that the native implementation copies referents.
+  exact shape; exclusive borrowing also requires a mutable owner. A
+  forwarded parameter preserves its mode and exact declared type. The
+  interpreter stores typed abstract reference snapshots (`SharedArray` or
+  `ExclusiveArray` at the public input boundary), never host addresses.
+  `Deref(Local(param))` reads the current array value (possibly copying it);
+  `Deref(Old(param))` in a contract reads the immutable entry snapshot.
+  An exclusive parameter's `DerefIndex` place performs a typed, checked
+  cell store in its current referent, without assigning the reference
+  binding or changing its original snapshot. Shared parameters cannot be
+  written. Reference helpers must be total, non-main, and obey internal
+  ABI limits. The annotation and call-graph scans reject references outside
+  direct call borrows/forwarding and dereference, including dead syntax.
+  Reference values cannot be assigned, returned, compared, cast, or nested
+  inside aggregates.
+* Each call identifies a whole owned local or forwarded parameter as the
+  reference's origin, and rejects duplicate origins involving any exclusive
+  argument. Shared-only aliases remain valid. Executing a well-formed call
+  evaluates typed argument values at the call point, creates a fresh frame,
+  and checks callee preconditions on its entry state. On successful return
+  it evaluates the return value, checks postconditions over current and
+  entry state, then gives the caller its result and a separate list of
+  exclusive referent effects. Each effect is written exactly once to its
+  original owned-local slot or forwarded exclusive parameter slot. Shared
+  snapshots and unaffected owners are preserved. This copy-in/writeback
+  denotation matches sequential unique borrowing because there is no
+  concurrent access, pointer escape, or reference identity observation.
+  Source lowering, not the interpreter, checks lexical reservations during
+  earlier argument evaluation; by-value arguments are already materialized
+  into MIR temporaries at the correct time. A trap or fuel limit gives no
+  successful observed result, not a rollback guarantee for native memory.
+  A direct replay invocation uses independent input snapshots and reports
+  the scalar/aggregate result only, not a host-side mutation API.
 * Lexical slice borrows similarly have no reference value in runtime MIR.
   Their backing-array accesses are ordinary fixed-array indexes following
   explicit borrow-interval, relative-index, offset-addition and backing-array
@@ -155,11 +173,12 @@ captured immediately. There are no host pointers in this state.
 
 Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
-with scalar parameters. Each admitted shared array parameter takes exactly
+with scalar parameters. Each admitted array reference parameter takes exactly
 one internal pointer word, independent of its backing length. Native code
 passes a compiler-owned initialized stack slot's address (or forwards the
-same pointer) and performs guarded read-only loads; explicit by-value copies
-are separate storage. No reference is exposed to the external process
+same pointer) and performs guarded loads. Exclusive references additionally
+allow checked stores; shared references remain read-only. Explicit by-value
+copies are separate storage. No reference is exposed to the external process
 entry. The decoded model follows actual initialized stack memory through
 nested calls; it does not establish a general pointer lifetime/provenance
 or hardware memory theorem. A nominal unit enum travels as one canonical 64-bit

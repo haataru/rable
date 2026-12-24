@@ -25,7 +25,7 @@ enum Data {
     Bool(bool),
     Unit,
     Array(Vec<Data>),
-    SharedArray {
+    ArrayReference {
         ty: Ty,
         elements: Vec<Data>,
     },
@@ -173,10 +173,9 @@ fn contains_ref(ty: &Ty) -> bool {
         _ => false,
     }
 }
-/// Return the exact array inner type only for an ABI-admissible immutable
-/// shared reference. No pointer-shaped host value is ever constructed.
-fn shared_inner(ty: &Ty) -> Option<&Ty> {
-    ty.shared_array()?;
+/// Return the exact array inner type only for an ABI-admissible reference. No pointer-shaped host value is ever constructed.
+fn borrowed_inner(ty: &Ty) -> Option<&Ty> {
+    ty.borrowed_array()?;
     match ty {
         Ty::Ref { inner, .. } => Some(inner),
         _ => None,
@@ -187,12 +186,12 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
         (Data::Int(n), t) if numeric(t) => mode == Mode::Spec || fits(n, t),
         (Data::Bool(_), Ty::Bool) | (Data::Unit, Ty::Unit) => true,
         (
-            Data::SharedArray {
+            Data::ArrayReference {
                 ty: stored,
                 elements,
             },
             Ty::Ref { .. },
-        ) if stored == ty => ty.shared_array().is_some_and(|(element, n)| {
+        ) if stored == ty => ty.borrowed_array().is_some_and(|(element, n, _)| {
             elements.len() == n
                 && elements
                     .iter()
@@ -264,14 +263,15 @@ impl Data {
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
-            (Value::SharedArray(a), Ty::Ref { .. }) => {
-                let Some((element, n)) = ty.shared_array() else {
+            (Value::SharedArray(a), Ty::Ref { mutable: false, .. })
+            | (Value::ExclusiveArray(a), Ty::Ref { mutable: true, .. }) => {
+                let Some((element, n, _)) = ty.borrowed_array() else {
                     return trap("unsupported shared reference shape");
                 };
                 if a.len() != n {
                     return trap("shared array argument shape mismatch");
                 }
-                Self::SharedArray {
+                Self::ArrayReference {
                     ty: ty.clone(),
                     elements: a
                         .iter()
@@ -392,28 +392,31 @@ impl Data {
             ),
             (Self::Bool(b), Ty::Bool) => Value::Bool(b),
             (Self::Unit, Ty::Unit) => Value::Unit,
-            // This representation exists only to pass an immutable value
-            // snapshot into another frame (or replay a parameter). The
-            // program result policy separately rejects reference returns.
+            // Reference snapshots cross only the abstract internal call
+            // boundary; exclusive final referents are explicit effects.
+            // Program results cannot expose a reference.
             (
-                Self::SharedArray {
+                Self::ArrayReference {
                     ty: stored,
                     elements,
                 },
                 Ty::Ref { .. },
             ) if stored == *ty => {
-                let Some((element, n)) = ty.shared_array() else {
+                let Some((element, n, mutable)) = ty.borrowed_array() else {
                     return trap("unsupported shared reference shape");
                 };
                 if elements.len() != n {
                     return trap("shared array argument shape mismatch");
                 }
-                Value::SharedArray(
-                    elements
-                        .into_iter()
-                        .map(|x| x.export(element))
-                        .collect::<Result<_>>()?,
-                )
+                let values = elements
+                    .into_iter()
+                    .map(|x| x.export(element))
+                    .collect::<Result<_>>()?;
+                if mutable {
+                    Value::ExclusiveArray(values)
+                } else {
+                    Value::SharedArray(values)
+                }
             }
             (Self::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == *ty => {
                 let Some((name, variants)) = enum_variants(ty) else {
@@ -717,8 +720,9 @@ impl Frame<'_, '_> {
             }
             E::Borrow { mutable, local } => {
                 if mode != Mode::Machine
-                    || *mutable
-                    || shared_inner(&e.ty) != Some(self.local_ty(*local)?)
+                    || e.ty.borrowed_array().is_none_or(|(_, _, m)| m != *mutable)
+                    || borrowed_inner(&e.ty) != Some(self.local_ty(*local)?)
+                    || (*mutable && !self.f.locals[*local].mutable)
                 {
                     return trap("invalid shared array borrow");
                 }
@@ -726,16 +730,16 @@ impl Frame<'_, '_> {
                 else {
                     return trap("uninitialized shared array owner");
                 };
-                Data::SharedArray {
+                Data::ArrayReference {
                     ty: e.ty.clone(),
                     elements: elements.clone(),
                 }
             }
             E::Deref(base) => {
-                if shared_inner(&base.ty) != Some(&e.ty) {
+                if borrowed_inner(&base.ty) != Some(&e.ty) {
                     return trap("shared array dereference type mismatch");
                 }
-                let Data::SharedArray { ty, elements } = self.eval(base, mode)? else {
+                let Data::ArrayReference { ty, elements } = self.eval(base, mode)? else {
                     return trap("invalid shared array dereference");
                 };
                 if ty != base.ty {
@@ -866,6 +870,9 @@ impl Frame<'_, '_> {
             trap(label)
         }
     }
+    fn validate_exclusive_store(&self, local: usize, index: &Ty, value: &Ty) -> Result<()> {
+        validate_exclusive_store(self.f, local, index, value)
+    }
     fn set(&mut self, place: &Place, value: &Expr) -> Result<()> {
         let v = self.eval(value, Mode::Machine)?;
         match place {
@@ -875,7 +882,20 @@ impl Frame<'_, '_> {
                 }
                 self.slots[*id] = Some(v);
             }
-            Place::DerefIndex { .. } => return trap("exclusive reference stores not implemented"),
+            Place::DerefIndex { local, index } => {
+                self.validate_exclusive_store(*local, &index.ty, &value.ty)?;
+                let i = self.eval(index, Mode::Machine)?.index()?;
+                let expected = self.local_ty(*local)?.clone();
+                let Some(Data::ArrayReference { ty, elements }) = &mut self.slots[*local] else {
+                    return trap("uninitialized exclusive array reference");
+                };
+                if *ty != expected {
+                    return trap("exclusive reference store type mismatch");
+                }
+                *elements
+                    .get_mut(i)
+                    .ok_or_else(|| Stop::Trap("index out of bounds".into()))? = v;
+            }
             Place::Index { local, index } => {
                 if !valid_index(&index.ty) {
                     return trap("index expression type mismatch");
@@ -909,7 +929,7 @@ fn call_scalar(t: &Ty) -> bool {
 }
 
 fn argument_words(ty: &Ty) -> Option<usize> {
-    if call_scalar(ty) || ty.shared_array().is_some() {
+    if call_scalar(ty) || ty.borrowed_array().is_some() {
         return Some(1);
     }
     match ty {
@@ -926,6 +946,44 @@ fn aggregate_result(ty: &Ty) -> bool {
 fn called_result(ty: &Ty) -> bool {
     call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
 }
+fn validate_exclusive_store(f: &Function, local: usize, index: &Ty, value: &Ty) -> Result<()> {
+    let Some(param) = f.locals.get(local) else {
+        return trap("unknown local");
+    };
+    if !f.params.contains(&local)
+        || param.mutable
+        || !valid_index(index)
+        || param
+            .ty
+            .borrowed_array()
+            .is_none_or(|(element, _, mutable)| !mutable || element != value)
+    {
+        return trap("exclusive reference store type mismatch");
+    }
+    Ok(())
+}
+/// Provenance is a whole owned local or a forwarded reference parameter.
+/// Distinct formal parameters are independent except shared-only aliases.
+fn validate_call_aliases(args: &[Expr]) -> Result<()> {
+    let mut origins = BTreeMap::<usize, bool>::new();
+    for arg in args {
+        let Some((_, _, mutable)) = arg.ty.borrowed_array() else {
+            continue;
+        };
+        let local = match arg.kind {
+            E::Borrow { mutable: m, local } if m == mutable => local,
+            E::Local(local) => local,
+            _ => return trap("invalid reference call provenance"),
+        };
+        if origins
+            .insert(local, mutable)
+            .is_some_and(|old| old || mutable)
+        {
+            return trap("exclusive reference call argument aliases");
+        }
+    }
+    Ok(())
+}
 fn immutable_parameters(f: &Function) -> Result<()> {
     let ids = f.params.iter().copied().collect::<BTreeSet<_>>();
     if ids.len() != f.params.len() {
@@ -934,10 +992,7 @@ fn immutable_parameters(f: &Function) -> Result<()> {
     for st in f.blocks.iter().flat_map(|b| &b.statements) {
         let write = match st {
             Statement::Assign {
-                place:
-                    Place::Local(id)
-                    | Place::Index { local: id, .. }
-                    | Place::DerefIndex { local: id, .. },
+                place: Place::Local(id) | Place::Index { local: id, .. },
                 ..
             }
             | Statement::Call { dest: id, .. } => Some(*id),
@@ -997,7 +1052,7 @@ fn validate_reference_parameters(f: &Function) -> Result<()> {
     for (id, local) in f.locals.iter().enumerate() {
         if matches!(&local.ty, Ty::Ref { .. }) {
             has_ref = true;
-            if local.ty.shared_array().is_none() {
+            if local.ty.borrowed_array().is_none() {
                 return trap("unsupported shared reference shape");
             }
             if !f.params.contains(&id) || local.mutable {
@@ -1044,7 +1099,7 @@ fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefConte
     if !matches!(&e.ty, Ty::Ref { .. }) {
         return Ok(());
     }
-    if e.ty.shared_array().is_none() {
+    if e.ty.borrowed_array().is_none() {
         return trap("unsupported shared reference shape");
     }
     match (&e.kind, context, mode) {
@@ -1128,6 +1183,9 @@ fn scan_nominal_annotations<'a>(
                         .map(|e| (e, Mode::Machine, RefContext::CallArgument)),
                 ),
                 Statement::Assign { place, value } => {
+                    if let Place::DerefIndex { local, index } = place {
+                        validate_exclusive_store(f, *local, &index.ty, &value.ty)?;
+                    }
                     work.push((value, Mode::Machine, RefContext::Ordinary));
                     if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place {
                         work.push((index, Mode::Machine, RefContext::Ordinary));
@@ -1150,6 +1208,13 @@ fn scan_nominal_annotations<'a>(
         register_nominal_type(&expr.ty, records)?;
         validate_reference_expr(f, expr, mode, context)?;
         match &expr.kind {
+            E::Local(id) | E::Old(id)
+                if f.locals
+                    .get(*id)
+                    .is_some_and(|l| contains_ref(&l.ty) && l.ty != expr.ty) =>
+            {
+                return trap("reference parameter cannot be retyped");
+            }
             E::EnumVariant(tag) => {
                 let Some((_, variants)) = enum_variants(&expr.ty) else {
                     return trap("invalid enum constructor type");
@@ -1207,19 +1272,21 @@ fn scan_nominal_annotations<'a>(
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
             }
             E::Borrow { mutable, local } => {
-                if *mutable
-                    || context != RefContext::CallArgument
+                if context != RefContext::CallArgument
                     || mode != Mode::Machine
-                    || shared_inner(&expr.ty).is_none()
-                    || f.locals
-                        .get(*local)
-                        .is_none_or(|l| Some(&l.ty) != shared_inner(&expr.ty))
+                    || expr
+                        .ty
+                        .borrowed_array()
+                        .is_none_or(|(_, _, m)| m != *mutable)
+                    || f.locals.get(*local).is_none_or(|l| {
+                        Some(&l.ty) != borrowed_inner(&expr.ty) || (*mutable && !l.mutable)
+                    })
                 {
                     return trap("invalid shared array borrow");
                 }
             }
             E::Deref(base) => {
-                if shared_inner(&base.ty) != Some(&expr.ty) {
+                if borrowed_inner(&base.ty) != Some(&expr.ty) {
                     return trap("shared array dereference type mismatch");
                 }
                 work.push((base.as_ref(), mode, RefContext::DerefOperand));
@@ -1316,6 +1383,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
                         return trap("call ABI word limit exceeded");
                     }
                 }
+                validate_call_aliases(args)?;
                 if checked_callees.insert(function.as_str()) {
                     immutable_parameters(callee)?;
                 }
@@ -1363,7 +1431,13 @@ pub(crate) fn execute(
     let f = names
         .get(entry)
         .ok_or_else(|| Stop::Trap(format!("no function named {entry}")))?;
-    invoke(&names, f, args, &mut fuel, 1)
+    Ok(invoke(&names, f, args, &mut fuel, 1)?.value)
+}
+/// Successful return and exclusive parameter post-state, in declaration order.
+/// On trap/limit no return is observed; this is not a rollback guarantee.
+struct Invocation {
+    value: Value,
+    exclusive: Vec<(usize, Value)>,
 }
 fn invoke(
     names: &Functions<'_>,
@@ -1371,7 +1445,7 @@ fn invoke(
     args: &[Value],
     fuel: &mut u64,
     depth: usize,
-) -> Result<Value> {
+) -> Result<Invocation> {
     if depth > MAX_CALL_DEPTH {
         return Err(Stop::Limit);
     }
@@ -1432,7 +1506,35 @@ fn invoke(
                                 )),
                             }
                         })?;
-                    frame.slots[*dest] = Some(Data::import(&value, &callee.ret)?);
+                    // Unique call loans guarantee independent frame snapshots.
+                    // Install exactly the successful exclusive post-state back
+                    // into the original owners or forwarded parameter slots.
+                    for (arg_index, post) in value.exclusive {
+                        let arg = &args[arg_index];
+                        let Data::ArrayReference { ty, elements } = Data::import(&post, &arg.ty)?
+                        else {
+                            return trap("invalid exclusive call effect");
+                        };
+                        match arg.kind {
+                            E::Borrow {
+                                mutable: true,
+                                local,
+                            } => {
+                                if Some(frame.local_ty(local)?) != borrowed_inner(&ty) {
+                                    return trap("exclusive call owner type mismatch");
+                                }
+                                frame.slots[local] = Some(Data::Array(elements));
+                            }
+                            E::Local(local) => {
+                                if frame.local_ty(local)? != &ty {
+                                    return trap("exclusive parameter effect type mismatch");
+                                }
+                                frame.slots[local] = Some(Data::ArrayReference { ty, elements });
+                            }
+                            _ => return trap("invalid exclusive call effect destination"),
+                        }
+                    }
+                    frame.slots[*dest] = Some(Data::import(&value.value, &callee.ret)?);
                 }
                 Statement::Assign { place, value } => frame.set(place, value)?,
                 Statement::Check {
@@ -1475,7 +1577,20 @@ fn invoke(
                 for post in &f.ensures {
                     frame.check(post, "postcondition false")?;
                 }
-                return value.export(&f.ret);
+                let mut exclusive = Vec::new();
+                for (arg_index, &id) in f.params.iter().enumerate() {
+                    let ty = &f.locals[id].ty;
+                    if ty.borrowed_array().is_some_and(|(_, _, mutable)| mutable) {
+                        let post = frame.slots[id].clone().ok_or_else(|| {
+                            Stop::Trap("missing exclusive parameter state".into())
+                        })?;
+                        exclusive.push((arg_index, post.export(ty)?));
+                    }
+                }
+                return Ok(Invocation {
+                    value: value.export(&f.ret)?,
+                    exclusive,
+                });
             }
             Terminator::Unreachable => return trap("unreachable executed"),
         }
