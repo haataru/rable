@@ -116,7 +116,10 @@ impl SequenceProgram {
     }
     fn conditional_dest(&self, owner: LocalId, dest: LocalId) -> R<ShapeId> {
         let element = self.owner_shape(owner, true)?;
-        require(self.copy_shape(dest)? == element && !self.local(dest)?.mutable, Issue::WrongType)?;
+        require(
+            self.copy_shape(dest)? == element && !self.local(dest)?.mutable,
+            Issue::WrongType,
+        )?;
         Ok(element)
     }
     fn check_exit(&self, exit: &Exit, metadata: &mut usize) -> R<Option<LocalId>> {
@@ -131,15 +134,30 @@ impl SequenceProgram {
                 require(then_block != else_block, Issue::InvalidSuccessor)?;
                 Ok(None)
             }
-            Exit::TryPop { owner, dest, some_block, none_block } => {
+            Exit::TryPop {
+                owner,
+                dest,
+                some_block,
+                none_block,
+            } => {
                 self.conditional_dest(*owner, *dest)?;
                 require(some_block != none_block, Issue::InvalidSuccessor)?;
                 Ok(Some(*dest))
             }
-            Exit::TryReplace { owner, index, value, dest, some_block, none_block } => {
+            Exit::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                none_block,
+            } => {
                 let element = self.conditional_dest(*owner, *dest)?;
                 self.operand_type(index, &Ty::U64, metadata)?;
-                require(element == self.operand_shape(value, metadata)?, Issue::WrongType)?;
+                require(
+                    element == self.operand_shape(value, metadata)?,
+                    Issue::WrongType,
+                )?;
                 require(some_block != none_block, Issue::InvalidSuccessor)?;
                 Ok(Some(*dest))
             }
@@ -163,8 +181,16 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
-        Exit::TryPop { some_block, none_block, .. }
-        | Exit::TryReplace { some_block, none_block, .. } => [Some(some_block), Some(none_block)],
+        Exit::TryPop {
+            some_block,
+            none_block,
+            ..
+        }
+        | Exit::TryReplace {
+            some_block,
+            none_block,
+            ..
+        } => [Some(some_block), Some(none_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -379,12 +405,24 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
                 flow.read(condition).map_err(at)?;
                 None
             }
-            Exit::TryPop { owner, dest, some_block, .. } => {
+            Exit::TryPop {
+                owner,
+                dest,
+                some_block,
+                ..
+            } => {
                 flow.owner(*owner).map_err(at)?;
                 require(!flow.values.contains(dest), Issue::DuplicateInitialization).map_err(at)?;
                 Some((*some_block, *dest))
             }
-            Exit::TryReplace { owner, index, value, dest, some_block, .. } => {
+            Exit::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                ..
+            } => {
                 flow.owner(*owner).map_err(at)?;
                 flow.read(index).map_err(at)?;
                 flow.read(value).map_err(at)?;
@@ -401,7 +439,9 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
         };
         for next in successors(&b.exit).into_iter().flatten() {
             let mut outgoing = flow.clone();
-            if let Some((some_block, dest)) = payload && some_block == next {
+            if let Some((some_block, dest)) = payload
+                && some_block == next
+            {
                 outgoing.values.insert(dest);
             }
             match &mut incoming[next] {

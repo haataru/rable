@@ -598,7 +598,12 @@ impl Model<'_> {
         let program = self.program;
         // Staged interface: no ordinary result if any conditional
         // sequence operation remains unsupported, even in a dead block.
-        if program.blocks.iter().any(|b| matches!(b.exit, ir::Exit::TryPop { .. } | ir::Exit::TryReplace { .. })) {
+        if program.blocks.iter().any(|b| {
+            matches!(
+                b.exit,
+                ir::Exit::TryPop { .. } | ir::Exit::TryReplace { .. }
+            )
+        }) {
             return incomplete(Incomplete::OutsideProfile);
         }
         let mut block = program.entry;

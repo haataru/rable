@@ -631,8 +631,15 @@ pub fn verify_owned_sequence(
     let checked = ir::check(program).map_err(OwnedSequenceProofError::Structural)?;
     // Staged interface: reject even dead conditional sequence operations
     // until the independent proof transitions are implemented.
-    if let Some(block) = program.blocks.iter().position(|b| matches!(b.exit, Exit::TryPop { .. } | Exit::TryReplace { .. })) {
-        return Err(OwnedSequenceProofError::InvalidState(SequenceSite { block, op: None }));
+    if let Some(block) = program
+        .blocks
+        .iter()
+        .position(|b| matches!(b.exit, Exit::TryPop { .. } | Exit::TryReplace { .. }))
+    {
+        return Err(OwnedSequenceProofError::InvalidState(SequenceSite {
+            block,
+            op: None,
+        }));
     }
     if allowed_returns.is_empty() || allowed_returns.len() > MAX_ALLOWED_RETURNS {
         return Err(OwnedSequenceProofError::InvalidAllowedReturns);
