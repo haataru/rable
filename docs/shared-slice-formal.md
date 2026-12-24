@@ -54,6 +54,6 @@ cases require both MIR/native exit and decoded ELF full-return agreement.
 These are regression tests of specific programs, not a universal proof
 of implementation equivalence.
 
-The independent Lean-only check passes on the feature branch. Integrated
-native verification remains pending until all MIR, logic and runtime
-changes are merged.
+The full check passed on the integrated revision: 20 Lean theorems, four
+verified native and decoded-ELF cases, and five rejections (including
+concrete relative-bound and cap refutations).
