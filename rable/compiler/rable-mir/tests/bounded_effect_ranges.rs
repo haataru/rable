@@ -35,6 +35,7 @@ fn no_cycles(f: &BufferFunction) {
                 err_block,
                 ..
             } => succ[id].extend([ok_block, err_block]),
+            Exit::TryOpenReadonly { .. } => panic!("File exit outside bounded effect ranges"),
             Exit::Return(_) => (),
         }
         for &to in &succ[id] {
