@@ -1,0 +1,42 @@
+(module indexedPacket
+  (def Packet (pi b bool (sort 0))
+    (lam b bool
+      (bool-elim (lam k bool (sort 0)) nat
+        (sigma n nat (eq nat n n)) b)))
+
+  (def buildPacket (pi b bool (app Packet b))
+    (lam b bool
+      (bool-elim Packet (succ zero)
+        (pair (sigma n nat (eq nat n n)) (succ (succ zero)) (refl nat (succ (succ zero)))) b)))
+
+  (def consumePacket (pi b bool (pi packet (app Packet b) nat))
+    (lam b bool
+      (bool-elim
+        (lam k bool (pi packet (app Packet k) nat))
+        (lam number nat number)
+        (lam packet (sigma n nat (eq nat n n)) (fst packet))
+        b)))
+
+  (def packetCount (pi b bool nat)
+    (lam b bool (bool-elim (lam k bool nat) (succ zero) (succ (succ zero)) b)))
+
+  (theorem packetRoundTrip
+    (pi b bool
+      (eq nat (app (app consumePacket b) (app buildPacket b)) (app packetCount b)))
+    (lam b bool
+      (bool-elim
+        (lam k bool
+          (eq nat (app (app consumePacket k) (app buildPacket k)) (app packetCount k)))
+        (refl nat (succ zero))
+        (refl nat (succ (succ zero)))
+        b)))
+
+  (def transportPacket
+    (pi a bool (pi b bool (pi e (eq bool a b) (pi value (app Packet a) (app Packet b)))))
+    (lam a bool (lam b bool (lam e (eq bool a b)
+      (lam value (app Packet a) (transport bool a b Packet e value))))))
+
+  (theorem packetTransportRefl
+    (pi b bool (pi p (app Packet b)
+      (eq (app Packet b) (app (app (app (app transportPacket b) b) (refl bool b)) p) p)))
+    (lam b bool (lam p (app Packet b) (refl (app Packet b) p)))))

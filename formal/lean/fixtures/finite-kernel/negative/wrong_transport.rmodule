@@ -1,0 +1,4 @@
+(module wrongTransport
+  (def Guard (pi b bool (sort 0))
+    (lam b bool (bool-elim (lam k bool (sort 0)) unit empty b)))
+  (theorem fabricated empty (transport bool false true Guard (refl bool false) star)))

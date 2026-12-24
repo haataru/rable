@@ -33,7 +33,7 @@ fn visit(term: &Term, depth: usize, count: &mut usize, budget: &mut Budget) -> K
 fn children(term: &Term, mut f: impl FnMut(&Term, bool) -> KResult<()>) -> KResult<()> {
     use Term::*;
     match term {
-        Var(_) | Sort(_) | Nat | Zero => {}
+        Var(_) | Sort(_) | Nat | Zero | Bool | False | True | Unit | Star | Empty => {}
         Pi(a, b) | Lam(a, b) | Sigma(a, b) => {
             f(a, false)?;
             f(b, true)?;
@@ -61,6 +61,30 @@ fn children(term: &Term, mut f: impl FnMut(&Term, bool) -> KResult<()>) -> KResu
             f(motive, false)?;
             f(base, false)?;
             f(step, false)?;
+            f(scrutinee, false)?;
+        }
+        BoolElim {
+            motive,
+            false_case,
+            true_case,
+            scrutinee,
+        } => {
+            f(motive, false)?;
+            f(false_case, false)?;
+            f(true_case, false)?;
+            f(scrutinee, false)?;
+        }
+        UnitElim {
+            motive,
+            star_case,
+            scrutinee,
+        } => {
+            f(motive, false)?;
+            f(star_case, false)?;
+            f(scrutinee, false)?;
+        }
+        EmptyElim { motive, scrutinee } => {
+            f(motive, false)?;
             f(scrutinee, false)?;
         }
         Eq { ty, lhs, rhs } => {
@@ -105,6 +129,12 @@ fn rebuild(term: &Term, mut f: impl FnMut(&Term, bool) -> KResult<Term>) -> KRes
         Sort(n) => Sort(*n),
         Nat => Nat,
         Zero => Zero,
+        Bool => Bool,
+        False => False,
+        True => True,
+        Unit => Unit,
+        Star => Star,
+        Empty => Empty,
         Pi(a, b) => Pi(go(a, false)?, go(b, true)?),
         Lam(a, b) => Lam(go(a, false)?, go(b, true)?),
         Sigma(a, b) => Sigma(go(a, false)?, go(b, true)?),
@@ -130,6 +160,30 @@ fn rebuild(term: &Term, mut f: impl FnMut(&Term, bool) -> KResult<Term>) -> KRes
             motive: go(motive, false)?,
             base: go(base, false)?,
             step: go(step, false)?,
+            scrutinee: go(scrutinee, false)?,
+        },
+        BoolElim {
+            motive,
+            false_case,
+            true_case,
+            scrutinee,
+        } => BoolElim {
+            motive: go(motive, false)?,
+            false_case: go(false_case, false)?,
+            true_case: go(true_case, false)?,
+            scrutinee: go(scrutinee, false)?,
+        },
+        UnitElim {
+            motive,
+            star_case,
+            scrutinee,
+        } => UnitElim {
+            motive: go(motive, false)?,
+            star_case: go(star_case, false)?,
+            scrutinee: go(scrutinee, false)?,
+        },
+        EmptyElim { motive, scrutinee } => EmptyElim {
+            motive: go(motive, false)?,
             scrutinee: go(scrutinee, false)?,
         },
         Eq { ty, lhs, rhs } => Eq {
@@ -320,6 +374,35 @@ fn normalize_at(term: &Term, depth: usize, budget: &mut Budget) -> KResult<Term>
                 value,
             }),
         },
+        BoolElim {
+            motive,
+            false_case,
+            true_case,
+            scrutinee,
+        } => match *scrutinee {
+            False => Ok(*false_case),
+            True => Ok(*true_case),
+            scrutinee => Ok(BoolElim {
+                motive,
+                false_case,
+                true_case,
+                scrutinee: Box::new(scrutinee),
+            }),
+        },
+        UnitElim {
+            motive,
+            star_case,
+            scrutinee,
+        } => match *scrutinee {
+            Star => Ok(*star_case),
+            scrutinee => Ok(UnitElim {
+                motive,
+                star_case,
+                scrutinee: Box::new(scrutinee),
+            }),
+        },
+        // EmptyElim has no constructor, hence no computation rule.
+        // Its recursively normalized motive/scrutinee are retained.
         NatElim {
             motive,
             base,
@@ -549,5 +632,103 @@ mod tests {
             normalize(&omega, &mut budget()),
             Err(KernelError::ResourceLimit(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod finite_tests {
+    use super::*;
+    fn b(t: Term) -> Box<Term> {
+        Box::new(t)
+    }
+    fn budget() -> Budget {
+        Budget::new(super::super::Limits::default()).unwrap()
+    }
+    #[test]
+    fn finite_eliminators_shift_every_child_without_implicit_binder() {
+        let bool_term = |n| Term::BoolElim {
+            motive: b(Term::Var(n)),
+            false_case: b(Term::Var(n + 1)),
+            true_case: b(Term::Var(n + 2)),
+            scrutinee: b(Term::Var(n + 3)),
+        };
+        let unit_term = |n| Term::UnitElim {
+            motive: b(Term::Var(n)),
+            star_case: b(Term::Var(n + 1)),
+            scrutinee: b(Term::Var(n + 2)),
+        };
+        let empty_term = |n| Term::EmptyElim {
+            motive: b(Term::Var(n)),
+            scrutinee: b(Term::Var(n + 1)),
+        };
+        for (original, shifted) in [
+            (bool_term(0), bool_term(1)),
+            (unit_term(0), unit_term(1)),
+            (empty_term(0), empty_term(1)),
+        ] {
+            assert_eq!(shift(&original, 1, 0, &mut budget()).unwrap(), shifted);
+            assert_eq!(
+                instantiate(&shifted, &Term::True, &mut budget()).unwrap(),
+                original
+            );
+        }
+        // Explicit motive lambda introduces exactly one local binder; the
+        // surrounding eliminated binder occurrence in its body shifts.
+        let t = Term::BoolElim {
+            motive: b(Term::Lam(b(Term::Bool), b(Term::Var(1)))),
+            false_case: b(Term::Var(0)),
+            true_case: b(Term::Var(1)),
+            scrutinee: b(Term::False),
+        };
+        let expected = Term::BoolElim {
+            motive: b(Term::Lam(b(Term::Bool), b(Term::Var(3)))),
+            false_case: b(Term::Var(2)),
+            true_case: b(Term::Var(0)),
+            scrutinee: b(Term::False),
+        };
+        // Replace surrounding index 0 with free index 2; under motive's
+        // lambda this argument is lifted once, not captured.
+        assert_eq!(
+            instantiate(&t, &Term::Var(2), &mut budget()).unwrap(),
+            expected
+        );
+    }
+    #[test]
+    fn iota_reduces_recursively_normalized_scrutinee_and_preserves_neutrals() {
+        let motive = Term::Lam(b(Term::Bool), b(Term::Nat));
+        let select = |s| Term::BoolElim {
+            motive: b(motive.clone()),
+            false_case: b(Term::Zero),
+            true_case: b(Term::Succ(b(Term::Zero))),
+            scrutinee: b(s),
+        };
+        let beta = app(Term::Lam(b(Term::Bool), b(Term::Var(0))), Term::True);
+        assert_eq!(
+            normalize(&select(beta), &mut budget()).unwrap(),
+            Term::Succ(b(Term::Zero))
+        );
+        assert_eq!(
+            normalize(&select(Term::Var(0)), &mut budget()).unwrap(),
+            select(Term::Var(0))
+        );
+        let unit_motive = Term::Lam(b(Term::Unit), b(Term::Nat));
+        let unit = |s| Term::UnitElim {
+            motive: b(unit_motive.clone()),
+            star_case: b(Term::Zero),
+            scrutinee: b(s),
+        };
+        assert_eq!(
+            normalize(&unit(Term::Star), &mut budget()).unwrap(),
+            Term::Zero
+        );
+        assert_eq!(
+            normalize(&unit(Term::Var(0)), &mut budget()).unwrap(),
+            unit(Term::Var(0))
+        );
+        let e = Term::EmptyElim {
+            motive: b(Term::Lam(b(Term::Empty), b(Term::Nat))),
+            scrutinee: b(Term::Var(0)),
+        };
+        assert_eq!(normalize(&e, &mut budget()).unwrap(), e);
     }
 }

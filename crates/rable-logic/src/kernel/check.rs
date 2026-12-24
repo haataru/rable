@@ -222,6 +222,40 @@ impl Checker {
                 self.check(scrutinee, &Term::Nat, d)?;
                 app((**motive).clone(), (**scrutinee).clone())
             }
+            Term::Bool | Term::Unit | Term::Empty => Term::Sort(self.level(0)?),
+            Term::False | Term::True => Term::Bool,
+            Term::Star => Term::Unit,
+            Term::BoolElim {
+                motive,
+                false_case,
+                true_case,
+                scrutinee,
+            } => {
+                // No erased branch can bypass typing, even when scrutinee
+                // is a known constructor. Motive domain is exactly Bool.
+                self.family(motive, &Term::Bool, d)?;
+                self.check(false_case, &app((**motive).clone(), Term::False), d)?;
+                self.check(true_case, &app((**motive).clone(), Term::True), d)?;
+                self.check(scrutinee, &Term::Bool, d)?;
+                app((**motive).clone(), (**scrutinee).clone())
+            }
+            Term::UnitElim {
+                motive,
+                star_case,
+                scrutinee,
+            } => {
+                self.family(motive, &Term::Unit, d)?;
+                self.check(star_case, &app((**motive).clone(), Term::Star), d)?;
+                self.check(scrutinee, &Term::Unit, d)?;
+                app((**motive).clone(), (**scrutinee).clone())
+            }
+            Term::EmptyElim { motive, scrutinee } => {
+                // Empty has no introduction rule. Elimination is possible
+                // only with a real typed inhabitant in the context.
+                self.family(motive, &Term::Empty, d)?;
+                self.check(scrutinee, &Term::Empty, d)?;
+                app((**motive).clone(), (**scrutinee).clone())
+            }
             Term::Eq { ty, lhs, rhs } => {
                 let level = self.universe(ty, d)?;
                 self.check(lhs, ty, d)?;

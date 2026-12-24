@@ -1,0 +1,23 @@
+(module natBool
+  (def flip (pi b bool bool)
+    (lam b bool (bool-elim (lam k bool bool) true false b)))
+
+  (theorem flipInvolution
+    (pi b bool (eq bool (app flip (app flip b)) b))
+    (lam b bool
+      (bool-elim (lam k bool (eq bool (app flip (app flip k)) k))
+        (refl bool false) (refl bool true) b)))
+
+  (def repeatFlag (pi n nat (pi b bool bool))
+    (lam n nat (lam b bool
+      (nat-elim (lam k nat bool) b
+        (lam k nat (lam prev bool (app flip prev))) n))))
+
+  (theorem repeatTwo
+    (pi n nat (pi b bool
+      (eq bool (app (app repeatFlag (succ (succ n))) b) (app (app repeatFlag n) b))))
+    (lam n nat (lam b bool (app flipInvolution (app (app repeatFlag n) b)))))
+
+  (theorem repeatZero
+    (pi b bool (eq bool (app (app repeatFlag zero) b) b))
+    (lam b bool (refl bool b))))

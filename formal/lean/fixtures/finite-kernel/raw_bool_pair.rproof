@@ -1,0 +1,9 @@
+(theorem raw_bool_pair
+  (sigma nat (eq nat (var 0) (var 0)))
+  (bool-elim
+    (lam bool (bool-elim (lam bool (sort 0)) unit
+      (sigma nat (eq nat (var 0) (var 0))) (var 0)))
+    star
+    (pair (sigma nat (eq nat (var 0) (var 0))) (succ zero)
+      (refl nat (succ zero)))
+    true))

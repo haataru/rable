@@ -1,0 +1,4 @@
+(theorem raw_unit_eta
+  (pi unit (eq unit star (var 0)))
+  (lam unit
+    (unit-elim (lam unit (eq unit star (var 0))) (refl unit star) (var 0))))
