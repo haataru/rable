@@ -59,12 +59,19 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                 .map(|(field, t)| decode(t, &format!("{name}.{field}"), values))
                 .collect::<Option<_>>()?,
         },
+        Ty::Ref { .. } => {
+            let (elem, n) = ty.shared_array()?;
+            Value::SharedArray(
+                (0..n)
+                    .map(|i| decode(elem, &format!("{name}[{i}]"), values))
+                    .collect::<Option<_>>()?,
+            )
+        }
         Ty::Array(t, n) => Value::Array(
             (0..*n)
                 .map(|j| decode(t, &format!("{name}[{j}]"), values))
                 .collect::<Option<_>>()?,
         ),
-        _ => return None,
     })
 }
 
@@ -93,6 +100,12 @@ pub(super) fn display(f: &Function, model: &[(String, String)]) -> Option<Vec<(S
             Ty::Record { fields, .. } => {
                 for (field, t) in fields {
                     show(t, &format!("{name}.{field}"), values, out)?;
+                }
+            }
+            Ty::Ref { .. } => {
+                let (elem, n) = ty.shared_array()?;
+                for i in 0..n {
+                    show(elem, &format!("{name}[{i}]"), values, out)?;
                 }
             }
             Ty::Array(t, n) => {
