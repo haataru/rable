@@ -708,6 +708,45 @@ target/debug/rable validate examples/owned-arena/generation_limit.rb
 bash scripts/check-owned-arena.sh target/debug/rable
 ```
 
+### Checked half-open range loops and bounded record codec
+
+```rust
+for i:u64 in 0..n
+    invariant { forall k:u64 in 0..i { out[k] == value } }
+{
+    out[i] = value;
+}
+```
+
+Range endpoints are evaluated once, left to right, and snapped before the
+immutable u64 induction binder enters scope. The half-open range uses
+compiler-generated bounds invariants and decreasing measure; equal endpoints
+enter the proof cutpoint but execute no body, and reversed endpoints skip
+the cutpoint/body entirely. Explicit user invariants remain ordinary proof
+obligations. There is no implicit user mutation of the induction binder,
+nor a silent assumption that arbitrary index expressions are safe.
+
+The [bounded storage codec](examples/range-buffer-codec) uses these loops
+to checksum and copy a fixed seven-byte record. Its layout is version 1,
+payload length 3, a big-endian u16 reading, flags 0..7, and a little-endian
+additive checksum of the first five octets. The checksum is a simple
+format consistency field, not cryptographic integrity/authentication.
+The decoder checks the logical slice length before reading any field, and
+its exact contract characterizes every accepted input. Valid records return
+`Result<Reading,bool>::Ok`; malformed lengths, tags, flags and checksums
+return a typed error. The encoder's exact byte contracts and the enclosing
+copy frame imply a roundtrip theorem for all admitted Reading values.
+An independent linked C harness checks the full packed scalar observation
+against separately calculated record bytes, including boundary values and
+noncanonical transport parameters.
+
+```sh
+target/debug/rable validate examples/range-buffer-codec/main.rb
+target/debug/rable validate examples/range-buffer-codec/roundtrip_exact.rb
+bash scripts/check-range-buffer-codec.sh target/debug/rable
+
+```
+
 ## Compiler boundaries
 
 | Crate | Responsibility |
