@@ -9,6 +9,7 @@ mod calls;
 mod engine;
 pub mod owned;
 pub mod portable;
+pub mod read_prefix_rule;
 mod replay;
 mod solver;
 mod term;
