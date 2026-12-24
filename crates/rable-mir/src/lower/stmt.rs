@@ -38,6 +38,74 @@ impl Builder<'_> {
             )),
         }
     }
+    /// Field places are direct paths rooted in an existing mutable owned
+    /// local; never evaluate arbitrary dereferences or computed bases.
+    fn write_field(&mut self, target: &ast::Expr, value: &ast::Expr) -> R<()> {
+        let span = target.span;
+        let mut names = Vec::new();
+        let mut root = target;
+        while let A::Field(base, name) = &root.kind {
+            if names.len() >= MAX_RECORD_DEPTH {
+                return Err(error(
+                    span,
+                    format!("record field path exceeds depth {MAX_RECORD_DEPTH}"),
+                ));
+            }
+            names.push(name.as_str());
+            root = base;
+        }
+        let A::Var(owner) = &root.kind else {
+            return Err(error(
+                root.span,
+                "record field assignment requires a direct owned local path; no dereference, index or temporary base",
+            ));
+        };
+        let id = self.writable(owner, root.span)?;
+        if self.f.params.contains(&id) {
+            return Err(error(
+                root.span,
+                "record field assignment cannot target a parameter",
+            ));
+        }
+        let root_ty = &self.f.locals[id].ty;
+        if root_ty.record_layout().is_none() {
+            return Err(error(
+                root.span,
+                "record field assignment requires an owned record local",
+            ));
+        }
+        let mut current = root_ty;
+        let mut path = Vec::with_capacity(names.len());
+        for name in names.into_iter().rev() {
+            let Ty::Record { fields, .. } = current else {
+                return Err(error(
+                    span,
+                    "field assignment path extends through a non-record value",
+                ));
+            };
+            let (index, (_, field_ty)) = fields
+                .iter()
+                .enumerate()
+                .find(|(_, (n, _))| n == name)
+                .ok_or_else(|| error(span, format!("unknown field '{name}' in assignment path")))?;
+            path.push(index);
+            current = field_ty;
+        }
+        let (_, expected) = root_ty
+            .record_field_path(&path)
+            .ok_or_else(|| error(span, "invalid record field assignment path"))?;
+        let expected = expected.clone();
+        let rhs = self.expr(value, Some(&expected), Mode::Runtime)?;
+        // Materialize the exact scalar or full subrecord before writing any
+        // destination words. Overlapping copies within the same root are
+        // therefore value snapshots, not aliasing updates.
+        let rhs = self.materialize(rhs);
+        self.emit(Statement::Assign {
+            place: Place::Field { local: id, path },
+            value: rhs,
+        });
+        Ok(())
+    }
     fn statement(&mut self, s: &ast::Stmt) -> R<()> {
         match &s.kind {
             S::Let {
@@ -114,12 +182,7 @@ impl Builder<'_> {
                         value: v,
                     });
                 }
-                A::Field(..) => {
-                    return Err(error(
-                        target.span,
-                        "in-place field assignment is not supported; replace the whole mutable record",
-                    ));
-                }
+                A::Field(..) => self.write_field(target, value)?,
                 _ => {
                     return Err(error(
                         target.span,
