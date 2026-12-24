@@ -1,6 +1,8 @@
 //! Independently checked certificates for a strict linear-integer SMT fragment.
 //! No SMT solver calls are made here. Unsupported formulas fail closed.
 mod check;
+mod model;
+pub use model::check_query_model;
 mod normalize;
 mod parse;
 mod search;
