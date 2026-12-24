@@ -102,7 +102,7 @@ fn validates_unused_templates_and_namespaces() {
     );
     fail("struct B<T>{value:T} enum B{A}", "conflicting enum name");
     fail("struct B<T>{value:T} fn B(){}", "conflicting record name");
-    fail("fn f<T>(){}", "monomorphization");
+    fail("fn f<T>(x:Unknown){}", "unknown nominal type");
     fail("enum E<T>{A}", "generic enums");
 }
 #[test]

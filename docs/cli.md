@@ -200,7 +200,7 @@ A payload sum has up to 16 total variants and up to 15 scalar payload slots acro
 
 Use `struct Box<T> { value: T }` and explicitly instantiate `Box<i8>` in both types and constructors, e.g. `new Box<i8> { value: -7 }`. Templates support 1–4 distinct parameters, whose actual arguments must be scalar fixed-width integers or bool. Template validation also covers unused templates and concrete type references in dead branches. Flat scalar layout and exact nominal identity are retained through monomorphization; the CLI diagnostics may display generated internal type labels, but user counterexample paths retain the original binding and field names, e.g. `b.value`.
 
-Different arguments give different nominal types, even when a parameter is absent from the fields. Missing, excess or invalid type arguments, generic functions/enums, nested generic record fields, conflicting reserved-prefix identifiers and unknown or duplicate type parameters are rejected. Up to 256 concrete generic record instantiations are supported. Every instantiated record is verified through the ordinary MIR pipeline, and native ABI/result slots follow the existing record rules.
+Different arguments give different nominal types, even when a parameter is absent from the fields. Missing, excess or invalid type arguments, generic enums, nested generic record fields, conflicting reserved-prefix identifiers and unknown or duplicate type parameters are rejected. Up to 256 concrete generic record instantiations are supported. Every instantiated record is verified through the ordinary MIR pipeline, and native ABI/result slots follow the existing record rules.
 
 ```sh
 rable validate examples/generics/mixed_instances.rb
@@ -220,3 +220,19 @@ Both commands accept the two required options in either order after the source p
 This is a distinct backend target: a relocatable x86-64 ELF64 `ET_REL` object, with a single global `rable_entry` symbol and no Linux executable wrapper or process syscall. The selected function must explicitly bear both `#[verified]` and `#[total]`, have no parameters, return an integer/bool/unit, and have an empty or literal-true precondition. The source module is verified as a whole; selecting an entry cannot skip an unrelated failing contract. A source `main` is not required. The linear-object command additionally checks every applicable UNSAT query certificate and passes the resulting exact admitted MIR token to the same backend without fallback.
 
 The caller supplies a compatible x86-64 System V environment and aligned valid stack. No boot/runtime startup, external arbitrary-input interface, asynchronous interrupt safety or OS device access is implied. `run` and `validate` continue to target ordinary Linux executable sources. A hosted test harness that calls `rable_entry` can observe concrete behavior, but it is not proof of bootability or universal machine equivalence.
+
+
+## Explicit generic function specializations
+
+A declaration such as `fn identity<T>(x:T)->T { return x; }` denotes a template, and `identity::<i16>(42)` selects a particular concrete function. A callable specialization must meet the existing explicit-total and acyclic-call requirements. Function type arguments must be explicit scalar integer or bool types, with 1–4 distinct bound type parameters. Ordinary source types, contracts, record constructions and nested explicit generic calls are substituted using the concrete arguments before MIR lowering.
+
+The compiler validates template declarations and structural references even when unused; it fully typechecks and verifies only the used concrete bodies. Different instances are verified independently. Wrong or missing arguments, scalar type violations, invalid generic templates, recursive specializations, reserved-prefix source identifiers and generic `main` declarations are errors. No universal theorem across arbitrary generic type arguments is claimed. Template instance failures can mention generated function names (prefix `__rable_mono_fn_`) in the JSON findings, with concrete counterexample values. There is a separate 256-function-instance cap in addition to the generic record cap.
+
+```sh
+rable validate examples/generic-functions/nested_calls.rb
+rable verify --json examples/generic-functions/negative/false_instance.rb
+rable build-linear examples/generic-functions/linear_generic.rb -o out/generic-fn
+rable build-object examples/generic-functions/freestanding/entry.rb --entry boot_value -o out/generic-entry.o
+```
+
+Freestanding exports and process entries cannot be generic templates. The selected closed source function may call fully instantiated verified helpers, as in the concrete `boot_value` wrapper above.

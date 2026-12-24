@@ -1,8 +1,9 @@
-//! Deterministic specialization of explicit scalar generic records. This is
+//! Deterministic specialization of explicit scalar generic records/functions. This is
 //! a source AST transformation only; every resulting nominal type and
 //! executable operation is still checked by the existing concrete lowerer.
 use super::*;
 use ast::{ExprKind as E, StmtKind as S, Type};
+use std::collections::VecDeque;
 
 const PREFIX: &str = "__rable_mono_";
 const MAX_INSTANCES: usize = 256;
@@ -48,11 +49,26 @@ fn scalar_token(t: &Type) -> Option<&'static str> {
     })
 }
 
+struct FunctionInstance<'a> {
+    template: &'a ast::Function,
+    name: String,
+    args: Vec<Type>,
+}
+
 struct Mono<'a> {
     templates: BTreeMap<&'a str, &'a ast::StructDecl>,
     names: BTreeSet<&'a str>,
     instances: BTreeMap<String, ast::StructDecl>,
     remaining: usize,
+    functions: BTreeMap<&'a str, &'a ast::Function>,
+    structs: BTreeMap<&'a str, &'a ast::StructDecl>,
+    enums: BTreeMap<&'a str, &'a ast::EnumDecl>,
+    fn_instances: BTreeSet<String>,
+    pending: VecDeque<FunctionInstance<'a>>,
+    substitution: BTreeMap<String, Type>,
+    validation_only: bool,
+    in_spec: bool,
+    scopes: Vec<BTreeSet<String>>,
 }
 impl<'a> Mono<'a> {
     fn visit(&mut self, depth: usize, span: Span) -> R<()> {
@@ -76,6 +92,125 @@ impl<'a> Mono<'a> {
         }
         Ok(())
     }
+    fn bind(&mut self, n: &str, span: Span) -> R<()> {
+        if self.validation_only
+            && !self
+                .scopes
+                .last_mut()
+                .expect("template scope")
+                .insert(n.to_owned())
+        {
+            return Err(error(span, format!("duplicate local '{n}' in this scope")));
+        }
+        Ok(())
+    }
+    fn scalar_arg(&mut self, t: &Type, span: Span, depth: usize) -> R<Type> {
+        self.visit(depth, span)?;
+        if let Type::Named(n, args) = t {
+            user_name(n, span)?;
+            if args.is_empty()
+                && let Some(bound) = self.substitution.get(n)
+            {
+                return Ok(bound.clone());
+            }
+        }
+        if scalar_token(t).is_some() {
+            Ok(t.clone())
+        } else {
+            Err(error(
+                span,
+                "generic arguments must be concrete scalar integer or bool types, or exact bound scalar parameters",
+            ))
+        }
+    }
+    fn generic_call(
+        &mut self,
+        name: &str,
+        args: &[Type],
+        value_count: usize,
+        span: Span,
+        depth: usize,
+    ) -> R<String> {
+        user_name(name, span)?;
+        if self.in_spec {
+            return Err(error(
+                span,
+                "calls are not supported in pure specifications",
+            ));
+        }
+        let f = self
+            .functions
+            .get(name)
+            .copied()
+            .ok_or_else(|| error(span, format!("unknown generic function '{name}'")))?;
+        if f.generics.is_empty() {
+            return Err(error(
+                span,
+                format!("non-generic function '{name}' does not accept type arguments"),
+            ));
+        }
+        if args.len() != f.generics.len() {
+            return Err(error(
+                span,
+                format!(
+                    "generic function '{name}' requires {} explicit scalar type arguments, found {}",
+                    f.generics.len(),
+                    args.len()
+                ),
+            ));
+        }
+        if value_count != f.params.len() {
+            return Err(error(
+                span,
+                format!(
+                    "generic function '{name}' expects {} arguments, found {value_count}",
+                    f.params.len()
+                ),
+            ));
+        }
+        let mut mangled = format!("{PREFIX}fn_{}_{name}", name.len());
+        let mut concrete = vec![];
+        for arg in args {
+            let t = self.scalar_arg(arg, span, depth + 1)?;
+            mangled.push('_');
+            mangled.push_str(scalar_token(&t).expect("scalar argument"));
+            concrete.push(t);
+        }
+        if !self.validation_only && !self.fn_instances.contains(&mangled) {
+            if self.fn_instances.len() >= MAX_INSTANCES {
+                return Err(error(
+                    span,
+                    format!("generic function monomorphization limit {MAX_INSTANCES} exceeded"),
+                ));
+            }
+            // Reserve before processing the function body. Recursive calls
+            // reuse this name, and the ordinary typed call graph rejects any
+            // actual cycle after the bounded worklist has been expanded.
+            self.fn_instances.insert(mangled.clone());
+            self.pending.push_back(FunctionInstance {
+                template: f,
+                name: mangled.clone(),
+                args: concrete,
+            });
+        }
+        Ok(mangled)
+    }
+    fn variant_arity(&self, name: &str, variant: &str, span: Span) -> R<usize> {
+        let en = self
+            .enums
+            .get(name)
+            .ok_or_else(|| error(span, format!("unknown enum '{name}'")))?;
+        en.variants
+            .iter()
+            .find(|(n, _)| n == variant)
+            .map(|(_, xs)| xs.len())
+            .ok_or_else(|| {
+                error(
+                    span,
+                    format!("unknown variant '{variant}' of enum '{name}'"),
+                )
+            })
+    }
     fn named(
         &mut self,
         name: &str,
@@ -86,6 +221,14 @@ impl<'a> Mono<'a> {
     ) -> R<String> {
         self.visit(depth, span)?;
         user_name(name, span)?;
+        if self.substitution.contains_key(name) {
+            return Err(error(
+                span,
+                format!(
+                    "bound scalar type parameter '{name}' cannot name a record constructor or generic type application"
+                ),
+            ));
+        }
         if let Some(template) = self.templates.get(name).copied() {
             if args.len() != template.generics.len() {
                 return Err(error(
@@ -98,18 +241,20 @@ impl<'a> Mono<'a> {
                 ));
             }
             let mut mangled = format!("{PREFIX}{}_{name}", name.len());
+            let mut concrete_args = vec![];
             for arg in args {
-                self.visit(depth + 1, span)?;
-                let token = scalar_token(arg).ok_or_else(|| {
+                let t = self.scalar_arg(arg, span, depth + 1).map_err(|e| {
                     error(
-                        span,
-                        "generic record arguments must be concrete scalar integer or bool types",
+                        e.span,
+                        e.message
+                            .replace("generic arguments", "generic record arguments"),
                     )
                 })?;
                 mangled.push('_');
-                mangled.push_str(token);
+                mangled.push_str(scalar_token(&t).expect("scalar argument"));
+                concrete_args.push(t);
             }
-            if !self.instances.contains_key(&mangled) {
+            if !self.validation_only && !self.instances.contains_key(&mangled) {
                 if self.instances.len() >= MAX_INSTANCES {
                     return Err(error(
                         span,
@@ -120,7 +265,7 @@ impl<'a> Mono<'a> {
                     .generics
                     .iter()
                     .map(String::as_str)
-                    .zip(args)
+                    .zip(&concrete_args)
                     .collect();
                 let mut fields = Vec::with_capacity(template.fields.len());
                 for field in &template.fields {
@@ -169,7 +314,18 @@ impl<'a> Mono<'a> {
         self.visit(depth, span)?;
         Ok(match t {
             Type::Named(n, args) => {
-                Type::Named(self.named(n, args, span, false, depth + 1)?, vec![])
+                user_name(n, span)?;
+                if let Some(t) = self.substitution.get(n) {
+                    if !args.is_empty() {
+                        return Err(error(
+                            span,
+                            "bound scalar type parameter does not accept type arguments",
+                        ));
+                    }
+                    t.clone()
+                } else {
+                    Type::Named(self.named(n, args, span, false, depth + 1)?, vec![])
+                }
             }
             Type::Array(elem, n) => Type::Array(Box::new(self.ty(elem, span, depth + 1)?), *n),
             Type::Slice(elem) => Type::Slice(Box::new(self.ty(elem, span, depth + 1)?)),
@@ -200,6 +356,13 @@ impl<'a> Mono<'a> {
             E::Result => E::Result,
             E::Var(n) => {
                 user_name(n, span)?;
+                if self.validation_only && !self.scopes.iter().rev().any(|scope| scope.contains(n))
+                {
+                    return Err(error(
+                        span,
+                        format!("unknown local '{n}' in generic template"),
+                    ));
+                }
                 E::Var(n.clone())
             }
             E::Old(x) => E::Old(Box::new(self.expr(x, d)?)),
@@ -210,14 +373,49 @@ impl<'a> Mono<'a> {
             E::Index(l, r) => E::Index(Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?)),
             E::Len(x) => E::Len(Box::new(self.expr(x, d)?)),
             E::Array(xs) => E::Array(self.exprs(xs, d)?),
-            E::GenericCall { .. } => {
-                return Err(error(
-                    span,
-                    "generic function instantiation not implemented",
-                ));
+            E::GenericCall {
+                name,
+                type_args,
+                args,
+            } => {
+                let name = self.generic_call(name, type_args, args.len(), span, d)?;
+                E::Call(name, self.exprs(args, d)?)
             }
             E::Call(n, xs) => {
                 path(n, span)?;
+                if let Some((en, v)) = n.split_once("::") {
+                    if self.validation_only {
+                        let arity = self.variant_arity(en, v, span)?;
+                        if arity == 0 || arity != xs.len() {
+                            return Err(error(
+                                span,
+                                format!(
+                                    "variant '{v}' requires {arity} payload fields; unit variants use bare syntax"
+                                ),
+                            ));
+                        }
+                    }
+                } else if let Some(f) = self.functions.get(n.as_str()) {
+                    if !f.generics.is_empty() {
+                        return Err(error(
+                            span,
+                            format!("generic function '{n}' requires explicit type arguments"),
+                        ));
+                    }
+                    if self.validation_only
+                        && (self.in_spec || xs.len() != f.params.len() || n == "main")
+                    {
+                        return Err(error(
+                            span,
+                            format!("invalid call to '{n}' in generic template"),
+                        ));
+                    }
+                } else if self.validation_only {
+                    return Err(error(
+                        span,
+                        format!("unknown function '{n}' in generic template"),
+                    ));
+                }
                 E::Call(n.clone(), self.exprs(xs, d)?)
             }
             E::Cast { target, operand } => E::Cast {
@@ -229,6 +427,29 @@ impl<'a> Mono<'a> {
                 type_args,
                 fields,
             } => {
+                if self.validation_only {
+                    let decl = self
+                        .structs
+                        .get(name.as_str())
+                        .ok_or_else(|| error(span, format!("unknown record '{name}'")))?;
+                    let mut seen = BTreeSet::new();
+                    for (n, x) in fields {
+                        if !decl.fields.iter().any(|f| &f.name == n) || !seen.insert(n) {
+                            return Err(error(
+                                x.span,
+                                format!(
+                                    "unknown or duplicate initializer '{n}' in generic template"
+                                ),
+                            ));
+                        }
+                    }
+                    if seen.len() != decl.fields.len() {
+                        return Err(error(
+                            span,
+                            "missing record initializer in generic template",
+                        ));
+                    }
+                }
                 let name = self.named(name, type_args, span, true, d)?;
                 let mut out = vec![];
                 for (n, x) in fields {
@@ -248,6 +469,12 @@ impl<'a> Mono<'a> {
             E::EnumVariant { name, variant } => {
                 user_name(name, span)?;
                 user_name(variant, span)?;
+                if self.validation_only && self.variant_arity(name, variant, span)? != 0 {
+                    return Err(error(
+                        span,
+                        "payload variant requires constructor arguments",
+                    ));
+                }
                 E::EnumVariant {
                     name: name.clone(),
                     variant: variant.clone(),
@@ -260,6 +487,9 @@ impl<'a> Mono<'a> {
             } => {
                 user_name(enum_name, span)?;
                 user_name(variant, span)?;
+                if self.validation_only {
+                    self.variant_arity(enum_name, variant, span)?;
+                }
                 E::IsVariant {
                     value: Box::new(self.expr(value, d)?),
                     enum_name: enum_name.clone(),
@@ -274,6 +504,12 @@ impl<'a> Mono<'a> {
             } => {
                 user_name(enum_name, span)?;
                 user_name(variant, span)?;
+                if self.validation_only && *index >= self.variant_arity(enum_name, variant, span)? {
+                    return Err(error(
+                        span,
+                        "payload field index out of range in generic template",
+                    ));
+                }
                 E::Payload {
                     value: Box::new(self.expr(value, d)?),
                     enum_name: enum_name.clone(),
@@ -295,13 +531,20 @@ impl<'a> Mono<'a> {
                 body,
             } => {
                 user_name(name, span)?;
+                let ty = self.ty(ty, span, d)?;
+                let lower = Box::new(self.expr(lower, d)?);
+                let upper = Box::new(self.expr(upper, d)?);
+                self.scopes.push(BTreeSet::new());
+                self.bind(name, span)?;
+                let body = self.expr(body, d).map(Box::new);
+                self.scopes.pop();
                 E::Quantifier {
                     universal: *universal,
                     name: name.clone(),
-                    ty: self.ty(ty, span, d)?,
-                    lower: Box::new(self.expr(lower, d)?),
-                    upper: Box::new(self.expr(upper, d)?),
-                    body: Box::new(self.expr(body, d)?),
+                    ty,
+                    lower,
+                    upper,
+                    body: body?,
                 }
             }
         };
@@ -314,7 +557,10 @@ impl<'a> Mono<'a> {
         x.as_ref().map(|x| self.expr(x, depth)).transpose()
     }
     fn body(&mut self, xs: &[ast::Stmt], depth: usize) -> R<Vec<ast::Stmt>> {
-        xs.iter().map(|s| self.stmt(s, depth)).collect()
+        self.scopes.push(BTreeSet::new());
+        let result = xs.iter().map(|s| self.stmt(s, depth)).collect();
+        self.scopes.pop();
+        result
     }
     fn stmt(&mut self, s: &ast::Stmt, depth: usize) -> R<ast::Stmt> {
         self.visit(depth, s.span)?;
@@ -328,11 +574,14 @@ impl<'a> Mono<'a> {
                 value,
             } => {
                 user_name(name, span)?;
+                let ty = ty.as_ref().map(|t| self.ty(t, span, d)).transpose()?;
+                let value = self.expr(value, d)?;
+                self.bind(name, span)?;
                 S::Let {
                     name: name.clone(),
-                    ty: ty.as_ref().map(|t| self.ty(t, span, d)).transpose()?,
+                    ty,
                     mutable: *mutable,
-                    value: self.expr(value, d)?,
+                    value,
                 }
             }
             S::Assign { target, value } => S::Assign {
@@ -353,12 +602,19 @@ impl<'a> Mono<'a> {
                 invariants,
                 decreases,
                 body,
-            } => S::While {
-                condition: self.expr(condition, d)?,
-                invariants: self.exprs(invariants, d)?,
-                decreases: self.optional(decreases, d)?,
-                body: self.body(body, d)?,
-            },
+            } => {
+                let condition = self.expr(condition, d)?;
+                self.in_spec = true;
+                let invariants = self.exprs(invariants, d)?;
+                let decreases = self.optional(decreases, d)?;
+                self.in_spec = false;
+                S::While {
+                    condition,
+                    invariants,
+                    decreases,
+                    body: self.body(body, d)?,
+                }
+            }
             S::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(scrutinee, d)?;
                 let mut out = vec![];
@@ -366,15 +622,32 @@ impl<'a> Mono<'a> {
                     self.visit(d, arm.span)?;
                     user_name(&arm.enum_name, arm.span)?;
                     user_name(&arm.variant, arm.span)?;
+                    if self.validation_only
+                        && arm.bindings.len()
+                            != self.variant_arity(&arm.enum_name, &arm.variant, arm.span)?
+                    {
+                        return Err(error(
+                            arm.span,
+                            "match payload binding count mismatch in generic template",
+                        ));
+                    }
+                    self.scopes.push(BTreeSet::new());
                     for n in &arm.bindings {
                         self.visit(d + 1, arm.span)?;
                         user_name(n, arm.span)?;
+                        self.bind(n, arm.span)?;
                     }
+                    let body = arm
+                        .body
+                        .iter()
+                        .map(|s| self.stmt(s, d + 1))
+                        .collect::<R<_>>();
+                    self.scopes.pop();
                     out.push(ast::MatchArm {
                         enum_name: arm.enum_name.clone(),
                         variant: arm.variant.clone(),
                         bindings: arm.bindings.clone(),
-                        body: self.body(&arm.body, d + 1)?,
+                        body: body?,
                         span: arm.span,
                     });
                 }
@@ -389,29 +662,44 @@ impl<'a> Mono<'a> {
         };
         Ok(ast::Stmt { kind, span })
     }
-    fn function(&mut self, f: &ast::Function) -> R<ast::Function> {
+    fn function(&mut self, f: &ast::Function, name: String, args: &[Type]) -> R<ast::Function> {
         self.visit(0, f.span)?;
-        if !f.generics.is_empty() {
-            return Err(error(
-                f.span,
-                "generic functions require monomorphization, which is not supported by this MIR",
-            ));
-        }
+        self.substitution = f
+            .generics
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        self.scopes = vec![BTreeSet::new()];
+        let params = f
+            .params
+            .iter()
+            .map(|p| {
+                let p = self.param(p, 1)?;
+                self.bind(&p.name, p.span)?;
+                Ok(p)
+            })
+            .collect::<R<_>>()?;
+        let ret = self.ty(&f.ret, f.span, 1)?;
+        self.in_spec = true;
+        let requires = self.exprs(&f.requires, 1)?;
+        let ensures = self.exprs(&f.ensures, 1)?;
+        let decreases = self.optional(&f.decreases, 1)?;
+        self.in_spec = false;
+        let body = self.body(&f.body, 1)?;
+        self.substitution.clear();
+        self.scopes.clear();
         Ok(ast::Function {
-            name: f.name.clone(),
+            name,
             generics: vec![],
-            params: f
-                .params
-                .iter()
-                .map(|p| self.param(p, 1))
-                .collect::<R<_>>()?,
-            ret: self.ty(&f.ret, f.span, 1)?,
+            params,
+            ret,
             total: f.total,
             verified: f.verified,
-            requires: self.exprs(&f.requires, 1)?,
-            ensures: self.exprs(&f.ensures, 1)?,
-            decreases: self.optional(&f.decreases, 1)?,
-            body: self.body(&f.body, 1)?,
+            requires,
+            ensures,
+            decreases,
+            body,
             span: f.span,
         })
     }
@@ -475,6 +763,15 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
         names: BTreeSet::new(),
         instances: BTreeMap::new(),
         remaining: MAX_NODES,
+        functions: BTreeMap::new(),
+        structs: BTreeMap::new(),
+        enums: BTreeMap::new(),
+        fn_instances: BTreeSet::new(),
+        pending: VecDeque::new(),
+        substitution: BTreeMap::new(),
+        validation_only: false,
+        in_spec: false,
+        scopes: vec![],
     };
     // Validate all source declarations, including unused templates, before
     // introducing compiler-owned names. Function names participate in the
@@ -483,6 +780,25 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
     for f in &program.functions {
         m.visit(0, f.span)?;
         user_name(&f.name, f.span)?;
+        m.functions.insert(&f.name, f);
+        if !f.generics.is_empty() {
+            if f.name == "main" {
+                return Err(error(f.span, "generic main is not supported"));
+            }
+            if !(1..=4).contains(&f.generics.len()) {
+                return Err(error(
+                    f.span,
+                    "generic function requires 1..=4 type parameters",
+                ));
+            }
+            let mut names = BTreeSet::new();
+            for p in &f.generics {
+                user_name(p, f.span)?;
+                if !names.insert(p) {
+                    return Err(error(f.span, format!("duplicate generic parameter '{p}'")));
+                }
+            }
+        }
         if !function_names.insert(f.name.as_str()) {
             return Err(error(f.span, format!("duplicate function '{}'", f.name)));
         }
@@ -495,6 +811,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
             ));
         }
         m.declare_name(&item.name, item.span)?;
+        m.structs.insert(&item.name, item);
         if !item.generics.is_empty() {
             template_valid(item)?;
             m.templates.insert(&item.name, item);
@@ -511,6 +828,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
             ));
         }
         m.declare_name(&item.name, item.span)?;
+        m.enums.insert(&item.name, item);
     }
     let mut out = ast::Program::default();
     for item in &program.structs {
@@ -546,8 +864,24 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
             span: item.span,
         });
     }
+    // Validate unused templates structurally with placeholder scalar types,
+    // without discovering instances or claiming type correctness. Operation
+    // typing and proof checking occur only on real concrete bodies below.
+    m.validation_only = true;
     for f in &program.functions {
-        out.functions.push(m.function(f)?);
+        if !f.generics.is_empty() {
+            m.function(f, f.name.clone(), &vec![Type::I64; f.generics.len()])?;
+        }
+    }
+    m.validation_only = false;
+    for f in &program.functions {
+        if f.generics.is_empty() {
+            out.functions.push(m.function(f, f.name.clone(), &[])?);
+        }
+    }
+    while let Some(instance) = m.pending.pop_front() {
+        out.functions
+            .push(m.function(instance.template, instance.name, &instance.args)?);
     }
     out.structs.extend(m.instances.into_values());
     Ok(out)
