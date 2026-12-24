@@ -1503,3 +1503,98 @@ fn generic_functions_build_linear_and_freestanding_via_concrete_wrapper() {
     assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
     assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn lexical_slice_examples_match_native_model_without_copying() {
+    for (name, expected, bits) in [
+        ("shared_views", 60, "0x000000000000003c"),
+        ("exclusive_write", 36, "0x0000000000000024"),
+        ("snapshot_endpoints", 20, "0x0000000000000014"),
+        ("empty_endpoint", 0, "0x0000000000000000"),
+        ("slice_loop", 2, "0x0000000000000002"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("slices/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn invalid_slice_bounds_and_lexical_escapes_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("slices/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if matches!(
+            name.as_ref(),
+            "invalid_interval" | "outside_owner" | "out_of_slice"
+        ) {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        let witness: &[(&str, &str)] = match name.as_ref() {
+            "invalid_interval" => &[("start", "3"), ("end", "2")],
+            "outside_owner" => &[("end", "5")],
+            "out_of_slice" => &[("i", "2")],
+            _ => &[],
+        };
+        for (binding, value) in witness {
+            assert!(
+                json.contains(&format!("{{\"name\":\"{binding}\",\"value\":\"{value}\"}}")),
+                "{name}: {json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid slice program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn lexical_slice_freestanding_entry_emits_relocatable_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("slice.o");
+    let o = rable()
+        .arg("build-object")
+        .arg(example("slices/freestanding/entry.rb"))
+        .args(["--entry", "boot_value", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    let bytes = fs::read(out).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
+    assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+}
