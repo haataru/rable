@@ -2378,3 +2378,39 @@ fn heterogeneous_generic_aggregate_results_and_snapshots_copy_independently() {
         "call copy_pair at block 0 statement 1: postcondition false",
     );
 }
+
+#[test]
+fn explicit_named_entry_executes_without_process_main() {
+    let mut helper = fun(int(42));
+    helper.name = "calculation".into();
+    helper.total = true;
+    let mut entry = fun(loc(0));
+    entry.name = "boot_value".into();
+    entry.total = true;
+    entry.verified = true;
+    entry.locals = vec![local("result", Ty::I64)];
+    entry.blocks[0].statements = vec![Statement::Call {
+        function: "calculation".into(),
+        args: vec![],
+        dest: 0,
+    }];
+    entry
+        .ensures
+        .push(op(Ty::Bool, BinOp::Eq, e(Ty::I64, E::Result), int(42)));
+    let mut other = fun(int(99));
+    other.name = "unrelated".into();
+    other.total = true;
+    other.verified = true;
+    let p = Program {
+        functions: vec![helper, entry, other],
+    };
+    assert_eq!(
+        execute(&p, "boot_value", &[], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    assert_eq!(
+        execute(&p, "unrelated", &[], 1000),
+        Outcome::Returned(Value::I64(99))
+    );
+    trapped(execute(&p, "main", &[], 1000), "no function named main");
+}
