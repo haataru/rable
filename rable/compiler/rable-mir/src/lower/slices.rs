@@ -157,6 +157,86 @@ impl Builder<'_> {
         })
     }
 
+    /// Derive a nested read-only view from an incoming shared dynamic parameter.
+    /// The caller retains the original origin reservation; no new local owner
+    /// or descriptor-valued slot is introduced.
+    fn shared_subslice_argument(
+        &mut self,
+        range: &ast::Expr,
+        expected: &Ty,
+        mutable: bool,
+    ) -> R<Expr> {
+        let ast::ExprKind::RangeIndex { base, start, end } = &range.kind else {
+            unreachable!("range argument already matched")
+        };
+        let ast::ExprKind::Deref(reference) = &base.kind else {
+            unreachable!("subslice base already matched")
+        };
+        if mutable || expected.shared_slice().is_none() {
+            return Err(error(
+                range.span,
+                "only call-scoped shared subslice reborrows are supported",
+            ));
+        }
+        let parent = self.reference_param(reference).ok_or_else(|| {
+            error(
+                reference.span,
+                "subslice parent must be an exact shared dynamic slice parameter",
+            )
+        })?;
+        if self.f.locals[parent].ty.shared_slice().is_none() {
+            return Err(error(
+                reference.span,
+                "subslice parent must be an exact shared dynamic slice parameter",
+            ));
+        }
+        needs(&self.f.locals[parent].ty, expected, range.span)?;
+        self.transient_access(parent, false, reference.span)?;
+        let start = self.expr(start, Some(&Ty::U64), Mode::Runtime)?;
+        let start_id = self.capture(start);
+        let end = self.expr(end, Some(&Ty::U64), Mode::Runtime)?;
+        let end_id = self.capture(end);
+        let lo = self.local(start_id);
+        let hi = self.local(end_id);
+        // Bound relative to the parent view, never to its physical owner.
+        let referent = self.read_deref(reference, Mode::Runtime)?;
+        let parent_len = Expr {
+            ty: Ty::U64,
+            kind: ExprKind::Len(Box::new(referent)),
+        };
+        let ordered = binary(BinOp::Le, lo.clone(), hi.clone(), Ty::Bool);
+        let bounded = binary(BinOp::Le, hi.clone(), parent_len, Ty::Bool);
+        self.check(
+            CheckKind::Bounds,
+            binary(BinOp::And, ordered, bounded, Ty::Bool),
+            range.span,
+        )?;
+        let len = self.checked_arith(
+            binary(BinOp::Sub, hi, lo, Ty::U64),
+            Mode::Runtime,
+            range.span,
+        )?;
+        self.check(
+            CheckKind::Bounds,
+            binary(
+                BinOp::Le,
+                len.clone(),
+                int(MAX_SHARED_SLICE_LEN as i128, Ty::U64),
+                Ty::Bool,
+            ),
+            range.span,
+        )?;
+        self.reserve_reference(parent, false, range.span)?;
+        Ok(Expr {
+            ty: expected.clone(),
+            kind: ExprKind::BorrowSharedSubslice {
+                parent,
+                start: Box::new(self.local(start_id)),
+                len: Box::new(len),
+            },
+        })
+    }
+
     /// The only first-class dynamic slice references are immediate internal
     /// call actuals. Preserve exact captured start/len and reserve the whole
     /// backing origin through evaluation of all subsequent call arguments.
@@ -168,6 +248,14 @@ impl Builder<'_> {
             needs(&v.ty, expected, span)?;
             self.reserve_reference(id, mutable, span)?;
             return Ok(v);
+        }
+        if let ast::ExprKind::Borrow {
+            mutable: actual,
+            expr,
+        } = &arg.kind
+            && matches!(&expr.kind,ast::ExprKind::RangeIndex{base,..} if matches!(&base.kind,ast::ExprKind::Deref(_)))
+        {
+            return self.shared_subslice_argument(expr, expected, *actual);
         }
         let s = if let Some(s) = self.slice_of(arg) {
             s

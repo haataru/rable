@@ -816,6 +816,9 @@ impl Eval<'_> {
                     repr: Repr::BorrowedArray(Box::new(owner)),
                 }
             }
+            E::BorrowSharedSubslice { .. } => {
+                return Err("shared subslice proof not admitted yet".into());
+            }
             E::BorrowSlice { local, start, len } => {
                 if mode != Mode::Exec {
                     return Err("slice borrow only allowed in executable call argument".into());

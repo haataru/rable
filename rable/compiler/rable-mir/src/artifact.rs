@@ -5,7 +5,7 @@ use crate::*;
 use std::fmt;
 
 const MAGIC: &[u8; 8] = b"RABLEMIR";
-pub const ARTIFACT_VERSION: u16 = 1;
+pub const ARTIFACT_VERSION: u16 = 2;
 pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ARTIFACT_NODES: usize = 200_000;
 pub const MAX_ARTIFACT_DEPTH: usize = 128;
@@ -346,6 +346,12 @@ impl Writer {
             ExprKind::BorrowSlice { local, start, len } => {
                 self.tag(20)?;
                 self.usize(*local)?;
+                self.expr(start, d)?;
+                self.expr(len, d)
+            }
+            ExprKind::BorrowSharedSubslice { parent, start, len } => {
+                self.tag(24)?;
+                self.usize(*parent)?;
                 self.expr(start, d)?;
                 self.expr(len, d)
             }
@@ -757,6 +763,11 @@ impl<'a> Reader<'a> {
             23 => ExprKind::Fits {
                 ty: self.ty(d)?,
                 value: self.boxed_expr(d)?,
+            },
+            24 => ExprKind::BorrowSharedSubslice {
+                parent: self.usize()?,
+                start: self.boxed_expr(d)?,
+                len: self.boxed_expr(d)?,
             },
             _ => {
                 return Err(error(

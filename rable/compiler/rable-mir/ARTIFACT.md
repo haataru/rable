@@ -1,4 +1,4 @@
-# Canonical MIR artifact, version 1
+# Canonical MIR artifact, version 2
 
 This is a structural interchange representation for an ordered MIR
 `Program`. It contains no proof token, signature, implicit external
@@ -10,7 +10,7 @@ invalid IDs, malformed types, false contracts, or dishonest attributes.
 ## Primitive framing
 
 * Header: eight ASCII bytes `RABLEMIR`, then unsigned 16-bit version
-  (little endian, currently 1).
+  (little endian, currently 2). Version 1 is explicitly rejected; recompile source.
 * Every ID, vector/string length, field/variant index, array length, and
   byte-span endpoint is unsigned 64-bit little endian. Conversion to/from
   host `usize` is checked.
@@ -31,15 +31,15 @@ Each local encodes name, type, mutable flag. Each basic block encodes
 statement vector, terminator, invariant expression vector, optional
 decreases expression.
 
-## Version 1 explicit tags
+## Version 2 explicit tags
 
 Tags are fixed by this table, not by Rust enum memory layout. A type is its
 tag followed by its fields in the listed order.
 
 | Type tag | Kind | Following fields |
 |---:|---|---|
-| 0–3 | I8, I16, I32, I64 (respectively) | none |
-| 4–7 | U8, U16, U32, U64 | none |
+| 0-3 | I8, I16, I32, I64 (respectively) | none |
+| 4-7 | U8, U16, U32, U64 | none |
 | 8 | Bool | none |
 | 9 | Unit | none |
 | 10 | Array | element type, length |
@@ -78,6 +78,7 @@ and the following fields:
 | 21 | Deref | expr |
 | 22 | Quantifier | universal bool, binder local ID, lower, upper, body exprs |
 | 23 | Fits | target type, value expr |
+| 24 | BorrowSharedSubslice | shared parent parameter local ID, relative start expr, len expr |
 
 Binary operator tags, consecutively from 0 through 17:
 `Add Sub Mul Div Rem Eq Ne Lt Le Gt Ge And Or BitAnd BitOr BitXor Shl Shr`.
@@ -122,5 +123,6 @@ All successful decodings re-encode to the exact input bytes. Errors expose
 a byte offset and structured kind. Boundedness/structural validity are not
 a proof of the decoded program's semantic validity. Version changes must
 use a new explicit format version and decoder policy; do not silently
-reinterpret version 1 tags. Exact canonical bytes can serve as an identity
+reinterpret previous-version tags. Tag 24 is a call-only shared subslice
+candidate; structural decoding does not grant proof/native admission. Exact canonical bytes can serve as an identity
 comparison against fresh encoding, not as a cryptographic signature.

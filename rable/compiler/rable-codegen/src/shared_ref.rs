@@ -209,6 +209,9 @@ fn validate_node<'a>(
     roots: &mut Vec<Node<'a>>,
 ) -> Result<(), String> {
     use ExprKind as E;
+    if matches!(e.kind, E::BorrowSharedSubslice { .. }) {
+        return Err("shared subslice native lowering not admitted yet".into());
+    }
     if matches!(e.ty, Ty::Ref { .. }) {
         if !is_reference(&e.ty) {
             return Err("unsupported native reference shape".into());

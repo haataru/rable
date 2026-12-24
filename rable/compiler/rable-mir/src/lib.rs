@@ -171,6 +171,13 @@ pub enum ExprKind {
         start: Box<Expr>,
         len: Box<Expr>,
     },
+    /// Call-only shared subslice of an exact shared dynamic reference parameter.
+    /// start/len are relative immutable u64 snapshots; no independent owner.
+    BorrowSharedSubslice {
+        parent: LocalId,
+        start: Box<Expr>,
+        len: Box<Expr>,
+    },
     Deref(Box<Expr>),
     Quantifier {
         universal: bool,

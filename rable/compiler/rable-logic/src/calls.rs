@@ -487,6 +487,7 @@ fn validate_nominals<'a>(
                         return Err("borrowed owner has wrong array type or mode".into());
                     }
                 }
+                ExprKind::BorrowSharedSubslice { .. } => return Err("shared subslice proof not admitted yet".into()),
                 ExprKind::BorrowSlice { local, start, len } if allow_borrow => {
                     let (elem, exclusive) = e.ty.borrowed_slice().ok_or("invalid slice reference operand")?;
                     let owner = f.locals.get(*local).ok_or("invalid borrowed slice owner")?;
@@ -814,7 +815,7 @@ fn validate_nominals<'a>(
                     self.expr(f, upper, depth + 1, math)?;
                     self.expr(f, body, depth + 1, math)?;
                 }
-                Borrow { .. } | BorrowSlice { .. } => {
+                Borrow { .. } | BorrowSlice { .. } | BorrowSharedSubslice { .. } => {
                     return Err("borrow only allowed as direct reference call argument".into());
                 }
                 Local(id) | Old(id) => {

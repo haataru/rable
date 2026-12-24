@@ -760,6 +760,9 @@ impl Frame<'_, '_> {
     fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
         self.tick()?;
         let data = match &e.kind {
+            E::BorrowSharedSubslice { .. } => {
+                return trap("shared subslice reference not admitted yet");
+            }
             E::BorrowSlice { local, start, len } => {
                 if mode != Mode::Machine {
                     return trap("shared slice borrow outside executable call");
@@ -1703,6 +1706,9 @@ enum RefContext {
 /// Only a direct immutable param expression, old(param) under a logical
 /// dereference, or a fresh call-only borrow may carry a reference type.
 fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefContext) -> Result<()> {
+    if matches!(e.kind, E::BorrowSharedSubslice { .. }) {
+        return trap("shared subslice reference not admitted yet");
+    }
     if matches!(&e.ty, Ty::Slice(_)) {
         if context != RefContext::SliceBase || !matches!(e.kind, E::Deref(_)) {
             return trap("unsized shared slice value escapes index or length");
@@ -2031,6 +2037,9 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 };
                 work.push((a.as_ref(), mode, usage));
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
+            }
+            E::BorrowSharedSubslice { .. } => {
+                return trap("shared subslice reference not admitted yet");
             }
             E::BorrowSlice { local, start, len } => {
                 if context != RefContext::CallArgument || mode != Mode::Machine {
