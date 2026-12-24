@@ -117,11 +117,11 @@ Other casts require the exact dominating admitted Fits fact for the target
 and operand, or retain range guards comparing in source signedness.
 Local arrays and records use fixed-size slots with eight-byte cells and
 by-value copy semantics. Named records can recursively contain other owned
-records or integer/bool leaves, bounded by 8 levels, 16 immediate fields and
+records or integer/bool leaves and flat scalar arrays, bounded by 8 levels, 16 immediate fields and
 32 flattened scalar words. The shared MIR layout descriptor supplies checked
 declaration-order word offsets and child widths; native validation registers
 nested nominal identities across the complete program and rejects conflicting
-child definitions, malformed layout trees, contained references, arrays,
+child definitions, malformed layout trees, contained references, nested arrays,
 sums and unsupported whole-record operators. A nested field projection
 follows exact declaration indices, loading only its requested flattened
 subtree from a matching initialized stack slot. The whole value still
@@ -133,7 +133,22 @@ lowering snapshots every RHS word before writing the selected slot interval;
 no other flattened cell is written, including when source and destination
 are fields of the same owner. The owner remains initialized and all prior
 proof facts are discarded after the mutation. Field paths never create
-references, cannot index through arrays, and cannot expose host addresses.
+references, and cannot expose host addresses.
+
+A bounded scalar array may now be an owned record field (0–32 cells within
+the same 32-word total record cap). A record still requires at least one
+word of storage. Arrays of records, nested arrays, reference/slice fields
+and contained sums remain outside this layout. A whole array-field value
+copies all of its elements as an owned snapshot; an empty field contributes
+zero words and performs no load or store when copied or replaced.
+Indexed field access resolves the exact static declaration path to an
+array offset and relative length and uses the existing wide-index guard;
+the parent's total word count cannot authorize a relative cell access.
+Only the requested cell is loaded or stored for a direct owned field place.
+Indexed writes snapshot the RHS before the index's effectful computation
+as lowered by MIR, preserve all other record slots, and clear native
+check facts. A zero-length array always traps if indexed; it is never
+treated as a cell at an adjacent field offset.
 
 MIR materializes source initializer evaluations before arranging field cells
 in declaration order. The backend rejects unsupported nested aggregates, executable

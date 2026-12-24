@@ -1120,7 +1120,13 @@ fn rejects_malformed_record_layout_and_projection_before_emitting_object() {
             "NestedInvalid",
             &[("record", record_ty("BadInner", &[("unit", Ty::Unit)]))],
         ),
-        record_ty("NestedArray", &[("array", Ty::Array(Box::new(Ty::I64), 1))]),
+        record_ty(
+            "NestedArray",
+            &[(
+                "array",
+                Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1),
+            )],
+        ),
         record_ty("BadName", &[("not-valid", Ty::I64)]),
         Ty::Array(Box::new(ty.clone()), 1),
     ] {
@@ -5431,6 +5437,486 @@ fn verified_owned_record_field_effectful_rhs_and_nested_snapshot_native_full_res
     let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
     rable_semantics::compare_model_return(&expected, &model).unwrap();
     assert_eq!(model.exit_arg, u64::MAX);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&target).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+fn field_index_assign(local: usize, path: Vec<usize>, index: Expr, value: Expr) -> Statement {
+    Statement::Assign {
+        place: Place::FieldIndex { local, path, index },
+        value,
+    }
+}
+
+fn array_field_fixture() -> (Ty, Ty, Ty, Expr) {
+    let array = Ty::Array(Box::new(Ty::U64), 3);
+    let empty = Ty::Array(Box::new(Ty::U64), 0);
+    let inner = record_ty(
+        "ArrayInner",
+        &[
+            ("prefix", Ty::I16),
+            ("buf", array.clone()),
+            ("tail", Ty::I64),
+            ("empty", empty.clone()),
+        ],
+    );
+    let root = record_ty(
+        "ArrayRoot",
+        &[
+            ("flag", Ty::Bool),
+            ("inner", inner.clone()),
+            ("last", Ty::U8),
+        ],
+    );
+    let value = record(
+        &root,
+        vec![
+            pred(true),
+            record(
+                &inner,
+                vec![
+                    integer(&Ty::I16, -301),
+                    expr(
+                        array.clone(),
+                        ExprKind::Array(vec![
+                            integer(&Ty::U64, 1),
+                            integer(&Ty::U64, 2),
+                            integer(&Ty::U64, 3),
+                        ]),
+                    ),
+                    num(-1001),
+                    expr(empty, ExprKind::Array(vec![])),
+                ],
+            ),
+            integer(&Ty::U8, 99),
+        ],
+    );
+    (root, inner, array, value)
+}
+fn array_field_read(root: &Ty, inner: &Ty, array: &Ty, local_id: usize, index: Expr) -> Expr {
+    let Ty::Array(element, _) = array else {
+        unreachable!()
+    };
+    expr(
+        (**element).clone(),
+        ExprKind::Index(
+            Box::new(field(
+                array,
+                field(inner, local(local_id, root.clone()), 1),
+                1,
+            )),
+            Box::new(index),
+        ),
+    )
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_owned_record_array_index_mutation_and_whole_field_snapshot_full_bits() {
+    let (root, inner, array, value) = array_field_fixture();
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(root.clone()), decl(array.clone())];
+    let array_value = |a, b, c| {
+        expr(
+            array.clone(),
+            ExprKind::Array(vec![
+                integer(&Ty::U64, a),
+                integer(&Ty::U64, b),
+                integer(&Ty::U64, c),
+            ]),
+        )
+    };
+    let before = field(&array, field(&inner, local(0, root.clone()), 1), 1);
+    f.blocks[0].statements = vec![
+        assign(0, value),
+        field_index_assign(
+            0,
+            vec![1, 1],
+            integer(&Ty::U64, 1),
+            integer(&Ty::U64, u64::MAX as i128),
+        ),
+        assign(1, before),
+        field_assign(0, vec![1, 1], array_value(9, 8, 7)),
+        field_index_assign(0, vec![1, 1], integer(&Ty::I64, 2), integer(&Ty::U64, 123)),
+        field_assign(
+            0,
+            vec![1, 3],
+            expr(Ty::Array(Box::new(Ty::U64), 0), ExprKind::Array(vec![])),
+        ),
+    ];
+    let root_local = || local(0, root.clone());
+    let saved = |i| {
+        expr(
+            Ty::U64,
+            ExprKind::Index(
+                Box::new(local(1, array.clone())),
+                Box::new(integer(&Ty::U64, i)),
+            ),
+        )
+    };
+    let cases = [
+        (
+            "now0",
+            array_field_read(&root, &inner, &array, 0, integer(&Ty::U64, 0)),
+            9,
+        ),
+        (
+            "now2",
+            array_field_read(&root, &inner, &array, 0, integer(&Ty::U64, 2)),
+            123,
+        ),
+        ("saved1", saved(1), u64::MAX),
+        ("saved0", saved(0), 1),
+        ("saved2", saved(2), 3),
+        (
+            "prefix",
+            field(&Ty::I16, field(&inner, root_local(), 1), 0),
+            (-301i64) as u64,
+        ),
+        (
+            "tail",
+            field(&Ty::I64, field(&inner, root_local(), 1), 2),
+            (-1001i64) as u64,
+        ),
+        ("flag", field(&Ty::Bool, root_local(), 0), 1),
+        ("last", field(&Ty::U8, root_local(), 2), 99),
+        (
+            "empty_len",
+            expr(
+                Ty::U64,
+                ExprKind::Len(Box::new(field(
+                    &Ty::Array(Box::new(Ty::U64), 0),
+                    field(&inner, root_local(), 1),
+                    3,
+                ))),
+            ),
+            0,
+        ),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, result, want) in cases {
+        f.ret = result.ty.clone();
+        f.blocks[0].terminator = Terminator::Return(result);
+        let file = tmp.path().join(name);
+        link(&object(&f, |_| false).unwrap(), &file).unwrap();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000)
+                .unwrap()
+                .exit_arg,
+            want,
+            "{name}"
+        );
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_array_field_relative_bounds_guard_and_zero_width_are_exact() {
+    let (root, inner, array, value) = array_field_fixture();
+    let mut f = main_return(array_field_read(
+        &root,
+        &inner,
+        &array,
+        0,
+        integer(&Ty::U64, 1),
+    ));
+    f.locals = vec![decl(root.clone())];
+    f.blocks[0].statements = vec![assign(0, value.clone())];
+    let text = ir(&f, |_| false).unwrap();
+    assert_eq!(text.matches("load.i64").count(), 1, "{text}");
+    assert!(
+        !text.contains("stack_load"),
+        "direct index should not copy the array: {text}"
+    );
+    assert!(text.contains("trapz"));
+    let idx = integer(&Ty::U64, 1);
+    let bound = |n| {
+        bin(
+            BinOp::And,
+            bin(BinOp::Ge, idx.clone(), integer(&Ty::U64, 0), Ty::Bool),
+            bin(BinOp::Lt, idx.clone(), integer(&Ty::U64, n), Ty::Bool),
+            Ty::Bool,
+        )
+    };
+    f.blocks[0]
+        .statements
+        .push(chk(9, CheckKind::Bounds, bound(3)));
+    assert!(ir(&f, |_| false).is_err());
+    let text = ir(&f, |id| id == 9).unwrap();
+    assert!(!text.contains("trapz"), "{text}");
+    f.blocks[0].statements[1] = chk(9, CheckKind::Bounds, bound(7));
+    assert!(ir(&f, |id| id == 9).unwrap().contains("trapz"));
+    f.ret = Ty::I64;
+    f.blocks[0].terminator = Terminator::Return(num(0));
+    f.blocks[0].statements[1] = chk(9, CheckKind::Bounds, bound(3));
+    f.blocks[0].statements.push(field_index_assign(
+        0,
+        vec![1, 1],
+        idx.clone(),
+        integer(&Ty::U64, 99),
+    ));
+    assert!(!ir(&f, |id| id == 9).unwrap().contains("trapz"));
+    f.blocks[0].statements.push(field_index_assign(
+        0,
+        vec![1, 1],
+        idx,
+        integer(&Ty::U64, 100),
+    ));
+    assert_eq!(
+        ir(&f, |id| id == 9).unwrap().matches("trapz").count(),
+        1,
+        "write clears facts"
+    );
+    // OOB lies inside the parent layout, but outside this actual field.
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("oob");
+    f.blocks[0].statements = vec![
+        assign(0, value),
+        field_index_assign(0, vec![1, 1], integer(&Ty::U64, 3), integer(&Ty::U64, 99)),
+    ];
+    link(&object(&f, |_| false).unwrap(), &file).unwrap();
+    assert!(Command::new(&file).status().unwrap().code().is_none());
+
+    let empty = Ty::Array(Box::new(Ty::U64), 0);
+    let terminal = record_ty("TerminalEmpty", &[("v", Ty::I64), ("empty", empty.clone())]);
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(terminal.clone())];
+    let init = record(
+        &terminal,
+        vec![num(8), expr(empty.clone(), ExprKind::Array(vec![]))],
+    );
+    f.blocks[0].statements = vec![
+        assign(0, init.clone()),
+        field_assign(0, vec![1], expr(empty.clone(), ExprKind::Array(vec![]))),
+    ];
+    let text = ir(&f, |_| false).unwrap();
+    assert_eq!(
+        text.matches("stack_store").count(),
+        1,
+        "zero-width replacement stores no cells"
+    );
+    f.ret = Ty::U64;
+    f.blocks[0].terminator = Terminator::Return(expr(
+        Ty::U64,
+        ExprKind::Index(
+            Box::new(field(&empty, local(0, terminal.clone()), 1)),
+            Box::new(integer(&Ty::U64, 0)),
+        ),
+    ));
+    let file = tmp.path().join("empty_read");
+    link(&object(&f, |_| false).unwrap(), &file).unwrap();
+    assert!(Command::new(&file).status().unwrap().code().is_none());
+    f.ret = Ty::I64;
+    f.blocks[0].terminator = Terminator::Return(num(0));
+    f.blocks[0].statements = vec![
+        assign(0, init),
+        field_index_assign(0, vec![1], integer(&Ty::U64, 0), integer(&Ty::U64, 1)),
+    ];
+    let file = tmp.path().join("empty_store");
+    link(&object(&f, |_| false).unwrap(), &file).unwrap();
+    assert!(Command::new(&file).status().unwrap().code().is_none());
+}
+
+#[test]
+fn native_array_field_rejects_malformed_dead_places_indices_and_layouts() {
+    let (root, inner, array, value) = array_field_fixture();
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(root.clone())];
+    f.blocks[0].statements = vec![assign(0, value)];
+    assert!(
+        graph(&Program {
+            functions: vec![f.clone()]
+        })
+        .is_ok()
+    );
+    for statement in [
+        field_index_assign(0, vec![], integer(&Ty::U64, 0), integer(&Ty::U64, 1)),
+        field_index_assign(0, vec![1, 2], integer(&Ty::U64, 0), num(1)),
+        field_index_assign(0, vec![1, 1], integer(&Ty::U32, 0), integer(&Ty::U64, 1)),
+        field_index_assign(0, vec![1, 1], integer(&Ty::U64, 0), num(1)),
+        field_index_assign(0, vec![1, 1, 0], integer(&Ty::U64, 0), integer(&Ty::U64, 1)),
+    ] {
+        let mut bad = f.clone();
+        bad.blocks
+            .push(bb(vec![statement], Terminator::Return(num(0))));
+        assert!(
+            graph(&Program {
+                functions: vec![bad]
+            })
+            .is_err()
+        );
+    }
+    let mut bad = f.clone();
+    bad.locals[0].mutable = false;
+    bad.blocks.push(bb(
+        vec![field_index_assign(
+            0,
+            vec![1, 1],
+            integer(&Ty::U64, 0),
+            integer(&Ty::U64, 1),
+        )],
+        Terminator::Return(num(0)),
+    ));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err()
+    );
+    let mut bad = f.clone();
+    bad.blocks.push(bb(
+        vec![],
+        Terminator::Return(expr(
+            Ty::U32,
+            ExprKind::Index(
+                Box::new(field(&array, field(&inner, local(0, root.clone()), 1), 1)),
+                Box::new(integer(&Ty::U64, 0)),
+            ),
+        )),
+    ));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err(),
+        "dead malformed direct field read"
+    );
+    let mut bad = f;
+    bad.blocks[0].statements = vec![field_index_assign(
+        0,
+        vec![1, 1],
+        integer(&Ty::U64, 0),
+        integer(&Ty::U64, 1),
+    )];
+    assert!(
+        object(&bad, |_| false)
+            .unwrap_err()
+            .contains("initialization")
+    );
+    for ty in [
+        record_ty("AllEmpty", &[("v", Ty::Array(Box::new(Ty::I64), 0))]),
+        record_ty("Big", &[("v", Ty::Array(Box::new(Ty::I64), 33))]),
+        record_ty(
+            "NestedArray",
+            &[("v", Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1))],
+        ),
+        record_ty(
+            "ArrayOfRecord",
+            &[("v", Ty::Array(Box::new(root.clone()), 1))],
+        ),
+    ] {
+        assert!(record_words(&ty).is_err(), "{ty:?}");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn native_record_array_field_hidden_result_counts_exact_private_abi_words() {
+    let array = Ty::Array(Box::new(Ty::U64), 30);
+    let root = record_ty("Packed", &[("flag", Ty::Bool), ("data", array.clone())]);
+    let value = record(
+        &root,
+        vec![
+            pred(true),
+            expr(
+                array.clone(),
+                ExprKind::Array(
+                    (0..30)
+                        .map(|i| integer(&Ty::U64, if i == 29 { u64::MAX as i128 } else { i }))
+                        .collect(),
+                ),
+            ),
+        ],
+    );
+    let mut helper = main_return(local(0, root.clone()));
+    helper.name = "copy".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "v".into(),
+        ty: root.clone(),
+        mutable: false,
+    }];
+    assert_eq!(signature_words(&helper).unwrap(), 32);
+    let mut main = main_return(expr(
+        Ty::U64,
+        ExprKind::Index(
+            Box::new(field(&array, local(0, root.clone()), 1)),
+            Box::new(integer(&Ty::U64, 29)),
+        ),
+    ));
+    main.locals = vec![decl(root.clone())];
+    main.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "copy".into(),
+        args: vec![value],
+    }];
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    link(
+        &object_program(
+            &Program {
+                functions: vec![main, helper.clone()],
+            },
+            |_, _| false,
+        )
+        .unwrap(),
+        &target,
+    )
+    .unwrap();
+    assert_eq!(
+        rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000)
+            .unwrap()
+            .exit_arg,
+        u64::MAX
+    );
+    assert_eq!(Command::new(&target).status().unwrap().code(), Some(255));
+    let full = record_ty("Full", &[("data", Ty::Array(Box::new(Ty::U64), 32))]);
+    helper.ret = full.clone();
+    helper.locals[0].ty = full;
+    assert!(signature_words(&helper).is_err());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_array_field_rhs_snapshot_before_effectful_index_and_relative_store() {
+    let source = "
+      struct Buffer{ data:[i64;3],tail:i64 }
+      struct State{ ready:bool,buffer:Buffer }
+      #[total] fn index(a:&mut [i64;1])->u64 ensures{(*a)[0]==7 && result==1}
+      {(*a)[0]=7;return 1;}
+      fn main()->i64 ensures{result==-301} {
+        let mut a:[i64;1]=[-301];
+        let mut state:State=new State{ready:true,buffer:new Buffer{data:[1,2,3],tail:9}};
+        let saved:[i64;3]=state.buffer.data;
+        state.buffer.data[index(&mut a)]=a[0];
+        let after:[i64;3]=state.buffer.data;
+        state.buffer.data=[5,6,7];
+        assert(a[0]==7 && saved[1]==2 && state.ready && state.buffer.tail==9);
+        assert(after[0]==1 && after[2]==3 && state.buffer.data[1]==6);
+        return after[1];
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&sealed, &target).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
     rable_semantics::compare_linux_exit(
         &expected,
         Command::new(&target).status().unwrap().code().unwrap(),
