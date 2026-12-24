@@ -242,3 +242,8 @@ pub use entry::{freestanding_entry, freestanding_scalar_entry};
 
 mod modules;
 pub use modules::{ModuleUnit, resolve_modules};
+
+mod record_layout;
+pub use record_layout::{
+    MAX_RECORD_DEPTH, MAX_RECORD_FIELDS, MAX_RECORD_WORDS, RecordFieldLayout, RecordLayout,
+};
