@@ -1,0 +1,4 @@
+(theorem raw_empty_pair
+  (pi empty (sigma bool (eq empty (var 1) (var 1))))
+  (lam empty
+    (empty-elim (lam empty (sigma bool (eq empty (var 1) (var 1)))) (var 0))))

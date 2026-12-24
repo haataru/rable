@@ -1,0 +1,3 @@
+(theorem neutral_bool
+  (pi bool (eq nat (bool-elim (lam bool nat) zero (succ zero) (var 0)) zero))
+  (lam bool (refl nat zero)))

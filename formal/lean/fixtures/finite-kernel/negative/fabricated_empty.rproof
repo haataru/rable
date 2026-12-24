@@ -1,0 +1,1 @@
+(theorem fabricated_empty empty (empty-elim (lam empty empty) star))

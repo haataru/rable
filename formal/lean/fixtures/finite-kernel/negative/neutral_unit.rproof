@@ -1,0 +1,1 @@
+(theorem neutral_unit (pi unit (eq unit star (var 0))) (lam unit (refl unit star)))

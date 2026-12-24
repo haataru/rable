@@ -30,6 +30,27 @@ pub enum Term {
         step: Box<Term>,
         scrutinee: Box<Term>,
     },
+    Bool,
+    False,
+    True,
+    BoolElim {
+        motive: Box<Term>,
+        false_case: Box<Term>,
+        true_case: Box<Term>,
+        scrutinee: Box<Term>,
+    },
+    Unit,
+    Star,
+    UnitElim {
+        motive: Box<Term>,
+        star_case: Box<Term>,
+        scrutinee: Box<Term>,
+    },
+    Empty,
+    EmptyElim {
+        motive: Box<Term>,
+        scrutinee: Box<Term>,
+    },
     Eq {
         ty: Box<Term>,
         lhs: Box<Term>,

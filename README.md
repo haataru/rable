@@ -120,7 +120,7 @@ The JSON report separates the final admission decision, source diagnostics, proo
 
 ## Explicit dependent proof kernel
 
-Rable also contains a small, **separate** checker for explicit dependent proof terms. Proofs use `.rproof` files rather than executable `.rb` source. The checker has predicative universes, dependent functions (`Pi`/lambda/application), dependent pairs (`Sigma`/projections), Nat with dependent elimination, homogeneous equality, reflexivity and transport. Type checking uses capture-avoiding substitution and definitional equality by normalization.
+Rable also contains a small, **separate** checker for explicit dependent proof terms. Proofs use `.rproof` files rather than executable `.rb` source. The checker has predicative universes, dependent functions (`Pi`/lambda/application), dependent pairs (`Sigma`/projections), Nat, Bool, Unit and Empty with their dependent elimination rules, homogeneous equality, reflexivity and transport. Empty has no constructor. Type checking uses capture-avoiding substitution and definitional equality by normalization.
 
 ```lisp
 (theorem identity_nat
@@ -135,6 +135,8 @@ target/debug/rable prove examples/proofs/negative/wrong_refl.rproof  # expected 
 ```
 
 The mathematical fragment includes [dependent composition](examples/proofs/dependent_composition.rproof), [induction on natural numbers](examples/proofs/nat_zero_add.rproof), [equality transport](examples/proofs/dependent_transport.rproof), and [dependent Sigma projection](examples/proofs/sigma_second.rproof). The checker accepts only closed explicit terms, without assumed axioms, proof holes, SMT fallback or proof search. Exceeding a resource budget is inconclusive, never acceptance.
+
+The [finite dependent kernel checks](formal/lean/check-finite-kernel.sh) compare original corresponding Bool, Unit and Empty theorem statements in Lean and Rable, including dependent families and invalid branches. The two checkers run independently.
 
 For comparison, [independent Lean models](formal/lean/) formalize mathematical properties and corresponding theorem statements. Neither the Lean model nor this dependent-term kernel establishes the correctness of the Rust compiler as a whole. In particular `rable prove` does **not** certify MIR, generate an executable, or certify solver answers. It is an exploratory dependent-calculus fragment, not an implementation of AnTT.
 
