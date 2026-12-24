@@ -5,6 +5,11 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod file_io;
+pub use file_io::{
+    DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
+    FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
+};
 mod byte_memory;
 pub use bulk_stdio::{
     BulkReadObservation, BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
@@ -197,6 +202,7 @@ struct Cpu<'a> {
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
     bulk: Option<bulk_stdio::Environment<'a>>,
+    file: Option<file_io::Environment<'a>>,
     xmm: [Option<[u8; 16]>; 16],
     flags: Flags,
     ip: u64,
@@ -410,6 +416,142 @@ impl Cpu<'_> {
         }
         Ok(i.near_branch64())
     }
+    /// File helper scratch is restricted to this modeled stack, not an
+    /// arbitrary mapped pointer. The SysV red zone is the only permitted
+    /// below-RSP extent. Never turn an integer into a host pointer.
+    fn file_stack_range(&self, addr: u64, len: usize) -> Result<(), String> {
+        let low = self
+            .reg(R::RSP)?
+            .checked_sub(128)
+            .ok_or("stack underflow")?
+            .max(STACK_LOW);
+        if len == 0
+            || addr < low
+            || addr
+                .checked_add(len as u64)
+                .is_none_or(|end| end > STACK_TOP)
+        {
+            return err("file metadata/string outside private modeled stack");
+        }
+        Ok(())
+    }
+
+    fn file_c_string(&self, addr: u64, max: usize, stack: bool) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(max)
+            .map_err(|_| "file pathname budget exceeded (inconclusive)")?;
+        for off in 0..=max {
+            let at = addr
+                .checked_add(off as u64)
+                .ok_or("file pathname address overflow")?;
+            let byte = if stack {
+                self.file_stack_range(at, 1)?;
+                *self
+                    .stack
+                    .get(&at)
+                    .ok_or("unspecified file pathname byte")?
+            } else {
+                self.image
+                    .readonly
+                    .iter()
+                    .find_map(|s| {
+                        let i = usize::try_from(at.checked_sub(s.addr)?).ok()?;
+                        s.data.get(i).copied()
+                    })
+                    .ok_or("file internal string outside file-backed read-only bytes")?
+            };
+            if byte == 0 {
+                return Ok(bytes);
+            }
+            if off == max {
+                return err("unterminated or oversize modeled pathname");
+            }
+            bytes.push(byte);
+        }
+        err("unterminated modeled pathname")
+    }
+
+    fn file_stack_forget(&mut self, addr: u64, len: usize) -> Result<(), String> {
+        self.file_stack_range(addr, len)?;
+        for off in 0..len {
+            self.stack.remove(&(addr + off as u64));
+        }
+        Ok(())
+    }
+
+    fn file_stack_write(&mut self, addr: u64, data: &[u8]) -> Result<(), String> {
+        self.file_stack_range(addr, data.len())?;
+        for (off, &byte) in data.iter().enumerate() {
+            self.stack.insert(addr + off as u64, byte);
+        }
+        Ok(())
+    }
+
+    fn file_syscall(&mut self, number: u64) -> Result<u64, String> {
+        let fd = self.reg(R::RDI)?;
+        match number {
+            257 => {
+                let (addr, flags, mode) = (self.reg(R::RSI)?, self.reg(R::RDX)?, self.reg(R::R10)?);
+                let (max, stack) = self.file.as_ref().unwrap().pathname_limit(fd)?;
+                let path = self.file_c_string(addr, max, stack)?;
+                self.file.as_mut().unwrap().openat(fd, &path, flags, mode)
+            }
+            332 => {
+                let (path, flags, mask, out) = (
+                    self.reg(R::RSI)?,
+                    self.reg(R::RDX)?,
+                    self.reg(R::R10)?,
+                    self.reg(R::R8)?,
+                );
+                let path = self.file_c_string(path, 0, false)?;
+                // Validate the entire 256-byte UAPI output before any reply.
+                self.file_stack_range(out, 256)?;
+                let (ret, fields) = self.file.as_mut().unwrap().statx(fd, &path, flags, mask)?;
+                self.file_stack_forget(out, 256)?;
+                if let Some(fields) = fields {
+                    self.file_stack_write(out, &fields.mask.to_le_bytes())?;
+                    self.file_stack_write(out + 28, &fields.mode.to_le_bytes())?;
+                    self.file_stack_write(out + 32, &fields.ino.to_le_bytes())?;
+                    self.file_stack_write(out + 136, &fields.major.to_le_bytes())?;
+                    self.file_stack_write(out + 140, &fields.minor.to_le_bytes())?;
+                }
+                Ok(ret)
+            }
+            138 => {
+                let out = self.reg(R::RSI)?;
+                self.file_stack_range(out, 120)?;
+                let (ret, fs) = self.file.as_mut().unwrap().fstatfs(fd)?;
+                self.file_stack_forget(out, 120)?;
+                if let Some(fs) = fs {
+                    self.file_stack_write(out, &fs.to_le_bytes())?;
+                }
+                Ok(ret)
+            }
+            3 => self.file.as_mut().unwrap().close(fd),
+            0 => {
+                let (addr, requested) = (self.reg(R::RSI)?, self.reg(R::RDX)?);
+                if requested != 1 {
+                    return err("unsupported positive file read size");
+                }
+                let (offset, prefix) = self.memory.as_ref().unwrap().file_read_prefix(addr)?;
+                let (ret, stored) = self
+                    .file
+                    .as_mut()
+                    .unwrap()
+                    .read(fd, requested, offset, prefix)?;
+                if let Some(byte) = stored {
+                    self.memory
+                        .as_mut()
+                        .unwrap()
+                        .write_bulk_prefix(addr, requested, &[byte])?;
+                }
+                Ok(ret)
+            }
+            _ => err("unsupported file syscall"),
+        }
+    }
+
     fn conditional(&self, m: M) -> Result<bool, String> {
         let f = self.flags;
         let get = |v: Option<bool>| v.ok_or_else(|| "unspecified condition flags".to_string());
@@ -798,6 +940,7 @@ impl Cpu<'_> {
                     return err("unsupported Linux syscall");
                 }
                 let value = match number {
+                    0 | 3 | 138 | 257 | 332 if self.file.is_some() => self.file_syscall(number)?,
                     0 if self.bulk.is_some() => {
                         let (fd, addr, requested) =
                             (self.reg(R::RDI)?, self.reg(R::RSI)?, self.reg(R::RDX)?);
@@ -890,7 +1033,7 @@ impl Cpu<'_> {
 /// Decode and execute actual file-backed ELF instructions, without invoking
 /// the host kernel. This is a bounded concrete experiment for one initial state.
 pub fn model_linux_elf(bytes: &[u8], fuel: u64) -> Result<ElfObservation, String> {
-    model(bytes, fuel, None, None, None, None).map(|(elf, _, _, _)| elf)
+    model(bytes, fuel, None, None, None, None, None).map(|(elf, _, _, _, _)| elf)
 }
 
 /// Opt-in interpreter for ordinary single-threaded byte-buffer runtime
@@ -912,8 +1055,9 @@ pub fn model_linux_byte_buffer_elf(
         None,
         None,
         None,
+        None,
     )
-    .map(|(elf, _, _, _)| elf)
+    .map(|(elf, _, _, _, _)| elf)
 }
 
 /// Opt-in one-byte stdio model, with the same finite ELF/fuel bounds as the
@@ -927,13 +1071,14 @@ pub fn model_linux_stdio_elf(
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("stdio model budget exceeded (inconclusive)");
     }
-    let (elf, environment, _, _) = model(
+    let (elf, environment, _, _, _) = model(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(
             policy.allow_mmap_at_most.unwrap_or(0),
         )?),
         Some(byte_stdio::Environment::new(policy)),
+        None,
         None,
         None,
     )?;
@@ -957,12 +1102,13 @@ pub fn model_linux_stream_elf(
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("stream model budget exceeded (inconclusive)");
     }
-    let (elf, _, stream, _) = model(
+    let (elf, _, stream, _, _) = model(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
         None,
         Some(byte_stdio::StreamEnvironment::new(policy)?),
+        None,
         None,
     )?;
     let stream = stream.ok_or("missing stream observation")?;
@@ -984,19 +1130,49 @@ pub fn model_linux_bulk_stream_elf(
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("bulk stream model budget exceeded (inconclusive)");
     }
-    let (elf, _, _, bulk) = model(
+    let (elf, _, _, bulk, _) = model(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
         None,
         None,
         Some(bulk_stdio::Environment::new(policy)?),
+        None,
     )?;
     let bulk = bulk.ok_or("missing bulk stream observation")?;
     Ok(ElfBulkStreamObservation {
         elf,
         reads: bulk.reads,
         total: bulk.total,
+    })
+}
+
+/// Opt-in isolated read-only file helper. All kernel outcomes are supplied
+/// by an abstract policy; the binary and its path never access the host.
+pub fn model_linux_file_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FilePolicy<'_>,
+) -> Result<ElfFileObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("file model budget exceeded (inconclusive)");
+    }
+    let (elf, _, _, _, file) = model(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        None,
+        None,
+        Some(file_io::Environment::new(policy)?),
+    )?;
+    let file = file.ok_or("missing file model observation")?;
+    Ok(ElfFileObservation {
+        elf,
+        open: file.open,
+        read: file.read,
+        close: file.close,
+        descriptors: file.descriptors,
     })
 }
 
@@ -1013,6 +1189,7 @@ type ModelRun<'a> = (
     Option<byte_stdio::Environment>,
     Option<byte_stdio::StreamEnvironment<'a>>,
     Option<bulk_stdio::Environment<'a>>,
+    Option<file_io::Environment<'a>>,
 );
 
 fn model<'a>(
@@ -1022,6 +1199,7 @@ fn model<'a>(
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
     bulk: Option<bulk_stdio::Environment<'a>>,
+    file: Option<file_io::Environment<'a>>,
 ) -> Result<ModelRun<'a>, String> {
     let image = Image::new(bytes, memory.as_mut())?;
     let mut cpu = Cpu {
@@ -1031,6 +1209,7 @@ fn model<'a>(
         stdio,
         stream,
         bulk,
+        file,
         xmm: [None; 16],
         flags: Flags::default(),
         ip: image.entry,
@@ -1047,6 +1226,16 @@ fn model<'a>(
             .step(&i)
             .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
         {
+            if let Some(file) = &cpu.file {
+                file.finish()?;
+                if cpu
+                    .memory
+                    .as_ref()
+                    .is_some_and(|memory| memory.has_live_maps())
+                {
+                    return err("file profile ended with live allocation mappings");
+                }
+            }
             return Ok((
                 ElfObservation {
                     exit: exit_arg as u8,
@@ -1056,6 +1245,7 @@ fn model<'a>(
                 cpu.stdio,
                 cpu.stream,
                 cpu.bulk,
+                cpu.file,
             ));
         }
     }

@@ -91,6 +91,26 @@ impl Memory {
         false
     }
 
+    /// Observe the prefix up to a single byte destination in a live mapping.
+    /// No static, stack, released or page-rounded addresses are accepted.
+    pub(super) fn file_read_prefix(&self, addr: u64) -> Result<(u64, Vec<u8>), String> {
+        for region in &self.maps {
+            if let Some(off) = region.offset(addr, 1) {
+                let mut prefix = Vec::new();
+                prefix
+                    .try_reserve_exact(off)
+                    .map_err(|_| "file observation budget exceeded (inconclusive)")?;
+                prefix.extend_from_slice(&region.bytes[..off]);
+                return Ok((off as u64, prefix));
+            }
+        }
+        Err("file read destination outside live mapped memory".into())
+    }
+
+    pub(super) fn has_live_maps(&self) -> bool {
+        !self.maps.is_empty()
+    }
+
     /// Validate the complete requested suffix of an exact-size, live map.
     /// A short response does not relax the destination range requirement.
     /// Static segments, the stack, page-rounded slack and prior mappings
