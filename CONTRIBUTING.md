@@ -14,9 +14,9 @@ Rable is a clean-room research compiler. Aim for simple, specific, idiomatic cod
 
 ## Git and review
 
-1. Start a narrowly scoped branch from a known integration base. Each worker owns a separate branch and, where supported, a Git worktree. The integration lead defines shared interfaces before concurrent editing.
+1. Start a narrowly scoped branch from a known integration base. Name branches by the actual feature, fix, test suite or documentation change, never by a worker identity. Use separate Git worktrees for independent concurrent changes where supported. The integration lead defines shared interfaces before concurrent editing.
 2. Commit cohesive changes, including their tests and documentation. Use concise imperative messages describing actual behavior. Do not hide broken tests or unrelated refactors in a change. Avoid meaningless checkpoint spam; preserve reviewable milestones.
-3. Reconcile cross-crate dependencies on the integration branch. Check each branch for scope, interface consistency and test results. Reserve deep independent review for the proof kernel, verifier, memory/ownership model, ABI and code generation; ordinary modules use lightweight architecture review and CI. Merge conflicts deliberately, never overwrite another contributor's unreviewed work.
+3. Reconcile cross-crate dependencies on the integration branch, grouped by the coherent change. Check each branch for scope, interface consistency and test results. Reserve deep independent review for the proof kernel, verifier, memory/ownership model, ABI and code generation; ordinary modules use lightweight architecture review and CI. Merge conflicts deliberately, never overwrite another contributor's unreviewed work.
 4. On the integrated branch, run all checks below, including real Linux native and independent proof examples. Only a passing integration with the appropriate level of review is eligible to reach `main`. Preserve earlier passing commits and use ordinary non-force publication. A failing step stays explicit, not marked complete.
 5. Automated and AI-assisted contributions are welcome when they preserve this project workflow. Be accurate about authorship, tests, observed behavior and proof scope; do not claim independent personal authorship of generated work or conceal material information from reviewers.
 
