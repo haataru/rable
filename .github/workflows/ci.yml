@@ -121,6 +121,10 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
+      - name: Validate same-kind owner append and partial allocation denial
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owned-append-source.sh target/debug/rable
+      - name: Compare native and decoded owner append prefix observations
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_owner_append_reference -- --ignored --nocapture
       - name: Validate typed String ownership and proof-checked retag
         run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owned-string-source.sh target/debug/rable
       - name: Validate verified initialized UTF-8 source
