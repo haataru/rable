@@ -145,8 +145,8 @@ status from resource occupancy:
 | --- | --- |
 | Empty | Fresh sole owner, C=0, P=[] |
 | ReserveTo(v,target) | Prove target <=64. If target<=C, true and unchanged. Otherwise true with C'=target or false with exact prior C/P/identity unchanged; both preserve P and identity. |
-| Push(v,byte) | If |P|<C, true, P'=P++[byte], unchanged C and identity. Else false with exact state unchanged. No implicit reserve. |
-| Len, At | Shared observation of |P| or exact P[i]; At requires proof i<|P|, not i<C. |
+| Push(v,byte) | If len(P)<C, true, P'=P++[byte], unchanged C and identity. Else false with exact state unchanged. No implicit reserve. |
+| Len, At | Shared observation of len(P) or exact P[i]; At requires proof i<len(P), not i<C. |
 | Move | Transfer sole owner capability to vacant destination; origin unchanged; source no longer usable. |
 | Drop | Ordinary resource retirement exactly once, with no outstanding loan. |
 
