@@ -2014,3 +2014,69 @@ fn shared_array_reference_direct_and_lexical_call_forms_are_distinct_ast() {
         matches!(&pair.kind,ExprKind::Call(name,args) if name=="read_pair" && args.len()==2 && args[0].kind==ExprKind::Var("r".into()) && args[1].kind==ExprKind::Var("r".into()))
     );
 }
+
+#[test]
+fn exclusive_reference_parameter_write_and_old_projection_use_existing_ast() {
+    let source = "#[total] fn set(r:&mut [i64;4],i:u64,v:i64) requires {i<4} ensures {(*r)[i]==v} ensures {forall j:u64 in 0..4 {j==i || (*r)[j]==old(*r)[j]}} {(*r)[i]=v; return;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    assert!(!f.params[0].mutable);
+    assert_eq!(
+        f.params[0].ty,
+        Type::Ref {
+            mutable: true,
+            inner: Box::new(Type::Array(Box::new(Type::I64), 4))
+        }
+    );
+    let StmtKind::Assign { target, value } = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&target.kind,ExprKind::Index(base,idx) if matches!(base.kind,ExprKind::Deref(_)) && idx.kind==ExprKind::Var("i".into()))
+    );
+    assert_eq!(value.kind, ExprKind::Var("v".into()));
+    assert_eq!(&source[target.span.start..target.span.end], "(*r)[i]");
+    assert!(
+        matches!(&f.ensures[0].kind,ExprKind::Binary(BinOp::Eq,left,_) if matches!(&left.kind,ExprKind::Index(base,_) if matches!(base.kind,ExprKind::Deref(_))))
+    );
+    let ExprKind::Quantifier { body, .. } = &f.ensures[1].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Or, _, right) = &body.kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Eq, _, old_index) = &right.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&old_index.kind,ExprKind::Index(base,_) if matches!(&base.kind,ExprKind::Old(operand) if matches!(operand.kind,ExprKind::Deref(_))))
+    );
+}
+
+#[test]
+fn mutable_borrow_and_value_arguments_preserve_lexical_order_in_nested_calls() {
+    let a = ret("combine(data[0], &mut data)");
+    let ExprKind::Call(name, args) = a.kind else {
+        panic!()
+    };
+    assert_eq!(name, "combine");
+    assert!(matches!(args[0].kind, ExprKind::Index(_, _)));
+    assert!(
+        matches!(&args[1].kind,ExprKind::Borrow{mutable:true,expr} if expr.kind==ExprKind::Var("data".into()))
+    );
+
+    let b = ret("combine(data, &mut data)");
+    assert!(
+        matches!(b.kind,ExprKind::Call(_,ref args) if args[0].kind==ExprKind::Var("data".into()) && matches!(args[1].kind,ExprKind::Borrow{mutable:true,..}))
+    );
+
+    // These parse in exactly the opposite order; the MIR must reject access
+    // to the already reserved exclusive owner, not silently reorder operands.
+    let c = ret("combine(&mut data, data[0])");
+    assert!(
+        matches!(c.kind,ExprKind::Call(_,ref args) if matches!(args[0].kind,ExprKind::Borrow{mutable:true,..}) && matches!(args[1].kind,ExprKind::Index(_,_)))
+    );
+    let d = ret("combine(&mut data, mutate(&mut data))");
+    assert!(
+        matches!(d.kind,ExprKind::Call(_,ref args) if matches!(args[0].kind,ExprKind::Borrow{mutable:true,..}) && matches!(&args[1].kind,ExprKind::Call(name,inner) if name=="mutate" && matches!(inner[0].kind,ExprKind::Borrow{mutable:true,..})))
+    );
+}

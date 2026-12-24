@@ -172,6 +172,59 @@ theorem loop_fixture :
     let s : Store 1 1 := fun _ _ => 0
     ticks s 0 0 3 0 0 = 3 := by decide
 
+-- Materialize an entire value argument before applying the later effect.
+-- A scalar snapshot is one projection of that previously captured value.
+def snapshotBeforeWrite {owners n : Nat} (s : Store owners n)
+    (owner : Fin owners) (i : Fin n) (v : Int) : Fixed n × Store owners n :=
+  (s owner, updateOwner s owner i v)
+
+theorem snapshot_before_write {owners n : Nat} (s : Store owners n)
+    (owner : Fin owners) (i : Fin n) (v : Int) :
+    let result := snapshotBeforeWrite s owner i v
+    result.1 = s owner ∧ result.2 owner i = v :=
+  ⟨rfl,selected_update s owner i v⟩
+
+theorem snapshot_order_fixture :
+    let s : Store 1 1 := fun _ _ => 2
+    let result := snapshotBeforeWrite s 0 0 9
+    result.1 0 * 10 + result.2 0 0 = 29 := by decide
+
+-- Reservation compatibility is a stated abstract rule: shared reads can
+-- coexist but any mutable access to the same reserved owner conflicts.
+inductive Intent where
+  | shared | exclusive
+  deriving DecidableEq
+
+def Compatible {owners : Nat} (earlier later : Fin owners)
+    (reserved requested : Intent) : Prop :=
+  earlier ≠ later ∨ (reserved = .shared ∧ requested = .shared)
+
+theorem exclusive_blocks_later_read {owners : Nat} (a : Fin owners) :
+    ¬ Compatible a a .exclusive .shared := by simp [Compatible]
+
+theorem exclusive_blocks_later_mutation {owners : Nat} (a : Fin owners) :
+    ¬ Compatible a a .exclusive .exclusive := by simp [Compatible]
+
+theorem shared_blocks_later_mutation {owners : Nat} (a : Fin owners) :
+    ¬ Compatible a a .shared .exclusive := by simp [Compatible]
+
+theorem shared_allows_later_read {owners : Nat} (a : Fin owners) :
+    Compatible a a .shared .shared :=
+  Or.inr ⟨rfl,rfl⟩
+
+theorem reservation_disjoint_owner_allows {owners : Nat} (a b : Fin owners)
+    (reserved requested : Intent) (different : a ≠ b) :
+    Compatible a b reserved requested :=
+  Or.inl different
+
+#print axioms snapshot_before_write
+#print axioms snapshot_order_fixture
+#print axioms exclusive_blocks_later_read
+#print axioms exclusive_blocks_later_mutation
+#print axioms shared_blocks_later_mutation
+#print axioms shared_allows_later_read
+#print axioms reservation_disjoint_owner_allows
+
 #print axioms selected_update
 #print axioms same_owner_other_index
 #print axioms disjoint_owner_frame
