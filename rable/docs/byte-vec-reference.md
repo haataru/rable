@@ -83,3 +83,45 @@ as continuing executions. These are isolated reference-evaluation tests.
 Existing native ABI correspondence tests still apply to the lower-level
 memory store; the sentinel/adapter and source-to-native pipeline need
 separate integration checks.
+
+## Concrete typed CFG exploration
+
+`rable_semantics::byte_buffer_cfg::explore_closed` executes the staged typed
+`BufferFunction` with a concrete scalar-local store and the ByteVec model.
+Input must pass the structural MIR checker, have no parameters, and be acyclic
+(including unreachable blocks). This checker is independent of the VC logic
+and does not authorize code emission. Operations write the exact typed value
+or status, branch on concrete booleans, and check initializedness and cleanup
+again at execution time.
+
+Only reservation requests which genuinely require a host response fork: the
+search explores the available and denied arms on separate states. A no-op or
+statically over-limit request has one successor. An explicit release failure
+has no normal successor in the underlying ByteVec model. This CFG exploration
+assumes normal release and enumerates ordinary available/denied reservations;
+it does not quantify over arbitrary kernel, machine, or mapping-release
+faults. The exploration fuel is a global node-visit bound, not a bound for
+each path. It counts every visited operation or terminator, with at most two
+successors per visit. Structural validation precedes this search budget.
+
+`observed_returns()` is the distinct set found so far, not necessarily a
+complete result. `normal_paths()` counts normal leaves, including paths
+with identical results. `stopped()` records distinct located faults and
+inconclusive stops, including fuel exhaustion. Only
+`complete_normal_returns()` returning `Some` establishes that the bounded
+ordinary-host exploration returned on every feasible arm. A successful arm
+cannot hide an out-of-prefix access on a different arm. This is exact only
+for the specified closed, acyclic, bounded execution domain; it is not a
+proof of arbitrary Rable source programs or equivalence of native binaries.
+
+Run the eight tests with:
+
+```sh
+cargo test --locked -p rable-semantics --test byte_buffer_cfg_reference
+```
+
+Tests include a manually derived two-byte return set, a successful arm plus
+an unsafe access on denial, global fuel stopping after only the successful
+arm, repeated reserve's three possible traces, deterministically false
+resource-limit branches, exact typed values and duplicate observations,
+ownerless unit return, malformed cleanup/edges, parameters and cycles.

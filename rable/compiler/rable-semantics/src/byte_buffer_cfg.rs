@@ -1,0 +1,320 @@
+//! Exhaustive bounded concrete exploration of the staged byte-buffer CFG.
+//! No source lowering, VC generation, proof admission or machine execution.
+pub use crate::byte_vec::Value;
+use crate::byte_vec::{self, ByteVec, ReleaseOutcome, ReserveOutcome, VecOp};
+use crate::memory_model::Place;
+use rable_mir::byte_buffer::{self, BufferFunction, Diagnostic, Exit, Op, Operand};
+use rable_mir::ownership::cfg::Location;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    Structural(Diagnostic),
+    OpenFunction,
+    Cyclic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    ScalarType,
+    UninitializedScalar,
+    Memory(byte_vec::Fault),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Fault(Fault),
+    Inconclusive(byte_vec::Inconclusive),
+}
+
+impl From<byte_vec::Stop> for Stop {
+    fn from(value: byte_vec::Stop) -> Self {
+        match value {
+            byte_vec::Stop::Fault(error) => Self::Fault(Fault::Memory(error)),
+            byte_vec::Stop::Inconclusive(reason) => Self::Inconclusive(reason),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub location: Location,
+    pub reason: Stop,
+}
+
+/// Distinct normal observations with separate counts for all completed paths.
+/// Normal-release assumption: unexpected host mapping-release faults are not
+/// enumerated nondeterministic alternatives. This models all ordinary
+/// Available/Denied reservation choices, not arbitrary host failures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exploration {
+    returns: Vec<Value>,
+    stopped: Vec<Stopped>,
+    normal_paths: usize,
+    visited: usize,
+}
+
+impl Exploration {
+    /// Partial observations, even if a different path faults or fuel expires.
+    pub fn observed_returns(&self) -> &[Value] {
+        &self.returns
+    }
+    pub fn stopped(&self) -> &[Stopped] {
+        &self.stopped
+    }
+    pub fn normal_paths(&self) -> usize {
+        self.normal_paths
+    }
+    pub fn visited(&self) -> usize {
+        self.visited
+    }
+
+    /// The complete ordinary-host normal-return set exists only when all
+    /// explored paths returned and the search did not exhaust a budget.
+    pub fn complete_normal_returns(&self) -> Option<&[Value]> {
+        (self.stopped.is_empty() && self.normal_paths != 0).then_some(&self.returns)
+    }
+}
+
+fn acyclic(f: &BufferFunction) -> bool {
+    fn targets(exit: &Exit) -> [Option<usize>; 2] {
+        match *exit {
+            Exit::Goto(b) => [Some(b), None],
+            Exit::Branch {
+                then_block,
+                else_block,
+                ..
+            } => [Some(then_block), Some(else_block)],
+            Exit::Return(_) => [None, None],
+        }
+    }
+    // Called after structural checking, so all block IDs are in range.
+    let mut incoming = vec![0usize; f.blocks.len()];
+    for b in &f.blocks {
+        for t in targets(&b.exit).into_iter().flatten() {
+            incoming[t] += 1;
+        }
+    }
+    let mut ready: Vec<_> = (0..incoming.len()).filter(|&b| incoming[b] == 0).collect();
+    let mut removed = 0;
+    while let Some(b) = ready.pop() {
+        removed += 1;
+        for t in targets(&f.blocks[b].exit).into_iter().flatten() {
+            incoming[t] -= 1;
+            if incoming[t] == 0 {
+                ready.push(t);
+            }
+        }
+    }
+    removed == f.blocks.len()
+}
+
+// The structural layer allows only one declared owner; this logical slot is
+// independent of its numeric scalar-local index.
+const OWNER: Place = Place(0);
+
+#[derive(Clone)]
+struct State {
+    block: usize,
+    index: usize,
+    locals: Vec<Option<Value>>,
+    buffer: ByteVec,
+}
+
+impl State {
+    fn operand(&self, operand: Operand) -> Result<Value, Stop> {
+        match operand {
+            Operand::Local(id) => self
+                .locals
+                .get(id)
+                .copied()
+                .flatten()
+                .ok_or(Stop::Fault(Fault::UninitializedScalar)),
+            Operand::U8(v) => Ok(Value::U8(v)),
+            Operand::U64(v) => Ok(Value::U64(v)),
+            Operand::Bool(v) => Ok(Value::Bool(v)),
+        }
+    }
+
+    fn set(&mut self, local: usize, value: Value) -> Result<(), Stop> {
+        let slot = self
+            .locals
+            .get_mut(local)
+            .ok_or(Stop::Fault(Fault::ScalarType))?;
+        *slot = Some(value);
+        Ok(())
+    }
+
+    fn u64(&self, op: Operand) -> Result<u64, Stop> {
+        match self.operand(op)? {
+            Value::U64(v) => Ok(v),
+            _ => Err(Stop::Fault(Fault::ScalarType)),
+        }
+    }
+
+    fn u8(&self, op: Operand) -> Result<u8, Stop> {
+        match self.operand(op)? {
+            Value::U8(v) => Ok(v),
+            _ => Err(Stop::Fault(Fault::ScalarType)),
+        }
+    }
+
+    fn boolean(&self, op: Operand) -> Result<bool, Stop> {
+        match self.operand(op)? {
+            Value::Bool(v) => Ok(v),
+            _ => Err(Stop::Fault(Fault::ScalarType)),
+        }
+    }
+
+    fn apply(&mut self, op: &Op, reserve: ReserveOutcome) -> Result<(), Stop> {
+        let (dest, value) = match *op {
+            Op::Assign { dest, value } => (dest, self.operand(value)?),
+            Op::Empty { .. } => {
+                self.buffer.step(VecOp::Empty(OWNER))?;
+                return Ok(());
+            }
+            Op::ReserveTo {
+                capacity, success, ..
+            } => {
+                let cap = self.u64(capacity)?;
+                (
+                    success,
+                    self.buffer.step(VecOp::ReserveTo(OWNER, cap, reserve))?,
+                )
+            }
+            Op::Push { byte, success, .. } => {
+                let byte = self.u8(byte)?;
+                (success, self.buffer.step(VecOp::Push(OWNER, byte))?)
+            }
+            Op::Len { dest, .. } => (dest, self.buffer.step(VecOp::Len(OWNER))?),
+            Op::At { index, dest, .. } => {
+                let i = self.u64(index)?;
+                (dest, self.buffer.step(VecOp::At(OWNER, i))?)
+            }
+            Op::Drop { .. } => {
+                self.buffer
+                    .step(VecOp::Drop(OWNER, ReleaseOutcome::Released))?;
+                return Ok(());
+            }
+        };
+        self.set(dest, value)
+    }
+
+    fn location(&self, f: &BufferFunction) -> Location {
+        if self.index == f.blocks[self.block].ops.len() {
+            Location::Terminator(self.block)
+        } else {
+            Location::Event {
+                block: self.block,
+                index: self.index,
+            }
+        }
+    }
+}
+
+fn record(result: &mut Exploration, location: Location, reason: Stop) {
+    let stop = Stopped { location, reason };
+    if !result.stopped.contains(&stop) {
+        result.stopped.push(stop);
+    }
+}
+
+/// Enumerate all normally modeled host reservation responses for a closed,
+/// acyclic CFG. Fuel is a global node-visit bound, not a per-path bound. It
+/// counts one occupied CFG operation/terminator per popped work item; a
+/// reservation fork generates at most two successors. The structural check
+/// validates even dead blocks, and any cycle (even dead) rejects the profile.
+/// No search result is used to authorize native emission.
+pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
+    byte_buffer::check(f).map_err(Rejected::Structural)?;
+    if !f.params.is_empty() {
+        return Err(Rejected::OpenFunction);
+    }
+    if !acyclic(f) {
+        return Err(Rejected::Cyclic);
+    }
+    let mut result = Exploration {
+        returns: vec![],
+        stopped: vec![],
+        normal_paths: 0,
+        visited: 0,
+    };
+    let mut pending = vec![State {
+        block: f.entry,
+        index: 0,
+        locals: vec![None; f.locals.len()],
+        buffer: ByteVec::new(OWNER),
+    }];
+    while let Some(mut s) = pending.pop() {
+        let location = s.location(f);
+        if result.visited == fuel {
+            record(
+                &mut result,
+                location,
+                Stop::Inconclusive(byte_vec::Inconclusive::Fuel),
+            );
+            break;
+        }
+        result.visited += 1;
+        let block = &f.blocks[s.block];
+        if let Some(op) = block.ops.get(s.index) {
+            // Unknown is a probe, not a success or false fallback. Only a
+            // real host-dependent reservation triggers the two concrete arms.
+            match s.apply(op, ReserveOutcome::Unknown) {
+                Err(Stop::Inconclusive(byte_vec::Inconclusive::Reservation)) => {
+                    for choice in [ReserveOutcome::Denied, ReserveOutcome::Available] {
+                        let mut arm = s.clone();
+                        match arm.apply(op, choice) {
+                            Ok(()) => {
+                                arm.index += 1;
+                                pending.push(arm);
+                            }
+                            Err(reason) => record(&mut result, location, reason),
+                        }
+                    }
+                }
+                Ok(()) => {
+                    s.index += 1;
+                    pending.push(s);
+                }
+                Err(reason) => record(&mut result, location, reason),
+            }
+        } else {
+            match block.exit {
+                Exit::Goto(to) => {
+                    s.block = to;
+                    s.index = 0;
+                    pending.push(s);
+                }
+                Exit::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => match s.boolean(condition) {
+                    Ok(value) => {
+                        s.block = if value { then_block } else { else_block };
+                        s.index = 0;
+                        pending.push(s);
+                    }
+                    Err(reason) => record(&mut result, location, reason),
+                },
+                Exit::Return(operand) => {
+                    let returned = s
+                        .buffer
+                        .finish()
+                        .map_err(Stop::from)
+                        .and_then(|()| operand.map_or(Ok(Value::Unit), |op| s.operand(op)));
+                    match returned {
+                        Ok(value) => {
+                            result.normal_paths += 1;
+                            if !result.returns.contains(&value) {
+                                result.returns.push(value);
+                            }
+                        }
+                        Err(reason) => record(&mut result, location, reason),
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
