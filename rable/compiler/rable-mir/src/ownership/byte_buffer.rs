@@ -9,7 +9,10 @@ use crate::{BlockId, Local, LocalId, Ty};
 use std::collections::{BTreeSet, VecDeque};
 
 mod source;
-pub use source::lower_source;
+pub use source::{lower_source, lower_source_multi};
+
+/// Maximum number of distinct declared physical owner locals in the staged profile.
+pub const MAX_OWNERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalType {
@@ -100,7 +103,7 @@ pub struct Block {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BufferFunction {
-    /// At most one Owner local. Neither parameters nor return may own a buffer.
+    /// At most four Owner locals in the staged profile; legacy admission allows one. Neither parameters nor return may own a buffer.
     pub locals: Vec<LocalType>,
     pub params: Vec<LocalId>,
     /// None denotes a unit return.
@@ -355,6 +358,17 @@ impl Flow<'_> {
 /// The IR is not executable based on this check: it has not proved At's
 /// bounds, a resource/host contract, or behavior of emitted machine code.
 pub fn check(function: &BufferFunction) -> CheckResult<()> {
+    check_with_limit(function, 1)
+}
+
+/// Structural checker for up to four distinct owner locals. This staged API
+/// is not by itself native admission: all proof/model/backend consumers must
+/// support the same resource profile before accepting this result.
+pub fn check_multi(function: &BufferFunction) -> CheckResult<()> {
+    check_with_limit(function, MAX_OWNERS)
+}
+
+fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResult<()> {
     let n = function.blocks.len();
     let setup = |issue| diag(Location::Setup, issue);
     let tracked: BTreeSet<_> = function
@@ -363,7 +377,7 @@ pub fn check(function: &BufferFunction) -> CheckResult<()> {
         .enumerate()
         .filter_map(|(id, ty)| (*ty == LocalType::Owner).then_some(id))
         .collect();
-    if tracked.len() > 1 {
+    if tracked.len() > owner_limit {
         return Err(setup(Issue::OwnerCount));
     }
     if function.return_type == Some(LocalType::Owner) {

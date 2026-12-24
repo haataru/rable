@@ -1,5 +1,5 @@
 //! Strict source boundary for the first closed byte-buffer program.
-use super::{Block, BufferFunction, Exit, LocalType, Op, Operand, check};
+use super::{Block, BufferFunction, Exit, LocalType, MAX_OWNERS, Op, Operand, check, check_multi};
 use crate::ownership::cfg::Location;
 use crate::{BlockId, LocalId};
 use rable_syntax::{self as ast, BinOp, Diagnostic, Expr, ExprKind, Span, Stmt, StmtKind, Type};
@@ -98,10 +98,11 @@ struct Builder {
     steps: usize,
     emitted: usize,
     loop_depth: usize,
+    owner_limit: usize,
 }
 
 impl Builder {
-    fn new(return_type: Option<LocalType>) -> Self {
+    fn new(return_type: Option<LocalType>, owner_limit: usize) -> Self {
         Self {
             locals: vec![],
             scopes: vec![BTreeMap::new()],
@@ -111,6 +112,7 @@ impl Builder {
             steps: 0,
             emitted: 0,
             loop_depth: 0,
+            owner_limit,
         }
     }
 
@@ -502,10 +504,20 @@ impl Builder {
                             "expected let mut owner: Vec<u8> = vec_empty::<u8>()",
                         ));
                     }
-                    if self.locals.contains(&LocalType::Owner) {
+                    if self
+                        .locals
+                        .iter()
+                        .filter(|ty| **ty == LocalType::Owner)
+                        .count()
+                        >= self.owner_limit
+                    {
                         return Err(error(
                             stmt.span,
-                            "only one Vec<u8> declaration is supported",
+                            if self.owner_limit == 1 {
+                                "only one Vec<u8> declaration is supported"
+                            } else {
+                                "at most four distinct Vec<u8> owner declarations are supported"
+                            },
                         ));
                     }
                     self.emit(Op::Empty { owner: dest.id }, stmt.span);
@@ -613,7 +625,10 @@ impl Builder {
     }
 }
 
-fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>)> {
+fn lower(
+    program: &ast::Program,
+    owner_limit: usize,
+) -> Result<(BufferFunction, Vec<Option<Operand>>)> {
     let span = program
         .functions
         .first()
@@ -676,7 +691,7 @@ fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>
         return Err(error(ensures.span, "unit return requires ensures { true }"));
     }
 
-    let mut builder = Builder::new(return_type);
+    let mut builder = Builder::new(return_type, owner_limit);
     builder.body(&f.body)?;
     if builder.at.is_some() {
         return Err(error(span, "every ordinary path needs an explicit return"));
@@ -723,7 +738,12 @@ fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>
             "declared effects must exactly cover buffer and stdio operations",
         ));
     }
-    check(&function).map_err(|d| {
+    let structural = if owner_limit == 1 {
+        check(&function)
+    } else {
+        check_multi(&function)
+    };
+    structural.map_err(|d| {
         let at = match d.location {
             Location::Setup => span,
             Location::Event { block, index } => builder.blocks[block].spans[index],
@@ -743,5 +763,13 @@ fn lower(program: &ast::Program) -> Result<(BufferFunction, Vec<Option<Operand>>
 pub fn lower_source(
     program: &ast::Program,
 ) -> std::result::Result<(BufferFunction, Vec<Option<Operand>>), Vec<Diagnostic>> {
-    lower(program).map_err(|d| vec![d])
+    lower(program, 1).map_err(|d| vec![d])
+}
+
+/// Staged source lowering for at most four distinct physical owner locals.
+/// The resulting CFG still requires multi-owner proof and backend admission.
+pub fn lower_source_multi(
+    program: &ast::Program,
+) -> std::result::Result<(BufferFunction, Vec<Option<Operand>>), Vec<Diagnostic>> {
+    lower(program, MAX_OWNERS).map_err(|d| vec![d])
 }
