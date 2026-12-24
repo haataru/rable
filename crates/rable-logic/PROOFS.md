@@ -433,3 +433,37 @@ rules: there is exactly one Unit logical value (no SMT input/result
 variable, return word or hidden result buffer). Preconditions and
 postconditions, including exclusive writeback, are still mandatory proof
 obligations. Unit is not an allowed internal parameter type.
+
+
+### Internal shared dynamic slice parameters
+
+A `&[T]` parameter is a read-only finite view, with the exact scalar
+element type, a fixed array backing tuple, mathematical start offset,
+and logical length. A fresh symbolic parameter has 64 typed cells,
+start zero and length constrained to the inclusive interval 0..64.
+Cells beyond the actual length are unobservable. A call may borrow a
+subrange of an initialized fixed scalar array of up to 256 elements:
+the actual argument uses the backing tuple and captured u64 start and
+length, proving the complete nonnegative interval, length cap, and
+backing extent before substituting the view for the parameter. Forwarding
+passes the same view. No new mutation footprint, and the same owner
+cannot be simultaneously borrowed through an exclusive argument. This
+restriction also applies independently to malformed dead MIR.
+
+Only a direct parameter dereference (including its entry snapshot in a
+postcondition) can supply an unsized slice operand to Index or Len; no
+storable slice, direct equality, escape, raw address or mutation.
+Length observes the precise logical length, not capacity or physical
+backing size. Index requires independent exact nonnegative relative and
+physical bounds and complete view extent even in mathematical contracts.
+Selection computes `start + index` in mathematical integers, not modulo
+u64; a valid guard makes every selected physical cell exact. Constant
+in-range selection is simplified without skipping the guard. On a
+counterexample the independent interpreter receives a SharedSlice with
+exactly its active length and cells; inactive symbolic cells are omitted
+from the reported witness. The internal native ABI counts two words
+(pointer and length) per shared slice. This logical verification does
+not assert hardware pointer provenance or guarantee unrestricted slice
+size. The 64-cell limit is a current proof profile; dynamic selections
+often fall outside the independent linear certificate grammar, while
+length-only contracts and some constant selections remain certifiable.

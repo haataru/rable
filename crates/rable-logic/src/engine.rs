@@ -43,7 +43,7 @@ struct Engine<'a, 'g, 't> {
     admitted: &'g BTreeSet<&'a str>,
     f: &'a Function,
     decls: Vec<(String, Ty)>,
-    canonical_sums: Vec<String>,
+    domain_constraints: Vec<String>,
     inputs: Vec<(String, String)>,
     old: Vec<Option<Term>>,
     findings: Vec<Finding>,
@@ -64,7 +64,11 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
         Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
-        Ty::Ref { .. } if depth == 0 => ty.borrowed_array().map(|(_, n, _)| n + 2),
+        Ty::Ref { .. } if depth == 0 && ty.shared_slice().is_some() => {
+            Some(MAX_SHARED_SLICE_LEN + 3)
+        }
+        Ty::Ref { .. } if depth == 0 => ty.borrowed_array().map(|(_, n, _)| n),
+        Ty::Array(t, n) if depth == 0 && *n <= MAX_CELLS && crate::calls::scalar(t) => Some(*n),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
     }
@@ -83,7 +87,7 @@ pub(super) fn function<'a>(
         admitted,
         f,
         decls: vec![],
-        canonical_sums: vec![],
+        domain_constraints: vec![],
         inputs: vec![],
         old: vec![],
         findings: vec![],
@@ -134,7 +138,7 @@ impl Engine<'_, '_, '_> {
                     crate::calls::sum_variants(ty).ok_or("invalid sum symbolic layout")?;
                 let tag = self.fresh(&Ty::U64, input.clone())?;
                 let name = tag.atom()?.to_owned();
-                self.canonical_sums
+                self.domain_constraints
                     .push(format!("(< {name} {})", variants.len()));
                 let mut slots = vec![];
                 for (i, (variant, fields)) in variants.iter().enumerate() {
@@ -144,7 +148,7 @@ impl Engine<'_, '_, '_> {
                         let default = default_term(ty)?;
                         // Inactive fields are exactly the canonical scalar
                         // default, not arbitrary ghost payload values.
-                        self.canonical_sums.push(format!(
+                        self.domain_constraints.push(format!(
                             "(or (= {name} {i}) (= {} {}))",
                             value.atom()?,
                             default.atom()?
@@ -170,6 +174,24 @@ impl Engine<'_, '_, '_> {
                 Ok(Term {
                     ty: ty.clone(),
                     repr: Repr::Record(vals),
+                })
+            }
+            Ty::Ref { .. } if ty.shared_slice().is_some() => {
+                let elem = ty.shared_slice().ok_or("invalid symbolic slice type")?;
+                let len = self.fresh(&Ty::U64, input.as_ref().map(|s| format!("{s}.len")))?;
+                self.domain_constraints
+                    .push(format!("(<= {} {MAX_SHARED_SLICE_LEN})", len.atom()?));
+                let backing = self.fresh(
+                    &Ty::Array(Box::new(elem.clone()), MAX_SHARED_SLICE_LEN),
+                    input,
+                )?;
+                Ok(Term {
+                    ty: ty.clone(),
+                    repr: Repr::Slice {
+                        backing: Box::new(backing),
+                        start: Box::new(Term::a(Ty::U64, "0")),
+                        len: Box::new(len),
+                    },
                 })
             }
             Ty::Ref { .. } => {
@@ -216,7 +238,7 @@ impl Engine<'_, '_, '_> {
                 smt += &format!("(assert {})\n", enum_range(t, v)?);
             }
         }
-        for a in &self.canonical_sums {
+        for a in &self.domain_constraints {
             if smt.len() + a.len() > MAX_QUERY {
                 return Err("SMT query size limit".into());
             }
