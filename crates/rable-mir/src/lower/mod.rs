@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use rable_syntax as ast;
 
+mod calls;
 mod expr;
 mod loans;
 use loans::Binding;
@@ -22,6 +23,12 @@ fn error(span: Span, message: impl Into<String>) -> Diagnostic {
 pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut functions = Vec::new();
+    let mut declarations = BTreeMap::new();
+    for f in &program.functions {
+        if declarations.insert(f.name.as_str(), f).is_some() {
+            errors.push(error(f.span, format!("duplicate function '{}'", f.name)));
+        }
+    }
     let mut names = BTreeSet::new();
     for item in &program.structs {
         errors.push(error(
@@ -34,15 +41,15 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     }
     for f in &program.functions {
         if !names.insert(&f.name) {
-            errors.push(error(f.span, format!("duplicate function '{}'", f.name)));
             continue;
         }
-        match Builder::function(f) {
+        match Builder::function(f, &declarations) {
             Ok(f) => functions.push(f),
             Err(e) => errors.push(e),
         }
     }
     if errors.is_empty() {
+        calls::acyclic(&functions, &declarations)?;
         Ok(Program { functions })
     } else {
         Err(errors)
@@ -141,15 +148,19 @@ enum Mode {
     Invariant,
     Measure,
 }
-struct Builder {
+struct Builder<'a> {
+    declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
     f: Function,
     scopes: Vec<BTreeMap<String, Binding>>,
     current: Option<BlockId>,
     next_check: CheckId,
 }
 
-impl Builder {
-    fn function(src: &ast::Function) -> R<Function> {
+impl<'a> Builder<'a> {
+    fn function(
+        src: &ast::Function,
+        declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
+    ) -> R<Function> {
         if !src.generics.is_empty() {
             return Err(error(
                 src.span,
@@ -163,6 +174,7 @@ impl Builder {
             ));
         }
         let mut b = Self {
+            declarations,
             f: Function {
                 name: src.name.clone(),
                 locals: vec![],

@@ -73,7 +73,12 @@ fn ir(f: &Function, proved: impl Fn(u32) -> bool) -> Result<String, String> {
         .returns
         .push(ir::AbiParam::new(ir::types::I64));
     let mut ctx = FunctionBuilderContext::new();
-    lower::function(FunctionBuilder::new(&mut func, &mut ctx), f, proved)?;
+    lower::function(
+        FunctionBuilder::new(&mut func, &mut ctx),
+        f,
+        proved,
+        &std::collections::BTreeMap::new(),
+    )?;
     Ok(func.display().to_string())
 }
 
@@ -385,4 +390,109 @@ fn edge_values_and_lexical_loans_preserve_machine_semantics() {
             "{source}"
         );
     }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn calls_preserve_scalar_abi_and_proved_contracts() {
+    // Includes forward references, calls returning bool and u64, nested scalar
+    // calls, and arguments beyond the six System V integer registers.
+    let source = "
+        fn main() -> i64 ensures {result==42} {
+            let yes:bool = eq(7,7);
+            let u:u64 = identity(18446744073709551615);
+            if yes && u==18446744073709551615 {
+                return choose(1,2,3,4,5,6,42,8);
+            }
+            return 0;
+        }
+        #[total]
+        fn identity(x:u64) -> u64 ensures {result==x} { return x; }
+        #[total]
+        fn eq(x:i64,y:i64) -> bool ensures {result==(x==y)} { return x==y; }
+        #[total]
+        fn choose(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64) -> i64
+            ensures {result==g} { return echo(g); }
+        #[total]
+        fn echo(x:i64) -> i64 ensures {result==x} { return x; }
+    ";
+    let syntax = rable_syntax::parse(source).unwrap();
+    let program = rable_mir::lower(&syntax).unwrap();
+    let report = rable_logic::verify(&program);
+    let admitted = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&admitted, &target).unwrap();
+    let o = Command::new(&target).output().unwrap();
+    assert_eq!(o.status.code(), Some(42));
+    assert!(o.stdout.is_empty() && o.stderr.is_empty());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn bounded_helper_checks_use_the_proof_for_that_function() {
+    let source = "
+        fn main() -> i64 ensures {result==42} { return plus(41); }
+        #[total] fn plus(x:i64)->i64 requires{x>=0 && x<100} ensures{result==x+1} {return x+1;}
+    ";
+    let syntax = rable_syntax::parse(source).unwrap();
+    let program = rable_mir::lower(&syntax).unwrap();
+    let report = rable_logic::verify(&program);
+    let admitted = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    assert!(
+        object_program(&program, |name, id| name != "plus"
+            && admitted.check_proved(name, id))
+        .unwrap_err()
+        .contains("plus")
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&admitted, &target).unwrap();
+    assert_eq!(Command::new(&target).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn rejects_bad_call_graph_before_native_compilation() {
+    let mut f = main_return(local(0, Ty::I64));
+    f.locals = vec![decl(Ty::I64)];
+    let mut helper = main_return(num(42));
+    helper.name = "helper".into();
+    helper.total = true;
+    f.blocks[0].statements.push(Statement::Call {
+        dest: 0,
+        function: helper.name.clone(),
+        args: vec![],
+    });
+    let mut program = Program {
+        functions: vec![f, helper],
+    };
+    assert!(graph(&program).is_ok());
+    program.functions[1].total = false;
+    assert!(graph(&program).is_err());
+    program.functions[1].total = true;
+    program.functions[1].ret = Ty::U64;
+    assert!(graph(&program).is_err());
+    program.functions[1].ret = Ty::I64;
+    program.functions[1].locals = vec![decl(Ty::I64)];
+    program.functions[1].blocks[0]
+        .statements
+        .push(Statement::Call {
+            dest: 0,
+            function: "helper".into(),
+            args: vec![],
+        });
+    assert!(graph(&program).is_err());
+    program.functions[1].blocks[0].statements.pop();
+    program.functions[1].blocks[0]
+        .statements
+        .push(Statement::Call {
+            dest: 0,
+            function: "main".into(),
+            args: vec![],
+        });
+    assert!(graph(&program).is_err());
 }

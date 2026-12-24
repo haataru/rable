@@ -1,4 +1,5 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
+mod calls;
 mod engine;
 mod replay;
 mod solver;
@@ -95,28 +96,36 @@ pub fn verify_with_trace(program: &Program) -> (Report, Vec<QueryRecord>) {
 fn verify_impl(program: &Program, mut trace: Option<&mut Trace>) -> Report {
     let mut findings = vec![];
     let mut checks = vec![];
-    let mut names = BTreeSet::new();
-    if program.functions.is_empty() {
-        findings.push(Finding {
-            function: String::new(),
-            obligation: "empty program".into(),
-            verdict: Verdict::Unknown,
-            counterexample: vec![],
-        });
-    }
-    for f in &program.functions {
-        if !names.insert(&f.name) {
+    let graph = match calls::Graph::build(program) {
+        Ok(g) => g,
+        Err(finding) => {
+            return Report {
+                verified: None,
+                findings: vec![finding],
+            };
+        }
+    };
+    let mut admitted = BTreeSet::new();
+    for f in &graph.order {
+        if let Some(dep) = graph
+            .dependencies(&f.name)
+            .iter()
+            .find(|name| !admitted.contains(*name))
+        {
             findings.push(Finding {
                 function: f.name.clone(),
-                obligation: "duplicate function name".into(),
+                obligation: format!("callee {dep} was not admitted"),
                 verdict: Verdict::Unknown,
                 counterexample: vec![],
             });
             continue;
         }
-        let (fs, ids) = engine::function(f, trace.as_deref_mut());
+        let (fs, ids) = engine::function(program, f, &graph, &admitted, trace.as_deref_mut());
+        if fs.iter().all(|finding| finding.verdict == Verdict::Proved) {
+            admitted.insert(f.name.as_str());
+            checks.extend(ids.into_iter().map(|id| (f.name.clone(), id)));
+        }
         findings.extend(fs);
-        checks.extend(ids.into_iter().map(|id| (f.name.clone(), id)));
     }
     let verified = findings
         .iter()

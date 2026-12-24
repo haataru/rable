@@ -37,7 +37,10 @@ struct State {
     path: Vec<BlockId>,
     anchors: Vec<(BlockId, Option<Term>)>,
 }
-struct Engine<'a, 't> {
+struct Engine<'a, 'g, 't> {
+    program: &'a Program,
+    graph: &'g crate::calls::Graph<'a>,
+    admitted: &'g BTreeSet<&'a str>,
     f: &'a Function,
     decls: Vec<(String, Ty)>,
     inputs: Vec<(String, String)>,
@@ -61,11 +64,17 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
     }
 }
 
-pub(super) fn function(
-    f: &Function,
+pub(super) fn function<'a>(
+    program: &'a Program,
+    f: &'a Function,
+    graph: &crate::calls::Graph<'a>,
+    admitted: &BTreeSet<&'a str>,
     trace: Option<&mut Trace>,
 ) -> (Vec<Finding>, BTreeSet<CheckId>) {
     let mut e = Engine {
+        program,
+        graph,
+        admitted,
         f,
         decls: vec![],
         inputs: vec![],
@@ -86,7 +95,7 @@ pub(super) fn function(
     }
     (e.findings, e.seen_checks)
 }
-impl Engine<'_, '_> {
+impl Engine<'_, '_, '_> {
     fn record(&mut self, reason: &str, verdict: Verdict, counterexample: Vec<(String, String)>) {
         if !self.findings.iter().any(|x| {
             x.obligation == reason && x.verdict == verdict && x.counterexample == counterexample
@@ -220,7 +229,7 @@ impl Engine<'_, '_> {
                     )
                     .into());
                 }
-                if !crate::replay::confirms(self.f, &example, why) {
+                if !crate::replay::confirms(self.program, self.f, &example, why) {
                     let reason = if s.abstracted {
                         "insufficient invariant (countermodel not reproduced from entry)"
                     } else {
@@ -326,6 +335,95 @@ impl Engine<'_, '_> {
         }
         self.walk(f.entry, s, 0)
     }
+    fn call(
+        &mut self,
+        s: &mut State,
+        dest: LocalId,
+        name: &str,
+        args: &[Expr],
+        site: &str,
+    ) -> V<()> {
+        if !self.admitted.contains(name) {
+            return Err(format!("{site}: callee {name} has not been admitted").into());
+        }
+        let callee = self.graph.callee(name).ok_or("missing validated callee")?;
+        if args.len() != callee.params.len() || !callee.total || !crate::calls::scalar(&callee.ret)
+        {
+            return Err("invalid call signature".into());
+        }
+        let mut slots = vec![None; callee.locals.len()];
+        for (i, (arg, &pid)) in args.iter().zip(&callee.params).enumerate() {
+            let value = self.eval(
+                s,
+                arg,
+                Mode::Exec,
+                None,
+                &format!("{site} call {name} arg[{i}]"),
+            )?;
+            let parameter = callee.locals.get(pid).ok_or("invalid callee parameter")?;
+            if !crate::calls::scalar(&parameter.ty)
+                || parameter.mutable
+                || parameter.ty != value.ty
+                || slots[pid].is_some()
+            {
+                return Err("invalid callee argument".into());
+            }
+            slots[pid] = Some(value);
+        }
+        // Each prefix of the precondition list establishes definedness of the
+        // next expression before that predicate is required. No contract
+        // variables from the caller can leak into the callee's namespace.
+        for (i, req) in callee.requires.iter().enumerate() {
+            let label = format!("{site} call {name} requires[{}]", i + 1);
+            let ctx = Eval {
+                locals: &callee.locals,
+                current: &slots,
+                old: &slots,
+                result: None,
+            };
+            let (r, guards) = ctx.value(req, Mode::Math)?;
+            if r.ty != Ty::Bool {
+                return Err("callee requires must be bool".into());
+            }
+            if !guards.is_empty() {
+                self.prove(
+                    s,
+                    &conjunction(&guards),
+                    &format!("{label}: expression definedness"),
+                )?;
+            }
+            let predicate = r.atom()?.to_string();
+            self.prove(s, &predicate, &label)?;
+            s.assumptions.push(predicate);
+        }
+        // The helper has independently been admitted, including all of its
+        // termination, safety and ensures VCs. Its parameters cannot mutate.
+        // Therefore a real returned value satisfies all of these conditions.
+        // We may overapproximate that real value by any typed fresh result
+        // satisfying the complete contract (definedness AND truth).
+        let result = self.fresh(&callee.ret, None)?;
+        if self.f.locals.get(dest).is_none_or(|d| d.ty != result.ty) {
+            return Err("call result type mismatch".into());
+        }
+        for post in &callee.ensures {
+            let ctx = Eval {
+                locals: &callee.locals,
+                current: &slots,
+                old: &slots,
+                result: Some(&result),
+            };
+            let (r, guards) = ctx.value(post, Mode::Math)?;
+            if r.ty != Ty::Bool {
+                return Err("callee ensures must be bool".into());
+            }
+            s.assumptions.extend(guards);
+            s.assumptions.push(r.atom()?.to_owned());
+        }
+        s.env[dest] = Some(result);
+        s.abstracted = true; // the fresh symbol may not denote the actual value
+        Ok(())
+    }
+
     fn walk(&mut self, id: BlockId, mut s: State, depth: usize) -> V<()> {
         self.steps += 1;
         if depth > 192 || self.steps > MAX_VISITS {
@@ -412,6 +510,11 @@ impl Engine<'_, '_> {
                     s.assumptions.push(v);
                     self.seen_checks.insert(*id);
                 }
+                Statement::Call {
+                    dest,
+                    function,
+                    args,
+                } => self.call(&mut s, *dest, function, args, &loc)?,
                 Statement::Assign { place, value } => {
                     let v = self.eval(&s, value, Mode::Exec, None, &loc)?;
                     match place {
@@ -514,10 +617,16 @@ impl Engine<'_, '_> {
         let mut kill = BTreeSet::new();
         for &k in fwd.intersection(&back) {
             for st in &blocks[k].statements {
-                if let Statement::Assign { place, .. } = st {
-                    kill.insert(match place {
-                        Place::Local(l) | Place::Index { local: l, .. } => *l,
-                    });
+                match st {
+                    Statement::Assign { place, .. } => {
+                        kill.insert(match place {
+                            Place::Local(l) | Place::Index { local: l, .. } => *l,
+                        });
+                    }
+                    Statement::Call { dest, .. } => {
+                        kill.insert(*dest);
+                    }
+                    Statement::Check { .. } => {}
                 }
             }
         }

@@ -324,3 +324,146 @@ fn existential_and_empty_ranges_follow_half_open_rules() {
         assert_eq!(matches!(got, Outcome::Returned(Value::I64(1))), want);
     }
 }
+
+fn calls_fixture() -> Program {
+    let mut inc = fun(op(Ty::I64, BinOp::Add, loc(0), int(1)));
+    inc.name = "inc".into();
+    inc.total = true;
+    inc.locals = vec![local("n", Ty::I64)];
+    inc.params = vec![0];
+    inc.requires = vec![op(Ty::Bool, BinOp::Lt, loc(0), int(i64::MAX.into()))];
+    inc.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(Ty::I64, E::Result),
+        op(Ty::I64, BinOp::Add, e(Ty::I64, E::Old(0)), int(1)),
+    )];
+    let mut twice = fun(loc(2));
+    twice.name = "twice".into();
+    twice.total = true;
+    twice.locals = vec![
+        local("n", Ty::I64),
+        local("inner", Ty::I64),
+        local("outer", Ty::I64),
+    ];
+    twice.params = vec![0];
+    twice.blocks[0].statements = vec![
+        Statement::Call {
+            dest: 1,
+            function: "inc".into(),
+            args: vec![loc(0)],
+        },
+        Statement::Call {
+            dest: 2,
+            function: "inc".into(),
+            args: vec![loc(1)],
+        },
+    ];
+    let mut entry = fun(loc(1));
+    entry.locals = vec![local("input", Ty::I64), local("out", Ty::I64)];
+    entry.params = vec![0];
+    entry.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "twice".into(),
+        args: vec![loc(0)],
+    }];
+    Program {
+        functions: vec![inc, twice, entry],
+    }
+}
+#[test]
+fn nested_calls_have_fresh_frames_and_shared_fuel() {
+    let p = calls_fixture();
+    assert_eq!(
+        execute(&p, "run", &[Value::I64(40)], 500),
+        Outcome::Returned(Value::I64(42))
+    );
+    assert_eq!(
+        execute(&p, "run", &[Value::I64(10)], 10),
+        Outcome::StepLimit
+    );
+    // Each inc can complete within 25 ticks, but caller+two callees cannot.
+    assert_eq!(
+        execute(&p, "inc", &[Value::I64(10)], 25),
+        Outcome::Returned(Value::I64(11))
+    );
+    assert_eq!(
+        execute(&p, "run", &[Value::I64(10)], 25),
+        Outcome::StepLimit
+    );
+    trapped(
+        execute(&p, "run", &[Value::I64(i64::MAX - 1)], 500),
+        "call twice at block 0 statement 0: call inc at block 0 statement 1: precondition false",
+    );
+}
+#[test]
+fn nested_postcondition_failures_preserve_site() {
+    let mut p = calls_fixture();
+    p.functions[0].ensures = vec![b(false)];
+    trapped(
+        execute(&p, "run", &[Value::I64(0)], 500),
+        "call twice at block 0 statement 0: call inc at block 0 statement 0: postcondition false",
+    );
+}
+#[test]
+fn unsupported_call_graph_is_rejected_even_on_unreachable_path() {
+    let mut p = calls_fixture();
+    let mut cyclic = p.clone();
+    cyclic.functions[0]
+        .blocks
+        .push(block(Terminator::Unreachable));
+    cyclic.functions[0].locals.push(local("temp", Ty::I64));
+    cyclic.functions[0].blocks[1]
+        .statements
+        .push(Statement::Call {
+            dest: 1,
+            function: "twice".into(),
+            args: vec![loc(0)],
+        });
+    trapped(
+        execute(&cyclic, "run", &[Value::I64(0)], 500),
+        "recursive call graph",
+    );
+    p.functions[0].total = false;
+    trapped(
+        execute(&p, "run", &[Value::I64(0)], 500),
+        "unsupported callee",
+    );
+    p.functions[0].total = true;
+    p.functions[0].blocks[0].statements.push(Statement::Assign {
+        place: Place::Local(0),
+        value: int(12),
+    });
+    trapped(
+        execute(&p, "run", &[Value::I64(0)], 500),
+        "assignment to callee parameter",
+    );
+}
+
+#[test]
+fn deeply_acyclic_graph_has_an_explicit_resource_limit() {
+    let n = 130;
+    let functions = (0..n)
+        .map(|i| {
+            let mut f = fun(int(0));
+            f.name = format!("f{i}");
+            f.total = true;
+            if i + 1 < n {
+                f.locals.push(local("result", Ty::I64));
+                f.blocks[0].statements.push(Statement::Call {
+                    dest: 0,
+                    function: format!("f{}", i + 1),
+                    args: vec![],
+                });
+                f.blocks[0].terminator = Terminator::Return(loc(0));
+            }
+            f
+        })
+        .collect();
+    let p = Program { functions };
+    assert_eq!(execute(&p, "f0", &[], 10000), Outcome::StepLimit);
+    assert_eq!(
+        execute(&p, "f2", &[], 10000),
+        Outcome::Returned(Value::I64(0))
+    );
+}

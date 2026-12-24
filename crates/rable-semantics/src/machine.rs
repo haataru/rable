@@ -2,8 +2,10 @@ use crate::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use rable_mir::{
-    BinOp as B, CheckKind, Expr, ExprKind as E, Function, Place, Statement, Terminator, Ty, UnOp,
+    BinOp as B, CheckKind, Expr, ExprKind as E, Function, Place, Program, Statement, Terminator,
+    Ty, UnOp,
 };
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug)]
 pub(crate) enum Stop {
@@ -103,16 +105,16 @@ impl Data {
     }
 }
 
-struct Frame<'a> {
+struct Frame<'a, 'fuel> {
     f: &'a Function,
     slots: Vec<Option<Data>>,
     entry: Vec<Option<Data>>,
     result: Option<Data>,
-    fuel: u64,
+    fuel: &'fuel mut u64,
 }
-impl Frame<'_> {
+impl Frame<'_, '_> {
     fn tick(&mut self) -> Result<()> {
-        self.fuel = self.fuel.checked_sub(1).ok_or(Stop::Limit)?;
+        *self.fuel = self.fuel.checked_sub(1).ok_or(Stop::Limit)?;
         Ok(())
     }
     fn local_ty(&self, id: usize) -> Result<&Ty> {
@@ -296,7 +298,133 @@ impl Frame<'_> {
     }
 }
 
-pub(crate) fn invoke(f: &Function, args: &[Value], fuel: u64) -> Result<Value> {
+type Functions<'a> = BTreeMap<&'a str, &'a Function>;
+const MAX_CALL_DEPTH: usize = 128;
+fn call_scalar(t: &Ty) -> bool {
+    matches!(t, Ty::I64 | Ty::U64 | Ty::Bool)
+}
+
+/// Validate graph structure independent of which path execution takes.
+/// Topological removal is iterative so hostile recursion cannot consume
+/// the Rust call stack. Verify signature and parameter immutability for
+/// every actual callee, preserving standalone invocation of array fixtures.
+fn call_graph(program: &Program) -> Result<Functions<'_>> {
+    let mut names = Functions::new();
+    for f in &program.functions {
+        if names.insert(&f.name, f).is_some() {
+            return trap("duplicate function name");
+        }
+    }
+    let mut incoming = names
+        .keys()
+        .map(|n| (*n, 0usize))
+        .collect::<BTreeMap<_, _>>();
+    let mut outgoing = BTreeMap::<&str, Vec<&str>>::new();
+    let mut checked_callees = BTreeSet::new();
+    for f in &program.functions {
+        for s in f.blocks.iter().flat_map(|b| &b.statements) {
+            if let Statement::Call {
+                function,
+                dest,
+                args,
+            } = s
+            {
+                let Some(&callee) = names.get(function.as_str()) else {
+                    return trap("unknown callee");
+                };
+                if function == "main" || !callee.total || !call_scalar(&callee.ret) {
+                    return trap("unsupported callee");
+                }
+                if callee.params.len() != args.len() {
+                    return trap("call argument count mismatch");
+                }
+                if f.locals.get(*dest).is_none_or(|d| d.ty != callee.ret) {
+                    return trap("call destination type mismatch");
+                }
+                for (id, arg) in callee.params.iter().zip(args) {
+                    if callee
+                        .locals
+                        .get(*id)
+                        .is_none_or(|p| !call_scalar(&p.ty) || p.ty != arg.ty)
+                    {
+                        return trap("call argument type mismatch");
+                    }
+                }
+                if checked_callees.insert(function.as_str()) {
+                    let ids = callee.params.iter().copied().collect::<BTreeSet<_>>();
+                    if ids.len() != callee.params.len() {
+                        return trap("duplicate callee parameter");
+                    }
+                    for st in callee.blocks.iter().flat_map(|b| &b.statements) {
+                        let write = match st {
+                            Statement::Assign {
+                                place: Place::Local(id) | Place::Index { local: id, .. },
+                                ..
+                            }
+                            | Statement::Call { dest: id, .. } => Some(*id),
+                            _ => None,
+                        };
+                        if write.is_some_and(|id| ids.contains(&id)) {
+                            return trap("assignment to callee parameter");
+                        }
+                    }
+                }
+                let callee_name = callee.name.as_str();
+                *incoming
+                    .get_mut(callee_name)
+                    .ok_or_else(|| Stop::Trap("unknown callee".into()))? += 1;
+                outgoing
+                    .entry(f.name.as_str())
+                    .or_default()
+                    .push(callee_name);
+            }
+        }
+    }
+    let mut queue = incoming
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(&n, _)| n)
+        .collect::<VecDeque<_>>();
+    let mut visited = 0;
+    while let Some(n) = queue.pop_front() {
+        visited += 1;
+        for &dest in outgoing.get(n).into_iter().flatten() {
+            let count = incoming
+                .get_mut(dest)
+                .ok_or_else(|| Stop::Trap("unknown callee".into()))?;
+            *count -= 1;
+            if *count == 0 {
+                queue.push_back(dest);
+            }
+        }
+    }
+    if visited != names.len() {
+        return trap("recursive call graph");
+    }
+    Ok(names)
+}
+pub(crate) fn execute(
+    program: &Program,
+    entry: &str,
+    args: &[Value],
+    mut fuel: u64,
+) -> Result<Value> {
+    let names = call_graph(program)?;
+    let f = names
+        .get(entry)
+        .ok_or_else(|| Stop::Trap(format!("no function named {entry}")))?;
+    invoke(&names, f, args, &mut fuel, 1)
+}
+fn invoke(
+    names: &Functions<'_>,
+    f: &Function,
+    args: &[Value],
+    fuel: &mut u64,
+    depth: usize,
+) -> Result<Value> {
+    if depth > MAX_CALL_DEPTH {
+        return Err(Stop::Limit);
+    }
     if f.params.len() != args.len() {
         return trap("argument count mismatch");
     }
@@ -330,9 +458,32 @@ pub(crate) fn invoke(f: &Function, args: &[Value], fuel: u64) -> Result<Value> {
         for e in &block.invariants {
             frame.check(e, "loop invariant false")?;
         }
-        for s in &block.statements {
+        for (stmt_index, s) in block.statements.iter().enumerate() {
             frame.tick()?;
             match s {
+                Statement::Call {
+                    dest,
+                    function,
+                    args,
+                } => {
+                    let Some(&callee) = names.get(function.as_str()) else {
+                        return trap("unknown callee");
+                    };
+                    let mut values = Vec::with_capacity(args.len());
+                    for arg in args {
+                        values.push(frame.eval(arg, Mode::Machine)?.export(&arg.ty)?);
+                    }
+                    let value =
+                        invoke(names, callee, &values, frame.fuel, depth + 1).map_err(|error| {
+                            match error {
+                                Stop::Limit => Stop::Limit,
+                                Stop::Trap(inner) => Stop::Trap(format!(
+                                    "call {function} at block {pc} statement {stmt_index}: {inner}"
+                                )),
+                            }
+                        })?;
+                    frame.slots[*dest] = Some(Data::import(&value, &callee.ret)?);
+                }
                 Statement::Assign { place, value } => frame.set(place, value)?,
                 Statement::Check {
                     id,

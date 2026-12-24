@@ -7,7 +7,8 @@ to completion cannot establish that a loop terminates for every input.
 ## MIR transition system
 
 An invocation state is `(function, block, statement, locals, old, result, fuel)`.
-A local contains a typed value or is uninitialized. Argument binding checks
+A local contains a typed value or is uninitialized. Frames form a call stack with a shared fuel
+  budget. Argument binding checks
 arity, types, and duplicate parameter IDs; the immutable entry environment is
 captured immediately. There are no host pointers in this state.
 
@@ -16,6 +17,15 @@ captured immediately. There are no host pointers in this state.
 * Block entry: evaluate invariants. Assignments evaluate the RHS and update one
   typed local or one in-range array slot. Changing an array never changes
   `old(parameter)`. A check whose predicate is false traps with its kind and ID.
+* `Call`: check the graph of all internal calls for cycles, duplicate or
+  missing function names, unsupported signatures and assignment to callee
+  parameters. The callee must be total, not `main`, and its argument/return
+  types must be i64/u64/bool. Evaluate arguments in the caller, copy their
+  values into a fresh frame, and execute its preconditions, body and
+  postconditions. Successful return assigns the value to the destination in
+  the resumed caller. Traps retain the zero-based caller block and statement
+  index, including nested traces. All frames consume the same fuel; maximum
+  active invocation depth is 128 (exceeding it is inconclusive).
 * `Goto` and `Branch` choose a successor in the same function. A return evaluates
   its expression in the pre-return store, binds `result`, checks each
   postcondition, and returns the value. Reaching `Unreachable` traps.

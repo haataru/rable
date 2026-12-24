@@ -38,3 +38,7 @@ z3 /tmp/query.smt2
 ```
 
 The optional standalone `z3` executable is needed only for this replay; regular Rable verification uses the shared library. Inspect the query's label before interpreting its result: feasible SAT can be expected, and SAT for a negated goal is not necessarily a reachable counterexample. Goal simplifications may produce no solver calls at all. The trace is opt-in and limited to 64 MiB/8192 records. Timeouts, solver versions and model choice can change results or counterexamples; IDs refer to one run, not stable source locations. This is diagnostic evidence for reproducing the current verifier's queries, **not** a proof certificate, a complete dump of all mathematical obligations, or an alternate route into code generation.
+
+## Calls and their proof reports
+
+For a module with acyclic scalar function calls, `verify` reports findings in proof order: a callee is checked before functions depending on its contract. Thus finding IDs need not follow declaration order. A precondition failure is attributed to the call site in the caller's MIR; a false callee postcondition prevents any caller from being admitted simply on that declaration's say-so. The JSON report format and the requirement for a private verifier admission witness are unchanged.

@@ -316,3 +316,83 @@ fn exact_error_spans_on_malformed_contracts() {
         assert_eq!(diagnostic.message, message);
     }
 }
+
+#[test]
+fn explicit_calls_preserve_nested_arguments_and_operator_precedence() {
+    // All calls remain explicit AST nodes, in lexical order. The MIR lowerer
+    // determines their executable evaluation order and enforces short-circuit.
+    let e = ret("outer(first(1), second(2 + 3), third(),) * last(4) + 5");
+    let ExprKind::Binary(BinOp::Add, product, five) = e.kind else {
+        panic!()
+    };
+    assert!(matches!(five.kind, ExprKind::Int(5)));
+    let ExprKind::Binary(BinOp::Mul, outer, last) = product.kind else {
+        panic!()
+    };
+    assert!(matches!(last.kind,ExprKind::Call(ref n, ref a) if n=="last" && a.len()==1));
+    let ExprKind::Call(n, args) = outer.kind else {
+        panic!()
+    };
+    assert_eq!(n, "outer");
+    assert_eq!(args.len(), 3);
+    assert!(
+        matches!(args[0].kind,ExprKind::Call(ref n, ref a) if n=="first" && matches!(a[0].kind,ExprKind::Int(1)))
+    );
+    let ExprKind::Call(n, a) = &args[1].kind else {
+        panic!()
+    };
+    assert_eq!(n, "second");
+    assert!(matches!(a[0].kind, ExprKind::Binary(BinOp::Add, _, _)));
+    assert!(matches!(args[2].kind,ExprKind::Call(ref n, ref a) if n=="third" && a.is_empty()));
+}
+
+#[test]
+fn call_nodes_keep_argument_byte_spans_and_short_circuit_tree() {
+    let source = "fn main() -> bool { return takes(1, g(2)) && !check(false); }";
+    let f = parse(source).unwrap().functions.remove(0);
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::And, left, right) = &e.kind else {
+        panic!()
+    };
+    let ExprKind::Call(name, args) = &left.kind else {
+        panic!()
+    };
+    assert_eq!(name, "takes");
+    assert_eq!(&source[left.span.start..left.span.end], "takes(1, g(2))");
+    assert_eq!(&source[args[0].span.start..args[0].span.end], "1");
+    assert_eq!(&source[args[1].span.start..args[1].span.end], "g(2)");
+    let ExprKind::Unary(UnOp::Not, check) = &right.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(check.kind, ExprKind::Call(ref name, ref args) if name=="check" && matches!(args[0].kind,ExprKind::Bool(false)))
+    );
+    assert_eq!(&source[right.span.start..right.span.end], "!check(false)");
+}
+
+#[test]
+fn calls_in_specifications_and_qualified_paths_are_parsed_not_admitted() {
+    let source = "#[total] fn calc(x:i64)->i64 requires { helper(x) > 0 } ensures { result > 0 } { return pkg::helper(x); }";
+    let f = parse(source).unwrap().functions.remove(0);
+    assert!(f.total);
+    let ExprKind::Binary(BinOp::Gt, left, _) = &f.requires[0].kind else {
+        panic!()
+    };
+    assert!(matches!(left.kind,ExprKind::Call(ref name,_) if name=="helper"));
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(e.kind,ExprKind::Call(ref name,_) if name=="pkg::helper"));
+    // The MIR rejects both uses rather than silently dropping them.
+}
+
+#[test]
+fn call_punctuation_errors_are_not_accepted_as_partial_expressions() {
+    for s in ["f(1,,2)", "f(1 2)", "f(1)(2)", "f(,)", "f(1", "f::(1)"] {
+        let source = format!("fn main() -> i64 {{ return {s}; }}");
+        let d = parse(&source).expect_err(s);
+        assert!(source.get(d[0].span.start..d[0].span.end).is_some());
+    }
+}

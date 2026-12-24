@@ -72,7 +72,16 @@ list(X)          = [nonempty-list(X)] ;
   syntax is `return x;`, not a Rust-style tail expression. Assignment targets,
   names, old-state legality, and types are checked downstream, never inferred
   by the parser.
-- The parser represents structs, enums, generic types, calls, and
+- A direct call such as `helper(a, inner(b),)` is an explicit AST node.
+  Arguments remain in source order; calls bind as tightly as other atoms,
+  so `helper(a) * 2` multiplies the call result. The verified-calls subset
+  admits only direct, nonrecursive calls to named, explicitly `#[total]`
+  scalar functions, in executable expressions. There is no method dispatch,
+  first-class callable value, external call, or call in a pure specification.
+  Qualified paths (such as `Vec::at(a, i)`) parse but are not resolved as
+  callable namespace members. Call signatures, preconditions, termination,
+  and expression evaluation order are checked downstream, not by syntax.
+- The parser represents structs, enums, generic types, and
   function-level decreases as syntax; the current MIR rejects these unmodeled
   features. It does support lexical, immutable, nonescaping loan bindings
   `let r = &local;` and `let r = &mut local;` (optionally with an explicit

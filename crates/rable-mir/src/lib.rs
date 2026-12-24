@@ -73,6 +73,11 @@ pub enum CheckKind {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Statement {
+    Call {
+        dest: LocalId,
+        function: String,
+        args: Vec<Expr>,
+    },
     Assign {
         place: Place,
         value: Expr,

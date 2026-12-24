@@ -201,3 +201,213 @@ fn trace_contains_exact_real_obligations_and_outcomes() {
     let (_, again) = verify_with_trace(&p);
     assert_eq!(trace, again);
 }
+
+#[test]
+fn helper_contracts_admit_modular_calls_in_dependency_order() {
+    let source = "
+      fn caller(x:i64)->i64 requires{x>=0 && x<100} ensures{result==x+2} {return inc(inc(x));}
+      #[total] fn inc(n:i64)->i64 requires{n<9223372036854775807} ensures{result==old(n)+1} {return n+1;}
+    ";
+    let (r, trace) = rable_logic::verify_with_trace(&mir(source));
+    assert!(r.verified.is_some(), "{:?}", r.findings);
+    assert_eq!(trace.first().unwrap().function, "inc");
+    assert!(
+        trace
+            .iter()
+            .any(|q| q.function == "caller" && q.obligation.contains("call inc requires"))
+    );
+}
+#[test]
+fn call_precondition_failure_rejects_program() {
+    let r = check(
+        "fn caller(x:i64)->i64 {return pos(x);} #[total] fn pos(x:i64)->i64 requires{x>0} ensures{result==x} {return x;}",
+    );
+    assert!(r.verified.is_none());
+    assert!(r.findings.iter().any(|f| f.function == "caller"
+        && f.verdict == Verdict::Refuted
+        && f.obligation.contains("call pos requires")));
+}
+#[test]
+fn rejected_callee_contracts_never_become_assumptions() {
+    let r = check(
+        "fn main()->i64 ensures{result==999} {return h(0);} #[total] fn h(x:i64)->i64 ensures{result==999} {return x;}",
+    );
+    assert!(r.verified.is_none());
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.function == "h" && f.verdict == Verdict::Refuted)
+    );
+    assert!(r.findings.iter().any(|f| f.function == "main"
+        && f.verdict == Verdict::Unknown
+        && f.obligation.contains("was not admitted")));
+}
+#[test]
+fn insufficient_helper_contract_does_not_invent_proof_or_counterexample() {
+    let r = fails(
+        "fn main()->i64 ensures{result==7} {return h(7);} #[total] fn h(x:i64)->i64 {return x;}",
+        Verdict::Unknown,
+    );
+    assert!(r.findings.iter().all(|f| f.counterexample.is_empty()));
+}
+#[test]
+fn call_destination_is_havoced_on_loop_backedge() {
+    good(
+        "#[total] fn main()->i64 ensures{result==0} {let mut x:i64=3;while x>0 invariant{x>=0 && x<=3} decreases{x} {x=dec(x);} return x;} #[total] fn dec(x:i64)->i64 requires{x>0} ensures{result==x-1} {return x-1;}",
+    );
+    let mut p = mir(
+        "fn main()->i64 ensures{result==0} {let mut x:i64=3;while x>0 invariant{x>=0 && x<=3} decreases{x} {x=dec(x);} return x;} #[total] fn dec(x:i64)->i64 requires{x>0} ensures{result==x-1} {return x-1;}",
+    );
+    // Hand-built MIR: direct call into the loop variable rather than a temp.
+    let f = &mut p.functions[0];
+    let x = f.locals.iter().position(|l| l.name == "x").unwrap();
+    let mut changed = false;
+    for block in &mut f.blocks {
+        let temp = block.statements.iter().find_map(|s| match s {
+            rable_mir::Statement::Call { dest, .. } => Some(*dest),
+            _ => None,
+        });
+        let Some(temp) = temp else { continue };
+        for st in &mut block.statements {
+            if let rable_mir::Statement::Call { dest, .. } = st {
+                *dest = x;
+                changed = true;
+            }
+        }
+        // Remove the copy out of the result temporary: the call now writes x.
+        block.statements.retain(|s| {
+            !matches!(s,
+            rable_mir::Statement::Assign{place:rable_mir::Place::Local(l),value}
+                if *l==x && value.kind==rable_mir::ExprKind::Local(temp))
+        });
+    }
+    assert!(changed);
+    let r = verify(&p);
+    assert!(r.verified.is_some(), "{:?}", r.findings);
+    // If call writes are omitted from the loop havoc set, the solver can
+    // retain x==3 and falsely delete the exit path from its proof search.
+    p.functions[0].ensures = mir("fn main()->i64 ensures{result==3}{return 3;}").functions[0]
+        .ensures
+        .clone();
+    let r = verify(&p);
+    assert!(r.verified.is_none());
+    assert!(
+        r.findings.iter().any(|f| f.verdict == Verdict::Refuted),
+        "{:?}",
+        r.findings
+    );
+}
+
+#[test]
+fn graph_checks_mutual_cycle_in_wholly_total_mir() {
+    use rable_mir::{Expr, ExprKind, Local, Statement, Ty};
+    let mut p = mir("#[total] fn a(x:i64)->i64 {return x;} #[total] fn b(x:i64)->i64{return x;}");
+    for (f, target) in p.functions.iter_mut().zip(["b", "a"]) {
+        let dest = f.locals.len();
+        f.locals.push(Local {
+            name: "temp".into(),
+            ty: Ty::I64,
+            mutable: true,
+        });
+        f.blocks[0].statements.push(Statement::Call {
+            dest,
+            function: target.into(),
+            args: vec![Expr {
+                ty: Ty::I64,
+                kind: ExprKind::Local(f.params[0]),
+            }],
+        });
+    }
+    let r = verify(&p);
+    assert!(r.verified.is_none());
+    assert!(
+        r.findings[0].obligation.contains("recursive call graph"),
+        "{:?}",
+        r.findings
+    );
+}
+#[test]
+fn graph_checks_parameter_write_and_nontotal_helper_in_malformed_mir() {
+    use rable_mir::{Expr, ExprKind, Place, Statement, Ty};
+    let mut p = mir(
+        "fn caller()->i64 {return one(1);} #[total] fn one(x:i64)->i64 ensures{result==1} {return 1;}",
+    );
+    let f = p.functions[1].clone();
+    let h = &mut p.functions[1];
+    let param = h.params[0];
+    h.blocks[0].statements.push(Statement::Assign {
+        place: Place::Local(param),
+        value: Expr {
+            ty: Ty::I64,
+            kind: ExprKind::Int(3),
+        },
+    });
+    let r = verify(&p);
+    assert!(r.verified.is_none());
+    assert!(r.findings[0].obligation.contains("writes its parameter"));
+    p.functions[1] = f;
+    p.functions[1].total = false;
+    let r = verify(&p);
+    assert!(r.verified.is_none());
+    assert!(r.findings[0].obligation.contains("explicitly total"));
+}
+
+#[test]
+fn total_helper_requires_actual_termination_proof() {
+    let r = check(
+        "fn main()->i64 {return h(1);} #[total] fn h(x:i64)->i64 requires{x>0} {let mut n:i64=x;while n>0 invariant{n>=0} decreases{n} {n=n;} return 1;}",
+    );
+    assert!(r.verified.is_none());
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.function == "h" && f.obligation.contains("decreases"))
+    );
+}
+
+#[test]
+fn post_call_concrete_refutation_requires_real_program_replay() {
+    let r = fails(
+        "fn main()->i64 ensures{result==99} {return ident(7);} #[total] fn ident(x:i64)->i64 {return x;}",
+        Verdict::Refuted,
+    );
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.function == "main" && f.verdict == Verdict::Refuted)
+    );
+}
+
+#[test]
+fn nested_call_site_precondition_refutation_is_reproduced() {
+    let r = fails(
+        "fn main()->i64 {return only_positive(identity(0));} #[total] fn identity(x:i64)->i64 ensures{result==x} {return x;} #[total] fn only_positive(x:i64)->i64 requires{x>0} {return x;}",
+        Verdict::Refuted,
+    );
+    assert!(r.findings.iter().any(|f| f.function == "main"
+        && f.verdict == Verdict::Refuted
+        && f.obligation.contains("call only_positive requires")));
+}
+
+#[test]
+fn call_sites_follow_short_circuit_control_flow() {
+    good(
+        "fn main()->bool ensures{result} {return true || guarded(0);} #[total] fn guarded(x:i64)->bool requires{x!=0} {return false;}",
+    );
+    good(
+        "fn main()->bool ensures{!result} {return false && guarded(0);} #[total] fn guarded(x:i64)->bool requires{x!=0} {return true;}",
+    );
+}
+
+#[test]
+fn function_contract_requires_an_explicit_result_property() {
+    let r = check(
+        "fn main()->i64 ensures{result==0} {return h(0);} #[total] fn h(x:i64)->i64 ensures{true} {return 1;}",
+    );
+    assert!(r.verified.is_none());
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.function == "main" && f.verdict == Verdict::Refuted)
+    );
+}

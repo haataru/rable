@@ -280,3 +280,56 @@ fn export_good_queries_is_reproducible_in_same_configuration() {
     assert!(first.contains("\"admitted\":true"));
     assert!(first.contains("\"solver_outcome\":\"unsat\""));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn verified_scalar_calls_match_models_and_linux() {
+    for (name, expected) in [
+        ("verified_calls.rb", 42),
+        ("boolean_calls.rb", 0),
+        ("loop_calls.rb", 10),
+    ] {
+        let o = rable().arg("validate").arg(example(name)).output().unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains("decoded ELF model"));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn cannot_build_bad_calls_or_unverified_callees() {
+    for name in [
+        "call_precondition.rb",
+        "recursive_call.rb",
+        "false_callee_contract.rb",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("denied");
+        let o = rable()
+            .arg("build")
+            .arg(example(&format!("negative/{name}")))
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{name}: invalid program compiled");
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn verification_must_prove_call_site_preconditions() {
+    // The main fixture would pass, but there are legal pipeline inputs for
+    // which increment's own requires is false once its caller is weakened.
+    let src = fs::read_to_string(example("verified_calls.rb")).unwrap();
+    let weakened = src.replace(
+        "fn pipeline(x: i64) -> i64\n    requires { 0 <= x && x < 100 }",
+        "fn pipeline(x: i64) -> i64\n    requires { 0 <= x && x <= 100 }",
+    );
+    assert_ne!(src, weakened);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("weakened.rb");
+    fs::write(&path, weakened).unwrap();
+    let o = rable().arg("verify").arg(path).output().unwrap();
+    assert!(!o.status.success(), "invalid scalar call was admitted");
+}

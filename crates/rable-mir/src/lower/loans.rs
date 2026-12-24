@@ -10,7 +10,7 @@ pub(super) enum Binding {
     Loan { target: LocalId, exclusive: bool },
 }
 
-impl Builder {
+impl Builder<'_> {
     // Includes loans whose binding names are temporarily shadowed. Those
     // names can be used again after the inner scope exits: hiding != dropping.
     pub(super) fn direct_access(&self, id: LocalId, write: bool, span: Span) -> R<()> {

@@ -10,8 +10,19 @@ normal termination is the low eight bits of the result, empty stdout and
 empty stderr. Booleans are 0/1 and unit is 0. A signal is *not* an ordinary
 exit. Full-word equality cannot be inferred from equal exit codes. Standalone
 entry contracts must be empty or literally true; otherwise a vacuous proof
-could be applied outside its preconditions. There are no calls in this MIR
-version, so helpers are verified but not exported or emitted.
+could be applied outside its preconditions.
+
+Verified scalar helpers may be called through the internal System V ABI.
+The entire module must be admitted by the verifier, which establishes callee
+termination and preconditions for each reachable call. The native backend
+independently checks the closed acyclic graph, immutable scalar parameters,
+arity and types, and emits only helpers in the graph rooted at main. Calls
+use ordinary machine argument registers and stack words and return a scalar
+in RAX. Only main and the entry stub have global symbols; helper symbols use
+compiler-generated numeric identities, not user names. Native stack-chain
+budget (Cranelift reported frame bytes plus per-frame allowance) is limited to
+2 MiB. This is a compilation resource limit, not a proof of the stack supplied
+by Linux. Unused helpers are still verified, but are not emitted.
 
 Scalars are SSA registers via Cranelift's frontend; local arrays of scalars
 are fixed-size stack slots with eight-byte elements and by-value copy

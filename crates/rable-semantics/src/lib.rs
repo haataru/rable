@@ -26,14 +26,7 @@ pub enum Outcome {
 /// Execute an entry with typed *values*, never host pointers. Fuel exhaustion is
 /// inconclusive, and never an observed return or evidence of nontermination.
 pub fn execute(program: &Program, entry: &str, args: &[Value], fuel: u64) -> Outcome {
-    let mut matching = program.functions.iter().filter(|f| f.name == entry);
-    let Some(function) = matching.next() else {
-        return Outcome::Trapped(format!("no function named {entry}"));
-    };
-    if matching.next().is_some() {
-        return Outcome::Trapped(format!("ambiguous function {entry}"));
-    }
-    match machine::invoke(function, args, fuel) {
+    match machine::execute(program, entry, args, fuel) {
         Ok(v) => Outcome::Returned(v),
         Err(machine::Stop::Limit) => Outcome::StepLimit,
         Err(machine::Stop::Trap(reason)) => Outcome::Trapped(reason),

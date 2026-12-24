@@ -83,3 +83,31 @@ candidates subject to replay; the trace is not a proof certificate, nor a
 second admission path. The collector has a separate 64 MiB/8192-record
 budget. On exhaustion the affected verification reports Unknown with an
 explicit partial-trace reason rather than silently dropping a solver call.
+
+## Nonrecursive calls
+
+Call graph validation includes syntactic edges in dead blocks and checks name
+uniqueness, known callees, immutable scalar parameters, exact arity/type,
+scalar result, explicit totality, no use of main as callee, and absence of
+cycles. Call destinations are treated as assignments for loop havoc; callable
+parameters cannot be written even by manually constructed MIR. The proof
+order is deterministic and callee-first.
+
+At each reachable call all argument expressions must be defined with their
+machine types. A callee's parameter slots are replaced by actual argument
+terms, then the caller must establish each precondition's definedness and
+truth. Returned values are abstracted by a fresh type-bounded result. Only a
+callee already admitted (including its termination proof) may contribute
+its postconditions and their definedness as assumptions. No proof arises
+from declarations alone; a weak or missing ensures may make callers
+inconclusive. Callees' immutable parameters make their entry and final
+parameter terms identical, including old(parameter). Calls are not allowed
+in specification expressions.
+
+A modular post-state is an overapproximation: concrete replay now executes
+the original whole Program, and SAT models after abstract calls only become
+Refuted if the reference model reproduces an unambiguous failing observable
+obligation. For direct call-precondition failures, replay matches the callee
+and exact caller block/statement location. Every dependency must be admitted
+before a caller; a failed helper blocks its dependents. Native implementation
+still requires its own separate backend correctness checks.

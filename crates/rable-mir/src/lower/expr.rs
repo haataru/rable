@@ -1,7 +1,7 @@
 use super::*;
 use ast::ExprKind as A;
 
-impl Builder {
+impl Builder<'_> {
     // Numeric literals are context sensitive but never silently converted.
     // Infer a type from a nonliteral peer without evaluating or generating MIR.
     fn hint(&self, x: &ast::Expr) -> Option<Ty> {
@@ -13,6 +13,10 @@ impl Builder {
                 .ok()
                 .map(|id| self.f.locals[id].ty.clone()),
             A::Result => Some(self.f.ret.clone()),
+            A::Call(name, _) => self
+                .declarations
+                .get(name.as_str())
+                .and_then(|f| calls::scalar(&f.ret)),
             A::Old(x) | A::Unary(UnOp::Neg, x) => self.hint(x),
             A::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
                 self.hint(a).or_else(|| self.hint(b))
@@ -48,7 +52,7 @@ impl Builder {
         }
         Ok(int(n, t.clone()))
     }
-    fn materialize(&mut self, value: Expr) -> Expr {
+    pub(super) fn materialize(&mut self, value: Expr) -> Expr {
         let id = self.reserve(
             format!("$tmp{}", self.f.locals.len()),
             value.ty.clone(),
@@ -315,12 +319,7 @@ impl Builder {
                     "a borrow must initialize a lexical loan binding; references may not be stored or escape",
                 ));
             }
-            A::Call(name, _) => {
-                return Err(error(
-                    span,
-                    format!("call to '{name}' is not supported by this MIR"),
-                ));
-            }
+            A::Call(name, args) => self.call(name, args, span, mode)?,
         };
         if let Some(t) = expected {
             needs(&v.ty, t, span)?;

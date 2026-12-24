@@ -19,8 +19,25 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
     })
 }
 
+// Direct callee precondition failures include both caller statement location
+// and callee name. Do not confuse an inner call's trap with a direct failure.
+fn call_precondition_label(why: &str) -> Option<String> {
+    let (site, rest) = why.split_once(" call ")?;
+    let (callee, clause) = rest.split_once(" requires[")?;
+    clause.strip_suffix(']')?.parse::<usize>().ok()?;
+    let (bb, stmt) = site.strip_prefix("bb")?.split_once(':')?;
+    let block = bb.parse::<usize>().ok()?;
+    let stmt = stmt.parse::<usize>().ok()?;
+    Some(format!(
+        "call {callee} at block {block} statement {stmt}: precondition false"
+    ))
+}
+
 /// For inductive countermodels the model may follow a different real path.
 pub(super) fn unique_site(f: &Function, why: &str) -> bool {
+    if call_precondition_label(why).is_some() {
+        return true;
+    }
     if !why.ends_with("definedness") && why.contains(" check #") {
         return true; // validate_cfg rejects duplicate IDs
     }
@@ -34,7 +51,7 @@ pub(super) fn unique_site(f: &Function, why: &str) -> bool {
             == 1
 }
 
-pub(super) fn confirms(f: &Function, model: &[(String, String)], why: &str) -> bool {
+pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], why: &str) -> bool {
     let values: BTreeMap<_, _> = model.iter().cloned().collect();
     if values.len() != model.len() {
         return false;
@@ -50,12 +67,12 @@ pub(super) fn confirms(f: &Function, model: &[(String, String)], why: &str) -> b
     else {
         return false;
     };
-    let p = Program {
-        functions: vec![f.clone()],
-    };
-    let Outcome::Trapped(reason) = execute(&p, &f.name, &args, 200_000) else {
+    let Outcome::Trapped(reason) = execute(p, &f.name, &args, 200_000) else {
         return false;
     };
+    if let Some(label) = call_precondition_label(why) {
+        return reason == label;
+    }
     if why.ends_with("expression definedness") {
         return matches!(
             reason.as_str(),

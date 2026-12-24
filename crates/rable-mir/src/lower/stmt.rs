@@ -1,7 +1,7 @@
 use super::*;
 use ast::{ExprKind as A, StmtKind as S};
 
-impl Builder {
+impl Builder<'_> {
     pub(super) fn body(&mut self, xs: &[ast::Stmt]) -> R<()> {
         self.scopes.push(BTreeMap::new());
         for s in xs {

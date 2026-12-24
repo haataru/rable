@@ -1,12 +1,12 @@
 use cranelift_codegen::ir::{
-    Block, InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, TrapCode, Value,
-    condcodes::IntCC, types::I64,
+    Block, FuncRef, InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, TrapCode,
+    Value, condcodes::IntCC, types::I64,
 };
 use cranelift_frontend::{FunctionBuilder, Variable};
 use rable_mir::{
     BasicBlock, BinOp, CheckKind, Expr, ExprKind, Function, Place, Statement, Terminator, Ty, UnOp,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type R<T> = Result<T, String>;
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
@@ -30,6 +30,7 @@ pub(super) fn function(
     mut b: FunctionBuilder<'_>,
     f: &Function,
     proved: impl Fn(u32) -> bool,
+    calls: &BTreeMap<&str, FuncRef>,
 ) -> R<()> {
     if f.blocks.len().saturating_mul(1 + f.locals.len()) > 4_000_000 {
         return Err("native CFG exceeds backend resource limit".into());
@@ -78,7 +79,18 @@ pub(super) fn function(
     }
     // Fresh function-entry block: the source CFG's entry can be a loop target.
     let start = b.create_block();
+    b.append_block_params_for_function_params(start);
     b.switch_to_block(start);
+    let params = b.block_params(start).to_vec();
+    if params.len() != f.params.len() {
+        return Err("native parameter arity mismatch".into());
+    }
+    for (n, v) in f.params.iter().zip(params) {
+        let Some(Location::Scalar(var)) = locs.get(*n) else {
+            return Err("unsupported native parameter".into());
+        };
+        b.def_var(*var, v);
+    }
     b.ins().jump(blocks[f.entry], &[]);
 
     let mut s = State {
@@ -109,6 +121,27 @@ pub(super) fn function(
                         ));
                     }
                     s.facts.push((*kind, predicate));
+                }
+                Statement::Call {
+                    dest,
+                    function,
+                    args,
+                } => {
+                    let target = *calls
+                        .get(function.as_str())
+                        .ok_or("unresolved native call")?;
+                    let values = args.iter().map(|e| s.value(e)).collect::<R<Vec<_>>>()?;
+                    let inst = s.b.ins().call(target, &values);
+                    let value =
+                        *s.b.inst_results(inst)
+                            .first()
+                            .ok_or("native call missing scalar return")?;
+                    let Location::Scalar(var) = s.loc(*dest)? else {
+                        return Err("native call destination is not scalar".into());
+                    };
+                    s.b.def_var(var, value);
+                    s.initialized[*dest] = true;
+                    s.facts.clear();
                 }
                 Statement::Assign { place, value } => {
                     s.assign(place, value)?;
@@ -189,17 +222,24 @@ fn initialized_inputs(f: &Function) -> R<Vec<Option<Vec<bool>>>> {
         return Err("invalid native entry block".into());
     }
     let mut input = vec![None; f.blocks.len()];
-    input[f.entry] = Some(vec![false; f.locals.len()]);
+    let mut initial = vec![false; f.locals.len()];
+    for n in &f.params {
+        *initial.get_mut(*n).ok_or("invalid parameter local")? = true;
+    }
+    input[f.entry] = Some(initial);
     let mut work = VecDeque::from([f.entry]);
     while let Some(i) = work.pop_front() {
         let mut out = input[i].clone().ok_or("unreachable predecessor")?;
         for s in &f.blocks[i].statements {
-            if let Statement::Assign {
-                place: Place::Local(n),
-                ..
-            } = s
-            {
-                *out.get_mut(*n).ok_or("invalid assignment local")? = true;
+            match s {
+                Statement::Assign {
+                    place: Place::Local(n),
+                    ..
+                }
+                | Statement::Call { dest: n, .. } => {
+                    *out.get_mut(*n).ok_or("invalid assignment local")? = true;
+                }
+                _ => {}
             }
         }
         for j in successors(&f.blocks[i]) {

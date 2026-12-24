@@ -9,7 +9,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use rable_logic::VerifiedProgram;
-use rable_mir::{ExprKind, Function, Program, Ty};
+use rable_mir::{ExprKind, Function, Place, Program, Statement, Ty};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -32,8 +33,7 @@ _start:
 /// install a static x86-64 ELF at `output`. Failure leaves the previous file
 /// untouched. No source text is interpolated into commands or assembler.
 pub fn emit_elf(program: &VerifiedProgram, output: &Path) -> Result<(), String> {
-    let main = entry(program.program())?;
-    let object = object(main, |id| program.check_proved(&main.name, id))?;
+    let object = object_program(program.program(), |name, id| program.check_proved(name, id))?;
     link(&object, output)
 }
 
@@ -58,7 +58,141 @@ fn entry(program: &Program) -> Result<&Function, String> {
     Ok(main)
 }
 
+fn call_scalar(t: &Ty) -> bool {
+    matches!(t, Ty::I64 | Ty::U64 | Ty::Bool)
+}
+
+struct Graph {
+    main: usize,
+    edges: Vec<BTreeSet<usize>>,
+    // Callees before callers.
+    order: Vec<usize>,
+    reachable: BTreeSet<usize>,
+}
+
+fn graph(p: &Program) -> Result<Graph, String> {
+    let entry = entry(p)?;
+    let names: BTreeMap<_, _> = p
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    if names.len() != p.functions.len() {
+        return Err("duplicate native function".into());
+    }
+    let main = names[entry.name.as_str()];
+    let mut edges = vec![BTreeSet::new(); p.functions.len()];
+    let mut callers = vec![Vec::new(); p.functions.len()];
+    for (i, f) in p.functions.iter().enumerate() {
+        let local = |n: usize| f.locals.get(n).ok_or("invalid native local");
+        let mut params = BTreeSet::new();
+        for n in &f.params {
+            local(*n)?;
+            if !params.insert(*n) {
+                return Err("duplicate native parameter".into());
+            }
+        }
+        for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
+            if let Statement::Call {
+                dest,
+                function,
+                args,
+            } = stmt
+            {
+                let j = *names
+                    .get(function.as_str())
+                    .ok_or("unknown native callee")?;
+                let callee = &p.functions[j];
+                if j == main
+                    || !callee.total
+                    || !call_scalar(&callee.ret)
+                    || args.len() != callee.params.len()
+                    || local(*dest)?.ty != callee.ret
+                {
+                    return Err(format!(
+                        "invalid native call from {} to {}",
+                        f.name, callee.name
+                    ));
+                }
+                for (arg, n) in args.iter().zip(&callee.params) {
+                    if !call_scalar(&arg.ty)
+                        || callee
+                            .locals
+                            .get(*n)
+                            .is_none_or(|l| l.ty != arg.ty || l.mutable)
+                    {
+                        return Err("native argument type mismatch".into());
+                    }
+                }
+                if edges[i].insert(j) {
+                    callers[j].push(i);
+                }
+            }
+        }
+    }
+    let mut remaining: Vec<_> = edges.iter().map(BTreeSet::len).collect();
+    let mut work: VecDeque<_> = remaining
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &n)| (n == 0).then_some(i))
+        .collect();
+    let mut order = Vec::new();
+    while let Some(i) = work.pop_front() {
+        order.push(i);
+        for &j in &callers[i] {
+            remaining[j] -= 1;
+            if remaining[j] == 0 {
+                work.push_back(j);
+            }
+        }
+    }
+    if order.len() != p.functions.len() {
+        return Err("recursive native call graph".into());
+    }
+    let mut reachable = BTreeSet::new();
+    let mut work = vec![main];
+    while let Some(i) = work.pop() {
+        if reachable.insert(i) {
+            work.extend(&edges[i]);
+        }
+    }
+    for &i in &reachable {
+        let f = &p.functions[i];
+        for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
+            let dest = match stmt {
+                Statement::Assign {
+                    place: Place::Local(n) | Place::Index { local: n, .. },
+                    ..
+                }
+                | Statement::Call { dest: n, .. } => Some(n),
+                _ => None,
+            };
+            if dest.is_some_and(|n| f.params.contains(n)) {
+                return Err("cannot assign to native parameter".into());
+            }
+        }
+    }
+    Ok(Graph {
+        main,
+        edges,
+        order,
+        reachable,
+    })
+}
+
+#[cfg(test)]
 fn object(f: &Function, proved: impl Fn(u32) -> bool) -> Result<Vec<u8>, String> {
+    object_program(
+        &Program {
+            functions: vec![f.clone()],
+        },
+        |_, id| proved(id),
+    )
+}
+
+fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec<u8>, String> {
+    let graph = graph(p)?;
     let flags = settings::Flags::new(settings::builder());
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
@@ -67,25 +201,72 @@ fn object(f: &Function, proved: impl Fn(u32) -> bool) -> Result<Vec<u8>, String>
     let mut module = ObjectModule::new(
         ObjectBuilder::new(isa, "rable", default_libcall_names()).map_err(|e| e.to_string())?,
     );
-    let mut sig = module.make_signature();
-    sig.returns.push(ir::AbiParam::new(ir::types::I64));
-    let id = module
-        .declare_function("rable_main", Linkage::Export, &sig)
-        .map_err(|e| e.to_string())?;
-    let mut context = module.make_context();
-    context.func = ir::Function::with_name_signature(ir::UserFuncName::user(0, id.as_u32()), sig);
-    let mut fctx = FunctionBuilderContext::new();
-    lower::function(
-        FunctionBuilder::new(&mut context.func, &mut fctx),
-        f,
-        proved,
-    )?;
-    context
-        .verify(module.isa())
-        .map_err(|e| format!("invalid Cranelift IR: {e}"))?;
-    module
-        .define_function(id, &mut context)
-        .map_err(|e| format!("compiling main: {e}"))?;
+    let mut functions = BTreeMap::new();
+    for &i in &graph.reachable {
+        let f = &p.functions[i];
+        let mut sig = module.make_signature();
+        for _ in &f.params {
+            sig.params.push(ir::AbiParam::new(ir::types::I64));
+        }
+        sig.returns.push(ir::AbiParam::new(ir::types::I64));
+        let (symbol, linkage) = if i == graph.main {
+            ("rable_main".to_owned(), Linkage::Export)
+        } else {
+            (format!("rable_fn_{i}"), Linkage::Local)
+        };
+        let id = module
+            .declare_function(&symbol, linkage, &sig)
+            .map_err(|e| e.to_string())?;
+        functions.insert(i, (id, sig));
+    }
+    let mut stack_budget = vec![0usize; p.functions.len()];
+    for i in graph.order {
+        if !graph.reachable.contains(&i) {
+            continue;
+        }
+        let f = &p.functions[i];
+        let (id, sig) = &functions[&i];
+        let mut context = module.make_context();
+        context.func =
+            ir::Function::with_name_signature(ir::UserFuncName::user(0, id.as_u32()), sig.clone());
+        let refs: BTreeMap<_, _> = graph.edges[i]
+            .iter()
+            .map(|j| {
+                let r = module.declare_func_in_func(functions[j].0, &mut context.func);
+                (p.functions[*j].name.as_str(), r)
+            })
+            .collect();
+        let mut fctx = FunctionBuilderContext::new();
+        lower::function(
+            FunctionBuilder::new(&mut context.func, &mut fctx),
+            f,
+            |check| proved(&f.name, check),
+            &refs,
+        )?;
+        context
+            .verify(module.isa())
+            .map_err(|e| format!("invalid Cranelift IR in {}: {e}", f.name))?;
+        module
+            .define_function(*id, &mut context)
+            .map_err(|e| format!("compiling {}: {e}", f.name))?;
+        // Reserve room for machine frame overhead beyond CLIF stack slots.
+        // This is a conservative backend resource limit, not a proof of the
+        // actual OS-provided stack size.
+        let frame = context
+            .compiled_code()
+            .ok_or("missing machine code")?
+            .frame_size as usize;
+        let child = graph.edges[i]
+            .iter()
+            .map(|j| stack_budget[*j])
+            .max()
+            .unwrap_or(0);
+        stack_budget[i] = frame
+            .checked_add(256)
+            .and_then(|n| n.checked_add(child))
+            .filter(|n| *n <= 2 * 1024 * 1024)
+            .ok_or("native call chain exceeds backend stack budget (2 MiB)")?;
+    }
     module
         .finish()
         .emit()

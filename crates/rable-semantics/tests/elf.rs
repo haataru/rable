@@ -103,3 +103,24 @@ fn negation_updates_flags_but_not_preserves_them() {
     trace[9] = 0x00; // negating zero never overflows
     assert_eq!(model_linux_elf(&elf(&trace), 32).unwrap().exit, 0);
 }
+
+#[test]
+fn nested_direct_calls_preserve_stack_arguments_and_returns() {
+    // Actual machine bytes for the same entry ABI, with a second scalar helper.
+    let mut trace = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    trace.extend_from_slice(&[
+        0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp,rsp
+        0x48, 0x83, 0xec, 0x10, // sub rsp,16
+        0xbf, 20, 0, 0, 0, // mov edi,20
+        0x48, 0xc7, 0x04, 0x24, 22, 0, 0, 0, // mov qword ptr [rsp],22
+        0xe8, 6, 0, 0, 0, // call helper
+        0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3, // add rsp,16; pop rbp; ret
+        0x48, 0x8b, 0x44, 0x24, 0x08, // helper: mov rax,[rsp+8]
+        0x48, 0x01, 0xf8, 0xc3, // add rax,rdi; ret
+    ]);
+    let got = model_linux_elf(&elf(&trace), 64).unwrap();
+    assert_eq!(got.exit_arg, 42);
+    assert!(compare_model_return(&Outcome::Returned(Value::I64(42)), &got).is_ok());
+}

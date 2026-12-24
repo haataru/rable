@@ -64,7 +64,25 @@ allocates a second array nor needs backend pointer tracking. First-class refs,
 ref return/parameters, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Named/unsized types, structs/enums/generics, calls and recursion are
+lowerer. Named/unsized types, structs/enums/generics and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
+
+## Direct scalar calls
+
+Phase 2 accepts named helper calls declared anywhere in the same source
+program, with immutable scalar i64/u64/bool by-value parameters and a scalar
+result. A called helper must explicitly declare `#[total]`; the verifier must
+actually prove termination and contracts before using those contracts.
+Function names occupy a separate namespace from locals. The call graph is a
+DAG: direct and indirect recursion are rejected even in unreachable branches.
+The process entrypoint `main`, unknown/external functions, and calls inside
+specifications are not supported. No reference, aggregate or unit result can
+cross a call boundary in this subset.
+
+Each argument is evaluated and copied to a fresh local in source order before
+lowering the next argument. The resulting MIR call writes a fresh typed
+destination local; only this value enters the surrounding expression.
+Short-circuit expressions execute the call only on the evaluated branch.
+Call preconditions and postconditions remain proof-engine obligations.
