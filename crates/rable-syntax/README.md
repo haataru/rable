@@ -231,9 +231,15 @@ list(X)          = [nonempty-list(X)] ;
   `read(&data[lo..hi])`, an immutable lexical shared slice, or forwarding the
   exact slice parameter. Relative index and length observations are written
   `(*r)[i]` and `(*r).len()`; the checked logical length cap is 64. No implicit
-  fixed-array-to-slice conversion occurs. Mutable unsized reference parameters,
-  reference returns, source reborrows and direct borrows of individual array elements remain
-  rejected downstream. MIR restricts `old(name)` and supported referent
+  fixed-array-to-slice conversion occurs. Exclusive dynamic slice parameters
+  use the existing syntax `r: &mut [T]`, direct mutable range argument
+  `write(&mut data[lo..hi])`, an exclusive lexical slice or forwarding the
+  exact mutable parameter. Relative stores are `(*r)[i] = value`; the
+  parameter binding itself remains immutable. Contract snapshots can observe
+  `old(*r)[i]` and `old(*r).len()`. Extent, cap, whole-owner reservation,
+  exact access mode, and effects are semantic checks, not parser admission.
+  Reference returns, source reborrows and direct borrows of individual array
+  elements remain rejected downstream. MIR restricts `old(name)` and supported referent
   snapshots to function parameters in postconditions, `result` to
   postconditions, and bounded quantifiers
   to specification expressions. See the [MIR crate](../rable-mir) for the
