@@ -1,5 +1,6 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
 mod byte_buffer;
+mod byte_utf8;
 pub use byte_buffer::{
     ByteBufferError, ObservationMismatch, ProofNormalObservation, ProofReadOutcome, ProofValue,
     ProofWriteObservation, VerifiedByteBuffer, verify_byte_buffer, verify_byte_buffer_multi,

@@ -446,12 +446,9 @@ impl Path {
             Op::Len { owner, dest } => {
                 self.write(dest, Operand::U64(self.buffer(owner)?.bytes.len() as u64))?
             }
-            // Staging guard: no proof token before a UTF-8 transfer rule exists.
-            Op::Utf8Valid { .. } => {
-                return Err(ByteBufferError::UnsupportedOperation {
-                    block: self.block,
-                    op: self.op,
-                });
+            Op::Utf8Valid { owner, dest } => {
+                let valid = crate::byte_utf8::valid_utf8(&self.buffer(owner)?.bytes);
+                self.write(dest, Operand::Bool(valid))?;
             }
             Op::At { owner, index, dest } => {
                 let i = self.u64(index)?;
@@ -524,19 +521,12 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for (id, block) in function.blocks.iter().enumerate() {
+    for block in &function.blocks {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
-        }
-        if let Some(op) = block
-            .ops
-            .iter()
-            .position(|op| matches!(op, Op::Utf8Valid { .. }))
-        {
-            return Err(UnsupportedOperation { block: id, op });
         }
     }
     if allowed_returns.is_empty()
@@ -584,6 +574,17 @@ fn verify_profile(
             steps += 1;
             let block = &function.blocks[path.block];
             if let Some(op) = block.ops.get(path.op) {
+                // Charge the complete initialized prefix before scanning it:
+                // the new linear-time observation cannot turn the existing
+                // path-step budget into an unbounded byte traversal budget.
+                if let Op::Utf8Valid { owner, .. } = *op {
+                    steps = steps
+                        .checked_add(path.buffer(owner)?.bytes.len())
+                        .ok_or(ResourceLimit)?;
+                    if steps > MAX_PATH_STEPS {
+                        return Err(ResourceLimit);
+                    }
+                }
                 let other = path.apply(op, MAX_STATES - states)?;
                 path.op += 1;
                 states += other.len();
