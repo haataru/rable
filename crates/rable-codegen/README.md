@@ -128,6 +128,14 @@ indices fail the same unsigned comparison as large positive indices.
 Signed divide and remainder by zero or on MIN/-1 are explicitly guarded.
 Reads must be definitely initialized along all CFG predecessors.
 
+Lexical slice borrows do not create a native reference, pointer ABI or
+separate allocation: their runtime reads and writes have already become
+ordinary backing-array accesses with captured offsets and explicit MIR
+proof obligations for the slice-relative index, checked offset addition and
+backing-array bound. Only an exact admitted backing-array bound can remove
+its guard; an unrelated relative bound cannot. The partial logical
+`SliceIndex` expression is shape-checked but never executable natively.
+
 Cranelift, the assembler, linker and the Linux process ABI are trusted.
 Cranelift's IR verifier is a structural check, not a semantic equivalence
 proof. A test running one executable only establishes its observed result.

@@ -2821,3 +2821,351 @@ _start:
     )
     .unwrap();
 }
+
+fn slice_index(base: Expr, start: Expr, len: Expr, index: Expr, ty: Ty) -> Expr {
+    expr(
+        ty,
+        ExprKind::SliceIndex {
+            base: Box::new(base),
+            start: Box::new(start),
+            len: Box::new(len),
+            index: Box::new(index),
+        },
+    )
+}
+
+#[test]
+fn logical_slice_index_shape_checked_and_forged_runtime_execution_rejected() {
+    let a = Ty::Array(Box::new(Ty::I64), 3);
+    let at = slice_index(
+        local(0, a.clone()),
+        integer(&Ty::U64, 1),
+        integer(&Ty::U64, 2),
+        integer(&Ty::U64, 0),
+        Ty::I64,
+    );
+    let mut f = main_return(at.clone());
+    f.locals = vec![decl(a.clone())];
+    f.blocks[0].statements = vec![
+        assign(
+            0,
+            expr(a.clone(), ExprKind::Array(vec![num(8), num(9), num(10)])),
+        ),
+        chk(7, CheckKind::Assertion, pred(true)),
+    ];
+    // Even an admitted surrounding proof cannot authorize an executable
+    // use of the logical-only partial accessor.
+    assert!(
+        object(&f, |_| true)
+            .unwrap_err()
+            .contains("specification-only")
+    );
+    let mut logical = f.clone();
+    logical.blocks[0].terminator = Terminator::Return(num(9));
+    logical.ensures.push(bin(BinOp::Eq, at, num(9), Ty::Bool));
+    assert!(
+        graph(&Program {
+            functions: vec![logical]
+        })
+        .is_ok(),
+        "well-shaped logical accessor"
+    );
+
+    for bad in [
+        slice_index(
+            num(0),
+            integer(&Ty::U64, 1),
+            integer(&Ty::U64, 2),
+            integer(&Ty::U64, 0),
+            Ty::I64,
+        ),
+        slice_index(
+            local(0, a.clone()),
+            num(1),
+            integer(&Ty::U64, 2),
+            integer(&Ty::U64, 0),
+            Ty::I64,
+        ),
+        slice_index(
+            local(0, a.clone()),
+            integer(&Ty::U64, 1),
+            num(2),
+            integer(&Ty::U64, 0),
+            Ty::I64,
+        ),
+        slice_index(
+            local(0, a.clone()),
+            integer(&Ty::U64, 1),
+            integer(&Ty::U64, 2),
+            integer(&Ty::U8, 0),
+            Ty::I64,
+        ),
+        slice_index(
+            local(0, a.clone()),
+            integer(&Ty::U64, 1),
+            integer(&Ty::U64, 2),
+            integer(&Ty::U64, 0),
+            Ty::Bool,
+        ),
+    ] {
+        f.blocks[0].terminator = Terminator::Return(num(9));
+        f.blocks[0].invariants = vec![bad];
+        assert!(
+            graph(&Program {
+                functions: vec![f.clone()]
+            })
+            .err()
+            .unwrap()
+            .contains("slice index layout")
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn slice_relative_proof_cannot_erase_an_unrelated_backing_bounds_guard() {
+    let a = Ty::Array(Box::new(Ty::I64), 4);
+    let i = local(1, Ty::U64);
+    let physical = local(2, Ty::U64);
+    let bound = |idx: Expr, n: i128| {
+        bin(
+            BinOp::And,
+            bin(BinOp::Ge, idx.clone(), integer(&Ty::U64, 0), Ty::Bool),
+            bin(BinOp::Lt, idx, integer(&Ty::U64, n), Ty::Bool),
+            Ty::Bool,
+        )
+    };
+    let mut f = main_return(expr(
+        Ty::I64,
+        ExprKind::Index(Box::new(local(0, a.clone())), Box::new(physical.clone())),
+    ));
+    f.locals = vec![decl(a.clone()), decl(Ty::U64), decl(Ty::U64)];
+    f.blocks[0].statements = vec![
+        assign(
+            0,
+            expr(a, ExprKind::Array(vec![num(11), num(22), num(33), num(44)])),
+        ),
+        assign(1, integer(&Ty::U64, 1)),
+        assign(2, integer(&Ty::U64, 2)),
+        chk(10, CheckKind::Bounds, bound(i, 2)),
+    ];
+    assert!(
+        ir(&f, |id| id == 10).unwrap().contains("trapz"),
+        "slice i<len is not backing start+i<n"
+    );
+    assert!(
+        ir(&f, |_| false).is_err(),
+        "an explicit but unadmitted relative bound still blocks compilation"
+    );
+    // A forged direct MIR without the physical check retains its fallback
+    // machine guard and traps for a separately invalid physical index.
+    f.blocks[0].statements[2] = assign(2, integer(&Ty::U64, 4));
+    assert!(run_main(&f, |id| id == 10).status.code().is_none());
+    f.blocks[0].statements[2] = assign(2, integer(&Ty::U64, 2));
+    f.blocks[0]
+        .statements
+        .push(chk(11, CheckKind::Bounds, bound(physical, 4)));
+    assert!(
+        ir(&f, |id| id == 10).is_err(),
+        "missing explicit backing proof"
+    );
+    assert!(!ir(&f, |id| id == 10 || id == 11).unwrap().contains("trapz"));
+    assert_eq!(run_main(&f, |_| true).status.code(), Some(33));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn lexical_slice_owner_snapshot_reads_writes_and_bounds_match_full_native_model() {
+    for source in [
+        "
+        fn main()->i64 ensures{result==-301} {
+          let data:[i64;4]=[11,-301,33,44];
+          let mut start:u64=1;
+          let view: &[i64]=&data[start..3];
+          start=0;
+          let other:&[i64]=&data[2..4];
+          if view.len()==2 && other[0]==33 && data[0]==11 {return view[0];}
+          return 0;
+        }
+        ",
+        "
+        fn main()->i64 ensures{result==-301} {
+          let mut data:[i64;4]=[11,22,33,44];
+          let snapshot:[i64;4]=data;
+          if true {
+            let view:&mut [i64]=&mut data[1..3];
+            view[1]=-301;
+            if view[0]!=22 {return 0;}
+          }
+          if snapshot[2]==33 && data[0]==11 && data[3]==44 {return data[2];}
+          return 0;
+        }
+        ",
+        "
+        #[total]
+        fn main()->i64 ensures{result==-301} {
+          let data:[i64;4]=[11,-301,33,44];
+          let view:&[i64]=&data[1..3];
+          let mut i:u64=0;
+          while i<view.len()
+            invariant{i<=view.len()}
+            invariant{view[0]==-301}
+            decreases{view.len()-i}
+          {let v:i64=view[i];i=i+1;}
+          return view[0];
+        }
+        ",
+        "
+        fn main()->u64 ensures{result==0} {
+          let data:[i64;3]=[1,2,3];
+          let empty:&[i64]=&data[3..3];
+          return empty.len();
+        }
+        ",
+    ] {
+        let p = rable_mir::lower(
+            &rable_syntax::parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}")),
+        )
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        assert!(
+            p.functions
+                .iter()
+                .flat_map(|f| &f.locals)
+                .all(|l| !matches!(l.ty, Ty::Ref { .. })),
+            "lexical slice must not allocate runtime reference slots"
+        );
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main");
+        emit_elf(&sealed, &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        let want = if source.contains("->u64") {
+            0
+        } else {
+            (-301i64) as u64
+        };
+        assert_eq!(model.exit_arg, want);
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&file).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn index_within_backing_array_but_outside_slice_never_admits_native_code() {
+    let sources = [
+        "
+        #[total]
+        fn bad(data:[i64;4], i:u64)->i64 requires{i==2} {
+          let s:&[i64]=&data[1..3];
+          return s[i];
+        }
+        ",
+        "
+        #[total]
+        fn bad(i:u64)->i64 requires{i==2} {
+          let mut data:[i64;4]=[1,2,3,4];
+          if true {let s:&mut [i64]=&mut data[1..3];s[i]=42;}
+          return data[3];
+        }
+        ",
+    ];
+    for source in sources {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        assert!(
+            report.verified.is_none(),
+            "out-of-slice access must not admit a VerifiedProgram"
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.verdict == rable_logic::Verdict::Refuted),
+            "expected concrete out-of-slice witness: {:?}",
+            report.findings
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn lexical_slice_freestanding_entry_is_closed_computation_not_pointer_abi() {
+    let source = "
+        #[verified] #[total]
+        fn selected()->i64 ensures{result==-301} {
+          let mut data:[i64;4]=[11,22,33,44];
+          if true { let s:&mut [i64]=&mut data[1..3];s[1]=-301; }
+          return data[2];
+        }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("entry.o");
+    emit_freestanding_object(&sealed, "selected", &output).unwrap();
+    freestanding::validate(&fs::read(&output).unwrap()).unwrap();
+    let exports = Command::new("nm")
+        .args(["-g", "--defined-only"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(exports.status.success());
+    assert_eq!(String::from_utf8_lossy(&exports.stdout).lines().count(), 1);
+    let imports = Command::new("nm").arg("-u").arg(&output).output().unwrap();
+    assert!(imports.status.success() && imports.stdout.is_empty());
+
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
