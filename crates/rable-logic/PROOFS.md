@@ -510,3 +510,39 @@ ExclusiveSlice replay reconstructs actual active typed cells and length,
 never exposes the inactive symbolic capacity, and requires concrete
 interpreter reproduction of a claimed failure. This model does not itself
 prove the compiler's native pointer or borrow-checking implementation.
+
+### Exact finite quantifier translation for modular slice contracts
+
+A dynamic slice length is an integer in the inclusive interval 0..64 by
+the current admitted ABI/proof profile. In straight-line function proofs,
+including their modular callee pre/postcondition substitutions, a
+mathematical quantifier with an exact nonnegative literal lower endpoint
+L and a direct typed slice length upper endpoint H can be translated to a
+finite guarded formula over candidate integers L through 63. We emit a
+separate obligation 0 <= H <= 64. Under that established invariant,
+
+* universal truth is the conjunction of `k < H => body(k)`;
+* existential truth is the disjunction of `k < H && body(k)`.
+
+An empty candidate list gives true for universal and false for existential.
+This is exact enumeration of the mathematical half-open interval, not
+sampling or a chosen test bound. Body-definedness is separately translated
+as a finite suffix chain: when k is inactive, every later candidate is
+inactive; otherwise establish the body's definedness and require the next
+suffix only when the universal body remains true or the existential body
+remains false. Thus both predicates preserve ascending short circuit,
+including a reached invalid index and an unreachable invalid index after
+the decisive element. Nested guarded terms and resource limits remain
+fail-closed.
+
+In functions with loop annotations we uniformly retain the original
+SMT quantified translation (including callee contracts) so inductive
+invariants and consequences retain the same quantified form. The two
+formula strategies are logically equivalent on the bounded slice domain;
+the choice affects solver usability, not proof semantics. All other
+quantifier bounds retain the general mathematical translation. Expression
+translation has a deterministic work budget and existing size/resource
+caps; no solver timeout was raised and an exhausted budget is still
+inconclusive. The finite translation enables modular composition of the
+actual page-buffer fill and header frame contracts, while independently
+checked false frames still refute with concrete typed replay witnesses.

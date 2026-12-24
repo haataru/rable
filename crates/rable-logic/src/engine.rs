@@ -410,6 +410,18 @@ impl Engine<'_, '_, '_> {
         }
     }
 
+    /// Keep induction cutpoint predicates, their consequences, and
+    /// substituted call contracts in the same symbolic quantified form
+    /// for functions with loop annotations. Straight-line functions may
+    /// instead use the exact finite slice expansion for modular proof
+    /// composition. Neither choice changes mathematical semantics.
+    fn finite_slice_quantifiers(&self) -> bool {
+        !self
+            .f
+            .blocks
+            .iter()
+            .any(|b| !b.invariants.is_empty() || b.decreases.is_some())
+    }
     fn eval(
         &mut self,
         s: &State,
@@ -423,6 +435,7 @@ impl Engine<'_, '_, '_> {
             current: &s.env,
             old: &self.old,
             result,
+            finite_slice_quantifiers: self.finite_slice_quantifiers(),
         };
         let (t, guards) = ctx.value(e, mode)?;
         if !guards.is_empty() {
@@ -543,6 +556,7 @@ impl Engine<'_, '_, '_> {
                 current: &slots,
                 old: &slots,
                 result: None,
+                finite_slice_quantifiers: self.finite_slice_quantifiers(),
             };
             let (r, guards) = ctx.value(req, Mode::Math)?;
             if r.ty != Ty::Bool {
@@ -615,6 +629,7 @@ impl Engine<'_, '_, '_> {
                 current: &slots,
                 old: &old_slots,
                 result: Some(&result),
+                finite_slice_quantifiers: self.finite_slice_quantifiers(),
             };
             let (r, guards) = ctx.value(post, Mode::Math)?;
             if r.ty != Ty::Bool {
