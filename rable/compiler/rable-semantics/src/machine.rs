@@ -7,6 +7,9 @@ use rable_mir::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[cfg(test)]
+mod exclusive_window_fixture;
+
 #[derive(Debug)]
 pub(crate) enum Stop {
     Limit,

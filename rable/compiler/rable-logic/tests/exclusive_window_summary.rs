@@ -43,4 +43,12 @@ fn exact_window_source_proof() {
             .filter(|f| f.verdict != rable_logic::Verdict::Proved)
             .collect::<Vec<_>>()
     );
+    let token = report.verified.as_ref().unwrap();
+    assert_eq!(token.program(), &p);
+    // The source main observes the full backing frame (both outer
+    // sentinels, nested writes, and every error-path frame) before return.
+    assert_eq!(
+        rable_semantics::execute(token.program(), "main", &[], 100_000),
+        rable_semantics::Outcome::Returned(rable_semantics::Value::U32(42))
+    );
 }
