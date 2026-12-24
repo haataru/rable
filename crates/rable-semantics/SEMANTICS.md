@@ -81,7 +81,13 @@ captured immediately. There are no host pointers in this state.
   instantiated by MIR lowering when they reach this interpreter. An instance,
   for example `__rable_mono_3_Box_i8`, is an ordinary nominal record with
   substituted scalar field types; the interpreter neither instantiates types
-  nor coerces layouts. Different type-argument lists remain distinct nominal
+  nor coerces layouts. The same applies to generic function instances: a
+  generated name such as `__rable_mono_fn_8_identity_i16` denotes a
+  separately checked concrete function with exact argument and result types.
+  Calls resolve this name, operate on fresh typed frames, and report a
+  failed instantiated contract at its concrete call site. There is no
+  runtime generic dispatch or proof over all possible instantiations.
+  Different type-argument lists remain distinct nominal
   values even if the corresponding template parameters are unused and every
   field layout is otherwise identical. Imports validate exact instance names,
   field count and each exact value type,

@@ -2414,3 +2414,220 @@ fn explicit_named_entry_executes_without_process_main() {
     );
     trapped(execute(&p, "main", &[], 1000), "no function named main");
 }
+
+// Generic functions are already concrete named MIR functions when they reach
+// the reference interpreter. Exercise that boundary independently of source
+// template expansion, then compare generated source examples in integration.
+fn concrete_scalar_identity(name: &str, ty: Ty) -> Function {
+    let mut f = fun(e(ty.clone(), E::Local(0)));
+    f.name = name.into();
+    f.total = true;
+    f.verified = true;
+    f.locals = vec![Local {
+        name: "input".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    f.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        e(ty.clone(), E::Result),
+        e(ty, E::Old(0)),
+    )];
+    f
+}
+#[test]
+fn explicit_generic_identity_instances_have_independent_typed_call_frames() {
+    let signed = "__rable_mono_fn_8_identity_i16";
+    let unsigned = "__rable_mono_fn_8_identity_u16";
+    let boolean = "__rable_mono_fn_8_identity_bool";
+    let p = Program {
+        functions: vec![
+            concrete_scalar_identity(signed, Ty::I16),
+            concrete_scalar_identity(unsigned, Ty::U16),
+            concrete_scalar_identity(boolean, Ty::Bool),
+        ],
+    };
+    for (name, value) in [
+        (signed, Value::I16(i16::MIN)),
+        (signed, Value::I16(i16::MAX)),
+        (unsigned, Value::U16(u16::MAX)),
+        (boolean, Value::Bool(true)),
+        (boolean, Value::Bool(false)),
+    ] {
+        assert_eq!(
+            execute(&p, name, std::slice::from_ref(&value), 100),
+            Outcome::Returned(value)
+        );
+    }
+    trapped(
+        execute(&p, signed, &[Value::U16(65535)], 100),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(&p, unsigned, &[Value::I16(-1)], 100),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(&p, boolean, &[Value::U8(1)], 100),
+        "argument type mismatch",
+    );
+
+    let mut invalid = p.clone();
+    invalid.functions[1].blocks[0].terminator = Terminator::Return(e(Ty::U16, E::Int(0)));
+    // A concrete witness fails the incorrect instance's written contract.
+    trapped(
+        execute(&invalid, unsigned, &[Value::U16(65535)], 100),
+        "postcondition false",
+    );
+    assert_eq!(
+        execute(&invalid, signed, &[Value::I16(-1)], 100),
+        Outcome::Returned(Value::I16(-1))
+    );
+    // Direct MIR needs the exact concrete signature at each call site.
+    let mut caller = fun(e(Ty::I16, E::Local(0)));
+    caller.locals.push(local("result", Ty::I16));
+    caller.blocks[0].statements.push(Statement::Call {
+        function: signed.into(),
+        dest: 0,
+        args: vec![e(Ty::U16, E::Int(1))],
+    });
+    let mut wrong = p;
+    wrong.functions.push(caller);
+    trapped(
+        execute(&wrong, "run", &[], 100),
+        "call argument type mismatch",
+    );
+}
+#[test]
+fn concrete_generic_helper_chain_runs_from_a_named_freestanding_wrapper() {
+    let id = "__rable_mono_fn_8_identity_i16";
+    let relay = "__rable_mono_fn_5_relay_i16";
+    let identity = concrete_scalar_identity(id, Ty::I16);
+    let mut next = concrete_scalar_identity(relay, Ty::I16);
+    next.locals.push(local("out", Ty::I16));
+    next.blocks[0].statements.push(Statement::Call {
+        function: id.into(),
+        dest: 1,
+        args: vec![e(Ty::I16, E::Local(0))],
+    });
+    next.blocks[0].terminator = Terminator::Return(e(Ty::I16, E::Local(1)));
+    let mut wrapper = fun(e(Ty::I64, E::Cast(Box::new(e(Ty::I16, E::Local(0))))));
+    wrapper.name = "compute".into();
+    wrapper.total = true;
+    wrapper.verified = true;
+    wrapper.locals.push(local("answer", Ty::I16));
+    wrapper.blocks[0].statements.push(Statement::Call {
+        function: relay.into(),
+        dest: 0,
+        args: vec![e(Ty::I16, E::Int(-42))],
+    });
+    wrapper.ensures = vec![op(Ty::Bool, BinOp::Eq, e(Ty::I64, E::Result), int(-42))];
+    let p = Program {
+        functions: vec![identity, next, wrapper],
+    };
+    assert_eq!(
+        rable_mir::freestanding_entry(&p, "compute").unwrap().name,
+        "compute"
+    );
+    assert!(rable_mir::freestanding_entry(&p, id).is_err());
+    assert_eq!(
+        execute(&p, "compute", &[], 1000),
+        Outcome::Returned(Value::I64(-42))
+    );
+}
+fn concrete_swap(name: &str, input: &Ty, output: &Ty) -> Function {
+    let mut f = fun(e(
+        output.clone(),
+        E::Record(vec![
+            instance_field(input, E::Local(0), 1),
+            instance_field(input, E::Local(0), 0),
+        ]),
+    ));
+    f.name = name.into();
+    f.total = true;
+    f.verified = true;
+    f.locals = vec![Local {
+        name: "p".into(),
+        ty: input.clone(),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            instance_field(output, E::Result, 0),
+            instance_field(input, E::Old(0), 1),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            instance_field(output, E::Result, 1),
+            instance_field(input, E::Old(0), 0),
+        ),
+    ];
+    f
+}
+#[test]
+fn generic_pair_swap_returns_preserve_both_nominal_argument_orders() {
+    let ab_name = "__rable_mono_4_Pair_i8_bool";
+    let ba_name = "__rable_mono_4_Pair_bool_i8";
+    let ab = instance_record(ab_name, vec![("left", Ty::I8), ("right", Ty::Bool)]);
+    let ba = instance_record(ba_name, vec![("left", Ty::Bool), ("right", Ty::I8)]);
+    let forward = "__rable_mono_fn_4_swap_i8_bool";
+    let reverse = "__rable_mono_fn_4_swap_bool_i8";
+    let first = concrete_swap(forward, &ab, &ba);
+    let second = concrete_swap(reverse, &ba, &ab);
+    let mut caller = fun(instance_field(&ab, E::Local(1), 0));
+    caller.locals = vec![local("swapped", ba.clone()), local("roundtrip", ab.clone())];
+    caller.blocks[0].statements = vec![
+        Statement::Call {
+            function: forward.into(),
+            dest: 0,
+            args: vec![e(
+                ab.clone(),
+                E::Record(vec![e(Ty::I8, E::Int(-7)), b(true)]),
+            )],
+        },
+        Statement::Call {
+            function: reverse.into(),
+            dest: 1,
+            args: vec![e(ba.clone(), E::Local(0))],
+        },
+        Statement::Assign {
+            place: Place::Local(0),
+            value: e(ba.clone(), E::Record(vec![b(false), e(Ty::I8, E::Int(42))])),
+        },
+    ];
+    let p = Program {
+        functions: vec![first, second, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I8(-7))
+    );
+    let value_ab = instance_value(ab_name, vec![Value::I8(-128), Value::Bool(true)]);
+    let value_ba = instance_value(ba_name, vec![Value::Bool(true), Value::I8(-128)]);
+    assert_eq!(
+        execute(&p, forward, std::slice::from_ref(&value_ab), 1000),
+        Outcome::Returned(value_ba.clone())
+    );
+    assert_eq!(
+        execute(&p, reverse, std::slice::from_ref(&value_ba), 1000),
+        Outcome::Returned(value_ab.clone())
+    );
+    trapped(
+        execute(&p, forward, &[value_ba], 1000),
+        "record argument type mismatch",
+    );
+    // Make exactly the reverse instance's postcondition false. Its nested
+    // site must be identifiable without changing the forward contract.
+    let mut wrong = p;
+    wrong.functions[1].ensures[1] = b(false);
+    trapped(
+        execute(&wrong, "run", &[], 1000),
+        "call __rable_mono_fn_4_swap_bool_i8 at block 0 statement 1: postcondition false",
+    );
+}
