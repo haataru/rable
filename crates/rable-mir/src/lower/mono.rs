@@ -1208,6 +1208,9 @@ impl<'a> Mono<'a> {
                     arms: out,
                 }
             }
+            S::Break | S::Continue => {
+                return Err(error(span, "loop control lowering not admitted"));
+            }
             S::Return(x) => S::Return(self.optional(x, d)?),
             S::Assert(x) => S::Assert(self.expr(x, d)?),
             S::Expr(x) => S::Expr(self.expr(x, d)?),

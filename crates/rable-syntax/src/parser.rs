@@ -15,6 +15,8 @@ const KEYWORDS: &[&str] = &[
     "const",
     "mut",
     "return",
+    "break",
+    "continue",
     "struct",
     "enum",
     "new",
@@ -616,6 +618,12 @@ impl<'s> Parser<'s, '_> {
                     })
                 })?;
                 StmtKind::Match { scrutinee, arms }
+            } else if p.eat("break") {
+                p.need(";")?;
+                StmtKind::Break
+            } else if p.eat("continue") {
+                p.need(";")?;
+                StmtKind::Continue
             } else if p.eat("return") {
                 let v = if p.at(";") { None } else { Some(p.expr()?) };
                 p.need(";")?;

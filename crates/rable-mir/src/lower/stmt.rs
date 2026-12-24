@@ -415,6 +415,9 @@ impl Builder<'_> {
                 })?;
             }
             S::Match { scrutinee, arms } => self.match_statement(scrutinee, arms, s.span)?,
+            S::Break | S::Continue => {
+                return Err(error(s.span, "loop control lowering not admitted"));
+            }
             S::Return(x) => {
                 let t = self.f.ret.clone();
                 let v = if let Some(x) = x {

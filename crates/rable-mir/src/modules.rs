@@ -750,6 +750,8 @@ impl Rewrite<'_> {
                 scrutinee: self.expr(scrutinee, d)?,
                 arms: arms.iter().map(|a| self.arm(a, d)).collect::<R<_>>()?,
             },
+            S::Break => S::Break,
+            S::Continue => S::Continue,
             S::Return(x) => S::Return(x.as_ref().map(|x| self.expr(x, d)).transpose()?),
             S::Assert(x) => S::Assert(self.expr(x, d)?),
             S::Expr(x) => S::Expr(self.expr(x, d)?),

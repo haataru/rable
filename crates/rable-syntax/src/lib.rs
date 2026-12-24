@@ -215,6 +215,9 @@ pub enum StmtKind {
         scrutinee: Expr,
         arms: Vec<MatchArm>,
     },
+    /// Unlabeled control transfer to the innermost enclosing loop.
+    Break,
+    Continue,
     Return(Option<Expr>),
     Assert(Expr),
     Expr(Expr),
