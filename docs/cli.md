@@ -236,3 +236,19 @@ rable build-object examples/generic-functions/freestanding/entry.rb --entry boot
 ```
 
 Freestanding exports and process entries cannot be generic templates. The selected closed source function may call fully instantiated verified helpers, as in the concrete `boot_value` wrapper above.
+
+
+## Lexical slices over fixed arrays
+
+Borrow half-open ranges with `let s: &[i64] = &data[start..end];` or `let s: &mut [i64] = &mut data[start..end];`. Type annotations are optional but must exactly match element type and borrow mode. Start, end, len and slice-index values use `u64`. Mutable endpoint variables may subsequently change; the borrow captures the original offset and length. Every access must prove both the view-local bound and backing-array address arithmetic. The compiler does not copy an array to form a slice.
+
+Invalid intervals and out-of-slice accesses are proof failures, even where an out-of-slice array index happens to fall within the backing array. Replayed proofs report the concrete endpoint/index input, e.g. `start=3, end=2` or `i=2`. Write through a shared slice, conflicting whole-owner borrows, owner access during an exclusive borrow, unsupported escaping/reborrowing, non-u64 endpoints/indices and wrong annotations are type/lifetime errors. Lexical scope release restores access to the owner.
+
+```sh
+rable validate examples/slices/snapshot_endpoints.rb
+rable validate examples/slices/exclusive_write.rb
+rable verify --json examples/slices/negative/out_of_slice.rb
+rable build-object examples/slices/freestanding/entry.rb --entry boot_value -o out/slice.o
+```
+
+There is no general slice runtime type for external calling conventions: lexical slice construction is local and lowered into captured bounds and checked indexing of the existing array. The freestanding object exposes only the usual closed scalar entry. The existing native validation compares concrete scalar output after slice reads/writes; this is not a universal proof of physical memory behavior.
