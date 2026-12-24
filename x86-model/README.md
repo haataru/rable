@@ -171,3 +171,23 @@ The ordinary ELF observation retains the full 64-bit exit argument and
 instruction count. Existing one-byte stdio, byte-buffer and scalar APIs are
 unchanged. This is a bounded concrete observation policy, not a proof of
 arbitrary stream processing or of conditional termination under real I/O.
+
+For the actual compiler-generated canonical bounded stream fixture, build
+`rable/examples/bounded-stream/main.rb` using an admitted stream-loop compiler
+as described in that example's README. From `x86-model/`, independently check
+its decoded response traces with:
+
+```sh
+cargo run --locked --example check_bounded_stream -- /tmp/rable-bounded-stream 64
+```
+
+This runs allocation denial, every possible first byte, every input length
+from zero through the explicit bound with EOF/error, unused later responses,
+and a missing-schedule rejection. The argument N must match the admitted
+literal bound of the trusted fixture. The checker compares the full ordinary
+exit argument and the exact ordered sequence of completed read responses with
+an independent concrete stream oracle. It does not execute the ELF on the
+host, infer the bound from an arbitrary image, observe its internal buffer
+prefix, or prove that native code preserves that prefix for all possible
+inputs. The compiler's separate symbolic proof and controlled native tests
+remain distinct evidence.
