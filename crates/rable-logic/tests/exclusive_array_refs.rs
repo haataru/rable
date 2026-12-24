@@ -16,7 +16,7 @@ const SET: &str = "#[total] fn set(r:&mut [i64;2],v:i64)->i64 ensures{(*r)[0]==v
 #[test]
 fn old_snapshot_and_exact_owner_effect() {
     good(&format!(
-        "{SET} fn f(a:[i64;2])->i64 ensures{{result==a[1]}}{{let mut b:[i64;2]=a;let prior:i64=set(&mut b,42);assert prior==a[0];assert b[0]==42;return b[1];}}"
+        "{SET} fn f(a:[i64;2])->i64 ensures{{result==a[1]}}{{let mut b:[i64;2]=a;let prior:i64=set(&mut b,42);assert(prior==a[0]);assert(b[0]==42);return b[1];}}"
     ));
 }
 
@@ -30,7 +30,7 @@ fn forwarded_exclusive_effects_compose_and_do_not_change_entry_snapshot() {
 #[test]
 fn multiple_distinct_owners_and_shared_owner_are_preserved_exactly() {
     good(
-        "#[total] fn set_both(a:&mut [i64;1],b:&mut [i64;1],c:&[i64;1])->i64 ensures{(*a)[0]==old(*b)[0] && (*b)[0]==(*c)[0] && result==old(*a)[0]}{let x:i64=(*a)[0];(*a)[0]=(*b)[0];(*b)[0]=(*c)[0];return x;} fn f(x:i64,y:i64,z:i64)->i64 ensures{result==z}{let mut a:[i64;1]=[x];let mut b:[i64;1]=[y];let c:[i64;1]=[z];let q:i64=set_both(&mut a,&mut b,&c);assert q==x;assert a[0]==y;assert c[0]==z;return b[0];}",
+        "#[total] fn set_both(a:&mut [i64;1],b:&mut [i64;1],c:&[i64;1])->i64 ensures{(*a)[0]==old(*b)[0] && (*b)[0]==(*c)[0] && result==old(*a)[0]}{let x:i64=(*a)[0];(*a)[0]=(*b)[0];(*b)[0]=(*c)[0];return x;} fn f(x:i64,y:i64,z:i64)->i64 ensures{result==z}{let mut a:[i64;1]=[x];let mut b:[i64;1]=[y];let c:[i64;1]=[z];let q:i64=set_both(&mut a,&mut b,&c);assert(q==x);assert(a[0]==y);assert(c[0]==z);return b[0];}",
     );
 }
 
