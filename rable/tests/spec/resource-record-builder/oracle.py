@@ -1,6 +1,8 @@
 """Independent pure logical record-builder oracle; not compiler admission."""
 from dataclasses import dataclass, replace
 import itertools
+from pathlib import Path
+import sys
 
 
 CAP = 64
@@ -24,6 +26,7 @@ class Event:
     before: tuple
     after: tuple
     result: object
+    argument: object = None
 
 
 class AbstractOwners:
@@ -44,7 +47,7 @@ class AbstractOwners:
             raise ValueError("unavailable owner")
         return self.places[place]
 
-    def _record(self, operation, place, before, result):
+    def _record(self, operation, place, before, result, argument=None):
         after = self.snapshot()
         identities = [o.identity for _, o in after]
         assert len(identities) == len(set(identities)) <= OWNER_LIMIT
@@ -55,7 +58,7 @@ class AbstractOwners:
             for name, state in before:
                 if name != place:
                     assert self.places[name] == state
-        self.events.append(Event(operation, place, before, after, result))
+        self.events.append(Event(operation, place, before, after, result, argument))
 
     def make(self, place):
         if place in self.places:
@@ -84,7 +87,7 @@ class AbstractOwners:
             self.used += 1
             if ok:
                 self.places[place] = replace(old, capacity=target)
-        self._record("reserve", place, before, ok)
+        self._record("reserve", place, before, ok, target)
         return ok
 
     def push(self, place, octet):
@@ -95,7 +98,7 @@ class AbstractOwners:
         ok = len(old.prefix) < old.capacity
         if ok:
             self.places[place] = replace(old, prefix=old.prefix + bytes([octet]))
-        self._record("push", place, before, ok)
+        self._record("push", place, before, ok, octet)
         return ok
 
     def length(self, place):
@@ -111,7 +114,7 @@ class AbstractOwners:
             raise ValueError("not an initialized index")
         before = self.snapshot()
         result = state.prefix[index]
-        self._record("at", place, before, result)
+        self._record("at", place, before, result, index)
         return result
 
     def move(self, old, dest):
@@ -124,7 +127,7 @@ class AbstractOwners:
         for name, peer in before:
             if name != old:
                 assert self.places[name] == peer
-        self._record("pass", old, before, dest)
+        self._record("pass", old, before, owner.identity, dest)
 
     def drop(self, place):
         owner = self.get(place)
@@ -330,8 +333,48 @@ def rejected_boundaries():
     return count
 
 
+def snapshot_text(snapshot):
+    """Stable test-local names and 1-based creation ordinals, not addresses."""
+    return ",".join(
+        f"{place}@{owner.identity}:{owner.capacity}:{owner.prefix.hex() or '-'}"
+        for place, owner in snapshot
+    ) or "-"
+
+
+def trace_text():
+    """Deterministic cross-language fixture for independent reference checks."""
+    lines = []
+    for decisions in itertools.product((False, True), repeat=3):
+        report = journal(decisions)
+        bits = "".join(str(int(bit)) for bit in decisions)
+        retired = ",".join(map(str, sorted(report["retired"])))
+        lines.append(f"S|{bits}|{report['exit']}|{report['used']}|{retired}")
+        for event in report["events"]:
+            argument = "-" if event.argument is None else str(event.argument)
+            if isinstance(event.result, Owner):
+                result = event.result.identity
+            elif type(event.result) is bool:
+                result = int(event.result)
+            else:
+                result = event.result
+            lines.append(
+                f"E|{event.operation}|{event.place}|{argument}|{result}|"
+                f"{snapshot_text(event.before)}|{snapshot_text(event.after)}"
+            )
+        lines.append("X")
+    return "\n".join(lines) + "\n"
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--emit-trace"]:
+        print(trace_text(), end="")
+        raise SystemExit(0)
+    if len(sys.argv) != 1:
+        raise SystemExit("usage: oracle.py [--emit-trace]")
+    fixture = Path(__file__).with_name("journal.trace")
+    assert fixture.read_text(encoding="ascii") == trace_text(), "journal.trace differs from oracle"
     print(f"Pure logical specification only: {branch_matrix()} decision schedules, "
           f"{reusable_reserve_cases()} reserve helper cases, "
           f"{reusable_push_cases()} push helper cases, "
-          f"{rejected_boundaries()} invalid abstract operations refused.")
+          f"{rejected_boundaries()} invalid abstract operations refused; "
+          "checked-in trace matches.")

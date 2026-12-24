@@ -63,6 +63,45 @@ behavior. Those must be established separately by typed ownership
 rules and the checked summary/reference relation. No arbitrary host
 file, descriptor or machine state is accessed.
 
+## Deterministic reference trace
+
+[journal.trace](journal.trace) contains all eight allocation-decision
+schedules projected to caller-visible logical owner places. It is
+generated independently by the pure oracle; its default run checks
+that the checked-in bytes match the current generator. Regenerate
+from the repository root with:
+
+~~~sh
+python3 rable/tests/spec/resource-record-builder/oracle.py --emit-trace > rable/tests/spec/resource-record-builder/journal.trace
+~~~
+
+The ASCII line-oriented format is intentionally independent of any
+compiler or Rust serialization library:
+
+- `S|bits|exit|used_decisions|retired_ids` begins a schedule. Bits are
+  initial reserve, peer reserve and record-growth decision (0 denial,
+  1 allow); unused suffix bits on an early exit remain in the schedule.
+  Retired IDs are comma-separated logical creation ordinals.
+- `E|operation|place|argument|result|before|after` records a complete
+  abstract helper invocation or explicit retirement. The argument
+  is target capacity for reserve, byte for push, index for at,
+  destination place for pass, and `-` otherwise. The result is 0/1
+  for status, decimal scalar for len/at, or decimal creation ordinal
+  for make/pass/drop (ownership evidence, not a source scalar return).
+- Snapshot fields are comma-separated `place@id:capacity:hexprefix`
+  entries sorted by place, `-` for no owners and `-` in place of
+  an empty initialized prefix. IDs start at one by fresh creation
+  order. They are test-local lineage names, never native addresses.
+- `X` ends a schedule. Every created owner is retired on all ordinary
+  exits and the final snapshot is empty.
+
+The trace checks exact caller-visible before/after state and peer
+framing, not internal call packet/frame implementation. A reference
+projector must separately account for the actual typed call Enter/Return
+and move/loan lifetime consistency before normalizing those snapshots.
+Identity numbering can be alpha-renamed only by actual creation order;
+equal byte contents never merge identities.
+
 ## Inactive near misses
 
 The [generator](variants.py) produces sixteen .rb.txt near misses, not an
