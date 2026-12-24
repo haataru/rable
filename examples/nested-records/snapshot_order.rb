@@ -37,7 +37,9 @@ fn main() -> u64
         header: read_header(&cell),
         observed: advance(&mut cell)
     };
-    assert(saved.header.stamp.generation == 41 && saved.header.active);
-    assert(saved.observed == 42 && cell[0] == 42);
+    assert(saved.header.stamp.generation == 41);
+    assert(saved.header.active);
+    assert(saved.observed == 42);
+    assert(cell[0] == 42);
     return saved.observed;
 }

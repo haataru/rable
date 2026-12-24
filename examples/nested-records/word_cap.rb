@@ -39,6 +39,7 @@ fn main() -> u64
         tail: new Tail { a: 20, b: 21, c: 22, d: 23, e: 24, f: 25, g: 18446744073709551615 }
     };
     let copied: WithResultSlot = copy(almost);
-    assert(copied.first.a == 1 && copied.tail.g == 18446744073709551615);
+    assert(copied.first.a == 1);
+    assert(copied.tail.g == 18446744073709551615);
     return tail(value);
 }
