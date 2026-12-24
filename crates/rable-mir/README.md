@@ -246,3 +246,30 @@ a failing concrete type or proof is not rescued by another passing instance.
 Generated names are compiler-owned and are forbidden as source identifiers
 and external freestanding entry names. Generic helpers can be reached only
 through concrete, ordinary source wrappers.
+
+## Checked lexical slices
+
+A borrowed range such as `let s: &[i64] = &data[low..high];` or
+`let s = &mut data[low..high];` aliases an existing one-dimensional owned
+scalar array. The compiler snapshots the two `u64` bounds in left-to-right
+order, establishes `low <= high <= data.len()` and materializes the checked
+length. The lexical slice binding records only the owner ID and immutable
+offset/length local IDs; no reference-valued runtime slot, copied array or
+heap allocation is introduced.
+
+Shared/exclusive conflicts reserve the whole backing owner conservatively,
+even when two ranges appear disjoint. Hiding a binding by shadowing does not
+end a loan. An exclusive slice allows interior writes through its own
+indexing syntax; a shared slice does not. Direct owner accesses follow the
+existing whole-loan conflict rule, and ordinary access is restored at the
+owner loan's lexical scope end. Slices cannot be moved, returned, passed,
+reborrowed, assigned or dereferenced as whole values.
+
+A runtime read or write establishes the dynamic `index < length` bound,
+checked `start + index`, then the backing-array bound, before using an
+ordinary MIR index into the original owner. Indexes and bounds require
+u64 (contextual literals are accepted). In invariants and specifications
+the partial `SliceIndex` expression references that same owner and the
+captured offset/length. The proof and reference semantics must independently
+check the view extent and dynamic index; native code never executes this
+specification-only node. Empty slices at valid endpoints are permitted.
