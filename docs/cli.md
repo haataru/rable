@@ -629,3 +629,42 @@ record/array field witnesses, inactive payload access and unsupported layout
 or reference type arguments. This is ordinary verification and concrete
 translation validation, not a universal generic theorem, general allocator,
 or independent certificate for all aggregate solver queries.
+
+
+## Const-generic owned buffer
+
+A nominal record may declare `struct Buffer<T,const N:u64>{data:[T;N],...}`.
+Use explicit `Buffer<u16,const CAP>` or `Buffer<u16,const 4>` in
+annotations and record constructors. The named argument must be a declared
+constant of exact u64 type; equality of evaluated value, not identifier
+spelling, determines specialization identity. A runtime variable does not
+become a compile-time argument. Capacities 0 through 32 are possible, but the
+entire record must fit 32 flattened words (including metadata) and all usual
+layout/ABI limits. Up to four combined type and const parameters are
+supported. No const generic functions or sum templates, arbitrary expressions
+in const argument positions, implicit inference, or universal proofs over
+capacities are implied.
+
+The actual multi-module `examples/const-generic-buffer` uses concrete helpers
+over the same buffer template for a signed two-cell staging queue, a four-cell
+FIFO with preserved logical order and physical frame, and an eight-cell
+bounded fill/readback loop. Named aliases and equivalent literals specialize
+to exactly the same record; a shadowing runtime binding does not capture a
+const argument. The C harness observes the full checked scalar result,
+including 65576, and rejects out-of-range transport words.
+
+```sh
+rable validate examples/const-generic-buffer/main.rb
+rable validate examples/const-generic-buffer/wide.rb
+rable validate examples/const-generic-buffer/zero.rb
+rable validate examples/const-generic-buffer/shadow.rb
+rable verify --json examples/const-generic-buffer/negative/false_frame.rb
+bash scripts/check-const-generic-buffer.sh target/debug/rable
+```
+
+All examples use ordinary verification of concrete typed MIR and concrete
+translation validation. The negative fixtures reject mismatched or phantom
+capacities, wrong argument kind/type, runtime capacity, unsupported const
+function binder, excessive extent or layout width, and refuted bounds/frame
+contracts. This is a fixed-capacity owned value library, not a heap allocator
+or a public aggregate memory ABI.

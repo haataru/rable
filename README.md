@@ -399,6 +399,42 @@ target/debug/rable build-linear examples/generics/linear_generic.rb -o out/gener
 ```
 
 The [generic record examples](examples/generics) exercise different signed/unsigned Box instances, heterogeneous Pair instances, record returns, independent copies, direct projection and compatible linear certification. A refuted contract still reports the concrete source field path (e.g. `b.value=7`) rather than a mangled internal identifier.
+
+### Explicit const-generic record capacities
+
+```rust
+pub struct Buffer<T,const N:u64> {
+    data:[T;N], head:u64, count:u64
+}
+```
+
+Record specializations can now include explicit bounded `u64` const
+arguments, such as `Buffer<u16,const 4>` and
+`Buffer<u16,const CAPACITY>`. Equal evaluated constants have the same
+nominal identity, while different capacities remain distinct even if unused
+in the physical layout. Type and const argument kinds are not inferred.
+Values range from 0 through 32 and every concrete record still obeys the
+32-word flattened layout limit and the existing shared specialization budget.
+There are at most four combined type/const parameters per template. A runtime
+binding cannot supply a const argument; local shadowing does not capture an
+imported constant. Const parameters belong to record templates, not generic
+functions or sums. Unsupported nested const-template applications and
+nonliteral/non-named const argument expressions remain rejected.
+
+The [const-generic buffer library](examples/const-generic-buffer) demonstrates
+one actual definition instantiated at 2, 4 and 8 cells, including signed
+staging, a circular queue with proved frame/FIFO contracts and both head
+and tail wrap, and bounded eight-cell initialization/readback. It covers
+zero-length storage, named/literal type equivalence and exact counterexamples
+for bounds and a broken frame. The independently linked C wrapper transports
+only a scalar input and result, not a public record ABI.
+
+```sh
+target/debug/rable validate examples/const-generic-buffer/main.rb
+target/debug/rable validate examples/const-generic-buffer/shadow.rb
+bash scripts/check-const-generic-buffer.sh target/debug/rable
+```
+
 ### Explicit generic functions
 
 Generic function templates use 1–4 distinct scalar type parameters and are called with explicit type arguments:
