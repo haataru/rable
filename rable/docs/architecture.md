@@ -9,7 +9,7 @@ Rable is an independently developed research prototype, not a reconstruction of 
 3. **Logic** translates each function into SMT obligations. Preconditions constrain initial inputs, while postconditions relate the final result to the entry snapshot. Loops use inductive cutpoints and a measure for total functions rather than pretending finite unrolling is a proof. The solver must establish every required obligation; a counterexample is distinguished from an inconclusive obligation. For exact implementation and trusted base see [PROOFS.md](../compiler/rable-logic/PROOFS.md).
 4. **Admission** is a private Rust type that binds an exact admitted MIR value to the checks the verifier proved. A consumer cannot supply an arbitrary public boolean or reuse proof IDs for an unrelated MIR. This is a process-local admission mechanism, not a separately certified proof object.
 5. **Code generation** translates supported typed CFG into Cranelift IR, emits a Linux x86-64 object, and links a static ELF with a minimal process entry stub. The closed main entry and its reachable, verified, nonrecursive helper functions are emitted; helpers use restricted scalar and flattened immutable aggregate System V signatures, with a private hidden caller-owned result buffer for aggregate results. Proof-based bounds-check elimination is conservative; a check without admission is not treated as proved. The Cranelift compiler, linker and the lowering implementation remain trusted.
-6. **Semantics** interprets checked MIR with a step budget and separately decodes and executes a restricted subset of x86-64 machine code. A translation validation run compares the complete modeled exit argument with the MIR result and the actual Linux exit byte. A timeout, unknown instruction or unsupported program is inconclusive rather than proof of equivalence.
+6. **Semantics** interprets checked MIR with a step budget. The separate [x86-model](../../x86-model/) decodes and interprets a restricted subset of x86-64 machine code. A translation validation run compares the complete modeled exit argument with the MIR result and the actual Linux exit byte. A timeout, unknown instruction or unsupported program is inconclusive rather than proof of equivalence.
 
 ## Formal obligations (overview)
 
@@ -34,7 +34,7 @@ The separate freestanding object mode selects an explicitly verified, total, par
 
 ## Independent dependent proof layer
 
-The explicit predicative term kernel checks `Pi`, `Sigma`, natural-number induction, equality and transport. Named modules elaborate transparent declarations to closed kernel terms and admit only previously checked definitions. This layer is separate from SMT admission and not yet a proof-certificate format for MIR. The independent Lean models cross-check concrete mathematical statements and compiler examples, not the implementation as a whole.
+The standalone [Tessera](../../tessera/) proof kernel checks `Pi`, `Sigma`, natural-number induction, equality and transport. Named modules elaborate transparent declarations to closed kernel terms and admit only previously checked definitions. This layer is separate from SMT admission and not yet a proof-certificate format for MIR. The independent Lean models cross-check concrete mathematical statements and compiler examples, not the implementation as a whole.
 
 ## Independent linear certificate path
 

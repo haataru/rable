@@ -122,7 +122,7 @@ The JSON report separates the final admission decision, source diagnostics, proo
 
 ## Explicit dependent proof kernel
 
-Rable also contains a small, **separate** checker for explicit dependent proof terms. Proofs use `.rproof` files rather than executable `.rb` source. The checker has predicative universes, dependent functions (`Pi`/lambda/application), dependent pairs (`Sigma`/projections), Nat, Bool, Unit and Empty with their dependent elimination rules, homogeneous equality, reflexivity and transport. Empty has no constructor. Type checking uses capture-avoiding substitution and definitional equality by normalization.
+[Tessera](../../tessera/) is the separate proof assistant for explicit dependent proof terms. Both its standalone CLI and the Rable proof commands use the same checker. Proofs use `.rproof` files rather than executable `.rb` source. The checker has predicative universes, dependent functions (`Pi`/lambda/application), dependent pairs (`Sigma`/projections), Nat, Bool, Unit and Empty with their dependent elimination rules, homogeneous equality, reflexivity and transport. Empty has no constructor. Type checking uses capture-avoiding substitution and definitional equality by normalization.
 
 ```lisp
 (theorem identity_nat
@@ -792,10 +792,12 @@ bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
 | --- | --- |
 | [rable-syntax](../compiler/rable-syntax) | Parse declarations, checked expressions, contracts, finite-range quantifiers and loop annotations with source spans. |
 | [rable-mir](../compiler/rable-mir) | Typecheck and lower the supported subset to basic blocks with typed locals, branches and explicit safety checks. MIR is an explicit-local CFG, not a claim that the input is SSA. |
-| [rable-logic](../compiler/rable-logic) | Produce solver obligations and keep the exact admitted MIR with its checks. Independently elaborate and check explicit dependent proof terms and named modules for the auxiliary `prove` and `prove-module` commands. |
+| [rable-logic](../compiler/rable-logic) | Produce solver obligations and keep the exact admitted MIR with its checks. |
 | [rable-codegen](../compiler/rable-codegen) | Lower the admitted entry and its reachable callees via Cranelift; assemble the fixed Linux process entry stub and link a static ELF. No allocator, C startup or GC in the generated image. |
-| [rable-semantics](../compiler/rable-semantics) | Execute checked MIR and a bounded subset of decoded x86-64 machine instructions independently of Cranelift. |
+| [rable-semantics](../compiler/rable-semantics) | Execute checked MIR and compare its return value with an independent x86-model observation. |
 | [rable-cli](../compiler/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |
+| [Tessera](../../tessera/) | Elaborate and check explicit dependent proof terms and named modules, independently of MIR admission. |
+| [x86-model](../../x86-model/) | Decode and interpret the supported subset of x86-64 instructions from Linux ELF bytes. |
 
 The intended prototype subset is finite-width scalar arithmetic, fixed arrays, bounded nominal owned records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
