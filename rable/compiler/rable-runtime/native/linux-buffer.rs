@@ -401,9 +401,9 @@ pub unsafe extern "C" fn rable_buffer_utf8_valid(handle: u64) -> i64 {
 
 // The separate stream opt-in performs bounded ordinary Linux I/O on the
 // runtime's private storage. No source-level native admission exists yet.
-#[cfg(rable_buffer_stream)]
+#[cfg(any(rable_buffer_stream, rable_buffer_file))]
 const IO_ERROR: i64 = -10;
-#[cfg(rable_buffer_stream)]
+#[cfg(any(rable_buffer_stream, rable_buffer_file))]
 const IO_PROTOCOL: i64 = -11;
 
 #[cfg(rable_buffer_stream)]
@@ -444,7 +444,7 @@ unsafe fn stdout_write(data: *const u8, count: u64) -> i64 {
     result
 }
 
-#[cfg(rable_buffer_stream)]
+#[cfg(any(rable_buffer_stream, rable_buffer_file))]
 fn transfer_result(result: i64, requested: u64) -> i64 {
     if result < 0 {
         IO_ERROR
@@ -500,3 +500,410 @@ entry!(rable_buffer_read_stdin(requested) => |b| b.read_stdin(requested));
 
 #[cfg(rable_buffer_stream)]
 entry!(rable_buffer_write_stdout(start, requested) => |b| b.write_stdout(start, requested));
+
+// The file option is independent of buffer bulk/UTF-8/stdio options.
+// This is a private Linux host boundary, not a source-level file API.
+#[cfg(rable_buffer_file)]
+mod file_capability {
+    use super::*;
+    use core::{mem::MaybeUninit, ptr::addr_of};
+
+    const FILE_BIT: u64 = 1 << 63;
+    const FILE_MAX: usize = 16;
+    const PATH_MAX: u64 = 4095;
+    const OPEN_HOST_ERROR: u64 = 1;
+    const OPEN_BAD_BUFFER: u64 = 2;
+    const OPEN_BAD_PATH: u64 = 3;
+    const OPEN_LIMIT: u64 = 4;
+    const BAD_READ_BUFFER: i64 = -12;
+
+    // Linux x86-64 openat flags. No create, truncate, write, or arbitrary
+    // mode from a source program.
+    const AT_FDCWD: i64 = -100;
+    const O_CLOEXEC: u64 = 0o2_000_000;
+    const O_DIRECTORY: u64 = 0o200_000;
+    const O_NOFOLLOW: u64 = 0o400_000;
+    const O_PATH: u64 = 0o10_000_000;
+    const O_NONBLOCK: u64 = 0o4_000;
+    const O_NOCTTY: u64 = 0o400;
+
+    // Linux close releases a valid descriptor even on ordinary error.
+    // Never retry: the descriptor number may already be reusable.
+    fn close_raw(fd: i64) -> i64 {
+        let result: i64;
+        // SAFETY: fd is exclusively owned by an internal OwnedFd.
+        unsafe {
+            asm!("syscall",
+                inlateout("rax") 3_i64 => result,
+                in("rdi") fd,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack),
+            );
+        }
+        result
+    }
+
+    struct OwnedFd(i64);
+
+    impl OwnedFd {
+        // SAFETY requirement: path points to a live, NUL-terminated
+        // initialized path; dir is AT_FDCWD or a live pinned directory.
+        unsafe fn open(dir: i64, path: *const u8, flags: u64) -> Option<Self> {
+            let result: i64;
+            // SAFETY: fixed Linux openat ABI and fixed internally selected
+            // flags. Path and its lifetime are established by caller.
+            unsafe {
+                asm!("syscall",
+                    inlateout("rax") 257_i64 => result,
+                    in("rdi") dir,
+                    in("rsi") path,
+                    in("rdx") flags,
+                    in("r10") 0_u64,
+                    lateout("rcx") _,
+                    lateout("r11") _,
+                    options(nostack),
+                );
+            }
+            (result >= 0).then(|| Self(result))
+        }
+
+        fn close(self) -> i64 {
+            let fd = self.0;
+            core::mem::forget(self); // consume ownership; no second close
+            close_raw(fd)
+        }
+    }
+
+    impl Drop for OwnedFd {
+        fn drop(&mut self) {
+            let _ = close_raw(self.0);
+        }
+    }
+
+    // Only the fields used from the Linux x86-64 UAPI statx layout.
+    #[repr(C)]
+    struct Statx {
+        mask: u32,
+        blksize: u32,
+        attributes: u64,
+        nlink: u32,
+        uid: u32,
+        gid: u32,
+        mode: u16,
+        spare: u16,
+        ino: u64,
+        other_before_dev: [u8; 96],
+        dev_major: u32,
+        dev_minor: u32,
+        rest: [u8; 112],
+    }
+
+    const _: () = {
+        assert!(core::mem::size_of::<Statx>() == 256);
+        assert!(core::mem::offset_of!(Statx, mode) == 28);
+        assert!(core::mem::offset_of!(Statx, ino) == 32);
+        assert!(core::mem::offset_of!(Statx, dev_major) == 136);
+    };
+
+    #[derive(PartialEq, Eq)]
+    struct Identity {
+        ino: u64,
+        major: u32,
+        minor: u32,
+    }
+
+    fn regular(fd: &OwnedFd) -> Option<Identity> {
+        let mut info = MaybeUninit::<Statx>::uninit();
+        let result: i64;
+        const STATX_TYPE_INO: u64 = 0x101;
+        // SAFETY: fixed statx ABI; AT_EMPTY_PATH resolves the pinned fd,
+        // not a mutable pathname. Output is a live 256-byte UAPI buffer.
+        unsafe {
+            asm!("syscall",
+                inlateout("rax") 332_i64 => result,
+                in("rdi") fd.0,
+                in("rsi") c"".as_ptr(),
+                in("rdx") 0x1100_u64, // AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW
+                in("r10") STATX_TYPE_INO,
+                in("r8") info.as_mut_ptr(),
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack),
+            );
+        }
+        if result != 0 {
+            return None;
+        }
+        let info = info.as_ptr();
+        // SAFETY: successful statx initializes its returned fields. Check
+        // the requested type/inode mask before relying on those fields;
+        // device identity fields are returned by statx independently.
+        unsafe {
+            if u64::from(addr_of!((*info).mask).read()) & STATX_TYPE_INO != STATX_TYPE_INO
+                || addr_of!((*info).mode).read() & 0xf000 != 0x8000
+            {
+                return None;
+            }
+            Some(Identity {
+                ino: addr_of!((*info).ino).read(),
+                major: addr_of!((*info).dev_major).read(),
+                minor: addr_of!((*info).dev_minor).read(),
+            })
+        }
+    }
+
+    fn filesystem(fd: &OwnedFd) -> Option<u64> {
+        // Linux x86-64 statfs is 120 bytes, aligned 8, starts with f_type
+        // (__kernel_long_t). Rounded storage also covers the entire struct.
+        let mut info = MaybeUninit::<[u64; 16]>::uninit();
+        let result: i64;
+        // SAFETY: fixed Linux fstatfs ABI, entire private output is writable.
+        unsafe {
+            asm!("syscall",
+                inlateout("rax") 138_i64 => result,
+                in("rdi") fd.0,
+                in("rsi") info.as_mut_ptr(),
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack),
+            );
+        }
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: the successful call writes the f_type field.
+        Some(unsafe { info.as_ptr().cast::<u64>().read() })
+    }
+
+    fn supported_filesystem(fd: &OwnedFd) -> bool {
+        matches!(
+            filesystem(fd),
+            // ext2/3/4, tmpfs, XFS, Btrfs, overlayfs
+            Some(0xef53 | 0x0102_1994 | 0x5846_5342 | 0x9123_683e | 0x794c_7630)
+        )
+    }
+
+    // Internal path is initialized, capped and NUL-terminated by the caller.
+    unsafe fn open_regular(path: *const u8) -> Option<OwnedFd> {
+        // SAFETY: caller provides the path. O_PATH does not activate the
+        // target's read-open operation. NOFOLLOW pins final symlinks themselves,
+        // which fail the regular-type check below.
+        let probe = unsafe { OwnedFd::open(AT_FDCWD, path, O_PATH | O_NOFOLLOW | O_CLOEXEC) }?;
+        let identity = regular(&probe)?;
+        if !supported_filesystem(&probe) {
+            return None;
+        }
+
+        // Reopen the pinned object instead of resolving the caller's path
+        // a second time. Require actual procfs for the internal fd directory.
+        // SAFETY: fixed internal path and O_PATH directory-only flags.
+        let directory = unsafe {
+            OwnedFd::open(
+                AT_FDCWD,
+                c"/proc/self/fd".as_ptr().cast(),
+                O_PATH | O_DIRECTORY | O_CLOEXEC,
+            )
+        }?;
+        if filesystem(&directory) != Some(0x9fa0) {
+            return None;
+        }
+
+        // Generate only the decimal name of our own still-live probe FD.
+        // No source value is ever used as a descriptor number or path here.
+        let mut digits = [0u8; 21]; // max u64 decimal digits + terminal zero
+        let mut value = probe.0 as u64;
+        let mut offset = 20;
+        for digit in digits[..20].iter_mut().rev() {
+            *digit = b'0' + (value % 10) as u8;
+            offset -= 1;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        // SAFETY: offset is within the initialized digits array, which is
+        // NUL-terminated; directory and probe remain alive through this call.
+        // The only access mode is O_RDONLY; NONBLOCK and NOCTTY do not
+        // introduce write access or activate a controlling terminal.
+        let readable = unsafe {
+            OwnedFd::open(
+                directory.0,
+                digits.as_ptr().add(offset),
+                O_CLOEXEC | O_NONBLOCK | O_NOCTTY,
+            )
+        }?;
+        if regular(&readable)? != identity || !supported_filesystem(&readable) {
+            return None;
+        }
+        let directory_result = directory.close();
+        let probe_result = probe.close();
+        if directory_result != 0 || probe_result != 0 {
+            return None;
+        }
+        Some(readable)
+    }
+
+    struct FileSlot {
+        token: u64,
+        fd: Option<OwnedFd>,
+    }
+
+    impl FileSlot {
+        const EMPTY: Self = Self { token: 0, fd: None };
+    }
+
+    struct FileTable {
+        slots: [FileSlot; FILE_MAX],
+        next: u64,
+    }
+
+    static mut FILES: FileTable = FileTable {
+        slots: [const { FileSlot::EMPTY }; FILE_MAX],
+        next: 1,
+    };
+
+    unsafe fn with_files<R>(f: impl FnOnce(&mut FileTable) -> R) -> R {
+        // SAFETY: same serialized, non-reentrant entry requirement as buffer
+        // state. This is a distinct static allocation, not an alias.
+        f(unsafe { &mut *(&raw mut FILES) })
+    }
+
+    impl FileTable {
+        fn find(&mut self, token: u64) -> Option<&mut FileSlot> {
+            if token & FILE_BIT == 0 {
+                return None;
+            }
+            self.slots.iter_mut().find(|s| s.token == token)
+        }
+
+        fn open(&mut self, source: &Buffer) -> u64 {
+            if source.len == 0 || source.len > PATH_MAX {
+                return OPEN_BAD_PATH;
+            }
+            let mut path = MaybeUninit::<[u8; PATH_MAX as usize + 1]>::uninit();
+            let ptr = path.as_mut_ptr().cast::<u8>();
+            for i in 0..source.len as usize {
+                // SAFETY: i is inside the initialized prefix of a live
+                // source. Check NUL before constructing the native path.
+                let byte = unsafe { source.data.add(i).read() };
+                if byte == 0 {
+                    return OPEN_BAD_PATH;
+                }
+                // SAFETY: i < len <= PATH_MAX, and stack path is exclusive.
+                unsafe { ptr.add(i).write_volatile(byte) };
+            }
+            // SAFETY: len <= PATH_MAX leaves exactly room for the terminator.
+            unsafe { ptr.add(source.len as usize).write_volatile(0) };
+            if self.next >= FILE_BIT {
+                return OPEN_LIMIT;
+            }
+            let Some(slot) = self.slots.iter_mut().find(|s| s.token == 0) else {
+                return OPEN_LIMIT;
+            };
+            // SAFETY: the copied initialized path prefix plus terminator
+            // remains live and private until open_regular returns.
+            let Some(fd) = (unsafe { open_regular(ptr) }) else {
+                return OPEN_HOST_ERROR;
+            };
+            let token = FILE_BIT | self.next;
+            *slot = FileSlot {
+                token,
+                fd: Some(fd),
+            };
+            self.next = self.next.wrapping_add(1); // <= FILE_BIT, never reused
+            token
+        }
+
+        fn close(&mut self, token: u64) -> i64 {
+            let Some(slot) = self.find(token) else {
+                return BAD_HANDLE;
+            };
+            let Some(fd) = slot.fd.take() else {
+                return IO_PROTOCOL;
+            };
+            // Publish the consumed state even when Linux reports an
+            // ordinary close error. Never retry a released descriptor.
+            slot.token = 0;
+            if fd.close() == 0 { 0 } else { IO_ERROR }
+        }
+    }
+
+    impl Buffer {
+        fn read_file(&mut self, fd: &OwnedFd, requested: u64) -> i64 {
+            if requested > self.capacity - self.len {
+                return FULL;
+            }
+            if requested == 0 {
+                return 0;
+            }
+            let result: i64;
+            // SAFETY: positive count fits the reserved spare suffix of
+            // this exclusive live mapping; fd is live, read-only and
+            // regular. Kernel writes at most requested bytes.
+            unsafe {
+                asm!("syscall",
+                    inlateout("rax") 0_i64 => result,
+                    in("rdi") fd.0,
+                    in("rsi") self.data.add(self.len as usize),
+                    in("rdx") requested,
+                    lateout("rcx") _,
+                    lateout("r11") _,
+                    options(nostack),
+                );
+            }
+            let actual = transfer_result(result, requested);
+            if actual > 0 {
+                self.len = self.len.wrapping_add(actual as u64); // <= capacity
+            }
+            actual
+        }
+    }
+
+    /// # Safety
+    /// Serialize every native runtime entry; preserve private mappings,
+    /// descriptor ownership, and trusted Linux procfs environment.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_file_open_readonly(path_buffer: u64) -> u64 {
+        // SAFETY: caller provides the shared runtime entry invariants.
+        unsafe {
+            with_state(|state| {
+                let Some(path) = state.find(path_buffer) else {
+                    return OPEN_BAD_BUFFER;
+                };
+                with_files(|files| files.open(path))
+            })
+        }
+    }
+
+    /// # Safety
+    /// Same runtime entry and ownership invariants as open.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_file_read_into(file: u64, buffer: u64, requested: u64) -> i64 {
+        // SAFETY: caller provides the shared runtime entry invariants.
+        unsafe {
+            with_files(|files| {
+                let Some(slot) = files.find(file) else {
+                    return BAD_HANDLE;
+                };
+                let Some(fd) = &slot.fd else {
+                    return IO_PROTOCOL;
+                };
+                with_state(|state| {
+                    let Some(target) = state.find(buffer) else {
+                        return BAD_READ_BUFFER;
+                    };
+                    target.read_file(fd, requested)
+                })
+            })
+        }
+    }
+
+    /// # Safety
+    /// Same runtime entry and ownership invariants as open.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_file_close(file: u64) -> i64 {
+        // SAFETY: caller provides the shared runtime entry invariants.
+        unsafe { with_files(|files| files.close(file)) }
+    }
+}
