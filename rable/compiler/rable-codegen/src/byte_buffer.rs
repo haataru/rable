@@ -1,6 +1,6 @@
 //! Closed, acyclic, single-owner byte-buffer CFG lowering.
 //! Structural checking alone is not public native admission.
-use super::{buffer_link, *};
+use super::{buffer_link, io_link, *};
 use cranelift_codegen::ir::{InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64};
 use cranelift_frontend::Variable;
 use rable_mir::ownership::byte_buffer::{self, BufferFunction, Exit, Op, Operand};
@@ -72,6 +72,17 @@ const READ: usize = 3;
 const LEN: usize = 5;
 const CAP: usize = 6;
 const RELEASE: usize = 7;
+const READ_STDIN: usize = 8;
+const WRITE_STDOUT: usize = 9;
+const FUNCTION_COUNT: usize = 10;
+
+fn runtime_function(id: usize) -> (&'static str, usize) {
+    if id < READ_STDIN {
+        buffer_link::FUNCTIONS[id]
+    } else {
+        io_link::IO_FUNCTIONS[id - READ_STDIN]
+    }
+}
 
 fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
     let mut set = BTreeSet::new();
@@ -83,7 +94,9 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::Len { .. } => &[LEN],
                 Op::At { .. } => &[READ],
                 Op::Drop { .. } => &[RELEASE],
-                Op::Empty { .. } | Op::Assign { .. } => &[],
+                Op::ReadStdinByte { .. } => &[READ_STDIN],
+                Op::WriteStdoutByte { .. } => &[WRITE_STDOUT],
+                Op::Empty { .. } | Op::Assign { .. } | Op::Eq { .. } => &[],
             });
         }
     }
@@ -93,7 +106,7 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
 struct Lower<'a, 'b> {
     b: FunctionBuilder<'a>,
     module: &'b mut ObjectModule,
-    functions: [Option<cranelift_module::FuncId>; 8],
+    functions: [Option<cranelift_module::FuncId>; FUNCTION_COUNT],
 }
 
 impl Lower<'_, '_> {
@@ -224,6 +237,33 @@ impl Lower<'_, '_> {
                 let v = self.value(value);
                 self.put(dest, v);
             }
+            Op::Eq { dest, left, right } => {
+                let left = self.value(left);
+                let right = self.value(right);
+                let equal = self.b.ins().icmp(IntCC::Equal, left, right);
+                self.put_bool(dest, equal);
+            }
+            Op::ReadStdinByte { byte, status } => {
+                let value = self.call(READ_STDIN, &[]);
+                let valid = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, value, 257);
+                self.require(valid);
+                let data = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, value, 255);
+                let zero = self.b.ins().iconst(I64, 0);
+                let initialized_byte = self.b.ins().select(data, value, zero);
+                let non_data_status = self.b.ins().iadd_imm(value, -255);
+                let status_value = self.b.ins().select(data, zero, non_data_status);
+                self.put(byte, initialized_byte);
+                self.put(status, status_value);
+            }
+            Op::WriteStdoutByte { byte, success } => {
+                let byte = self.value(byte);
+                let result = self.call(WRITE_STDOUT, &[byte]);
+                let ok = self.eq(result, 0);
+                let error = self.eq(result, -1);
+                let known = self.b.ins().bor(ok, error);
+                self.require(known);
+                self.put_bool(success, ok);
+            }
             Op::Empty { owner } => self.constant(owner, 0),
             Op::ReserveTo {
                 owner,
@@ -299,7 +339,7 @@ impl Lower<'_, '_> {
     }
 }
 
-fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool), String> {
+fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool, bool), String> {
     let order = order(f)?;
     let needed = imports(f, &order);
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -310,9 +350,9 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool), String> {
         ObjectBuilder::new(isa, "rable-byte-buffer", default_libcall_names())
             .map_err(|e| e.to_string())?,
     );
-    let mut functions = [None; 8];
+    let mut functions = [None; FUNCTION_COUNT];
     for &i in &needed {
-        let (name, nargs) = buffer_link::FUNCTIONS[i];
+        let (name, nargs) = runtime_function(i);
         let mut signature = ir::Signature::new(isa::CallConv::SystemV);
         signature.params = vec![ir::AbiParam::new(I64); nargs];
         signature.returns.push(ir::AbiParam::new(I64));
@@ -385,26 +425,24 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, bool), String> {
         return Err("byte-buffer frame exceeds native budget".into());
     }
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
-    let needs_runtime = !needed.is_empty();
+    let needs_runtime = needed.iter().any(|&i| i < READ_STDIN);
+    let needs_io = needed.iter().any(|&i| i >= READ_STDIN);
     let names = needed
         .into_iter()
-        .map(|i| buffer_link::FUNCTIONS[i].0)
+        .map(|i| runtime_function(i).0)
         .collect();
     buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
-    Ok((bytes, needs_runtime))
+    Ok((bytes, needs_runtime, needs_io))
 }
 
 pub(super) fn emit(
     verified: &rable_logic::VerifiedByteBuffer,
     output: &Path,
 ) -> Result<(), String> {
-    let (caller, needs_runtime) = object(verified.function())?;
-    if needs_runtime {
-        let runtime = buffer_link::compile_runtime()?;
-        link_parts(&caller, Some(&runtime), None, output)
-    } else {
-        link(&caller, output)
-    }
+    let (caller, needs_runtime, needs_io) = object(verified.function())?;
+    let runtime = needs_runtime.then(buffer_link::compile_runtime).transpose()?;
+    let io = needs_io.then(io_link::compile_runtime).transpose()?;
+    link_parts(&caller, runtime.as_deref(), io.as_deref(), output)
 }
 
 #[cfg(test)]
@@ -592,6 +630,81 @@ mod tests {
     }
 
     #[test]
+    fn admitted_io_cfg_has_exact_bytes_and_normal_error_results() {
+        use std::{io::Write, process::Stdio};
+        let f = BufferFunction {
+            locals: vec![LocalType::U8, LocalType::U8, LocalType::Bool],
+            params: vec![],
+            return_type: Some(LocalType::U8),
+            entry: 0,
+            blocks: vec![
+                Block { ops: vec![
+                    Op::Assign { dest: 0, value: Operand::U8(201) },
+                    Op::ReadStdinByte { byte: 0, status: 1 },
+                    Op::Eq { dest: 2, left: Operand::Local(1), right: Operand::U8(0) },
+                ], exit: Exit::Branch { condition: Operand::Local(2), then_block: 1, else_block: 2 } },
+                Block { ops: vec![Op::WriteStdoutByte { byte: Operand::Local(0), success: 2 }], exit: Exit::Branch { condition: Operand::Local(2), then_block: 3, else_block: 4 } },
+                Block { ops: vec![Op::Eq { dest: 2, left: Operand::Local(0), right: Operand::U8(0) }], exit: Exit::Branch { condition: Operand::Local(2), then_block: 5, else_block: 6 } },
+                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(0))) },
+                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(3))) },
+                Block { ops: vec![], exit: Exit::Return(Some(Operand::Local(1))) },
+                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(4))) },
+            ],
+        };
+        let allowed = [0, 1, 2, 3].map(|v| Some(Operand::U8(v)));
+        let verified = rable_logic::verify_byte_buffer(&f, &allowed).unwrap();
+        let (_, runtime, io) = object(&f).unwrap();
+        assert!(!runtime && io);
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("admitted-io");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        for byte in [0u8, 201, 255] {
+            let mut child = Command::new(&output).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&[byte, 17]).unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert_eq!(result.status.code(), Some(0));
+            assert_eq!(result.stdout, [byte]);
+        }
+        let eof = Command::new(&output).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(eof.status.code(), Some(1));
+        assert!(eof.stdout.is_empty());
+        let error = Command::new("bash").args(["-c", "exec \"$1\" 0<&-", "rable-io"]).arg(&output).output().unwrap();
+        assert_eq!(error.status.code(), Some(2));
+        assert!(error.stdout.is_empty());
+        let denied = Command::new("bash").args(["-c", "printf X | \"$1\" 1>&-", "rable-io"]).arg(&output).output().unwrap();
+        assert_eq!(denied.status.code(), Some(3));
+        assert!(denied.stdout.is_empty());
+    }
+
+    #[test]
+    fn admitted_mixed_cfg_links_both_runtime_objects() {
+        use std::process::Stdio;
+        let f = BufferFunction {
+            locals: vec![LocalType::Owner, LocalType::Bool, LocalType::U8],
+            params: vec![],
+            return_type: Some(LocalType::U8),
+            entry: 0,
+            blocks: vec![
+                Block { ops: vec![Op::Empty { owner: 0 }, Op::ReserveTo { owner: 0, capacity: Operand::U64(1), success: 1 }], exit: Exit::Branch { condition: Operand::Local(1), then_block: 1, else_block: 3 } },
+                Block { ops: vec![Op::Push { owner: 0, byte: Operand::U8(255), success: 1 }], exit: Exit::Branch { condition: Operand::Local(1), then_block: 2, else_block: 3 } },
+                Block { ops: vec![Op::At { owner: 0, index: Operand::U64(0), dest: 2 }, Op::WriteStdoutByte { byte: Operand::Local(2), success: 1 }, Op::Drop { owner: 0 }], exit: Exit::Branch { condition: Operand::Local(1), then_block: 4, else_block: 5 } },
+                Block { ops: vec![Op::Drop { owner: 0 }], exit: Exit::Return(Some(Operand::U8(1))) },
+                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(0))) },
+                Block { ops: vec![], exit: Exit::Return(Some(Operand::U8(2))) },
+            ],
+        };
+        let allowed = [0, 1, 2].map(|v| Some(Operand::U8(v)));
+        let verified = rable_logic::verify_byte_buffer(&f, &allowed).unwrap();
+        let (_, runtime, io) = object(&f).unwrap();
+        assert!(runtime && io);
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("mixed");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        let result = Command::new(&output).stdout(Stdio::piped()).output().unwrap();
+        assert_eq!(result.status.code(), Some(0));
+        assert_eq!(result.stdout, [255]);
+    }
+    #[test]
     fn scalar_closed_cfg_does_not_link_runtime() {
         let f = BufferFunction {
             locals: vec![],
@@ -603,8 +716,8 @@ mod tests {
                 exit: Exit::Return(Some(Operand::Bool(true))),
             }],
         };
-        let (_, runtime) = object(&f).unwrap();
-        assert!(!runtime);
+        let (_, runtime, io) = object(&f).unwrap();
+        assert!(!runtime && !io);
         let verified = rable_logic::verify_byte_buffer(&f, &[Some(Operand::Bool(true))]).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("scalar");

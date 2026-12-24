@@ -1,5 +1,6 @@
 //! Private execution of the fixed Linux byte-I/O ABI, independent of source.
 use super::*;
+#[cfg(test)]
 use cranelift_codegen::ir::{InstBuilder, condcodes::IntCC, types::I64};
 
 const IO_SOURCE: &str = include_str!("../../rable-runtime/native/linux-byte-io.rs");
@@ -10,6 +11,7 @@ pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
     buffer_link::compile_support_object(IO_SOURCE, &IO_FUNCTIONS.map(|(name, _)| name).into())
 }
 
+#[cfg(test)]
 fn fixture() -> Result<Vec<u8>, String> {
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?

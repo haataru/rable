@@ -1086,7 +1086,7 @@ mod tests;
 mod buffer_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod byte_buffer;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod io_link;
 
 /// Emit one independently admitted closed entry as a freestanding x86-64
