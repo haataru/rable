@@ -36,6 +36,7 @@ struct Load<'a> {
 }
 struct Image<'a> {
     entry: u64,
+    byte_profile: bool,
     code: Vec<Load<'a>>,
     readonly: Vec<Load<'a>>,
 }
@@ -111,6 +112,7 @@ impl<'a> Image<'a> {
         }
         Ok(Self {
             entry,
+            byte_profile: memory.is_some(),
             code,
             readonly,
         })
@@ -129,9 +131,15 @@ impl<'a> Image<'a> {
                     || i.has_lock_prefix()
                     || i.has_rep_prefix()
                     || i.has_repne_prefix()
-                    || i.segment_prefix() != R::None
+                    || (i.segment_prefix() != R::None
+                        && !(self.byte_profile
+                            && i.mnemonic() == M::Nop
+                            && i.segment_prefix() == R::CS))
                 {
-                    return err("unsupported instruction or prefix");
+                    return Err(format!(
+                        "unsupported instruction or prefix {:?} at {ip:#x}",
+                        i.mnemonic()
+                    ));
                 }
                 return Ok(i);
             }
@@ -409,6 +417,7 @@ impl Cpu<'_> {
             M::Jo | M::Seto | M::Cmovo => get(f.of)?,
             M::Jno | M::Setno | M::Cmovno => !get(f.of)?,
             M::Sets if self.memory.is_some() => get(f.sf)?,
+            M::Jns if self.memory.is_some() => !get(f.sf)?,
             _ => return err("unsupported condition"),
         })
     }
@@ -492,7 +501,8 @@ impl Cpu<'_> {
             | M::Jbe
             | M::Ja
             | M::Jo
-            | M::Jno => {
+            | M::Jno
+            | M::Jns => {
                 if self.conditional(m)? {
                     self.ip = Self::target(i)?;
                 }
@@ -630,16 +640,41 @@ impl Cpu<'_> {
                 };
                 self.write(i, 0, v)?;
             }
-            M::Inc if self.memory.is_some() => {
+            M::Bt
+                if self.memory.is_some()
+                    && i.op0_kind() == K::Register
+                    && matches!(Self::width(i, 0)?, 4 | 8)
+                    && matches!(i.op1_kind(), K::Register | K::Immediate8) =>
+            {
+                // Register-only bit test: index modulo operand width. The
+                // model claims only CF; all other arithmetic flags remain
+                // unspecified, conservatively avoiding unsupported flag use.
+                let bits = Self::width(i, 0)? * 8;
+                let value = self.read(i, 0)?;
+                let index = self.read(i, 1)? % (bits as u64);
+                self.flags = Flags {
+                    cf: Some(value & (1u64 << index) != 0),
+                    ..Default::default()
+                };
+            }
+            M::Inc | M::Dec if self.memory.is_some() => {
                 let w = Self::width(i, 0)?;
                 let mask = mask(w)?;
                 let sign = 1u64 << (w * 8 - 1);
                 let a = self.read(i, 0)? & mask;
-                let v = a.wrapping_add(1) & mask;
+                let v = if m == M::Inc {
+                    a.wrapping_add(1)
+                } else {
+                    a.wrapping_sub(1)
+                } & mask;
                 self.flags.zf = Some(v == 0);
                 self.flags.sf = Some(v & sign != 0);
-                self.flags.of = Some(a == sign - 1);
-                // INC does not modify CF.
+                self.flags.of = Some(if m == M::Inc {
+                    a == sign - 1
+                } else {
+                    a == sign
+                });
+                // INC and DEC do not modify CF.
                 self.write(i, 0, v)?;
             }
             M::Xorps

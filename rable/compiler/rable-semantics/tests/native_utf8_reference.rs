@@ -78,23 +78,25 @@ fn native_utf8_basic_boundaries_against_reference() {
     // case set separately. The actual native harness covers every case.
     let dir = Scratch::new();
     let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rable-runtime/native");
-    let mut table = String::new();
-    for bytes in &cases {
-        let mut data = [0u8; 4];
-        data[..bytes.len()].copy_from_slice(bytes);
-        writeln!(
-            table,
-            "{{ {}, {}, {{ {},{},{},{} }} }},",
-            bytes.len(),
-            u8::from(expected(bytes)),
-            data[0],
-            data[1],
-            data[2],
-            data[3]
-        )
-        .unwrap();
+    fn table(cases: &[Vec<u8>]) -> String {
+        let mut table = String::new();
+        for bytes in cases {
+            let mut data = [0u8; 4];
+            data[..bytes.len()].copy_from_slice(bytes);
+            writeln!(
+                table,
+                "{{ {}, {}, {{ {},{},{},{} }} }},",
+                bytes.len(),
+                u8::from(expected(bytes)),
+                data[0],
+                data[1],
+                data[2],
+                data[3]
+            )
+            .unwrap();
+        }
+        table
     }
-    std::fs::write(dir.0.join("cases.inc"), table).unwrap();
     std::fs::write(
         dir.0.join("driver.c"),
         r#"
@@ -106,17 +108,17 @@ static const struct sample cases[]={
 };
 int test_buffer(void) {
     for (unsigned long j=0;j<sizeof cases/sizeof *cases;++j) {
-        struct sample c=cases[j];
-        long id=rable_buffer_new(c.len+17);
+        const struct sample *c=&cases[j];
+        long id=rable_buffer_new(c->len+17);
         if(id<=0) return 1;
-        for(unsigned long i=0;i<c.len;++i)
-            if(rable_buffer_push((unsigned long)id,c.data[i])!=0) return 2;
-        if(rable_buffer_utf8_valid((unsigned long)id)!=c.valid) return 3;
-        if(rable_buffer_len((unsigned long)id)!=(long)c.len) return 4;
-        if(rable_buffer_cap((unsigned long)id)!=(long)c.len+17) return 5;
-        for(unsigned long i=0;i<c.len;++i)
-            if(rable_buffer_read((unsigned long)id,i)!=c.data[i]) return 6;
-        if(rable_buffer_read((unsigned long)id,c.len)!=RB_UNINITIALIZED) return 7;
+        for(unsigned long i=0;i<c->len;++i)
+            if(rable_buffer_push((unsigned long)id,c->data[i])!=0) return 2;
+        if(rable_buffer_utf8_valid((unsigned long)id)!=c->valid) return 3;
+        if(rable_buffer_len((unsigned long)id)!=(long)c->len) return 4;
+        if(rable_buffer_cap((unsigned long)id)!=(long)c->len+17) return 5;
+        for(unsigned long i=0;i<c->len;++i)
+            if(rable_buffer_read((unsigned long)id,i)!=c->data[i]) return 6;
+        if(rable_buffer_read((unsigned long)id,c->len)!=RB_UNINITIALIZED) return 7;
         if(rable_buffer_release((unsigned long)id)!=0) return 8;
     }
     return 0;
@@ -160,40 +162,52 @@ int test_buffer(void) {
         ],
         &dir.0,
     );
-    command(
-        "cc",
-        &[
-            "-std=c11",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-ffreestanding",
-            "-fno-builtin",
-            "-fno-stack-protector",
-            "-fno-pie",
-            "-I",
-            native.to_str().unwrap(),
-            "-c",
-            "driver.c",
-            "-o",
-            "driver.o",
-        ],
-        &dir.0,
-    );
-    command(
-        "ld",
-        &[
-            "-static",
-            "-o",
-            "utf8_native",
-            "start.o",
-            "driver.o",
-            "runtime.o",
-        ],
-        &dir.0,
-    );
-    command("./utf8_native", &[], &dir.0);
+    for shard in cases.chunks(400) {
+        std::fs::write(dir.0.join("cases.inc"), table(shard)).unwrap();
+        command(
+            "cc",
+            &[
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-fno-stack-protector",
+                "-fno-pie",
+                "-I",
+                native.to_str().unwrap(),
+                "-c",
+                "driver.c",
+                "-o",
+                "driver.o",
+            ],
+            &dir.0,
+        );
+        command(
+            "ld",
+            &[
+                "-static",
+                "-o",
+                "utf8_native",
+                "start.o",
+                "driver.o",
+                "runtime.o",
+            ],
+            &dir.0,
+        );
+        command("./utf8_native", &[], &dir.0);
+        let elf = std::fs::read(dir.0.join("utf8_native")).unwrap();
+        let decoded =
+            rable_x86_model::model_linux_byte_buffer_elf(&elf, 5_000_000, 1024 * 1024).unwrap();
+        assert_eq!(decoded.exit_arg, 0);
+        println!(
+            "{} decoded native UTF-8 cases; {} instructions",
+            shard.len(),
+            decoded.instructions
+        );
+    }
     println!(
         "{} native UTF-8 boundary cases matched the reference",
         cases.len()

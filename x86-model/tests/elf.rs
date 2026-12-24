@@ -615,3 +615,115 @@ fn stdio_profile_never_reports_exit_on_exhausted_fuel() {
             .contains("budget exhausted")
     );
 }
+
+#[test]
+fn byte_profile_dec_preserves_carry_and_reports_signed_overflow() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    let mut trace = vec![
+        0x31, 0xc0, 0x83, 0xf8, 1, // xor eax,eax; cmp eax,1 -> CF=1
+        0xff, 0xc8, 0x19, 0xff,
+    ]; // dec eax; sbb edi,edi -> 0xffffffff
+    trace.extend([0xb8, 60, 0, 0, 0, 0x0f, 0x05]);
+    let image = elf(&trace);
+    assert!(model_linux_elf(&image, 64).is_err());
+    assert_eq!(
+        model_linux_byte_buffer_elf(&image, 64, 0).unwrap().exit_arg,
+        u32::MAX as u64
+    );
+    let image = elf(&[
+        0xb8, 0, 0, 0, 0x80, // mov eax,i32::MIN
+        0xff, 0xc8, // dec eax -> i32::MAX with OF
+        0x40, 0x0f, 0x90, 0xc7, // seto dil
+        0x40, 0x0f, 0xb6, 0xff, // movzx edi,dil
+        0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ]);
+    assert_eq!(
+        model_linux_byte_buffer_elf(&image, 64, 0).unwrap().exit_arg,
+        1
+    );
+}
+
+#[test]
+fn byte_profile_jns_reads_only_known_sign_flag() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    fn trace(value: u32) -> Vec<u8> {
+        let mut code = vec![0xb8];
+        code.extend(value.to_le_bytes());
+        code.extend([
+            0x85, 0xc0, // test eax,eax
+            0x79, 7, // jns positive: skip mov edi,1; jmp
+            0xbf, 1, 0, 0, 0, 0xeb, 5, 0xbf, 2, 0, 0, 0, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+        ]);
+        elf(&code)
+    }
+    assert_eq!(
+        model_linux_byte_buffer_elf(&trace(0), 64, 0)
+            .unwrap()
+            .exit_arg,
+        2
+    );
+    assert_eq!(
+        model_linux_byte_buffer_elf(&trace(0x80000000), 64, 0)
+            .unwrap()
+            .exit_arg,
+        1
+    );
+    assert!(
+        model_linux_byte_buffer_elf(&elf(&[0x79, 0]), 64, 0)
+            .unwrap_err()
+            .contains("unspecified condition")
+    );
+}
+
+#[test]
+fn byte_profile_bt_register_index_wraps_at_operand_width() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    fn trace(index: u32) -> Vec<u8> {
+        let mut code = vec![0xb8, 0, 0, 0, 0x80, 0xb9]; // eax=1<<31; mov ecx,index
+        code.extend(index.to_le_bytes());
+        code.extend([
+            0x0f, 0xa3, 0xc8, // bt eax,ecx
+            0x40, 0x0f, 0x92, 0xc7, // setb dil
+            0x40, 0x0f, 0xb6, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+        ]);
+        elf(&code)
+    }
+    assert_eq!(
+        model_linux_byte_buffer_elf(&trace(63), 64, 0)
+            .unwrap()
+            .exit_arg,
+        1
+    );
+    assert_eq!(
+        model_linux_byte_buffer_elf(&trace(32), 64, 0)
+            .unwrap()
+            .exit_arg,
+        0
+    );
+    assert!(model_linux_elf(&trace(31), 64).is_err());
+    // Memory bit-test addressing is deliberately not in the profile.
+    assert!(
+        model_linux_byte_buffer_elf(&elf(&[0x0f, 0xa3, 0x0c, 0x24]), 64, 0)
+            .unwrap_err()
+            .contains("unsupported x86 instruction")
+    );
+}
+
+#[test]
+fn byte_profile_accepts_cs_prefixed_alignment_nop_only() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    let image = elf(&[
+        0x2e, 0x0f, 0x1f, 0x00, // cs nop [rax], no memory/register read
+        0xbf, 42, 0, 0, 0, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ]);
+    assert!(model_linux_elf(&image, 64).is_err());
+    assert_eq!(
+        model_linux_byte_buffer_elf(&image, 64, 0).unwrap().exit_arg,
+        42
+    );
+    assert!(
+        model_linux_byte_buffer_elf(&elf(&[0x2e, 0x8b, 0x00]), 64, 0)
+            .unwrap_err()
+            .contains("unsupported instruction or prefix")
+    );
+}
