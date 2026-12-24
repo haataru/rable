@@ -83,6 +83,8 @@ fn utf8_checks_only_initialized_bytes_and_exact_predicate() {
         let f = one(seq, expected, 16);
         let proof = verify_byte_buffer(&f, ALLOWED).unwrap();
         assert_eq!(proof.normal_paths(), 2);
+        let reference = rable_semantics::byte_buffer_cfg::explore_closed(&f, 65_536).unwrap();
+        proof.check_reference_observations(&reference).unwrap();
         // Falsifying the expected predicate must reject the successful
         // allocation path, even though its denied sibling is valid.
         let wrong = one(seq, !expected, 16);
@@ -193,6 +195,8 @@ fn validating_four_owners_does_not_change_anyones_prefix() {
     let allowed = [Some(V::U8(0))];
     let proof = verify_byte_buffer_multi(&f, &allowed).unwrap();
     assert_eq!(proof.normal_paths(), 16);
+    let reference = rable_semantics::byte_buffer_cfg::explore_closed_multi(&f, 65_536).unwrap();
+    proof.check_reference_observations(&reference).unwrap();
     let mut wrong = f;
     wrong.blocks[6].ops[1] = Op::Eq {
         dest: 8,
