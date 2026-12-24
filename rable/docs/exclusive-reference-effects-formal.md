@@ -12,7 +12,7 @@ an explicit premise, not a result inferred by Lean from compiler code.
 
 ## Reproduce the independent model
 
-From the repository root with the pinned official Lean 4.19.0 distribution:
+From the `rable/` Cargo workspace with the pinned official Lean 4.19.0 distribution:
 
 ```sh
 ../src/formal/lean/check-exclusive-ref-effects.sh --lean-only

@@ -8,7 +8,7 @@ ownership implementation.
 
 ## Reproduce
 
-From the repository root with the pinned official Lean 4.19.0 distribution:
+From the `rable/` Cargo workspace with the pinned official Lean 4.19.0 distribution:
 
 ```sh
 cargo build --locked -p rable-cli

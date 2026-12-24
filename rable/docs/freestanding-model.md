@@ -12,7 +12,7 @@ or kernel safety model.
 
 ## Reproduce the hosted comparison
 
-From the repository root, on x86-64 Linux, with the documented compiler
+From the `rable/` Cargo workspace, on x86-64 Linux, with the documented compiler
 dependencies and GNU binutils:
 
 ```sh

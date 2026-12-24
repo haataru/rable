@@ -9,7 +9,7 @@ The model does not read or translate Rable source or MIR.
 ## Reproduce
 
 Use the official Lean 4.19.0 binary pinned by `../src/formal/lean/lean-toolchain`.
-From the integrated Rable repository root:
+From the `rable/` Cargo workspace:
 
 ```sh
 cargo build --locked -p rable-cli
