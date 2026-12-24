@@ -68,7 +68,8 @@ then statically links a dedicated C test harness (not part of any Rable
 executable). It exercises empty and nonempty copies, growth and spare
 capacity, exact copied and untouched bytes, source initialized bounds,
 unsigned extremes, same/stale handles, the maximum-capacity limit and
-full cleanup. A second native ELF runs under Linux RLIMIT_AS 512 KiB:
+full cleanup. A second native ELF runs under Linux RLIMIT_AS 512 KiB, applied by util-linux
+prlimit immediately before exec (not to a running shell):
 a 200 KiB initialized source and tiny destination fit, but the append's
 replacement mapping fails; a reserve also fails. Every byte of the
 source is checked along with the unchanged destination, followed by a

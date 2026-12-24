@@ -15,7 +15,7 @@ status=0
 "$tmp/program" || status=$?
 [[ $status == 42 ]]
 denied=0
-(ulimit -v 512; "$tmp/program") || denied=$?
+prlimit --as=524288:524288 -- "$tmp/program" || denied=$?
 [[ $denied == 0 ]]
 status=0
 "$driver" run "$source" || status=$?
@@ -43,7 +43,7 @@ status=0
 "$tmp/loop" || status=$?
 [[ $status == 42 ]]
 denied=0
-(ulimit -v 512; "$tmp/loop") || denied=$?
+prlimit --as=524288:524288 -- "$tmp/loop" || denied=$?
 [[ $denied == 0 ]]
 "$driver" validate "$loop"
 echo 'PASS actual allocation and denial, proof rejection, atomic artifact and decoded model'

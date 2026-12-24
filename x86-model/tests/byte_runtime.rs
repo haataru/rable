@@ -120,7 +120,7 @@ fn actual_byte_buffer_runtime() {
         if mode == "regular" {
             command("./regular", &[], dir);
         } else {
-            command("bash", &["-c", "ulimit -v 512; exec ./denied"], dir);
+            command("prlimit", &["--as=524288:524288", "--", "./denied"], dir);
         }
     }
 }

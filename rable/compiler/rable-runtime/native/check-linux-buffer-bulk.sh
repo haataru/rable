@@ -29,5 +29,5 @@ for mode in regular denied; do
     fi
 done
 "$tmp/regular"
-(ulimit -v 512; "$tmp/denied")
+prlimit --as=524288:524288 -- "$tmp/denied"
 echo 'native bulk buffer: reserve, append, exact bytes and real allocation denial passed'

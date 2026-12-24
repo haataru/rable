@@ -256,10 +256,10 @@ fn private_buffer_elf_observes_normal_and_denied_growth() {
         assert!(elf.dynamic_symbols().next().is_none());
         assert!(elf.section_by_name(".interp").is_none());
         let status = if denied {
-            // Fixed shell command; the private temporary executable is a
-            // positional argument, never interpolated into shell source.
-            Command::new("bash")
-                .args(["-c", "ulimit -v 512 && exec \"$1\"", "rable-buffer-test"])
+            // Limit the static target, not a shell that is already using
+            // more virtual memory than the requested 512 KiB.
+            Command::new("prlimit")
+                .args(["--as=524288:524288", "--"])
                 .arg(&image)
                 .status()
                 .unwrap()

@@ -29,5 +29,5 @@ for mode in regular denied; do
 done
 
 "$tmp/regular"
-(ulimit -v 512; "$tmp/denied")
+prlimit --as=524288:524288 -- "$tmp/denied"
 echo 'native byte-buffer ABI: regular and real allocation-denial traces passed'

@@ -538,8 +538,8 @@ mod tests {
         .unwrap();
         emit_byte_buffer_elf(&verified, &output).unwrap();
         assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
-        let denied = Command::new("bash")
-            .args(["-c", "ulimit -v 512 && exec \"$1\"", "rable-buffer-cfg"])
+        let denied = Command::new("prlimit")
+            .args(["--as=524288:524288", "--"])
             .arg(&output)
             .status()
             .unwrap();

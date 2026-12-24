@@ -78,7 +78,8 @@ have no unresolved symbols. An isolated freestanding test harness then
 links a static ELF (no dynamic interpreter) and checks zero capacity,
 allocation, growth, bytes, bounds, slot exhaustion, release and independent
 allocations. A second static ELF runs under a 512 KiB Linux address-space
-limit, inducing actual kernel allocation denial even though the logical
+limit (using util-linux prlimit before exec, without constraining a running
+shell), inducing actual kernel allocation denial even though the logical
 capacity request is allowed. It checks unchanged state and subsequent
 small allocations. The C harness is not part of the runtime object or any
 Rable output.
