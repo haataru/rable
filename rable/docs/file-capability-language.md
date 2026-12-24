@@ -1,6 +1,6 @@
 # Typed read-only File capability
 
-Status: the closed, acyclic, one-file/one-byte-read profile is implemented in source lowering, proof, independent reference and native code generation. Decoded machine validation is not yet admitted. See [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md). This is not a general filesystem library, raw fd API, or sandbox. The bounded cyclic validator below remains a design.
+Status: the closed, acyclic, one-file/one-byte-read profile is implemented in source lowering, proof, independent reference and native code generation. Decoded validation compares isolated abstract policies without opening host files. See [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md). This is not a general filesystem library, raw fd API, or sandbox. The bounded cyclic validator below has a checked typed graph and symbolic proof, but is not yet executable.
 The [file validator](file-validator-profile.md) is the intended first
 application. Its reference oracle does not establish compiler correctness.
 
@@ -348,4 +348,4 @@ establish any File proof obligation or native behavior. The cyclic
 validator remains design-only.
 
 
-The executable [marker example](../examples/readonly-file/) demonstrates the admitted erify, uild, and un profile. Verification compares exact correlated ordinary host-response observations with an independent reference model. Native acceptance tests use private scratch files. alidate remains fail-closed until decoded machine file semantics are implemented; no general backend theorem is claimed.
+The executable [marker example](../examples/readonly-file/) demonstrates the admitted erify, uild, and un profile. Verification compares exact correlated ordinary host-response observations with an independent reference model. Native acceptance tests use private scratch files. `validate` compares decoded ordinary host observations over bounded abstract policies; no native execution is performed by that command and no general backend theorem is claimed.

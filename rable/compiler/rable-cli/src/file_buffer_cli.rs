@@ -170,6 +170,166 @@ fn run(proof: &VerifiedFileBuffer) -> Result<u8, String> {
     );
     Ok(code)
 }
+/// Compare observations at the boundary the independent machine model exposes.
+/// Raw-invalid paths have no kernel-facing open event, so that distinction
+/// remains in the source proof rather than being fabricated in the model.
+fn matches_decoded(
+    row: &rable_logic::ProofFileNormalObservation,
+    obs: &rable_semantics::ElfFileObservation,
+) -> bool {
+    use rable_logic::{ProofFileOpenOutcome as O, ProofFileReadOutcome as R, ProofValue};
+    use rable_semantics::{FileClosePolicy, FileOpenOutcome, FileReadPolicy};
+    let bits = match row.return_value {
+        ProofValue::Unit => 0,
+        ProofValue::U8(v) => u64::from(v),
+        ProofValue::U64(v) => v,
+        ProofValue::Bool(v) => u64::from(v),
+    };
+    if bits != obs.elf.exit_arg || bits as u8 != obs.elf.exit {
+        return false;
+    }
+    let open = match (&row.open, &obs.open) {
+        (None, None) => true,
+        (Some(a), None) => a.outcome == O::Error(3),
+        (Some(a), Some(b)) => {
+            a.path == b.path
+                && matches!(
+                    (a.outcome, b.outcome),
+                    (O::Opened, FileOpenOutcome::Opened)
+                        | (O::Error(1), FileOpenOutcome::Denied(_))
+                )
+        }
+        _ => false,
+    };
+    let read = match (&row.read, &obs.read) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let response = match a.outcome {
+                R::Data(v) => FileReadPolicy::Data(v),
+                R::Eof => FileReadPolicy::Eof,
+                R::Error => FileReadPolicy::Error,
+            };
+            let actual = u64::from(matches!(a.outcome, R::Data(_)));
+            let offset = (a.prefix_after.len() as u64).checked_sub(actual);
+            a.requested == b.requested
+                && actual == b.actual
+                && offset == Some(b.offset)
+                && response == b.response
+                && a.prefix_after == b.prefix_after
+        }
+        _ => false,
+    };
+    let close = row.close.map(|ok| {
+        if ok {
+            FileClosePolicy::Closed
+        } else {
+            FileClosePolicy::Error
+        }
+    }) == obs.close;
+    open && read && close
+}
+
+/// Deterministic isolated policies are not a full native-equivalence theorem.
+/// No caller-named file is opened, read or modified by this command.
+fn validate(proof: &VerifiedFileBuffer) -> Result<u8, String> {
+    use rable_logic::ProofFileOpenOutcome;
+    use rable_semantics::{
+        FileClosePolicy, FileOpenPolicy, FilePolicy, FileReadPolicy, OpenFailure,
+        model_linux_file_elf,
+    };
+    use std::collections::BTreeSet;
+    let rows = proof.observed_normal_observations();
+    let paths: BTreeSet<_> = rows
+        .iter()
+        .filter_map(|row| row.open.as_ref())
+        .filter(|open| {
+            matches!(
+                open.outcome,
+                ProofFileOpenOutcome::Opened | ProofFileOpenOutcome::Error(1)
+            )
+        })
+        .map(|open| open.path.as_slice())
+        .collect();
+    if paths.len() > 1 {
+        return Err("decoded file validation for multiple possible host pathnames is inconclusive; no host file was opened".into());
+    }
+    let path = paths.first().copied().unwrap_or(&[]);
+    let tmp = tempfile::tempdir().map_err(|e| format!("temporary directory: {e}"))?;
+    let exe = tmp.path().join("program");
+    rable_codegen::emit_file_buffer_elf(proof, &exe).map_err(|e| format!("codegen: {e}"))?;
+    let binary = fs::read(&exe).map_err(|e| format!("reading emitted ELF: {e}"))?;
+    let mut matched = BTreeSet::new();
+    let mut count = 0usize;
+    let mut instructions = 0u64;
+    let mut observe = |policy: FilePolicy<'_>| -> Result<(), String> {
+        let obs = model_linux_file_elf(&binary, 5_000_000, policy)
+            .map_err(|e| format!("decoded file validation inconclusive: {e}"))?;
+        let mut found = false;
+        for (index, row) in rows.iter().enumerate() {
+            if matches_decoded(row, &obs) {
+                matched.insert(index);
+                found = true;
+            }
+        }
+        if !found {
+            return Err(format!(
+                "decoded file observation not in proof/reference relation: {obs:?}"
+            ));
+        }
+        count += 1;
+        instructions = instructions
+            .checked_add(obs.elf.instructions)
+            .ok_or("decoded instruction count overflow")?;
+        Ok(())
+    };
+    for limit in [0, 1_048_576] {
+        let base = FilePolicy {
+            path,
+            open: FileOpenPolicy::Opened,
+            read: None,
+            close: FileClosePolicy::Closed,
+            allow_mmap_at_most: limit,
+        };
+        if paths.is_empty() {
+            observe(base)?;
+            continue;
+        }
+        for stage in OpenFailure::ALL {
+            observe(FilePolicy {
+                open: FileOpenPolicy::Deny(stage),
+                ..base
+            })?;
+        }
+        if rows.iter().any(|r| r.read.is_some()) {
+            for read in (0..=u8::MAX)
+                .map(FileReadPolicy::Data)
+                .chain([FileReadPolicy::Eof, FileReadPolicy::Error])
+            {
+                for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
+                    observe(FilePolicy {
+                        read: Some(read),
+                        close,
+                        ..base
+                    })?;
+                }
+            }
+        } else {
+            for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
+                observe(FilePolicy { close, ..base })?;
+            }
+        }
+    }
+    println!(
+        "Decoded {count} isolated file policies ({instructions} instructions); {}/{} proof/reference rows match the exposed machine observations.",
+        matched.len(),
+        rows.len()
+    );
+    println!(
+        "Two deterministic allocation limits only; no host files were opened, native process execution or general equivalence claimed. Raw-invalid pathname rejection is observed as no kernel open, and source-local identity is not a machine observation."
+    );
+    Ok(0)
+}
+
 pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
     if !matches!(
         &i.action,
@@ -214,10 +374,7 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
                 Ok(0)
             }
             Action::Run => run(&proof),
-            Action::Validate => Err(
-                "decoded machine file validation is not yet supported; no host file was opened"
-                    .into(),
-            ),
+            Action::Validate => validate(&proof),
             _ => unreachable!("action checked before route selection"),
         }
     })())

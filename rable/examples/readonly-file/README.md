@@ -54,9 +54,7 @@ close count independently of process teardown. Those requirements
 belong to the proof/reference lifecycle relation and separate private
 runtime tests; ordinary host read and close errors remain modeled
 outcomes and are not manufactured by accessing external devices or user
-paths. The initial independent decoded-machine validator does not yet
-admit File syscalls; the harness checks that this path fails closed,
-rather than claiming decoded equivalence or silently running user input.
+paths. The independent decoded-machine validator checks isolated abstract policies without opening the fixture pathname. It reports policy coverage, not an unrestricted backend equivalence theorem.
 
 Sixteen near-miss source forms exercise stale/moved File, missing close,
 wrong resource type/borrow, closed path, invalid and aliased request,

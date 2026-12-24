@@ -11,13 +11,13 @@ pub mod stream_loop_reference;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
 pub use rable_x86_model::{
+    BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
+    model_linux_bulk_stream_elf,
+};
+pub use rable_x86_model::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
     FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
     model_linux_file_elf,
-};
-pub use rable_x86_model::{
-    BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
-    model_linux_bulk_stream_elf,
 };
 pub use rable_x86_model::{
     ElfObservation, ElfStdioObservation, ElfStreamObservation, Stdin, StdioPolicy, Stdout,

@@ -577,7 +577,7 @@ fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
         f.name == "main"
             && f.verified
             && !f.total
-            && f.generics.is_empty()
+            && !f.is_generic()
             && f.params.is_empty()
             && f.ret == Type::U8
             && f.decreases.is_none()

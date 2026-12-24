@@ -66,17 +66,14 @@ PY
     fi
 done
 
-# Until the independent machine model admits native file syscalls, validation
-# must fail closed instead of running this source against a caller's files.
-# Check the boundary only in an empty scratch working directory.
+# Decoded validation supplies an isolated abstract host policy. The actual
+# caller pathname is not accessed, and native observations below use scratch.
 source_abs="$(realpath "$source")"
 mkdir "$tmp/validate-cwd"
-if (cd "$tmp/validate-cwd" && "$driver" validate "$source_abs") > "$tmp/validate.log" 2>&1; then
-    echo "unexpected decoded file validation success" >&2
-    exit 1
-fi
-grep -Eiq 'file|unsupported|decoded' "$tmp/validate.log"
-echo "NOTE independent decoded File execution is not admitted."
+(cd "$tmp/validate-cwd" && "$driver" validate "$source_abs") > "$tmp/validate.log" 2>&1
+cat "$tmp/validate.log"
+grep -Fq 'no host files were opened' "$tmp/validate.log"
+[[ -z $(ls -A "$tmp/validate-cwd") ]]
 python3 examples/readonly-file/observe.py "$tmp"
 
 count=0
