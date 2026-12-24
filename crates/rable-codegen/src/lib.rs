@@ -9,7 +9,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use rable_logic::VerifiedProgram;
-use rable_mir::{ExprKind, Function, Place, Program, Statement, Ty};
+use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -58,8 +58,11 @@ fn entry(program: &Program) -> Result<&Function, String> {
     Ok(main)
 }
 
-fn call_scalar(t: &Ty) -> bool {
+fn field_scalar(t: &Ty) -> bool {
     t.is_integer() || *t == Ty::Bool
+}
+fn call_scalar(t: &Ty) -> bool {
+    field_scalar(t) || matches!(t, Ty::Enum { .. })
 }
 
 const MAX_ABI_WORDS: usize = 32;
@@ -81,18 +84,36 @@ fn record_fields(ty: &Ty) -> Result<&[(String, Ty)], String> {
     }
     let mut seen = BTreeSet::new();
     for (field, ty) in fields {
-        if !identifier(field) || !seen.insert(field) || !call_scalar(ty) {
+        if !identifier(field) || !seen.insert(field) || !field_scalar(ty) {
             return Err("native record fields must be distinct named integers or bool".into());
         }
     }
     Ok(fields)
 }
 
+fn enum_variants(ty: &Ty) -> Result<&[String], String> {
+    let Ty::Enum { name, variants } = ty else {
+        return Err("native enum type expected".into());
+    };
+    if !identifier(name) || variants.is_empty() || variants.len() > 16 {
+        return Err("unsupported native enum name or variant count (1..=16)".into());
+    }
+    let mut seen = BTreeSet::new();
+    if variants.iter().any(|v| !identifier(v) || !seen.insert(v)) {
+        return Err("native enum variants must be distinct valid identifiers".into());
+    }
+    Ok(variants)
+}
+
 /// Source-level argument shape, not a pointer ABI.
 fn argument_words(t: &Ty) -> Result<usize, String> {
     match t {
-        t if call_scalar(t) => Ok(1),
-        Ty::Array(element, len) if call_scalar(element) && *len <= 16 => Ok(*len),
+        t if field_scalar(t) => Ok(1),
+        Ty::Enum { .. } => {
+            enum_variants(t)?;
+            Ok(1)
+        }
+        Ty::Array(element, len) if field_scalar(element) && *len <= 16 => Ok(*len),
         Ty::Record { .. } => Ok(record_fields(t)?.len()),
         _ => Err("unsupported native argument type or array length (maximum 16)".into()),
     }
@@ -102,7 +123,11 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
 /// caller-owned result pointer, including Some(0) for an empty array.
 fn aggregate_result_words(t: &Ty) -> Result<Option<usize>, String> {
     match t {
-        t if call_scalar(t) || *t == Ty::Unit => Ok(None),
+        t if call_scalar(t) => {
+            argument_words(t)?;
+            Ok(None)
+        }
+        Ty::Unit => Ok(None),
         Ty::Array(..) | Ty::Record { .. } => argument_words(t).map(Some),
         _ => Err("unsupported native result type".into()),
     }
@@ -121,6 +146,126 @@ fn signature_words(f: &Function) -> Result<usize, String> {
             .ok_or("native signature exceeds 32 flattened ABI words")?;
     }
     Ok(total)
+}
+
+/// MIR annotates every typed occurrence with its nominal layout, including
+/// constructor-only expressions. Reject inconsistent layouts even if a type
+/// only occurs in an untaken branch or a contract.
+fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Result<(), String> {
+    let mut layouts: BTreeMap<&'p str, &'p Ty> = BTreeMap::new();
+    let mut budget = 4_000_000usize;
+    fn register<'a>(
+        ty: &'a Ty,
+        names: &BTreeMap<&str, usize>,
+        layouts: &mut BTreeMap<&'a str, &'a Ty>,
+    ) -> Result<(), String> {
+        let name = match ty {
+            Ty::Record { name, .. } => {
+                record_fields(ty)?;
+                name
+            }
+            Ty::Enum { name, .. } => {
+                enum_variants(ty)?;
+                name
+            }
+            Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
+                let mut inner = inner.as_ref();
+                loop {
+                    match inner {
+                        Ty::Enum { .. } => {
+                            return Err(
+                                "native enum cannot be nested in an array or reference".into()
+                            );
+                        }
+                        Ty::Array(t, _) | Ty::Ref { inner: t, .. } => inner = t,
+                        _ => break,
+                    }
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        if names.contains_key(name.as_str())
+            || layouts.get(name.as_str()).is_some_and(|old| *old != ty)
+        {
+            return Err("conflicting nominal native type declaration".into());
+        }
+        layouts.insert(name, ty);
+        Ok(())
+    }
+    for f in &p.functions {
+        for ty in f
+            .locals
+            .iter()
+            .map(|l| &l.ty)
+            .chain(std::iter::once(&f.ret))
+        {
+            register(ty, names, &mut layouts)?;
+        }
+        let mut roots = Vec::<&Expr>::new();
+        roots.extend(&f.requires);
+        roots.extend(&f.ensures);
+        for b in &f.blocks {
+            roots.extend(&b.invariants);
+            roots.extend(&b.decreases);
+            for stmt in &b.statements {
+                match stmt {
+                    Statement::Call { args, .. } => roots.extend(args),
+                    Statement::Assign { place, value } => {
+                        if let Place::Index { index, .. } = place {
+                            roots.push(index);
+                        }
+                        roots.push(value);
+                    }
+                    Statement::Check { predicate, .. } => roots.push(predicate),
+                }
+            }
+            match &b.terminator {
+                Terminator::Branch { condition, .. } => roots.push(condition),
+                Terminator::Return(e) => roots.push(e),
+                _ => {}
+            }
+        }
+        while let Some(e) = roots.pop() {
+            budget = budget
+                .checked_sub(1)
+                .ok_or("native nominal validation expression budget")?;
+            register(&e.ty, names, &mut layouts)?;
+            match &e.kind {
+                ExprKind::EnumVariant(tag) => {
+                    if *tag >= enum_variants(&e.ty)?.len() {
+                        return Err("native enum variant index outside declaration".into());
+                    }
+                }
+                ExprKind::Int(_) if matches!(e.ty, Ty::Enum { .. }) => {
+                    return Err("native enum cannot be constructed from an integer".into());
+                }
+                ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+                    roots.push(a);
+                    roots.push(b);
+                }
+                ExprKind::Unary(_, x)
+                | ExprKind::Cast(x)
+                | ExprKind::Field(x, _)
+                | ExprKind::Len(x)
+                | ExprKind::Deref(x) => roots.push(x),
+                ExprKind::Record(xs) | ExprKind::Array(xs) => roots.extend(xs),
+                ExprKind::Quantifier {
+                    lower, upper, body, ..
+                } => {
+                    roots.push(lower);
+                    roots.push(upper);
+                    roots.push(body);
+                }
+                ExprKind::Fits { ty, value } => {
+                    register(ty, names, &mut layouts)?;
+                    roots.push(value);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 struct Graph {
@@ -142,25 +287,7 @@ fn graph(p: &Program) -> Result<Graph, String> {
     if names.len() != p.functions.len() {
         return Err("duplicate native function".into());
     }
-    let mut layouts: BTreeMap<&str, &[(String, Ty)]> = BTreeMap::new();
-    for f in &p.functions {
-        for ty in f
-            .locals
-            .iter()
-            .map(|l| &l.ty)
-            .chain(std::iter::once(&f.ret))
-        {
-            if let Ty::Record { name, .. } = ty {
-                let fields = record_fields(ty)?;
-                if names.contains_key(name.as_str())
-                    || layouts.get(name.as_str()).is_some_and(|old| *old != fields)
-                {
-                    return Err("conflicting nominal native record declaration".into());
-                }
-                layouts.insert(name, fields);
-            }
-        }
-    }
+    validate_nominals(p, &names)?;
     let main = names[entry.name.as_str()];
     let mut edges = vec![BTreeSet::new(); p.functions.len()];
     let mut callers = vec![Vec::new(); p.functions.len()];

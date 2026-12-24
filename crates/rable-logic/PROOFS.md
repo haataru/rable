@@ -215,3 +215,28 @@ main results, nested shapes, and wrong arity/flattened ABI signatures cannot
 produce an admission token. Linear formulas involving the scalar fields
 of an aggregate result remain eligible for independent contradiction
 certificate replay.
+
+### Nominal unit enums
+
+A unit enum is modeled using its declaration-order tag encoded as SMT Int,
+but the symbolic type remains the exact nominal enum name and ordered
+variant list. Every fresh enum variable (function inputs, loop havoc, and
+modular call results) receives a mandatory domain constraint
+`0 <= tag < variant_count`. Typed constructors admit only declaration
+indices in that domain. No implicit conversion, arithmetic, ordering,
+indexing, or quantification over enum tags is available; only Eq/Ne on the
+same nominal type. Enums use one scalar ABI word without expanding the
+allowed scalar element/field types of arrays or records. A main result
+cannot be enum. All type occurrences, including dead blocks, pass nominal
+layout consistency checks jointly with records.
+
+An exhaustive source match lowers to checked branch control flow; every arm
+has an exact nominal equality branch, including the final one. The unmatched
+fallback is an explicit Unreachable terminator. Its infeasibility is justified
+by the exact enum domain and negation of the earlier variant tests; no check
+ID is fabricated for an unreachable arm. Since the domain and equality formulas are linear, eligible
+queries may also be certified by the independent linear certificate layer.
+For a SAT witness, replay first decodes the canonical numeric tag against
+the exact variant list into the reference enum value. Only after a concrete
+failure is confirmed do diagnostics display the corresponding user-facing
+variant name, never an unlabeled or invented tag.

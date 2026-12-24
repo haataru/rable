@@ -57,7 +57,7 @@ impl Builder<'_> {
                 }
                 let t = t
                     .as_ref()
-                    .map(|t| ty(t, s.span, self.records))
+                    .map(|t| ty(t, s.span, self.nominals))
                     .transpose()?;
                 let v = self.expr(value, t.as_ref(), Mode::Runtime)?;
                 let id = self.declare(name, v.ty.clone(), *mutable, s.span)?;
@@ -178,6 +178,7 @@ impl Builder<'_> {
                 }
                 self.current = Some(exit);
             }
+            S::Match { scrutinee, arms } => self.match_statement(scrutinee, arms, s.span)?,
             S::Return(x) => {
                 let t = self.f.ret.clone();
                 let v = if let Some(x) = x {

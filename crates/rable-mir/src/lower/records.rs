@@ -2,20 +2,20 @@
 //! fields, implicit conversions or field-level update places.
 use super::*;
 
-pub(super) type Records = BTreeMap<String, Ty>;
+pub(super) type Nominals = BTreeMap<String, Ty>;
 const MAX_FIELDS: usize = 16;
 const MAX_RECORDS: usize = 1024;
 pub(super) fn collect(
     items: &[ast::StructDecl],
     functions: &BTreeMap<&str, &ast::Function>,
-) -> Result<Records, Vec<Diagnostic>> {
+) -> Result<Nominals, Vec<Diagnostic>> {
     if items.len() > MAX_RECORDS {
         return Err(vec![error(
             items[MAX_RECORDS].span,
             format!("record declaration limit {MAX_RECORDS} exceeded"),
         )]);
     }
-    let mut out = Records::new();
+    let mut out = Nominals::new();
     let mut names = BTreeSet::new();
     let mut errors = vec![];
     for item in items {
@@ -77,12 +77,15 @@ impl Builder<'_> {
         mode: Mode,
     ) -> R<Expr> {
         let t = self
-            .records
+            .nominals
             .get(name)
             .cloned()
             .ok_or_else(|| error(span, format!("unknown record '{name}'")))?;
         let Ty::Record { fields, .. } = &t else {
-            unreachable!("record table contains only record layouts")
+            return Err(error(
+                span,
+                format!("nominal type '{name}' is not a record"),
+            ));
         };
         let mut by_index = vec![None; fields.len()];
         // Respect source initializer order: evaluate and store each value

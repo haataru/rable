@@ -13,6 +13,7 @@ const KEYWORDS: &[&str] = &[
     "enum",
     "new",
     "while",
+    "match",
     "if",
     "else",
     "forall",
@@ -262,6 +263,11 @@ impl<'s> Parser<'s, '_> {
         let variants = self.list("}", |p| {
             let v = p.ident()?;
             let args = if p.eat("(") {
+                // An empty tuple payload must not silently become a unit
+                // constructor in the AST, which stores only the payload types.
+                if p.at(")") {
+                    return Err(p.err("empty enum payload; omit parentheses for a unit variant"));
+                }
                 p.list(")", Self::ty)?
             } else {
                 vec![]
@@ -390,6 +396,24 @@ impl<'s> Parser<'s, '_> {
                     decreases,
                     body,
                 }
+            } else if p.eat("match") {
+                let scrutinee = p.expr()?;
+                p.need("{")?;
+                let arms = p.list("}", |p| {
+                    let start = p.start();
+                    let enum_name = p.ident()?;
+                    p.need("::")?;
+                    let variant = p.ident()?;
+                    p.need("=>")?;
+                    let body = p.block()?;
+                    Ok(MatchArm {
+                        enum_name,
+                        variant,
+                        body,
+                        span: p.span(start),
+                    })
+                })?;
+                StmtKind::Match { scrutinee, arms }
             } else if p.eat("return") {
                 let v = if p.at(";") { None } else { Some(p.expr()?) };
                 p.need(";")?;
@@ -585,19 +609,25 @@ impl<'s> Parser<'s, '_> {
                 body,
             }
         } else if t.kind == Kind::Word && !reserved(t.text) {
-            let mut name = self.ident()?;
-            let mut path = false;
+            let mut components = vec![self.ident()?];
             while self.eat("::") {
-                path = true;
-                name.push_str("::");
-                name.push_str(&self.ident()?);
+                components.push(self.ident()?);
+                self.check_consumed_budget()?;
             }
             if self.eat("(") {
-                ExprKind::Call(name, self.list(")", Self::expr)?)
-            } else if path {
-                return Err(self.err("qualified name requires call arguments"));
+                ExprKind::Call(components.join("::"), self.list(")", Self::expr)?)
+            } else if components.len() == 2 {
+                let variant = components
+                    .pop()
+                    .ok_or_else(|| self.err("expected enum variant"))?;
+                let name = components
+                    .pop()
+                    .ok_or_else(|| self.err("expected enum name"))?;
+                ExprKind::EnumVariant { name, variant }
+            } else if components.len() == 1 {
+                ExprKind::Var(components.remove(0))
             } else {
-                ExprKind::Var(name)
+                return Err(self.err("expected Enum::Variant or qualified call"));
             }
         } else {
             return Err(self.err("expected an expression"));

@@ -6,11 +6,12 @@ use super::*;
 use rable_syntax as ast;
 
 mod calls;
+mod enums;
 mod expr;
 mod loans;
 mod records;
 use loans::Binding;
-use records::Records;
+use records::Nominals;
 mod stmt;
 
 type R<T> = Result<T, Diagnostic>;
@@ -32,21 +33,22 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
         }
     }
     let mut names = BTreeSet::new();
-    let records = match records::collect(&program.structs, &declarations) {
+    let mut nominals = match records::collect(&program.structs, &declarations) {
         Ok(records) => records,
         Err(ds) => {
             errors.extend(ds);
             return Err(errors);
         }
     };
-    for item in &program.enums {
-        errors.push(error(item.span, "enum layout is not supported by this MIR"));
+    if let Err(ds) = enums::collect(&program.enums, &declarations, &mut nominals) {
+        errors.extend(ds);
+        return Err(errors);
     }
     for f in &program.functions {
         if !names.insert(&f.name) {
             continue;
         }
-        match Builder::function(f, &declarations, &records) {
+        match Builder::function(f, &declarations, &nominals) {
             Ok(f) => functions.push(f),
             Err(e) => errors.push(e),
         }
@@ -59,7 +61,7 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     }
 }
 
-fn ty(t: &ast::Type, span: Span, records: &Records) -> R<Ty> {
+fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {
     Ok(match t {
         ast::Type::I8 => Ty::I8,
         ast::Type::I16 => Ty::I16,
@@ -78,9 +80,12 @@ fn ty(t: &ast::Type, span: Span, records: &Records) -> R<Ty> {
                     "array length exceeds the representable index range",
                 ));
             }
-            let elem = ty(elem, span, records)?;
+            let elem = ty(elem, span, nominals)?;
             if matches!(elem, Ty::Record { .. }) {
                 return Err(error(span, "arrays of records are not supported"));
+            }
+            if matches!(elem, Ty::Enum { .. }) {
+                return Err(error(span, "arrays of enums are not supported"));
             }
             Ty::Array(Box::new(elem), *n)
         }
@@ -94,10 +99,10 @@ fn ty(t: &ast::Type, span: Span, records: &Records) -> R<Ty> {
             if !args.is_empty() {
                 return Err(error(span, "generic types are not supported by this MIR"));
             }
-            records
+            nominals
                 .get(name)
                 .cloned()
-                .ok_or_else(|| error(span, format!("unknown record type '{name}'")))?
+                .ok_or_else(|| error(span, format!("unknown nominal type '{name}'")))?
         }
     })
 }
@@ -170,7 +175,7 @@ enum Mode {
 }
 struct Builder<'a> {
     declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
-    records: &'a Records,
+    nominals: &'a Nominals,
     f: Function,
     scopes: Vec<BTreeMap<String, Binding>>,
     current: Option<BlockId>,
@@ -181,7 +186,7 @@ impl<'a> Builder<'a> {
     fn function(
         src: &ast::Function,
         declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
-        records: &'a Records,
+        nominals: &'a Nominals,
     ) -> R<Function> {
         if !src.generics.is_empty() {
             return Err(error(
@@ -195,7 +200,10 @@ impl<'a> Builder<'a> {
                 "function-level decreases is not supported; recursive calls are not supported",
             ));
         }
-        let ret = ty(&src.ret, src.span, records)?;
+        let ret = ty(&src.ret, src.span, nominals)?;
+        if src.name == "main" && matches!(ret, Ty::Enum { .. }) {
+            return Err(error(src.span, "process entrypoint cannot return an enum"));
+        }
         if matches!(ret, Ty::Record { .. } | Ty::Array(..)) {
             if src.name == "main" {
                 return Err(error(
@@ -209,7 +217,7 @@ impl<'a> Builder<'a> {
                     "aggregate result functions must be explicitly #[total]",
                 ));
             }
-            if calls::result_type(&src.ret, records).is_none() {
+            if calls::result_type(&src.ret, nominals).is_none() {
                 return Err(error(
                     src.span,
                     "aggregate result must be a flat record or one-dimensional scalar array of length <= 16",
@@ -218,11 +226,11 @@ impl<'a> Builder<'a> {
             // Validate the entire signature even when no source call site
             // refers to this helper. Aggregate results consume one hidden
             // ABI word, including zero-length array results.
-            calls::parameters(src, &ret, records, src.span)?;
+            calls::parameters(src, &ret, nominals, src.span)?;
         }
         let mut b = Self {
             declarations,
-            records,
+            nominals,
             f: Function {
                 name: src.name.clone(),
                 locals: vec![],
@@ -240,7 +248,7 @@ impl<'a> Builder<'a> {
             next_check: 0,
         };
         for p in &src.params {
-            let t = ty(&p.ty, p.span, records)?;
+            let t = ty(&p.ty, p.span, nominals)?;
             if p.mutable && matches!(t, Ty::Record { .. }) {
                 return Err(error(p.span, "record parameters must be immutable"));
             }

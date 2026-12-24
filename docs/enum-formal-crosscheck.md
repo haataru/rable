@@ -1,0 +1,5 @@
+# Unit enums: independent finite-state model cross-check
+
+`formal/lean/EnumModel.lean` defines three states, their exact numeric tags, a partial decoder and a transition function. Lean checks tag range, uniqueness, complete coverage, invalid-tag rejection, transition outcomes and an explicit false invariant witness. These propositions are mathematical and do not prove the typed MIR lowering, the native tag representation or the Rust implementation.
+
+`transitions.rb` expresses the same parametric transition and score relations over a nominal enum. All cases are explicitly matched, including a match written out of declaration order, and two transitions from Idle reach Done with score 42. A singleton enum fixture exercises the final exhaustive arm without requiring a second variant. The negative transition fixture reports a named concrete source state violating the false contract; the missing-arm fixture is rejected by exhaustiveness checking before verification. `formal/lean/check-enums.sh` requires a precise replay-refuted contract, a missing-arm diagnostic and the two real native/model results, along with all thirteen Lean theorem reports.

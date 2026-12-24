@@ -127,7 +127,7 @@ fn invalid_declarations_and_initializers_fail_closed() {
     );
     fail("struct A{x:i8} fn f(){let a=new A{y:0};}", "unknown field");
     fail("fn f(){let a=new Unknown{x:0};}", "unknown record");
-    fail("fn f(x:Unknown){}", "unknown record type");
+    fail("fn f(x:Unknown){}", "unknown nominal type");
     fail("struct A{x:i8} fn f(a:A)->i8{return a.z;}", "unknown field");
     fail("fn f(x:i8)->i8{return x.z;}", "field projection");
 }

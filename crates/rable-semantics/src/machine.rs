@@ -26,6 +26,7 @@ enum Data {
     Unit,
     Array(Vec<Data>),
     Record { ty: Ty, fields: Vec<Data> },
+    Enum { ty: Ty, tag: usize },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,7 @@ fn record_fields(ty: &Ty) -> Option<(&str, &[(String, Ty)])> {
     let mut names = BTreeSet::new();
     if fields
         .iter()
-        .any(|(name, ty)| name.is_empty() || !names.insert(name) || !call_scalar(ty))
+        .any(|(name, ty)| name.is_empty() || !names.insert(name) || !aggregate_scalar(ty))
     {
         return None;
     }
@@ -67,10 +68,37 @@ fn contains_record(ty: &Ty) -> bool {
         _ => false,
     }
 }
+fn enum_variants(ty: &Ty) -> Option<(&str, &[String])> {
+    let Ty::Enum { name, variants } = ty else {
+        return None;
+    };
+    if name.is_empty() || variants.is_empty() || variants.len() > 16 {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    if variants
+        .iter()
+        .any(|name| name.is_empty() || !names.insert(name))
+    {
+        return None;
+    }
+    Some((name.as_str(), variants.as_slice()))
+}
+fn contains_enum(ty: &Ty) -> bool {
+    match ty {
+        Ty::Enum { .. } => true,
+        Ty::Array(elem, _) | Ty::Ref { inner: elem, .. } => contains_enum(elem),
+        Ty::Record { fields, .. } => fields.iter().any(|(_, field)| contains_enum(field)),
+        _ => false,
+    }
+}
 fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
     match (d, ty) {
         (Data::Int(n), t) if numeric(t) => mode == Mode::Spec || fits(n, t),
         (Data::Bool(_), Ty::Bool) | (Data::Unit, Ty::Unit) => true,
+        (Data::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == ty => {
+            enum_variants(ty).is_some_and(|(_, variants)| *tag < variants.len())
+        }
         (Data::Record { ty: stored, fields }, Ty::Record { .. }) if stored == ty => {
             record_fields(ty).is_some_and(|(_, layout)| {
                 fields.len() == layout.len()
@@ -81,7 +109,10 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
             })
         }
         (Data::Array(v), Ty::Array(t, n)) => {
-            !contains_record(t) && v.len() == *n && v.iter().all(|i| check_sort(i, t, mode))
+            !contains_record(t)
+                && !contains_enum(t)
+                && v.len() == *n
+                && v.iter().all(|i| check_sort(i, t, mode))
         }
         _ => false,
     }
@@ -116,6 +147,21 @@ impl Data {
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
+            (Value::Enum { name, variant }, Ty::Enum { .. }) => {
+                let Some((expected, variants)) = enum_variants(ty) else {
+                    return trap("invalid enum layout");
+                };
+                if name != expected {
+                    return trap("enum argument type mismatch");
+                }
+                let Some(tag) = variants.iter().position(|v| v == variant) else {
+                    return trap("unknown enum variant");
+                };
+                Self::Enum {
+                    ty: ty.clone(),
+                    tag,
+                }
+            }
             (Value::Record { name, fields }, Ty::Record { .. }) => {
                 let Some((expected, layout)) = record_fields(ty) else {
                     return trap("invalid record layout");
@@ -132,7 +178,9 @@ impl Data {
                         .collect::<Result<_>>()?,
                 }
             }
-            (Value::Array(a), Ty::Array(t, n)) if a.len() == *n && !contains_record(t) => {
+            (Value::Array(a), Ty::Array(t, n))
+                if a.len() == *n && !contains_record(t) && !contains_enum(t) =>
+            {
                 Self::Array(
                     a.iter()
                         .map(|x| Self::import(x, t))
@@ -178,6 +226,18 @@ impl Data {
             ),
             (Self::Bool(b), Ty::Bool) => Value::Bool(b),
             (Self::Unit, Ty::Unit) => Value::Unit,
+            (Self::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == *ty => {
+                let Some((name, variants)) = enum_variants(ty) else {
+                    return trap("invalid enum layout");
+                };
+                let Some(variant) = variants.get(tag) else {
+                    return trap("enum variant out of range");
+                };
+                Value::Enum {
+                    name: name.into(),
+                    variant: variant.clone(),
+                }
+            }
             (Self::Record { ty: stored, fields }, Ty::Record { .. }) if stored == *ty => {
                 let Some((name, layout)) = record_fields(ty) else {
                     return trap("invalid record layout");
@@ -194,7 +254,9 @@ impl Data {
                         .collect::<Result<_>>()?,
                 }
             }
-            (Self::Array(a), Ty::Array(t, n)) if a.len() == *n && !contains_record(t) => {
+            (Self::Array(a), Ty::Array(t, n))
+                if a.len() == *n && !contains_record(t) && !contains_enum(t) =>
+            {
                 Value::Array(a.into_iter().map(|x| x.export(t)).collect::<Result<_>>()?)
             }
             _ => return trap("result type mismatch"),
@@ -252,6 +314,18 @@ impl Frame<'_, '_> {
                 .clone()
                 .ok_or_else(|| Stop::Trap("result unavailable".into()))?,
             E::Result => return trap("invalid result expression"),
+            E::EnumVariant(tag) => {
+                let Some((_, variants)) = enum_variants(&e.ty) else {
+                    return trap("invalid enum constructor type");
+                };
+                if *tag >= variants.len() {
+                    return trap("enum variant out of range");
+                }
+                Data::Enum {
+                    ty: e.ty.clone(),
+                    tag: *tag,
+                }
+            }
             E::Record(xs) => {
                 let Some((_, layout)) = record_fields(&e.ty) else {
                     return trap("invalid record layout");
@@ -294,6 +368,7 @@ impl Frame<'_, '_> {
                     return trap("array expression type mismatch");
                 };
                 if contains_record(elem)
+                    || contains_enum(elem)
                     || *n != xs.len()
                     || xs.iter().any(|x| &x.ty != elem.as_ref())
                 {
@@ -482,8 +557,11 @@ const MAX_CALL_DEPTH: usize = 128;
 const MAX_CALL_WORDS: usize = 32;
 const MAX_ARRAY_WORDS: usize = 16;
 const MAX_LOGICAL_PARAMS: usize = 512;
-fn call_scalar(t: &Ty) -> bool {
+fn aggregate_scalar(t: &Ty) -> bool {
     t.is_integer() || *t == Ty::Bool
+}
+fn call_scalar(t: &Ty) -> bool {
+    aggregate_scalar(t) || enum_variants(t).is_some()
 }
 
 fn argument_words(ty: &Ty) -> Option<usize> {
@@ -491,7 +569,7 @@ fn argument_words(ty: &Ty) -> Option<usize> {
         return Some(1);
     }
     match ty {
-        Ty::Array(elem, n) if call_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
+        Ty::Array(elem, n) if aggregate_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
         Ty::Record { .. } => record_fields(ty).map(|(_, fields)| fields.len()),
         _ => None,
     }
@@ -527,6 +605,9 @@ fn immutable_parameters(f: &Function) -> Result<()> {
 /// an isolated helper is executed as a replay witness. The hidden output word
 /// is counted for every aggregate, even a zero-length array.
 fn validate_aggregate_result(f: &Function) -> Result<()> {
+    if matches!(&f.ret, Ty::Enum { .. }) && f.name == "main" {
+        return trap("enum main return unsupported");
+    }
     if !aggregate_result(&f.ret) {
         if call_scalar(&f.ret) || f.ret == Ty::Unit {
             return Ok(());
@@ -565,20 +646,32 @@ fn validate_aggregate_result(f: &Function) -> Result<()> {
 }
 /// Keep the same nominal declaration shape for a name throughout direct MIR,
 /// including literal/projection annotations absent from the local table.
-fn register_record_type<'a>(ty: &'a Ty, records: &mut BTreeMap<&'a str, &'a Ty>) -> Result<()> {
-    if let Ty::Record { .. } = ty {
-        let Some((name, _)) = record_fields(ty) else {
-            return trap("invalid record layout");
-        };
-        if records.insert(name, ty).is_some_and(|old| old != ty) {
-            return trap("inconsistent nominal record layout");
+fn register_nominal_type<'a>(ty: &'a Ty, nominals: &mut BTreeMap<&'a str, &'a Ty>) -> Result<()> {
+    let name = match ty {
+        Ty::Record { .. } => {
+            record_fields(ty)
+                .ok_or_else(|| Stop::Trap("invalid record layout".into()))?
+                .0
         }
-    } else if contains_record(ty) {
-        return trap("arrays of records unsupported");
+        Ty::Enum { .. } => {
+            enum_variants(ty)
+                .ok_or_else(|| Stop::Trap("invalid enum layout".into()))?
+                .0
+        }
+        _ if contains_record(ty) => return trap("arrays of records unsupported"),
+        _ if contains_enum(ty) => return trap("nested enums unsupported"),
+        _ => return Ok(()),
+    };
+    if nominals.insert(name, ty).is_some_and(|old| old != ty) {
+        return trap(if matches!(ty, Ty::Enum { .. }) {
+            "inconsistent nominal enum layout"
+        } else {
+            "inconsistent nominal record layout"
+        });
     }
     Ok(())
 }
-fn scan_record_annotations<'a>(
+fn scan_nominal_annotations<'a>(
     f: &'a Function,
     records: &mut BTreeMap<&'a str, &'a Ty>,
 ) -> Result<()> {
@@ -605,8 +698,16 @@ fn scan_record_annotations<'a>(
         }
     }
     while let Some(expr) = work.pop() {
-        register_record_type(&expr.ty, records)?;
+        register_nominal_type(&expr.ty, records)?;
         match &expr.kind {
+            E::EnumVariant(tag) => {
+                let Some((_, variants)) = enum_variants(&expr.ty) else {
+                    return trap("invalid enum constructor type");
+                };
+                if *tag >= variants.len() {
+                    return trap("enum variant out of range");
+                }
+            }
             E::Binary(_, a, b) | E::Index(a, b) => {
                 work.push(a);
                 work.push(b);
@@ -621,7 +722,7 @@ fn scan_record_annotations<'a>(
                 work.push(body);
             }
             E::Fits { ty, value } => {
-                register_record_type(ty, records)?;
+                register_nominal_type(ty, records)?;
                 work.push(value);
             }
             _ => {}
@@ -635,17 +736,20 @@ fn scan_record_annotations<'a>(
 /// every actual callee, preserving standalone invocation of array fixtures.
 fn call_graph(program: &Program) -> Result<Functions<'_>> {
     let mut names = Functions::new();
-    let mut record_types = BTreeMap::<&str, &Ty>::new();
+    let mut nominal_types = BTreeMap::<&str, &Ty>::new();
     for f in &program.functions {
         validate_aggregate_result(f)?;
-        register_record_type(&f.ret, &mut record_types)?;
+        register_nominal_type(&f.ret, &mut nominal_types)?;
         for local in &f.locals {
-            register_record_type(&local.ty, &mut record_types)?;
+            register_nominal_type(&local.ty, &mut nominal_types)?;
         }
-        scan_record_annotations(f, &mut record_types)?;
+        scan_nominal_annotations(f, &mut nominal_types)?;
         if names.insert(&f.name, f).is_some() {
             return trap("duplicate function name");
         }
+    }
+    if nominal_types.keys().any(|n| names.contains_key(n)) {
+        return trap("nominal type conflicts with function name");
     }
     let mut incoming = names
         .keys()

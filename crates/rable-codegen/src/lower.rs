@@ -21,7 +21,7 @@ enum Location {
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
 fn scalar(t: &Ty) -> bool {
-    t.is_integer() || matches!(t, Ty::Bool | Ty::Unit)
+    super::call_scalar(t) || *t == Ty::Unit
 }
 fn numeric(t: &Ty) -> bool {
     t.is_integer()
@@ -46,11 +46,14 @@ pub(super) fn function(
     for (i, l) in f.locals.iter().enumerate() {
         let loc = match &l.ty {
             t if scalar(t) => {
+                if matches!(t, Ty::Enum { .. }) {
+                    super::enum_variants(t)?;
+                }
                 let v = Variable::from_u32(u32::try_from(i).map_err(|_| "too many locals")?);
                 b.declare_var(v, I64);
                 Location::Scalar(v)
             }
-            Ty::Array(elem, n) if scalar(elem) => {
+            Ty::Array(elem, n) if super::field_scalar(elem) => {
                 let size = n.checked_mul(8).ok_or("native array too large")?.max(8);
                 frame = frame
                     .checked_add(size)
@@ -493,7 +496,7 @@ impl State<'_, '_> {
         use ExprKind as E;
         match (&e.ty, &e.kind) {
             (Ty::Array(elem, n), E::Array(xs))
-                if scalar(elem)
+                if super::field_scalar(elem)
                     && *n <= MAX_FRAME / 8
                     && xs.len() == *n
                     && xs.iter().all(|x| &x.ty == elem.as_ref()) =>
@@ -512,7 +515,7 @@ impl State<'_, '_> {
                 self.read(*id)?;
                 let (slot, n) = match (self.loc(*id)?, &e.ty) {
                     (Location::Array(slot, n), Ty::Array(elem, len))
-                        if scalar(elem) && n == *len =>
+                        if super::field_scalar(elem) && n == *len =>
                     {
                         (slot, n)
                     }
@@ -545,6 +548,12 @@ impl State<'_, '_> {
                 // Valid signed values cast to a sign-extended canonical word;
                 // valid unsigned values preserve all bits (including u64).
                 Ok(self.b.ins().iconst(I64, *n as i64))
+            }
+            E::EnumVariant(tag) => {
+                if *tag >= super::enum_variants(&e.ty)?.len() {
+                    return Err("native enum variant index outside declaration".into());
+                }
+                Ok(self.b.ins().iconst(I64, *tag as i64))
             }
             E::Bool(v) if e.ty == Ty::Bool => Ok(self.b.ins().iconst(I64, *v as i64)),
             E::Unit if e.ty == Ty::Unit => Ok(self.b.ins().iconst(I64, 0)),
@@ -633,7 +642,7 @@ impl State<'_, '_> {
                 let Ty::Array(inner, n) = &base.ty else {
                     return Err("indexing non-array".into());
                 };
-                if inner.as_ref() != &e.ty || !scalar(inner) || !wide_index(&i.ty) {
+                if inner.as_ref() != &e.ty || !super::field_scalar(inner) || !wide_index(&i.ty) {
                     return Err("ill-typed index".into());
                 }
                 if let E::Local(local) = base.kind {

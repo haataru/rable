@@ -74,6 +74,10 @@ pub enum ExprKind {
         fields: Vec<(String, Expr)>,
     },
     Field(Box<Expr>, String),
+    EnumVariant {
+        name: String,
+        variant: String,
+    },
     Borrow {
         mutable: bool,
         expr: Box<Expr>,
@@ -137,9 +141,20 @@ pub enum StmtKind {
         decreases: Option<Expr>,
         body: Vec<Stmt>,
     },
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
+    },
     Return(Option<Expr>),
     Assert(Expr),
     Expr(Expr),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchArm {
+    pub enum_name: String,
+    pub variant: String,
+    pub body: Vec<Stmt>,
+    pub span: Span,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructDecl {

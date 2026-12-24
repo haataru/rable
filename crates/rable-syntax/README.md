@@ -19,7 +19,7 @@ param         = ["mut"], ident, ":", type ;
 field         = ident, ":", type ;
 struct-decl   = "struct", ident, [generics], "{", list(field), "}" ;
 enum-decl     = "enum", ident, [generics], "{", list(variant), "}" ;
-variant       = ident, ["(", list(type), ")"] ;
+variant       = ident, ["(", nonempty-list(type), ")"] ;
 type          = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
               | "bool" | "(", ")"
               | "&", ["mut"], type | "[", type, [";", nat], "]"
@@ -32,8 +32,10 @@ block         = "{", {stmt}, "}" ;
 stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
               | "return", [expr], ";" | "assert", "(", expr, ")", ";"
               | if-stmt | "while", expr, {loop-clause}, block
+              | "match", expr, "{", list(match-arm), "}"
               | expr, ["=", expr], ";" ;
 if-stmt       = "if", expr, block, ["else", (block | if-stmt)] ;
+match-arm     = ident, "::", ident, "=>", block ;
 expr          = disjunction ;
 disjunction   = conjunction, {"||", conjunction} ;
 conjunction   = equality, {"&&", equality} ;
@@ -45,6 +47,7 @@ prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
 postfix       = atom, { "[", expr, "]" | ".", ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
+              | ident, "::", ident
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
               | "cast", "::", "<", type, ">", "(", expr, ")"
               | "new", ident, "{", list(record-field), "}"
@@ -73,8 +76,10 @@ list(X)          = [nonempty-list(X)] ;
   extend the expression span without inserting a semantic node.
 - The upper bound of a quantified range is **exclusive**. `old(e)` and
   `result` have their own AST forms rather than being user-defined calls.
-  `len(x)` and `x.len()` produce the same AST kind. A qualified expression path
-  must be called (`Vec::at(xs, i)`). Other method-call sugar is not supported.
+  `len(x)` and `x.len()` produce the same AST kind. A qualified expression
+  with call arguments is a call (`Vec::at(xs, i)`); an exactly two-component
+  path without parentheses is a unit enum constructor (`State::Ready`). Other
+  method-call sugar and bare longer paths are not supported.
 - `cast::<i32>(expr)` is an explicit checked conversion, not a generic function
   call or a syntactic type annotation. It binds as an atom, can be nested,
   and accepts one operand with no trailing comma. The reserved keyword
@@ -116,11 +121,21 @@ list(X)          = [nonempty-list(X)] ;
   and can follow `old(p)` in a contract. `len` remains reserved and only
   `p.len()` is syntactically a length operation. No arbitrary method-call
   syntax is introduced.
-- The current MIR supports only non-generic nominal structs with scalar
+- The current MIR supports non-generic nominal structs with scalar
   fields and whole-value storage/copy semantics. Nested records, empty or
-  invalid records, unsupported field types, field assignment, enums,
+  invalid records, unsupported field types, field assignment,
   generic types and function-level decreases remain rejected downstream.
-  It does support lexical, immutable, nonescaping loan bindings
+- Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
+  written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.
+  Match arms use qualified variant names, an explicit `=>` and a block;
+  trailing commas are optional. Wildcards and payload patterns are not part
+  of the grammar. Empty, duplicate or wrong-nominal arms are structurally
+  representable but rejected by exhaustive match checking downstream.
+  Unit variants are declared without parentheses; an empty payload such as
+  `Idle()` is rejected rather than silently treated as a unit variant.
+  Nonempty payload-bearing enum declarations still parse but are unsupported by MIR,
+  as are enum arithmetic, integer conversions and nested enum fields.
+- MIR supports lexical, immutable, nonescaping loan bindings
   `let r = &local;` and `let r = &mut local;` (optionally with an explicit
   reference type), followed by an admissible dereference `*r` or exclusive
   write `*r = value;` / `(*r)[i] = value;`. Other references, including

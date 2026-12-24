@@ -19,6 +19,14 @@ of 1–16 scalar fields by value. Arrays contribute their elements in order
 order to the internal System V ABI, with a maximum of 32 machine words total
 per helper. Callees reconstruct independent local slots.
 
+Unit enumerations are nominal scalar values, represented by a canonical
+64-bit tag in declaration order. Validated constructors supply tags 0..n-1,
+and only equality/inequality between the exact same nominal type is allowed.
+Enum helpers pass and return one scalar word; the process entry result,
+integer casts/arithmetic, arrays and record fields do not accept enums.
+The backend validates consistent nominal declarations in all MIR occurrences,
+including constructors and contracts in unreachable blocks.
+
 Helpers may also return these fixed aggregates. The caller allocates separate
 aligned scratch storage for each aggregate call site, passes its address as a
 hidden first word (counting toward 32), then the flattened source arguments.

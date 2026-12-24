@@ -23,6 +23,10 @@ pub enum Ty {
         name: String,
         fields: Vec<(String, Ty)>,
     },
+    Enum {
+        name: String,
+        variants: Vec<String>,
+    },
     Ref {
         mutable: bool,
         inner: Box<Ty>,
@@ -77,6 +81,7 @@ pub enum ExprKind {
     Cast(Box<Expr>),
     Record(Vec<Expr>),
     Field(Box<Expr>, usize),
+    EnumVariant(usize),
     Index(Box<Expr>, Box<Expr>),
     Len(Box<Expr>),
     Array(Vec<Expr>),

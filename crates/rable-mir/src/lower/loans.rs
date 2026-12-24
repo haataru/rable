@@ -55,6 +55,9 @@ impl Builder<'_> {
         if matches!(self.f.locals[id].ty, Ty::Record { .. }) {
             return Err(error(value.span, "record references are not supported"));
         }
+        if matches!(self.f.locals[id].ty, Ty::Enum { .. }) {
+            return Err(error(value.span, "enum references are not supported"));
+        }
         if exclusive && !self.f.locals[id].mutable {
             return Err(error(
                 value.span,
@@ -72,7 +75,11 @@ impl Builder<'_> {
                     "loan mutability differs from its declared type",
                 ));
             }
-            needs(&self.f.locals[id].ty, &ty(inner, span, self.records)?, span)?;
+            needs(
+                &self.f.locals[id].ty,
+                &ty(inner, span, self.nominals)?,
+                span,
+            )?;
         }
         self.scopes.last_mut().unwrap().insert(
             name.to_owned(),

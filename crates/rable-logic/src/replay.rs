@@ -16,6 +16,15 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
         Ty::U64 => Value::U64(values.get(name)?.parse().ok()?),
         Ty::Bool => Value::Bool(values.get(name)?.parse().ok()?),
         Ty::Unit => Value::Unit,
+        Ty::Enum {
+            name: nominal,
+            variants,
+        } => Value::Enum {
+            name: nominal.clone(),
+            variant: variants
+                .get(values.get(name)?.parse::<usize>().ok()?)?
+                .clone(),
+        },
         Ty::Record {
             name: nominal,
             fields,

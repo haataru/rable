@@ -1549,3 +1549,183 @@ fn aggregate_return_hidden_pointer_crosses_exact_32_word_abi_boundary() {
     assert_eq!(model.exit_arg, u64::MAX);
     assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
 }
+
+fn enumeration(name: &str, variants: &[&str]) -> Ty {
+    Ty::Enum {
+        name: name.into(),
+        variants: variants.iter().map(|n| (*n).into()).collect(),
+    }
+}
+fn variant(ty: &Ty, tag: usize) -> Expr {
+    expr(ty.clone(), ExprKind::EnumVariant(tag))
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn all_unit_enum_tags_and_exact_nominal_equality_are_native() {
+    let names = (0..16).map(|i| format!("V{i}")).collect::<Vec<_>>();
+    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let ty = enumeration("State", &refs);
+    for a in 0..16 {
+        let f = main_return(bin(BinOp::Eq, variant(&ty, a), variant(&ty, a), Ty::Bool));
+        assert_eq!(run_main(&f, |_| false).status.code(), Some(1));
+        let f = main_return(bin(
+            BinOp::Ne,
+            variant(&ty, a),
+            variant(&ty, (a + 1) % 16),
+            Ty::Bool,
+        ));
+        assert_eq!(run_main(&f, |_| false).status.code(), Some(1));
+    }
+}
+
+#[test]
+fn rejects_malformed_enum_shapes_tags_scalar_operations_and_nominal_mixing() {
+    let ty = enumeration("State", &["Idle", "Ready"]);
+    let other = enumeration("Other", &["Idle", "Ready"]);
+    let conflicting = enumeration("State", &["Ready", "Idle"]);
+    for e in [
+        bin(BinOp::Eq, variant(&ty, 2), variant(&ty, 0), Ty::Bool),
+        bin(
+            BinOp::Eq,
+            expr(ty.clone(), ExprKind::Int(1)),
+            variant(&ty, 1),
+            Ty::Bool,
+        ),
+        bin(BinOp::Eq, variant(&Ty::I64, 0), num(0), Ty::Bool),
+        bin(BinOp::Eq, variant(&ty, 0), variant(&other, 0), Ty::Bool),
+        bin(BinOp::Lt, variant(&ty, 0), variant(&ty, 1), Ty::Bool),
+        bin(BinOp::Eq, cast(&Ty::I64, variant(&ty, 1)), num(1), Ty::Bool),
+        bin(BinOp::Eq, cast(&ty, num(1)), variant(&ty, 1), Ty::Bool),
+        bin(
+            BinOp::Eq,
+            bin(BinOp::Add, variant(&ty, 0), variant(&ty, 1), ty.clone()),
+            variant(&ty, 1),
+            Ty::Bool,
+        ),
+    ] {
+        assert!(object(&main_return(e.clone()), |_| false).is_err(), "{e:?}");
+    }
+    assert!(
+        object(&main_return(variant(&ty, 0)), |_| false).is_err(),
+        "no enum process result"
+    );
+    for invalid in [
+        enumeration("Empty", &[]),
+        enumeration("Dup", &["A", "A"]),
+        enumeration("Bad", &["bad-name"]),
+        Ty::Array(Box::new(ty.clone()), 1),
+        record_ty("Nested", &[("s", ty.clone())]),
+    ] {
+        let mut f = main_return(num(0));
+        f.locals = vec![decl(invalid)];
+        assert!(object(&f, |_| false).is_err());
+    }
+    // Same name with conflicting layout, even when both separate comparisons
+    // are internally well-typed and one occurs in a literal-dead branch.
+    let mut f = main_return(bin(BinOp::Eq, variant(&ty, 0), variant(&ty, 0), Ty::Bool));
+    f.blocks = vec![
+        bb(
+            vec![],
+            Terminator::Branch {
+                condition: pred(false),
+                then_block: 1,
+                else_block: 2,
+            },
+        ),
+        bb(
+            vec![],
+            Terminator::Return(bin(
+                BinOp::Eq,
+                variant(&conflicting, 0),
+                variant(&conflicting, 0),
+                Ty::Bool,
+            )),
+        ),
+        bb(
+            vec![],
+            Terminator::Return(bin(BinOp::Eq, variant(&ty, 0), variant(&ty, 0), Ty::Bool)),
+        ),
+    ];
+    assert!(
+        object(&f, |_| false).is_err(),
+        "inconsistent global enum layout"
+    );
+}
+
+#[test]
+fn enum_helper_abi_is_one_word_without_allowing_aggregate_nesting() {
+    let ty = enumeration("State", &["Idle", "Ready"]);
+    assert_eq!(argument_words(&ty).unwrap(), 1);
+    assert_eq!(aggregate_result_words(&ty).unwrap(), None);
+    assert!(argument_words(&Ty::Array(Box::new(ty.clone()), 1)).is_err());
+    assert!(argument_words(&record_ty("Holder", &[("s", ty.clone())])).is_err());
+    let mut helper = main_return(variant(&ty, 1));
+    helper.name = "ready".into();
+    helper.total = true;
+    let mut main = main_return(bin(
+        BinOp::Eq,
+        local(0, ty.clone()),
+        variant(&ty, 1),
+        Ty::Bool,
+    ));
+    main.locals = vec![decl(ty)];
+    main.blocks[0].statements.push(Statement::Call {
+        dest: 0,
+        function: "ready".into(),
+        args: vec![],
+    });
+    let mut p = Program {
+        functions: vec![main, helper],
+    };
+    assert!(graph(&p).is_ok());
+    p.functions[1].ret = enumeration("Other", &["Idle", "Ready"]);
+    assert!(graph(&p).is_err());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn enum_helper_returns_and_exhaustive_matches_agree_with_full_machine_model() {
+    let source = "
+        enum State { Idle, Ready, Done }
+        #[total] fn next(s:State)->State
+          ensures { (old(s)==State::Idle && result==State::Ready)
+                 || (old(s)==State::Ready && result==State::Done)
+                 || (old(s)==State::Done && result==State::Done) }
+        {
+          match s {
+            State::Idle => { return State::Ready; },
+            State::Ready => { return State::Done; },
+            State::Done => { return State::Done; },
+          }
+        }
+        fn main()->i32 ensures{result==-301} {
+          let mut a:State=State::Idle;
+          let b:State=next(a);
+          a=next(b);
+          match a {
+            State::Ready => { return 1; },
+            State::Idle => { return 0; },
+            State::Done => { return -301; },
+          }
+        }
+    ";
+    let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{e:?}"));
+    let p = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{e:?}"));
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}

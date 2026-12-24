@@ -65,6 +65,12 @@ impl Term {
 pub(super) fn integer(ty: &Ty) -> bool {
     ty.is_integer()
 }
+pub(super) fn enum_range(ty: &Ty, s: &str) -> Res<String> {
+    let n = crate::calls::enum_variants(ty)
+        .ok_or("invalid enum domain")?
+        .len();
+    Ok(format!("(and (<= 0 {s}) (< {s} {n}))"))
+}
 pub(super) fn range(ty: &Ty, s: &str) -> Res<String> {
     let (lo, hi) = ty.integer_bounds().ok_or("expected integer range")?;
     let (a, b) = (numeral(lo), numeral(hi));
@@ -149,6 +155,9 @@ pub(super) fn default_term(ty: &Ty) -> Res<Term> {
     match ty {
         t if integer(t) => Ok(Term::a(t.clone(), "0")),
         Ty::Bool => Ok(Term::a(Ty::Bool, "false")),
+        Ty::Enum { .. } if crate::calls::enum_variants(ty).is_some() => {
+            Ok(Term::a(ty.clone(), "0"))
+        }
         Ty::Unit => Ok(Term::unit()),
         Ty::Record { .. } => Ok(Term {
             ty: ty.clone(),
@@ -209,6 +218,14 @@ impl Eval<'_> {
                 t
             }
             E::Bool(b) => Term::a(Ty::Bool, b.to_string()),
+            E::EnumVariant(tag) => {
+                let variants =
+                    crate::calls::enum_variants(&e.ty).ok_or("invalid enum variant type")?;
+                if *tag >= variants.len() {
+                    return Err("enum variant tag out of range".into());
+                }
+                Term::a(e.ty.clone(), tag.to_string())
+            }
             E::Unit => Term::unit(),
             E::Local(k) => bindings
                 .iter()

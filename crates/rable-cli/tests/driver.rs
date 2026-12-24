@@ -986,3 +986,86 @@ fn linear_certificate_build_supports_aggregate_returns() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
     assert_eq!(Command::new(out).status().unwrap().code(), Some(19));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn enum_helpers_and_exhaustive_matches_cross_native_abi() {
+    for (name, expected, bits) in [
+        ("transition", 42, "0x000000000000002a"),
+        ("copied_state", 7, "0x0000000000000007"),
+        ("one_variant", 9, "0x0000000000000009"),
+        ("max_variants", 15, "0x000000000000000f"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("enums/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn invalid_enums_and_false_contracts_block_native_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("enums/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if name == "false_enum_contract" {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        if name == "false_enum_contract" {
+            assert!(
+                json.contains("{\"name\":\"state\",\"value\":\"Ready\"}"),
+                "{json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid enum program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn enum_transitions_build_with_independent_linear_certificates() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("transition");
+    let o = rable()
+        .arg("build-linear")
+        .arg(example("enums/transition.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
+    assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
+}

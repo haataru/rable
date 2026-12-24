@@ -13,7 +13,9 @@ impl Builder<'_> {
                 .ok()
                 .map(|id| self.f.locals[id].ty.clone()),
             A::Result => Some(self.f.ret.clone()),
-            A::Record { name, .. } => self.records.get(name).cloned(),
+            A::Record { name, .. } | A::EnumVariant { name, .. } => {
+                self.nominals.get(name).cloned()
+            }
             A::Field(base, name) => match self.hint(base)? {
                 Ty::Record { fields, .. } => Some(fields.into_iter().find(|(n, _)| n == name)?.1),
                 _ => None,
@@ -22,7 +24,7 @@ impl Builder<'_> {
             A::Call(name, _) => self
                 .declarations
                 .get(name.as_str())
-                .and_then(|f| calls::result_type(&f.ret, self.records)),
+                .and_then(|f| calls::result_type(&f.ret, self.nominals)),
             A::Old(x) | A::Unary(UnOp::Neg, x) => self.hint(x),
             A::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
                 self.hint(a).or_else(|| self.hint(b))
@@ -193,7 +195,8 @@ impl Builder<'_> {
                     .or_else(|| self.hint(b))
                     .unwrap_or(Ty::I64);
                 if !(numeric(&operand)
-                    || operand == Ty::Bool && matches!(op, BinOp::Eq | BinOp::Ne))
+                    || matches!(operand, Ty::Bool | Ty::Enum { .. })
+                        && matches!(op, BinOp::Eq | BinOp::Ne))
                 {
                     return Err(error(
                         span,
@@ -260,6 +263,9 @@ impl Builder<'_> {
                     if matches!(v.ty, Ty::Record { .. }) {
                         return Err(error(x.span, "arrays of records are not supported"));
                     }
+                    if matches!(v.ty, Ty::Enum { .. }) {
+                        return Err(error(x.span, "arrays of enums are not supported"));
+                    }
                     t = Some(v.ty.clone());
                     out.push(v);
                 }
@@ -321,7 +327,7 @@ impl Builder<'_> {
                         "quantifiers are specification expressions, not executable loops",
                     ));
                 }
-                let t = ty(t, span, self.records)?;
+                let t = ty(t, span, self.nominals)?;
                 if !numeric(&t) {
                     return Err(error(span, "bounded quantifier binder must be i64 or u64"));
                 }
@@ -343,7 +349,7 @@ impl Builder<'_> {
                 }
             }
             A::Cast { target, operand } => {
-                let t = ty(target, span, self.records)?;
+                let t = ty(target, span, self.nominals)?;
                 if !t.is_integer() {
                     return Err(error(span, "cast target must be an integer"));
                 }
@@ -378,6 +384,7 @@ impl Builder<'_> {
                     }
                 }
             }
+            A::EnumVariant { name, variant } => self.enum_variant(name, variant, span)?,
             A::Record { name, fields } => self.record(name, fields, span, mode)?,
             A::Field(base, name) => self.field(base, name, span, mode)?,
             A::Borrow { .. } => {

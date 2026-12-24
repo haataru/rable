@@ -20,6 +20,7 @@ pub enum Value {
     Bool(bool),
     Unit,
     Array(Vec<Value>),
+    Enum { name: String, variant: String },
     Record { name: String, fields: Vec<Value> },
 }
 

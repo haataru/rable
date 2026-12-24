@@ -21,7 +21,7 @@ const MAX_ARRAY_ELEMENTS: usize = 16;
 const MAX_ABI_WORDS: usize = 32;
 
 /// Returns the admitted parameter type and its exact flattened ABI width.
-fn parameter_type(ty: &ast::Type, records: &Records) -> Option<(Ty, usize)> {
+fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
     if let Some(t) = scalar(ty) {
         return Some((t, 1));
     }
@@ -33,9 +33,12 @@ fn parameter_type(ty: &ast::Type, records: &Records) -> Option<(Ty, usize)> {
     if let ast::Type::Named(name, args) = ty
         && args.is_empty()
     {
-        let t = records.get(name)?;
+        let t = nominals.get(name)?;
         if let Ty::Record { fields, .. } = t {
             return Some((t.clone(), fields.len()));
+        }
+        if matches!(t, Ty::Enum { .. }) {
+            return Some((t.clone(), 1));
         }
     }
     None
@@ -44,16 +47,21 @@ fn parameter_type(ty: &ast::Type, records: &Records) -> Option<(Ty, usize)> {
 /// Aggregate ABI results share the same closed, flat shape restrictions as
 /// arguments. An aggregate result pointer is a private backend convention;
 /// no pointer is present in the returned MIR type or local.
-pub(super) fn result_type(t: &ast::Type, records: &Records) -> Option<Ty> {
-    parameter_type(t, records).map(|(ty, _)| ty)
+pub(super) fn result_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
+    parameter_type(t, nominals).map(|(ty, _)| ty)
 }
 
-pub(super) fn parameters(f: &ast::Function, ret: &Ty, records: &Records, span: Span) -> R<Vec<Ty>> {
+pub(super) fn parameters(
+    f: &ast::Function,
+    ret: &Ty,
+    nominals: &Nominals,
+    span: Span,
+) -> R<Vec<Ty>> {
     let mut words = usize::from(matches!(ret, Ty::Array(..) | Ty::Record { .. }));
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
-        let (t,width)=parameter_type(&p.ty,records).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer or bool, a nominal scalar record, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
+        let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
+            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
             p.name
         )))?;
         words+=width;
@@ -100,8 +108,8 @@ impl Builder<'_> {
         if !f.generics.is_empty() {
             return Err(error(span, "generic calls are not supported"));
         }
-        let ret = result_type(&f.ret,self.records)
-            .ok_or_else(|| error(span, "callee result must be scalar integer or bool, a flat record, or one-dimensional scalar array of length <= 16"))?;
+        let ret = result_type(&f.ret,self.nominals)
+            .ok_or_else(|| error(span, "callee result must be scalar integer, bool or enum, a flat record, or one-dimensional scalar array of length <= 16"))?;
         if args.len() != f.params.len() {
             return Err(error(
                 span,
@@ -112,7 +120,7 @@ impl Builder<'_> {
                 ),
             ));
         }
-        let params = parameters(f, &ret, self.records, span)?;
+        let params = parameters(f, &ret, self.nominals, span)?;
         let mut values = Vec::with_capacity(args.len());
         // Exactly one materialization per argument before evaluating the
         // next argument. Scalars, records and arrays are value copies; no caller

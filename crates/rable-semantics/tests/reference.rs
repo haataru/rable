@@ -1602,3 +1602,252 @@ fn aggregate_return_rejects_bad_shape_non_total_and_main_abi() {
         "aggregate main return unsupported",
     );
 }
+
+fn state_ty(name: &str) -> Ty {
+    Ty::Enum {
+        name: name.into(),
+        variants: vec!["Idle".into(), "Ready".into(), "Done".into()],
+    }
+}
+fn state_value(name: &str, variant: &str) -> Value {
+    Value::Enum {
+        name: name.into(),
+        variant: variant.into(),
+    }
+}
+fn state_variant(ty: &Ty, tag: usize) -> Expr {
+    e(ty.clone(), E::EnumVariant(tag))
+}
+fn enum_fixture() -> Program {
+    let ty = state_ty("State");
+    let mut next = fun(state_variant(&ty, 1));
+    next.name = "next".into();
+    next.total = true;
+    next.locals = vec![Local {
+        name: "state".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    next.params = vec![0];
+    let input = e(ty.clone(), E::Local(0));
+    next.blocks = vec![
+        block(Terminator::Branch {
+            condition: op(Ty::Bool, BinOp::Eq, input.clone(), state_variant(&ty, 0)),
+            then_block: 1,
+            else_block: 2,
+        }),
+        block(Terminator::Return(state_variant(&ty, 1))),
+        block(Terminator::Return(state_variant(&ty, 2))),
+    ];
+    let old = e(ty.clone(), E::Old(0));
+    let result = e(ty.clone(), E::Result);
+    next.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Or,
+            op(Ty::Bool, BinOp::Ne, old.clone(), state_variant(&ty, 0)),
+            op(Ty::Bool, BinOp::Eq, result.clone(), state_variant(&ty, 1)),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Or,
+            op(Ty::Bool, BinOp::Eq, old, state_variant(&ty, 0)),
+            op(Ty::Bool, BinOp::Eq, result, state_variant(&ty, 2)),
+        ),
+    ];
+    let mut caller = fun(int(42));
+    caller.locals = vec![local("state1", ty.clone()), local("state2", ty.clone())];
+    caller.blocks[0].statements = vec![
+        Statement::Call {
+            dest: 0,
+            function: "next".into(),
+            args: vec![state_variant(&ty, 0)],
+        },
+        Statement::Call {
+            dest: 1,
+            function: "next".into(),
+            args: vec![e(ty.clone(), E::Local(0))],
+        },
+    ];
+    caller.blocks[0].terminator = Terminator::Branch {
+        condition: op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(ty.clone(), E::Local(1)),
+            state_variant(&ty, 2),
+        ),
+        then_block: 1,
+        else_block: 2,
+    };
+    caller.blocks.push(block(Terminator::Return(int(42))));
+    caller.blocks.push(block(Terminator::Return(int(0))));
+    Program {
+        functions: vec![next, caller],
+    }
+}
+#[test]
+fn enum_value_cells_and_call_contracts_preserve_nominal_state() {
+    let p = enum_fixture();
+    for (from, to) in [("Idle", "Ready"), ("Ready", "Done"), ("Done", "Done")] {
+        assert_eq!(
+            execute(&p, "next", &[state_value("State", from)], 1000),
+            Outcome::Returned(state_value("State", to))
+        );
+    }
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    trapped(
+        execute(&p, "next", &[state_value("Other", "Idle")], 1000),
+        "enum argument type mismatch",
+    );
+    trapped(
+        execute(&p, "next", &[state_value("State", "Unknown")], 1000),
+        "unknown enum variant",
+    );
+    trapped(
+        execute(&p, "next", &[Value::U64(0)], 1000),
+        "argument type mismatch",
+    );
+    let mut bad = p.clone();
+    bad.functions[0].ensures[0] = b(false);
+    trapped(
+        execute(&bad, "run", &[], 1000),
+        "call next at block 0 statement 0: postcondition false",
+    );
+}
+#[test]
+fn enum_layouts_and_literal_tag_range_are_checked_before_execution() {
+    let ty = state_ty("State");
+    let mut f = fun(int(0));
+    f.blocks.push(block(Terminator::Return(e(
+        Ty::Bool,
+        E::Binary(
+            BinOp::Eq,
+            Box::new(state_variant(&ty, 3)),
+            Box::new(state_variant(&ty, 1)),
+        ),
+    ))));
+    trapped(run(f, &[], 100), "enum variant out of range");
+    let cases = [
+        Ty::Enum {
+            name: "Empty".into(),
+            variants: vec![],
+        },
+        Ty::Enum {
+            name: "Duplicate".into(),
+            variants: vec!["Same".into(), "Same".into()],
+        },
+        Ty::Enum {
+            name: "Huge".into(),
+            variants: (0..17).map(|i| format!("V{i}")).collect(),
+        },
+    ];
+    for ty in cases {
+        let mut f = fun(int(0));
+        f.locals.push(local("invalid", ty));
+        trapped(run(f, &[], 100), "invalid enum layout");
+    }
+    let mut f = fun(int(0));
+    f.locals = vec![
+        local("original", ty.clone()),
+        local(
+            "conflict",
+            Ty::Enum {
+                name: "State".into(),
+                variants: vec!["Ready".into(), "Idle".into(), "Done".into()],
+            },
+        ),
+    ];
+    trapped(run(f, &[], 100), "inconsistent nominal enum layout");
+    let mut f = fun(int(0));
+    f.locals = vec![
+        local("record", reading_ty("State")),
+        local("enum", ty.clone()),
+    ];
+    trapped(run(f, &[], 100), "inconsistent nominal enum layout");
+    let mut f = fun(int(0));
+    f.locals.push(local("state", state_ty("run")));
+    trapped(
+        run(f, &[], 100),
+        "nominal type conflicts with function name",
+    );
+}
+#[test]
+fn non_nominal_integer_and_aggregate_use_of_enums_is_rejected() {
+    let state = state_ty("State");
+    let other = state_ty("Other");
+    trapped(
+        run(
+            fun(op(
+                Ty::Bool,
+                BinOp::Eq,
+                state_variant(&state, 0),
+                state_variant(&other, 0),
+            )),
+            &[],
+            100,
+        ),
+        "equality type mismatch",
+    );
+    trapped(
+        run(
+            fun(e(Ty::I64, E::Cast(Box::new(state_variant(&state, 0))))),
+            &[],
+            100,
+        ),
+        "integer cast type mismatch",
+    );
+    trapped(
+        run(fun(e(state.clone(), E::Cast(Box::new(int(0))))), &[], 100),
+        "integer cast type mismatch",
+    );
+    trapped(
+        run(
+            fun(op(
+                state.clone(),
+                BinOp::Add,
+                state_variant(&state, 1),
+                state_variant(&state, 2),
+            )),
+            &[],
+            100,
+        ),
+        "integer operand type mismatch",
+    );
+    trapped(
+        run(fun(e(state.clone(), E::Int(1))), &[], 100),
+        "integer literal outside representation",
+    );
+    for ty in [
+        Ty::Array(Box::new(state.clone()), 1),
+        Ty::Ref {
+            inner: Box::new(state.clone()),
+            mutable: false,
+        },
+    ] {
+        let mut f = fun(int(0));
+        f.locals.push(local("nested", ty));
+        trapped(run(f, &[], 100), "nested enums unsupported");
+    }
+    let mut f = fun(int(0));
+    f.locals.push(local(
+        "record",
+        Ty::Record {
+            name: "NestedEnum".into(),
+            fields: vec![("field".into(), state.clone())],
+        },
+    ));
+    trapped(run(f, &[], 100), "invalid record layout");
+    let mut f = fun(state_variant(&state, 2));
+    f.name = "main".into();
+    trapped(
+        execute(&Program { functions: vec![f] }, "main", &[], 100),
+        "enum main return unsupported",
+    );
+    assert!(
+        rable_semantics::expected_linux_exit(&Outcome::Returned(state_value("State", "Ready")))
+            .is_err()
+    );
+}

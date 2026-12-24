@@ -21,9 +21,10 @@ captured immediately. There are no host pointers in this state.
   missing function names, unsupported signatures and assignment to callee
   parameters. The callee must be total, not `main`; arguments are immutable
   i8/i16/i32/i64/u8/u16/u32/u64/bool values or one-dimensional arrays of those scalars (at most
-  16 elements each), or nominal scalar records (1–16 fields). Results may
-  be scalar or one of these fixed aggregates; the process entry cannot
-  return an aggregate. Every aggregate-return helper is total and
+  16 elements each), nominal scalar records (1–16 fields), or nominal unit
+  enums (1–16 distinct variants). Results may
+  be scalar, enum or one of these fixed aggregates; the process entry cannot
+  return an aggregate or enum. Every aggregate-return helper is total and
   obeys the internal ABI, even in a standalone replay. The combined argument
   width is limited to 32 machine words and 512 logical parameters. An empty
   array argument contributes zero words, but an aggregate result contributes
@@ -81,12 +82,24 @@ captured immediately. There are no host pointers in this state.
   caller value or the old snapshot. Record results are likewise whole copied
   values, with the exact nominal type. No field mutation, record
   arrays/nesting or whole-record equality are modeled.
+* Unit enums store their exact nominal type (name and declaration-ordered
+  variant names) plus one valid tag. Public reference values use names and
+  named variants, never a raw untyped integer. The pre-execution annotation
+  scan rejects conflicting nominal shapes and out-of-range tags even in
+  unreachable expressions. Enum values may be copied, compared with same
+  nominal type using equality/disequality, or passed as one scalar word in
+  internal calls/results. Exhaustive match is lowered to ordinary typed
+  equality branches. They cannot participate in numeric arithmetic,
+  conversion or indexing, nor occur in nested aggregate fields/arrays or
+  references. They are not a native process result type.
 
 ## Linux observable and x86 subset
 
 Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
-with scalar parameters. Native lowering reconstructs local aggregate slots
+with scalar parameters. A nominal unit enum travels as one canonical 64-bit
+declaration-order tag, without exposing tags to source arithmetic. Native
+lowering reconstructs local aggregate slots
 from these copied words. Aggregate results have a distinct compiler-private
 caller-owned out-slot; its address is the first ordinary 64-bit ABI argument.
 The helper writes every declared element/field in layout order after evaluating

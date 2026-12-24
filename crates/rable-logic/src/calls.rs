@@ -38,6 +38,28 @@ pub(super) fn record_fields(ty: &Ty) -> Option<&[(String, Ty)]> {
     }
     Some(fields)
 }
+/// Unit enum tags are private canonical indices, but enum typing is
+/// nominal, not integer typing. This validation is independent of the
+/// source frontend and is applied to every MIR occurrence.
+pub(super) fn enum_variants(ty: &Ty) -> Option<&[String]> {
+    let Ty::Enum { name, variants } = ty else {
+        return None;
+    };
+    if !identifier(name) || variants.is_empty() || variants.len() > 16 {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    if variants
+        .iter()
+        .any(|v| !identifier(v) || !names.insert(v.as_str()))
+    {
+        return None;
+    }
+    Some(variants)
+}
+pub(super) fn enum_type(ty: &Ty) -> bool {
+    matches!(ty, Ty::Enum { .. })
+}
 /// Internal value ABI: each scalar contributes one word, a fixed array
 /// contributes its element count (including zero). No pointer arguments,
 /// nested arrays or unit arguments are modeled.
@@ -48,6 +70,7 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(*n),
         Ty::Record { .. } => record_fields(ty).map(|f| f.len()),
+        Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         _ => None,
     }
 }
@@ -61,6 +84,7 @@ fn result_words(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(1),
         Ty::Record { .. } if record_fields(ty).is_some() => Some(1),
+        Ty::Enum { .. } if enum_variants(ty).is_some() => Some(0),
         _ => None,
     }
 }
@@ -249,7 +273,7 @@ fn validate_nominals<'a>(
     functions: &BTreeMap<&'a str, &'a Function>,
 ) -> Result<(), Finding> {
     struct Scanner<'a, 'f> {
-        layouts: BTreeMap<&'a str, &'a [(String, Ty)]>,
+        layouts: BTreeMap<&'a str, &'a Ty>,
         functions: &'f BTreeMap<&'a str, &'a Function>,
         work: usize,
     }
@@ -271,14 +295,28 @@ fn validate_nominals<'a>(
                     if nested {
                         return Err("nested record type is unsupported".into());
                     }
-                    let fields = record_fields(ty).ok_or("invalid nominal record layout")?;
+                    record_fields(ty).ok_or("invalid nominal record layout")?;
                     if self.functions.contains_key(name.as_str()) {
                         return Err("nominal record name conflicts with function".into());
                     }
-                    if let Some(prior) = self.layouts.insert(name, fields)
-                        && prior != fields
+                    if let Some(prior) = self.layouts.insert(name, ty)
+                        && prior != ty
                     {
                         return Err("conflicting layouts for nominal record name".into());
+                    }
+                }
+                Ty::Enum { name, .. } => {
+                    if nested {
+                        return Err("nested enum type is unsupported".into());
+                    }
+                    enum_variants(ty).ok_or("invalid nominal enum layout")?;
+                    if self.functions.contains_key(name.as_str()) {
+                        return Err("nominal enum name conflicts with function".into());
+                    }
+                    if let Some(prior) = self.layouts.insert(name, ty)
+                        && prior != ty
+                    {
+                        return Err("conflicting layouts for nominal enum name".into());
                     }
                 }
                 Ty::Array(inner, _) | Ty::Ref { inner, .. } => self.ty(inner, true, depth + 1)?,
@@ -290,7 +328,17 @@ fn validate_nominals<'a>(
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
             use ExprKind::*;
+            if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
+                return Err("invalid expression of nominal enum type".into());
+            }
             match &e.kind {
+                EnumVariant(tag) => {
+                    let variants = enum_variants(&e.ty)
+                        .ok_or("enum constructor requires valid nominal enum")?;
+                    if *tag >= variants.len() {
+                        return Err("enum variant tag out of range".into());
+                    }
+                }
                 Record(xs) => {
                     let f = record_fields(&e.ty)
                         .ok_or("record construction requires valid nominal record")?;
@@ -309,11 +357,32 @@ fn validate_nominals<'a>(
                     }
                     self.expr(base, depth + 1)?;
                 }
-                Binary(_, a, b) | Index(a, b) => {
+                Binary(op, a, b) => {
+                    if (enum_type(&a.ty) || enum_type(&b.ty))
+                        && (!matches!(op, rable_mir::BinOp::Eq | rable_mir::BinOp::Ne)
+                            || a.ty != b.ty
+                            || e.ty != Ty::Bool)
+                    {
+                        return Err(
+                            "enum operands require equality on identical nominal type".into()
+                        );
+                    }
                     self.expr(a, depth + 1)?;
                     self.expr(b, depth + 1)?;
                 }
-                Unary(_, a) | Cast(a) | Len(a) | Deref(a) => self.expr(a, depth + 1)?,
+                Index(a, b) => {
+                    if enum_type(&a.ty) || enum_type(&b.ty) {
+                        return Err("enum indexing is unsupported".into());
+                    }
+                    self.expr(a, depth + 1)?;
+                    self.expr(b, depth + 1)?;
+                }
+                Unary(_, a) | Cast(a) | Len(a) | Deref(a) => {
+                    if enum_type(&a.ty) {
+                        return Err("enum arithmetic, casts and indexing are unsupported".into());
+                    }
+                    self.expr(a, depth + 1)?;
+                }
                 Array(xs) => {
                     let Ty::Array(elem, n) = &e.ty else {
                         return Err("array constructor requires array type".into());
@@ -326,12 +395,18 @@ fn validate_nominals<'a>(
                     }
                 }
                 Fits { ty, value } => {
+                    if enum_type(ty) || enum_type(&value.ty) {
+                        return Err("enum Fits is unsupported".into());
+                    }
                     self.ty(ty, false, 0)?;
                     self.expr(value, depth + 1)?;
                 }
                 Quantifier {
                     lower, upper, body, ..
                 } => {
+                    if enum_type(&lower.ty) || enum_type(&upper.ty) {
+                        return Err("enum quantifiers are unsupported".into());
+                    }
                     self.expr(lower, depth + 1)?;
                     self.expr(upper, depth + 1)?;
                     self.expr(body, depth + 1)?;
@@ -342,6 +417,9 @@ fn validate_nominals<'a>(
         }
         fn function(&mut self, f: &'a Function) -> Result<(), String> {
             let aggregate = matches!(f.ret, Ty::Record { .. } | Ty::Array(..));
+            if enum_type(&f.ret) && f.name == "main" {
+                return Err("main cannot return enum".into());
+            }
             if aggregate {
                 if f.name == "main" {
                     return Err("main cannot return an aggregate".into());

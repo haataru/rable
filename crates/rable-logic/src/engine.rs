@@ -43,7 +43,7 @@ struct Engine<'a, 'g, 't> {
     admitted: &'g BTreeSet<&'a str>,
     f: &'a Function,
     decls: Vec<(String, Ty)>,
-    inputs: Vec<(String, String)>,
+    inputs: Vec<(String, String, Ty)>,
     old: Vec<Option<Term>>,
     findings: Vec<Finding>,
     seen_checks: BTreeSet<CheckId>,
@@ -60,6 +60,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
     match ty {
         Ty::Bool | Ty::Unit => Some(1),
         t if integer(t) => Some(1),
+        Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
@@ -115,11 +116,11 @@ impl Engine<'_, '_, '_> {
             return Err("symbolic variable limit".into());
         }
         match ty {
-            t if integer(t) || *t == Ty::Bool => {
+            t if integer(t) || *t == Ty::Bool || crate::calls::enum_type(t) => {
                 let name = format!("v{}", self.decls.len());
                 self.decls.push((name.clone(), ty.clone()));
                 if let Some(label) = input {
-                    self.inputs.push((label, name.clone()));
+                    self.inputs.push((label, name.clone(), ty.clone()));
                 }
                 Ok(Term::a(ty.clone(), name))
             }
@@ -166,6 +167,8 @@ impl Engine<'_, '_, '_> {
         for (v, t) in &self.decls {
             if integer(t) {
                 smt += &format!("(assert {})\n", range(t, v)?);
+            } else if crate::calls::enum_type(t) {
+                smt += &format!("(assert {})\n", enum_range(t, v)?);
             }
         }
         for a in &s.assumptions {
@@ -179,7 +182,7 @@ impl Engine<'_, '_, '_> {
         }
         smt += &format!("(assert {extra})\n(check-sat)\n");
         let vars = if model {
-            self.inputs.iter().map(|(_, v)| v.clone()).collect()
+            self.inputs.iter().map(|(_, v, _)| v.clone()).collect()
         } else {
             vec![]
         };
@@ -235,7 +238,7 @@ impl Engine<'_, '_, '_> {
             Answer::Unknown(msg) => Err(format!("{why}: {msg}").into()),
             Answer::Sat(values) => {
                 let mut example = Vec::new();
-                for (n, v) in &self.inputs {
+                for (n, v, _) in &self.inputs {
                     let val = values.get(v).ok_or("incomplete input model")?;
                     example.push((n.clone(), val.clone()));
                 }
@@ -254,6 +257,20 @@ impl Engine<'_, '_, '_> {
                         "SAT witness did not reproduce the required MIR failure within replay limits"
                     };
                     return Err(format!("{why}: {reason}").into());
+                }
+                // Replay consumes canonical numeric tags. Only after a
+                // concrete successful replay convert those exact tags to
+                // user-readable nominal variant names.
+                for ((_, value), (_, _, ty)) in example.iter_mut().zip(&self.inputs) {
+                    if crate::calls::enum_type(ty) {
+                        let tag = value
+                            .parse::<usize>()
+                            .map_err(|_| "invalid enum input model tag")?;
+                        let variant = crate::calls::enum_variants(ty)
+                            .and_then(|v| v.get(tag))
+                            .ok_or("enum input model tag out of range")?;
+                        *value = variant.clone();
+                    }
                 }
                 Err(Failure {
                     reason: why.to_owned(),

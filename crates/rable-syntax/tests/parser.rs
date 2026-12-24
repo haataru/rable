@@ -954,3 +954,195 @@ fn empty_array_return_and_copied_aggregate_result_syntax() {
         matches!(&p.functions[1].body[1].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Var(name) if name=="a"))
     );
 }
+
+#[test]
+fn enum_variant_and_match_arms_preserve_names_order_and_exact_spans() {
+    let source = "enum State {Idle,Ready,Done,} #[total] fn next(s:State)->State ensures {result != old(s)} {match s {State::Idle => {return State::Ready;}, State::Ready => {return State::Done;}, State::Done => {return State::Idle;},}}";
+    let p = parse(source).unwrap();
+    let e = &p.enums[0];
+    assert_eq!(e.name, "State");
+    assert_eq!(
+        e.variants
+            .iter()
+            .map(|(name, fields)| (name.as_str(), fields.len()))
+            .collect::<Vec<_>>(),
+        [("Idle", 0), ("Ready", 0), ("Done", 0)]
+    );
+    let f = &p.functions[0];
+    assert_eq!(f.params[0].ty, Type::Named("State".into(), vec![]));
+    assert_eq!(f.ret, Type::Named("State".into(), vec![]));
+    let StmtKind::Match { scrutinee, arms } = &f.body[0].kind else {
+        panic!()
+    };
+    assert_eq!(&source[scrutinee.span.start..scrutinee.span.end], "s");
+    assert_eq!(arms.len(), 3);
+    for (arm, expected) in arms.iter().zip(["Idle", "Ready", "Done"]) {
+        assert_eq!(arm.enum_name, "State");
+        assert_eq!(arm.variant, expected);
+    }
+    assert_eq!(
+        &source[arms[0].span.start..arms[0].span.end],
+        "State::Idle => {return State::Ready;}"
+    );
+    let StmtKind::Return(Some(variant)) = &arms[0].body[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&variant.kind,ExprKind::EnumVariant{name,variant} if name=="State" && variant=="Ready")
+    );
+    assert_eq!(
+        &source[variant.span.start..variant.span.end],
+        "State::Ready"
+    );
+    let match_text = &source[f.body[0].span.start..f.body[0].span.end];
+    assert!(match_text.starts_with("match s {"));
+    assert!(match_text.ends_with(",}"));
+}
+
+#[test]
+fn variant_expressions_coexist_with_qualified_calls_and_contracts() {
+    let source = "enum Mode {Off,On} fn f(m:Mode)->Mode requires {m==Mode::Off} ensures {result==Mode::On && old(m)!=Mode::On} {return Mode::On;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let ExprKind::Binary(BinOp::Eq, left, right) = &f.requires[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&left.kind,ExprKind::Var(name) if name=="m"));
+    assert!(
+        matches!(&right.kind,ExprKind::EnumVariant{name,variant} if name=="Mode" && variant=="Off")
+    );
+    let ExprKind::Binary(BinOp::And, left, right) = &f.ensures[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&left.kind,ExprKind::Binary(BinOp::Eq,_,v) if matches!(&v.kind,ExprKind::EnumVariant{name,variant} if name=="Mode" && variant=="On"))
+    );
+    assert!(
+        matches!(&right.kind,ExprKind::Binary(BinOp::Ne,old,_) if matches!(&old.kind,ExprKind::Old(_)))
+    );
+    assert!(matches!(ret("Mode::On()").kind,ExprKind::Call(name,_) if name=="Mode::On"));
+    assert!(matches!(ret("pkg::helper(1)").kind,ExprKind::Call(name,_) if name=="pkg::helper"));
+    assert!(
+        matches!(ret("pkg::inner::helper(1)").kind,ExprKind::Call(name,_) if name=="pkg::inner::helper")
+    );
+}
+
+#[test]
+fn match_scrutinee_braces_and_nested_match_statements() {
+    let source = "fn f(s:State)->i64 {match next(s) { State::Idle=>{match State::Ready {State::Ready=>{return 1;}}}, State::Ready=>{if true {return 2;}}, State::Done=>{return 3;} } return 0;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let StmtKind::Match { scrutinee, arms } = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&scrutinee.kind,ExprKind::Call(name,_) if name=="next"));
+    let StmtKind::Match {
+        scrutinee,
+        arms: nested,
+    } = &arms[0].body[0].kind
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&scrutinee.kind,ExprKind::EnumVariant{name,variant} if name=="State" && variant=="Ready")
+    );
+    assert_eq!(nested.len(), 1);
+    assert!(matches!(arms[1].body[0].kind, StmtKind::If { .. }));
+    assert!(matches!(f.body[1].kind, StmtKind::Return(Some(_))));
+    // No implicit semicolon after a statement-level match.
+    let p = parse("fn f(){match new Box{x:State::Idle}.x {State::Idle=>{return;}}}").unwrap();
+    assert!(
+        matches!(&p.functions[0].body[0].kind,StmtKind::Match{scrutinee,..} if matches!(&scrutinee.kind,ExprKind::Field(_,name) if name=="x"))
+    );
+}
+
+#[test]
+fn match_grammar_rejects_wildcards_payload_patterns_and_missing_punctuation() {
+    for (text, token, message) in [
+        ("match s {_ => {}}", "=>", "expected `::`"),
+        ("match s {Idle => {}}", "=>", "expected `::`"),
+        ("match s {State::Idle(x)=>{}}", "(", "expected `=>`"),
+        ("match s {State::Idle = > {}}", "=", "expected `=>`"),
+        ("match s {State::Idle -> {}}", "->", "expected `=>`"),
+        ("match s {State::Idle => 1}", "1", "expected `{`"),
+        (
+            "match s {State::Idle => {} State::Ready => {}}",
+            "State",
+            "expected `,`",
+        ),
+        (
+            "match s {State::Idle => {},,}",
+            ",",
+            "expected an identifier",
+        ),
+        ("match s {::Idle => {}}", "::", "expected an identifier"),
+        ("match s {State:: => {}}", "=>", "expected an identifier"),
+        ("match s {State::inner::Idle => {}}", "::", "expected `=>`"),
+        ("return match s {};", "match", "expected an expression"),
+        (
+            "return State::inner::Idle;",
+            ";",
+            "expected Enum::Variant or qualified call",
+        ),
+    ] {
+        let source = format!("fn f() {{{text}}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+}
+
+#[test]
+fn unsupported_payloads_and_exhaustiveness_are_semantic_not_syntactic() {
+    let source = "enum State{Idle,Payload(i64),Duplicate,Duplicate} fn f(s:State) { match s {} match s {State::Idle=>{}, State::Idle=>{}, Other::Foreign=>{},} }";
+    let p = parse(source).unwrap();
+    assert_eq!(p.enums[0].variants[1], ("Payload".into(), vec![Type::I64]));
+    assert_eq!(p.enums[0].variants[2].0, p.enums[0].variants[3].0);
+    assert!(matches!(&p.functions[0].body[0].kind,StmtKind::Match{arms,..} if arms.is_empty()));
+    let StmtKind::Match { arms, .. } = &p.functions[0].body[1].kind else {
+        panic!()
+    };
+    assert_eq!(arms[0].variant, arms[1].variant);
+    assert_eq!(arms[2].enum_name, "Other");
+    // All of these are deliberately rejected by semantic checking.
+}
+
+#[test]
+fn match_keyword_is_reserved_but_prefixes_remain_ordinary() {
+    for source in [
+        "fn match() {}",
+        "fn f(match:i64) {}",
+        "fn f<match>() {}",
+        "struct match {}",
+        "struct S { match:i64 }",
+        "enum State {match}",
+        "fn f() {let match=0;}",
+        "fn f() {return State::match;}",
+        "fn f() {match s {match::Idle => {}}}",
+    ] {
+        let err = parse(source).expect_err(source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], "match");
+    }
+    let p =
+        parse("enum matcher {match_ready} fn match_fn()->matcher {return matcher::match_ready;}")
+            .unwrap();
+    assert_eq!(p.enums[0].name, "matcher");
+    assert_eq!(p.functions[0].name, "match_fn");
+    assert!(
+        matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::EnumVariant{name,variant},..})) if name=="matcher" && variant=="match_ready")
+    );
+}
+
+#[test]
+fn empty_parenthesized_enum_payload_is_not_silently_admitted_as_unit() {
+    let source = "enum State { Idle() }";
+    let err = parse(source).unwrap_err().remove(0);
+    assert_eq!(&source[err.span.start..err.span.end], ")");
+    assert_eq!(
+        err.message,
+        "empty enum payload; omit parentheses for a unit variant"
+    );
+    assert!(parse("enum State { Idle }").is_ok());
+    let p = parse("enum State { Payload(()) }").unwrap();
+    // An explicitly unit-valued payload is still a nonempty payload and
+    // remains distinct from the unit enum variant.
+    assert_eq!(p.enums[0].variants[0].1, vec![Type::Unit]);
+}

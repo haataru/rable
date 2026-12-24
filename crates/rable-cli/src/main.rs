@@ -230,8 +230,8 @@ fn run(p: &VerifiedProgram, validate: bool) -> Result<u8, String> {
     check_entry(p)?;
     let mir = rable_semantics::execute(p.program(), "main", &[], MIR_FUEL);
     match &mir {
-        Outcome::Returned(Value::Array(_) | Value::Record { .. }) => {
-            return Err("aggregate-valued main has no process exit representation".into());
+        Outcome::Returned(Value::Array(_) | Value::Record { .. } | Value::Enum { .. }) => {
+            return Err("non-process-scalar main has no process exit representation".into());
         }
         Outcome::Returned(_) => {}
         Outcome::Trapped(e) => return Err(format!("MIR trapped: {e}")),

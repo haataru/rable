@@ -195,7 +195,7 @@ fn quantified_indices_and_types() {
 fn unsupported_forms_fail_closed() {
     fail("fn apply(x:i64)->i64{return other(x);}", "not supported");
     fail("struct Node {x:[i64;2]}", "record fields");
-    fail("enum E{A,B}", "enum layout");
+    fail("enum E{A(i64),B}", "payload-bearing");
     fail("fn g<T>(){}", "monomorphization");
     fail("fn f(x:&i64){}", "references");
 }

@@ -69,7 +69,7 @@ allocates a second array nor needs backend pointer tracking. First-class refs,
 ref return/parameters, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Unsized types, enums, generics and recursion are
+lowerer. Unsized types, payload enums, generics and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
@@ -78,7 +78,7 @@ Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
 Named helper calls may target functions declared anywhere in the same
 source program. Parameters must be immutable and passed by value, either
-scalar fixed-width integer/bool, nominal scalar records, or one-dimensional
+scalar fixed-width integer/bool/unit-enum, nominal scalar records, or one-dimensional
 arrays of those scalars (0 to 16 elements inclusive). The signature is capped at 32 flattened ABI words
 (one word per scalar, array element, or record field). Results may be scalar
 or a supported aggregate; an aggregate result counts one additional hidden
@@ -118,7 +118,7 @@ integer widths; array indices still require i64 or u64.
 ## Nominal scalar records
 
 Non-generic structs declare one to sixteen distinct scalar integer or bool
-fields, and at most 1024 record declarations per source program. Named
+fields, and at most 1024 nominal declarations (records and enums) per source program. Named
 layouts remain distinct even if their field names and types match.
 A constructor `new Name { field: value, ... }` must initialize each declared
 field exactly once. Field expressions get their declared type context;
@@ -152,3 +152,22 @@ copy/reassignment and onward by-value calls. Postconditions can inspect
 through `old(param)`. Uninitialized aggregate construction is impossible.
 Aggregate main results, non-total aggregate helpers, unsupported layouts,
 and mutable helper parameters reject at lowering.
+
+## Nominal unit enums and exhaustive matches
+
+Non-generic enums declare 1..16 distinct named unit variants, with a unique
+nominal name shared across structs, enums and function declarations. A
+typed constructor such as `State::Ready` maps to its declaration-order tag;
+no integer-to-enum cast or raw tag access exists. Only same-type `==` and
+`!=` are admitted. Values can be copied, returned by helpers and compared
+in contracts (including `old(param)` and `result`). The process entrypoint
+cannot return an enum. Enums occupy one scalar ABI word; nested enum fields,
+arrays of enums, references, payloads, and enum quantification are rejected.
+
+A match requires exactly one arm for every variant. The scrutinee is
+evaluated once and materialized into an immutable temporary. Arms are tested
+in source order with typed enum equality, including the last exhaustive arm.
+The unmatched false path is an explicit trapping Unreachable terminator,
+which the verifier must establish impossible.
+Each arm has its own source scope; only live exits reach the shared
+continuation. No unmatched/wildcard fallback or implicit tag coercion exists.

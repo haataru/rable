@@ -44,3 +44,4 @@ jobs:
           bash formal/lean/check-linear-certs.sh
           bash formal/lean/check-records.sh
           bash formal/lean/check-aggregate-results.sh
+          bash formal/lean/check-enums.sh

@@ -55,7 +55,7 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
                 i += 1;
             }
             Kind::Int
-        } else if ["->", "::", "..", "==", "!=", "<=", ">=", "&&", "||"]
+        } else if ["->", "=>", "::", "..", "==", "!=", "<=", ">=", "&&", "||"]
             .iter()
             .any(|op| s[i..].starts_with(op))
         {

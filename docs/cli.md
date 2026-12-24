@@ -164,3 +164,17 @@ rable build-linear examples/aggregate-results/returned_records.rb -o out/points
 ```
 
 A compatible aggregate-return module may also pass `certify-linear`; the ordinary conditions and supported-query restriction remain unchanged.
+
+## Unit enum verification and diagnostics
+
+Declare unit variants with `enum State { Idle, Ready, Done }`, construct with `State::Ready`, compare only with values of the same nominal type, and inspect via exhaustive `match expression { State::Idle => { ... }, State::Ready => { ... }, State::Done => { ... } }`. Every variant must have exactly one arm. Missing, duplicate, extra or wrong-enum arms, invalid declarations, unsupported payloads/generics and attempts to use enum values as integers are rejected before execution. Enum parameters and results are allowed for explicitly total nonrecursive helpers, but not as the native process entry result.
+
+The verifier models enum tags within the declared finite set; concrete counterexamples reconstruct the original variant name rather than exposing the internal tag. The CLI's JSON format is unchanged.
+
+```sh
+rable validate examples/enums/copied_state.rb
+rable verify --json examples/enums/negative/false_enum_contract.rb
+rable build-linear examples/enums/transition.rb -o out/transition
+```
+
+The failing example reports a concrete `state=Ready` input. Linear certification is available for enum-based programs whose actual UNSAT scripts stay within the supported fragment.
