@@ -1,4 +1,6 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
+mod byte_buffer;
+pub use byte_buffer::{ByteBufferError, VerifiedByteBuffer, verify_byte_buffer};
 mod calls;
 mod engine;
 pub mod owned;
