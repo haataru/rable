@@ -2707,7 +2707,7 @@ fn generic_wrong_instances_never_get_an_admitted_native_program() {
         "
         struct Box<T>{value:T}
         #[total] fn identity<T>(x:T)->T {return x;}
-        fn main()->i64 {let x:Box<i64> = new Box<i64>{value:1}; return identity::<Box<i64>>(x).value;}
+        fn main()->i64 {let x:Box<i64> = new Box<i64>{value:1}; return identity::<Box<u64>>(x).value;}
         ",
         "
         #[total] fn identity<T>(x:T)->T {return x;}
