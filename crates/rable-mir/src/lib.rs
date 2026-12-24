@@ -170,8 +170,20 @@ pub enum ExprKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Local(LocalId),
-    Index { local: LocalId, index: Expr },
-    DerefIndex { local: LocalId, index: Expr },
+    Index {
+        local: LocalId,
+        index: Expr,
+    },
+    DerefIndex {
+        local: LocalId,
+        index: Expr,
+    },
+    /// A statically checked direct owned record field or subrecord path.
+    /// Indices are declaration-order field indices, not flattened offsets.
+    Field {
+        local: LocalId,
+        path: Vec<usize>,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckKind {
