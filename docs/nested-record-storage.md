@@ -50,6 +50,5 @@ field-path witness.
 The admitted layout is a bounded tree of owned named records with integer/Bool
 leaves; a concretely specialized scalar-generic record can be a child. This
 milestone does not admit contained arrays, contained sums, references, cyclic
-records, arbitrary pointers or in-place nested field mutation. Whole-record
-assignment replaces an owned value. There is no general C layout or memory
+records, arbitrary pointers. Whole-record assignment replaces an owned value. The later [mutable state extension](owned-record-field-state.md) admits direct typed field paths on mutable initialized locals; this original artifact remains a by-value example. There is no general C layout or memory
 interop claim, universal translation theorem, or external aggregate ABI.

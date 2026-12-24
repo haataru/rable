@@ -59,8 +59,7 @@ hidden result pointers against the 32-word signature cap. The example
 `examples/nested-records/word_cap.rb` exercises exactly 32 argument words
 with a scalar result and 31 argument words plus a hidden result slot; the corresponding 32-word aggregate-return negative is rejected.
 Cyclic definitions, oversized/deep trees, wrong nominal children, malformed
-field paths, contained arrays/sums/references and in-place field mutation are
-outside this profile.
+field paths and contained arrays/sums/references are outside this profile. Direct nested field assignment is described below.
 
 ```sh
 rable validate examples/nested-records/storage_state/main.rb
@@ -72,6 +71,27 @@ rable build-scalar-object examples/nested-records/storage_state/main.rb --entry 
 See the [nested storage-state example](nested-record-storage.md) for the actual
 module APIs and independent full-width scalar C observation. The private
 record layout is never exposed to C.
+
+## Direct mutable owned record paths
+
+An initialized mutable local record may assign a scalar leaf or an exact
+owned subrecord via a direct declaration path, such as
+`state.meta.cursor = 3;` or `state.meta.stamp = next_stamp(&mut counter);`.
+The RHS runs before replacement of the selected typed field span, preserving
+every other field and any prior owned copy. An immutable root, incompatible
+nominal/type, missing path, borrowed root or escaped reference cannot acquire
+write permission through a nested path. No dynamic field or array place path
+is part of this milestone.
+
+```sh
+rable validate examples/nested-records/storage_state/mutable_main.rb
+rable validate examples/record-fields/subrecord_snapshot.rb
+rable verify --json examples/record-fields/negative/stale_old.rb
+```
+
+The [mutable metadata state example](owned-record-field-state.md) includes
+a bounded update loop with exact full-root frame invariants and an independent
+scalar C observation. The runtime entry remains scalar-only.
 
 ## External scalar object entry
 
