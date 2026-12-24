@@ -1,4 +1,4 @@
-//! Closed, acyclic, single-owner byte-buffer CFG lowering.
+//! Closed, acyclic, bounded multi-owner byte-buffer CFG lowering.
 //! Structural checking alone is not public native admission.
 use super::{buffer_link, io_link, *};
 use cranelift_codegen::ir::{InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64};
@@ -28,7 +28,9 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
-    byte_buffer::check(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
+    // The admission token gates this backend. The old source verifier still
+    // uses the separate single-owner check; no CLI routing is changed here.
+    byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
     let mut incoming = vec![0; f.blocks.len()];
     for block in &f.blocks {
         for to in edges(&block.exit) {
@@ -822,6 +824,258 @@ mod tests {
             .unwrap();
         assert_eq!(result.status.code(), Some(0));
         assert_eq!(result.stdout, [255]);
+    }
+    // Nonadjacent local IDs exercise independent native SSA owner variables,
+    // alongside status and byte/length temporaries modified across branches.
+    const OWNERS: [(usize, u8); 4] = [(0, 31), (2, 63), (4, 127), (6, 255)];
+    const OK: usize = 1;
+    const GROW_OK: usize = 3;
+    const BYTE: usize = 5;
+    const LEN_WORD: usize = 7;
+
+    fn gate(
+        blocks: &mut Vec<Block>,
+        ops: Vec<Op>,
+        expected: bool,
+        next: usize,
+        bad: usize,
+    ) -> usize {
+        let id = blocks.len();
+        let (then_block, else_block) = if expected { (next, bad) } else { (bad, next) };
+        blocks.push(Block {
+            ops,
+            exit: Exit::Branch {
+                condition: Operand::Local(OK),
+                then_block,
+                else_block,
+            },
+        });
+        id
+    }
+
+    fn finish(blocks: &mut Vec<Block>, owners: &[(usize, u8)], result: u8) -> usize {
+        let id = blocks.len();
+        blocks.push(Block {
+            ops: owners
+                .iter()
+                .map(|&(owner, _)| Op::Drop { owner })
+                .collect(),
+            exit: Exit::Return(Some(Operand::U8(result))),
+        });
+        id
+    }
+
+    fn framed_finish(blocks: &mut Vec<Block>, result: u8) -> usize {
+        let next = finish(blocks, &OWNERS[1..], result);
+        let bad = finish(blocks, &OWNERS[1..], 99);
+        gate(
+            blocks,
+            vec![
+                Op::Drop { owner: OWNERS[0].0 },
+                Op::At {
+                    owner: OWNERS[1].0,
+                    index: Operand::U64(0),
+                    dest: BYTE,
+                },
+                Op::Eq {
+                    dest: OK,
+                    left: Operand::Local(BYTE),
+                    right: Operand::U8(OWNERS[1].1),
+                },
+            ],
+            true,
+            next,
+            bad,
+        )
+    }
+
+    fn four_owner_fixture() -> BufferFunction {
+        let mut blocks = Vec::new();
+        // All owners remain logically live even on a failed positive reserve;
+        // the first-allocation denial path releases all four, including sentinels.
+        let initial_denial = finish(&mut blocks, &OWNERS, 0);
+        let broken_frame = finish(&mut blocks, &OWNERS, 99);
+        let success_finish = framed_finish(&mut blocks, 42);
+        let denied_finish = framed_finish(&mut blocks, 1);
+        let success = gate(
+            &mut blocks,
+            vec![
+                Op::At {
+                    owner: OWNERS[0].0,
+                    index: Operand::U64(1),
+                    dest: BYTE,
+                },
+                Op::Eq {
+                    dest: OK,
+                    left: Operand::Local(BYTE),
+                    right: Operand::U8(88),
+                },
+            ],
+            true,
+            success_finish,
+            broken_frame,
+        );
+        let success = gate(
+            &mut blocks,
+            vec![Op::Push {
+                owner: OWNERS[0].0,
+                byte: Operand::U8(88),
+                success: OK,
+            }],
+            true,
+            success,
+            broken_frame,
+        );
+        let denied = gate(
+            &mut blocks,
+            vec![Op::Push {
+                owner: OWNERS[0].0,
+                byte: Operand::U8(88),
+                success: OK,
+            }],
+            false,
+            denied_finish,
+            broken_frame,
+        );
+        let branch = blocks.len();
+        blocks.push(Block {
+            ops: vec![],
+            exit: Exit::Branch {
+                condition: Operand::Local(GROW_OK),
+                then_block: success,
+                else_block: denied,
+            },
+        });
+
+        // Both actual allocation outcomes must preserve all four lengths and
+        // initialized values, including the owner on which growth was attempted.
+        let mut next = branch;
+        for &(owner, value) in OWNERS.iter().rev() {
+            next = gate(
+                &mut blocks,
+                vec![
+                    Op::Len {
+                        owner,
+                        dest: LEN_WORD,
+                    },
+                    Op::Eq {
+                        dest: OK,
+                        left: Operand::Local(LEN_WORD),
+                        right: Operand::U64(1),
+                    },
+                ],
+                true,
+                next,
+                broken_frame,
+            );
+            next = gate(
+                &mut blocks,
+                vec![
+                    Op::At {
+                        owner,
+                        index: Operand::U64(0),
+                        dest: BYTE,
+                    },
+                    Op::Eq {
+                        dest: OK,
+                        left: Operand::Local(BYTE),
+                        right: Operand::U8(value),
+                    },
+                ],
+                true,
+                next,
+                broken_frame,
+            );
+        }
+        let grow = blocks.len();
+        blocks.push(Block {
+            ops: vec![Op::ReserveTo {
+                owner: OWNERS[0].0,
+                capacity: Operand::U64(1024 * 1024),
+                success: GROW_OK,
+            }],
+            exit: Exit::Goto(next),
+        });
+        next = grow;
+        for &(owner, value) in OWNERS.iter().rev() {
+            next = gate(
+                &mut blocks,
+                vec![Op::Push {
+                    owner,
+                    byte: Operand::U8(value),
+                    success: OK,
+                }],
+                true,
+                next,
+                broken_frame,
+            );
+            next = gate(
+                &mut blocks,
+                vec![Op::ReserveTo {
+                    owner,
+                    capacity: Operand::U64(1),
+                    success: OK,
+                }],
+                true,
+                next,
+                initial_denial,
+            );
+        }
+        let entry = blocks.len();
+        blocks.push(Block {
+            ops: OWNERS
+                .iter()
+                .map(|&(owner, _)| Op::Empty { owner })
+                .collect(),
+            exit: Exit::Goto(next),
+        });
+        BufferFunction {
+            locals: vec![
+                LocalType::Owner,
+                LocalType::Bool,
+                LocalType::Owner,
+                LocalType::Bool,
+                LocalType::Owner,
+                LocalType::U8,
+                LocalType::Owner,
+                LocalType::U64,
+            ],
+            params: vec![],
+            return_type: Some(LocalType::U8),
+            entry,
+            blocks,
+        }
+    }
+
+    #[test]
+    fn four_owners_keep_distinct_native_frames_on_growth_and_denial() {
+        let f = four_owner_fixture();
+        let allowed = [0, 1, 42].map(|v| Some(Operand::U8(v)));
+        assert!(rable_logic::verify_byte_buffer(&f, &allowed).is_err());
+        let verified = rable_logic::verify_byte_buffer_multi(&f, &allowed).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("four-owners");
+        emit_byte_buffer_elf(&verified, &output).unwrap();
+        // Four independent mmaps succeed at small size; growth changes only
+        // the first token's mapping and the other owners retain their bytes.
+        assert_eq!(Command::new(&output).status().unwrap().code(), Some(42));
+        // All four page-sized initial allocations still fit; the 1 MiB grow
+        // actually fails and all four initialized prefixes remain intact.
+        let denied = Command::new("prlimit")
+            .args(["--as=524288:524288", "--"])
+            .arg(&output)
+            .status()
+            .unwrap();
+        assert_eq!(denied.code(), Some(1));
+    }
+
+    #[test]
+    fn fifth_declared_owner_never_gets_native_admission() {
+        let mut f = four_owner_fixture();
+        f.locals.push(LocalType::Owner);
+        assert!(order(&f).is_err());
+        let allowed = [0, 1, 42].map(|v| Some(Operand::U8(v)));
+        assert!(rable_logic::verify_byte_buffer_multi(&f, &allowed).is_err());
     }
     #[test]
     fn scalar_closed_cfg_does_not_link_runtime() {
