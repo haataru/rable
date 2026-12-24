@@ -341,10 +341,12 @@ impl<'a> Builder<'a> {
             .any(|p| matches!(p.ty, ast::Type::Ref { .. }));
         if has_reference {
             for p in &src.params {
-                if matches!(p.ty, ast::Type::Ref { .. }) && calls::reference_type(&p.ty).is_none() {
+                if matches!(p.ty, ast::Type::Ref { .. })
+                    && calls::reference_type(&p.ty, nominals).is_none()
+                {
                     return Err(error(
                         p.span,
-                        "only shared or exclusive references to scalars, fixed scalar arrays of length 0..=256, or shared/exclusive scalar slices are supported as parameters",
+                        "only shared or exclusive references to scalars, fixed scalar arrays of length 0..=256, shared/exclusive scalar slices, or shared bounded records and record arrays are supported as parameters",
                     ));
                 }
             }
@@ -392,7 +394,7 @@ impl<'a> Builder<'a> {
             loop_targets: vec![],
         };
         for p in &src.params {
-            let t = if let Some(t) = calls::reference_type(&p.ty) {
+            let t = if let Some(t) = calls::reference_type(&p.ty, nominals) {
                 t
             } else {
                 ty(&p.ty, p.span, nominals)?
@@ -409,6 +411,12 @@ impl<'a> Builder<'a> {
             let id = b.declare(&p.name, t, p.mutable, p.span)?;
             if calls::scalar_referent(&p.ty).is_some() {
                 b.scalar_ref_params.insert(id);
+            }
+            if calls::shared_owned_reference(&p.ty, nominals).is_some() {
+                b.scopes
+                    .last_mut()
+                    .expect("parameter scope")
+                    .insert(p.name.clone(), Binding::SnapshotRef(id));
             }
             b.f.params.push(id);
         }
@@ -438,12 +446,16 @@ impl<'a> Builder<'a> {
     fn lookup(&self, name: &str) -> Option<LocalId> {
         match self.binding(name)? {
             Binding::Value(id) => Some(id),
-            Binding::Loan { .. } | Binding::Slice { .. } => None,
+            Binding::Loan { .. } | Binding::Slice { .. } | Binding::SnapshotRef(_) => None,
         }
     }
     fn lookup_at(&self, name: &str, span: Span) -> R<LocalId> {
         match self.binding(name) {
             Some(Binding::Value(id)) => Ok(id),
+            Some(Binding::SnapshotRef(_)) => Err(error(
+                span,
+                "reference parameters are not first-class; explicitly dereference or forward them",
+            )),
             Some(Binding::Loan { .. }) => Err(error(
                 span,
                 "lexical loans are not first-class values; explicitly dereference the loan",

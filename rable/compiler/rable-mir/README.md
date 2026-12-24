@@ -701,3 +701,20 @@ slices of record elements, nested arrays of record arrays, arrays of sums,
 array equality, or partial dynamic field assignment such as
 `slots[i].value = v;` are admitted. Existing nested local scalar arrays
 retain their previous restrictions. No new MIR artifact tags are needed.
+
+## Shared owned-reference normalization
+
+In the pure profile, a shared reference to a closed bounded record or
+one-dimensional record array is an immutable value snapshot in MIR.
+The frontend binds its source parameter as `SnapshotRef` rather than an
+owned variable. Dereferencing and entry-state dereferencing select the
+snapshot, and forwarding requires an exact source shared-reference
+binding, a matching lexical shared loan or an explicit shared borrow of
+a whole owned local. Direct access to the source reference as a value
+is rejected. The original owner is reserved for the call during
+left-to-right argument evaluation. Lexical loans protect that original
+owner until the end of scope; shared loans can coexist. Existing record
+value ABI width checks, old-value semantics, call admission and native
+value copies apply unchanged. No general lifetime inference, exclusive
+record-reference ABI, pointer identity, escape, reborrow, heap references
+or external raw pointer access are implemented by this normalization.

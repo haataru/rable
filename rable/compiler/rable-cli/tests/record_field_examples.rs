@@ -119,10 +119,7 @@ fn invalid_record_paths_loans_and_false_effects_never_build() {
             );
         }
         if name == "active_loan" {
-            assert!(
-                report.contains("record references are not supported"),
-                "{report}"
-            );
+            assert!(report.contains("live shared loan"), "{report}");
         }
         let build = rable()
             .arg("build")

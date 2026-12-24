@@ -72,14 +72,37 @@ fn scalar_cell_reference(t: &ast::Type) -> Option<Ty> {
     })
 }
 
-pub(super) fn reference_type(t: &ast::Type) -> Option<Ty> {
+/// A shared whole owned aggregate has no observable address or mutations
+/// in the pure source profile. Its ABI representation is an immutable value
+/// snapshot, checked by the existing concrete owned-value ABI.
+pub(super) fn shared_owned_reference(t: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
+    let ast::Type::Ref {
+        mutable: false,
+        inner,
+    } = t
+    else {
+        return None;
+    };
+    if !matches!(inner.as_ref(), ast::Type::Named(..) | ast::Type::Array(..)) {
+        return None;
+    }
+    let (ty, width) = parameter_type(inner, nominals)?;
+    (ty.record_layout().is_some() || ty.owned_record_array_layout().is_some())
+        .then_some((ty, width))
+}
+
+pub(super) fn reference_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
     scalar_cell_reference(t)
         .or_else(|| array_reference(t))
         .or_else(|| slice_reference(t))
+        .or_else(|| shared_owned_reference(t, nominals).map(|(ty, _)| ty))
 }
 
 /// Returns the admitted parameter type and its exact flattened ABI width.
 fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
+    if let Some(t) = shared_owned_reference(ty, nominals) {
+        return Some(t);
+    }
     if let Some(t) = scalar_cell_reference(ty).or_else(|| array_reference(ty)) {
         return Some((t, 1));
     }
@@ -126,6 +149,9 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
 /// arguments. An aggregate result pointer is a private backend convention;
 /// no pointer is present in the returned MIR type or local.
 pub(super) fn result_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
+    if matches!(t, ast::Type::Ref { .. }) {
+        return None;
+    }
     if matches!(t, ast::Type::Unit) {
         return Some(Ty::Unit);
     }
@@ -215,7 +241,9 @@ impl Builder<'_> {
         let values = (|| {
             let mut values = Vec::with_capacity(args.len());
             for ((arg, t), param) in args.iter().zip(params).zip(&f.params) {
-                if t.borrowed_array().is_some() || t.borrowed_slice().is_some() {
+                if shared_owned_reference(&param.ty, self.nominals).is_some() {
+                    values.push(self.shared_owned_argument(arg, &t)?);
+                } else if t.borrowed_array().is_some() || t.borrowed_slice().is_some() {
                     values.push(self.reference_argument(
                         arg,
                         &t,

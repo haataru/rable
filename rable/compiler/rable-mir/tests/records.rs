@@ -154,7 +154,7 @@ fn unsupported_record_abi_and_mutation_paths_rejected() {
         "struct A{x:i8} fn f(){let mut a=new A{x:0};let r=&mut a;}",
         "record references",
     );
-    fail("struct A{x:i8} fn f(a:&A){}", "references");
+    fail("struct A{x:i8} fn f(a:&A){}", "#[total]");
 }
 #[test]
 fn helper_flattened_word_bound_and_contract_old_field() {

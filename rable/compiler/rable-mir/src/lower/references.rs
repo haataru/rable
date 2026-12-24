@@ -88,6 +88,14 @@ impl Builder<'_> {
         Ok(self.local(self.loan_target(e, false)?))
     }
     pub(super) fn old_reference_deref(&self, e: &ast::Expr, span: Span) -> R<Expr> {
+        if let ast::ExprKind::Var(name) = &e.kind
+            && let Some(Binding::SnapshotRef(id)) = self.binding(name)
+        {
+            return Ok(Expr {
+                ty: self.f.locals[id].ty.clone(),
+                kind: ExprKind::Old(id),
+            });
+        }
         let id = self
             .reference_param(e)
             .ok_or_else(|| error(span, "old(*r) expects a reference parameter"))?;
@@ -122,6 +130,49 @@ impl Builder<'_> {
         } else {
             Ok(Some(self.read_deref(reference)?))
         }
+    }
+
+    pub(super) fn shared_owned_argument(&mut self, arg: &ast::Expr, expected: &Ty) -> R<Expr> {
+        // Snapshot only after the actual source place is reserved. The
+        // reservation spans all later argument evaluation, even nested calls.
+        let id = match &arg.kind {
+            ast::ExprKind::Var(name) => match self.binding(name) {
+                Some(Binding::SnapshotRef(id))
+                | Some(Binding::Loan {
+                    target: id,
+                    exclusive: false,
+                }) => id,
+                _ => {
+                    return Err(error(
+                        arg.span,
+                        "shared aggregate reference requires a matching shared loan or reference parameter",
+                    ));
+                }
+            },
+            ast::ExprKind::Borrow {
+                mutable: false,
+                expr,
+            } => {
+                let ast::ExprKind::Var(name) = &expr.kind else {
+                    return Err(error(
+                        arg.span,
+                        "aggregate reference requires a whole owned local",
+                    ));
+                };
+                let id = self.lookup_at(name, expr.span)?;
+                self.direct_access(id, false, arg.span)?;
+                id
+            }
+            _ => {
+                return Err(error(
+                    arg.span,
+                    "shared aggregate reference requires an explicit shared borrow",
+                ));
+            }
+        };
+        needs(&self.f.locals[id].ty, expected, arg.span)?;
+        self.reserve_reference(id, false, arg.span)?;
+        Ok(self.materialize(self.local(id)))
     }
 
     pub(super) fn reference_argument(

@@ -51,7 +51,7 @@ loan cannot be used to circumvent owned-local assignment. Field updates are
 statements, not expressions.
 
 This milestone is bounded direct mutable owned record fields. It does not
-introduce arbitrary pointers, record references, partial/uninitialized records,
+introduce arbitrary pointers, exclusive record references, partial/uninitialized records,
 arbitrary dynamic field names. The later [owned queue](owned-queue-artifact.md) adds bounded scalar-array fields and typed indexed places; this original artifact remains record-only. Existing ownership, exact
 nominal identity, source order and proof admission remain mandatory. No
 complete allocator, external memory ABI or universal proof of machine

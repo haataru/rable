@@ -216,7 +216,7 @@ fn wrong_type_path_and_ownership_fail_closed() {
         ),
         (
             format!("let mut p={init};let r=&p;p.left.x=7;"),
-            "record references",
+            "live shared loan",
         ),
         (
             format!("let mut p={init};let r=&mut p;p.left.x=7;"),

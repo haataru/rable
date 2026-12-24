@@ -339,8 +339,8 @@ fn wrong_nominal_shape_and_dynamic_partial_mutation_or_loan_rejected() {
             "direct owned local path",
         ),
         (
-            "let mut a:[X;1]=[new X{x:0}];let r=&a;",
-            "record references",
+            "let mut a:[X;1]=[new X{x:0}];let r=&a;a[0]=new X{x:7};",
+            "live shared loan",
         ),
         (
             "let mut a:[X;1]=[new X{x:0}];let r=&mut a;",
@@ -355,7 +355,7 @@ fn wrong_nominal_shape_and_dynamic_partial_mutation_or_loan_rejected() {
         fail(&format!("{prefix} fn f(){{{body}}}"), n);
     }
     fail(
-        &format!("{prefix} #[total] fn f(r:&[X;1])->i64{{return (*r)[0].x;}}"),
+        &format!("{prefix} #[total] fn f(r:&mut [X;1])->i64{{return (*r)[0].x;}}"),
         "only shared or exclusive",
     );
     fail(

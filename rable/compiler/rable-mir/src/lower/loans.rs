@@ -7,6 +7,8 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Value(LocalId),
+    /// Immutable private value parameter representing a source shared borrow.
+    SnapshotRef(LocalId),
     Loan {
         target: LocalId,
         exclusive: bool,
@@ -77,10 +79,14 @@ impl Builder<'_> {
                 "shared reference parameter cannot be reborrowed",
             ));
         }
-        if matches!(self.f.locals[id].ty, Ty::Record { .. })
-            || self.f.locals[id].ty.owned_record_array_layout().is_some()
+        if exclusive
+            && (matches!(self.f.locals[id].ty, Ty::Record { .. })
+                || self.f.locals[id].ty.owned_record_array_layout().is_some())
         {
-            return Err(error(value.span, "record references are not supported"));
+            return Err(error(
+                value.span,
+                "exclusive record references are not supported",
+            ));
         }
         if matches!(self.f.locals[id].ty, Ty::Enum { .. } | Ty::Sum { .. }) {
             return Err(error(value.span, "enum references are not supported"));
@@ -125,6 +131,11 @@ impl Builder<'_> {
             ));
         };
         match self.binding(name) {
+            Some(Binding::SnapshotRef(id)) if !write => Ok(id),
+            Some(Binding::SnapshotRef(_)) => Err(error(
+                reference.span,
+                "cannot write through a shared record reference",
+            )),
             Some(Binding::Loan { target, exclusive }) if !write || exclusive => {
                 self.transient_access(target, write, reference.span)?;
                 Ok(target)

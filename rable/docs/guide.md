@@ -538,6 +538,33 @@ target/debug/rable build-object examples/shared-refs/freestanding/entry.rb --ent
 
 The [shared-reference examples](../examples/shared-refs) test direct and lexical shared borrows, forwarding, same-owner aliasing, a 20-element referenced array, an empty array, and an independent aggregate copy returned by a helper. Bounds and false contracts can report exact referent inputs such as `r[0]=7, i=4`. This remains a restricted internal borrowing model rather than a full lifetime system or proof of arbitrary external memory.
 
+### Nonescaping shared owned references
+
+In the pure source profile, explicitly total helpers can accept shared
+`&Record` or `&[Record; N]` parameters, including concrete generic record
+instances. Borrow a whole owned local, use a matching immutable lexical
+loan or forward a matching reference parameter. Read through `*p`;
+`old(*p)` describes the referenced value on entry. The shared reference
+itself is not a value: only the dereferenced, copied owned aggregate can
+be returned, stored or passed by value. Mutable access to the borrowed
+owner is forbidden until the lexical loan's scope ends, even if an inner
+binding shadows the loan. A call-time borrow reserves the original place
+through the remainder of argument evaluation.
+
+The pure language cannot observe an address or mutate a shared referent
+through another path. The compiler therefore implements these parameters
+with immutable owned value snapshots in the private call ABI, rather than
+native reference pointers. The source checker preserves the distinction
+between a reference binding and an owned value. The existing aggregate
+layout rule and total 32-word call limit apply to these snapshots. This
+normalization does not introduce new MIR types or establish a general
+lifetime theorem about compiler lowering. The usual MIR proof checks and
+independent model validate each lowered instance.
+
+Exclusive aggregate references, field or element borrows, reborrowing,
+reference escape, arbitrary address identity, heap references and external
+pointer parameters are not supported. See [the executable examples](../examples/shared-owned-refs).
+
 ### Nonescaping scalar reference parameters
 
 An explicitly total helper may accept `&T` or `&mut T` for a fixed-width

@@ -338,7 +338,7 @@ fn queue_shape_error_paths_and_relative_zero_guard() {
         ("q.inner.head[0]=1;", "requires a scalar array field"),
         ("q.inner.data[0].x=1;", "direct owned local path"),
         ("q.inner.data=[0,0];", "array literal of length"),
-        ("let loan=&q;q.inner.data[0]=1;", "record references"),
+        ("let loan=&q;q.inner.data[0]=1;", "live shared loan"),
     ] {
         fail(&format!("{DEFS} fn f(){{let mut q={INIT};{body}}}"), n);
     }
