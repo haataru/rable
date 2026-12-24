@@ -92,6 +92,8 @@ jobs:
         run: bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
       - name: Validate composed bounded storage journal
         run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
+      - name: Validate wide decimal parsing and formatting
+        run: bash ../src/scripts/check-stdlib-wide-decimal.sh target/debug/rable
       - name: Validate source library text functions
         run: bash ../src/scripts/check-stdlib-text.sh target/debug/rable
       - name: Compare native buffer runtime and reference model
