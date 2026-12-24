@@ -72,7 +72,8 @@ pub(super) fn function(
                 b.declare_var(v, I64);
                 Location::BorrowedArray(v, len)
             }
-            Ty::Array(elem, n) if super::field_scalar(elem) => {
+            t @ Ty::Array(..) => {
+                let n = super::owned_array_words(t)?;
                 let size = n.checked_mul(8).ok_or("native array too large")?.max(8);
                 frame = frame
                     .checked_add(size)
@@ -84,7 +85,7 @@ pub(super) fn function(
                         size as u32,
                         3,
                     )),
-                    *n,
+                    n,
                 )
             }
             Ty::Record { .. } => {
@@ -537,17 +538,39 @@ impl State<'_, '_> {
                 let Location::Record(slot, root_words) = self.loc(*local)? else {
                     return Err("native indexed record place owner has no owned record slot".into());
                 };
+                let array_ty = self
+                    .ty(*local)?
+                    .record_field_path(path)
+                    .ok_or("native indexed array field missing")?
+                    .1
+                    .clone();
+                let width = super::owned_array_words(&array_ty)?;
                 if root_words != super::record_words(self.ty(*local)?)?
-                    || offset.checked_add(len).is_none_or(|end| end > root_words)
+                    || offset.checked_add(width).is_none_or(|end| end > root_words)
                 {
                     return Err("native indexed record place storage width mismatch".into());
                 }
                 // The MIR source lowering snapshots effectful RHS before
                 // evaluating the index; evaluate the exact scalar before
                 // any store even for directly supplied typed MIR.
-                let v = self.value(value)?;
-                let addr = self.record_array_address(slot, offset, len, index)?;
-                self.b.ins().store(MemFlags::new(), v, addr, 0);
+                if super::record_array(&array_ty) {
+                    let layout = array_ty
+                        .owned_record_array_layout()
+                        .ok_or("native record array field layout")?;
+                    let cells = self.aggregate(value)?;
+                    if cells.len() != layout.element_words {
+                        return Err("native record-array field element width mismatch".into());
+                    }
+                    if let Some(addr) = self.record_cell_address(slot, offset, &layout, index)? {
+                        for (i, v) in cells.into_iter().enumerate() {
+                            self.b.ins().store(MemFlags::new(), v, addr, (8 * i) as i32);
+                        }
+                    }
+                } else {
+                    let v = self.value(value)?;
+                    let addr = self.record_array_address(slot, offset, len, index)?;
+                    self.b.ins().store(MemFlags::new(), v, addr, 0);
+                }
             }
             Place::DerefIndex { local, index } => {
                 let reference = Expr {
@@ -587,9 +610,30 @@ impl State<'_, '_> {
                 if !matches!(self.ty(*local)?,Ty::Array(elem,_) if elem.as_ref()==&value.ty) {
                     return Err("indexed assignment type mismatch".into());
                 }
-                let v = self.value(value)?;
-                let p = self.address(*local, index)?;
-                self.b.ins().store(MemFlags::new(), v, p, 0);
+                if let Some(layout) = self.ty(*local)?.owned_record_array_layout() {
+                    if !self.f.locals[*local].mutable || self.f.params.contains(local) {
+                        return Err("native record-array write requires mutable owned local".into());
+                    }
+                    let Location::Array(slot, width) = self.loc(*local)? else {
+                        return Err("native record-array storage missing".into());
+                    };
+                    if width != layout.words {
+                        return Err("native record-array storage width mismatch".into());
+                    }
+                    let cells = self.aggregate(value)?;
+                    if cells.len() != layout.element_words {
+                        return Err("native record-array element width mismatch".into());
+                    }
+                    if let Some(addr) = self.record_cell_address(slot, 0, &layout, index)? {
+                        for (i, v) in cells.into_iter().enumerate() {
+                            self.b.ins().store(MemFlags::new(), v, addr, (8 * i) as i32);
+                        }
+                    }
+                } else {
+                    let v = self.value(value)?;
+                    let p = self.address(*local, index)?;
+                    self.b.ins().store(MemFlags::new(), v, p, 0);
+                }
             }
         }
         Ok(())
@@ -602,8 +646,111 @@ impl State<'_, '_> {
         let Location::Array(slot, len) = self.loc(n)? else {
             return Err("indexing non-array".into());
         };
+        if !matches!(self.ty(n)?, Ty::Array(elem,length) if super::field_scalar(elem) && *length == len)
+        {
+            return Err("native scalar index requires scalar array storage".into());
+        }
         let base = self.b.ins().stack_addr(I64, slot, 0);
         self.index_address(base, len, i)
+    }
+
+    /// Relative bounds are checked before multiplication/address formation.
+    /// Unlike scalar cells, a record access spans an entire exact stride.
+    /// Keep a runtime guard independently of check erasure in this phase.
+    /// Empty arrays never form even a dead one-past pointer.
+    fn record_cell_address(
+        &mut self,
+        slot: StackSlot,
+        offset: usize,
+        layout: &rable_mir::RecordArrayLayout,
+        i: &Expr,
+    ) -> R<Option<Value>> {
+        if !wide_index(&i.ty) {
+            return Err("native record-array index must be i64 or u64".into());
+        }
+        let index = self.value(i)?;
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThan, index, layout.length as i64);
+        self.b.ins().trapz(ok, TRAP);
+        if layout.length == 0 {
+            return Ok(None);
+        }
+        let byte_offset = i32::try_from(
+            offset
+                .checked_mul(8)
+                .ok_or("native record-array offset overflow")?,
+        )
+        .map_err(|_| "native record-array offset overflow")?;
+        let stride = layout
+            .element_words
+            .checked_mul(8)
+            .ok_or("native record-array stride overflow")?;
+        let base = self.b.ins().stack_addr(I64, slot, byte_offset);
+        let bytes = self.b.ins().imul_imm(index, stride as i64);
+        Ok(Some(self.b.ins().iadd(base, bytes)))
+    }
+
+    fn record_cell(&mut self, base: &Expr, i: &Expr, element: &Ty) -> R<Vec<Value>> {
+        let layout = base
+            .ty
+            .owned_record_array_layout()
+            .ok_or("native record-array index layout")?;
+        if !matches!(&base.ty, Ty::Array(t, _) if t.as_ref() == element) || !wide_index(&i.ty) {
+            return Err("native record-array index type mismatch".into());
+        }
+        let storage = if let ExprKind::Local(id) = base.kind {
+            if self.ty(id)? != &base.ty {
+                return Err("native record-array local mismatch".into());
+            }
+            self.read(id)?;
+            let Location::Array(slot, width) = self.loc(id)? else {
+                return Err("native record-array storage missing".into());
+            };
+            Some((slot, 0, width))
+        } else {
+            self.record_storage(base)?
+        };
+        if let Some((slot, offset, width)) = storage {
+            if width != layout.words {
+                return Err("native record-array projection width mismatch".into());
+            }
+            if let Some(addr) = self.record_cell_address(slot, offset, &layout, i)? {
+                return Ok((0..layout.element_words)
+                    .map(|w| {
+                        self.b
+                            .ins()
+                            .load(I64, MemFlags::new(), addr, (8 * w) as i32)
+                    })
+                    .collect());
+            }
+            return Ok((0..layout.element_words)
+                .map(|_| self.b.ins().iconst(I64, 0))
+                .collect());
+        }
+        // For a non-storage array expression, snapshot every owned element
+        // before selecting by relative index in registers, not pointers.
+        let cells = self.aggregate(base)?;
+        if cells.len() != layout.words {
+            return Err("native record-array value width mismatch".into());
+        }
+        let index = self.value(i)?;
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThan, index, layout.length as i64);
+        self.b.ins().trapz(ok, TRAP);
+        let mut selected: Vec<_> = (0..layout.element_words)
+            .map(|_| self.b.ins().iconst(I64, 0))
+            .collect();
+        for (j, chunk) in cells.chunks_exact(layout.element_words).enumerate() {
+            let eq = self.b.ins().icmp_imm(IntCC::Equal, index, j as i64);
+            for (dest, word) in selected.iter_mut().zip(chunk) {
+                *dest = self.b.ins().select(eq, *word, *dest);
+            }
+        }
+        Ok(selected)
     }
 
     fn record_array_address(
@@ -913,6 +1060,27 @@ impl State<'_, '_> {
             {
                 xs.iter().map(|x| self.value(x)).collect()
             }
+            (Ty::Array(elem, n), E::Array(xs)) if super::record_array(&e.ty) => {
+                let layout =
+                    e.ty.owned_record_array_layout()
+                        .ok_or("native record-array literal layout")?;
+                if xs.len() != *n || !xs.iter().all(|x| &x.ty == elem.as_ref()) {
+                    return Err("native record-array literal element mismatch".into());
+                }
+                let mut words = Vec::with_capacity(layout.words);
+                for x in xs {
+                    let item = self.aggregate(x)?;
+                    if item.len() != layout.element_words {
+                        return Err("native record-array literal stride mismatch".into());
+                    }
+                    words.extend(item);
+                }
+                if words.len() != layout.words {
+                    return Err("native record-array literal width mismatch".into());
+                }
+                Ok(words)
+            }
+            (Ty::Record { .. }, E::Index(base, i)) => self.record_cell(base, i, &e.ty),
             (Ty::Record { .. }, E::Record(xs)) => {
                 let fields = super::record_fields(&e.ty)?;
                 if xs.len() != fields.len() || !xs.iter().zip(fields).all(|(x, (_, t))| x.ty == *t)
@@ -977,8 +1145,8 @@ impl State<'_, '_> {
             {
                 self.read(*id)?;
                 let (slot, n) = match (self.loc(*id)?, &e.ty) {
-                    (Location::Array(slot, n), Ty::Array(elem, len))
-                        if super::field_scalar(elem) && n == *len =>
+                    (Location::Array(slot, n), Ty::Array(..))
+                        if n == super::owned_array_words(&e.ty)? =>
                     {
                         (slot, n)
                     }
@@ -1237,7 +1405,7 @@ impl State<'_, '_> {
                     }
                     E::Field(..) => {
                         if let Some((_, _, width)) = self.record_storage(a)? {
-                            if width != *n {
+                            if width != super::owned_array_words(&a.ty)? {
                                 return Err("native array-field length storage mismatch".into());
                             }
                         } else {

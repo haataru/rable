@@ -95,7 +95,7 @@ fn record_words(ty: &Ty) -> Result<usize, String> {
     Ok(record_layout(ty)?.words)
 }
 
-/// Width of a legal owned record field. Zero-width scalar arrays are
+/// Width of a legal owned record field. Zero-width arrays are
 /// genuine values, but the enclosing record itself always has storage.
 fn record_field_words(ty: &Ty) -> Result<usize, String> {
     match ty {
@@ -106,8 +106,31 @@ fn record_field_words(ty: &Ty) -> Result<usize, String> {
             Ok(*n)
         }
         Ty::Record { .. } => record_words(ty),
+        t if record_array(t) => owned_array_words(t),
         _ => Err("unsupported native owned record field type".into()),
     }
+}
+
+/// Exact number of stored words for an owned array. Scalar arrays retain
+/// their existing context-specific length caps; record arrays have a shared
+/// finite layout and a nonzero stride even at length zero.
+fn owned_array_words(ty: &Ty) -> Result<usize, String> {
+    match ty {
+        Ty::Array(element, len) if field_scalar(element) => Ok(*len),
+        Ty::Array(..) => ty
+            .owned_record_array_layout()
+            .map(|layout| layout.words)
+            .ok_or("unsupported native owned record array layout".into()),
+        _ => Err("native owned array type expected".into()),
+    }
+}
+
+fn record_array(ty: &Ty) -> bool {
+    matches!(ty, Ty::Array(element, _) if matches!(element.as_ref(), Ty::Record { .. }))
+}
+
+fn record_or_array(ty: &Ty) -> bool {
+    matches!(ty, Ty::Record { .. }) || record_array(ty)
 }
 
 fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
@@ -162,7 +185,7 @@ fn record_field_place(
     Ok((offset, width))
 }
 
-/// Resolve an indexed field to a scalar array interval. The index guard
+/// Resolve an indexed field to an owned array interval. The index guard
 /// must use this array's relative length, not the enclosing record size.
 fn record_field_index_place(
     f: &Function,
@@ -180,16 +203,16 @@ fn record_field_index_place(
         .record_field_path(path)
         .ok_or("invalid native indexed record path")?;
     let Ty::Array(element, len) = terminal else {
-        return Err("native indexed record field must be an owned scalar array".into());
+        return Err("native indexed record field must be an owned array".into());
     };
-    if !field_scalar(element)
+    if (!field_scalar(element) && !record_array(terminal))
         || element.as_ref() != value_ty
         || !matches!(index.ty, Ty::I64 | Ty::U64)
     {
         return Err("native indexed record field type or index mismatch".into());
     }
     let (offset, width) = record_field_place(f, local, path, terminal)?;
-    if width != *len {
+    if width != owned_array_words(terminal)? {
         return Err("native indexed record field length mismatch".into());
     }
     Ok((offset, *len))
@@ -269,6 +292,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
             Ok(1)
         }
         Ty::Array(element, len) if field_scalar(element) && *len <= 16 => Ok(*len),
+        t if record_array(t) => owned_array_words(t),
         Ty::Record { .. } => record_words(t),
         Ty::Sum { .. } => sum_words(t),
         t if t.borrowed_array().is_some() => Ok(1),
@@ -345,6 +369,11 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 sum_variants(ty)?;
                 name
             }
+            Ty::Array(inner, _) if record_array(ty) => {
+                owned_array_words(ty)?;
+                register(inner, names, layouts, type_budget)?;
+                return Ok(());
+            }
             Ty::Array(inner, _) => {
                 let mut inner = inner.as_ref();
                 loop {
@@ -389,7 +418,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
         let already = layouts.insert(name, ty).is_some();
         if !already && let Ty::Record { fields, .. } = ty {
             for (_, child) in fields {
-                if matches!(child, Ty::Record { .. }) {
+                if record_or_array(child) {
                     register(child, names, layouts, type_budget)?;
                 }
             }
@@ -420,11 +449,28 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                                 .locals
                                 .get(*n)
                                 .ok_or("invalid native assignment destination")?;
-                            if (matches!(dest.ty, Ty::Record { .. })
-                                || matches!(value.ty, Ty::Record { .. }))
+                            if (record_or_array(&dest.ty) || record_or_array(&value.ty))
                                 && dest.ty != value.ty
                             {
                                 return Err("native record assignment nominal mismatch".into());
+                            }
+                        }
+                        if let Place::Index { local, index } = place {
+                            let owner =
+                                f.locals.get(*local).ok_or("invalid native indexed owner")?;
+                            if record_array(&owner.ty) || matches!(value.ty, Ty::Record { .. }) {
+                                if !owner.mutable
+                                    || f.params.contains(local)
+                                    || !matches!(&owner.ty, Ty::Array(t, _) if **t == value.ty)
+                                    || !record_array(&owner.ty)
+                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                {
+                                    return Err(
+                                        "native record-array index write owner/type mismatch"
+                                            .into(),
+                                    );
+                                }
+                                owned_array_words(&owner.ty)?;
                             }
                         }
                         if let Place::Field { local, path } = place {
@@ -484,22 +530,19 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     }
                 }
                 ExprKind::Int(_)
-                    if matches!(e.ty, Ty::Enum { .. } | Ty::Sum { .. } | Ty::Record { .. }) =>
+                    if matches!(e.ty, Ty::Enum { .. } | Ty::Sum { .. })
+                        || record_or_array(&e.ty) =>
                 {
                     return Err("native nominal type cannot be constructed from an integer".into());
                 }
                 ExprKind::Local(n) | ExprKind::Old(n) => {
                     let local = f.locals.get(*n).ok_or("invalid native local expression")?;
-                    if (matches!(e.ty, Ty::Record { .. }) || matches!(local.ty, Ty::Record { .. }))
-                        && e.ty != local.ty
-                    {
+                    if (record_or_array(&e.ty) || record_or_array(&local.ty)) && e.ty != local.ty {
                         return Err("native record local nominal mismatch".into());
                     }
                 }
                 ExprKind::Result
-                    if (matches!(e.ty, Ty::Record { .. })
-                        || matches!(f.ret, Ty::Record { .. }))
-                        && e.ty != f.ret =>
+                    if (record_or_array(&e.ty) || record_or_array(&f.ret)) && e.ty != f.ret =>
                 {
                     return Err("native record result nominal mismatch".into());
                 }
@@ -596,21 +639,25 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     }
                     roots.push(operand);
                 }
-                ExprKind::Binary(_, a, b)
-                    if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) =>
-                {
+                ExprKind::Binary(_, a, b) if record_or_array(&a.ty) || record_or_array(&b.ty) => {
                     return Err("native whole-record operators are not supported".into());
                 }
-                ExprKind::Index(base, index) if matches!(base.kind, ExprKind::Field(..)) => {
-                    if !matches!(&base.ty,Ty::Array(element,_) if element.as_ref()==&e.ty && field_scalar(element))
+                ExprKind::Index(base, index)
+                    if matches!(base.kind, ExprKind::Field(..))
+                        || record_array(&base.ty)
+                        || matches!(e.ty, Ty::Record { .. }) =>
+                {
+                    if !matches!(&base.ty,Ty::Array(element,_) if element.as_ref()==&e.ty && (field_scalar(element) || record_array(&base.ty)))
                         || !matches!(index.ty, Ty::I64 | Ty::U64)
                     {
                         return Err("native array-field index type mismatch".into());
                     }
                     roots.extend([base.as_ref(), index.as_ref()]);
                 }
-                ExprKind::Len(base) if matches!(base.kind, ExprKind::Field(..)) => {
-                    if !matches!(&base.ty,Ty::Array(element,_) if field_scalar(element))
+                ExprKind::Len(base)
+                    if matches!(base.kind, ExprKind::Field(..)) || record_array(&base.ty) =>
+                {
+                    if !matches!(&base.ty,Ty::Array(element,_) if field_scalar(element) || record_array(&base.ty))
                         || e.ty != Ty::U64
                     {
                         return Err("native array-field length type mismatch".into());
@@ -625,7 +672,14 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 | ExprKind::Cast(x)
                 | ExprKind::Len(x)
                 | ExprKind::Deref(x) => roots.push(x),
-                ExprKind::Array(xs) => roots.extend(xs),
+                ExprKind::Array(xs) => {
+                    if record_array(&e.ty)
+                        && !matches!(&e.ty,Ty::Array(element,n) if *n==xs.len() && xs.iter().all(|x| &x.ty==element.as_ref()))
+                    {
+                        return Err("native record-array literal shape mismatch".into());
+                    }
+                    roots.extend(xs);
+                }
                 ExprKind::Quantifier {
                     lower, upper, body, ..
                 } => {

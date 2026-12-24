@@ -1128,7 +1128,7 @@ fn rejects_malformed_record_layout_and_projection_before_emitting_object() {
             )],
         ),
         record_ty("BadName", &[("not-valid", Ty::I64)]),
-        Ty::Array(Box::new(ty.clone()), 1),
+        Ty::Array(Box::new(ty.clone()), 33),
     ] {
         let mut f = main_return(num(0));
         f.locals = vec![decl(t)];
@@ -5809,8 +5809,8 @@ fn native_array_field_rejects_malformed_dead_places_indices_and_layouts() {
             &[("v", Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1))],
         ),
         record_ty(
-            "ArrayOfRecord",
-            &[("v", Ty::Array(Box::new(root.clone()), 1))],
+            "OversizedArrayOfRecord",
+            &[("v", Ty::Array(Box::new(root.clone()), 33))],
         ),
     ] {
         assert!(record_words(&ty).is_err(), "{ty:?}");
@@ -6258,4 +6258,260 @@ fn source_bitwise_still_rejects_bad_counts_mixed_widths_and_ordinary_overflow() 
             "{source}"
         );
     }
+}
+
+fn owned_record_cell_types() -> (Ty, Ty, Ty) {
+    let cell = record_ty(
+        "Cell",
+        &[("count", Ty::I16), ("mark", Ty::U64), ("ready", Ty::Bool)],
+    );
+    let array = Ty::Array(Box::new(cell.clone()), 3);
+    let table = record_ty(
+        "Table",
+        &[
+            ("prefix", Ty::I64),
+            ("cells", array.clone()),
+            ("suffix", Ty::U64),
+            ("empty", Ty::Array(Box::new(cell.clone()), 0)),
+        ],
+    );
+    (cell, array, table)
+}
+fn owned_record_cell(cell: &Ty, n: i128, mark: i128, ready: bool) -> Expr {
+    record(
+        cell,
+        vec![integer(&Ty::I16, n), integer(&Ty::U64, mark), pred(ready)],
+    )
+}
+fn cell_index(cell: &Ty, array: Expr, index: Expr) -> Expr {
+    expr(
+        cell.clone(),
+        ExprKind::Index(Box::new(array), Box::new(index)),
+    )
+}
+fn array_cell_assignment(local: usize, index: Expr, value: Expr) -> Statement {
+    Statement::Assign {
+        place: Place::Index { local, index },
+        value,
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn owned_record_array_cells_preserve_cell_stride_frame_and_deep_snapshot() {
+    let (cell, array, table) = owned_record_cell_types();
+    let a = expr(
+        array.clone(),
+        ExprKind::Array(vec![
+            owned_record_cell(&cell, -301, 1, false),
+            owned_record_cell(&cell, 2, 2, true),
+            owned_record_cell(&cell, 3, 3, false),
+        ]),
+    );
+    let table_value = record(
+        &table,
+        vec![
+            num(-9),
+            a.clone(),
+            integer(&Ty::U64, 42),
+            expr(
+                Ty::Array(Box::new(cell.clone()), 0),
+                ExprKind::Array(vec![]),
+            ),
+        ],
+    );
+    let read_table = |n| cell_index(&cell, field(&array, local(0, table.clone()), 1), num(n));
+    let read_owned = |n| cell_index(&cell, local(2, array.clone()), num(n));
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(table.clone()), decl(cell.clone()), decl(array.clone())];
+    f.blocks[0].statements = vec![
+        assign(0, table_value),
+        assign(1, read_table(1)),
+        assign(2, a),
+        field_index_assign(
+            0,
+            vec![1],
+            num(1),
+            owned_record_cell(&cell, -32768, u64::MAX as i128, true),
+        ),
+        array_cell_assignment(2, num(0), read_owned(2)),
+        field_index_assign(0, vec![1], num(2), read_table(0)),
+    ];
+    let cases = [
+        (
+            "updated signed",
+            field(&Ty::I16, read_table(1), 0),
+            (-32768i64) as u64,
+        ),
+        ("updated mark", field(&Ty::U64, read_table(1), 1), u64::MAX),
+        ("updated flag", field(&Ty::Bool, read_table(1), 2), 1),
+        ("saved cell", field(&Ty::U64, local(1, cell.clone()), 1), 2),
+        (
+            "left unchanged",
+            field(&Ty::I16, read_table(0), 0),
+            (-301i64) as u64,
+        ),
+        (
+            "copied cell",
+            field(&Ty::I16, read_table(2), 0),
+            (-301i64) as u64,
+        ),
+        ("standalone copy", field(&Ty::U64, read_owned(0), 1), 3),
+        ("standalone frame", field(&Ty::U64, read_owned(1), 1), 2),
+        (
+            "prefix",
+            field(&Ty::I64, local(0, table.clone()), 0),
+            (-9i64) as u64,
+        ),
+        ("suffix", field(&Ty::U64, local(0, table.clone()), 2), 42),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, result, want) in cases {
+        f.ret = result.ty.clone();
+        f.blocks[0].terminator = Terminator::Return(result);
+        let file = tmp.path().join(name);
+        link(&object(&f, |_| false).unwrap(), &file).unwrap();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000)
+                .unwrap()
+                .exit_arg,
+            want,
+            "{name}"
+        );
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn owned_record_array_empty_and_relative_bounds_trap_before_native_cell_access() {
+    let (cell, array, table) = owned_record_cell_types();
+    let empty = Ty::Array(Box::new(cell.clone()), 0);
+    let cells = (0..3)
+        .map(|i| owned_record_cell(&cell, i, i, false))
+        .collect();
+    let value = record(
+        &table,
+        vec![
+            num(8),
+            expr(array.clone(), ExprKind::Array(cells)),
+            integer(&Ty::U64, 99),
+            expr(empty.clone(), ExprKind::Array(vec![])),
+        ],
+    );
+    for (field_no, ty, index) in [
+        (1, array.clone(), num(-1)),
+        (1, array.clone(), num(3)),
+        (1, array.clone(), integer(&Ty::U64, u64::MAX as i128)),
+        (3, empty.clone(), num(0)),
+    ] {
+        let mut f = main_return(field(
+            &Ty::I16,
+            cell_index(
+                &cell,
+                field(&ty, local(0, table.clone()), field_no),
+                index.clone(),
+            ),
+            0,
+        ));
+        f.locals = vec![decl(table.clone())];
+        f.blocks[0].statements = vec![assign(0, value.clone())];
+        assert!(ir(&f, |_| false).unwrap().contains("trapz"));
+        assert!(!run_main(&f, |_| false).status.success());
+        f.ret = Ty::I64;
+        f.blocks[0].terminator = Terminator::Return(num(1));
+        f.blocks[0].statements.push(field_index_assign(
+            0,
+            vec![field_no],
+            index,
+            owned_record_cell(&cell, 2, 2, true),
+        ));
+        assert!(!run_main(&f, |_| false).status.success());
+    }
+    let mut f = main_return(expr(
+        Ty::U64,
+        ExprKind::Len(Box::new(field(&empty, local(0, table.clone()), 3))),
+    ));
+    f.locals = vec![decl(table)];
+    f.blocks[0].statements = vec![assign(0, value)];
+    assert_eq!(run_main(&f, |_| false).status.code(), Some(0));
+}
+
+#[test]
+fn owned_record_array_native_layout_nominal_and_word_cap_are_exact() {
+    let (cell, array, table) = owned_record_cell_types();
+    assert_eq!(argument_words(&array), Ok(9));
+    assert_eq!(record_words(&table), Ok(11));
+    let empty = Ty::Array(Box::new(cell.clone()), 0);
+    assert_eq!(argument_words(&empty), Ok(0));
+    assert_eq!(aggregate_result_words(&empty), Ok(Some(0)));
+    for n in [11, 33] {
+        assert!(argument_words(&Ty::Array(Box::new(cell.clone()), n)).is_err());
+    }
+    let ten = Ty::Array(Box::new(cell.clone()), 10);
+    let mut helper = main_return(local(0, ten.clone()));
+    helper.name = "copy".into();
+    helper.total = true;
+    helper.locals = vec![
+        Local {
+            name: "cells".into(),
+            ty: ten.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "tag".into(),
+            ty: Ty::U64,
+            mutable: false,
+        },
+    ];
+    helper.params = vec![0, 1];
+    assert_eq!(signature_words(&helper), Ok(32));
+    helper.locals.push(Local {
+        name: "extra".into(),
+        ty: Ty::Bool,
+        mutable: false,
+    });
+    helper.params.push(2);
+    assert!(signature_words(&helper).is_err());
+    // Wrong nominal identity, immutable owner, and malformed typed literal
+    // must not be hidden by literal-dead control flow.
+    let other = record_ty(
+        "OtherCell",
+        &[("count", Ty::I16), ("mark", Ty::U64), ("ready", Ty::Bool)],
+    );
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(array.clone())];
+    for value in [
+        owned_record_cell(&other, 0, 0, false),
+        owned_record_cell(&cell, 0, 0, false),
+    ] {
+        f.locals[0].mutable = false;
+        f.blocks = vec![
+            bb(
+                vec![],
+                Terminator::Branch {
+                    condition: pred(false),
+                    then_block: 1,
+                    else_block: 2,
+                },
+            ),
+            bb(
+                vec![array_cell_assignment(0, num(0), value)],
+                Terminator::Return(num(1)),
+            ),
+            bb(vec![], Terminator::Return(num(0))),
+        ];
+        assert!(object(&f, |_| false).is_err());
+    }
+    f.locals[0].mutable = true;
+    f.blocks[1].statements = vec![assign(0, expr(array.clone(), ExprKind::Array(vec![])))];
+    assert!(object(&f, |_| false).is_err());
+    let conflicting = record_ty("Cell", &[("count", Ty::I64)]);
+    f = main_return(num(0));
+    f.locals = vec![decl(array), decl(Ty::Array(Box::new(conflicting), 0))];
+    assert!(object(&f, |_| false).is_err());
 }
