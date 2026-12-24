@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Value> {
     Some(match ty {
+        Ty::Slice(_) => return None,
         Ty::I8 => Value::I8(values.get(name)?.parse().ok()?),
         Ty::I16 => Value::I16(values.get(name)?.parse().ok()?),
         Ty::I32 => Value::I32(values.get(name)?.parse().ok()?),

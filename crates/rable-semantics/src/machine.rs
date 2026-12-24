@@ -508,6 +508,7 @@ impl Frame<'_, '_> {
     fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
         self.tick()?;
         let data = match &e.kind {
+            E::BorrowSlice { .. } => return trap("shared slice not implemented"),
             E::Int(i) => {
                 let n = BigInt::from(*i);
                 if !fits(&n, &e.ty) {

@@ -627,7 +627,7 @@ fn validate_nominals<'a>(
                     self.expr(f, upper, depth + 1, math)?;
                     self.expr(f, body, depth + 1, math)?;
                 }
-                Borrow { .. } => {
+                Borrow { .. } | BorrowSlice { .. } => {
                     return Err("borrow only allowed as direct reference call argument".into());
                 }
                 Local(id) | Old(id) => {

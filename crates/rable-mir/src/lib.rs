@@ -19,6 +19,8 @@ pub enum Ty {
     Bool,
     Unit,
     Array(Box<Ty>, usize),
+    /// Unsized logical slice; admissible only as a referent.
+    Slice(Box<Ty>),
     Record {
         name: String,
         fields: Vec<(String, Ty)>,
@@ -36,7 +38,23 @@ pub enum Ty {
         inner: Box<Ty>,
     },
 }
+pub const MAX_SHARED_SLICE_LEN: usize = 64;
+
 impl Ty {
+    /// Element shape of an admissible read-only dynamic slice reference.
+    pub fn shared_slice(&self) -> Option<&Ty> {
+        let Self::Ref {
+            mutable: false,
+            inner,
+        } = self
+        else {
+            return None;
+        };
+        let Self::Slice(element) = inner.as_ref() else {
+            return None;
+        };
+        (element.is_integer() || **element == Self::Bool).then_some(element.as_ref())
+    }
     /// Shape of an admissible internal shared array reference. This is an
     /// ABI/type restriction, not a proof of a reference's lifetime.
     pub fn shared_array(&self) -> Option<(&Ty, usize)> {
@@ -129,6 +147,12 @@ pub enum ExprKind {
     Borrow {
         mutable: bool,
         local: LocalId,
+    },
+    /// Exact dynamic shared view; only legal as a call argument.
+    BorrowSlice {
+        local: LocalId,
+        start: Box<Expr>,
+        len: Box<Expr>,
     },
     Deref(Box<Expr>),
     Quantifier {
