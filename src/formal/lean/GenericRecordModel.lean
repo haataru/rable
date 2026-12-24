@@ -1,7 +1,7 @@
 import Lean
 
-/-! Independent parametric product model. Rable instantiates only its concrete
-scalar types in this milestone; these Lean statements quantify over types. -/
+/-! Independent parametric product model. Rable instantiates bounded concrete
+owned types; these Lean statements quantify over mathematical types. -/
 namespace RableGenericModel
 
 structure Box (A : Type) where
@@ -39,6 +39,19 @@ theorem concrete_heterogeneous :
 theorem boxed_value_witness : ∃ b : Box Int, b.value = 7 ∧ b.value ≠ 0 := by
   exact ⟨box 7, by decide, by decide⟩
 
+-- Composition of two concrete owned product layers preserves the carrier.
+theorem nested_box_projection {A : Type} (a : A) :
+    (box (box a)).value.value = a := rfl
+
+-- A finite aggregate argument remains a copied value under a product update.
+theorem nested_array_copy {A B : Type} (a : Fin 2 -> A) (flag : B) (updated : B)
+    (i : Fin 2) :
+    (replaceLeft (Pair.mk flag (box a)) updated).right.value i = a i := rfl
+
+theorem concrete_owned_fixture :
+    let a : Fin 2 -> Int := fun i => if i = 0 then 17 else 25
+    (box a).value 0 + (box a).value 1 = 42 := by decide
+
 end RableGenericModel
 #print axioms RableGenericModel.box_projection
 #print axioms RableGenericModel.swap_left
@@ -49,3 +62,7 @@ end RableGenericModel
 #print axioms RableGenericModel.copy_independent
 #print axioms RableGenericModel.concrete_heterogeneous
 #print axioms RableGenericModel.boxed_value_witness
+
+#print axioms RableGenericModel.nested_box_projection
+#print axioms RableGenericModel.nested_array_copy
+#print axioms RableGenericModel.concrete_owned_fixture

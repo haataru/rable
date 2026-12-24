@@ -25,9 +25,9 @@ printf '%s\n' "$lean_output" | awk '
     }
     /^.RableGenericModel\.[A-Za-z0-9_]+. does not depend on any axioms$/ {++count; next}
     {exit 1}
-    END {if(count!=9) exit 1}
+    END {if(count!=12) exit 1}
 '
-if [[ "${1:-}" == "--lean-only" ]]; then echo "9 generic record theorems checked."; exit 0; fi
+if [[ "${1:-}" == "--lean-only" ]]; then echo "12 generic record theorems checked."; exit 0; fi
 cd "$root"
 check_valid() {
     local file="../src/formal/lean/fixtures/generic-records/$1.rb" exit="$2" output
@@ -48,6 +48,7 @@ check_invalid() {
 }
 check_valid pair_swap 249
 check_valid box 127
+check_valid owned_nested_values 42
 if output="$("$rable_bin" verify ../src/formal/lean/fixtures/generic-records/negative/false_box.rb 2>&1)"; then
     echo 'Unexpected box contract admission' >&2; exit 1
 fi
@@ -59,4 +60,4 @@ if output="$("$rable_bin" verify ../src/formal/lean/fixtures/generic-records/neg
 fi
 printf '%s\n' "$output"
 grep -Ei 'expected|mismatch' <<< "$output"
-echo 'Independent generic record comparison passed: nine Lean theorems, two native programs, two rejected cases.'
+echo 'Independent generic record comparison passed: twelve Lean theorems, three native programs, two rejected cases.'
