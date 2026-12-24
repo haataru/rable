@@ -34,14 +34,14 @@ if ! printf '%s\n' "$lean_output" | awk '
     }
     /does not depend on any axioms$/ { ++count; next }
     { bad=1 }
-    END { if (bad || count != 18) exit 1 }
+    END { if (bad || count != 25) exit 1 }
 '; then
     echo "Unexpected Lean axiom or missing theorem report." >&2
     exit 1
 fi
 
 if [[ "${1:-}" == "--lean-only" ]]; then
-    echo "Lean-only exclusive-reference cross-check: 18 theorems checked."
+    echo "Lean-only exclusive-reference cross-check: 25 theorems checked."
     exit 0
 fi
 if [[ ! -x "$rable_bin" ]]; then
@@ -77,7 +77,12 @@ positive direct_write 16
 positive disjoint_swap 72
 positive nested_forward 8
 positive loop_effect 3
+positive snapshot_scalar 29
+positive snapshot_array 29
 negative alias_rejected 'MIR' 'alias|borrow|exclusive'
 negative weak_postcondition 'refuted|unknown' 'ensures'
 negative stale_loop 'refuted|unknown' 'invariant'
-echo "Independent exclusive-reference check passed: 18 Lean theorems, four validated cases and three rejections."
+negative reserved_read 'MIR' 'alias|borrow|exclusive|reserved|access|loan'
+negative reserved_mutation 'MIR' 'alias|borrow|exclusive|reserved|access|loan'
+negative shared_reserved_mutation 'MIR' 'alias|borrow|exclusive|reserved|access|loan'
+echo "Independent exclusive-reference check passed: 25 Lean theorems, six validated cases and six rejections."
