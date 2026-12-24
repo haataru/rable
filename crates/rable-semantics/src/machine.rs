@@ -1156,6 +1156,20 @@ impl Frame<'_, '_> {
                 }
                 self.slots[*id] = Some(v);
             }
+            Place::Field { local, path } => {
+                validate_owned_field_store(self.f, *local, path, &value.ty)?;
+                let expected = self.local_ty(*local)?.clone();
+                let Some(root) = self.slots.get_mut(*local).and_then(Option::as_mut) else {
+                    return trap("uninitialized record field owner");
+                };
+                if !check_sort(root, &expected, Mode::Machine) {
+                    return trap("record field owner value type mismatch");
+                }
+                // v was fully evaluated before any mutation. The selected
+                // child is an owned value, even if v came from the same
+                // record or a sibling projection.
+                replace_record_path(root, &expected, path, v)?;
+            }
             Place::DerefIndex { local, index } => {
                 self.validate_exclusive_store(*local, &index.ty, &value.ty)?;
                 let expected = self.local_ty(*local)?.clone();
@@ -1244,6 +1258,59 @@ fn aggregate_result(ty: &Ty) -> bool {
 fn called_result(ty: &Ty) -> bool {
     *ty == Ty::Unit || call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
 }
+/// Validate only the source-level owned mutable place. The shared layout
+/// helper establishes the exact terminal type; the interpreter does not
+/// use its flattened offset to access a value tree.
+fn validate_owned_field_store(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    value: &Ty,
+) -> Result<()> {
+    let Some(owner) = f.locals.get(local) else {
+        return trap("record field assignment root out of range");
+    };
+    if !owner.mutable || f.params.contains(&local) || !matches!(owner.ty, Ty::Record { .. }) {
+        return trap("record field assignment root must be mutable owned non-parameter");
+    }
+    let Some((_, terminal)) = owner.ty.record_field_path(path) else {
+        return trap("record field assignment path invalid");
+    };
+    if terminal != value {
+        return trap("record field assignment type mismatch");
+    }
+    Ok(())
+}
+/// Replace exactly one declaration-order path in a validated, owned record
+/// value. Every visited node has its declared nominal type; disjoint fields
+/// and all independent snapshots remain unchanged. No flattened addresses,
+/// pointers or mutable reference values participate in this operation.
+fn replace_record_path(data: &mut Data, ty: &Ty, path: &[usize], value: Data) -> Result<()> {
+    let Some((&index, rest)) = path.split_first() else {
+        if !check_sort(&value, ty, Mode::Machine) {
+            return trap("record field assignment type mismatch");
+        }
+        *data = value;
+        return Ok(());
+    };
+    let Some((_, layout)) = record_fields(ty) else {
+        return trap("record field assignment path invalid");
+    };
+    let Some((_, child_ty)) = layout.get(index) else {
+        return trap("record field assignment path invalid");
+    };
+    let Data::Record { ty: stored, fields } = data else {
+        return trap("record field owner value type mismatch");
+    };
+    if stored != ty || fields.len() != layout.len() {
+        return trap("record field owner value type mismatch");
+    }
+    let child = fields
+        .get_mut(index)
+        .ok_or_else(|| Stop::Trap("record field assignment path invalid".into()))?;
+    replace_record_path(child, child_ty, rest, value)
+}
+
 fn is_exclusive(ty: &Ty) -> bool {
     ty.borrowed_array().is_some_and(|(_, _, mutable)| mutable)
         || ty.borrowed_slice().is_some_and(|(_, mutable)| mutable)
@@ -1374,7 +1441,8 @@ fn immutable_parameters(f: &Function) -> Result<()> {
     for st in f.blocks.iter().flat_map(|b| &b.statements) {
         let write = match st {
             Statement::Assign {
-                place: Place::Local(id) | Place::Index { local: id, .. },
+                place:
+                    Place::Local(id) | Place::Index { local: id, .. } | Place::Field { local: id, .. },
                 ..
             }
             | Statement::Call { dest: id, .. } => Some(*id),
@@ -1623,6 +1691,9 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                     }
                     if let Place::DerefIndex { local, index } = place {
                         validate_exclusive_store(f, *local, &index.ty, &value.ty)?;
+                    }
+                    if let Place::Field { local, path } = place {
+                        validate_owned_field_store(f, *local, path, &value.ty)?;
                     }
                     work.push((value, Mode::Machine, RefContext::Ordinary));
                     if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place {
