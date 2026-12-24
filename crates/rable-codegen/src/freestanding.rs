@@ -1,0 +1,113 @@
+//! Validate the serialized target artifact and publish it without replacing
+//! any existing path. Neither operation runs platform commands.
+use cranelift_object::object::{
+    Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind,
+    SymbolKind, read::elf::ElfFile64,
+};
+use std::io::Write;
+use std::path::Path;
+
+/// Reject accidental external symbols and compiler-emitted library calls.
+/// The source ABI exposes only one closed entry; even an otherwise valid
+/// Cranelift object is not admitted when its serialized metadata disagrees.
+pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+        .map_err(|e| format!("invalid freestanding ELF: {e}"))?;
+    if file.kind() != ObjectKind::Relocatable
+        || file.architecture() != Architecture::X86_64
+        || !file.is_64()
+        || !file.is_little_endian()
+    {
+        return Err("freestanding target must be little-endian x86-64 ELF64 ET_REL".into());
+    }
+    if file.dynamic_symbols().next().is_some() {
+        return Err("dynamic symbols are not supported in a freestanding object".into());
+    }
+    for section in file.sections() {
+        let name = section
+            .name()
+            .map_err(|e| format!("invalid freestanding section: {e}"))?;
+        if matches!(name, ".interp" | ".dynamic" | ".dynsym" | ".dynstr") {
+            return Err(
+                "dynamic runtime sections are not supported in a freestanding object".into(),
+            );
+        }
+        for (_, reloc) in section.relocations() {
+            if let RelocationTarget::Symbol(index) = reloc.target()
+                && file
+                    .symbol_by_index(index)
+                    .map_err(|e| format!("invalid freestanding relocation: {e}"))?
+                    .is_undefined()
+            {
+                return Err("unresolved freestanding relocation".into());
+            }
+        }
+    }
+    let mut entries = 0usize;
+    for symbol in file.symbols() {
+        let name = symbol
+            .name_bytes()
+            .map_err(|e| format!("invalid freestanding symbol: {e}"))?;
+        if symbol.is_undefined() && !(symbol.index().0 == 0 && name.is_empty()) {
+            return Err(format!(
+                "unresolved freestanding symbol: {}",
+                String::from_utf8_lossy(name)
+            ));
+        }
+        if symbol.is_weak() {
+            return Err("weak freestanding symbols are not supported".into());
+        }
+        if symbol.is_global() {
+            if name != b"rable_entry"
+                || !symbol.is_definition()
+                || symbol.kind() != SymbolKind::Text
+            {
+                return Err(format!(
+                    "unexpected freestanding export: {}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
+            let section = symbol
+                .section_index()
+                .ok_or("freestanding entry must be in a text section")?;
+            if file
+                .section_by_index(section)
+                .map_err(|e| format!("invalid freestanding entry section: {e}"))?
+                .kind()
+                != SectionKind::Text
+            {
+                return Err("freestanding entry must be in a text section".into());
+            }
+            entries += 1;
+        }
+    }
+    if entries != 1 {
+        return Err("freestanding object must export exactly one rable_entry function".into());
+    }
+    Ok(())
+}
+
+pub(super) fn publish(bytes: &[u8], output: &Path) -> Result<(), String> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".rable-object-")
+        .tempfile_in(parent)
+        .map_err(|e| format!("creating temporary object: {e}"))?;
+    temporary
+        .write_all(bytes)
+        .map_err(|e| format!("writing temporary object: {e}"))?;
+    temporary
+        .flush()
+        .map_err(|e| format!("flushing temporary object: {e}"))?;
+    temporary.persist_noclobber(output).map_err(|e| {
+        format!(
+            "installing {} without replacement: {}",
+            output.display(),
+            e.error
+        )
+    })?;
+    Ok(())
+}

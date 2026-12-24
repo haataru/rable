@@ -1,7 +1,8 @@
 //! Native emitter for verified, closed Rable programs.
 //!
-//! The only process entry is a parameterless `main`; no MIR functions are
-//! callable from outside the image. See the crate README for the observable ABI.
+//! Linux images have a parameterless `main`; freestanding objects export one
+//! selected closed function. See the crate README for both ABI boundaries.
+mod freestanding;
 mod lower;
 
 use cranelift_codegen::{ir, isa, settings};
@@ -357,7 +358,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
 }
 
 struct Graph {
-    main: usize,
+    entry: usize,
     edges: Vec<BTreeSet<usize>>,
     // Callees before callers.
     order: Vec<usize>,
@@ -365,7 +366,10 @@ struct Graph {
 }
 
 fn graph(p: &Program) -> Result<Graph, String> {
-    let entry = entry(p)?;
+    graph_for_entry(p, entry(p)?)
+}
+
+fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
     let names: BTreeMap<_, _> = p
         .functions
         .iter()
@@ -376,7 +380,9 @@ fn graph(p: &Program) -> Result<Graph, String> {
         return Err("duplicate native function".into());
     }
     validate_nominals(p, &names)?;
-    let main = names[entry.name.as_str()];
+    let entry = *names
+        .get(selected.name.as_str())
+        .ok_or("unknown native entry")?;
     let mut edges = vec![BTreeSet::new(); p.functions.len()];
     let mut callers = vec![Vec::new(); p.functions.len()];
     for (i, f) in p.functions.iter().enumerate() {
@@ -399,7 +405,8 @@ fn graph(p: &Program) -> Result<Graph, String> {
                     .get(function.as_str())
                     .ok_or("unknown native callee")?;
                 let callee = &p.functions[j];
-                if j == main
+                if j == entry
+                    || callee.name == "main"
                     || !callee.total
                     || callee.ret == Ty::Unit
                     || aggregate_result_words(&callee.ret).is_err()
@@ -448,7 +455,7 @@ fn graph(p: &Program) -> Result<Graph, String> {
         return Err("recursive native call graph".into());
     }
     let mut reachable = BTreeSet::new();
-    let mut work = vec![main];
+    let mut work = vec![entry];
     while let Some(i) = work.pop() {
         if reachable.insert(i) {
             work.extend(&edges[i]);
@@ -471,7 +478,7 @@ fn graph(p: &Program) -> Result<Graph, String> {
         }
     }
     Ok(Graph {
-        main,
+        entry,
         edges,
         order,
         reachable,
@@ -488,10 +495,37 @@ fn object(f: &Function, proved: impl Fn(u32) -> bool) -> Result<Vec<u8>, String>
     )
 }
 
+enum NativeTarget {
+    Linux,
+    Freestanding,
+}
+impl NativeTarget {
+    fn triple(&self) -> &'static str {
+        match self {
+            Self::Linux => "x86_64-unknown-linux-gnu",
+            Self::Freestanding => "x86_64-unknown-none-elf",
+        }
+    }
+    fn entry_symbol(&self) -> &'static str {
+        match self {
+            Self::Linux => "rable_main",
+            Self::Freestanding => "rable_entry",
+        }
+    }
+}
+
 fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec<u8>, String> {
-    let graph = graph(p)?;
+    object_for_graph(p, graph(p)?, NativeTarget::Linux, proved)
+}
+
+fn object_for_graph(
+    p: &Program,
+    graph: Graph,
+    target: NativeTarget,
+    proved: impl Fn(&str, u32) -> bool,
+) -> Result<Vec<u8>, String> {
     let flags = settings::Flags::new(settings::builder());
-    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+    let isa = isa::lookup_by_name(target.triple())
         .map_err(|e| e.to_string())?
         .finish(flags)
         .map_err(|e| e.to_string())?;
@@ -501,13 +535,13 @@ fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec
     let mut functions = BTreeMap::new();
     for &i in &graph.reachable {
         let f = &p.functions[i];
-        let mut sig = module.make_signature();
+        let mut sig = ir::Signature::new(isa::CallConv::SystemV);
         for _ in 0..signature_words(f)? {
             sig.params.push(ir::AbiParam::new(ir::types::I64));
         }
         sig.returns.push(ir::AbiParam::new(ir::types::I64));
-        let (symbol, linkage) = if i == graph.main {
-            ("rable_main".to_owned(), Linkage::Export)
+        let (symbol, linkage) = if i == graph.entry {
+            (target.entry_symbol().to_owned(), Linkage::Export)
         } else {
             (format!("rable_fn_{i}"), Linkage::Local)
         };
@@ -620,11 +654,22 @@ fn link(object: &[u8], output: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests;
 
-/// Emit an independently admitted closed entry as a freestanding ELF object.
+/// Emit one independently admitted closed entry as a freestanding x86-64
+/// ELF relocatable object. No process wrapper, linker, or runtime is added.
+/// The output is installed atomically and never clobbers an existing path.
 pub fn emit_freestanding_object(
-    _program: &VerifiedProgram,
-    _entry: &str,
-    _output: &Path,
+    program: &VerifiedProgram,
+    entry: &str,
+    output: &Path,
 ) -> Result<(), String> {
-    Err("freestanding object emission not implemented".into())
+    let p = program.program();
+    let selected = rable_mir::freestanding_entry(p, entry)?;
+    let bytes = object_for_graph(
+        p,
+        graph_for_entry(p, selected)?,
+        NativeTarget::Freestanding,
+        |name, id| program.check_proved(name, id),
+    )?;
+    freestanding::validate(&bytes)?;
+    freestanding::publish(&bytes, output)
 }
