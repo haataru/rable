@@ -6,6 +6,7 @@ pub mod portable;
 mod replay;
 mod solver;
 mod term;
+pub mod vec_contract;
 pub use portable::{check_portable, generate_portable};
 use rable_mir::{BlockId, CheckId, Program};
 use std::collections::BTreeSet;
