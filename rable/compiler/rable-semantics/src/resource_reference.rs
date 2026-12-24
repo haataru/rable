@@ -1,0 +1,889 @@
+//! Independent, finite concrete execution of the typed resource program.
+//! Logical identities, bytes and permission scopes only. No native effects.
+use crate::byte_vec::Value;
+use rable_mir::byte_buffer::Operand;
+use rable_mir::resource_program::{
+    self as ir, CallArg, CallDest, LocalKind, ParamMode, ResourceExit, ResourceFunction,
+    ResourceOp, ResourceProgram, ResultMode, ReturnOrigin, ScalarType,
+};
+use rable_mir::{BinOp, LocalId};
+use std::collections::BTreeMap;
+mod contract;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Identity(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReserveResponse {
+    Available,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Type,
+    Uninitialized,
+    Occupied,
+    Permission,
+    Identity,
+    Arithmetic,
+    IndexOutsidePrefix,
+    Cleanup,
+    Provenance,
+    Precondition,
+    Postcondition,
+    UndefinedContract,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incomplete {
+    Fuel,
+    MissingReserveResponse,
+    OutsideProfile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Completion {
+    Returned(Value),
+    Fault(Fault),
+    Incomplete(Incomplete),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    Structural(ir::Diagnostic),
+    OpenEntry,
+}
+
+/// Observations are mathematical copies, not live permissions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferSnapshot {
+    pub id: Identity,
+    pub capacity: u64,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Shared,
+    Exclusive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Argument {
+    Scalar(Value),
+    Take(BufferSnapshot),
+    Borrow(Permission, BufferSnapshot),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReturnValue {
+    Scalar(Value),
+    Owner(BufferSnapshot),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Enter {
+        activation: u64,
+        function: usize,
+        arguments: Vec<Argument>,
+    },
+    Empty(BufferSnapshot),
+    Move {
+        activation: u64,
+        source: LocalId,
+        dest: LocalId,
+        id: Identity,
+    },
+    Reserve {
+        target: u64,
+        response: Option<ReserveResponse>,
+        before: BufferSnapshot,
+        after: BufferSnapshot,
+        success: bool,
+    },
+    Push {
+        byte: u8,
+        before: BufferSnapshot,
+        after: BufferSnapshot,
+        success: bool,
+    },
+    Drop(BufferSnapshot),
+    Return {
+        activation: u64,
+        function: usize,
+        result: ReturnValue,
+        borrowed: Vec<BufferSnapshot>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub completion: Completion,
+    pub events: Vec<Event>,
+    pub live: Vec<BufferSnapshot>,
+    pub peak_owners: usize,
+    pub peak_capacity: u64,
+    pub reserves_consumed: usize,
+    pub fuel_used: u64,
+}
+
+type Progress<T> = Result<T, Completion>;
+
+fn fault<T>(reason: Fault) -> Progress<T> {
+    Err(Completion::Fault(reason))
+}
+
+fn incomplete<T>(reason: Incomplete) -> Progress<T> {
+    Err(Completion::Incomplete(reason))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place {
+    activation: u64,
+    local: LocalId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    Local(Place),
+    Returning(u64),
+}
+
+struct Buffer {
+    holder: Holder,
+    capacity: u64,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Loan {
+    id: Identity,
+    holder: Place,
+    mode: Permission,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Vacant,
+    Scalar(Value),
+    Owner(Identity),
+    Borrow(Identity, Permission),
+}
+
+struct Frame {
+    activation: u64,
+    slots: Vec<Slot>,
+}
+
+impl Frame {
+    fn place(&self, local: LocalId) -> Place {
+        Place {
+            activation: self.activation,
+            local,
+        }
+    }
+
+    fn slot(&self, local: LocalId) -> Progress<Slot> {
+        self.slots
+            .get(local)
+            .copied()
+            .ok_or(Completion::Fault(Fault::Type))
+    }
+
+    fn scalar(&self, local: LocalId) -> Progress<Value> {
+        match self.slot(local)? {
+            Slot::Scalar(value) => Ok(value),
+            Slot::Vacant => fault(Fault::Uninitialized),
+            _ => fault(Fault::Type),
+        }
+    }
+
+    fn put(&mut self, local: LocalId, value: Slot) -> Progress<()> {
+        *self
+            .slots
+            .get_mut(local)
+            .ok_or(Completion::Fault(Fault::Type))? = value;
+        Ok(())
+    }
+
+    fn vacant(&self, local: LocalId) -> Progress<()> {
+        if self.slot(local)? != Slot::Vacant {
+            return fault(Fault::Occupied);
+        }
+        Ok(())
+    }
+
+    fn operand(&self, operand: Operand) -> Progress<Value> {
+        match operand {
+            Operand::Local(local) => self.scalar(local),
+            Operand::U8(v) => Ok(Value::U8(v)),
+            Operand::U64(v) => Ok(Value::U64(v)),
+            Operand::Bool(v) => Ok(Value::Bool(v)),
+        }
+    }
+
+    fn put_scalar(
+        &mut self,
+        function: &ResourceFunction,
+        dest: LocalId,
+        value: Value,
+    ) -> Progress<()> {
+        if function.locals.get(dest).map(|local| local.kind)
+            != scalar_type(value).map(LocalKind::Scalar)
+            || value == Value::Unit
+        {
+            return fault(Fault::Type);
+        }
+        self.put(dest, Slot::Scalar(value))
+    }
+}
+
+fn scalar_type(value: Value) -> Option<ScalarType> {
+    match value {
+        Value::U8(_) => Some(ScalarType::U8),
+        Value::U64(_) => Some(ScalarType::U64),
+        Value::Bool(_) => Some(ScalarType::Bool),
+        Value::Unit => None,
+    }
+}
+
+fn u64_value(value: Value) -> Progress<u64> {
+    match value {
+        Value::U64(value) => Ok(value),
+        _ => fault(Fault::Type),
+    }
+}
+
+fn byte(value: Value) -> Progress<u8> {
+    match value {
+        Value::U8(value) => Ok(value),
+        _ => fault(Fault::Type),
+    }
+}
+
+fn boolean(value: Value) -> Progress<bool> {
+    match value {
+        Value::Bool(value) => Ok(value),
+        _ => fault(Fault::Type),
+    }
+}
+
+fn binary(op: BinOp, left: Value, right: Value) -> Progress<Value> {
+    use BinOp::*;
+    let checked = Completion::Fault(Fault::Arithmetic);
+    macro_rules! numeric {
+        ($left:expr, $right:expr, $variant:ident) => {
+            match op {
+                Add => $left
+                    .checked_add($right)
+                    .map(Value::$variant)
+                    .ok_or(checked),
+                Sub => $left
+                    .checked_sub($right)
+                    .map(Value::$variant)
+                    .ok_or(checked),
+                Eq => Ok(Value::Bool($left == $right)),
+                Ne => Ok(Value::Bool($left != $right)),
+                Lt => Ok(Value::Bool($left < $right)),
+                Le => Ok(Value::Bool($left <= $right)),
+                Gt => Ok(Value::Bool($left > $right)),
+                Ge => Ok(Value::Bool($left >= $right)),
+                _ => fault(Fault::Type),
+            }
+        };
+    }
+    match (left, right) {
+        (Value::U8(l), Value::U8(r)) => numeric!(l, r, U8),
+        (Value::U64(l), Value::U64(r)) => numeric!(l, r, U64),
+        (Value::Bool(l), Value::Bool(r)) => match op {
+            Eq => Ok(Value::Bool(l == r)),
+            Ne => Ok(Value::Bool(l != r)),
+            And => Ok(Value::Bool(l && r)),
+            Or => Ok(Value::Bool(l || r)),
+            _ => fault(Fault::Type),
+        },
+        _ => fault(Fault::Type),
+    }
+}
+
+/// Entry values and immutable owner snapshots. Old observations grant no
+/// permissions and cannot be placed in executable locals.
+struct Old {
+    scalars: BTreeMap<LocalId, Value>,
+    owners: BTreeMap<LocalId, BufferSnapshot>,
+    frontier: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Returned {
+    Scalar(Value),
+    Owner(Identity),
+}
+
+struct Machine<'a> {
+    program: &'a ResourceProgram,
+    heap: BTreeMap<Identity, Buffer>,
+    loans: Vec<Loan>,
+    next_id: u64,
+    next_frame: u64,
+    responses: &'a [ReserveResponse],
+    cursor: usize,
+    fuel: u64,
+    initial_fuel: u64,
+    events: Vec<Event>,
+    peak_owners: usize,
+    peak_capacity: u64,
+}
+
+impl Machine<'_> {
+    fn charge(&mut self, amount: u64) -> Progress<()> {
+        self.fuel = self
+            .fuel
+            .checked_sub(amount)
+            .ok_or(Completion::Incomplete(Incomplete::Fuel))?;
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event) -> Progress<()> {
+        self.charge(1)?;
+        self.events.push(event);
+        Ok(())
+    }
+
+    fn buffer(&self, id: Identity) -> Progress<&Buffer> {
+        self.heap.get(&id).ok_or(Completion::Fault(Fault::Identity))
+    }
+
+    fn snapshot(&mut self, id: Identity) -> Progress<BufferSnapshot> {
+        self.charge(self.buffer(id)?.bytes.len() as u64 + 1)?;
+        let b = self.buffer(id)?;
+        Ok(BufferSnapshot {
+            id,
+            capacity: b.capacity,
+            bytes: b.bytes.clone(),
+        })
+    }
+
+    fn peaks(&mut self) -> Progress<()> {
+        let cap: u64 = self.heap.values().map(|b| b.capacity).sum();
+        if self.heap.len() > ir::MAX_LIVE_OWNERS
+            || cap > ir::MAX_LIVE_OWNERS as u64 * ir::MAX_CAPACITY
+        {
+            return incomplete(Incomplete::OutsideProfile);
+        }
+        self.peak_owners = self.peak_owners.max(self.heap.len());
+        self.peak_capacity = self.peak_capacity.max(cap);
+        Ok(())
+    }
+
+    fn owned(&self, frame: &Frame, local: LocalId) -> Progress<Identity> {
+        match frame.slot(local)? {
+            Slot::Owner(id)
+                if self.buffer(id)?.holder == Holder::Local(frame.place(local))
+                    && !self.loans.iter().any(|loan| loan.id == id) =>
+            {
+                Ok(id)
+            }
+            Slot::Vacant => fault(Fault::Uninitialized),
+            _ => fault(Fault::Permission),
+        }
+    }
+
+    fn access(&self, frame: &Frame, local: LocalId, write: bool) -> Progress<Identity> {
+        match frame.slot(local)? {
+            Slot::Borrow(id, mode) => {
+                self.buffer(id)?;
+                let valid = self.loans.contains(&Loan {
+                    id,
+                    holder: frame.place(local),
+                    mode,
+                });
+                if !valid || (write && mode == Permission::Shared) {
+                    return fault(Fault::Permission);
+                }
+                Ok(id)
+            }
+            Slot::Owner(_) => self.owned(frame, local),
+            Slot::Vacant => fault(Fault::Uninitialized),
+            _ => fault(Fault::Type),
+        }
+    }
+
+    fn move_to(&mut self, id: Identity, holder: Holder) -> Progress<()> {
+        self.heap
+            .get_mut(&id)
+            .ok_or(Completion::Fault(Fault::Identity))?
+            .holder = holder;
+        Ok(())
+    }
+
+    fn fresh_frame(&mut self, function: &ResourceFunction) -> Progress<Frame> {
+        let activation = self.next_frame;
+        self.next_frame = activation
+            .checked_add(1)
+            .ok_or(Completion::Incomplete(Incomplete::OutsideProfile))?;
+        Ok(Frame {
+            activation,
+            slots: vec![Slot::Vacant; function.locals.len()],
+        })
+    }
+
+    fn entry_call(
+        &mut self,
+        caller: &mut Frame,
+        function: &ResourceFunction,
+        args: &[CallArg],
+    ) -> Progress<(Frame, Vec<Argument>)> {
+        if args.len() != function.params.len() {
+            return fault(Fault::Type);
+        }
+        let mut frame = self.fresh_frame(function)?;
+        let mut observations = Vec::new();
+        // Scalar actuals are operands, not nested effectful computations.
+        // Transfer or reserve each resource actual before processing the next.
+        for (arg, param) in args.iter().zip(&function.params) {
+            self.charge(1)?;
+            let holder = frame.place(param.local);
+            let (slot, observation) = match (*arg, param.mode) {
+                (CallArg::Scalar(operand), ParamMode::Scalar(ty)) => {
+                    let value = caller.operand(operand)?;
+                    if scalar_type(value) != Some(ty) {
+                        return fault(Fault::Type);
+                    }
+                    (Slot::Scalar(value), Argument::Scalar(value))
+                }
+                (CallArg::Take(local), ParamMode::Take) => {
+                    let id = self.owned(caller, local)?;
+                    let snapshot = self.snapshot(id)?;
+                    caller.put(local, Slot::Vacant)?;
+                    self.move_to(id, Holder::Local(holder))?;
+                    (Slot::Owner(id), Argument::Take(snapshot))
+                }
+                (CallArg::Share(local), ParamMode::Share)
+                | (CallArg::Mut(local), ParamMode::Mut) => {
+                    let mode = if param.mode == ParamMode::Share {
+                        Permission::Shared
+                    } else {
+                        Permission::Exclusive
+                    };
+                    // No forwarding borrowed formals in this profile. Shared
+                    // aliases of a direct owner may coexist, exclusive never.
+                    let Slot::Owner(id) = caller.slot(local)? else {
+                        return fault(Fault::Permission);
+                    };
+                    if self.buffer(id)?.holder != Holder::Local(caller.place(local))
+                        || self.loans.iter().any(|loan| {
+                            loan.id == id
+                                && (loan.mode == Permission::Exclusive
+                                    || mode == Permission::Exclusive)
+                        })
+                    {
+                        return fault(Fault::Permission);
+                    }
+                    let snapshot = self.snapshot(id)?;
+                    self.loans.push(Loan { id, holder, mode });
+                    (Slot::Borrow(id, mode), Argument::Borrow(mode, snapshot))
+                }
+                _ => return fault(Fault::Type),
+            };
+            frame.vacant(param.local)?;
+            frame.put(param.local, slot)?;
+            observations.push(observation);
+        }
+        Ok((frame, observations))
+    }
+
+    fn op(
+        &mut self,
+        function: &ResourceFunction,
+        frame: &mut Frame,
+        op: &ResourceOp,
+        depth: usize,
+    ) -> Progress<()> {
+        match *op {
+            ResourceOp::Assign { dest, value } => {
+                frame.put_scalar(function, dest, frame.operand(value)?)
+            }
+            ResourceOp::Binary {
+                dest,
+                op,
+                left,
+                right,
+            } => {
+                let v = binary(op, frame.operand(left)?, frame.operand(right)?)?;
+                frame.put_scalar(function, dest, v)
+            }
+            ResourceOp::Not { dest, value } => frame.put_scalar(
+                function,
+                dest,
+                Value::Bool(!boolean(frame.operand(value)?)?),
+            ),
+            ResourceOp::Empty { owner } => {
+                frame.vacant(owner)?;
+                if self.heap.len() >= ir::MAX_LIVE_OWNERS {
+                    return incomplete(Incomplete::OutsideProfile);
+                }
+                let id = Identity(self.next_id);
+                self.next_id = self
+                    .next_id
+                    .checked_add(1)
+                    .ok_or(Completion::Incomplete(Incomplete::OutsideProfile))?;
+                self.heap.insert(
+                    id,
+                    Buffer {
+                        holder: Holder::Local(frame.place(owner)),
+                        capacity: 0,
+                        bytes: vec![],
+                    },
+                );
+                frame.put(owner, Slot::Owner(id))?;
+                self.peaks()?;
+                let snapshot = self.snapshot(id)?;
+                self.event(Event::Empty(snapshot))
+            }
+            ResourceOp::Move { source, dest } => {
+                frame.vacant(dest)?;
+                let id = self.owned(frame, source)?;
+                frame.put(source, Slot::Vacant)?;
+                self.move_to(id, Holder::Local(frame.place(dest)))?;
+                frame.put(dest, Slot::Owner(id))?;
+                self.event(Event::Move {
+                    activation: frame.activation,
+                    source,
+                    dest,
+                    id,
+                })
+            }
+            ResourceOp::ReserveTo {
+                owner,
+                capacity,
+                success,
+            } => {
+                let id = self.access(frame, owner, true)?;
+                let target = u64_value(frame.operand(capacity)?)?;
+                if target > ir::MAX_CAPACITY {
+                    return incomplete(Incomplete::OutsideProfile);
+                }
+                let before = self.snapshot(id)?;
+                let response = if target > before.capacity {
+                    let response = self
+                        .responses
+                        .get(self.cursor)
+                        .copied()
+                        .ok_or(Completion::Incomplete(Incomplete::MissingReserveResponse))?;
+                    self.cursor += 1;
+                    Some(response)
+                } else {
+                    None
+                };
+                if response == Some(ReserveResponse::Available) {
+                    self.heap
+                        .get_mut(&id)
+                        .ok_or(Completion::Fault(Fault::Identity))?
+                        .capacity = target;
+                }
+                let accepted = response != Some(ReserveResponse::Denied);
+                self.peaks()?;
+                let after = self.snapshot(id)?;
+                self.event(Event::Reserve {
+                    target,
+                    response,
+                    before,
+                    after,
+                    success: accepted,
+                })?;
+                frame.put_scalar(function, success, Value::Bool(accepted))
+            }
+            ResourceOp::Push {
+                owner,
+                byte: operand,
+                success,
+            } => {
+                let id = self.access(frame, owner, true)?;
+                let byte = byte(frame.operand(operand)?)?;
+                let before = self.snapshot(id)?;
+                let accepted = before.bytes.len() < before.capacity as usize;
+                if accepted {
+                    self.heap
+                        .get_mut(&id)
+                        .ok_or(Completion::Fault(Fault::Identity))?
+                        .bytes
+                        .push(byte);
+                }
+                let after = self.snapshot(id)?;
+                self.event(Event::Push {
+                    byte,
+                    before,
+                    after,
+                    success: accepted,
+                })?;
+                frame.put_scalar(function, success, Value::Bool(accepted))
+            }
+            ResourceOp::Len { owner, dest } => {
+                let id = self.access(frame, owner, false)?;
+                frame.put_scalar(
+                    function,
+                    dest,
+                    Value::U64(self.buffer(id)?.bytes.len() as u64),
+                )
+            }
+            ResourceOp::At { owner, index, dest } => {
+                let id = self.access(frame, owner, false)?;
+                let index = u64_value(frame.operand(index)?)?;
+                let value = self
+                    .buffer(id)?
+                    .bytes
+                    .get(
+                        usize::try_from(index)
+                            .map_err(|_| Completion::Fault(Fault::IndexOutsidePrefix))?,
+                    )
+                    .copied()
+                    .ok_or(Completion::Fault(Fault::IndexOutsidePrefix))?;
+                frame.put_scalar(function, dest, Value::U8(value))
+            }
+            ResourceOp::Drop { owner } => {
+                let id = self.owned(frame, owner)?;
+                let snapshot = self.snapshot(id)?;
+                self.heap.remove(&id);
+                frame.put(owner, Slot::Vacant)?;
+                self.event(Event::Drop(snapshot))
+            }
+            ResourceOp::Call {
+                callee,
+                ref args,
+                dest,
+            } => {
+                if let CallDest::Owner(dest) = dest {
+                    frame.vacant(dest)?;
+                }
+                let program = self.program;
+                let target = program
+                    .functions
+                    .get(callee)
+                    .ok_or(Completion::Fault(Fault::Type))?;
+                let (child, arguments) = self.entry_call(frame, target, args)?;
+                let (returned, activation) = self.invoke(callee, child, arguments, depth + 1)?;
+                match (dest, returned) {
+                    (CallDest::Unit, Returned::Scalar(Value::Unit)) => Ok(()),
+                    (CallDest::Scalar(dest), Returned::Scalar(v)) => {
+                        frame.put_scalar(function, dest, v)
+                    }
+                    (CallDest::Owner(dest), Returned::Owner(id)) => {
+                        if self.buffer(id)?.holder != Holder::Returning(activation) {
+                            return fault(Fault::Identity);
+                        }
+                        self.move_to(id, Holder::Local(frame.place(dest)))?;
+                        frame.put(dest, Slot::Owner(id))
+                    }
+                    _ => fault(Fault::Type),
+                }
+            }
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        id: usize,
+        mut frame: Frame,
+        arguments: Vec<Argument>,
+        depth: usize,
+    ) -> Progress<(Returned, u64)> {
+        self.charge(1)?;
+        if depth > ir::MAX_DEPTH {
+            return incomplete(Incomplete::OutsideProfile);
+        }
+        let program = self.program;
+        let function = program
+            .functions
+            .get(id)
+            .ok_or(Completion::Fault(Fault::Type))?;
+        let mut old = Old {
+            scalars: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            frontier: self.next_id,
+        };
+        for param in &function.params {
+            match frame.slot(param.local)? {
+                Slot::Scalar(v) => {
+                    old.scalars.insert(param.local, v);
+                }
+                Slot::Owner(id) | Slot::Borrow(id, _) => {
+                    let s = self.snapshot(id)?;
+                    old.owners.insert(param.local, s);
+                }
+                Slot::Vacant => return fault(Fault::Uninitialized),
+            }
+        }
+        self.event(Event::Enter {
+            activation: frame.activation,
+            function: id,
+            arguments,
+        })?;
+        self.contracts(&frame, &old, None, &function.requires, Fault::Precondition)?;
+        let mut block = function.entry;
+        let result = loop {
+            self.charge(1)?;
+            let current = function
+                .blocks
+                .get(block)
+                .ok_or(Completion::Fault(Fault::Type))?;
+            for op in &current.ops {
+                self.charge(1)?;
+                self.op(function, &mut frame, op, depth)?;
+            }
+            match current.exit {
+                ResourceExit::Goto(next) => block = next,
+                ResourceExit::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    block = if boolean(frame.operand(condition)?)? {
+                        then_block
+                    } else {
+                        else_block
+                    };
+                }
+                ResourceExit::ReturnUnit => break Returned::Scalar(Value::Unit),
+                ResourceExit::ReturnScalar(value) => break Returned::Scalar(frame.operand(value)?),
+                ResourceExit::ReturnOwner(local) => {
+                    break Returned::Owner(self.owned(&frame, local)?);
+                }
+            }
+        };
+        let observed_result = match (function.result, result) {
+            (ResultMode::Unit, Returned::Scalar(Value::Unit)) => ReturnValue::Scalar(Value::Unit),
+            (ResultMode::Scalar(ty), Returned::Scalar(v)) if scalar_type(v) == Some(ty) => {
+                ReturnValue::Scalar(v)
+            }
+            (ResultMode::Owner, Returned::Owner(owner)) => {
+                let provenance = match function.return_origin {
+                    Some(ReturnOrigin::Fresh) => owner.0 >= old.frontier,
+                    Some(ReturnOrigin::TransferParam(param)) => {
+                        old.owners.get(&param).is_some_and(|s| s.id == owner)
+                    }
+                    None => false,
+                };
+                if !provenance {
+                    return fault(Fault::Provenance);
+                }
+                ReturnValue::Owner(self.snapshot(owner)?)
+            }
+            _ => return fault(Fault::Type),
+        };
+        // Require ordinary cleanup before publishing a result. The borrowed
+        // formal's current observation remains available for ensures.
+        for (local, slot) in frame.slots.iter().enumerate() {
+            if let Slot::Owner(owner) = *slot {
+                if self.buffer(owner)?.holder != Holder::Local(frame.place(local)) {
+                    return fault(Fault::Identity);
+                }
+                if !matches!(result, Returned::Owner(id) if id == owner) {
+                    return fault(Fault::Cleanup);
+                }
+            }
+        }
+        for (&owner, buffer) in &self.heap {
+            if let Holder::Local(place) = buffer.holder
+                && place.activation == frame.activation
+                && (!matches!(result, Returned::Owner(id) if id == owner)
+                    || frame.slot(place.local)? != Slot::Owner(owner))
+            {
+                return fault(Fault::Cleanup);
+            }
+        }
+        let mut borrowed = Vec::new();
+        for param in &function.params {
+            if let Slot::Borrow(owner, mode) = frame.slot(param.local)? {
+                let s = self.snapshot(owner)?;
+                if mode == Permission::Shared && old.owners.get(&param.local) != Some(&s) {
+                    return fault(Fault::Permission);
+                }
+                borrowed.push(s);
+            }
+        }
+        self.contracts(
+            &frame,
+            &old,
+            Some(result),
+            &function.ensures,
+            Fault::Postcondition,
+        )?;
+        if let Returned::Owner(owner) = result {
+            self.move_to(owner, Holder::Returning(frame.activation))?;
+        }
+        self.loans
+            .retain(|loan| loan.holder.activation != frame.activation);
+        self.event(Event::Return {
+            activation: frame.activation,
+            function: id,
+            result: observed_result,
+            borrowed,
+        })?;
+        Ok((result, frame.activation))
+    }
+}
+
+/// Run one finite supplied response schedule from the closed entry. The
+/// structural gate is necessary, but execution checks actual resource state
+/// and contract predicates independently. A returned observation is not a
+/// proof token or exploration of all response schedules.
+pub fn run(
+    program: &ResourceProgram,
+    responses: &[ReserveResponse],
+    fuel: u64,
+) -> Result<Report, Rejected> {
+    ir::check(program).map_err(Rejected::Structural)?;
+    let entry = program
+        .functions
+        .get(program.entry)
+        .ok_or(Rejected::OpenEntry)?;
+    if !entry.params.is_empty() || entry.result == ResultMode::Owner {
+        return Err(Rejected::OpenEntry);
+    }
+    let fuel = fuel.min(ir::MAX_WORK as u64);
+    let mut machine = Machine {
+        program,
+        heap: BTreeMap::new(),
+        loans: vec![],
+        next_id: 0,
+        next_frame: 0,
+        responses,
+        cursor: 0,
+        fuel,
+        initial_fuel: fuel,
+        events: vec![],
+        peak_owners: 0,
+        peak_capacity: 0,
+    };
+    let completion = match machine
+        .fresh_frame(entry)
+        .and_then(|frame| machine.invoke(program.entry, frame, vec![], 1))
+    {
+        Ok((Returned::Scalar(v), _)) if machine.heap.is_empty() && machine.loans.is_empty() => {
+            Completion::Returned(v)
+        }
+        Ok(_) => Completion::Fault(Fault::Cleanup),
+        Err(stop) => stop,
+    };
+    let live = machine
+        .heap
+        .iter()
+        .map(|(&id, b)| BufferSnapshot {
+            id,
+            capacity: b.capacity,
+            bytes: b.bytes.clone(),
+        })
+        .collect();
+    Ok(Report {
+        completion,
+        events: machine.events,
+        live,
+        peak_owners: machine.peak_owners,
+        peak_capacity: machine.peak_capacity,
+        reserves_consumed: machine.cursor,
+        fuel_used: machine.initial_fuel - machine.fuel,
+    })
+}

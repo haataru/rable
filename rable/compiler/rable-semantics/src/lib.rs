@@ -8,6 +8,7 @@ pub mod file_validator_reference;
 mod machine;
 pub mod memory_model;
 mod observation;
+pub mod resource_reference;
 pub mod stream_loop_reference;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
