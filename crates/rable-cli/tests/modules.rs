@@ -224,3 +224,82 @@ fn root_entry_cannot_be_supplied_by_child() {
     assert!(!build.status.success(), "{}", text(&build));
     assert!(!out.exists());
 }
+
+#[test]
+fn depth_and_file_limits_fail_before_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(dir.path(), "main.rb", "mod m;");
+    let mut prefix = PathBuf::new();
+    for _ in 0..33 {
+        write(dir.path(), prefix.join("m.rb").to_str().unwrap(), "mod m;");
+        prefix.push("m");
+    }
+    expect_error(&root, "module nesting exceeds 32");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut declarations = String::new();
+    for i in 0..256 {
+        let name = format!("m{i}");
+        declarations.push_str(&format!("mod {name};\n"));
+        write(
+            dir.path(),
+            &format!("{name}.rb"),
+            "fn local() -> i64 { return 0; }",
+        );
+    }
+    let root = write(dir.path(), "main.rb", &declarations);
+    expect_error(&root, "project has more than 256 source files");
+}
+
+#[test]
+fn invalid_child_utf8_is_a_source_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(dir.path(), "main.rb", "mod child;");
+    fs::write(dir.path().join("child.rb"), [0xff]).unwrap();
+    let json = expect_error(&root, "source is not UTF-8");
+    assert!(json.contains("child.rb"), "{json}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn object_and_linear_commands_share_the_module_loader() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(
+        dir.path(),
+        "boot.rb",
+        "mod child; use crate::child::value; #[verified] #[total] fn boot() -> i64 ensures { result == 42 } { return value(); }",
+    );
+    let child = write(
+        dir.path(),
+        "child.rb",
+        "#[verified] #[total] pub fn value() -> i64 ensures { result == 42 } { return 42; }",
+    );
+    let object = dir.path().join("boot.o");
+    let built = rable()
+        .arg("build-object")
+        .arg(&root)
+        .args(["--entry", "boot", "-o"])
+        .arg(&object)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    assert_eq!(&fs::read(object).unwrap()[..6], b"\x7fELF\x02\x01");
+    let cert = rable().arg("certify-linear").arg(&root).output().unwrap();
+    assert!(cert.status.success(), "{}", text(&cert));
+    fs::remove_file(child).unwrap();
+    let forbidden = dir.path().join("forbidden.o");
+    let blocked = rable()
+        .arg("build-linear-object")
+        .arg(&root)
+        .args(["--entry", "boot", "-o"])
+        .arg(&forbidden)
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(1), "{}", text(&blocked));
+    assert!(
+        text(&blocked).contains("missing module file"),
+        "{}",
+        text(&blocked)
+    );
+    assert!(!forbidden.exists());
+}
