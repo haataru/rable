@@ -167,12 +167,13 @@ fn invalid_typed_mir_width_signedness_and_count_rejected_even_dead() {
 }
 #[test]
 fn trace_uses_word_conversion_and_linear_certificate_cannot_claim_bv() {
-    let p = mir("fn f(x:u8)->u8 ensures{result==(x|1)}{return x|1;}");
+    let p = mir("fn f(x:u8)->u8 ensures{result==(x|1)} ensures{result>=1}{return x|1;}");
     let (r, trace) = verify_with_trace(&p);
     assert!(r.verified.is_some(), "{:?}", r.findings);
     assert!(trace.iter().any(|q| q.smtlib.contains("int2bv")
         && q.smtlib.contains("bvor")
-        && q.smtlib.contains("bv2int")));
+        && !q.smtlib.contains("bv2int")));
+    assert!(trace.iter().any(|q| q.smtlib.contains("bv2int")));
     assert!(certify_linear(&p).is_err());
 }
 #[test]

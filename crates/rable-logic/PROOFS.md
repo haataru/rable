@@ -666,3 +666,26 @@ unobserved values), even where the actual safety guards alone are linear.
 The scanner records that presence in the private verified-program token
 bound to the exact MIR, and linear certification refuses it. This avoids
 advertising a linear proof of the unsupported operation semantics.
+
+For composition of finite operations, the symbolic value retains both its
+exact mathematical integer interpretation and its canonical declared-width
+bitvector term. A subsequent same-width word operation reuses those bits,
+rather than repeatedly converting `int2bv(bv2int(...))`. The two terms
+denote the same finite value under the independently established operand
+and count guards. Equal-width, equal-signedness finite values compare
+their bits exactly: the corresponding mathematical interpretation is
+injective. Comparison against a plain mathematical integer expression is
+equivalent to that plain value being within the declared representation
+and having equal finite bits. An out-of-range plain expression is
+therefore unequal, not implicitly reduced modulo the declared width and
+not newly undefined. If both representations already have pure
+mathematical integer terms (e.g. arithmetic complement), ordinary integer
+equality is retained instead; either encoding is exact.
+
+Copying symbolic values retains both terms; scalar arithmetic and
+symbolic conditional stores may discard the word metadata and retain
+only the exact integer term, never associate stale bits with a changed
+value. All operand/count definedness guards remain mandatory. This exact
+representation avoids unnecessary mixed-theory solver work in chained
+mask updates and nibble inversion; it does not increase solver budgets,
+guess bit identities, or guarantee every mixed integer/bitvector theorem.
