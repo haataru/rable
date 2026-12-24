@@ -111,6 +111,8 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
+      - name: Validate opt-in Linux bulk byte-buffer runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-bulk.sh
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
