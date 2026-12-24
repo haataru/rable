@@ -191,9 +191,19 @@ list(X)          = [nonempty-list(X)] ;
   even outside a borrow, but only the corresponding lexical slice declaration
   is admitted by MIR. Slice annotations and the start/end/index types are
   checked downstream, along with interval bounds and borrow conflicts.
-  Other references, including parameters, returns, reborrows, and direct
-  borrows of individual array elements, are parse-only and rejected downstream. MIR restricts `old(name)` to function parameter
-  names in postconditions, `result` to postconditions, and bounded quantifiers
+  Internal pure total helpers can also receive immutable shared fixed-array
+  references such as `fn read(r: &[i64; 4]) -> i64 { return (*r)[0]; }`,
+  with direct call borrow `read(&data)` or a live lexical shared loan
+  `let r = &data; read(r)`. A shared reference parameter can be forwarded
+  to another supported helper; its dereferenced array can be indexed or
+  observed with `(*r).len()`. Contracts can read the immutable entry
+  referent via `old(*r)[i]`. This uses existing borrow, reference type,
+  dereference and call syntax; the internal shared ABI and its restrictions
+  are semantic. Other reference parameters (mutable or unsized), reference
+  returns, reborrows and direct borrows of individual array elements remain
+  rejected downstream. MIR restricts `old(name)` and supported referent
+  snapshots to function parameters in postconditions, `result` to
+  postconditions, and bounded quantifiers
   to specification expressions. See the [MIR crate](../rable-mir) for the
   supported lowering and static loan rules.
 - The prototype limits recursive parser depth (48 frames) and an individual

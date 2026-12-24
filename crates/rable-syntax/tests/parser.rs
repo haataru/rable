@@ -1938,3 +1938,79 @@ fn slice_range_requires_two_explicit_half_open_endpoints() {
         ExprKind::RangeIndex { .. }
     ));
 }
+
+#[test]
+fn shared_array_reference_parameter_dereference_contract_and_forwarding_parse() {
+    let source = "#[total] fn read(r:&[i64;4],i:u64)->i64 requires {i<(*r).len()} ensures {result==old(*r)[i]} {return (*r)[i];} #[total] fn forward(r:&[i64;4])->i64 {return read(r,2);}";
+    let p = parse(source).unwrap();
+    let f = &p.functions[0];
+    assert_eq!(
+        f.params[0].ty,
+        Type::Ref {
+            mutable: false,
+            inner: Box::new(Type::Array(Box::new(Type::I64), 4))
+        }
+    );
+    let ExprKind::Binary(BinOp::Lt, _, len) = &f.requires[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&len.kind,ExprKind::Len(base) if matches!(base.kind,ExprKind::Deref(_))));
+    let ExprKind::Binary(BinOp::Eq, _, old_index) = &f.ensures[0].kind else {
+        panic!()
+    };
+    let ExprKind::Index(old, idx) = &old_index.kind else {
+        panic!()
+    };
+    assert_eq!(idx.kind, ExprKind::Var("i".into()));
+    assert!(
+        matches!(&old.kind,ExprKind::Old(operand) if matches!(operand.kind,ExprKind::Deref(_)))
+    );
+    assert_eq!(
+        &source[old_index.span.start..old_index.span.end],
+        "old(*r)[i]"
+    );
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&e.kind,ExprKind::Index(base,_) if matches!(base.kind,ExprKind::Deref(_))));
+    assert_eq!(&source[e.span.start..e.span.end], "(*r)[i]");
+    let StmtKind::Return(Some(e)) = &p.functions[1].body[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&e.kind,ExprKind::Call(name,args) if name=="read" && args[0].kind==ExprKind::Var("r".into()))
+    );
+}
+
+#[test]
+fn shared_array_reference_direct_and_lexical_call_forms_are_distinct_ast() {
+    let source = "fn main()->i64 {let data:[i64;4]=[1,2,3,4]; let r=&data; let first=read(&data); return first+read_pair(r,r);}";
+    let p = parse(source).unwrap();
+    let f = &p.functions[0];
+    let StmtKind::Let { value, .. } = &f.body[1].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&value.kind,ExprKind::Borrow{mutable:false,expr} if expr.kind==ExprKind::Var("data".into()))
+    );
+    let StmtKind::Let { value, .. } = &f.body[2].kind else {
+        panic!()
+    };
+    let ExprKind::Call(name, args) = &value.kind else {
+        panic!()
+    };
+    assert_eq!(name, "read");
+    assert!(
+        matches!(&args[0].kind,ExprKind::Borrow{mutable:false,expr} if expr.kind==ExprKind::Var("data".into()))
+    );
+    assert_eq!(&source[args[0].span.start..args[0].span.end], "&data");
+    let StmtKind::Return(Some(e)) = &f.body[3].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Add, _, pair) = &e.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&pair.kind,ExprKind::Call(name,args) if name=="read_pair" && args.len()==2 && args[0].kind==ExprKind::Var("r".into()) && args[1].kind==ExprKind::Var("r".into()))
+    );
+}
