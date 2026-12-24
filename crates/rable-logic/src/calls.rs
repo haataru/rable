@@ -1013,7 +1013,12 @@ fn validate_nominals<'a>(
                             }
                             self.expr(f, value, 0, false)?;
                         }
-                        Statement::Check { predicate, .. } => self.expr(f, predicate, 0, true)?,
+                        Statement::Check { predicate, .. } => {
+                            if predicate.ty != Ty::Bool {
+                                return Err("check predicate must be bool".into());
+                            }
+                            self.expr(f, predicate, 0, true)?;
+                        }
                         Statement::Call { dest, args, .. } => {
                             if f.locals
                                 .get(*dest)
@@ -1053,7 +1058,12 @@ fn validate_nominals<'a>(
                     }
                 }
                 match &b.terminator {
-                    Terminator::Branch { condition, .. } => self.expr(f, condition, 0, false)?,
+                    Terminator::Branch { condition, .. } => {
+                        if condition.ty != Ty::Bool {
+                            return Err("branch condition must be bool".into());
+                        }
+                        self.expr(f, condition, 0, false)?;
+                    }
                     Terminator::Return(e) => {
                         if e.ty != f.ret {
                             return Err("return type mismatch".into());

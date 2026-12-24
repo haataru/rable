@@ -85,3 +85,4 @@ jobs:
           bash formal/lean/check-portable-proof.sh
           bash formal/lean/check-typed-constants.sh
           bash formal/lean/check-owned-record-tables.sh
+          bash formal/lean/check-owned-aggregate-sums.sh

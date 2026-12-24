@@ -758,3 +758,16 @@ only after the independent MIR interpreter replays the full typed value tree
 (named fields and indexed cells). Linear certificates are available when the
 actual generated formulas fit the existing linear profile; dynamic selections
 may introduce formulas outside that fragment, which are refused there.
+
+### Unreachable blocks and check identities
+
+The private `VerifiedProgram` separately records block identities excluded by
+the complete successful verification traversal. The set is the complement of
+visited CFG blocks; the traversal prunes a branch only on an exact UNSAT answer
+and covers arbitrary admissible loop states through invariant-based induction.
+A failed/unknown verification never returns this token. In particular a check
+located in an excluded block is not marked proved. Consumers may replace that
+whole unreachable block with a fail-closed trap, while requiring exact proof
+identities for any check in a visited block. This set is regenerated from the
+same verification traversal on independent portable replay; no serialized
+reachability claim is trusted. The token binds to the exact input MIR.
