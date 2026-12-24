@@ -2631,3 +2631,279 @@ fn generic_pair_swap_returns_preserve_both_nominal_argument_orders() {
         "call __rable_mono_fn_4_swap_bool_i8 at block 0 statement 1: postcondition false",
     );
 }
+
+fn slice_read(result: Ty, base: Expr, start: Expr, len: Expr, index: Expr) -> Expr {
+    e(
+        result,
+        E::SliceIndex {
+            base: Box::new(base),
+            start: Box::new(start),
+            len: Box::new(len),
+            index: Box::new(index),
+        },
+    )
+}
+fn logical_uint(n: i128) -> Expr {
+    if n < 0 {
+        op(Ty::U64, BinOp::Sub, uint(0), uint(-n))
+    } else if n > i128::from(u64::MAX) {
+        op(
+            Ty::U64,
+            BinOp::Add,
+            uint(u64::MAX.into()),
+            uint(n - i128::from(u64::MAX)),
+        )
+    } else {
+        uint(n)
+    }
+}
+fn slice_array() -> Expr {
+    e(
+        Ty::Array(Box::new(Ty::I64), 4),
+        E::Array(vec![int(5), int(11), int(17), int(23)]),
+    )
+}
+#[test]
+fn logical_slice_math_guard_checks_interval_not_only_absolute_backing_index() {
+    let backing = [5, 11, 17, 23];
+    // Exhaustive independently evaluated small interval/access grid. Negative
+    // values enter as mathematical u64 subtraction, not invalid literals.
+    for start in -1..=5 {
+        for len in -1..=5 {
+            for index in -1..=5 {
+                let valid = start >= 0
+                    && len >= 0
+                    && index >= 0
+                    && start + len <= 4
+                    && index < len
+                    && start + index < 4;
+                let expected = if valid {
+                    backing[(start + index) as usize]
+                } else {
+                    0
+                };
+                let inspect = slice_read(
+                    Ty::I64,
+                    slice_array(),
+                    logical_uint(start),
+                    logical_uint(len),
+                    logical_uint(index),
+                );
+                let mut f = fun(int(expected));
+                f.ensures
+                    .push(op(Ty::Bool, BinOp::Eq, e(Ty::I64, E::Result), inspect));
+                let result = run(f, &[], 100);
+                if valid {
+                    assert_eq!(
+                        result,
+                        Outcome::Returned(Value::I64(expected.try_into().unwrap())),
+                        "start={start} len={len} index={index}"
+                    );
+                } else {
+                    trapped(result, "slice index out of bounds");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mathematical_slice_address_never_wraps_at_machine_width() {
+    let huge = i128::from(u64::MAX) + 1;
+    for (start, len, index) in [
+        (huge, 1, 0),
+        (0, huge, 0),
+        (1, 3, huge),
+        (i128::from(u64::MAX), 2, 1),
+    ] {
+        let read = slice_read(
+            Ty::I64,
+            slice_array(),
+            logical_uint(start),
+            logical_uint(len),
+            logical_uint(index),
+        );
+        let mut f = fun(int(0));
+        f.requires.push(op(Ty::Bool, BinOp::Eq, read, int(0)));
+        trapped(run(f, &[], 100), "slice index out of bounds");
+    }
+}
+#[test]
+fn malformed_logical_slice_annotations_and_runtime_nodes_fail_before_execution() {
+    let good = slice_read(Ty::I64, slice_array(), uint(1), uint(2), uint(0));
+    trapped(
+        run(fun(good.clone()), &[], 100),
+        "logical slice index outside specification",
+    );
+    let mut unreachable = fun(int(42));
+    unreachable.blocks.push(block(Terminator::Return(good)));
+    trapped(
+        run(unreachable, &[], 100),
+        "logical slice index outside specification",
+    );
+    let bad = [
+        slice_read(Ty::I16, slice_array(), uint(1), uint(2), uint(0)),
+        slice_read(Ty::I64, slice_array(), int(1), uint(2), uint(0)),
+        slice_read(Ty::I64, slice_array(), uint(1), int(2), uint(0)),
+        slice_read(Ty::I64, slice_array(), uint(1), uint(2), int(0)),
+        slice_read(Ty::I64, int(1), uint(1), uint(2), uint(0)),
+        slice_read(
+            Ty::Array(Box::new(Ty::I64), 1),
+            e(
+                Ty::Array(Box::new(Ty::Array(Box::new(Ty::I64), 1)), 1),
+                E::Array(vec![]),
+            ),
+            uint(0),
+            uint(1),
+            uint(0),
+        ),
+    ];
+    for bad in bad {
+        let mut f = fun(int(0));
+        // Dead right operand is not evaluated, but malformed annotations in
+        // it must still be rejected structurally.
+        f.requires.push(op(
+            Ty::Bool,
+            BinOp::Or,
+            b(true),
+            op(Ty::Bool, BinOp::Eq, bad.clone(), bad),
+        ));
+        trapped(run(f, &[], 100), "slice index type mismatch");
+    }
+}
+#[test]
+fn logical_slice_old_backing_snapshot_and_lazy_guard_preserve_meaning() {
+    let a = Ty::Array(Box::new(Ty::I64), 4);
+    let at = |base| slice_read(Ty::I64, e(a.clone(), base), uint(1), uint(1), uint(0));
+    let mut f = fun(e(
+        Ty::I64,
+        E::Index(Box::new(e(a.clone(), E::Local(0))), Box::new(uint(1))),
+    ));
+    f.locals = vec![local("data", a.clone())];
+    f.params = vec![0];
+    f.blocks[0].statements.push(Statement::Assign {
+        place: Place::Index {
+            local: 0,
+            index: uint(1),
+        },
+        value: int(42),
+    });
+    f.ensures = vec![
+        op(Ty::Bool, BinOp::Eq, at(E::Old(0)), int(11)),
+        op(Ty::Bool, BinOp::Eq, at(E::Local(0)), e(Ty::I64, E::Result)),
+        op(
+            Ty::Bool,
+            BinOp::Or,
+            b(true),
+            op(
+                Ty::Bool,
+                BinOp::Eq,
+                slice_read(Ty::I64, e(a, E::Local(0)), uint(1), uint(1), uint(1)),
+                int(17),
+            ),
+        ),
+    ];
+    let args = [Value::Array(vec![
+        Value::I64(5),
+        Value::I64(11),
+        Value::I64(17),
+        Value::I64(23),
+    ])];
+    assert_eq!(run(f, &args, 200), Outcome::Returned(Value::I64(42)));
+}
+#[test]
+fn logical_slice_loop_invariant_uses_relative_index_and_guard_at_end() {
+    let a = Ty::Array(Box::new(Ty::I64), 4);
+    let start = e(Ty::U64, E::Local(1));
+    let len = e(Ty::U64, E::Local(2));
+    let i = e(Ty::U64, E::Local(3));
+    let mut f = fun(loc(4));
+    f.total = true;
+    f.locals = vec![
+        local("data", a.clone()),
+        local("captured_start", Ty::U64),
+        local("captured_len", Ty::U64),
+        local("i", Ty::U64),
+        local("sum", Ty::I64),
+    ];
+    f.params = vec![0];
+    let running = op(Ty::Bool, BinOp::Lt, i.clone(), len.clone());
+    let logical = slice_read(
+        Ty::I64,
+        e(a.clone(), E::Local(0)),
+        start.clone(),
+        len.clone(),
+        i.clone(),
+    );
+    let guarded = op(
+        Ty::Bool,
+        BinOp::Or,
+        op(Ty::Bool, BinOp::Ge, i.clone(), len.clone()),
+        op(Ty::Bool, BinOp::Gt, logical.clone(), int(0)),
+    );
+    let addr = op(Ty::U64, BinOp::Add, start.clone(), i.clone());
+    let load = e(
+        Ty::I64,
+        E::Index(Box::new(e(a, E::Local(0))), Box::new(addr)),
+    );
+    f.blocks = vec![
+        block(Terminator::Goto(1)),
+        block(Terminator::Branch {
+            condition: running.clone(),
+            then_block: 2,
+            else_block: 3,
+        }),
+        block(Terminator::Goto(1)),
+        block(Terminator::Return(loc(4))),
+    ];
+    f.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(1),
+            value: uint(1),
+        },
+        Statement::Assign {
+            place: Place::Local(2),
+            value: uint(2),
+        },
+        Statement::Assign {
+            place: Place::Local(3),
+            value: uint(0),
+        },
+        Statement::Assign {
+            place: Place::Local(4),
+            value: int(0),
+        },
+    ];
+    f.blocks[1].invariants = vec![guarded];
+    f.blocks[1].decreases = Some(op(Ty::U64, BinOp::Sub, len, i.clone()));
+    f.blocks[2].statements = vec![
+        Statement::Check {
+            id: 0,
+            kind: CheckKind::Bounds,
+            predicate: running,
+            span: Span::default(),
+        },
+        Statement::Assign {
+            place: Place::Local(4),
+            value: op(Ty::I64, BinOp::Add, loc(4), load),
+        },
+        Statement::Assign {
+            place: Place::Local(3),
+            value: op(Ty::U64, BinOp::Add, i, uint(1)),
+        },
+    ];
+    let args = [Value::Array(vec![
+        Value::I64(0),
+        Value::I64(5),
+        Value::I64(6),
+        Value::I64(0),
+    ])];
+    assert_eq!(
+        run(f.clone(), &args, 1000),
+        Outcome::Returned(Value::I64(11))
+    );
+    // An unguarded read at the terminal loop head is out of the slice
+    // even though captured_start+i == 3 is a legal backing index.
+    f.blocks[1].invariants = vec![op(Ty::Bool, BinOp::Ge, logical, int(0))];
+    trapped(run(f, &args, 1000), "slice index out of bounds");
+}

@@ -74,6 +74,22 @@ captured immediately. There are no host pointers in this state.
   direct accesses to their owner locations, so the interpreter needs no host
   pointers or reference values for them. Remaining reference MIR nodes are
   rejected, not represented by fabricated addresses.
+* Lexical slice borrows similarly have no reference value in runtime MIR.
+  Their backing-array accesses are ordinary fixed-array indexes following
+  explicit borrow-interval, relative-index, offset-addition and backing-array
+  checks. Mathematical contracts and loop invariants may instead contain
+  the dedicated `SliceIndex` expression. Its backing must be a one-dimensional
+  scalar array, its start/length/index annotations exactly u64, and the
+  projected result has the backing element's type. In Spec mode the actual
+  values `s, l, i` are mathematical integers, requiring
+  `0 <= s,l,i && s+l <= N && i < l && s+i < N` for backing length N.
+  Only after all these guards hold is the backing element at s+i read.
+  An absolute index that is legal in the backing array but outside the
+  borrowed slice still traps, as does a read from an empty slice. The
+  mathematical sums cannot wrap at machine integer width. Lazy Boolean
+  guards can prevent invalid reads (including at the terminal loop head).
+  Runtime or malformed typed `SliceIndex` nodes are rejected by the
+  pre-execution annotation scan, even in unreachable/dead syntax.
 * Records contain 1–16 named scalar fields in declaration order. The concrete
   value retains the exact nominal type (name, field names, field types);
   independently annotated declarations must have one consistent layout for

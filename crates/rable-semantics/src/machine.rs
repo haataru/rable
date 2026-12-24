@@ -137,6 +137,27 @@ fn contains_enum(ty: &Ty) -> bool {
         _ => false,
     }
 }
+/// Logical slice bounds must refer to a fixed scalar backing array, and
+/// offset/length/index annotations are u64. The expressions themselves are
+/// evaluated over mathematical integers in Spec mode.
+fn slice_backing_length(
+    result: &Ty,
+    base: &Expr,
+    start: &Expr,
+    len: &Expr,
+    index: &Expr,
+) -> Result<usize> {
+    let Ty::Array(elem, n) = &base.ty else {
+        return trap("slice index type mismatch");
+    };
+    if !aggregate_scalar(elem)
+        || elem.as_ref() != result
+        || [start, len, index].iter().any(|e| e.ty != Ty::U64)
+    {
+        return trap("slice index type mismatch");
+    }
+    Ok(*n)
+}
 fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
     match (d, ty) {
         (Data::Int(n), t) if numeric(t) => mode == Mode::Spec || fits(n, t),
@@ -557,7 +578,46 @@ impl Frame<'_, '_> {
                 Data::Array(xs) if e.ty == Ty::U64 => Data::Int(xs.len().into()),
                 _ => return trap("length of non-array"),
             },
-            E::SliceIndex { .. } => return trap("specification slice indexing not implemented"),
+            E::SliceIndex {
+                base,
+                start,
+                len,
+                index,
+            } => {
+                if mode != Mode::Spec {
+                    return trap("logical slice index outside specification");
+                }
+                let backing_len = slice_backing_length(&e.ty, base, start, len, index)?;
+                let backing = self.eval(base, mode)?;
+                let start = self.eval(start, mode)?.int()?;
+                let len = self.eval(len, mode)?.int()?;
+                let index = self.eval(index, mode)?.int()?;
+                let zero = BigInt::zero();
+                let bound = BigInt::from(backing_len);
+                let addr = &start + &index;
+                // Both the borrowed interval and its relative index must
+                // be valid. A legal absolute index alone is insufficient.
+                // Computing the sums in Z cannot wrap a bad interval.
+                if start < zero
+                    || len < zero
+                    || index < zero
+                    || &start + &len > bound
+                    || index >= len
+                    || addr >= bound
+                {
+                    return trap("slice index out of bounds");
+                }
+                let offset = addr
+                    .to_usize()
+                    .ok_or_else(|| Stop::Trap("slice index out of bounds".into()))?;
+                let Data::Array(values) = backing else {
+                    return trap("slice index type mismatch");
+                };
+                values
+                    .get(offset)
+                    .cloned()
+                    .ok_or_else(|| Stop::Trap("slice index out of bounds".into()))?
+            }
             E::Index(a, i) => {
                 if !valid_index(&i.ty) || !matches!(&a.ty,Ty::Array(elem,_) if elem.as_ref()==&e.ty)
                 {
@@ -857,29 +917,36 @@ fn scan_nominal_annotations<'a>(
     f: &'a Function,
     records: &mut BTreeMap<&'a str, &'a Ty>,
 ) -> Result<()> {
-    let mut work = f.requires.iter().chain(&f.ensures).collect::<Vec<_>>();
+    let mut work = f
+        .requires
+        .iter()
+        .chain(&f.ensures)
+        .map(|expr| (expr, Mode::Spec))
+        .collect::<Vec<_>>();
     for block in &f.blocks {
-        work.extend(&block.invariants);
-        work.extend(block.decreases.as_ref());
+        work.extend(block.invariants.iter().map(|e| (e, Mode::Spec)));
+        work.extend(block.decreases.iter().map(|e| (e, Mode::Spec)));
         for s in &block.statements {
             match s {
-                Statement::Call { args, .. } => work.extend(args),
+                Statement::Call { args, .. } => {
+                    work.extend(args.iter().map(|e| (e, Mode::Machine)))
+                }
                 Statement::Assign { place, value } => {
-                    work.push(value);
+                    work.push((value, Mode::Machine));
                     if let Place::Index { index, .. } = place {
-                        work.push(index);
+                        work.push((index, Mode::Machine));
                     }
                 }
-                Statement::Check { predicate, .. } => work.push(predicate),
+                Statement::Check { predicate, .. } => work.push((predicate, Mode::Spec)),
             }
         }
         match &block.terminator {
-            Terminator::Branch { condition, .. } => work.push(condition),
-            Terminator::Return(expr) => work.push(expr),
+            Terminator::Branch { condition, .. } => work.push((condition, Mode::Machine)),
+            Terminator::Return(expr) => work.push((expr, Mode::Machine)),
             _ => {}
         }
     }
-    while let Some(expr) = work.pop() {
+    while let Some((expr, mode)) = work.pop() {
         register_nominal_type(&expr.ty, records)?;
         match &expr.kind {
             E::EnumVariant(tag) => {
@@ -897,13 +964,13 @@ fn scan_nominal_annotations<'a>(
                 {
                     return trap("sum constructor payload type mismatch");
                 }
-                work.extend(fields);
+                work.extend(fields.iter().map(|e| (e, mode)));
             }
             E::SumTag(base) => {
                 if expr.ty != Ty::U64 || sum_layout(&base.ty).is_none() {
                     return trap("invalid sum tag projection");
                 }
-                work.push(base);
+                work.push((base.as_ref(), mode));
             }
             E::SumField {
                 base,
@@ -917,30 +984,41 @@ fn scan_nominal_annotations<'a>(
                 if field_ty != &expr.ty {
                     return trap("sum payload field type mismatch");
                 }
-                work.push(base);
+                work.push((base.as_ref(), mode));
             }
             E::SliceIndex {
                 base,
                 start,
                 len,
                 index,
-            } => work.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]),
-            E::Binary(_, a, b) | E::Index(a, b) => {
-                work.push(a);
-                work.push(b);
+            } => {
+                if mode != Mode::Spec {
+                    return trap("logical slice index outside specification");
+                }
+                slice_backing_length(&expr.ty, base, start, len, index)?;
+                work.extend(
+                    [base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]
+                        .map(|e| (e, mode)),
+                );
             }
-            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) | E::Len(a) | E::Deref(a) => work.push(a),
-            E::Array(xs) | E::Record(xs) => work.extend(xs),
+            E::Binary(_, a, b) | E::Index(a, b) => {
+                work.push((a.as_ref(), mode));
+                work.push((b.as_ref(), mode));
+            }
+            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) | E::Len(a) | E::Deref(a) => {
+                work.push((a.as_ref(), mode))
+            }
+            E::Array(xs) | E::Record(xs) => work.extend(xs.iter().map(|e| (e, mode))),
             E::Quantifier {
                 lower, upper, body, ..
             } => {
-                work.push(lower);
-                work.push(upper);
-                work.push(body);
+                work.push((lower.as_ref(), mode));
+                work.push((upper.as_ref(), mode));
+                work.push((body.as_ref(), mode));
             }
             E::Fits { ty, value } => {
                 register_nominal_type(ty, records)?;
-                work.push(value);
+                work.push((value.as_ref(), mode));
             }
             _ => {}
         }
