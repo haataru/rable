@@ -87,7 +87,23 @@ pub(super) const UTF8_FUNCTION: (&str, usize) = ("rable_buffer_utf8_valid", 1);
 pub(super) const APPEND_FUNCTION: (&str, usize) = ("rable_buffer_append_from", 4);
 pub(super) const STREAM_READ_FUNCTION: (&str, usize) = ("rable_buffer_read_stdin", 2);
 
+pub(super) const FILE_FUNCTIONS: [(&str, usize); 3] = [
+    ("rable_file_open_readonly", 1),
+    ("rable_file_read_into", 3),
+    ("rable_file_close", 1),
+];
+pub(super) const PATH_VALID_FUNCTION: (&str, usize) = ("rable_file_path_valid", 1);
+
 pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, String> {
+    compile_buffer_runtime_config(utf8, bulk, false, false)
+}
+
+pub(super) fn compile_buffer_runtime_config(
+    utf8: bool,
+    bulk: bool,
+    file: bool,
+    path_valid: bool,
+) -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
     if utf8 {
         exports.insert(UTF8_FUNCTION.0);
@@ -96,20 +112,34 @@ pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, 
         exports.insert("rable_buffer_reserve_additional");
         exports.insert(APPEND_FUNCTION.0);
     }
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk, false, false)
+    if file {
+        exports.extend(FILE_FUNCTIONS.map(|(name, _)| name));
+    }
+    if path_valid {
+        exports.insert(PATH_VALID_FUNCTION.0);
+    }
+    compile_support_object_configured(
+        RUNTIME_SOURCE,
+        &exports,
+        utf8,
+        bulk,
+        false,
+        file,
+        path_valid,
+    )
 }
 
 pub(super) fn compile_stream_runtime() -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
     exports.insert(STREAM_READ_FUNCTION.0);
     exports.insert("rable_buffer_write_stdout");
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, false, false, true, false)
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, false, false, true, false, false)
 }
 pub(super) fn compile_support_object(
     source: &str,
     exports: &BTreeSet<&str>,
 ) -> Result<Vec<u8>, String> {
-    compile_support_object_configured(source, exports, false, false, false, false)
+    compile_support_object_configured(source, exports, false, false, false, false, false)
 }
 
 fn compile_support_object_configured(
@@ -119,6 +149,7 @@ fn compile_support_object_configured(
     bulk: bool,
     stream: bool,
     file: bool,
+    path_valid: bool,
 ) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), source).map_err(|e| e.to_string())?;
@@ -152,6 +183,9 @@ fn compile_support_object_configured(
     }
     if file {
         compiler.args(["--cfg", "rable_buffer_file"]);
+    }
+    if path_valid {
+        compiler.args(["--cfg", "rable_buffer_path_valid"]);
     }
     run(compiler.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;

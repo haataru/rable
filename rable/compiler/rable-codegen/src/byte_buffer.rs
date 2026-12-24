@@ -33,7 +33,18 @@ fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
     targets.into_iter().flatten()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Buffer,
+    File,
+}
+
+#[cfg(test)]
 fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
+    order_profile(f, Profile::Buffer)
+}
+
+fn order_profile(f: &BufferFunction, profile: Profile) -> Result<Vec<usize>, String> {
     if !f.params.is_empty()
         || f.blocks.len() > 256
         || f.locals.len() > 256
@@ -41,9 +52,13 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
-    // The admission token gates this backend. The old source verifier still
-    // uses the separate single-owner check; no CLI routing is changed here.
-    byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
+    // Recheck the exact profile associated with the unforgeable admission
+    // token. The ordinary buffer token cannot opt into hosted files.
+    match profile {
+        Profile::Buffer => byte_buffer::check_multi(f),
+        Profile::File => byte_buffer::check_file(f),
+    }
+    .map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
     let mut incoming = vec![0; f.blocks.len()];
     for block in &f.blocks {
         for to in edges(&block.exit) {
@@ -92,7 +107,11 @@ const WRITE_STDOUT: usize = 9;
 const UTF8: usize = 10;
 const APPEND: usize = 11;
 const READ_BULK_STDIN: usize = 12;
-const FUNCTION_COUNT: usize = 13;
+const FILE_OPEN: usize = 13;
+const FILE_READ: usize = 14;
+const FILE_CLOSE: usize = 15;
+const PATH_VALID: usize = 16;
+const FUNCTION_COUNT: usize = 17;
 
 fn runtime_function(id: usize) -> (&'static str, usize) {
     if id < READ_STDIN {
@@ -101,6 +120,10 @@ fn runtime_function(id: usize) -> (&'static str, usize) {
         buffer_link::UTF8_FUNCTION
     } else if id == APPEND {
         buffer_link::APPEND_FUNCTION
+    } else if (FILE_OPEN..=FILE_CLOSE).contains(&id) {
+        buffer_link::FILE_FUNCTIONS[id - FILE_OPEN]
+    } else if id == PATH_VALID {
+        buffer_link::PATH_VALID_FUNCTION
     } else if id == READ_BULK_STDIN {
         buffer_link::STREAM_READ_FUNCTION
     } else {
@@ -108,14 +131,21 @@ fn runtime_function(id: usize) -> (&'static str, usize) {
     }
 }
 
-fn imports(f: &BufferFunction, order: &[usize]) -> Result<BTreeSet<usize>, String> {
+fn imports(
+    f: &BufferFunction,
+    order: &[usize],
+    profile: Profile,
+) -> Result<BTreeSet<usize>, String> {
     let mut set = BTreeSet::new();
     for &block in order {
         if matches!(f.blocks[block].exit, Exit::TryIntoText { .. }) {
             set.insert(UTF8);
         }
         if matches!(f.blocks[block].exit, Exit::TryOpenReadonly { .. }) {
-            return Err("File open outside admitted byte-buffer profile".into());
+            if profile != Profile::File {
+                return Err("file open outside admitted byte-buffer profile".into());
+            }
+            set.insert(FILE_OPEN);
         }
         for op in &f.blocks[block].ops {
             set.extend(match op {
@@ -130,8 +160,11 @@ fn imports(f: &BufferFunction, order: &[usize]) -> Result<BTreeSet<usize>, Strin
                 Op::ReadStdinByte { .. } => &[READ_STDIN],
                 Op::WriteStdoutByte { .. } => &[WRITE_STDOUT],
                 Op::Empty { .. } | Op::Assign { .. } | Op::Eq { .. } => &[],
+                Op::PathValid { .. } if profile == Profile::File => &[PATH_VALID],
+                Op::FileReadInto { .. } if profile == Profile::File => &[FILE_READ],
+                Op::FileClose { .. } if profile == Profile::File => &[FILE_CLOSE],
                 Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => {
-                    return Err("File operation outside admitted byte-buffer profile".into());
+                    return Err("file operation outside admitted byte-buffer profile".into());
                 }
             });
         }
@@ -448,8 +481,72 @@ impl Lower<'_, '_> {
                 self.require(valid);
                 self.put(dest, result);
             }
-            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => {
-                return Err("File operation outside admitted byte-buffer profile".into());
+            Op::PathValid { path, dest } => {
+                if self.functions[PATH_VALID].is_none() {
+                    return Err("path predicate outside admitted file profile".into());
+                }
+                let token = self.get(path);
+                let empty = self.eq(token, 0);
+                self.either(
+                    empty,
+                    |s| s.constant(dest, 0),
+                    |s| {
+                        let result = s.call(PATH_VALID, &[token]);
+                        let known =
+                            s.b.ins()
+                                .icmp_imm(IntCC::UnsignedLessThanOrEqual, result, 1);
+                        s.require(known);
+                        s.put(dest, result);
+                    },
+                );
+            }
+            Op::FileReadInto {
+                file,
+                owner,
+                requested,
+                actual,
+                status,
+            } => {
+                if self.functions[FILE_READ].is_none() {
+                    return Err("file read outside admitted file profile".into());
+                }
+                let file = self.get(file);
+                let owner = self.get(owner);
+                let requested = self.value(requested);
+                // The first file proof authorizes exactly a one-byte read.
+                let unit_request = self.eq(requested, 1);
+                self.require(unit_request);
+                let result = self.call(FILE_READ, &[file, owner, requested]);
+                let error = self.eq(result, -10);
+                let within = self
+                    .b
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThanOrEqual, result, requested);
+                let known = self.b.ins().bor(error, within);
+                self.require(known);
+                let eof = self.eq(result, 0);
+                let zero = self.b.ins().iconst(I64, 0);
+                let one = self.b.ins().iconst(I64, 1);
+                let two = self.b.ins().iconst(I64, 2);
+                let actual_count = self.b.ins().select(error, zero, result);
+                let not_error_status = self.b.ins().select(eof, one, zero);
+                let status_code = self.b.ins().select(error, two, not_error_status);
+                self.put(actual, actual_count);
+                self.put(status, status_code);
+            }
+            Op::FileClose { file, success } => {
+                if self.functions[FILE_CLOSE].is_none() {
+                    return Err("file close outside admitted file profile".into());
+                }
+                let token = self.get(file);
+                let result = self.call(FILE_CLOSE, &[token]);
+                let ok = self.eq(result, 0);
+                let host_error = self.eq(result, -10);
+                let known = self.b.ins().bor(ok, host_error);
+                self.require(known);
+                // Both ordinary results retire the resource.
+                self.constant(file, 0);
+                self.put_bool(success, ok);
             }
             Op::Drop { owner } => {
                 let token = self.get(owner);
@@ -476,11 +573,17 @@ struct RuntimeNeeds {
     io: bool,
     utf8: bool,
     bulk: bool,
+    file: bool,
+    path_valid: bool,
 }
 
 fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
-    let order = order(f)?;
-    let needed = imports(f, &order)?;
+    object_profile(f, Profile::Buffer)
+}
+
+fn object_profile(f: &BufferFunction, profile: Profile) -> Result<(Vec<u8>, RuntimeNeeds), String> {
+    let order = order_profile(f, profile)?;
+    let needed = imports(f, &order, profile)?;
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(settings::builder()))
@@ -569,8 +672,46 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
                     .ins()
                     .brif(result, blocks[&ok_block], &[], blocks[&err_block], &[]);
             }
-            Exit::TryOpenReadonly { .. } => {
-                return Err("File open outside admitted byte-buffer profile".into());
+            Exit::TryOpenReadonly {
+                path,
+                file,
+                error,
+                ok_block,
+                err_block,
+            } => {
+                if profile != Profile::File {
+                    return Err("file open outside admitted byte-buffer profile".into());
+                }
+                let token = lower.get(path);
+                let empty = lower.eq(token, 0);
+                let empty_error = lower.b.create_block();
+                let open = lower.b.create_block();
+                lower.b.ins().brif(empty, empty_error, &[], open, &[]);
+                lower.b.switch_to_block(empty_error);
+                lower.constant(error, 3);
+                lower.b.ins().jump(blocks[&err_block], &[]);
+                lower.b.switch_to_block(open);
+                let result = lower.call(FILE_OPEN, &[token]);
+                // Success belongs to the high-bit domain with nonzero
+                // serial. Only host failure (1) and bad pathname (3) are
+                // ordinary failures in this fresh one-slot proof profile.
+                let tagged = lower.b.ins().icmp_imm(IntCC::SignedLessThan, result, 0);
+                let serial_nonzero = lower.b.ins().icmp_imm(IntCC::NotEqual, result, i64::MIN);
+                let success = lower.b.ins().band(tagged, serial_nonzero);
+                let host = lower.eq(result, 1);
+                let bad_path = lower.eq(result, 3);
+                let normal_error = lower.b.ins().bor(host, bad_path);
+                let known = lower.b.ins().bor(success, normal_error);
+                lower.require(known);
+                let opened = lower.b.create_block();
+                let failed = lower.b.create_block();
+                lower.b.ins().brif(success, opened, &[], failed, &[]);
+                lower.b.switch_to_block(opened);
+                lower.put(file, result);
+                lower.b.ins().jump(blocks[&ok_block], &[]);
+                lower.b.switch_to_block(failed);
+                lower.put(error, result);
+                lower.b.ins().jump(blocks[&err_block], &[]);
             }
             Exit::Return(value) => {
                 let value = match value {
@@ -596,13 +737,19 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
     let utf8 = needed.contains(&UTF8);
     let bulk = needed.contains(&APPEND);
+    let file = needed
+        .iter()
+        .any(|&i| (FILE_OPEN..=FILE_CLOSE).contains(&i));
+    let path_valid = needed.contains(&PATH_VALID);
     let needs = RuntimeNeeds {
-        buffer: utf8 || bulk || needed.iter().any(|&i| i < READ_STDIN),
+        buffer: utf8 || bulk || file || path_valid || needed.iter().any(|&i| i < READ_STDIN),
         io: needed
             .iter()
             .any(|&i| (READ_STDIN..=WRITE_STDOUT).contains(&i)),
         utf8,
         bulk,
+        file,
+        path_valid,
     };
     let names = needed.into_iter().map(|i| runtime_function(i).0).collect();
     buffer_link::validate_object(&bytes, &names, &["rable_main"].into())?;
@@ -613,10 +760,27 @@ pub(super) fn emit(
     verified: &rable_logic::VerifiedByteBuffer,
     output: &Path,
 ) -> Result<(), String> {
-    let (caller, needs) = object(verified.function())?;
+    emit_object(object(verified.function())?, output)
+}
+
+pub(super) fn emit_file(
+    verified: &rable_logic::VerifiedFileBuffer,
+    output: &Path,
+) -> Result<(), String> {
+    emit_object(object_profile(verified.function(), Profile::File)?, output)
+}
+
+fn emit_object((caller, needs): (Vec<u8>, RuntimeNeeds), output: &Path) -> Result<(), String> {
     let runtime = needs
         .buffer
-        .then(|| buffer_link::compile_buffer_runtime(needs.utf8, needs.bulk))
+        .then(|| {
+            buffer_link::compile_buffer_runtime_config(
+                needs.utf8,
+                needs.bulk,
+                needs.file,
+                needs.path_valid,
+            )
+        })
         .transpose()?;
     let io = needs.io.then(io_link::compile_runtime).transpose()?;
     link_parts(&caller, runtime.as_deref(), io.as_deref(), output)

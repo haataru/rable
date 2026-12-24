@@ -1,23 +1,8 @@
 //! Fixed, test-only file ABI probes. No source or arbitrary CFG admission.
 use super::*;
 
-const FILE_FUNCTIONS: [(&str, usize); 3] = [
-    ("rable_file_open_readonly", 1),
-    ("rable_file_read_into", 3),
-    ("rable_file_close", 1),
-];
-
 fn file_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, String> {
-    let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
-    exports.extend(FILE_FUNCTIONS.map(|(name, _)| name));
-    if utf8 {
-        exports.insert(UTF8_FUNCTION.0);
-    }
-    if bulk {
-        exports.insert("rable_buffer_reserve_additional");
-        exports.insert(APPEND_FUNCTION.0);
-    }
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk, false, true)
+    compile_buffer_runtime_config(utf8, bulk, true, false)
 }
 
 const NEW: usize = 0;
@@ -170,6 +155,7 @@ fn file_runtime_has_exact_optional_exports_in_all_combinations() {
     for utf8 in [false, true] {
         for bulk in [false, true] {
             file_runtime(utf8, bulk).unwrap();
+            compile_buffer_runtime_config(utf8, bulk, true, true).unwrap();
         }
     }
     // The existing ordinary export allowlist still rejects a file-enabled

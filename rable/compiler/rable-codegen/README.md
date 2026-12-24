@@ -387,3 +387,35 @@ probe verifies ordinary open failure with a missing file and a restricted
 file-descriptor limit. This tests static linkage and native behavior but
 provides no source-level admission, host confinement, or proof of arbitrary
 Cranelift refinement. See the [runtime contract](../rable-runtime/native/READONLY-FILE.md).
+## Separately admitted one-byte read-only file profile
+
+`emit_file_buffer_elf` is distinct from ordinary acyclic byte-buffer and
+stream-loop admission. It requires the private `VerifiedFileBuffer` proof
+token and rechecks the closed file-specific MIR shape. The verified profile
+permits one statically present open, at most one one-byte read, and one live
+file capability; it never exposes native handle integers, descriptors, or
+pointers at source. File and path-predicate runtime exports are selected only
+when their corresponding operations occur on structurally reachable edges.
+
+An empty source path sentinel produces error 3 directly. Otherwise open
+calls the existing raw Linux path helper; the high-bit nonzero serial domain
+selects the File payload and errors 1 and 3 select the scalar error payload.
+Unexpected statuses, including the impossible fresh-slot exhaustion 4, trap.
+An explicit application pathname predicate invokes its separate strict UTF-8
+helper (empty sentinel is false); raw open itself remains byte-oriented.
+
+Read requires the proof-authorized request of one, maps native counts 1/0 to
+Data/EOF with initialized actual count 1/0, and maps ordinary -10 to host
+error with actual zero. Other statuses trap. Close accepts exactly 0 or -10,
+retires the physical file slot on both ordinary outcomes, and returns a
+boolean. Source ownership, resource retirement, initialized bounds, and
+terminal results are independently checked in the typed proof. No source
+admission accepts generic file descriptors or other arbitrary host effects.
+
+Native tests compare file contents unchanged, exact initialized payload and
+count on data/EOF/EIO, missing file/directory and descriptor-denied open,
+empty sentinel, actual destination allocation denial after open, and separate
+raw non-UTF8 versus strict-path policy. Negative proof cases leave no artifact.
+The host tests use only isolated local temporary files. This is explicitly
+not a claim of host confinement, an immutable file snapshot, or arbitrary
+machine-code refinement; independent decoded validation is separate.

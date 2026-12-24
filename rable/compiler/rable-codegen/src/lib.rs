@@ -1151,6 +1151,22 @@ pub fn emit_byte_buffer_elf(
     }
 }
 
+/// Emit the separately admitted, closed read-only file resource profile.
+/// No ordinary byte-buffer token or raw CFG can enable the hosted file ABI.
+pub fn emit_file_buffer_elf(
+    verified: &rable_logic::VerifiedFileBuffer,
+    output: &Path,
+) -> Result<(), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        byte_buffer::emit_file(verified, output)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (verified, output);
+        Err("file-buffer native emission requires a Linux x86-64 host".into())
+    }
+}
 /// Emit the independently admitted canonical bounded stream loop with a
 /// real native back edge. Requires Linux x86-64 and the private scalar
 /// byte-buffer/I/O support objects. No raw or ordinary acyclic CFG token
