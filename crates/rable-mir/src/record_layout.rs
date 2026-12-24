@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_RECORD_DEPTH: usize = 8;
 pub const MAX_RECORD_WORDS: usize = 32;
 pub const MAX_RECORD_FIELDS: usize = 16;
+pub const MAX_RECORD_ARRAY_ELEMENTS: usize = MAX_RECORD_WORDS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordFieldLayout {
@@ -43,10 +44,11 @@ impl Ty {
     /// merely because their layouts coincide.
     pub fn record_layout(&self) -> Option<RecordLayout> {
         let mut checker = Checker {
-            // Every admitted leaf has exactly one word. A record node is an
-            // ancestor of at least one such leaf, so this is a finite upper
-            // bound on all nodes in an admitted expanded tree.
-            remaining: MAX_RECORD_WORDS * (MAX_RECORD_DEPTH + 1),
+            // Every record has at least one stored word, so the expanded
+            // tree has at most MAX_RECORD_WORDS * MAX_RECORD_DEPTH record
+            // nodes. Each can also carry zero-width array fields (one array
+            // type node plus one scalar element type), so bound those too.
+            remaining: MAX_RECORD_WORDS * MAX_RECORD_DEPTH * (1 + 2 * MAX_RECORD_FIELDS),
             active: BTreeSet::new(),
             known: BTreeMap::new(),
         };
@@ -55,7 +57,7 @@ impl Ty {
 
     /// Resolve a nonempty declaration-index path within an already owned
     /// record. Returns its checked word offset and the exact terminal type.
-    /// Both scalar leaves and nested record replacement targets are legal.
+    /// Scalar leaves, owned scalar array fields and nested record targets are legal.
     /// This describes layout only; it confers no write/borrow permission.
     pub fn record_field_path(&self, path: &[usize]) -> Option<(usize, &Ty)> {
         if path.is_empty() || path.len() > MAX_RECORD_DEPTH {
@@ -121,6 +123,13 @@ impl<'a> Checker<'a> {
             let width = if ty.is_integer() || *ty == Ty::Bool {
                 self.visit()?;
                 1
+            } else if let Ty::Array(elem, n) = ty {
+                self.visit()?;
+                self.visit()?;
+                if *n > MAX_RECORD_ARRAY_ELEMENTS || !(elem.is_integer() || **elem == Ty::Bool) {
+                    return None;
+                }
+                *n
             } else {
                 let child = self.record(ty, level + 1)?;
                 depth = depth.max(child.depth.checked_add(1)?);
@@ -135,6 +144,9 @@ impl<'a> Checker<'a> {
                 words: width,
             });
             words = next;
+        }
+        if words == 0 {
+            return None;
         }
         self.active.remove(name.as_str());
         // Compare only trees already validated within the depth/word/node
