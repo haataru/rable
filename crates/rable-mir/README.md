@@ -215,22 +215,42 @@ which the verifier must establish impossible.
 Each arm has its own source scope; only live exits reach the shared
 continuation. No unmatched/wildcard fallback or implicit tag coercion exists.
 
-## Flat scalar payload sums
+## Bounded owned payload sums
 
-An enum with nonempty scalar payloads is a distinct nominal `Ty::Sum`, not
-a unit enum. There are 1..16 variants and at most 15 total integer/bool payload
-slots, including across alternative variants. The private ABI stores the tag
-and slots in declaration order; inactive slots have canonical zero/false
-representation in later layers. Explicit `R::V(x, y)` constructors evaluate
-the active payload arguments left to right with exact declared types, while
-a unit variant of the same sum uses bare `R::Empty`. Contract constructors
-are pure terms. Same-type sum equality and inequality are supported; no
-integer coercion or nested payload layout exists.
+An enum with nonempty *declared payload fields* is a distinct nominal
+`Ty::Sum`, not a unit enum. There are 1..16 variants and at most 15 total
+declared payload fields, including across alternative variants. A field
+may be an integer/bool, a bounded owned record, a flat scalar array or a
+one-dimensional bounded array of records. The existing scalar-only sums
+retain exactly their previous 16-word maximum including tag. Aggregate
+sums admit at most 32 flattened words including the tag; a zero-length
+array contributes no words but still counts as a declared field and has
+its element layout checked. Recursive/nested sums, contained unit enums,
+references and nested arrays remain rejected. Generic sum templates and
+generic specialization arguments remain scalar-only.
+
+`Ty::sum_layout()` independently validates the closed layout and reports
+word widths and absolute word offsets for every immediate variant field.
+The tag is word 0. Every variant's fields occupy their own consecutive
+flattened slots in declaration order. Inactive scalar leaves use
+canonical zero/false representation (recursively within any aggregate)
+in later layers. Record layout and nominal identity must be valid even in
+inactive variants and zero-length arrays. The structural API is not a
+proof of value initialization, tag validity or program behavior.
+
+Explicit `R::V(x, y)` constructors evaluate, typecheck and snapshot the
+active arguments left to right with exact declared types, while a unit
+variant of the same sum uses bare `R::Empty`. Contract constructors are
+pure terms. Same-type sum equality and inequality remain supported only
+for scalar payload sums (no implicit aggregate equality). No integer
+coercion or raw layout conversion is admitted.
 
 `is_variant(value, R::V)` lowers to an exact tag comparison. A
 `payload(value, R::V, 0)` read is typed but partial, represented by
 `SumField`. The verifier and interpreter enforce active-tag definedness, and
-native lowering retains a tag trap. MIR never supplies an unchecked default
+native lowering retains a tag trap. An aggregate read copies the entire
+active value, and supports ordinary owned field/index projection (including
+`old`/result specifications). MIR never supplies an unchecked default
 payload value for the wrong tag.
 
 An exhaustive sum match binds exactly the declared payload fields into fresh,
@@ -240,6 +260,7 @@ copies, and sum-return helpers must be total and non-main. Their hidden
 result word contributes to the same 32-word ABI limit as fixed aggregate
 results. No heap, raw pointers, record fields/arrays of sums or reference
 borrowing of sums is admitted.
+
 
 ## Explicit scalar generic records
 

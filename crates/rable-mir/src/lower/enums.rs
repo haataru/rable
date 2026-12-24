@@ -1,8 +1,8 @@
-//! Unit nominal enums and exhaustive source-order matching. Tags are private
-//! typed enum constructors rather than arbitrary integer values.
+//! Unit enums and bounded owned sums with exhaustive matching. Tags are
+//! private typed constructors. All active fields are copied by value.
 use super::*;
 
-const MAX_VARIANTS: usize = 16;
+const MAX_SUM_CATALOG_NODES: usize = 200_000;
 const MAX_NOMINALS: usize = 1024;
 pub(super) fn collect(
     items: &[ast::EnumDecl],
@@ -17,6 +17,7 @@ pub(super) fn collect(
     }
     let mut names = BTreeSet::new();
     let mut errors = vec![];
+    let mut remaining = MAX_SUM_CATALOG_NODES;
     for item in items {
         if !names.insert(&item.name)
             || nominals.contains_key(&item.name)
@@ -28,9 +29,22 @@ pub(super) fn collect(
             ));
             continue;
         }
-        match layout(item) {
+        match layout(item, nominals) {
             Ok(t) => {
-                nominals.insert(item.name.clone(), t);
+                let nodes = match &t {
+                    Ty::Sum { .. } => t.sum_layout_stats().map(|(_, n)| n),
+                    Ty::Enum { variants, .. } => Some(1 + variants.len()),
+                    _ => None,
+                };
+                if let Some(next) = nodes.and_then(|n| remaining.checked_sub(n)) {
+                    remaining = next;
+                    nominals.insert(item.name.clone(), t);
+                } else {
+                    errors.push(error(
+                        item.span,
+                        "sum layout catalog metadata limit exceeded",
+                    ));
+                }
             }
             Err(e) => errors.push(e),
         }
@@ -41,17 +55,46 @@ pub(super) fn collect(
         Err(errors)
     }
 }
-fn layout(item: &ast::EnumDecl) -> R<Ty> {
+fn payload_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
+    if let Some(scalar) = calls::scalar(t) {
+        return Some(scalar);
+    }
+    match t {
+        ast::Type::Named(name, args) if args.is_empty() => {
+            let t = nominals.get(name)?;
+            t.record_layout()?;
+            Some(t.clone())
+        }
+        ast::Type::Array(elem, n) if *n <= MAX_RECORD_ARRAY_ELEMENTS => {
+            if let Some(scalar) = calls::scalar(elem) {
+                Some(Ty::Array(Box::new(scalar), *n))
+            } else if let ast::Type::Named(name, args) = elem.as_ref()
+                && args.is_empty()
+            {
+                let t = nominals.get(name)?;
+                t.record_layout()?;
+                let array = Ty::Array(Box::new(t.clone()), *n);
+                array.owned_record_array_layout()?;
+                Some(array)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
     if !item.generics.is_empty() {
         return Err(error(
             item.span,
             "unspecialized generic enum reached typed lowering",
         ));
     }
-    if !(1..=MAX_VARIANTS).contains(&item.variants.len()) {
+    if !(1..=MAX_SUM_VARIANTS).contains(&item.variants.len()) {
         return Err(error(
             item.span,
-            format!("enum requires 1..={MAX_VARIANTS} unit variants or scalar-payload variants"),
+            format!("enum requires 1..={MAX_SUM_VARIANTS} unit variants or owned payload variants"),
         ));
     }
     let mut names = BTreeSet::new();
@@ -64,13 +107,13 @@ fn layout(item: &ast::EnumDecl) -> R<Ty> {
         slots = slots
             .checked_add(payload.len())
             .ok_or_else(|| error(item.span, "payload slot count overflow"))?;
-        if slots > 15 {
+        if slots > MAX_SUM_PAYLOAD_FIELDS {
             return Err(error(
                 item.span,
                 "sum requires at most 15 total payload slots",
             ));
         }
-        let fields=payload.iter().map(|t|calls::scalar(t).ok_or_else(||error(item.span,format!("payload-bearing variant '{name}' requires scalar integer or bool fields")))).collect::<R<Vec<_>>>()?;
+        let fields = payload.iter().map(|t| payload_type(t, nominals).ok_or_else(|| error(item.span, format!("payload-bearing variant '{name}' requires scalar integer or bool, a bounded owned record, scalar array or owned record array field")))).collect::<R<Vec<_>>>()?;
         variants.push((name.clone(), fields));
     }
     Ok(if slots == 0 {
@@ -79,10 +122,17 @@ fn layout(item: &ast::EnumDecl) -> R<Ty> {
             variants: variants.into_iter().map(|(n, _)| n).collect(),
         }
     } else {
-        Ty::Sum {
+        let t = Ty::Sum {
             name: item.name.clone(),
             variants,
-        }
+        };
+        t.sum_layout().ok_or_else(|| {
+            error(
+                item.span,
+                "owned sum exceeds 32 flattened words (including tag) or bounded payload layout",
+            )
+        })?;
+        t
     })
 }
 /// Resolve a variant against the exact closed nominal type. Returns the

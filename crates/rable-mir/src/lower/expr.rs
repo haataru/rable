@@ -334,7 +334,10 @@ impl Builder<'_> {
                     .or_else(|| self.hint(b))
                     .unwrap_or(Ty::I64);
                 if !(numeric(&operand)
-                    || matches!(operand, Ty::Bool | Ty::Enum { .. } | Ty::Sum { .. })
+                    || (matches!(operand, Ty::Bool | Ty::Enum { .. })
+                        || operand
+                            .sum_layout()
+                            .is_some_and(|layout| layout.scalar_only))
                         && matches!(op, BinOp::Eq | BinOp::Ne))
                 {
                     return Err(error(
