@@ -502,3 +502,19 @@ also distinguishes the wrong-variant trap from an active empty-array
 relative bounds trap; neither can observe an adjacent inactive slot.
 No new runtime representation or equality for owned aggregate sums is
 introduced by specialization.
+
+## Const generic record capacity cross-check
+
+Const generic record templates specialize to ordinary concrete owned
+layouts before reference execution. The interpreter neither evaluates
+a const parameter at run time nor widens a storage shape. The independent
+`const_generic_records` tests compare explicit bounded capacity instances
+and exact canonical MIR roundtrips to manually specialized record values,
+including ordinary complete cell updates and old snapshots. Equal named,
+aliased and literal capacities resolve to the same concrete nominal type;
+different capacity or scalar type arguments remain distinct even at
+zero storage extent or in phantom templates. Tests include nested nominal
+record arrays, a 32-word exact capacity boundary, cross-module import
+aliases, malformed/oversized capacity arguments, and composition with
+generic owned sums and active payload contracts. A false source contract
+is still rejected by reference execution at its concrete instance.
