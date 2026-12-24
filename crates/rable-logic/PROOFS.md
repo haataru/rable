@@ -291,3 +291,26 @@ verification token still binds the exact concrete MIR; distinct instances
 remain nominally distinct, even if a template's unused parameter happens
 to yield identical structural layouts. Malformed occurrences that reuse a
 nominal identity with a different layout are rejected.
+
+### Closed freestanding entry boundary
+
+Ordinary MIR admission and independent linear certification concern the
+entire concrete program; neither requires a function named main. They may
+admit functions with typed parameters, explicit entry preconditions,
+supported aggregate results, or a proof that establishes safety without a
+source-level totality promise. A native freestanding object's external
+entry is intentionally narrower. After whole-module admission, a separate
+entry-policy check requires the selected source function to be explicitly
+verified and total, parameterless, scalar-result (or unit), and free of
+conditional preconditions (literal true alone is permitted). This is
+necessary because an arbitrary external caller cannot be assumed to supply
+values satisfying an internal contract. Internal helper calls retain their
+usual verified typed ABI and precondition proofs.
+
+A successful ordinary or independent linear proof token by itself is not
+authorization to export an arbitrary function: the target must validate the
+exact selected entry against that closed boundary. A false contract in any
+function still blocks the entire module, even if the native target would
+emit only the chosen entry's reachable helper graph. The relocatable object
+does not by itself establish stack setup, interrupt safety, OS integration,
+or bootability.
