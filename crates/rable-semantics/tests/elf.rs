@@ -308,3 +308,39 @@ fn dynamic_shared_slice_pointer_and_length_are_forwarded_as_two_words() {
     trace[len] = 0;
     assert!(model_linux_elf(&elf(&trace), 100).is_err());
 }
+
+#[test]
+fn dynamic_exclusive_slice_nested_store_changes_exact_caller_cell() {
+    // Main initializes an ordinary stack cell and passes interior address,
+    // active length and relative index through a nested helper. The helper
+    // checks the relative length before writing; main observes the mutation.
+    let mut trace = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    trace.extend_from_slice(&[
+        0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp,rsp
+        0x48, 0x83, 0xec, 0x10, // sub rsp,16
+        0x48, 0xc7, 0x44, 0x24, 0x08, 9, 0, 0, 0, // [rsp+8] = 9
+        0x48, 0x8d, 0x7c, 0x24, 0x08, // lea rdi,[rsp+8]
+        0xbe, // mov esi,len
+    ]);
+    let len = trace.len();
+    trace.extend_from_slice(&[
+        1, 0, 0, 0, 0x31, 0xd2, // len=1; xor edx,edx
+        0xe8, 11, 0, 0, 0, // call relay
+        0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax,[rsp+8]
+        0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3, // add rsp,16; pop rbp; ret
+        0xe8, 1, 0, 0, 0, 0xc3, // relay: call mutate; ret
+        0x48, 0x39, 0xf2, // cmp rdx,rsi
+        0x73, 11, // jae invalid
+        0x48, 0xc7, 0x04, 0xd7, 0xd3, 0xfe, 0xff, 0xff, // [rdi+rdx*8] = -301
+        0x31, 0xc0, 0xc3, // xor eax,eax; ret
+        0x0f, 0x0b, // invalid: ud2
+    ]);
+    let expected = Outcome::Returned(Value::I64(-301));
+    let observed = model_linux_elf(&elf(&trace), 100).unwrap();
+    assert!(compare_model_return(&expected, &observed).is_ok());
+    // An initialized backing cell is not writable through an empty view.
+    trace[len] = 0;
+    assert!(model_linux_elf(&elf(&trace), 100).is_err());
+}
