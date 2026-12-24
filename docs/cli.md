@@ -204,7 +204,7 @@ A checked raw certificate establishes a contradiction of that query in the suppo
 
 ## Nominal record diagnostics and ABI
 
-A concrete `struct` declares a nominal owned record with 1–16 fields, scalar leaves or nested bounded records. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
+A concrete `struct` declares a nominal owned record with 1–16 fields, scalar leaves or nested bounded records. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations, and field mutation through immutable or non-owned roots are MIR errors. Whole replacement and typed field-path writes to a mutable owned record are by value.
 
 Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Flat record results are supported for explicitly total non-entry helpers; aggregate results from the process entry are rejected.
 
