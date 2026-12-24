@@ -254,3 +254,19 @@ no-clobber publication. See
 independent backend evidence and limitations. This is a scalar computation
 interface, not a general C memory interface or promise of interrupt safety,
 bare-metal boot, or universal machine-code equivalence.
+
+## Exact finite-word integer bit operations
+
+The backend uses 64-bit machine-word carriers for declared integer bitwise
+AND, OR, XOR, complement and shifts. Binary bitwise operands and results
+must have identical declared integer types. Shift counts are explicit u64
+words; the backend independently checks count < declared width before
+executing the hardware shift that would otherwise mask its count. A numbered
+`Shift` proof remains required when present in typed MIR, and the native
+count guard is retained even for admitted proofs in this implementation.
+Left shift intentionally discards bits above the declared width. Right shift
+is arithmetic for signed operands and logical for unsigned. Narrow results
+are re-canonicalized with sign extension or an unsigned width mask. These
+are deliberate finite-word operations, not implicit wrapping ordinary
+arithmetic or casts. Checked addition, subtraction, multiplication and
+division retain their separate overflow rules.

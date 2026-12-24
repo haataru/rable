@@ -5923,3 +5923,339 @@ fn verified_array_field_rhs_snapshot_before_effectful_index_and_relative_store()
     )
     .unwrap();
 }
+
+fn bit_value(ty: &Ty, word: u128) -> i128 {
+    let width = ty.integer_width().unwrap();
+    let modulus = 1u128 << width;
+    let low = word & (modulus - 1);
+    if ty.is_signed_integer() && low & (modulus >> 1) != 0 {
+        low as i128 - modulus as i128
+    } else {
+        low as i128
+    }
+}
+fn direct_bit_program(ty: &Ty, op: Option<BinOp>, left: i128, right: i128) -> Program {
+    let right_ty = if matches!(op, Some(BinOp::Shl | BinOp::Shr)) {
+        Ty::U64
+    } else {
+        ty.clone()
+    };
+    let result = if let Some(op) = op {
+        bin(
+            op,
+            local(0, ty.clone()),
+            local(1, right_ty.clone()),
+            ty.clone(),
+        )
+    } else {
+        expr(
+            ty.clone(),
+            ExprKind::Unary(UnOp::BitNot, Box::new(local(0, ty.clone()))),
+        )
+    };
+    let mut helper = main_return(result);
+    helper.name = "bits".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "a".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    let mut args = vec![integer(ty, left)];
+    if op.is_some() {
+        helper.params.push(1);
+        helper.locals.push(Local {
+            name: "b".into(),
+            ty: right_ty.clone(),
+            mutable: false,
+        });
+        args.push(integer(&right_ty, right));
+    }
+    let mut main = main_return(local(0, ty.clone()));
+    main.locals = vec![decl(ty.clone())];
+    main.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "bits".into(),
+        args,
+    }];
+    Program {
+        functions: vec![main, helper],
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_bitwise_all_widths_and_signs_preserve_exact_finite_word_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut n = 0usize;
+    for ty in [
+        Ty::I8,
+        Ty::I16,
+        Ty::I32,
+        Ty::I64,
+        Ty::U8,
+        Ty::U16,
+        Ty::U32,
+        Ty::U64,
+    ] {
+        let width = ty.integer_width().unwrap();
+        let mask = (1u128 << width) - 1;
+        let high = 1u128 << (width - 1);
+        let a = 0xaaaaaaaaaaaaaaaau128 & mask;
+        let b = 0x5555555555555555u128 & mask;
+        // Independent expected finite-word arithmetic, not host signed
+        // narrow shifts. The helper is compiled with real parameter words,
+        // preventing constant-folding of the operations under test.
+        let cases = [
+            (Some(BinOp::BitAnd), a, high | 1, a & (high | 1)),
+            (Some(BinOp::BitOr), a, b, a | b),
+            (Some(BinOp::BitXor), mask, a, mask ^ a),
+            (None, 0, 0, mask),
+            (None, high, 0, mask ^ high),
+            (Some(BinOp::Shl), high, 0, high),
+            (Some(BinOp::Shl), mask, 1, (mask << 1) & mask),
+            (Some(BinOp::Shl), 1, (width - 1) as u128, high),
+            (Some(BinOp::Shl), high, (width - 1) as u128, 0),
+            (Some(BinOp::Shr), high, 0, high),
+            (
+                Some(BinOp::Shr),
+                high,
+                (width - 1) as u128,
+                if ty.is_signed_integer() { mask } else { 1 },
+            ),
+            (
+                Some(BinOp::Shr),
+                mask,
+                1,
+                if ty.is_signed_integer() {
+                    mask
+                } else {
+                    mask >> 1
+                },
+            ),
+        ];
+        for (op, left, right, want) in cases {
+            n += 1;
+            let right = if matches!(op, Some(BinOp::Shl | BinOp::Shr)) {
+                right as i128
+            } else {
+                bit_value(&ty, right)
+            };
+            let p = direct_bit_program(&ty, op, bit_value(&ty, left), right);
+            let want = bit_value(&ty, want) as u64;
+            let file = tmp.path().join(format!("case{n}"));
+            link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+            let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000)
+                .unwrap_or_else(|e| panic!("{ty:?} {op:?} {left:x}/{right}: {e}"));
+            assert_eq!(model.exit_arg, want, "{ty:?} {op:?} {left:x}/{right}");
+            assert_eq!(
+                Command::new(&file).status().unwrap().code(),
+                Some(want as u8 as i32),
+                "{ty:?} {op:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_shift_count_guard_rejects_width_and_large_words_before_hardware_masking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut n = 0;
+    for ty in [
+        Ty::I8,
+        Ty::I16,
+        Ty::I32,
+        Ty::I64,
+        Ty::U8,
+        Ty::U16,
+        Ty::U32,
+        Ty::U64,
+    ] {
+        let width = ty.integer_width().unwrap();
+        for op in [BinOp::Shl, BinOp::Shr] {
+            for count in [i128::from(width), i128::from(width) + 1, u64::MAX as i128] {
+                n += 1;
+                let p = direct_bit_program(&ty, Some(op), 1, count);
+                let file = tmp.path().join(format!("bad{n}"));
+                link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+                assert!(
+                    Command::new(&file).status().unwrap().code().is_none(),
+                    "{ty:?} {op:?} count {count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shift_proof_and_fallback_are_separate_and_typed_malformed_dead_nodes_rejected() {
+    let mut f = main_return(bin(
+        BinOp::Shl,
+        integer(&Ty::I8, 1),
+        integer(&Ty::U64, 7),
+        Ty::I8,
+    ));
+    let exact = bin(
+        BinOp::Lt,
+        integer(&Ty::U64, 7),
+        integer(&Ty::U64, 8),
+        Ty::Bool,
+    );
+    f.blocks[0].statements = vec![chk(3, CheckKind::Shift, exact)];
+    assert!(ir(&f, |_| false).is_err());
+    let text = ir(&f, |id| id == 3).unwrap();
+    assert!(
+        text.contains("trapz"),
+        "independent native shift guard remains even with valid proof: {text}"
+    );
+    let mut bad = f.clone();
+    bad.blocks[0].statements[0] = chk(3, CheckKind::Shift, pred(true));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err()
+    );
+    for result in [
+        bin(BinOp::BitAnd, pred(true), pred(false), Ty::Bool),
+        bin(
+            BinOp::BitOr,
+            integer(&Ty::I8, 1),
+            integer(&Ty::U8, 2),
+            Ty::I8,
+        ),
+        bin(
+            BinOp::BitXor,
+            integer(&Ty::I8, 1),
+            integer(&Ty::I8, 2),
+            Ty::I64,
+        ),
+        bin(
+            BinOp::Shl,
+            integer(&Ty::I8, 1),
+            integer(&Ty::I64, 7),
+            Ty::I8,
+        ),
+        bin(
+            BinOp::Shr,
+            integer(&Ty::I16, 1),
+            integer(&Ty::U64, 7),
+            Ty::U16,
+        ),
+        expr(
+            Ty::Bool,
+            ExprKind::Unary(UnOp::BitNot, Box::new(pred(true))),
+        ),
+        expr(
+            Ty::U16,
+            ExprKind::Unary(UnOp::BitNot, Box::new(integer(&Ty::I16, 1))),
+        ),
+    ] {
+        let mut bad = main_return(num(0));
+        bad.locals.push(decl(result.ty.clone()));
+        bad.blocks
+            .push(bb(vec![assign(0, result)], Terminator::Return(num(0))));
+        assert!(
+            graph(&Program {
+                functions: vec![bad]
+            })
+            .is_err(),
+            "malformed unreachable bit operation"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_source_fixed_width_bits_and_shifts_native_reference_full_result() {
+    let sources = [
+        (
+            "
+          #[total] fn mask(a:i8,c:u64)->i8 requires{c<8} ensures{result==(a << c)}
+          {return a << c;}
+          fn main()->i8 ensures{result==-128} {return mask(1,7);}
+        ",
+            (-128i64) as u64,
+        ),
+        (
+            "
+          #[total] fn sign(a:i16,c:u64)->i16 requires{c<16} ensures{result==(a >> c)}
+          {return a >> c;}
+          fn main()->i16 ensures{result==-1} {return sign(-32768,15);}
+        ",
+            u64::MAX,
+        ),
+        (
+            "
+          #[total] fn rebuild(a:u64)->u64
+            ensures{result==((a ^ (a >> 1)) | (a >> 1))}
+          {return (a ^ (a >> 1)) | (a >> 1);}
+          fn main()->u64 ensures{result==18446744073709551615} {
+            let all:u64=~0;return rebuild(all);
+          }
+        ",
+            u64::MAX,
+        ),
+        (
+            "
+          fn main()->u8 ensures{result==128} {
+            let bits:u8=240;let low:u8=127;
+            return (bits & ~low);
+          }
+        ",
+            128,
+        ),
+    ];
+    for (source, want) in sources {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("main");
+        emit_elf(&sealed, &target).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+        rable_semantics::compare_model_return(&expected, &model).unwrap();
+        assert_eq!(model.exit_arg, want);
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&target).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn source_bitwise_still_rejects_bad_counts_mixed_widths_and_ordinary_overflow() {
+    for source in [
+        "#[total] fn bad(a:u8,c:u64)->u8 requires{c==8}{return a << c;}",
+        "#[total] fn bad(a:i64,c:u64)->i64 requires{c==64}{return a >> c;}",
+        "fn main()->i8 {let x:i8=127;return x+1;}",
+    ] {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        assert!(report.verified.is_none());
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.verdict == rable_logic::Verdict::Refuted),
+            "{source}: {:?}",
+            report.findings
+        );
+    }
+    for source in [
+        "fn main()->i8 {let a:i8=1;let b:u8=2;return a|b;}",
+        "fn main()->i8 {let a:i8=1;let c:i64=2;return a << c;}",
+        "fn main()->bool {return ~true;}",
+    ] {
+        assert!(
+            rable_mir::lower(&rable_syntax::parse(source).unwrap()).is_err(),
+            "{source}"
+        );
+    }
+}
