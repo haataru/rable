@@ -806,3 +806,8 @@ caller values, handles are not opaque capabilities, copies can diverge, and
 there is no global uniqueness, heap allocator, raw pointer or general
 lifetime guarantee. Ordinary proof and concrete model/native validation
 remain distinct from universal codegen correctness.
+
+
+## Experimental resource proof-only checker
+
+`rable verify-resource FILE.rb [--json]` checks the standalone compositional byte-owner profile independently of the executable compiler. Success proves the abstract ordinary resource contracts; it does not authorize an ELF, `run`, or ordinary `build`. JSON reports `proof_verified` separately from `admitted` and `execution_supported`, with the latter two false. Unsupported obligations and unvalidated countermodels remain `unknown`. See [record-builder acceptance](resource-record-builder-acceptance.md).

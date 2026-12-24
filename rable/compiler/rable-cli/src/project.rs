@@ -65,6 +65,25 @@ pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
         .map_err(|e| FrontEndFailure::diagnostics("MIR", &loader.sources.files, e))
 }
 
+/// Proof-only modular heap-owner source. The existing verify/build paths do
+/// not fall back to this profile, and no executable token is produced here.
+pub(crate) fn load_resource(
+    path: &Path,
+) -> Result<rable_mir::resource_program::ResourceProgram, FrontEndFailure> {
+    let loader = load_sources(path)?;
+    let root = loader.units.first().ok_or_else(|| {
+        FrontEndFailure::message_at("resource", path, "missing source root".into())
+    })?;
+    if loader.units.len() != 1
+        || !root.file.modules.is_empty()
+        || !root.file.imports.is_empty()
+        || !root.file.public.is_empty()
+    {
+        return Err(FrontEndFailure::message_at("resource", path, "resource profile requires standalone source without modules, imports or visibility markers".into()));
+    }
+    rable_mir::resource_program::lower_source(&root.file.program)
+        .map_err(|e| FrontEndFailure::diagnostics("resource", &loader.sources.files, e))
+}
 /// Select the closed experimental allocation profile from the exact parsed
 /// root, never by scanning source text. Invalid nonempty declarations may
 /// not fall back to pure admission. Existing pure/module diagnostics retain

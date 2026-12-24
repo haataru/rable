@@ -242,3 +242,6 @@ destination's old initialized sequence on failure; it must not be
 implemented with unchecked retagging or a duplicate owning payload.
 This raw record-builder fixture avoids assuming any of those later
 features or adding file/host behavior.
+
+
+The repository fixture now passes the separate proof-only command `rable verify-resource tests/spec/resource-record-builder/future-main.rb.txt --json`. The command reports proof verification, not executable admission: `proof_verified: true`, `execution_supported: false`, `admitted: false`. All eight abstract schedules match the independent logical reference. Ordinary `build` still refuses this profile.

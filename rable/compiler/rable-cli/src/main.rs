@@ -8,6 +8,7 @@ mod mir_file;
 mod portable_commands;
 mod project;
 mod report_json;
+mod resource_cli;
 mod stream_loop_cli;
 use rable_logic::{Verdict, VerifiedProgram};
 use rable_semantics::{Outcome, Value};
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
+       rable verify-resource FILE.rb [--json]
        rable emit-mir FILE.rb -o OUTPUT.rmir
        rable check-mir FILE.rb ARTIFACT.rmir [--json]
        rable generate-portable FILE.rb -o OUTPUT.rprf
@@ -90,6 +92,9 @@ impl ObjectAbi {
 }
 
 enum Action {
+    VerifyResource {
+        json: bool,
+    },
     Verify {
         json: bool,
         vcs: Option<PathBuf>,
@@ -141,6 +146,21 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         } else {
             Err(HELP.into())
         };
+    }
+    if cmd == "verify-resource" {
+        let input = PathBuf::from(args.next().ok_or(HELP)?);
+        let json = match args.next() {
+            None => false,
+            Some(arg) if arg == "--json" => true,
+            _ => return Err(HELP.into()),
+        };
+        if args.next().is_some() {
+            return Err(HELP.into());
+        }
+        return Ok(Some(Invocation {
+            action: Action::VerifyResource { json },
+            input,
+        }));
     }
     if cmd == "verify" {
         let mut input = None;
@@ -591,6 +611,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
     let path = &i.input;
     match i.action {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
+        Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::EmitMir(out) => mir_file::emit(path, &out),
         Action::CheckMir { artifact, json } => mir_file::check(path, &artifact, json),
         Action::GeneratePortable(out) => portable_commands::generate(path, &out),
