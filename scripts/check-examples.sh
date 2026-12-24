@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 driver="${1:-target/debug/rable}"
 test -x "$driver"
-for source in examples/*.rb examples/numeric/*.rb examples/casts/*.rb examples/records/*.rb examples/aggregate-results/*.rb examples/enums/*.rb examples/sums/*.rb examples/generics/*.rb examples/generic-functions/*.rb examples/slices/*.rb examples/shared-refs/*.rb examples/exclusive-refs/*.rb examples/shared-slices/*.rb; do
+for source in examples/*.rb examples/numeric/*.rb examples/casts/*.rb examples/records/*.rb examples/aggregate-results/*.rb examples/enums/*.rb examples/sums/*.rb examples/generics/*.rb examples/generic-functions/*.rb examples/slices/*.rb examples/shared-refs/*.rb examples/exclusive-refs/*.rb examples/shared-slices/*.rb examples/modules/demo/main.rb; do
     printf '\n== %s ==\n' "$source"
     "$driver" verify "$source"
     "$driver" validate "$source"
