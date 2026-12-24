@@ -140,3 +140,39 @@ Python's independent hexadecimal results: formatting and mixed-case parsing
 across all 256 octet values, malformed/shape cases, the universal roundtrip,
 and three deliberately false value/error/case claims. These are pure
 contract checks; no executable object needs to be produced.
+
+## Checked mutable byte ranges
+
+Copy [byte_ranges.rb](byte_ranges.rb) alongside the source modules and
+declare `mod byte_ranges;`. Both operations use indices relative to the
+borrowed view, with a half-open interval `start..end`.
+
+| Function | Contract |
+| --- | --- |
+| `fill_range(dst: &mut [u8], start, end, value) -> bool` | On a valid interval, set exactly its bytes to the supplied value. The borrowed view has at most 8 bytes. |
+| `reverse_range(dst: &mut [u8], start, end) -> bool` | On a valid interval, reverse exactly its original byte order in place. The borrowed view has at most 4 bytes. |
+
+An interval is valid iff `start <= end && end <= dst.len()`. A valid empty
+interval returns true without changing bytes, including at the end of the
+view. All invalid intervals return false with the entire view unchanged;
+even maximum u64 endpoints are checked before index subtraction. The
+postconditions describe every byte inside and outside the successful
+interval and the exact preserved length. The backing owner's cells outside
+the view are preserved by the existing exclusive-slice call rule.
+
+These explicit small proof-profile bounds are narrower than the language
+slice limit. Exceeding them is a failed source precondition, not an ordinary
+false return. The implementations use bounded straight-line operations
+rather than a general quantified snapshot loop: larger snapshot loops and
+dynamic repeated swap expressions exceed the current solver resource
+profile. The contracts have not been weakened to admit those algorithms.
+
+The [example](byte_ranges_example.rb) demonstrates composition of checked
+range edits and preservation of surrounding backing cells. Run
+`bash rable/tests/integration/check-pure-byte-ranges.sh` (optionally with
+the absolute driver path) for independent Python slice-oracle proof clients:
+134 fill and 112 reverse inputs, with every small endpoint pair, reversed
+and empty intervals, duplicate bytes, extreme unsigned endpoints, and
+outside guard cells. Five negative clients must be refuted, including both
+explicit extent limits. Only ordinary source verification is exercised by
+this harness.
