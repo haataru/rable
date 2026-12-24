@@ -85,6 +85,7 @@ fn compile_runtime() -> Result<Vec<u8>, String> {
 
 pub(super) const UTF8_FUNCTION: (&str, usize) = ("rable_buffer_utf8_valid", 1);
 pub(super) const APPEND_FUNCTION: (&str, usize) = ("rable_buffer_append_from", 4);
+pub(super) const STREAM_READ_FUNCTION: (&str, usize) = ("rable_buffer_read_stdin", 2);
 
 pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, String> {
     let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
@@ -95,14 +96,20 @@ pub(super) fn compile_buffer_runtime(utf8: bool, bulk: bool) -> Result<Vec<u8>, 
         exports.insert("rable_buffer_reserve_additional");
         exports.insert(APPEND_FUNCTION.0);
     }
-    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk)
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, utf8, bulk, false)
 }
 
+pub(super) fn compile_stream_runtime() -> Result<Vec<u8>, String> {
+    let mut exports: BTreeSet<_> = FUNCTIONS.map(|(name, _)| name).into();
+    exports.insert(STREAM_READ_FUNCTION.0);
+    exports.insert("rable_buffer_write_stdout");
+    compile_support_object_configured(RUNTIME_SOURCE, &exports, false, false, true)
+}
 pub(super) fn compile_support_object(
     source: &str,
     exports: &BTreeSet<&str>,
 ) -> Result<Vec<u8>, String> {
-    compile_support_object_configured(source, exports, false, false)
+    compile_support_object_configured(source, exports, false, false, false)
 }
 
 fn compile_support_object_configured(
@@ -110,6 +117,7 @@ fn compile_support_object_configured(
     exports: &BTreeSet<&str>,
     utf8: bool,
     bulk: bool,
+    stream: bool,
 ) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), source).map_err(|e| e.to_string())?;
@@ -137,6 +145,9 @@ fn compile_support_object_configured(
     }
     if bulk {
         compiler.args(["--cfg", "rable_buffer_bulk"]);
+    }
+    if stream {
+        compiler.args(["--cfg", "rable_buffer_stream"]);
     }
     run(compiler.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;

@@ -7,6 +7,7 @@ use rable_mir::ownership::byte_buffer::{self, BufferFunction, Exit, Op, Operand}
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 
+mod bulk_stream_lower;
 mod stream_lower;
 
 fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
@@ -80,7 +81,8 @@ const READ_STDIN: usize = 8;
 const WRITE_STDOUT: usize = 9;
 const UTF8: usize = 10;
 const APPEND: usize = 11;
-const FUNCTION_COUNT: usize = 12;
+const READ_BULK_STDIN: usize = 12;
+const FUNCTION_COUNT: usize = 13;
 
 fn runtime_function(id: usize) -> (&'static str, usize) {
     if id < READ_STDIN {
@@ -89,6 +91,8 @@ fn runtime_function(id: usize) -> (&'static str, usize) {
         buffer_link::UTF8_FUNCTION
     } else if id == APPEND {
         buffer_link::APPEND_FUNCTION
+    } else if id == READ_BULK_STDIN {
+        buffer_link::STREAM_READ_FUNCTION
     } else {
         io_link::IO_FUNCTIONS[id - READ_STDIN]
     }
@@ -570,6 +574,12 @@ pub(super) fn emit_stream(
     output: &Path,
 ) -> Result<(), String> {
     stream_lower::emit(verified, output)
+}
+pub(super) fn emit_bulk_stream(
+    verified: &rable_logic::VerifiedBulkStreamLoop,
+    output: &Path,
+) -> Result<(), String> {
+    bulk_stream_lower::emit(verified, output)
 }
 #[cfg(test)]
 mod tests {

@@ -1169,3 +1169,21 @@ pub fn emit_stream_loop_elf(
         Err("stream-loop native emission requires a Linux x86-64 host".into())
     }
 }
+
+/// Emit the separately verified canonical bounded bulk stream loop.
+/// Only the exact checked bulk-loop token can enter this native backend;
+/// no general MIR or scalar-loop admission token is accepted.
+pub fn emit_bulk_stream_loop_elf(
+    verified: &rable_logic::VerifiedBulkStreamLoop,
+    output: &Path,
+) -> Result<(), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        byte_buffer::emit_bulk_stream(verified, output)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (verified, output);
+        Err("bulk-stream-loop native emission requires a Linux x86-64 host".into())
+    }
+}

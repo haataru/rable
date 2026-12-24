@@ -307,3 +307,46 @@ cd rable
 RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --lib byte_buffer::stream_lower::tests
 RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test stream_loop_native
 ```
+
+## Separately admitted bounded bulk stream loop
+
+The bulk stream pilot uses its own exact canonical plan and
+`VerifiedBulkStreamLoop` token; neither the ordinary acyclic token nor a
+scalar stream-loop token authorizes this backend. Native lowering
+rechecks that plan, emits each of its fixed control-flow blocks once,
+and retains the actual latch-to-header edge. The checked request
+subtraction and actual-count addition retain overflow traps.
+
+Only the entry reserve may allocate. While total is below the bound,
+the request is the exact remaining capacity (1..4096). The private
+bulk read helper publishes its actual positive initialized count
+directly into the existing owner. The emitter validates the native
+count and maps positive count to status zero/actual count, native zero
+to EOF status one/actual zero, and native -10 to ordinary I/O error
+status two/actual zero. Unexpected negative or oversized results trap.
+Only the actual count advances the loop's cumulative total; EOF and
+error take the terminal branch. The native length observed after the
+loop is cross-checked against the cumulative count before releasing the
+owner and returning its full unsigned word. Allocation denial releases
+the empty owner without an input request.
+
+The emitted executable has only the required private stream-enabled
+byte-buffer object (the two stream symbols added to the existing eight).
+No scalar I/O, bulk-append or UTF-8 object is introduced. There is one
+static bulk read call relocation for both N=1 and N=4096, with comparable
+object size; the bound is not a literal expansion factor. An independent
+test-only startup writes the returned register as eight bytes and
+checks the full native result 4096 rather than merely the Linux exit
+code. Normal production startup remains unchanged, so normal process
+exit observes the low eight bits. Native source tests additionally
+check regular-file positioning, packetized short pipe reads, EAGAIN
+after a nonempty prefix, closed stdin, the zero/one/full bounds, surplus
+input, and ordinary reserve denial under a real calibrated address-space
+limit. They are behavioral evidence, not proof of arbitrary machine-code
+refinement; independent decoded validation is separate.
+
+```sh
+cd rable
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --lib byte_buffer::bulk_stream_lower::tests
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test bulk_stream_loop_native
+```
