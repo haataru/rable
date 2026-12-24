@@ -3,9 +3,9 @@
 Research preview. Not maintained and not accepting contributions.
 
 > [!WARNING]
-> Rable is not security audited, so it should not be used for deployment or verification of untrusted or malicious code.
+> No comprehensive security audit has been completed. Do not use Rable for deployment or verification of untrusted code.
 
-Rable is an experimental systems language that checks functions against their contracts before compiling them to x86-64 Linux. Its source files end in `.rb`; they are not Ruby.
+Rable is a Rust-like systems language that checks function contracts before compiling to native x86-64 Linux code. Source files use the `.rb` extension.
 
 The experiment separates three questions: does a function meet its contract, does an explicit proof inhabit its stated type, and does a particular executable agree with the MIR interpreter? The following components answer those questions at different levels.
 

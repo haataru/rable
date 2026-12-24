@@ -2,6 +2,10 @@
 
 Rable is a research compiler, not a sandbox or a production safety certification. Use trusted source files, proof terms, proof artifacts, binaries and development tools. In particular, `rable run` and `rable validate` execute a freshly generated binary on the host. A step budget in the interpreter is not process isolation.
 
+## Audit status
+
+No comprehensive security audit or production safety certification has been completed. The project includes focused internal reviews and regression tests of selected components, including the [dependent proof kernel](rable/docs/kernel-audit.md) and [named proof modules](rable/docs/named-module-audit.md). These are not a project-wide independent security audit.
+
 ## What verification covers
 
 Contracts are interpreted over the supported MIR semantics. A wrong specification can be proved, and errors in the frontend, verification-condition generator, solver, proof checker, backend or host tools may invalidate conclusions. The x86 model is partial; an unimplemented instruction or exhausted execution budget is inconclusive, not success. A comparison on a single input is not a theorem about all executions. Tessera checks explicit terms separately and is not the trust anchor for MIR admission.
