@@ -122,6 +122,62 @@ fn add_sub_numerals(x: &str, y: &str, subtract: bool) -> Option<String> {
     };
     Some(numeral(result))
 }
+/// Convert a proven-representable mathematical integer to its exact
+/// declared finite word, perform the bitvector operation, and interpret
+/// the result mathematically in the original type. The caller must prove
+/// operand representability (and shift count validity) independently.
+fn as_word(t: &Term, width: u32) -> Res<String> {
+    Ok(format!("((_ int2bv {width}) {})", t.atom()?))
+}
+/// For a representable finite word, complement is max-x for an
+/// unsigned word and -1-x for a signed word. This exact arithmetic
+/// identity avoids a mixed Int/BV round trip without dropping the
+/// independently generated operand-domain proof.
+fn complement_word(t: &Term) -> Res<Term> {
+    let all_ones = word_all_ones(&t.ty)?;
+    Term::a(t.ty.clone(), format!("(- {all_ones} {})", t.atom()?)).checked(&t.ty)
+}
+fn word_all_ones(ty: &Ty) -> Res<String> {
+    let (_, max) = ty.integer_bounds().ok_or("integer word type required")?;
+    Ok(numeral(if ty.is_signed_integer() { -1 } else { max }))
+}
+/// Exact finite identities on representable same-type words. Textual
+/// equality here denotes the same generated SMT term; no arbitrary
+/// equivalence or range fact is guessed. All operand/shift guards have
+/// already been emitted, even where an operand's bits become irrelevant.
+fn word_identity(op: B, a: &Term, b: &Term) -> Res<Option<Term>> {
+    let x = a.atom()?;
+    let y = b.atom()?;
+    let ones = word_all_ones(&a.ty)?;
+    let constant = |s: &str| Term::a(a.ty.clone(), s);
+    Ok(match op {
+        B::BitAnd if x == "0" || y == "0" => Some(constant("0")),
+        B::BitAnd if x == ones => Some(b.clone()),
+        B::BitAnd if y == ones || x == y => Some(a.clone()),
+        B::BitOr if x == ones || y == ones => Some(constant(&ones)),
+        B::BitOr | B::BitXor if x == "0" => Some(b.clone()),
+        B::BitOr | B::BitXor if y == "0" => Some(a.clone()),
+        B::BitOr if x == y => Some(a.clone()),
+        B::BitXor if x == y => Some(constant("0")),
+        B::BitXor if x == ones => Some(complement_word(b)?),
+        B::BitXor if y == ones => Some(complement_word(a)?),
+        B::Shl | B::Shr if y == "0" => Some(a.clone()),
+        _ => None,
+    })
+}
+fn interpret_word(ty: &Ty, word: &str) -> Res<Term> {
+    let width = ty.integer_width().ok_or("integer word type required")?;
+    let value = if ty.is_signed_integer() {
+        let sign = width - 1;
+        let modulus = 1u128 << width;
+        format!(
+            "(let ((word {word})) (ite (= ((_ extract {sign} {sign}) word) #b1) (- (bv2int word) {modulus}) (bv2int word)))"
+        )
+    } else {
+        format!("(bv2int {word})")
+    };
+    Term::a(ty.clone(), value).checked(ty)
+}
 pub(super) fn conjunction(xs: &[String]) -> String {
     match xs {
         [] => "true".into(),
@@ -741,6 +797,10 @@ impl Eval<'_> {
                     UnOp::Not if a.ty == Ty::Bool => {
                         Term::a(Ty::Bool, format!("(not {})", a.atom()?))
                     }
+                    UnOp::BitNot if integer(&a.ty) && a.ty == e.ty => {
+                        g.push(range(&a.ty, a.atom()?)?);
+                        complement_word(&a)?
+                    }
                     UnOp::Neg if a.ty.is_signed_integer() => {
                         let t = Term::a(a.ty, format!("(- {})", x_atom(&a.repr)?));
                         if mode == Mode::Exec {
@@ -755,7 +815,11 @@ impl Eval<'_> {
                 let a = sub(x, g)?;
                 let mut gy = vec![];
                 let b = sub(y, &mut gy)?;
-                if a.ty != b.ty {
+                if matches!(op, B::Shl | B::Shr) {
+                    if !integer(&a.ty) || b.ty != Ty::U64 || a.ty != e.ty {
+                        return Err("shift requires exact integer left/result and u64 count".into());
+                    }
+                } else if a.ty != b.ty {
                     return Err("binary operand types differ".into());
                 }
                 if matches!(op, B::And | B::Or) {
@@ -794,6 +858,54 @@ impl Eval<'_> {
                             b.atom()?
                         ),
                     ),
+                    B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr => {
+                        if !integer(&a.ty) || e.ty != a.ty {
+                            return Err("bitwise requires exact integer operands/result".into());
+                        }
+                        let width = a.ty.integer_width().ok_or("invalid finite word")?;
+                        // Unlike ordinary unbounded specification
+                        // arithmetic, finite word conversion is defined
+                        // only inside each operand's declared domain.
+                        g.push(range(&a.ty, a.atom()?)?);
+                        let smt_op = match op {
+                            B::Shl | B::Shr => {
+                                let count = b.atom()?;
+                                g.push(format!("(and (<= 0 {count}) (< {count} {width}))"));
+                                if *op == B::Shl {
+                                    "bvshl"
+                                } else if a.ty.is_signed_integer() {
+                                    "bvashr"
+                                } else {
+                                    "bvlshr"
+                                }
+                            }
+                            B::BitAnd | B::BitOr | B::BitXor => {
+                                if b.ty != a.ty {
+                                    return Err("bitwise operand type mismatch".into());
+                                }
+                                g.push(range(&b.ty, b.atom()?)?);
+                                match op {
+                                    B::BitAnd => "bvand",
+                                    B::BitOr => "bvor",
+                                    B::BitXor => "bvxor",
+                                    _ => unreachable!(),
+                                }
+                            }
+                            _ => unreachable!(),
+                        };
+                        if let Some(simplified) = word_identity(*op, &a, &b)? {
+                            simplified.checked(&a.ty)?
+                        } else {
+                            interpret_word(
+                                &a.ty,
+                                &format!(
+                                    "({smt_op} {} {})",
+                                    as_word(&a, width)?,
+                                    as_word(&b, width)?
+                                ),
+                            )?
+                        }
+                    }
                     _ if !integer(&a.ty) => return Err("expected integer operands".into()),
                     B::Lt | B::Le | B::Gt | B::Ge => {
                         let o = match op {

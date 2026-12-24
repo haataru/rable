@@ -238,6 +238,8 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "exclusive slice index out of bounds"
                 | "exclusive slice borrow extent out of bounds"
                 | "exclusive slice length exceeds cap"
+                | "bitwise operand out of range"
+                | "shift count out of range"
                 | "expression type mismatch or machine integer overflow"
         );
     }
