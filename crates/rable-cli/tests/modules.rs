@@ -94,6 +94,9 @@ fn missing_ambiguous_and_duplicate_module_layouts_fail() {
     );
     expect_error(&root, "ambiguous module");
     fs::remove_dir_all(dir.path().join("item")).unwrap();
+    write(dir.path(), "item", "an unrelated build output");
+    let valid = verify(&root);
+    assert!(valid.status.success(), "{}", text(&valid));
     fs::write(&root, "mod item; mod item; fn main() -> i64 { return 0; }").unwrap();
     expect_error(&root, "duplicate module");
 }

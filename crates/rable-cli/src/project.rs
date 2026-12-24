@@ -247,10 +247,9 @@ impl Loader {
                         ));
                     }
                     if !canonical.is_dir() {
-                        return Err(self.declaration_error(
-                            span,
-                            format!("module parent is not a directory: '{}'", relative.display()),
-                        ));
+                        // An unrelated regular file (e.g. a previous build
+                        // output) cannot contain the alternative module layout.
+                        return Ok(false);
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
