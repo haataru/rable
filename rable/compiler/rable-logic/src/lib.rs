@@ -27,6 +27,10 @@ mod replay;
 mod solver;
 mod stream_loop;
 pub use stream_loop::{StreamProofError, VerifiedStreamLoop, verify_bounded_stream};
+mod resource_execution;
+pub use resource_execution::{
+    ResourceExecutionProofError, VerifiedResourceExecutionPlan, bind_resource_execution_plan,
+};
 mod resource_proof;
 mod term;
 pub use resource_proof::{ResourceProofError, VerifiedResourceProgram, verify_resource_program};
