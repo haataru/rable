@@ -11,6 +11,30 @@ pub const MAX_RECORD_ARRAY_ELEMENTS: usize = MAX_RECORD_WORDS;
 /// Even a zero-length array has an exact element type. Bound expanded
 /// metadata independently from actual stored words.
 pub const MAX_RECORD_LAYOUT_NODES: usize = 16_384;
+pub const MAX_SUM_VARIANTS: usize = 16;
+pub const MAX_SUM_PAYLOAD_FIELDS: usize = 15;
+pub const MAX_SUM_WORDS: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SumFieldLayout {
+    /// Absolute flattened word offset, including the leading tag.
+    pub offset: usize,
+    pub words: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SumVariantLayout {
+    pub fields: Vec<SumFieldLayout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SumLayout {
+    /// Leading tag plus all variant payload slots in declaration order.
+    pub words: usize,
+    pub variants: Vec<SumVariantLayout>,
+    /// The original scalar-only sums support Eq/Ne. Aggregate sums do not.
+    pub scalar_only: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordFieldLayout {
@@ -72,6 +96,20 @@ impl Ty {
         checker.record_array(self, 1)
     }
 
+    /// Exact layout of a closed nominal sum. Includes inactive slots, even
+    /// when a variant is never constructed. Aggregate fields are owned
+    /// scalar arrays, records or arrays of records, never nested sums.
+    /// Empty arrays have zero words but still require a valid element type.
+    pub fn sum_layout(&self) -> Option<SumLayout> {
+        self.sum_layout_stats().map(|(layout, _)| layout)
+    }
+
+    pub(crate) fn sum_layout_stats(&self) -> Option<(SumLayout, usize)> {
+        let mut checker = Checker::new();
+        let layout = checker.sum(self)?;
+        Some((layout, MAX_RECORD_LAYOUT_NODES - checker.remaining))
+    }
+
     /// Resolve a nonempty declaration-index path within an already owned
     /// record. Returns its checked word offset and the exact terminal type.
     /// Scalar leaves, owned array fields and nested record targets are legal.
@@ -122,6 +160,76 @@ impl<'a> Checker<'a> {
         self.remaining = self.remaining.checked_sub(1)?;
         Some(())
     }
+    fn owned_payload(&mut self, t: &'a Ty) -> Option<usize> {
+        if t.is_integer() || *t == Ty::Bool {
+            self.visit()?;
+            Some(1)
+        } else if let Ty::Array(elem, n) = t {
+            if elem.is_integer() || **elem == Ty::Bool {
+                self.visit()?;
+                self.visit()?;
+                (*n <= MAX_RECORD_ARRAY_ELEMENTS).then_some(*n)
+            } else {
+                Some(self.record_array(t, 1)?.words)
+            }
+        } else {
+            Some(self.record(t, 1)?.words)
+        }
+    }
+
+    fn sum(&mut self, t: &'a Ty) -> Option<SumLayout> {
+        self.visit()?;
+        let Ty::Sum { name, variants } = t else {
+            return None;
+        };
+        if !valid_name(name)
+            || !(1..=MAX_SUM_VARIANTS).contains(&variants.len())
+            || !self.active.insert(name.as_str())
+        {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        let mut words = 1usize;
+        let mut count = 0usize;
+        let mut scalar_only = true;
+        let mut layout = Vec::with_capacity(variants.len());
+        for (variant, fields) in variants {
+            if !valid_name(variant) || !names.insert(variant.as_str()) {
+                return None;
+            }
+            count = count.checked_add(fields.len())?;
+            if count > MAX_SUM_PAYLOAD_FIELDS {
+                return None;
+            }
+            let mut field_layout = Vec::with_capacity(fields.len());
+            for field in fields {
+                let width = self.owned_payload(field)?;
+                scalar_only &= field.is_integer() || *field == Ty::Bool;
+                let next = words.checked_add(width)?;
+                if next > MAX_SUM_WORDS {
+                    return None;
+                }
+                field_layout.push(SumFieldLayout {
+                    offset: words,
+                    words: width,
+                });
+                words = next;
+            }
+            layout.push(SumVariantLayout {
+                fields: field_layout,
+            });
+        }
+        if count == 0 {
+            return None; // all-unit uses Ty::Enum
+        }
+        self.active.remove(name.as_str());
+        Some(SumLayout {
+            words,
+            variants: layout,
+            scalar_only,
+        })
+    }
+
     fn record_array(&mut self, t: &'a Ty, element_level: usize) -> Option<RecordArrayLayout> {
         self.visit()?;
         let Ty::Array(elem, n) = t else { return None };

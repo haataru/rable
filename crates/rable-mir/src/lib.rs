@@ -276,7 +276,8 @@ pub use modules::{ModuleUnit, resolve_modules};
 mod record_layout;
 pub use record_layout::{
     MAX_RECORD_ARRAY_ELEMENTS, MAX_RECORD_DEPTH, MAX_RECORD_FIELDS, MAX_RECORD_LAYOUT_NODES,
-    MAX_RECORD_WORDS, RecordArrayLayout, RecordFieldLayout, RecordLayout,
+    MAX_RECORD_WORDS, MAX_SUM_PAYLOAD_FIELDS, MAX_SUM_VARIANTS, MAX_SUM_WORDS, RecordArrayLayout,
+    RecordFieldLayout, RecordLayout, SumFieldLayout, SumLayout, SumVariantLayout,
 };
 
 mod artifact;
