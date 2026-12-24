@@ -1406,3 +1406,100 @@ fn object_build_rejects_nonclosed_or_unmarked_entry() {
         assert!(!out.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn explicit_generic_function_instances_match_native_model() {
+    for (name, expected, bits) in [
+        ("identity", 249, "0xfffffffffffffff9"),
+        ("generic_records", 42, "0x000000000000002a"),
+        ("nested_calls", 255, "0x000000000000ffff"),
+        ("linear_generic", 42, "0x000000000000002a"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("generic-functions/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn invalid_generic_function_instances_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("generic-functions/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if name == "false_instance" {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        if name == "false_instance" {
+            assert!(
+                json.contains("{\"name\":\"x\",\"value\":\"127\"}"),
+                "{json}"
+            );
+            assert!(json.contains("__rable_mono_fn_4_bump_i8"), "{json}");
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid specialization compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn generic_functions_build_linear_and_freestanding_via_concrete_wrapper() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("generic");
+    let o = rable()
+        .arg("build-linear")
+        .arg(example("generic-functions/linear_generic.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
+    assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
+    let out = dir.path().join("generic.o");
+    let o = rable()
+        .arg("build-object")
+        .arg(example("generic-functions/freestanding/entry.rb"))
+        .args(["--entry", "boot_value", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    let bytes = fs::read(out).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
+    assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+}
