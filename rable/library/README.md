@@ -176,3 +176,53 @@ and empty intervals, duplicate bytes, extreme unsigned endpoints, and
 outside guard cells. Five negative clients must be refuted, including both
 explicit extent limits. Only ordinary source verification is exercised by
 this harness.
+
+## Bounded value deque
+
+Declare `mod outcome; mod bounded_deque;` and import `BoundedDeque`,
+`empty`, `push_front`, `push_back`, `peek`, `drop_front`, and `drop_back`
+from [bounded_deque.rb](bounded_deque.rb). The [example](bounded_deque_example.rb)
+uses a wrapped three-cell deque, conditional success, and independent
+by-value snapshots.
+
+A deque contains a fully initialized inline `[T;N]`, the physical index
+`first` of its logical front, and the active count `used`. Every operation taking
+a deque
+requires `used <= N` and either `first < N` or the unique zero-capacity
+descriptor `first == used == 0`. Given a valid descriptor, logical offset
+`k < used` denotes physical position `first + k`, subtracting `N` once
+when that sum reaches capacity. No modulo-by-zero or wrapping arithmetic
+is necessary. Even at capacity zero, every operation is defined after
+constructing an empty value from an actual backing array.
+
+| Operation | Exact contract |
+| --- | --- |
+| `empty(backing)` | Preserve every initialized backing value, set first and used to zero. |
+| `push_front(q, value)` | When space exists, move first one cell backward around the ring, initialize exactly that cell to value, increment used, and preserve the previous active values. Full returns the exact old descriptor and backing. |
+| `push_back(q, value)` | When space exists, append at the logical tail's physical cell and increment used, preserving first and all other cells. Full is an exact no-op. |
+| `peek(q, offset)` | `Option<T>::Some` exactly when offset is below used, then the correct value from the active logical order. All other offsets produce None, even maximum u64. |
+| `drop_front(q)` | Nonempty moves first forward one cell and decrements used. Empty is unchanged. No backing value changes. |
+| `drop_back(q)` | Nonempty decrements used; all cells and first are preserved. Empty is unchanged. |
+
+Push success is observable through the incremented count. For a pop,
+first look up the front or last logical value and apply the corresponding
+drop to the same snapshot. There is no uninitialized storage, allocator,
+implicit default, shared mutable ownership, destruction, or clearing of
+inactive cells; the public record exposes its initialized backing, while
+`peek` never reports inactive values as elements. These APIs require the
+ordinary generic comparison and aggregate layout support. Each explicit
+concrete specialization is checked independently. The 32-word private
+call ABI bounds scalar pushes to at most 28 cells; this is a layout
+ceiling, not a promise that every larger proof workload is admitted.
+
+Run `bash rable/tests/integration/check-pure-bounded-deque.sh` (optional
+absolute driver path). The 41 u8 data-only proof cases exhaust every valid
+small descriptor at capacities 0..4 with independent Python deque
+ordering, check initialized frames and extreme offsets after all four
+updates, and eight further bool and signed/unsigned integer cases
+exercise zero capacity and scalar extrema: 196 verified updates in total.
+Seven
+negative clients require concrete refutations of invalid geometry,
+out-of-active-range optional
+access, false full-overwrite, order and clearing claims. No executable
+or host I/O is required by these tests.

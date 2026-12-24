@@ -123,6 +123,8 @@ jobs:
         run: bash tests/integration/check-shared-subslice-parser.sh target/debug/rable
       - name: Verify bounded pure byte range operations
         run: bash tests/integration/check-pure-byte-ranges.sh target/debug/rable
+      - name: Verify pure generic bounded deque and independent descriptor cases
+        run: bash tests/integration/check-pure-bounded-deque.sh target/debug/rable
       - name: Validate pure exclusive window updates and exact writeback
         run: bash tests/integration/check-exclusive-window-update.sh target/debug/rable
       - name: Verify pure hexadecimal parsing and formatting
