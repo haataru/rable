@@ -1,0 +1,256 @@
+//! Explicit bounded ordinary bulk-read responses for trusted modeled ELF.
+//! No host descriptors, pointers or actual reads are used.
+use crate::{ElfObservation, byte_memory::Memory};
+
+pub const MAX_BULK_BYTES: u64 = 4096;
+const EBADF: u64 = (-9i64) as u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkStdin<'a> {
+    Data(&'a [u8]),
+    Eof,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkResponseKind {
+    Data,
+    Eof,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BulkStreamPolicy<'a> {
+    pub reads: &'a [BulkStdin<'a>],
+    /// The checked canonical byte budget. Each request must be the exact
+    /// remaining byte count; the same bound limits dynamic read requests.
+    pub max_bytes: u64,
+    pub allow_mmap_at_most: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BulkReadObservation {
+    pub response: BulkResponseKind,
+    pub requested: u64,
+    pub actual: u64,
+    pub status: u8,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElfBulkStreamObservation {
+    pub elf: ElfObservation,
+    pub reads: Vec<BulkReadObservation>,
+    pub total: u64,
+}
+
+pub(super) struct Environment<'a> {
+    policy: BulkStreamPolicy<'a>,
+    pub(super) reads: Vec<BulkReadObservation>,
+    pub(super) total: u64,
+    base: Option<u64>,
+}
+
+impl<'a> Environment<'a> {
+    pub(super) fn new(policy: BulkStreamPolicy<'a>) -> Result<Self, String> {
+        if policy.max_bytes > MAX_BULK_BYTES {
+            return Err("bulk stream policy outside bounded profile".into());
+        }
+        Ok(Self {
+            policy,
+            reads: Vec::new(),
+            total: 0,
+            base: None,
+        })
+    }
+
+    pub(super) fn read(
+        &mut self,
+        memory: &mut Memory,
+        fd: u64,
+        addr: u64,
+        requested: u64,
+    ) -> Result<u64, String> {
+        if fd != 0 {
+            return Err("unsupported bulk read descriptor".into());
+        }
+        let n = self.policy.max_bytes;
+        if self.reads.len() as u64 >= n || self.total >= n {
+            return Err("bulk stream read bound exhausted (inconclusive)".into());
+        }
+        if requested == 0 || requested > MAX_BULK_BYTES || n - self.total != requested {
+            return Err(
+                "bulk stream request is not the exact positive remaining byte count".into(),
+            );
+        }
+        let base = memory.bulk_target(addr, self.total, requested, n)?;
+        if self.base.is_some_and(|old| old != base) {
+            return Err("bulk stream owner mapping changed across reads".into());
+        }
+        let response = self
+            .policy
+            .reads
+            .get(self.reads.len())
+            .copied()
+            .ok_or("bulk stream read schedule exhausted (inconclusive)")?;
+        self.reads
+            .try_reserve(1)
+            .map_err(|_| "bulk trace budget exhausted (inconclusive)")?;
+        let (observation, value) = match response {
+            BulkStdin::Data(bytes) => {
+                let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                if actual == 0 || actual > requested {
+                    return Err("malformed bulk data response (inconclusive)".into());
+                }
+                // Validate full requested extent before committing only the
+                // actual positive transferred bytes; leave suffix untouched.
+                let mut observed = Vec::new();
+                observed
+                    .try_reserve_exact(bytes.len())
+                    .map_err(|_| "bulk trace budget exhausted (inconclusive)")?;
+                observed.extend_from_slice(bytes);
+                memory.write_bulk_prefix(addr, requested, bytes)?;
+                (
+                    BulkReadObservation {
+                        response: BulkResponseKind::Data,
+                        requested,
+                        actual,
+                        status: 0,
+                        bytes: observed,
+                    },
+                    actual,
+                )
+            }
+            BulkStdin::Eof => (
+                BulkReadObservation {
+                    response: BulkResponseKind::Eof,
+                    requested,
+                    actual: 0,
+                    status: 1,
+                    bytes: vec![],
+                },
+                0,
+            ),
+            BulkStdin::Error => (
+                BulkReadObservation {
+                    response: BulkResponseKind::Error,
+                    requested,
+                    actual: 0,
+                    status: 2,
+                    bytes: vec![],
+                },
+                EBADF,
+            ),
+        };
+        self.total += observation.actual;
+        self.base = Some(base);
+        self.reads.push(observation);
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(m: &mut Memory, n: u64) -> u64 {
+        m.map([0, n, 3, 0x22, u64::MAX, 0]).unwrap()
+    }
+
+    #[test]
+    fn short_data_writes_only_transferred_prefix_and_terminal_preserves_slack() {
+        let reads = [BulkStdin::Data(&[0, 255]), BulkStdin::Eof];
+        let mut env = Environment::new(BulkStreamPolicy {
+            reads: &reads,
+            max_bytes: 5,
+            allow_mmap_at_most: 5,
+        })
+        .unwrap();
+        let mut m = Memory::new(5).unwrap();
+        let a = map(&mut m, 5);
+        assert!(m.write(a, &[11; 5]));
+        assert_eq!(env.read(&mut m, 0, a, 5).unwrap(), 2);
+        let mut bytes = [0; 5];
+        assert!(m.read(a, &mut bytes));
+        assert_eq!(bytes, [0, 255, 11, 11, 11]);
+        assert_eq!(env.read(&mut m, 0, a + 2, 3).unwrap(), 0);
+        assert!(m.read(a, &mut bytes));
+        assert_eq!(bytes, [0, 255, 11, 11, 11]);
+        assert_eq!(env.total, 2);
+        assert_eq!(env.reads[0].requested, 5);
+        assert_eq!(env.reads[0].bytes, &[0, 255]);
+        assert_eq!(env.reads[1].requested, 3);
+        assert_eq!(env.reads[1].actual, 0);
+        assert_eq!(env.reads[1].status, 1);
+    }
+
+    #[test]
+    fn malformed_data_wrong_offset_descriptor_or_mapping_do_not_consume_response() {
+        let reads = [BulkStdin::Data(&[1, 2]), BulkStdin::Data(&[3, 4, 5, 6])];
+        let mut env = Environment::new(BulkStreamPolicy {
+            reads: &reads,
+            max_bytes: 5,
+            allow_mmap_at_most: 5,
+        })
+        .unwrap();
+        let mut m = Memory::new(5).unwrap();
+        let a = map(&mut m, 5);
+        let other = map(&mut m, 5);
+        m.static_segment(0x1000, &[99; 5], 5).unwrap();
+        for (fd, addr, count) in [
+            (1, a, 5),
+            (0, a + 1, 5),
+            (0, a, 4),
+            (0, 0x1000, 5),
+            (0, a, 0),
+        ] {
+            assert!(env.read(&mut m, fd, addr, count).is_err());
+            assert!(env.reads.is_empty());
+            assert_eq!(env.total, 0);
+        }
+        assert_eq!(env.read(&mut m, 0, a, 5).unwrap(), 2);
+        assert!(
+            env.read(&mut m, 0, other + 2, 3)
+                .unwrap_err()
+                .contains("mapping changed")
+        );
+        assert!(
+            env.read(&mut m, 0, a + 2, 3)
+                .unwrap_err()
+                .contains("malformed bulk data")
+        );
+        assert_eq!(env.reads.len(), 1);
+        assert_eq!(env.total, 2);
+        let mut bytes = [0; 5];
+        assert!(m.read(a, &mut bytes));
+        assert_eq!(bytes, [1, 2, 0, 0, 0]);
+        assert!(m.read(other, &mut bytes));
+        assert_eq!(bytes, [0; 5]);
+    }
+
+    #[test]
+    fn maximum_positive_request_and_single_byte_transfer_count() {
+        let reads = vec![BulkStdin::Data(&[42]); 4096];
+        let mut env = Environment::new(BulkStreamPolicy {
+            reads: &reads,
+            max_bytes: 4096,
+            allow_mmap_at_most: 4096,
+        })
+        .unwrap();
+        let mut m = Memory::new(4096).unwrap();
+        let a = map(&mut m, 4096);
+        for offset in 0..4096 {
+            assert_eq!(env.read(&mut m, 0, a + offset, 4096 - offset).unwrap(), 1);
+        }
+        assert_eq!(env.total, 4096);
+        assert_eq!(env.reads.len(), 4096);
+        assert!(
+            env.read(&mut m, 0, a + 4096, 1)
+                .unwrap_err()
+                .contains("bound exhausted")
+        );
+        let mut bytes = vec![0; 4096];
+        assert!(m.read(a, &mut bytes));
+        assert_eq!(bytes, vec![42; 4096]);
+    }
+}

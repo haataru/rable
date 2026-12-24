@@ -4,7 +4,12 @@
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
+mod bulk_stdio;
 mod byte_memory;
+pub use bulk_stdio::{
+    BulkReadObservation, BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
+    MAX_BULK_BYTES,
+};
 mod byte_stdio;
 pub use byte_stdio::{
     ElfStdioObservation, ElfStreamObservation, MAX_STREAM_READS, Stdin, StdioPolicy, Stdout,
@@ -191,6 +196,7 @@ struct Cpu<'a> {
     memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
+    bulk: Option<bulk_stdio::Environment<'a>>,
     xmm: [Option<[u8; 16]>; 16],
     flags: Flags,
     ip: u64,
@@ -776,6 +782,19 @@ impl Cpu<'_> {
                     return err("unsupported Linux syscall");
                 }
                 let value = match number {
+                    0 if self.bulk.is_some() => {
+                        let (fd, addr, requested) =
+                            (self.reg(R::RDI)?, self.reg(R::RSI)?, self.reg(R::RDX)?);
+                        self.bulk.as_mut().unwrap().read(
+                            self.memory.as_mut().unwrap(),
+                            fd,
+                            addr,
+                            requested,
+                        )?
+                    }
+                    1 if self.bulk.is_some() => {
+                        return err("stdout unsupported in bulk stream profile");
+                    }
                     0 | 1 if self.stdio.is_some() || self.stream.is_some() => {
                         if number == 1 && self.stream.is_some() {
                             return err("stdout unsupported in stream loop profile");
@@ -855,7 +874,7 @@ impl Cpu<'_> {
 /// Decode and execute actual file-backed ELF instructions, without invoking
 /// the host kernel. This is a bounded concrete experiment for one initial state.
 pub fn model_linux_elf(bytes: &[u8], fuel: u64) -> Result<ElfObservation, String> {
-    model(bytes, fuel, None, None, None).map(|(elf, _, _)| elf)
+    model(bytes, fuel, None, None, None, None).map(|(elf, _, _, _)| elf)
 }
 
 /// Opt-in interpreter for ordinary single-threaded byte-buffer runtime
@@ -876,8 +895,9 @@ pub fn model_linux_byte_buffer_elf(
         Some(byte_memory::Memory::new(allow_mmap_at_most)?),
         None,
         None,
+        None,
     )
-    .map(|(elf, _, _)| elf)
+    .map(|(elf, _, _, _)| elf)
 }
 
 /// Opt-in one-byte stdio model, with the same finite ELF/fuel bounds as the
@@ -891,13 +911,14 @@ pub fn model_linux_stdio_elf(
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("stdio model budget exceeded (inconclusive)");
     }
-    let (elf, environment, _) = model(
+    let (elf, environment, _, _) = model(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(
             policy.allow_mmap_at_most.unwrap_or(0),
         )?),
         Some(byte_stdio::Environment::new(policy)),
+        None,
         None,
     )?;
     let environment = environment.ok_or("missing stdio observation")?;
@@ -920,17 +941,46 @@ pub fn model_linux_stream_elf(
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("stream model budget exceeded (inconclusive)");
     }
-    let (elf, _, stream) = model(
+    let (elf, _, stream, _) = model(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
         None,
         Some(byte_stdio::StreamEnvironment::new(policy)?),
+        None,
     )?;
     let stream = stream.ok_or("missing stream observation")?;
     Ok(ElfStreamObservation {
         elf,
         reads: stream.reads,
+    })
+}
+
+/// Opt-in finite variable-length bulk-read observation. Only exact remaining
+/// positive reads into the one original exact-size mapped owner are
+/// supported. A short transfer modifies only transferred bytes, and EOF or
+/// error leaves the mapped bytes unchanged. No host reads or writes occur.
+pub fn model_linux_bulk_stream_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: BulkStreamPolicy<'_>,
+) -> Result<ElfBulkStreamObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("bulk stream model budget exceeded (inconclusive)");
+    }
+    let (elf, _, _, bulk) = model(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        None,
+        Some(bulk_stdio::Environment::new(policy)?),
+    )?;
+    let bulk = bulk.ok_or("missing bulk stream observation")?;
+    Ok(ElfBulkStreamObservation {
+        elf,
+        reads: bulk.reads,
+        total: bulk.total,
     })
 }
 
@@ -946,6 +996,7 @@ type ModelRun<'a> = (
     ElfObservation,
     Option<byte_stdio::Environment>,
     Option<byte_stdio::StreamEnvironment<'a>>,
+    Option<bulk_stdio::Environment<'a>>,
 );
 
 fn model<'a>(
@@ -954,6 +1005,7 @@ fn model<'a>(
     mut memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
+    bulk: Option<bulk_stdio::Environment<'a>>,
 ) -> Result<ModelRun<'a>, String> {
     let image = Image::new(bytes, memory.as_mut())?;
     let mut cpu = Cpu {
@@ -962,6 +1014,7 @@ fn model<'a>(
         memory,
         stdio,
         stream,
+        bulk,
         xmm: [None; 16],
         flags: Flags::default(),
         ip: image.entry,
@@ -986,6 +1039,7 @@ fn model<'a>(
                 },
                 cpu.stdio,
                 cpu.stream,
+                cpu.bulk,
             ));
         }
     }

@@ -191,3 +191,30 @@ host, infer the bound from an arbitrary image, observe its internal buffer
 prefix, or prove that native code preserves that prefix for all possible
 inputs. The compiler's separate symbolic proof and controlled native tests
 remain distinct evidence.
+
+## Experimental bounded bulk stream profile
+
+`model_linux_bulk_stream_elf(bytes, fuel, BulkStreamPolicy { reads, max_bytes,
+allow_mmap_at_most })` observes a separate deterministic variable-length
+read policy, with the canonical byte/request bound at most 4096. Each
+`BulkStdin::Data(&[u8])` contains a positive number of transferred bytes,
+no greater than the actual remaining request; EOF and Error transfer zero.
+No implicit EOF is supplied when the schedule is exhausted.
+
+Only fd0 reads of exactly `max_bytes - total` (positive) are modeled. The
+complete requested extent must be the exact remaining suffix of the same
+live N-byte mapping; stack, static segments, address reuse and mismatched
+size/offset are rejected. Only the transferred Data bytes are written.
+Untransferred suffix, EOF and error leave bytes untouched. Allocation
+policy remains separate; no stdout or arbitrary host descriptors are
+supported. The model never reads a real fd or executes input binaries.
+
+`ElfBulkStreamObservation` reports the full ordinary ELF exit observation,
+exact ordered completed `BulkReadObservation`s (requested, actual, status,
+response kind and transferred bytes), and transferred total. Unknown schedule,
+malformed data, unsupported memory/syscall, request-bound exhaustion or
+fuel exhaustion is an error, never a successful observation. Existing scalar,
+byte-buffer, one-byte I/O and counted-read interfaces are unchanged. This
+profile checks concrete mapped writes, counts and traces under supplied
+responses; it is not an end-to-end equivalence theorem or a general Linux
+read/mapping implementation.

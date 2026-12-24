@@ -926,3 +926,197 @@ fn decoded_stream_policy_rejects_nonprofile_syscalls_and_scratch_addresses() {
             .contains("unsupported Linux syscall")
     );
 }
+
+// A trusted synthetic mapped bulk loop: mmap N, repeatedly read into the
+// exact remaining suffix, break on non-data, release mapping, exit(total).
+fn bulk_loop_elf(n: u8, wrong_offset: bool) -> Vec<u8> {
+    fn branch(c: &mut Vec<u8>, opcode: u8) -> usize {
+        c.extend([opcode, 0]);
+        c.len() - 1
+    }
+    fn patch(c: &mut [u8], at: usize, target: usize) {
+        c[at] = i8::try_from(target as isize - at as isize - 1).unwrap() as u8;
+    }
+    if n == 0 {
+        return elf(&[0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]);
+    }
+    let mut c = vec![
+        0xb8, 9, 0, 0, 0, // SYS_mmap
+        0x31, 0xff, 0xbe, n, 0, 0, 0, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7,
+        0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0x0f, 0x05, 0x48, 0x85, 0xc0,
+    ]; // test rax,rax
+    let denied = branch(&mut c, 0x7e); // jle deny
+    c.extend([0x48, 0x89, 0xc3, 0x45, 0x31, 0xe4]); // rbx=base; r12d=total=0
+    let header = c.len();
+    c.extend([0x41, 0x83, 0xfc, n]); // cmp r12d,N
+    let bound = branch(&mut c, 0x73); // jae done
+    c.extend([
+        0xba, n, 0, 0, 0, 0x44, 0x29, 0xe2, // edx=N-total
+        0x4a, 0x8d, 0x34, 0x23,
+    ]); // lea rsi,[rbx+r12]
+    if wrong_offset {
+        c.extend([0x48, 0xff, 0xc6]);
+    } // deliberately incorrect destination
+    c.extend([0x31, 0xc0, 0x31, 0xff, 0x0f, 0x05, 0x48, 0x85, 0xc0]);
+    let terminal = branch(&mut c, 0x7e); // jle done
+    c.extend([0x49, 0x01, 0xc4]); // add r12,rax
+    let back = branch(&mut c, 0xeb);
+    let done = c.len();
+    c.extend([
+        0x48, 0x89, 0xdf, 0xbe, n, 0, 0, 0, 0xb8, 11, 0, 0, 0, 0x0f, 0x05, // munmap
+        0x4c, 0x89, 0xe7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ]); // exit(total)
+    let deny = c.len();
+    c.extend([0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]);
+    patch(&mut c, denied, deny);
+    patch(&mut c, bound, done);
+    patch(&mut c, terminal, done);
+    patch(&mut c, back, header);
+    elf(&c)
+}
+
+#[test]
+fn decoded_bulk_policy_observes_exact_remaining_sizes_and_variable_transfers() {
+    use rable_x86_model::{
+        BulkReadObservation, BulkResponseKind, BulkStdin, BulkStreamPolicy,
+        model_linux_bulk_stream_elf,
+    };
+    let image = bulk_loop_elf(5, false);
+    let reads = [
+        BulkStdin::Data(&[0, 255]),
+        BulkStdin::Data(&[17]),
+        BulkStdin::Error,
+        BulkStdin::Data(&[99]),
+    ];
+    let obs = model_linux_bulk_stream_elf(
+        &image,
+        1000,
+        BulkStreamPolicy {
+            reads: &reads,
+            max_bytes: 5,
+            allow_mmap_at_most: 5,
+        },
+    )
+    .unwrap();
+    assert_eq!(obs.elf.exit_arg, 3);
+    assert_eq!(obs.total, 3);
+    assert_eq!(
+        obs.reads,
+        [
+            BulkReadObservation {
+                response: BulkResponseKind::Data,
+                requested: 5,
+                actual: 2,
+                status: 0,
+                bytes: vec![0, 255]
+            },
+            BulkReadObservation {
+                response: BulkResponseKind::Data,
+                requested: 3,
+                actual: 1,
+                status: 0,
+                bytes: vec![17]
+            },
+            BulkReadObservation {
+                response: BulkResponseKind::Error,
+                requested: 2,
+                actual: 0,
+                status: 2,
+                bytes: vec![]
+            },
+        ]
+    );
+    let deny = model_linux_bulk_stream_elf(
+        &image,
+        1000,
+        BulkStreamPolicy {
+            reads: &reads,
+            max_bytes: 5,
+            allow_mmap_at_most: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(deny.elf.exit_arg, 0);
+    assert!(deny.reads.is_empty());
+    let zero = model_linux_bulk_stream_elf(
+        &bulk_loop_elf(0, false),
+        100,
+        BulkStreamPolicy {
+            reads: &reads,
+            max_bytes: 0,
+            allow_mmap_at_most: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(zero.elf.exit_arg, 0);
+    assert!(zero.reads.is_empty());
+}
+
+#[test]
+fn decoded_bulk_policy_fails_closed_on_missing_schedule_invalid_range_and_no_writes() {
+    use rable_x86_model::{
+        BulkStdin, BulkStreamPolicy, model_linux_bulk_stream_elf, model_linux_byte_buffer_elf,
+    };
+    let image = bulk_loop_elf(3, false);
+    let reads = [BulkStdin::Data(&[1])];
+    let policy = BulkStreamPolicy {
+        reads: &reads,
+        max_bytes: 3,
+        allow_mmap_at_most: 3,
+    };
+    assert!(
+        model_linux_bulk_stream_elf(&image, 1000, policy)
+            .unwrap_err()
+            .contains("schedule exhausted")
+    );
+    assert!(
+        model_linux_bulk_stream_elf(&bulk_loop_elf(3, true), 1000, policy)
+            .unwrap_err()
+            .contains("exact remaining live mapping")
+    );
+    let wrong_bound = BulkStreamPolicy {
+        max_bytes: 4,
+        ..policy
+    };
+    assert!(
+        model_linux_bulk_stream_elf(&image, 1000, wrong_bound)
+            .unwrap_err()
+            .contains("exact positive remaining")
+    );
+    for malformed in [BulkStdin::Data(&[]), BulkStdin::Data(&[0; 4])] {
+        let reads = [malformed];
+        assert!(
+            model_linux_bulk_stream_elf(
+                &image,
+                1000,
+                BulkStreamPolicy {
+                    reads: &reads,
+                    ..policy
+                }
+            )
+            .unwrap_err()
+            .contains("malformed bulk data")
+        );
+    }
+    let mut trace = stdio_scratch();
+    trace.extend(write_byte());
+    trace.extend(exit_rax());
+    assert!(
+        model_linux_bulk_stream_elf(&elf(&trace), 64, policy)
+            .unwrap_err()
+            .contains("stdout unsupported")
+    );
+    let mut trace = stdio_scratch();
+    trace.extend(read_byte());
+    trace.extend(exit_rax());
+    let policy = BulkStreamPolicy {
+        max_bytes: 1,
+        ..policy
+    };
+    assert!(
+        model_linux_bulk_stream_elf(&elf(&trace), 64, policy)
+            .unwrap_err()
+            .contains("live mapping")
+    );
+    assert!(model_linux_byte_buffer_elf(&image, 1000, 3).is_err()); // old profile does not gain bulk reads
+}

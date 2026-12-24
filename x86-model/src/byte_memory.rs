@@ -91,6 +91,54 @@ impl Memory {
         false
     }
 
+    /// Validate the complete requested suffix of an exact-size, live map.
+    /// A short response does not relax the destination range requirement.
+    /// Static segments, the stack, page-rounded slack and prior mappings
+    /// cannot grant access. Returned addresses are private model integers.
+    pub(super) fn bulk_target(
+        &self,
+        addr: u64,
+        total: u64,
+        requested: u64,
+        limit: u64,
+    ) -> Result<u64, String> {
+        let count = usize::try_from(requested).map_err(|_| "invalid bulk requested range")?;
+        if requested == 0 || limit.checked_sub(total) != Some(requested) {
+            return Err("invalid bulk requested range".into());
+        }
+        self.maps
+            .iter()
+            .find_map(|region| {
+                (region.bytes.len() as u64 == limit
+                    && region
+                        .offset(addr, count)
+                        .is_some_and(|off| off as u64 == total))
+                .then_some(region.addr)
+            })
+            .ok_or_else(|| {
+                "bulk read destination is not the exact remaining live mapping range".into()
+            })
+    }
+
+    pub(super) fn write_bulk_prefix(
+        &mut self,
+        addr: u64,
+        requested: u64,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let count = usize::try_from(requested).map_err(|_| "invalid bulk requested range")?;
+        if count == 0 || bytes.len() > count {
+            return Err("invalid bulk transfer size".into());
+        }
+        for region in &mut self.maps {
+            if let Some(off) = region.offset(addr, count) {
+                region.bytes[off..off + bytes.len()].copy_from_slice(bytes);
+                return Ok(());
+            }
+        }
+        Err("bulk transfer outside live mapped memory".into())
+    }
+
     /// Exact profile: mmap(NULL,len,PROT_READ|PROT_WRITE,
     /// MAP_PRIVATE|MAP_ANONYMOUS,-1,0). Linux rounds up to pages; this stricter
     /// model permits access only to requested bytes (the runtime's extent).
