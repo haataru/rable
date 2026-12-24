@@ -23,6 +23,11 @@ file_exports=$(printf '%s\n%s\n%s\n%s\n' "$base_exports" rable_file_open_readonl
 all_exports=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$file_exports" rable_buffer_read_stdin rable_buffer_write_stdout rable_buffer_append_from rable_buffer_reserve_additional rable_buffer_utf8_valid | sort)
 [[ $(nm -g --defined-only "$tmp/all.o" | awk '{print $NF}' | sort) == "$all_exports" ]]
 
+# Explicitly exercise the raw syscall-reply classifier, including impossible
+# results which a trusted kernel will never produce in a native fixture.
+rustc --edition 2024 --target x86_64-unknown-linux-gnu --test -D warnings --cfg rable_buffer_file "$here/linux-buffer.rs" -o "$tmp/status-test"
+"$tmp/status-test"
+
 names=(normal fd_denied read_error)
 as --64 -o "$tmp/start.o" "$here/linux-buffer-test-start.S"
 for i in "${!names[@]}"; do

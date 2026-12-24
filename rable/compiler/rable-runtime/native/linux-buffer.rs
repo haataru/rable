@@ -552,6 +552,45 @@ mod file_capability {
     const OPEN_BAD_PATH: u64 = 3;
     const OPEN_LIMIT: u64 = 4;
     const BAD_READ_BUFFER: i64 = -12;
+    // Linux x86-64 kernel errors are negative errno values in -4095..=-1.
+    // EBADF contradicts our exclusive ownership of a live readable file
+    // descriptor. It is an invariant failure, not an ordinary host outcome.
+    fn file_read_result(result: i64, requested: u64) -> i64 {
+        if result == -9 || result < -4095 {
+            IO_PROTOCOL
+        } else {
+            transfer_result(result, requested)
+        }
+    }
+
+    fn file_close_result(result: i64) -> i64 {
+        match result {
+            0 => 0,
+            -4095..=-1 if result != -9 => IO_ERROR,
+            _ => IO_PROTOCOL,
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn file_kernel_reply_classification_is_exact() {
+        for errno in -4095..=-1 {
+            let expected = if errno == -9 { IO_PROTOCOL } else { IO_ERROR };
+            assert_eq!(file_read_result(errno, 1), expected);
+            assert_eq!(file_close_result(errno), expected);
+        }
+        for invalid in [i64::MIN, -4096, 2, i64::MAX] {
+            assert_eq!(file_read_result(invalid, 1), IO_PROTOCOL);
+            assert_eq!(file_close_result(invalid), IO_PROTOCOL);
+        }
+        assert_eq!(file_read_result(0, 0), 0);
+        assert_eq!(file_read_result(0, 1), 0);
+        assert_eq!(file_read_result(1, 1), 1);
+        assert_eq!(file_read_result(1, 0), IO_PROTOCOL);
+        assert_eq!(file_close_result(0), 0);
+        assert_eq!(file_close_result(1), IO_PROTOCOL);
+    }
+
 
     // Linux x86-64 openat flags. No create, truncate, write, or arbitrary
     // mode from a source program.
@@ -861,7 +900,7 @@ mod file_capability {
             // Publish the consumed state even when Linux reports an
             // ordinary close error. Never retry a released descriptor.
             slot.token = 0;
-            if fd.close() == 0 { 0 } else { IO_ERROR }
+            file_close_result(fd.close())
         }
     }
 
@@ -888,7 +927,7 @@ mod file_capability {
                     options(nostack),
                 );
             }
-            let actual = transfer_result(result, requested);
+            let actual = file_read_result(result, requested);
             if actual > 0 {
                 self.len = self.len.wrapping_add(actual as u64); // <= capacity
             }

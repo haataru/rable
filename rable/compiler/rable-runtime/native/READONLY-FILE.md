@@ -90,13 +90,17 @@ Negative read results:
 - -10 ordinary host read error, leaving the logical initialized prefix
   unchanged. Physical spare bytes are unobservable and not claimed
   unchanged. No retry.
-- -11 contradicts the Linux count contract; future admitted lowering
+- -11 contradicts the trusted Linux count/errno contract or reports EBADF
+  for the exclusively owned live file; admitted lowering
   must abort on this invariant error rather than interpreting it as an
   ordinary host result.
 
 `rable_file_close(file) -> i64` consumes an ordinary live capability
 exactly once (token becomes stale). It returns 0 success, -10 ordinary
-close error **after consuming the capability**, -2 invalid token.
+close error **after consuming the capability**, -2 invalid token. A raw
+positive result, EBADF on the exclusively owned live fd, or a negative
+result outside Linux's errno range is -11 (protocol violation), not an
+ordinary host error. The slot is retired and admitted lowering traps.
 Linux releases a valid descriptor on close even when reporting an
 ordinary delayed error; retrying risks closing a reused descriptor.
 See [close(2)](https://man7.org/linux/man-pages/man2/close.2.html).
@@ -145,7 +149,10 @@ failure during reopen, and repeated attempts check both temporary
 descriptors have been released. A separate local harness installs a
 test-only seccomp filter that returns EIO for read syscalls, verifying
 ordinary host read-error preservation of the initialized prefix,
-without interfering with the runtime's close operations. No such test
+without interfering with the runtime's close operations. A separate pure
+Rust unit test enumerates the entire Linux errno range and representative
+impossible positive/negative results, checking that a live-file EBADF and
+out-of-contract replies cannot be ordinary read/close outcomes. No such test
 code is part of the capability object.
 
 These concrete native checks do not prove Linux kernel behavior or
