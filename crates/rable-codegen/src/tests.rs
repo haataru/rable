@@ -3169,3 +3169,415 @@ _start:
     )
     .unwrap();
 }
+
+fn shared_array_ty(element: Ty, len: usize) -> Ty {
+    Ty::Ref {
+        mutable: false,
+        inner: Box::new(Ty::Array(Box::new(element), len)),
+    }
+}
+fn shared_borrow(ty: &Ty, owner: usize) -> Expr {
+    expr(
+        ty.clone(),
+        ExprKind::Borrow {
+            mutable: false,
+            local: owner,
+        },
+    )
+}
+fn shared_deref(reference: Expr) -> Expr {
+    let (element, len) = reference.ty.shared_array().unwrap();
+    expr(
+        Ty::Array(Box::new(element.clone()), len),
+        ExprKind::Deref(Box::new(reference)),
+    )
+}
+
+fn direct_shared_program(index: i128) -> Program {
+    let reference = shared_array_ty(Ty::I16, 20);
+    let array = Ty::Array(Box::new(Ty::I16), 20);
+    let mut helper = main_return(expr(
+        Ty::I16,
+        ExprKind::Index(
+            Box::new(shared_deref(local(0, reference.clone()))),
+            Box::new(integer(&Ty::U64, index)),
+        ),
+    ));
+    helper.name = "read".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "r".into(),
+        ty: reference.clone(),
+        mutable: false,
+    }];
+    let mut main = main_return(local(1, Ty::I16));
+    main.locals = vec![decl(array.clone()), decl(Ty::I16)];
+    main.blocks[0].statements = vec![
+        assign(
+            0,
+            expr(
+                array,
+                ExprKind::Array(
+                    (0..20)
+                        .map(|i| integer(&Ty::I16, if i == 19 { -301 } else { i }))
+                        .collect(),
+                ),
+            ),
+        ),
+        Statement::Call {
+            dest: 1,
+            function: "read".into(),
+            args: vec![shared_borrow(&reference, 0)],
+        },
+    ];
+    Program {
+        functions: vec![main, helper],
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_shared_reference_native_load_is_one_word_and_preserves_full_bits() {
+    let p = direct_shared_program(19);
+    assert_eq!(
+        signature_words(&p.functions[1]).unwrap(),
+        1,
+        "20 owned cells still cross shared ABI as one pointer"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    assert_eq!(
+        Command::new(&file).status().unwrap().code(),
+        Some((-301i64) as u8 as i32)
+    );
+
+    let p = direct_shared_program(20);
+    let file = tmp.path().join("bad");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    assert!(
+        Command::new(&file).status().unwrap().code().is_none(),
+        "unchecked malformed index still traps at runtime"
+    );
+}
+
+#[test]
+fn shared_reference_cell_load_retains_backing_guard_unless_exact_proof() {
+    let mut f = direct_shared_program(19).functions.pop().unwrap();
+    fn helper_ir(f: &Function, proved: impl Fn(u32) -> bool) -> String {
+        let mut func = ir::Function::new();
+        func.signature
+            .params
+            .push(ir::AbiParam::new(ir::types::I64));
+        func.signature
+            .returns
+            .push(ir::AbiParam::new(ir::types::I64));
+        let mut ctx = FunctionBuilderContext::new();
+        lower::function(
+            FunctionBuilder::new(&mut func, &mut ctx),
+            f,
+            proved,
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        func.display().to_string()
+    }
+    let text = helper_ir(&f, |_| false);
+    assert_eq!(text.matches("load.i64").count(), 1, "{text}");
+    assert!(text.contains("trapz"), "{text}");
+    let i = integer(&Ty::U64, 19);
+    let bound = |n| {
+        bin(
+            BinOp::And,
+            bin(BinOp::Ge, i.clone(), integer(&Ty::U64, 0), Ty::Bool),
+            bin(BinOp::Lt, i.clone(), integer(&Ty::U64, n), Ty::Bool),
+            Ty::Bool,
+        )
+    };
+    f.blocks[0].statements = vec![chk(7, CheckKind::Bounds, bound(20))];
+    let text = helper_ir(&f, |id| id == 7);
+    assert_eq!(text.matches("load.i64").count(), 1, "{text}");
+    assert!(!text.contains("trapz"), "{text}");
+    f.blocks[0].statements = vec![chk(7, CheckKind::Bounds, bound(21))];
+    assert!(helper_ir(&f, |id| id == 7).contains("trapz"));
+    let mut p = direct_shared_program(19);
+    p.functions[1].blocks[0].statements = vec![chk(7, CheckKind::Bounds, bound(20))];
+    assert!(
+        object_program(&p, |_, _| false).is_err(),
+        "an explicit but unadmitted backing check is never ignored"
+    );
+}
+
+#[test]
+fn direct_malformed_shared_reference_cannot_escape_or_cross_wrong_owner_shape() {
+    let p = direct_shared_program(19);
+    assert!(graph(&p).is_ok());
+    let reference = p.functions[1].locals[0].ty.clone();
+    for invalid in [
+        shared_array_ty(Ty::I16, 257),
+        Ty::Ref {
+            mutable: true,
+            inner: Box::new(Ty::Array(Box::new(Ty::I16), 20)),
+        },
+    ] {
+        assert!(argument_words(&invalid).is_err());
+    }
+    assert!(aggregate_result_words(&reference).is_err());
+    let reference = reference.clone();
+    let mut bad = p.clone();
+    bad.functions[0].locals.push(decl(reference.clone()));
+    assert!(graph(&bad).is_err(), "ordinary ref local");
+    let mut bad = p.clone();
+    bad.functions[0]
+        .locals
+        .push(decl(Ty::Array(Box::new(reference.clone()), 1)));
+    assert!(graph(&bad).is_err(), "nested reference array");
+
+    let mut bad = p.clone();
+    bad.functions[1].locals[0].mutable = true;
+    assert!(graph(&bad).is_err(), "mutable ref parameter binding");
+    let mut bad = p.clone();
+    bad.functions[1].total = false;
+    assert!(graph(&bad).is_err(), "nontotal reference callee");
+    let mut bad = p.clone();
+    if let Statement::Call { args, .. } = &mut bad.functions[0].blocks[0].statements[1] {
+        args[0] = expr(
+            reference.clone(),
+            ExprKind::Borrow {
+                mutable: true,
+                local: 0,
+            },
+        );
+    }
+    assert!(
+        graph(&bad).is_err(),
+        "mutable borrow cannot cross shared ABI"
+    );
+    let mut bad = p.clone();
+    if let Statement::Call { args, .. } = &mut bad.functions[0].blocks[0].statements[1] {
+        args[0] = shared_borrow(&reference, 1);
+    }
+    assert!(graph(&bad).is_err(), "borrowed scalar not owned array");
+    let mut bad = p.clone();
+    bad.functions[0].blocks[0].statements.remove(0);
+    assert!(
+        object_program(&bad, |_, _| false).is_err(),
+        "uninitialized owner"
+    );
+    let mut bad = p.clone();
+    bad.functions[1].blocks[0]
+        .statements
+        .push(Statement::Assign {
+            place: Place::Index {
+                local: 0,
+                index: integer(&Ty::U64, 0),
+            },
+            value: integer(&Ty::I16, 1),
+        });
+    assert!(
+        graph(&bad).is_err(),
+        "cannot store into reference parameter"
+    );
+    let mut bad = p.clone();
+    bad.functions[1].ret = reference.clone();
+    bad.functions[1].blocks[0].terminator = Terminator::Return(local(0, reference.clone()));
+    assert!(graph(&bad).is_err(), "cannot return reference");
+    let mut bad = p.clone();
+    bad.functions[1].blocks[0].terminator =
+        Terminator::Return(cast(&Ty::I16, local(0, reference.clone())));
+    assert!(graph(&bad).is_err(), "cannot cast/expose reference address");
+    let mut bad = p.clone();
+    bad.functions[1].blocks[0].terminator = Terminator::Return(expr(
+        Ty::I16,
+        ExprKind::Index(
+            Box::new(shared_deref(expr(reference, ExprKind::Old(0)))),
+            Box::new(integer(&Ty::U64, 0)),
+        ),
+    ));
+    assert!(
+        graph(&bad).is_err(),
+        "spec-only old reference cannot execute"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_shared_array_calls_forward_alias_and_copy_without_pointer_escape() {
+    let data = (0..20)
+        .map(|i| {
+            if i == 19 {
+                "-301".into()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let large = format!(
+        "
+        #[total] fn read(r:&[i16;20],i:u64)->i16 requires{{i<20}} ensures{{result==(*r)[i]}}
+        {{return (*r)[i];}}
+        #[total] fn relay(r:&[i16;20],i:u64)->i16 requires{{i<20}} ensures{{result==(*r)[i]}}
+        {{return read(r,i);}}
+        fn main()->i16 ensures{{result==-301}} {{
+            let data:[i16;20]=[{data}]; let shared=&data;
+            return relay(shared,19);
+        }}
+    "
+    );
+    let high = (0..20)
+        .map(|i| {
+            if i == 19 {
+                u64::MAX.to_string()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let alias = format!(
+        "
+        #[total] fn pair(a:&[u64;20], b:&[u64;20])->[u64;2]
+          ensures{{result[0]==(*a)[19] && result[1]==(*b)[0]}}
+        {{return [(*a)[19],(*b)[0]];}}
+        fn main()->u64 ensures{{result==18446744073709551615}} {{
+            let data:[u64;20]=[{high}]; let shared=&data;
+            let out:[u64;2]=pair(shared,&data); return out[0];
+        }}
+    "
+    );
+    let copy = "
+        #[total] fn copy(r:&[i16;3])->[i16;3]
+          ensures{result[0]==old(*r)[0] && result[1]==old(*r)[1] && result[2]==old(*r)[2]}
+        {let a:[i16;3]=*r; return a;}
+        fn main()->i16 ensures{result==-301} {
+            let data:[i16;3]=[-301,2,3];
+            let out:[i16;3]=copy(&data);
+            return out[0];
+        }
+    "
+    .to_owned();
+    let empty = "
+        #[total] fn length(r:&[i64;0])->u64 ensures{result==0} {return (*r).len();}
+        fn main()->u64 ensures{result==0} {let data:[i64;0]=[]; return length(&data);}
+    "
+    .to_owned();
+    for (source, want) in [
+        (large, (-301i64) as u64),
+        (alias, u64::MAX),
+        (copy, (-301i64) as u64),
+        (empty, 0),
+    ] {
+        let ast = rable_syntax::parse(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let p = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let report = rable_logic::verify(&p);
+        let sealed = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main");
+        emit_elf(&sealed, &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(model.exit_arg, want);
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&file).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn shared_reference_freestanding_entry_remains_closed_and_internal() {
+    let source = "
+        #[total] fn read(a:&[i64;3])->i64 ensures{result==(*a)[1]} {return (*a)[1];}
+        #[verified] #[total] fn selected()->i64 ensures{result==-301}
+        {let a:[i64;3]=[1,-301,3];return read(&a);}
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("entry.o");
+    emit_freestanding_object(&sealed, "selected", &output).unwrap();
+    freestanding::validate(&fs::read(&output).unwrap()).unwrap();
+    let exports = Command::new("nm")
+        .args(["-g", "--defined-only"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(exports.status.success());
+    assert_eq!(String::from_utf8_lossy(&exports.stdout).lines().count(), 1);
+    let imports = Command::new("nm").arg("-u").arg(&output).output().unwrap();
+    assert!(imports.status.success() && imports.stdout.is_empty());
+
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn shared_reference_out_of_bounds_is_refuted_and_never_admitted() {
+    let source = "
+        #[total] fn bad(a:&[i64;3],i:u64)->i64 requires{i==3} {return (*a)[i];}
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    assert!(report.verified.is_none());
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.verdict == rable_logic::Verdict::Refuted),
+        "{:?}",
+        report.findings
+    );
+}

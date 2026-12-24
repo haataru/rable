@@ -136,6 +136,19 @@ backing-array bound. Only an exact admitted backing-array bound can remove
 its guard; an unrelated relative bound cannot. The partial logical
 `SliceIndex` expression is shape-checked but never executable natively.
 
+Immutable shared whole-array parameters (fixed scalar arrays of 0–256
+elements) are the sole source-level reference shape admitted across internal
+helpers. A private argument occupies one canonical pointer word obtained only
+from an initialized compiler-owned stack slot or a forwarded shared
+parameter. The dedicated pointer location cannot be read as a scalar,
+assigned, returned or written through. Direct indexing of a dereferenced
+parameter computes a checked index offset and loads **one cell**, not the
+whole array; explicit by-value copies load the cells, while length reads the
+static shape without copying. The native graph validates reference types,
+operand use and no escape even in dead MIR. External entries still have no
+parameters. Reference liveness, source loan rules and proof admission are
+independently required; this is not a universal hardware memory proof.
+
 Cranelift, the assembler, linker and the Linux process ABI are trusted.
 Cranelift's IR verifier is a structural check, not a semantic equivalence
 proof. A test running one executable only establishes its observed result.
