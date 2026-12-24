@@ -5,8 +5,8 @@ allocation failure handling and release. It verifies all modeled ordinary
 allocation outcomes: 42 on successful reservation and push, 0 on denial.
 The static executable links a private no_std Rust runtime, not Rust std or C
 application glue. Current profile: one local `Vec<u8>`, acyclic closed main,
-explicit typed bindings and mandatory drop. It is not general dynamic Vec,
-loops, arbitrary runtime input, I/O or general heap verification.
+explicit typed bindings and mandatory drop. Literal `u64` ranges up to 32 iterations can be expanded exactly into the same acyclic CFG. It is not general dynamic Vec,
+unbounded loops, arbitrary runtime input or general heap verification. The separate [one-byte stream example](../stdio-byte/) exercises the restricted standard I/O profile.
 
 From `rable/`:
 
