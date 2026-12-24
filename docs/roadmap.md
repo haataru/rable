@@ -49,3 +49,5 @@ These are staged requirements, not implemented capabilities of the current Linux
 ## Final MVP hardening
 
 After the functional MVP stabilizes, switch to the [dedicated hardening gate](mvp-hardening-plan.md): six parallel critical-subsystem workstreams, bounded chaos and seeded generated tests, exact regressions, independent review and fresh integration CI before release. Ordinary modules retain the standard suite.
+
+The functional threshold is explicit in the [MVP acceptance gate](mvp-acceptance.md). The hardening gate follows it rather than substituting for it.
