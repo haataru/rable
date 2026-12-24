@@ -214,11 +214,18 @@ impl<'s> Parser<'s, '_> {
             span: self.span(start),
         })
     }
-    fn variant_path(&mut self) -> P<(String, String)> {
+    fn variant_path(&mut self) -> P<(String, Vec<Type>, String)> {
         let enum_name = self.ident()?;
         self.need("::")?;
+        let type_args = if self.at("<") {
+            let args = self.type_arguments()?;
+            self.need("::")?;
+            args
+        } else {
+            vec![]
+        };
         let variant = self.ident()?;
-        Ok((enum_name, variant))
+        Ok((enum_name, type_args, variant))
     }
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> P<T>) -> P<T> {
         if self.depth >= MAX_NESTING {
@@ -481,7 +488,7 @@ impl<'s> Parser<'s, '_> {
                 p.need("{")?;
                 let arms = p.list("}", |p| {
                     let start = p.start();
-                    let (enum_name, variant) = p.variant_path()?;
+                    let (enum_name, type_args, variant) = p.variant_path()?;
                     let bindings = if p.eat("(") {
                         if p.at(")") {
                             return Err(p.err(
@@ -503,6 +510,7 @@ impl<'s> Parser<'s, '_> {
                     let body = p.block()?;
                     Ok(MatchArm {
                         enum_name,
+                        type_args,
                         variant,
                         bindings,
                         body,
@@ -686,18 +694,19 @@ impl<'s> Parser<'s, '_> {
             self.need("(")?;
             let value = Box::new(self.expr()?);
             self.need(",")?;
-            let (enum_name, variant) = self.variant_path()?;
+            let (enum_name, type_args, variant) = self.variant_path()?;
             self.need(")")?;
             ExprKind::IsVariant {
                 value,
                 enum_name,
+                type_args,
                 variant,
             }
         } else if self.eat("payload") {
             self.need("(")?;
             let value = Box::new(self.expr()?);
             self.need(",")?;
-            let (enum_name, variant) = self.variant_path()?;
+            let (enum_name, type_args, variant) = self.variant_path()?;
             self.need(",")?;
             let token = self.peek();
             if token.kind != Kind::Int {
@@ -712,6 +721,7 @@ impl<'s> Parser<'s, '_> {
             ExprKind::Payload {
                 value,
                 enum_name,
+                type_args,
                 variant,
                 index,
             }
@@ -777,12 +787,36 @@ impl<'s> Parser<'s, '_> {
             }
             if let Some(type_args) = type_args {
                 let name = components.remove(0);
-                self.need("(")?;
-                let args = self.list(")", Self::expr)?;
-                ExprKind::GenericCall {
-                    name,
-                    type_args,
-                    args,
+                if self.eat("::") {
+                    let variant = self.ident()?;
+                    if self.eat("(") {
+                        if self.at(")") {
+                            return Err(
+                                self.err("empty enum payload; omit parentheses for a unit variant")
+                            );
+                        }
+                        let args = self.list(")", Self::expr)?;
+                        ExprKind::EnumConstruct {
+                            name,
+                            type_args,
+                            variant,
+                            args,
+                        }
+                    } else {
+                        ExprKind::EnumVariant {
+                            name,
+                            type_args,
+                            variant,
+                        }
+                    }
+                } else {
+                    self.need("(")?;
+                    let args = self.list(")", Self::expr)?;
+                    ExprKind::GenericCall {
+                        name,
+                        type_args,
+                        args,
+                    }
                 }
             } else if self.eat("(") {
                 ExprKind::Call(components.join("::"), self.list(")", Self::expr)?)
@@ -793,7 +827,11 @@ impl<'s> Parser<'s, '_> {
                 let name = components
                     .pop()
                     .ok_or_else(|| self.err("expected enum name"))?;
-                ExprKind::EnumVariant { name, variant }
+                ExprKind::EnumVariant {
+                    name,
+                    type_args: vec![],
+                    variant,
+                }
             } else if components.len() == 1 {
                 ExprKind::Var(components.remove(0))
             } else {

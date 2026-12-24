@@ -1000,7 +1000,7 @@ fn enum_variant_and_match_arms_preserve_names_order_and_exact_spans() {
         panic!()
     };
     assert!(
-        matches!(&variant.kind,ExprKind::EnumVariant{name,variant} if name=="State" && variant=="Ready")
+        matches!(&variant.kind,ExprKind::EnumVariant{name,type_args,variant} if type_args.is_empty() && name=="State" && variant=="Ready")
     );
     assert_eq!(
         &source[variant.span.start..variant.span.end],
@@ -1020,13 +1020,13 @@ fn variant_expressions_coexist_with_qualified_calls_and_contracts() {
     };
     assert!(matches!(&left.kind,ExprKind::Var(name) if name=="m"));
     assert!(
-        matches!(&right.kind,ExprKind::EnumVariant{name,variant} if name=="Mode" && variant=="Off")
+        matches!(&right.kind,ExprKind::EnumVariant{name,type_args,variant} if type_args.is_empty() && name=="Mode" && variant=="Off")
     );
     let ExprKind::Binary(BinOp::And, left, right) = &f.ensures[0].kind else {
         panic!()
     };
     assert!(
-        matches!(&left.kind,ExprKind::Binary(BinOp::Eq,_,v) if matches!(&v.kind,ExprKind::EnumVariant{name,variant} if name=="Mode" && variant=="On"))
+        matches!(&left.kind,ExprKind::Binary(BinOp::Eq,_,v) if matches!(&v.kind,ExprKind::EnumVariant{name,type_args,variant} if type_args.is_empty() && name=="Mode" && variant=="On"))
     );
     assert!(
         matches!(&right.kind,ExprKind::Binary(BinOp::Ne,old,_) if matches!(&old.kind,ExprKind::Old(_)))
@@ -1054,7 +1054,7 @@ fn match_scrutinee_braces_and_nested_match_statements() {
         panic!()
     };
     assert!(
-        matches!(&scrutinee.kind,ExprKind::EnumVariant{name,variant} if name=="State" && variant=="Ready")
+        matches!(&scrutinee.kind,ExprKind::EnumVariant{name,type_args,variant} if type_args.is_empty() && name=="State" && variant=="Ready")
     );
     assert_eq!(nested.len(), 1);
     assert!(matches!(arms[1].body[0].kind, StmtKind::If { .. }));
@@ -1143,7 +1143,7 @@ fn match_keyword_is_reserved_but_prefixes_remain_ordinary() {
     assert_eq!(p.enums[0].name, "matcher");
     assert_eq!(p.functions[0].name, "match_fn");
     assert!(
-        matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::EnumVariant{name,variant},..})) if name=="matcher" && variant=="match_ready")
+        matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::EnumVariant{name,type_args,variant},..})) if type_args.is_empty() && name=="matcher" && variant=="match_ready")
     );
 }
 
@@ -1213,12 +1213,14 @@ fn variant_predicate_and_payload_contract_access_have_distinct_ast_and_spans() {
     let ExprKind::IsVariant {
         value,
         enum_name,
+        type_args,
         variant,
     } = &left.kind
     else {
         panic!()
     };
     assert_eq!(value.kind, ExprKind::Result);
+    assert!(type_args.is_empty());
     assert_eq!(enum_name, "Maybe");
     assert_eq!(variant, "Some");
     assert_eq!(
@@ -1231,6 +1233,7 @@ fn variant_predicate_and_payload_contract_access_have_distinct_ast_and_spans() {
     let ExprKind::Payload {
         value,
         enum_name,
+        type_args,
         variant,
         index,
     } = &left.kind
@@ -1238,6 +1241,7 @@ fn variant_predicate_and_payload_contract_access_have_distinct_ast_and_spans() {
         panic!()
     };
     assert_eq!(value.kind, ExprKind::Result);
+    assert!(type_args.is_empty());
     assert_eq!(enum_name, "Maybe");
     assert_eq!(variant, "Some");
     assert_eq!(*index, 0);
@@ -1265,11 +1269,13 @@ fn payload_access_and_predicate_nesting_precedence_and_exact_integer_index() {
     let ExprKind::IsVariant {
         value,
         enum_name,
+        type_args,
         variant,
     } = tag.kind
     else {
         panic!()
     };
+    assert!(type_args.is_empty());
     assert_eq!(enum_name, "Maybe");
     assert_eq!(variant, "None");
     let ExprKind::Call(n, args) = value.kind else {
@@ -1711,7 +1717,7 @@ fn generic_call_atom_composes_with_postfix_precedence_and_existing_paths() {
     assert!(matches!(ret("pkg::helper(1)").kind,ExprKind::Call(name,_) if name=="pkg::helper"));
     assert!(matches!(ret("Enum::Some(1)").kind,ExprKind::Call(name,_) if name=="Enum::Some"));
     assert!(
-        matches!(ret("Enum::None").kind,ExprKind::EnumVariant{name,variant} if name=="Enum" && variant=="None")
+        matches!(ret("Enum::None").kind,ExprKind::EnumVariant{name,type_args,variant} if type_args.is_empty() && name=="Enum" && variant=="None")
     );
     assert!(matches!(ret("identity(1)").kind,ExprKind::Call(name,_) if name=="identity"));
     assert!(
@@ -1759,7 +1765,7 @@ fn malformed_generic_calls_fail_at_the_offending_token() {
         ("f::<i8(0)", "(", "expected `,`"),
         ("f::<i8>> (0)", ">", "expected `(`"),
         ("f::<i8>0", "0", "expected `(`"),
-        ("f::<i8>::g(0)", "::", "expected `(`"),
+        ("f::<i8>::(0)", "(", "expected an identifier"),
         (
             "pkg::f::<i8>(0)",
             "<",
