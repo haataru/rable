@@ -56,3 +56,4 @@ jobs:
           bash formal/lean/check-exclusive-ref-effects.sh
           bash formal/lean/check-shared-slice-refs.sh
           bash formal/lean/check-source-modules.sh
+          bash formal/lean/check-generic-sums.sh
