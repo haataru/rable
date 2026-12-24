@@ -126,6 +126,15 @@ sums and unsupported whole-record operators. A nested field projection
 follows exact declaration indices, loading only its requested flattened
 subtree from a matching initialized stack slot. The whole value still
 uses a deep snapshot; no C layout or source-visible pointer is introduced.
+Typed field assignment is restricted to a previously initialized mutable
+owned non-parameter record local. The path consists only of checked static
+declaration indices, with exact terminal scalar or subrecord type. Native
+lowering snapshots every RHS word before writing the selected slot interval;
+no other flattened cell is written, including when source and destination
+are fields of the same owner. The owner remains initialized and all prior
+proof facts are discarded after the mutation. Field paths never create
+references, cannot index through arrays, and cannot expose host addresses.
+
 MIR materializes source initializer evaluations before arranging field cells
 in declaration order. The backend rejects unsupported nested aggregates, executable
 references and unlowered operators, and caps aggregate slots (including result scratch slots) at 256 KiB combined. Native checked

@@ -121,6 +121,40 @@ fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
     Ok((item.offset, item.words, field))
 }
 
+/// Validate an owned write place independently of reachability and proof
+/// admission; the layout helper confers no ownership or mutation permission.
+fn record_field_place(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    value_ty: &Ty,
+) -> Result<(usize, usize), String> {
+    let owner = f
+        .locals
+        .get(local)
+        .ok_or("invalid native record field owner")?;
+    if !owner.mutable || f.params.contains(&local) {
+        return Err("native record field write requires mutable owned non-parameter local".into());
+    }
+    let (offset, terminal) = owner
+        .ty
+        .record_field_path(path)
+        .ok_or("invalid native record field path")?;
+    if terminal != value_ty {
+        return Err("native record field write exact nominal/type mismatch".into());
+    }
+    let width = if field_scalar(terminal) {
+        1
+    } else {
+        record_words(terminal)?
+    };
+    let root = record_words(&owner.ty)?;
+    if offset.checked_add(width).is_none_or(|end| end > root) {
+        return Err("native record field write outside root layout".into());
+    }
+    Ok((offset, width))
+}
+
 fn enum_variants(ty: &Ty) -> Result<&[String], String> {
     let Ty::Enum { name, variants } = ty else {
         return Err("native enum type expected".into());
@@ -349,6 +383,9 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                             {
                                 return Err("native record assignment nominal mismatch".into());
                             }
+                        }
+                        if let Place::Field { local, path } = place {
+                            record_field_place(f, *local, path, &value.ty)?;
                         }
                         if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place
                         {
@@ -613,7 +650,8 @@ fn graph_for_entry(
         for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
             let dest = match stmt {
                 Statement::Assign {
-                    place: Place::Local(n) | Place::Index { local: n, .. },
+                    place:
+                        Place::Local(n) | Place::Index { local: n, .. } | Place::Field { local: n, .. },
                     ..
                 }
                 | Statement::Call { dest: n, .. } => Some(n),

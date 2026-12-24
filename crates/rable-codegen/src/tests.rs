@@ -5165,3 +5165,275 @@ fn verified_nested_constructor_captures_earlier_value_before_mutating_argument()
     )
     .unwrap();
 }
+
+fn field_assign(local: usize, path: Vec<usize>, value: Expr) -> Statement {
+    Statement::Assign {
+        place: Place::Field { local, path },
+        value,
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_owned_record_field_updates_preserve_other_slots_and_prior_copies() {
+    let pair = record_ty("FieldPair", &[("small", Ty::I16), ("high", Ty::U64)]);
+    let root = record_ty(
+        "FieldRoot",
+        &[
+            ("first", pair.clone()),
+            ("ready", Ty::Bool),
+            ("second", pair.clone()),
+        ],
+    );
+    let initial = record(
+        &root,
+        vec![
+            record(&pair, vec![integer(&Ty::I16, -301), integer(&Ty::U64, 11)]),
+            pred(true),
+            record(
+                &pair,
+                vec![
+                    integer(&Ty::I16, -1001),
+                    integer(&Ty::U64, u64::MAX as i128),
+                ],
+            ),
+        ],
+    );
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(root.clone()), decl(root.clone())];
+    f.blocks[0].statements = vec![
+        assign(0, initial),
+        assign(1, local(0, root.clone())),
+        field_assign(0, vec![0], field(&pair, local(0, root.clone()), 2)),
+        field_assign(0, vec![2, 1], integer(&Ty::U64, 9)),
+        field_assign(0, vec![0, 0], integer(&Ty::I16, -1701)),
+    ];
+    let root_local = || local(0, root.clone());
+    let saved = || local(1, root.clone());
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, e, want) in [
+        (
+            "updated_subrecord",
+            field(&Ty::U64, field(&pair, root_local(), 0), 1),
+            u64::MAX,
+        ),
+        (
+            "updated_leaf",
+            field(&Ty::I16, field(&pair, root_local(), 0), 0),
+            (-1701i64) as u64,
+        ),
+        (
+            "other_leaf",
+            field(&Ty::I16, field(&pair, root_local(), 2), 0),
+            (-1001i64) as u64,
+        ),
+        (
+            "updated_other",
+            field(&Ty::U64, field(&pair, root_local(), 2), 1),
+            9,
+        ),
+        ("frame", field(&Ty::Bool, root_local(), 1), 1),
+        (
+            "old_small",
+            field(&Ty::I16, field(&pair, saved(), 0), 0),
+            (-301i64) as u64,
+        ),
+        ("old_high", field(&Ty::U64, field(&pair, saved(), 0), 1), 11),
+        (
+            "old_other",
+            field(&Ty::U64, field(&pair, saved(), 2), 1),
+            u64::MAX,
+        ),
+    ] {
+        f.ret = e.ty.clone();
+        f.blocks[0].terminator = Terminator::Return(e);
+        let file = tmp.path().join(name);
+        link(&object(&f, |_| false).unwrap(), &file).unwrap();
+        assert_eq!(
+            rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000)
+                .unwrap()
+                .exit_arg,
+            want,
+            "{name}"
+        );
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn owned_record_subrecord_rhs_loads_all_words_before_any_store() {
+    let pair = record_ty("Pair", &[("x", Ty::I64), ("y", Ty::I64)]);
+    let twin = record_ty("Twin", &[("left", pair.clone()), ("right", pair.clone())]);
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(twin.clone())];
+    f.blocks[0].statements = vec![
+        assign(
+            0,
+            record(
+                &twin,
+                vec![
+                    record(&pair, vec![num(1), num(2)]),
+                    record(&pair, vec![num(3), num(4)]),
+                ],
+            ),
+        ),
+        field_assign(0, vec![0], field(&pair, local(0, twin), 1)),
+    ];
+    let text = ir(&f, |_| false).unwrap();
+    let first = text.find("stack_load.i64").unwrap();
+    let tail = &text[first..];
+    let last_load = tail.rfind("stack_load.i64").unwrap();
+    let first_store = tail.find("stack_store").unwrap();
+    assert_eq!(tail.matches("stack_load.i64").count(), 2, "{text}");
+    assert_eq!(tail.matches("stack_store").count(), 2, "{text}");
+    assert!(last_load < first_store, "{text}");
+}
+
+#[test]
+fn native_owned_record_place_rejects_malformed_dead_paths_and_uninitialized_owner() {
+    let pair = record_ty("Pair", &[("x", Ty::I64), ("y", Ty::I64)]);
+    let twin = record_ty("Twin", &[("left", pair.clone()), ("right", pair.clone())]);
+    let other = record_ty("OtherPair", &[("x", Ty::I64), ("y", Ty::I64)]);
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(twin.clone())];
+    f.blocks[0].statements = vec![assign(
+        0,
+        record(
+            &twin,
+            vec![
+                record(&pair, vec![num(1), num(2)]),
+                record(&pair, vec![num(3), num(4)]),
+            ],
+        ),
+    )];
+    for stmt in [
+        field_assign(0, vec![], num(1)),
+        field_assign(0, vec![2], num(1)),
+        field_assign(0, vec![0, 0, 0], num(1)),
+        field_assign(0, vec![0, 0], integer(&Ty::U64, 1)),
+        field_assign(0, vec![0], record(&other, vec![num(3), num(4)])),
+        field_assign(1, vec![0], num(1)),
+    ] {
+        let mut bad = f.clone();
+        bad.blocks.push(bb(vec![stmt], Terminator::Return(num(0))));
+        assert!(
+            graph(&Program {
+                functions: vec![bad]
+            })
+            .is_err(),
+            "dead malformed field place"
+        );
+    }
+    let mut bad = f.clone();
+    bad.locals[0].mutable = false;
+    bad.blocks.push(bb(
+        vec![field_assign(0, vec![0, 0], num(9))],
+        Terminator::Return(num(0)),
+    ));
+    assert!(
+        graph(&Program {
+            functions: vec![bad]
+        })
+        .is_err(),
+        "immutable owner"
+    );
+    let mut bad = f.clone();
+    bad.name = "helper".into();
+    bad.total = true;
+    bad.params = vec![0];
+    bad.blocks[0].statements = vec![field_assign(0, vec![0, 0], num(9))];
+    assert!(
+        record_field_place(&bad, 0, &[0, 0], &Ty::I64).is_err(),
+        "parameter owner"
+    );
+    let mut bad = f;
+    bad.blocks[0].statements = vec![field_assign(0, vec![0, 0], num(9))];
+    assert!(
+        object(&bad, |_| false)
+            .unwrap_err()
+            .contains("initialization")
+    );
+}
+
+#[test]
+fn native_owned_record_place_write_invalidates_prior_index_bound_fact() {
+    let index = record_ty("Idx", &[("i", Ty::U64)]);
+    let mut f = main_return(num(0));
+    let arr = Ty::Array(Box::new(Ty::I64), 2);
+    f.locals = vec![decl(index.clone()), decl(arr.clone())];
+    let expr_index = field(&Ty::U64, local(0, index.clone()), 0);
+    let bounds = bin(
+        BinOp::And,
+        bin(
+            BinOp::Ge,
+            expr_index.clone(),
+            integer(&Ty::U64, 0),
+            Ty::Bool,
+        ),
+        bin(
+            BinOp::Lt,
+            expr_index.clone(),
+            integer(&Ty::U64, 2),
+            Ty::Bool,
+        ),
+        Ty::Bool,
+    );
+    f.blocks[0].statements = vec![
+        assign(0, record(&index, vec![integer(&Ty::U64, 0)])),
+        assign(1, expr(arr.clone(), ExprKind::Array(vec![num(1), num(2)]))),
+        chk(1, CheckKind::Bounds, bounds),
+        field_assign(0, vec![0], integer(&Ty::U64, 2)),
+    ];
+    f.blocks[0].terminator = Terminator::Return(expr(
+        Ty::I64,
+        ExprKind::Index(Box::new(local(1, arr)), Box::new(expr_index)),
+    ));
+    let text = ir(&f, |id| id == 1).unwrap();
+    assert!(
+        text.contains("trapz"),
+        "old bound cannot authorize newly changed field: {text}"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_owned_record_field_effectful_rhs_and_nested_snapshot_native_full_result() {
+    let source = "
+      struct Inner{x:i64,high:u64}
+      struct State{head:Inner,ready:bool,tail:i64}
+      #[total] fn update(a:&mut [i64;1])->Inner
+        ensures{(*a)[0]==7 && result.x==old(*a)[0] && result.high==18446744073709551615}
+      {let before:i64=(*a)[0];(*a)[0]=7;return new Inner{x:before,high:18446744073709551615};}
+      fn main()->u64 ensures{result==18446744073709551615} {
+        let mut a:[i64;1]=[-301];
+        let mut state:State=new State{head:new Inner{x:-1001,high:11},ready:true,tail:8};
+        let saved:State=state;
+        state.head=update(&mut a);
+        state.head.x=state.head.x+1;
+        assert(a[0]==7 && state.head.x==-300 && state.ready && state.tail==8);
+        assert(saved.head.x==-1001 && saved.head.high==11);
+        return state.head.high;
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&sealed, &target).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&target).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
