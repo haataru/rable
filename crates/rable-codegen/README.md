@@ -192,3 +192,33 @@ evaluates its elements before selecting the requested value.
 See [freestanding ABI observations](../../docs/freestanding-abi-observations.md)
 for measured hosted call-frame and register-preservation evidence, stack and
 red-zone limitations, and a proposed checked scalar input boundary.
+
+## Checked external scalar objects
+
+The separate `build_scalar_object` API emits an ELF64 ET_REL object whose
+sole global text symbol is `rable_entry_scalar`. Its selected root function
+must pass the shared explicitly total/verified entry policy, with 0–8
+immutable scalar integer/bool arguments, scalar/bool/Unit result, and empty
+or literal-true preconditions. The selected body is emitted with its normal
+private ABI; other admitted acyclic functions may refer to that body, never
+the public wrapper. The original closed one-word `rable_entry` ABI is
+unchanged.
+
+Every transported argument is a full 64-bit System V word. The wrapper
+checks narrow signed sign-extension, narrow unsigned zero-extension, and
+bool 0/1 before invoking the private verified body. Both full-width integer
+types accept every bit pattern. Invalid representations return status 1
+and canonical value zero without entering the body; success returns status
+0 and the canonical complete result (Unit zero). The two normal 64-bit
+result registers are RAX and RDX respectively, as confirmed by independent
+C and assembly calls with the pinned Cranelift configuration. No hidden
+return pointer or caller memory argument is part of this interface.
+
+The extra wrapper frame is included in the conservative native call-chain
+resource budget. Serialized metadata validation requires exactly the expected
+single export, no undefined symbols or dynamic runtime sections, and atomic
+no-clobber publication. See
+[scalar ABI feasibility](../../docs/scalar-external-abi-feasibility.md) for
+independent backend evidence and limitations. This is a scalar computation
+interface, not a general C memory interface or promise of interrupt safety,
+bare-metal boot, or universal machine-code equivalence.
