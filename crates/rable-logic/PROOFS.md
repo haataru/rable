@@ -89,7 +89,7 @@ explicit partial-trace reason rather than silently dropping a solver call.
 
 Call graph validation includes syntactic edges in dead blocks and checks name
 uniqueness, known callees, immutable scalar or fixed scalar-array parameters, exact arity/type,
-supported scalar or fixed scalar aggregate result, explicit totality, no use of main as callee, and absence of
+supported Unit, scalar or fixed scalar aggregate result, explicit totality, no use of main as callee, and absence of
 cycles. Call destinations and exclusive-reference effect origins are assignments for loop havoc. Callable parameter bindings cannot be written even by manually constructed MIR; only the separately validated exclusive referent store/effect may update referent contents. The proof
 order is deterministic and callee-first.
 
@@ -426,3 +426,10 @@ loans; native code must implement the live/disjoint ABI. Counterexamples
 for exclusive parameters reconstruct typed ExclusiveArray values, not
 addresses, and require independent trace replay. The model establishes no
 claim about externally aliased, concurrent, or arbitrary hardware memory.
+
+
+A Unit-returning total procedure follows the same call proof and effects
+rules: there is exactly one Unit logical value (no SMT input/result
+variable, return word or hidden result buffer). Preconditions and
+postconditions, including exclusive writeback, are still mandatory proof
+obligations. Unit is not an allowed internal parameter type.

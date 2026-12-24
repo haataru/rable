@@ -194,3 +194,81 @@ fn direct_mir_exclusive_store_updates_only_current_referent() {
     let report = verify(&p);
     assert!(report.verified.is_some(), "{:?}", report.findings);
 }
+
+#[test]
+fn unit_procedure_checks_contract_and_updates_exclusive_owner() {
+    good(
+        "#[total] fn assign(r:&mut [i64;2],v:i64) ensures{(*r)[0]==v && (*r)[1]==old(*r)[1]}{(*r)[0]=v;} fn f(a:[i64;2])->i64 ensures{result==a[1]}{let mut b:[i64;2]=a;assign(&mut b,42);assert(b[0]==42);return b[1];}",
+    );
+    good(
+        "#[total] fn assign(r:&mut [i64;1]) ensures{(*r)[0]==7}{(*r)[0]=7;} #[total] fn forward(r:&mut [i64;1]) ensures{(*r)[0]==7}{assign(r);} fn f()->i64 ensures{result==7}{let mut a:[i64;1]=[0];forward(&mut a);return a[0];}",
+    );
+    let cert=certify_linear(&mir("#[total] fn assign(r:&mut [i64;1]) ensures{(*r)[0]==7}{(*r)[0]=7;} fn f()->i64 ensures{result==7}{let mut a:[i64;1]=[0];assign(&mut a);return a[0];}")).expect("certified Unit effect");
+    assert!(!cert.certificates().is_empty());
+}
+#[test]
+fn unit_procedure_false_or_weak_postcondition_never_admitted_in_caller() {
+    for s in [
+        "#[total] fn assign(r:&mut [i64;1]) ensures{(*r)[0]==7}{(*r)[0]=8;}",
+        "#[total] fn assign(r:&mut [i64;1]){(*r)[0]=8;} fn f()->i64 ensures{result==1}{let mut a:[i64;1]=[1];assign(&mut a);return a[0];}",
+    ] {
+        let r = check(s);
+        assert!(r.verified.is_none());
+        assert!(
+            r.findings.iter().any(|f| f.verdict == Verdict::Refuted),
+            "{:?}",
+            r.findings
+        );
+    }
+    let r = check(
+        "#[total] fn assign(r:&mut [i64;1]){(*r)[0]=1;} fn f()->i64 ensures{result==1}{let mut a:[i64;1]=[1];assign(&mut a);return a[0];}",
+    );
+    assert!(r.verified.is_none());
+    assert!(r.findings.iter().all(|f| f.verdict != Verdict::Refuted));
+}
+
+#[test]
+fn direct_mir_unit_call_has_exact_unit_result_and_effects() {
+    use rable_mir::{Expr, ExprKind, Terminator};
+    let mut p = mir(
+        "#[total] fn assign(r:&mut [i64;1])->i64 ensures{(*r)[0]==7}{(*r)[0]=7;return 0;} fn f()->i64 ensures{result==7}{let mut a:[i64;1]=[0];let unused:i64=assign(&mut a);return a[0];}",
+    );
+    let helper = p.functions.iter_mut().find(|f| f.name == "assign").unwrap();
+    helper.ret = Ty::Unit;
+    for block in &mut helper.blocks {
+        if let Terminator::Return(expr) = &mut block.terminator {
+            *expr = Expr {
+                ty: Ty::Unit,
+                kind: ExprKind::Unit,
+            };
+        }
+    }
+    let caller = p.functions.iter_mut().find(|f| f.name == "f").unwrap();
+    let mut old_destination = None;
+    // The source declares a separate unused i64 binding. Keep the existing
+    // MIR destination and copy, but make both precisely Unit typed.
+    for block in &mut caller.blocks {
+        for st in &mut block.statements {
+            if let Statement::Call { dest, .. } = st {
+                old_destination = Some(*dest);
+                caller.locals[*dest].ty = Ty::Unit;
+            }
+        }
+    }
+    let d = old_destination.expect("call");
+    for block in &mut caller.blocks {
+        for st in &mut block.statements {
+            if let Statement::Assign {
+                place: Place::Local(id),
+                value,
+            } = st
+                && value.kind == ExprKind::Local(d)
+            {
+                value.ty = Ty::Unit;
+                caller.locals[*id].ty = Ty::Unit;
+            }
+        }
+    }
+    let r = verify(&p);
+    assert!(r.verified.is_some(), "{:?}", r.findings);
+}

@@ -133,11 +133,11 @@ pub(super) fn reference_origin(arg: &Expr) -> Option<(usize, bool)> {
         _ => None,
     }
 }
-/// Result ABI contributes no additional words for a scalar, or one hidden
+/// Result ABI contributes no additional words for a scalar or Unit, or one hidden
 /// caller-owned result slot argument for a fixed scalar aggregate. The
 /// compiler-generated pointer is not a symbolic source-level value.
 fn result_words(ty: &Ty) -> Option<usize> {
-    if scalar(ty) {
+    if scalar(ty) || *ty == Ty::Unit {
         return Some(0);
     }
     match ty {
@@ -236,7 +236,7 @@ impl<'a> Graph<'a> {
                         return Err(unknown(
                             &f.name,
                             format!(
-                                "callee {function} must have supported scalar or fixed scalar aggregate result"
+                                "callee {function} must have supported Unit, scalar or fixed scalar aggregate result"
                             ),
                         ));
                     }
