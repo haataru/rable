@@ -1,0 +1,213 @@
+//! Lexical slice aliases carry only immutable checked local offsets and
+//! lengths. Their backing storage is always the original owned array.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Slice {
+    target: LocalId,
+    exclusive: bool,
+    start: LocalId,
+    pub(super) len: LocalId,
+}
+
+impl Builder<'_> {
+    pub(super) fn slice_of(&self, expr: &ast::Expr) -> Option<Slice> {
+        let ast::ExprKind::Var(name) = &expr.kind else {
+            return None;
+        };
+        let Binding::Slice {
+            target,
+            exclusive,
+            start,
+            len,
+        } = self.binding(name)?
+        else {
+            return None;
+        };
+        Some(Slice {
+            target,
+            exclusive,
+            start,
+            len,
+        })
+    }
+    pub(super) fn slice_element(&self, s: Slice) -> R<(Ty, usize)> {
+        match &self.f.locals[s.target].ty {
+            Ty::Array(t, n) => Ok(((**t).clone(), *n)),
+            _ => Err(error(Span::default(), "slice owner is not a fixed array")),
+        }
+    }
+    fn capture(&mut self, value: Expr) -> LocalId {
+        // A fresh immutable local snapshots the value even if the source is
+        // a mutable named offset or is itself already a temporary.
+        let id = self.reserve(
+            format!("$slice{}", self.f.locals.len()),
+            value.ty.clone(),
+            false,
+        );
+        self.emit(Statement::Assign {
+            place: Place::Local(id),
+            value,
+        });
+        id
+    }
+    pub(super) fn declare_slice(
+        &mut self,
+        name: &str,
+        exclusive: bool,
+        range: &ast::Expr,
+        annotation: Option<&ast::Type>,
+        span: Span,
+    ) -> R<()> {
+        let ast::ExprKind::RangeIndex { base, start, end } = &range.kind else {
+            unreachable!("slice declaration requires range")
+        };
+        let ast::ExprKind::Var(owner) = &base.kind else {
+            return Err(error(
+                base.span,
+                "slice owner must be a whole owned local array, not a temporary or reborrow",
+            ));
+        };
+        let target = self.lookup_at(owner, base.span)?;
+        let Ty::Array(elem, n) = self.f.locals[target].ty.clone() else {
+            return Err(error(
+                base.span,
+                "slice owner must be a fixed one-dimensional scalar array",
+            ));
+        };
+        if !(elem.is_integer() || *elem == Ty::Bool) {
+            return Err(error(
+                base.span,
+                "slice owner must be a fixed one-dimensional scalar array",
+            ));
+        }
+        if exclusive && !self.f.locals[target].mutable {
+            return Err(error(
+                base.span,
+                format!("cannot exclusively borrow immutable '{owner}'"),
+            ));
+        }
+        self.direct_access(target, exclusive, base.span)?;
+        if let Some(annotation) = annotation {
+            let ast::Type::Ref { mutable, inner } = annotation else {
+                return Err(error(
+                    span,
+                    "slice requires a reference-to-slice type annotation",
+                ));
+            };
+            if *mutable != exclusive {
+                return Err(error(
+                    span,
+                    "slice mutability differs from its declared type",
+                ));
+            }
+            let ast::Type::Slice(t) = inner.as_ref() else {
+                return Err(error(span, "slice annotation must be &[T] or &mut [T]"));
+            };
+            needs(&elem, &ty(t, span, self.nominals)?, span)?;
+        }
+        // Endpoints are evaluated before the fresh borrow is active, once
+        // each, left-to-right. Both values are immutable local snapshots.
+        let start_value = self.expr(start, Some(&Ty::U64), Mode::Runtime)?;
+        let start_id = self.capture(start_value);
+        let end_value = self.expr(end, Some(&Ty::U64), Mode::Runtime)?;
+        let end_id = self.capture(end_value);
+        let lo = self.local(start_id);
+        let hi = self.local(end_id);
+        let ordered = binary(BinOp::Le, lo.clone(), hi.clone(), Ty::Bool);
+        let bounded = binary(BinOp::Le, hi.clone(), int(n as i128, Ty::U64), Ty::Bool);
+        self.check(
+            CheckKind::Bounds,
+            binary(BinOp::And, ordered, bounded, Ty::Bool),
+            span,
+        )?;
+        let length =
+            self.checked_arith(binary(BinOp::Sub, hi, lo, Ty::U64), Mode::Runtime, span)?;
+        let ExprKind::Local(len_id) = length.kind else {
+            unreachable!("checked runtime arithmetic materializes a local")
+        };
+        self.scopes.last_mut().unwrap().insert(
+            name.to_owned(),
+            Binding::Slice {
+                target,
+                exclusive,
+                start: start_id,
+                len: len_id,
+            },
+        );
+        Ok(())
+    }
+    fn checked_slice_offset(
+        &mut self,
+        s: Slice,
+        index: &ast::Expr,
+        span: Span,
+        n: usize,
+    ) -> R<Expr> {
+        let i = self.expr(index, Some(&Ty::U64), Mode::Runtime)?;
+        // The dynamic view bound is independently checked even when an
+        // index would still fall inside the owner array.
+        let predicate = binary(BinOp::Lt, i.clone(), self.local(s.len), Ty::Bool);
+        self.check(CheckKind::Bounds, predicate, span)?;
+        let offset = self.checked_arith(
+            binary(BinOp::Add, self.local(s.start), i, Ty::U64),
+            Mode::Runtime,
+            span,
+        )?;
+        self.bounds(&offset, n, span)?;
+        Ok(offset)
+    }
+    pub(super) fn slice_read(
+        &mut self,
+        s: Slice,
+        index: &ast::Expr,
+        span: Span,
+        mode: Mode,
+    ) -> R<Expr> {
+        let (t, n) = self.slice_element(s)?;
+        let base = self.local(s.target);
+        if mode == Mode::Runtime {
+            let offset = self.checked_slice_offset(s, index, span, n)?;
+            Ok(self.materialize(Expr {
+                ty: t,
+                kind: ExprKind::Index(Box::new(base), Box::new(offset)),
+            }))
+        } else {
+            // The proof and reference semantic layers enforce view
+            // definedness (including slice extent), not array bounds alone.
+            let i = self.expr(index, Some(&Ty::U64), mode)?;
+            Ok(Expr {
+                ty: t,
+                kind: ExprKind::SliceIndex {
+                    base: Box::new(base),
+                    start: Box::new(self.local(s.start)),
+                    len: Box::new(self.local(s.len)),
+                    index: Box::new(i),
+                },
+            })
+        }
+    }
+    pub(super) fn slice_write(
+        &mut self,
+        s: Slice,
+        index: &ast::Expr,
+        value: &ast::Expr,
+        span: Span,
+    ) -> R<()> {
+        if !s.exclusive {
+            return Err(error(span, "cannot write through a shared slice"));
+        }
+        let (t, n) = self.slice_element(s)?;
+        // Assignment follows ordinary indexing semantics: RHS first.
+        let value = self.expr(value, Some(&t), Mode::Runtime)?;
+        let offset = self.checked_slice_offset(s, index, span, n)?;
+        self.emit(Statement::Assign {
+            place: Place::Index {
+                local: s.target,
+                index: offset,
+            },
+            value,
+        });
+        Ok(())
+    }
+}

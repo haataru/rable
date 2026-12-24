@@ -53,10 +53,16 @@ impl Builder<'_> {
                 Some(Ty::Bool)
             }
             A::Len(_) => Some(Ty::U64),
-            A::Index(x, _) => match self.hint(x)? {
-                Ty::Array(t, _) => Some(*t),
-                _ => None,
-            },
+            A::Index(x, _) => {
+                if let Some(s) = self.slice_of(x) {
+                    self.slice_element(s).map(|(t, _)| t).ok()
+                } else {
+                    match self.hint(x)? {
+                        Ty::Array(t, _) => Some(*t),
+                        _ => None,
+                    }
+                }
+            }
             A::Array(xs) => Some(Ty::Array(
                 Box::new(xs.iter().find_map(|x| self.hint(x))?),
                 xs.len(),
@@ -90,7 +96,7 @@ impl Builder<'_> {
         });
         self.local(id)
     }
-    fn checked_arith(&mut self, value: Expr, mode: Mode, span: Span) -> R<Expr> {
+    pub(super) fn checked_arith(&mut self, value: Expr, mode: Mode, span: Span) -> R<Expr> {
         if mode == Mode::Runtime {
             let predicate = Expr {
                 ty: Ty::Bool,
@@ -297,46 +303,54 @@ impl Builder<'_> {
             A::RangeIndex { .. } => {
                 return Err(error(
                     span,
-                    "range indexing requires a lexical slice borrow",
+                    "array range is only allowed in a lexical slice borrow declaration",
                 ));
             }
             A::Index(arr, idx) => {
-                // A direct array literal receives the expected element type
-                // from the indexing context, but an existing array value is
-                // never converted to a different element width.
-                let array_hint = match (&arr.kind, expected) {
-                    (A::Array(xs), Some(t)) => Some(Ty::Array(Box::new(t.clone()), xs.len())),
-                    _ => None,
-                };
-                let a = self.expr(arr, array_hint.as_ref(), mode)?;
-                let Ty::Array(elem, n) = &a.ty else {
-                    return Err(error(arr.span, "indexing requires a fixed-size array"));
-                };
-                let i = self.expr(idx, None, mode)?;
-                if !index_type(&i.ty) {
-                    return Err(error(idx.span, "array index must be i64 or u64"));
-                }
-                if mode == Mode::Runtime {
-                    self.bounds(&i, *n, span)?;
-                }
-                let v = Expr {
-                    ty: (**elem).clone(),
-                    kind: ExprKind::Index(Box::new(a), Box::new(i)),
-                };
-                if mode == Mode::Runtime {
-                    self.materialize(v)
+                if let Some(slice) = self.slice_of(arr) {
+                    self.slice_read(slice, idx, span, mode)?
                 } else {
-                    v
+                    // A direct array literal receives the expected element type
+                    // from the indexing context, but an existing array value is
+                    // never converted to a different element width.
+                    let array_hint = match (&arr.kind, expected) {
+                        (A::Array(xs), Some(t)) => Some(Ty::Array(Box::new(t.clone()), xs.len())),
+                        _ => None,
+                    };
+                    let a = self.expr(arr, array_hint.as_ref(), mode)?;
+                    let Ty::Array(elem, n) = &a.ty else {
+                        return Err(error(arr.span, "indexing requires a fixed-size array"));
+                    };
+                    let i = self.expr(idx, None, mode)?;
+                    if !index_type(&i.ty) {
+                        return Err(error(idx.span, "array index must be i64 or u64"));
+                    }
+                    if mode == Mode::Runtime {
+                        self.bounds(&i, *n, span)?;
+                    }
+                    let v = Expr {
+                        ty: (**elem).clone(),
+                        kind: ExprKind::Index(Box::new(a), Box::new(i)),
+                    };
+                    if mode == Mode::Runtime {
+                        self.materialize(v)
+                    } else {
+                        v
+                    }
                 }
             }
             A::Len(a) => {
-                let a = self.expr(a, None, mode)?;
-                if !matches!(a.ty, Ty::Array(..)) {
-                    return Err(error(span, "len requires a fixed-size array"));
-                }
-                Expr {
-                    ty: Ty::U64,
-                    kind: ExprKind::Len(Box::new(a)),
+                if let Some(slice) = self.slice_of(a) {
+                    self.local(slice.len)
+                } else {
+                    let a = self.expr(a, None, mode)?;
+                    if !matches!(a.ty, Ty::Array(..)) {
+                        return Err(error(span, "len requires a fixed-size array"));
+                    }
+                    Expr {
+                        ty: Ty::U64,
+                        kind: ExprKind::Len(Box::new(a)),
+                    }
                 }
             }
             A::Quantifier {
