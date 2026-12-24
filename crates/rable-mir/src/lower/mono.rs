@@ -147,6 +147,7 @@ struct Mono<'a> {
     validation_only: bool,
     in_spec: bool,
     in_ensures: bool,
+    loop_depth: usize,
     scopes: Vec<BTreeSet<String>>,
     constants: constants::Constants,
 }
@@ -1075,11 +1076,14 @@ impl<'a> Mono<'a> {
                 let invariants = self.exprs(invariants, d)?;
                 let decreases = self.optional(decreases, d)?;
                 self.in_spec = false;
+                self.loop_depth += 1;
+                let body = self.body(body, d);
+                self.loop_depth -= 1;
                 S::While {
                     condition,
                     invariants,
                     decreases,
-                    body: self.body(body, d)?,
+                    body: body?,
                 }
             }
             S::ForRange {
@@ -1101,10 +1105,12 @@ impl<'a> Mono<'a> {
                 self.in_spec = true;
                 let invariants = self.exprs(invariants, d)?;
                 self.in_spec = false;
+                self.loop_depth += 1;
                 let body = body
                     .iter()
                     .map(|stmt| self.stmt(stmt, d))
-                    .collect::<R<Vec<_>>>()?;
+                    .collect::<R<Vec<_>>>();
+                self.loop_depth -= 1;
                 self.scopes.pop();
                 S::ForRange {
                     name: name.clone(),
@@ -1112,7 +1118,7 @@ impl<'a> Mono<'a> {
                     start,
                     end,
                     invariants,
-                    body,
+                    body: body?,
                 }
             }
             S::Match { scrutinee, arms } => {
@@ -1209,7 +1215,18 @@ impl<'a> Mono<'a> {
                 }
             }
             S::Break | S::Continue => {
-                return Err(error(span, "loop control lowering not admitted"));
+                let keyword = if matches!(s.kind, S::Break) {
+                    "break"
+                } else {
+                    "continue"
+                };
+                if self.loop_depth == 0 || self.in_spec {
+                    return Err(error(
+                        span,
+                        format!("{keyword} requires an enclosing executable loop"),
+                    ));
+                }
+                s.kind.clone()
             }
             S::Return(x) => S::Return(self.optional(x, d)?),
             S::Assert(x) => S::Assert(self.expr(x, d)?),
@@ -1492,6 +1509,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         validation_only: false,
         in_spec: false,
         in_ensures: false,
+        loop_depth: 0,
         scopes: vec![],
         constants: constants::evaluate(program)?,
     };

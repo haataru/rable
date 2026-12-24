@@ -253,8 +253,6 @@ fn scope_exact_induction_type_and_immutability() {
             "fn f()->u64{for i:u64 in 0..1 {} return i;}",
             "unknown local",
         ),
-        ("fn f(){for i:u64 in 0..1 {break;}}", "unknown local"),
-        ("fn f(){for i:u64 in 0..1 {continue;}}", "unknown local"),
         (
             "#[total] fn c()->bool{return true;} fn f(){for i:u64 in 0..1 invariant{c()} {}}",
             "calls are not supported in pure specifications",

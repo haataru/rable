@@ -21,7 +21,10 @@ impl Builder<'_> {
     pub(super) fn body_in_scope(&mut self, xs: &[ast::Stmt]) -> R<()> {
         for s in xs {
             if self.current.is_none() {
-                return Err(error(s.span, "unreachable statement after return"));
+                return Err(error(
+                    s.span,
+                    "unreachable statement after control transfer",
+                ));
             }
             self.statement(s)?;
         }
@@ -218,8 +221,22 @@ impl Builder<'_> {
         self.current = Some(body_id);
         // Body declarations share the binder's lexical scope, just like
         // match payload bindings. An inner block may shadow it normally.
-        self.body_in_scope(body)?;
+        self.loop_targets.push(LoopTarget {
+            break_target: exit,
+            continue_target: None,
+        });
+        let body_result = self.body_in_scope(body);
+        let target = self.loop_targets.pop().expect("range loop targets");
         self.scopes.pop();
+        body_result?;
+        if let Some(step) = target.continue_target {
+            // All ordinary fallthrough and explicit continue edges share
+            // this one checked successor. Break has already gone to exit.
+            if self.current.is_some() {
+                self.finish(Terminator::Goto(step));
+            }
+            self.current = Some(step);
+        }
         if self.current.is_some() {
             // current < end <= u64::MAX at a live body. The source cannot
             // mutate the induction local, so the exact checked successor
@@ -390,7 +407,13 @@ impl Builder<'_> {
                     else_block: exit,
                 });
                 self.current = Some(body_id);
-                self.body(body)?;
+                self.loop_targets.push(LoopTarget {
+                    break_target: exit,
+                    continue_target: Some(h),
+                });
+                let body_result = self.body(body);
+                self.loop_targets.pop().expect("while loop targets");
+                body_result?;
                 if self.current.is_some() {
                     self.finish(Terminator::Goto(h));
                 }
@@ -415,8 +438,32 @@ impl Builder<'_> {
                 })?;
             }
             S::Match { scrutinee, arms } => self.match_statement(scrutinee, arms, s.span)?,
-            S::Break | S::Continue => {
-                return Err(error(s.span, "loop control lowering not admitted"));
+            S::Break => {
+                let target = self
+                    .loop_targets
+                    .last()
+                    .ok_or_else(|| error(s.span, "break requires an enclosing executable loop"))?
+                    .break_target;
+                self.finish(Terminator::Goto(target));
+            }
+            S::Continue => {
+                let target = self
+                    .loop_targets
+                    .last()
+                    .ok_or_else(|| error(s.span, "continue requires an enclosing executable loop"))?
+                    .continue_target;
+                let target = match target {
+                    Some(target) => target,
+                    None => {
+                        let step = self.block();
+                        self.loop_targets
+                            .last_mut()
+                            .expect("range loop targets")
+                            .continue_target = Some(step);
+                        step
+                    }
+                };
+                self.finish(Terminator::Goto(target));
             }
             S::Return(x) => {
                 let t = self.f.ret.clone();

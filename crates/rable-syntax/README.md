@@ -41,6 +41,7 @@ braced-expr   = "{", expr, "}" ;
 block         = "{", {stmt}, "}" ;
 stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
               | "return", [expr], ";" | "assert", "(", expr, ")", ";"
+              | "break", ";" | "continue", ";"
               | if-stmt | "while", expr, {loop-clause}, block
               | "for", ident, ":", type, "in", expr, "..", expr,
                 { "invariant", braced-expr }, block
@@ -199,7 +200,13 @@ list(X)          = [nonempty-list(X)] ;
   an explicit `decreases` clause is rejected because MIR generates the
   mathematical measure `end-i`. The binder is read-only throughout the
   invariant/body scope; no same-scope redeclaration, mutable borrow, iterator
-  dispatch, inclusive `..=`, `break` or `continue` is supported.
+  dispatch, or inclusive `..=` is supported.
+- Unlabeled executable statements `break;` and `continue;` target the nearest
+  lexically enclosing while/range loop. A break exits directly; continue
+  reaches a while header or the range loop's checked successor and header.
+  There are no values, labels, alternate loop targets, or specification
+  control statements. Loop context, lexical loans and proof obligations
+  are checked downstream.
 - Nominal value records use `struct Point { x: i32, y: i32 }`,
   `let p: Point = new Point { y: 2, x: 1 };`, and `p.x`.
   The `new` keyword explicitly introduces a constructor; an ordinary

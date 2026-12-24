@@ -234,6 +234,12 @@ enum Mode {
     Invariant,
     Measure,
 }
+/// A while loop has an existing continue header; a range loop lazily
+/// allocates its shared checked increment block at the first continue.
+struct LoopTarget {
+    break_target: BlockId,
+    continue_target: Option<BlockId>,
+}
 struct Builder<'a> {
     declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
     nominals: &'a Nominals,
@@ -244,6 +250,7 @@ struct Builder<'a> {
     call_loans: Vec<(LocalId, bool)>,
     // Compiler-controlled mutable counters, read-only via source bindings.
     range_indices: BTreeSet<LocalId>,
+    loop_targets: Vec<LoopTarget>,
 }
 
 impl<'a> Builder<'a> {
@@ -345,6 +352,7 @@ impl<'a> Builder<'a> {
             next_check: 0,
             call_loans: vec![],
             range_indices: BTreeSet::new(),
+            loop_targets: vec![],
         };
         for p in &src.params {
             let t = if let Some(t) = calls::reference_type(&p.ty) {

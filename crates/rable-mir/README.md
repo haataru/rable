@@ -61,8 +61,37 @@ the header. Since the counter is source-immutable and the body entered with
 `i < saved_end <= U64_MAX`, the maximum value itself is never incremented.
 A source `return` exits the function directly (no synthesized increment);
 ordinary function postcondition proof still applies. There is no hidden
-cast, wrapping operation, runtime invariant instruction, break/continue
-edge, or new MIR/codec representation. Ordinary while loops are unchanged.
+cast, wrapping operation, runtime invariant instruction or new MIR/codec
+representation. Ordinary while loop conditions and measures are unchanged.
+
+### Structured loop control
+
+`break;` and `continue;` are executable, unlabeled, valueless statements.
+Each targets exactly the innermost lexically enclosing while or range loop.
+A break branches directly to the shared loop exit with the state at that
+point. It does not evaluate the loop guard again, imply the guard false,
+reestablish the invariant or execute a range increment. Code after the loop
+must establish its properties for every actual break edge and guard-false
+edge, including changed local/borrowed values.
+
+A while continue branches to the original annotated loop header; the
+verifier checks invariant preservation and the total function's decreasing
+measure exactly as for ordinary fallthrough. A range continue branches
+to the one compiler-generated checked increment block, then the original
+annotated range header. When the loop has a continue, any normal live
+body fallthrough also passes through that block. Break/return paths skip it;
+a loop without a live continuation or continue has no synthesized increment.
+No source-accessible induction mutation or duplicate step is introduced.
+
+All source block scopes and nonescaping lexical loans end normally on
+the outgoing edge. Compiler synthesis happens outside the loop body scope.
+Nested loops restore surrounding control targets after lowering; there are
+no labels, break values, jumps to arbitrary blocks, or control statements
+in specifications. Statements after an unconditional control transfer
+in a source block reject, as after a return. Dead but structurally present
+conditional branches still undergo type checking. Existing Goto/Branch
+terminators express the edges without a new runtime or artifact construct;
+the verifier handles loop cutpoint state on actual paths.
 
 ## Numeric and specification semantics
 
