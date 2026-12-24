@@ -75,10 +75,8 @@ entry and a false postcondition are also rejected without publishing an
 object. The latter is separately required to refute in ordinary
 verification; it is not simply an external-entry-policy failure.
 
-The 27 Lean theorems currently pass. All twelve C harness variants pass
-strict C11 syntax checking. The source fixtures were accepted as
-ordinary programs by the existing verifier except the deliberately
-false postcondition, which produced a concrete refutation. Execution
-against the new scalar ABI remains pending implementation and
-integration; the full script detects absence of the new CLI command
-and fails explicitly rather than claiming success.
+The full integrated check passed: 27 Lean theorems, twelve hosted C
+scalar ABI cases, and nine rejected external-entry cases. The separate
+example suite also exercises thirteen ordinary entries and one
+independently linear-certified entry with real C calls. The deliberately
+false source postcondition is independently refuted.
