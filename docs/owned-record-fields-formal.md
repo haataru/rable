@@ -65,7 +65,9 @@ a forbidden record loan, differing nominal types despite identical
 shape, wrong scalar type, missing field and nonlocal assignment
 target. The refuted stale-old postcondition requires a field-labelled
 input witness, and a deliberately stale loop invariant must be
-refuted. Numeric and empty field steps are syntax errors covered in
+rejected at its preservation obligation. The current abstract invariant
+site cannot be uniquely replayed, so it remains Unknown rather than
+being misreported as a concrete counterexample. Numeric and empty field steps are syntax errors covered in
 the parser tests. A record loan is forbidden at this stage, before
 any later write can acquire a legal such loan.
 

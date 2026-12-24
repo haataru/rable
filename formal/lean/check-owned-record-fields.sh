@@ -83,5 +83,5 @@ negative wrong_scalar 'MIR' 'type|expected'
 negative missing_path 'MIR' 'field|path|absent'
 negative not_local 'MIR' 'owned|local|path|field'
 negative stale_old 'refuted' 'ensures' 'input.cursor.head=1'
-negative stale_loop 'refuted' 'invariant'
+negative stale_loop 'unknown:.*invariant.*preservation' 'insufficient invariant'
 echo "Independent owned field-path check passed: 24 Lean theorems, three native validations and nine rejections."
