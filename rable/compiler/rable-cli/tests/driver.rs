@@ -1561,6 +1561,7 @@ fn invalid_slice_bounds_and_lexical_escapes_block_emission() {
         let witness: &[(&str, &str)] = match name.as_ref() {
             "invalid_interval" => &[("start", "3"), ("end", "2")],
             "outside_owner" => &[("end", "5")],
+            "reborrow_parameter" => &[("r.len", "0")],
             "out_of_slice" => &[("i", "2")],
             _ => &[],
         };
@@ -1841,7 +1842,12 @@ fn invalid_slice_parameters_extents_and_aliases_block_emission() {
         let name = path.file_stem().unwrap().to_string_lossy();
         let wanted = if matches!(
             name.as_ref(),
-            "false_contract" | "bad_interval" | "outside_owner" | "relative_bounds" | "length_cap"
+            "false_contract"
+                | "bad_interval"
+                | "outside_owner"
+                | "relative_bounds"
+                | "length_cap"
+                | "reborrow_parameter"
         ) {
             "refuted"
         } else {
@@ -1856,6 +1862,7 @@ fn invalid_slice_parameters_extents_and_aliases_block_emission() {
             "relative_bounds" => &[("r.len", "2"), ("r[0]", "7"), ("i", "2")],
             "bad_interval" => &[("start", "3"), ("end", "2")],
             "outside_owner" => &[("end", "5")],
+            "reborrow_parameter" => &[("r.len", "0")],
             _ => &[],
         };
         for (binding, value) in witness {
