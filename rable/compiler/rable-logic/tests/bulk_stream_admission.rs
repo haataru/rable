@@ -102,3 +102,89 @@ fn actual_bulk_source_lowers_to_exact_proven_plan() {
     let proof = verify_bounded_bulk_stream(&candidate).unwrap();
     assert_eq!(proof.plan(), &plan(candidate.limit));
 }
+#[test]
+fn independent_reference_observes_exact_partial_prefix_of_the_proven_plan() {
+    use rable_semantics::bulk_stream_reference::{
+        BulkResponse, Completion, Exit, Schedule, run_checked_bulk_stream,
+    };
+    use rable_semantics::byte_vec::{ReleaseOutcome, ReserveOutcome};
+    let proof = verify_bounded_bulk_stream(&plan(4096)).unwrap();
+    let all: Vec<u8> = (0..4096).map(|i| (i as u8).wrapping_mul(173)).collect();
+    // Several short chunks followed by a large final transfer; a trailing
+    // EOF must not be issued/read when the byte bound is reached.
+    let schedule = [
+        BulkResponse::Data(&all[..1]),
+        BulkResponse::Data(&all[1..18]),
+        BulkResponse::Data(&all[18..318]),
+        BulkResponse::Data(&all[318..]),
+        BulkResponse::Eof,
+    ];
+    let report = run_checked_bulk_stream(
+        proof.plan(),
+        Schedule {
+            reserve: ReserveOutcome::Available,
+            reads: &schedule,
+            release: ReleaseOutcome::Released,
+        },
+        20_000,
+    )
+    .unwrap();
+    assert_eq!(report.completion, Completion::Returned(Exit::BoundReached));
+    assert_eq!(report.returned_length(), Some(4096));
+    assert_eq!(report.prefix.unwrap().bytes, all);
+    assert_eq!(
+        report
+            .reads
+            .iter()
+            .map(|r| (r.requested, r.actual))
+            .collect::<Vec<_>>(),
+        vec![(4096, 1), (4095, 17), (4078, 300), (3778, 3778)]
+    );
+    assert!(!report.owner_live);
+    for len in [0, 1, 63, 255, 256, 1024, 4095] {
+        for (end, exit) in [
+            (BulkResponse::Eof, Exit::Eof),
+            (BulkResponse::Error, Exit::ReadError),
+        ] {
+            let reads = if len == 0 {
+                vec![end]
+            } else {
+                vec![BulkResponse::Data(&all[..len]), end]
+            };
+            let report = run_checked_bulk_stream(
+                proof.plan(),
+                Schedule {
+                    reserve: ReserveOutcome::Available,
+                    reads: &reads,
+                    release: ReleaseOutcome::Released,
+                },
+                20_000,
+            )
+            .unwrap();
+            assert_eq!(report.completion, Completion::Returned(exit));
+            assert_eq!(report.returned_length(), Some(len as u64));
+            assert_eq!(report.prefix.unwrap().bytes, &all[..len]);
+            let terminal = report.reads.last().unwrap();
+            assert_eq!(terminal.actual, 0);
+            assert_eq!(terminal.requested, 4096 - len as u64);
+            assert!(!report.owner_live);
+        }
+    }
+    let denied = run_checked_bulk_stream(
+        proof.plan(),
+        Schedule {
+            reserve: ReserveOutcome::Denied,
+            reads: &[],
+            release: ReleaseOutcome::Released,
+        },
+        1000,
+    )
+    .unwrap();
+    assert_eq!(
+        denied.completion,
+        Completion::Returned(Exit::AllocationDenied)
+    );
+    assert_eq!(denied.returned_length(), Some(0));
+    assert!(denied.reads.is_empty());
+    assert!(!denied.owner_live);
+}
