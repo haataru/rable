@@ -183,3 +183,6 @@ pub struct Program {
 }
 mod lower;
 pub use lower::lower;
+
+mod entry;
+pub use entry::freestanding_entry;

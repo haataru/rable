@@ -341,6 +341,10 @@ The claim “verified” is relative to the written contract, its translation to
 
 Comparing native Linux, the MIR interpreter and the decoder-driven x86 model for a particular input is an executable **translation check**, not a universal proof that every compiled instruction sequence preserves behavior. The model can compare the full exit argument; a parent observing a real Linux child sees only the low eight bits. The model is not a full Linux kernel or x86 specification; this prototype is not a sandbox or production safety certification.
 
+## Contributing
+
+See [contribution and code style guidelines](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Changes are reviewed as small, tested milestones.
+
 ## Inspiration / Acknowledgments
 
 The architectural concept of contracts, verifiable MIR and a formal model of x86-64 is inspired by [**anthropics/rattle**](https://github.com/anthropics/rattle) and its AnTT verification approach. Rable's language, semantics and implementation were developed independently in a clean room. Rable does not claim to implement AnTT, reproduce Rattle, or inherit any of its proofs.

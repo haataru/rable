@@ -619,3 +619,12 @@ fn link(object: &[u8], output: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+/// Emit an independently admitted closed entry as a freestanding ELF object.
+pub fn emit_freestanding_object(
+    _program: &VerifiedProgram,
+    _entry: &str,
+    _output: &Path,
+) -> Result<(), String> {
+    Err("freestanding object emission not implemented".into())
+}
