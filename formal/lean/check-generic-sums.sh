@@ -76,7 +76,7 @@ negative() {
 positive option_result 42
 positive api/main 42
 negative nominal_mismatch 'type|nominal|mismatch'
-negative wrong_accessor 'type|nominal|mismatch'
+negative wrong_accessor 'expected enum.*found'
 negative nonexhaustive 'exhaustive|missing'
 negative false_payload 'refuted' 'ensures' 'counterexample'
 negative wrong_arity 'arity|argument'

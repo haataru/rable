@@ -43,7 +43,10 @@ pub(super) fn collect(
 }
 fn layout(item: &ast::EnumDecl) -> R<Ty> {
     if !item.generics.is_empty() {
-        return Err(error(item.span, "unspecialized generic enum reached typed lowering"));
+        return Err(error(
+            item.span,
+            "unspecialized generic enum reached typed lowering",
+        ));
     }
     if !(1..=MAX_VARIANTS).contains(&item.variants.len()) {
         return Err(error(
