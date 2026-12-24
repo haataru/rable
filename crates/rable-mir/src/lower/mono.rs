@@ -1,4 +1,4 @@
-//! Deterministic specialization of explicit scalar generic records/functions. This is
+//! Deterministic specialization of explicit scalar generic records, sums and functions. This is
 //! a source AST transformation only; every resulting nominal type and
 //! executable operation is still checked by the existing concrete lowerer.
 use super::*;
@@ -59,6 +59,7 @@ struct Mono<'a> {
     templates: BTreeMap<&'a str, &'a ast::StructDecl>,
     names: BTreeSet<&'a str>,
     instances: BTreeMap<String, ast::StructDecl>,
+    enum_instances: BTreeMap<String, ast::EnumDecl>,
     remaining: usize,
     functions: BTreeMap<&'a str, &'a ast::Function>,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
@@ -212,6 +213,91 @@ impl<'a> Mono<'a> {
                 )
             })
     }
+    /// Specialize a closed scalar-payload enum. The tag and payload layout
+    /// remain the existing concrete nominal layout after this pass.
+    fn enum_name(&mut self, name: &str, args: &[Type], span: Span, depth: usize) -> R<String> {
+        self.visit(depth, span)?;
+        user_name(name, span)?;
+        let template = self.enums.get(name).copied().ok_or_else(|| {
+            error(
+                span,
+                if self.structs.contains_key(name) {
+                    format!("nominal type '{name}' is not an enum")
+                } else {
+                    format!("unknown enum '{name}'")
+                },
+            )
+        })?;
+        if template.generics.is_empty() {
+            if !args.is_empty() {
+                return Err(error(
+                    span,
+                    format!("non-generic enum '{name}' does not accept type arguments"),
+                ));
+            }
+            return Ok(name.to_owned());
+        }
+        if args.len() != template.generics.len() {
+            return Err(error(
+                span,
+                format!(
+                    "generic enum '{name}' requires {} explicit scalar type arguments, found {}",
+                    template.generics.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut mangled = format!("{PREFIX}enum_{}_{name}", name.len());
+        let mut concrete_args = Vec::with_capacity(args.len());
+        for arg in args {
+            let t = self.scalar_arg(arg, span, depth + 1)?;
+            mangled.push('_');
+            mangled.push_str(scalar_token(&t).expect("checked scalar argument"));
+            concrete_args.push(t);
+        }
+        if !self.validation_only && !self.enum_instances.contains_key(&mangled) {
+            if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
+                return Err(error(
+                    span,
+                    format!("generic nominal monomorphization limit {MAX_INSTANCES} exceeded"),
+                ));
+            }
+            let mapping: BTreeMap<&str, &Type> = template
+                .generics
+                .iter()
+                .map(String::as_str)
+                .zip(&concrete_args)
+                .collect();
+            let mut variants = Vec::with_capacity(template.variants.len());
+            for (variant, payload) in &template.variants {
+                self.visit(depth + 1, template.span)?;
+                let mut concrete = Vec::with_capacity(payload.len());
+                for field in payload {
+                    self.visit(depth + 2, template.span)?;
+                    let t = if let Type::Named(param, _) = field {
+                        (*mapping
+                            .get(param.as_str())
+                            .expect("validated bound parameter"))
+                        .clone()
+                    } else {
+                        field.clone()
+                    };
+                    concrete.push(t);
+                }
+                variants.push((variant.clone(), concrete));
+            }
+            self.enum_instances.insert(
+                mangled.clone(),
+                ast::EnumDecl {
+                    name: mangled.clone(),
+                    generics: vec![],
+                    variants,
+                    span: template.span,
+                },
+            );
+        }
+        Ok(mangled)
+    }
     fn named(
         &mut self,
         name: &str,
@@ -229,6 +315,15 @@ impl<'a> Mono<'a> {
                     "bound scalar type parameter '{name}' cannot name a record constructor or generic type application"
                 ),
             ));
+        }
+        if self.enums.contains_key(name) {
+            if ctor {
+                return Err(error(
+                    span,
+                    format!("nominal type '{name}' is not a record"),
+                ));
+            }
+            return self.enum_name(name, args, span, depth + 1);
         }
         if let Some(template) = self.templates.get(name).copied() {
             if args.len() != template.generics.len() {
@@ -256,7 +351,7 @@ impl<'a> Mono<'a> {
                 concrete_args.push(t);
             }
             if !self.validation_only && !self.instances.contains_key(&mangled) {
-                if self.instances.len() >= MAX_INSTANCES {
+                if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
                     return Err(error(
                         span,
                         format!("generic record monomorphization limit {MAX_INSTANCES} exceeded"),
@@ -419,6 +514,7 @@ impl<'a> Mono<'a> {
             E::Call(n, xs) => {
                 path(n, span)?;
                 if let Some((en, v)) = n.split_once("::") {
+                    self.enum_name(en, &[], span, d)?;
                     if self.validation_only {
                         let arity = self.variant_arity(en, v, span)?;
                         if arity == 0 || arity != xs.len() {
@@ -501,53 +597,77 @@ impl<'a> Mono<'a> {
                 user_name(n, span)?;
                 E::Field(Box::new(self.expr(base, d)?), n.clone())
             }
-            E::EnumVariant { name, variant } => {
-                user_name(name, span)?;
+            E::EnumVariant {
+                name,
+                type_args,
+                variant,
+            } => {
                 user_name(variant, span)?;
-                if self.validation_only && self.variant_arity(name, variant, span)? != 0 {
+                let concrete = self.enum_name(name, type_args, span, d)?;
+                let arity = self.variant_arity(name, variant, span)?;
+                if arity != 0 {
                     return Err(error(
                         span,
-                        "payload variant requires constructor arguments",
+                        format!("variant '{variant}' requires {arity} payload fields"),
                     ));
                 }
                 E::EnumVariant {
-                    name: name.clone(),
+                    name: concrete,
+                    type_args: vec![],
                     variant: variant.clone(),
                 }
+            }
+            E::EnumConstruct {
+                name,
+                type_args,
+                variant,
+                args,
+            } => {
+                user_name(variant, span)?;
+                let concrete = self.enum_name(name, type_args, span, d)?;
+                let arity = self.variant_arity(name, variant, span)?;
+                if arity == 0 || args.len() != arity {
+                    return Err(error(
+                        span,
+                        format!(
+                            "variant '{variant}' requires {arity} payload fields; unit variants use bare syntax"
+                        ),
+                    ));
+                }
+                E::Call(format!("{concrete}::{variant}"), self.exprs(args, d)?)
             }
             E::IsVariant {
                 value,
                 enum_name,
+                type_args,
                 variant,
             } => {
-                user_name(enum_name, span)?;
                 user_name(variant, span)?;
-                if self.validation_only {
-                    self.variant_arity(enum_name, variant, span)?;
-                }
+                let concrete = self.enum_name(enum_name, type_args, span, d)?;
+                self.variant_arity(enum_name, variant, span)?;
                 E::IsVariant {
                     value: Box::new(self.expr(value, d)?),
-                    enum_name: enum_name.clone(),
+                    enum_name: concrete,
+                    type_args: vec![],
                     variant: variant.clone(),
                 }
             }
             E::Payload {
                 value,
                 enum_name,
+                type_args,
                 variant,
                 index,
             } => {
-                user_name(enum_name, span)?;
                 user_name(variant, span)?;
-                if self.validation_only && *index >= self.variant_arity(enum_name, variant, span)? {
-                    return Err(error(
-                        span,
-                        "payload field index out of range in generic template",
-                    ));
+                let concrete = self.enum_name(enum_name, type_args, span, d)?;
+                if *index >= self.variant_arity(enum_name, variant, span)? {
+                    return Err(error(span, "payload field index out of range"));
                 }
                 E::Payload {
                     value: Box::new(self.expr(value, d)?),
-                    enum_name: enum_name.clone(),
+                    enum_name: concrete,
+                    type_args: vec![],
                     variant: variant.clone(),
                     index: *index,
                 }
@@ -679,8 +799,8 @@ impl<'a> Mono<'a> {
                 let mut out = vec![];
                 for arm in arms {
                     self.visit(d, arm.span)?;
-                    user_name(&arm.enum_name, arm.span)?;
                     user_name(&arm.variant, arm.span)?;
+                    let concrete = self.enum_name(&arm.enum_name, &arm.type_args, arm.span, d)?;
                     if self.validation_only
                         && arm.bindings.len()
                             != self.variant_arity(&arm.enum_name, &arm.variant, arm.span)?
@@ -703,12 +823,22 @@ impl<'a> Mono<'a> {
                         .collect::<R<_>>();
                     self.scopes.pop();
                     out.push(ast::MatchArm {
-                        enum_name: arm.enum_name.clone(),
+                        enum_name: concrete,
+                        type_args: vec![],
                         variant: arm.variant.clone(),
                         bindings: arm.bindings.clone(),
                         body: body?,
                         span: arm.span,
                     });
+                }
+                if !self.validation_only
+                    && let Some(first) = out.first()
+                    && let Some(mismatch) = out.iter().find(|arm| arm.enum_name != first.enum_name)
+                {
+                    return Err(error(
+                        mismatch.span,
+                        "match arms must use the same nominal enum specialization",
+                    ));
                 }
                 S::Match {
                     scrutinee,
@@ -821,6 +951,61 @@ fn template_valid(item: &ast::StructDecl) -> R<()> {
     Ok(())
 }
 
+fn enum_template_valid(item: &ast::EnumDecl) -> R<()> {
+    if !(1..=4).contains(&item.generics.len()) {
+        return Err(error(
+            item.span,
+            "generic enum requires 1..=4 type parameters",
+        ));
+    }
+    if !(1..=16).contains(&item.variants.len()) {
+        return Err(error(item.span, "generic enum requires 1..=16 variants"));
+    }
+    let mut parameters = BTreeSet::new();
+    for p in &item.generics {
+        user_name(p, item.span)?;
+        if !parameters.insert(p.as_str()) {
+            return Err(error(
+                item.span,
+                format!("duplicate generic parameter '{p}'"),
+            ));
+        }
+    }
+    let mut names = BTreeSet::new();
+    let mut slots = 0usize;
+    for (name, payload) in &item.variants {
+        user_name(name, item.span)?;
+        if !names.insert(name) {
+            return Err(error(item.span, format!("duplicate enum variant '{name}'")));
+        }
+        slots = slots
+            .checked_add(payload.len())
+            .ok_or_else(|| error(item.span, "payload slot count overflow"))?;
+        if slots > 15 {
+            return Err(error(
+                item.span,
+                "generic enum requires at most 15 total payload slots",
+            ));
+        }
+        for field in payload {
+            let scalar = scalar_token(field).is_some();
+            let bound = if let Type::Named(n, args) = field {
+                user_name(n, item.span)?;
+                args.is_empty() && parameters.contains(n.as_str())
+            } else {
+                false
+            };
+            if !(scalar || bound) {
+                return Err(error(
+                    item.span,
+                    "generic enum payload must be a scalar integer/bool or an exact bound type parameter",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
     if program.structs.len().saturating_add(program.enums.len()) > MAX_NOMINALS {
         return Err(error(Span::default(), "nominal declaration limit exceeded"));
@@ -829,6 +1014,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
         templates: BTreeMap::new(),
         names: BTreeSet::new(),
         instances: BTreeMap::new(),
+        enum_instances: BTreeMap::new(),
         remaining: MAX_NODES,
         functions: BTreeMap::new(),
         structs: BTreeMap::new(),
@@ -887,7 +1073,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
     }
     for item in &program.enums {
         if !item.generics.is_empty() {
-            return Err(error(item.span, "generic enums are not supported"));
+            enum_template_valid(item)?;
         }
         if function_names.contains(item.name.as_str()) || m.names.contains(item.name.as_str()) {
             return Err(error(
@@ -915,6 +1101,9 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
         }
     }
     for item in &program.enums {
+        if !item.generics.is_empty() {
+            continue;
+        }
         let mut variants = vec![];
         for (name, fields) in &item.variants {
             m.visit(1, item.span)?;
@@ -952,5 +1141,6 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
             .push(m.function(instance.template, instance.name, &instance.args)?);
     }
     out.structs.extend(m.instances.into_values());
+    out.enums.extend(m.enum_instances.into_values());
     Ok(out)
 }

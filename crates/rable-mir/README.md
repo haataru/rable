@@ -73,8 +73,8 @@ allocates a second array nor needs backend pointer tracking for local loans.
 First-class refs, ref returns, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref/BorrowSlice` variants are emitted only at checked
-internal reference boundaries. Unsized first-class values, generic enums,
-and recursion are unsupported, not ignored.
+internal reference boundaries. Unsized first-class values and recursion
+are unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
@@ -210,7 +210,7 @@ even if never instantiated. It may have one to four distinct type parameters
 and one to sixteen flat fields, each either a builtin integer/bool or an
 exact bound parameter. All concrete uses provide explicit integer/bool type
 arguments, such as `Box<i8>` and `new Box<i8> { value:7 }`. No inference,
-recursive template expansion, generic enum, nested
+recursive template expansion, nested
 aggregate argument, or implicit type conversion exists.
 
 A deterministic preprocessing pass traverses every source type and term
@@ -371,3 +371,27 @@ retain their original identity. All AST spans are shifted, including
 nested expression/statement/arm spans, with checked arithmetic.
 The resolver neither opens files nor bypasses the verifier; it retains all
 declarations for ordinary concrete lowering and verification.
+
+## Explicit scalar generic sums
+
+Generic enum declarations use one to four distinct scalar type parameters:
+`enum Option<T>{None,Some(T)}` or `enum Result<T,E>{Ok(T),Err(E)}`.
+Payload fields are builtin integer/bool or exact bound scalar parameters;
+the existing concrete limits of 1..16 variants and at most 15 total payload
+slots remain. Valid templates need not be instantiated. Malformed templates,
+recursive/nested payloads and non-scalar type arguments are rejected even
+when unused.
+
+All generic enum paths have explicit type arguments, for example
+`Option::<i64>::None`, `Option::<i64>::Some(1)`,
+`payload(value,Option::<i64>::Some,0)` and
+`match value { Option::<i64>::None => {...}, Option::<i64>::Some(v) => {...} }`.
+The same syntax works with imported enum aliases and scalar parameters inside
+generic function contracts and bodies. Concrete specialization uses an
+injective compiler-only identity `__rable_mono_enum_<length>_<name>_<args>`
+and emits an ordinary concrete enum declaration; no generic path remains
+in MIR. Different type arguments remain distinct even at an identical
+physical layout. Record and enum specializations together share the
+existing 256-nominal-instance budget. Function instantiation retains its own
+256-instance budget. All concrete functions and enum layouts are subject to
+ordinary typing and proof admission, not a bypass for generic instances.

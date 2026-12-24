@@ -318,6 +318,9 @@ impl Builder<'_> {
         // Validate the complete pattern partition and bindings before
         // lowering any arm. Bindings are immutable and local to the arm.
         for a in arms {
+            if !a.type_args.is_empty() {
+                return Err(error(a.span, "unlowered enum type arguments"));
+            }
             if &a.enum_name != name {
                 return Err(error(
                     a.span,

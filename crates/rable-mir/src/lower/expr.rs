@@ -467,18 +467,45 @@ impl Builder<'_> {
                     }
                 }
             }
-            A::EnumVariant { name, variant } => self.unit_variant(name, variant, span, mode)?,
+            A::EnumVariant {
+                name,
+                type_args,
+                variant,
+            } => {
+                if !type_args.is_empty() {
+                    return Err(error(span, "unlowered enum type arguments"));
+                }
+                self.unit_variant(name, variant, span, mode)?
+            }
+            A::EnumConstruct { .. } => {
+                return Err(error(
+                    span,
+                    "generic enum constructor was not monomorphized",
+                ));
+            }
             A::IsVariant {
                 value,
                 enum_name,
+                type_args,
                 variant,
-            } => self.is_variant(value, enum_name, variant, span, mode)?,
+            } => {
+                if !type_args.is_empty() {
+                    return Err(error(span, "unlowered enum type arguments"));
+                }
+                self.is_variant(value, enum_name, variant, span, mode)?
+            }
             A::Payload {
                 value,
                 enum_name,
+                type_args,
                 variant,
                 index,
-            } => self.payload(value, enum_name, variant, *index, span, mode)?,
+            } => {
+                if !type_args.is_empty() {
+                    return Err(error(span, "unlowered enum type arguments"));
+                }
+                self.payload(value, enum_name, variant, *index, span, mode)?
+            }
             A::Record {
                 name,
                 type_args,

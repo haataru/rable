@@ -476,27 +476,47 @@ impl Rewrite<'_> {
                 }
             }
             E::Field(base, name) => E::Field(Box::new(self.expr(base, d)?), self.name(name, span)?),
-            E::EnumVariant { name, variant } => E::EnumVariant {
+            E::EnumVariant {
+                name,
+                type_args,
+                variant,
+            } => E::EnumVariant {
                 name: self.lookup(name, &[Kind::Enum], span)?,
+                type_args: self.types(type_args, span, d)?,
                 variant: self.name(variant, span)?,
+            },
+            E::EnumConstruct {
+                name,
+                type_args,
+                variant,
+                args,
+            } => E::EnumConstruct {
+                name: self.lookup(name, &[Kind::Enum], span)?,
+                type_args: self.types(type_args, span, d)?,
+                variant: self.name(variant, span)?,
+                args: self.exprs(args, d)?,
             },
             E::IsVariant {
                 value,
                 enum_name,
+                type_args,
                 variant,
             } => E::IsVariant {
                 value: Box::new(self.expr(value, d)?),
                 enum_name: self.lookup(enum_name, &[Kind::Enum], span)?,
+                type_args: self.types(type_args, span, d)?,
                 variant: self.name(variant, span)?,
             },
             E::Payload {
                 value,
                 enum_name,
+                type_args,
                 variant,
                 index,
             } => E::Payload {
                 value: Box::new(self.expr(value, d)?),
                 enum_name: self.lookup(enum_name, &[Kind::Enum], span)?,
+                type_args: self.types(type_args, span, d)?,
                 variant: self.name(variant, span)?,
                 index: *index,
             },
@@ -582,6 +602,7 @@ impl Rewrite<'_> {
         self.visit(depth, span)?;
         Ok(ast::MatchArm {
             enum_name: self.lookup(&a.enum_name, &[Kind::Enum], span)?,
+            type_args: self.types(&a.type_args, span, depth + 1)?,
             variant: self.name(&a.variant, span)?,
             bindings: a
                 .bindings
