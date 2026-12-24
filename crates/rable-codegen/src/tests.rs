@@ -3979,3 +3979,344 @@ _start:
     )
     .unwrap();
 }
+
+fn slice_ty(element: Ty) -> Ty {
+    Ty::Ref {
+        mutable: false,
+        inner: Box::new(Ty::Slice(Box::new(element))),
+    }
+}
+fn borrow_slice(ty: &Ty, owner: usize, start: i128, len: i128) -> Expr {
+    expr(
+        ty.clone(),
+        ExprKind::BorrowSlice {
+            local: owner,
+            start: Box::new(integer(&Ty::U64, start)),
+            len: Box::new(integer(&Ty::U64, len)),
+        },
+    )
+}
+fn deref_slice(reference: Expr) -> Expr {
+    let element = reference.ty.shared_slice().unwrap().clone();
+    expr(
+        Ty::Slice(Box::new(element)),
+        ExprKind::Deref(Box::new(reference)),
+    )
+}
+
+fn direct_slice_program(start: i128, len: i128, index: Option<i128>) -> Program {
+    let reference = slice_ty(Ty::I16);
+    let array = Ty::Array(Box::new(Ty::I16), 80);
+    let view = deref_slice(local(0, reference.clone()));
+    let result = if let Some(i) = index {
+        expr(
+            Ty::I16,
+            ExprKind::Index(Box::new(view), Box::new(integer(&Ty::U64, i))),
+        )
+    } else {
+        expr(Ty::U64, ExprKind::Len(Box::new(view)))
+    };
+    let ret = result.ty.clone();
+    let mut helper = main_return(result);
+    helper.name = "read".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "s".into(),
+        ty: reference.clone(),
+        mutable: false,
+    }];
+    let mut relay = helper.clone();
+    relay.name = "relay".into();
+    relay.locals.push(decl(ret.clone()));
+    relay.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "read".into(),
+        args: vec![local(0, reference.clone())],
+    }];
+    relay.blocks[0].terminator = Terminator::Return(local(1, ret.clone()));
+    let mut main = main_return(local(1, ret.clone()));
+    main.locals = vec![decl(array.clone()), decl(ret)];
+    main.blocks[0].statements = vec![
+        assign(
+            0,
+            expr(
+                array,
+                ExprKind::Array(
+                    (0..80)
+                        .map(|i| integer(&Ty::I16, if i == 79 { -301 } else { i }))
+                        .collect(),
+                ),
+            ),
+        ),
+        Statement::Call {
+            dest: 1,
+            function: "relay".into(),
+            args: vec![borrow_slice(&reference, 0, start, len)],
+        },
+    ];
+    Program {
+        functions: vec![main, relay, helper],
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_dynamic_slice_native_extent_and_relative_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Offset slice of a backing array larger than the proof-profile cap;
+    // one-past start for zero-length view, and ordinary interior view.
+    for (case, start, len, index, want) in [
+        ("suffix", 16, 64, Some(63), (-301i64) as u64),
+        ("empty", 80, 0, None, 0),
+        ("interior", 7, 3, Some(2), 9),
+    ] {
+        let p = direct_slice_program(start, len, index);
+        assert_eq!(signature_words(&p.functions[1]).unwrap(), 2);
+        let file = tmp.path().join(case);
+        link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        assert_eq!(model.exit_arg, want);
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32)
+        );
+    }
+    for (case, start, len, index) in [
+        ("bad_start", 81, 0, None),
+        ("bad_extent", 79, 2, None),
+        ("over_cap", 0, 65, None),
+        ("relative_oob", 5, 2, Some(2)),
+    ] {
+        let p = direct_slice_program(start, len, index);
+        let file = tmp.path().join(case);
+        link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+        assert!(
+            Command::new(&file).status().unwrap().code().is_none(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn dynamic_slice_relative_guard_uses_exact_admitted_proof_and_single_load() {
+    let mut f = direct_slice_program(7, 3, Some(2)).functions.pop().unwrap();
+    let reference = f.locals[0].ty.clone();
+    let base = deref_slice(local(0, reference.clone()));
+    let i = integer(&Ty::U64, 2);
+    let length = expr(Ty::U64, ExprKind::Len(Box::new(base.clone())));
+    let proof = bin(BinOp::Lt, i.clone(), length, Ty::Bool);
+    let lower = |f: &Function, allow: bool| -> Result<String, String> {
+        let mut func = ir::Function::new();
+        func.signature.params.extend([
+            ir::AbiParam::new(ir::types::I64),
+            ir::AbiParam::new(ir::types::I64),
+        ]);
+        func.signature
+            .returns
+            .push(ir::AbiParam::new(ir::types::I64));
+        let mut ctx = FunctionBuilderContext::new();
+        lower::function(
+            FunctionBuilder::new(&mut func, &mut ctx),
+            f,
+            |id| allow && id == 42,
+            &std::collections::BTreeMap::new(),
+        )?;
+        Ok(func.display().to_string())
+    };
+    let text = lower(&f, false).unwrap();
+    assert_eq!(text.matches("load.i64").count(), 1, "{text}");
+    assert!(text.contains("trapz"));
+    f.blocks[0]
+        .statements
+        .push(chk(42, CheckKind::Bounds, proof));
+    assert!(lower(&f, false).is_err());
+    let text = lower(&f, true).unwrap();
+    assert_eq!(text.matches("load.i64").count(), 1, "{text}");
+    assert!(!text.contains("trapz"), "{text}");
+    // An admitted constant backing limit has no authority over this view.
+    f.blocks[0].statements = vec![chk(
+        42,
+        CheckKind::Bounds,
+        bin(BinOp::Lt, i, integer(&Ty::U64, 80), Ty::Bool),
+    )];
+    assert!(lower(&f, true).unwrap().contains("trapz"));
+}
+
+#[test]
+fn dynamic_slice_native_shape_alias_and_word_limit_are_strict() {
+    let p = direct_slice_program(7, 3, Some(2));
+    assert!(graph(&p).is_ok());
+    let reference = slice_ty(Ty::I16);
+    let mut mutable = reference.clone();
+    if let Ty::Ref { mutable: flag, .. } = &mut mutable {
+        *flag = true;
+    }
+    for bad in [
+        mutable,
+        Ty::Slice(Box::new(Ty::I16)),
+        slice_ty(Ty::Array(Box::new(Ty::I16), 1)),
+    ] {
+        assert!(argument_words(&bad).is_err());
+    }
+    assert!(aggregate_result_words(&reference).is_err());
+    let mut bad = p.clone();
+    bad.functions[0].locals.push(decl(reference.clone()));
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[0]
+        .locals
+        .push(decl(Ty::Slice(Box::new(Ty::I16))));
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[2].blocks[0].terminator =
+        Terminator::Return(deref_slice(local(0, reference.clone())));
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    if let Statement::Call { args, .. } = &mut bad.functions[0].blocks[0].statements[1] {
+        args[0] = borrow_slice(&reference, 1, 7, 3);
+    }
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    if let Statement::Call { args, .. } = &mut bad.functions[0].blocks[0].statements[1]
+        && let ExprKind::BorrowSlice { len, .. } = &mut args[0].kind
+    {
+        **len = integer(&Ty::I64, 3);
+    }
+    assert!(graph(&bad).is_err());
+    let owner = &p.functions[0];
+    let s = borrow_slice(&reference, 0, 7, 3);
+    let exclusive = exclusive_borrow(&exclusive_array_ty(Ty::I16, 80), 0);
+    assert!(shared_ref::validate_aliases(owner, &[s.clone(), s.clone()]).is_ok());
+    assert!(shared_ref::validate_aliases(owner, &[s, exclusive]).is_err());
+    let mut f = p.functions[2].clone();
+    f.locals = (0..16)
+        .map(|i| Local {
+            name: format!("r{i}"),
+            ty: reference.clone(),
+            mutable: false,
+        })
+        .collect();
+    f.params = (0..16).collect();
+    assert_eq!(signature_words(&f).unwrap(), 32);
+    f.ret = Ty::Array(Box::new(Ty::I16), 1);
+    assert!(
+        signature_words(&f).is_err(),
+        "hidden pointer consumes a word"
+    );
+    f.params.pop();
+    assert_eq!(signature_words(&f).unwrap(), 31);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_dynamic_slice_forwarding_alias_and_aggregate_result() {
+    let values = (0..80)
+        .map(|i| {
+            if i == 79 {
+                "-301".to_string()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(
+        "
+      #[total] fn inspect(a:&[i16],b:&[i16],i:u64)->[i16;2]
+        requires{{i<(*a).len() && 0<(*b).len()}}
+        ensures{{result[0]==old(*a)[i] && result[1]==(*b)[0]}}
+      {{return [(*a)[i],(*b)[0]];}}
+      #[total] fn relay(a:&[i16],b:&[i16],i:u64)->[i16;2]
+        requires{{i<(*a).len() && 0<(*b).len()}}
+        ensures{{result[0]==(*a)[i] && result[1]==(*b)[0]}}
+      {{return inspect(a,b,i);}}
+      fn main()->i16 ensures{{result==-301}} {{
+        let data:[i16;80]=[{values}];
+        let lo:u64=16; let hi:u64=80;
+        let s=&data[lo..hi]; let t=&data[0..1];
+        let result_pair:[i16;2]=relay(s,t,63); return result_pair[0];
+      }}
+    "
+    );
+    let p = rable_mir::lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn shared_dynamic_slice_zero_length_freestanding_entry() {
+    let source = "
+      #[total] fn length(s:&[i64])->u64 ensures{result==old(*s).len()} {return (*s).len();}
+      #[verified] #[total] fn selected()->u64 ensures{result==0} {
+        let data:[i64;3]=[1,2,3]; let empty=&data[3..3];
+        return length(empty);
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("entry.o");
+    emit_freestanding_object(&sealed, "selected", &out).unwrap();
+    freestanding::validate(&fs::read(&out).unwrap()).unwrap();
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, 0);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}

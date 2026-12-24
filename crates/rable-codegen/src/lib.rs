@@ -170,6 +170,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
         Ty::Record { .. } => Ok(record_fields(t)?.len()),
         Ty::Sum { .. } => sum_words(t),
         t if t.borrowed_array().is_some() => Ok(1),
+        t if t.shared_slice().is_some() => Ok(2),
         _ => Err("unsupported native argument type or array length (maximum 16 by value)".into()),
     }
 }
@@ -231,9 +232,9 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 let mut inner = inner.as_ref();
                 loop {
                     match inner {
-                        Ty::Enum { .. } | Ty::Sum { .. } | Ty::Ref { .. } => {
+                        Ty::Enum { .. } | Ty::Sum { .. } | Ty::Ref { .. } | Ty::Slice(_) => {
                             return Err(
-                                "native enum, sum or reference cannot be nested in an array".into(),
+                                "native enum, sum, reference or unsized slice cannot be nested in an array".into(),
                             );
                         }
                         Ty::Array(t, _) => inner = t,
@@ -243,10 +244,13 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 return Ok(());
             }
             Ty::Ref { .. } => {
-                if ty.borrowed_array().is_none() {
-                    return Err("unsupported native array reference shape".into());
+                if ty.borrowed_array().is_none() && ty.shared_slice().is_none() {
+                    return Err("unsupported native reference shape".into());
                 }
                 return Ok(());
+            }
+            Ty::Slice(element) if !field_scalar(element) => {
+                return Err("unsupported native slice element type".into());
             }
             _ => return Ok(()),
         };
@@ -351,6 +355,9 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                         return Err("invalid specification-only slice index layout".into());
                     }
                     roots.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]);
+                }
+                ExprKind::BorrowSlice { start, len, .. } => {
+                    roots.extend([start.as_ref(), len.as_ref()])
                 }
                 ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
                     roots.push(a);
