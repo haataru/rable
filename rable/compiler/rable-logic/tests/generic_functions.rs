@@ -176,3 +176,21 @@ fn uninstantiated_generic_template_is_not_an_executable_theorem() {
             .any(|f| f.function.contains("unused") && f.verdict == Verdict::Refuted)
     );
 }
+
+#[test]
+fn contracts_on_aggregate_specializations_use_the_concrete_record_fields() {
+    let source = "
+        struct Packet {marker:u8}
+        #[total] fn project<T>(p:T)->u8 ensures{result==old(p).marker}{return p.marker;}
+        fn use_it(p:Packet)->u8 ensures{result==old(p).marker}{return project::<Packet>(p);}";
+    good(source);
+    let r = check(&source.replace("return p.marker;", "return 0;"));
+    assert!(r.verified.is_none());
+    assert!(
+        r.findings.iter().any(
+            |f| f.function.starts_with("__rable_mono_fn_agg_") && f.verdict == Verdict::Refuted
+        ),
+        "{:?}",
+        r.findings
+    );
+}

@@ -1,4 +1,17 @@
-# Phase 15: explicitly monomorphized scalar-parameter generic functions
+# Explicit generic functions
+
+The original scalar design below documents the first implementation. Stage 1
+also accepts explicitly selected closed owned values in the ordinary private
+function ABI: nominal records, enums/sums, scalar arrays of up to 16 elements
+and bounded one-dimensional arrays of records. Closed array and nominal
+arguments use length-delimited keys; scalar-only instance names are unchanged.
+Constant array capacities resolve before keying. Phantom arguments pass the
+same layout checks as used arguments. An instance still owes all ordinary
+typing, totality and contract checks; references and unsized slices are not
+type arguments. Substituting an aggregate for a scalar-only record parameter
+is rejected; function support does not widen record or sum field layout rules.
+
+## Phase 15 (historical): explicitly monomorphized scalar-parameter generic functions
 
 Generic `fn identity<T>(x:T)->T`, `fn make<T>(x:T)->Box<T>`, `fn swap<A,B>(p:Pair<A,B>)->Pair<B,A>`. Explicit source call `identity::<i16>(x)`, no type inference, overloads, trait system or implicit conversions. Bound type arguments fixed scalar integers/bool only, 1..4 distinct params. Generic template cannot be `main` or exported freestanding entry; caller supplies a concrete wrapper. Generic enum remains excluded. Each used concrete function instance goes through ordinary MIR and contract proof independently (not a universal generic theorem). Templates validate name/type parameter/structural references even if unused; full operation typechecking is on used concrete instantiations. No claim all unused template bodies are type-correct for every type.
 

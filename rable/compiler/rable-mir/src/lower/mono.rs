@@ -1,5 +1,5 @@
-//! Deterministic explicit specialization: scalar record/function parameters,
-//! bounded owned scalar/aggregate sum parameters. This is
+//! Deterministic explicit specialization: scalar record parameters,
+//! bounded owned arguments to functions and sums. This is
 //! a source AST transformation only; every resulting nominal type and
 //! executable operation is still checked by the existing concrete lowerer.
 use super::*;
@@ -17,7 +17,7 @@ const MAX_AGGREGATE_NAME_BYTES: usize = 4096;
 /// Encoding is structural, not a hash. The enclosing specialization name
 /// length-prefixes each argument token; distinct nominal names cannot collide
 /// even if their type layouts coincide.
-fn sum_arg_token(t: &Type, span: Span) -> R<String> {
+fn owned_arg_token(t: &Type, span: Span) -> R<String> {
     let token = if let Some(scalar) = scalar_token(t) {
         scalar.to_owned()
     } else {
@@ -28,12 +28,12 @@ fn sum_arg_token(t: &Type, span: Span) -> R<String> {
                 format!("r{}_{}", name.len(), name)
             }
             Type::Array(elem, n) => {
-                // A sum argument admits only one array layer; this is also
+                // An owned argument admits only one array layer; this is also
                 // checked during resolution rather than trusting this encoding.
                 if matches!(elem.as_ref(), Type::Array(..) | Type::ArrayConst(..)) {
                     return Err(error(span, "nested generic sum array argument"));
                 }
-                let element = sum_arg_token(elem, span)?;
+                let element = owned_arg_token(elem, span)?;
                 format!("a{n}_{}_{}", element.len(), element)
             }
             _ => {
@@ -47,16 +47,16 @@ fn sum_arg_token(t: &Type, span: Span) -> R<String> {
     if token.len() > MAX_AGGREGATE_NAME_BYTES {
         return Err(error(
             span,
-            "generic aggregate sum argument name exceeds 4096 bytes",
+            "generic aggregate argument name exceeds 4096 bytes",
         ));
     }
     Ok(token)
 }
 
-fn sum_instance_name(name: &str, args: &[Type], span: Span) -> R<String> {
+fn instance_name(kind: &str, name: &str, args: &[Type], span: Span) -> R<String> {
     if args.iter().all(|t| scalar_token(t).is_some()) {
         // Preserve historical scalar specialization identities exactly.
-        let mut mangled = format!("{PREFIX}enum_{}_{name}", name.len());
+        let mut mangled = format!("{PREFIX}{kind}_{}_{name}", name.len());
         for arg in args {
             mangled.push('_');
             mangled.push_str(scalar_token(arg).expect("scalar argument"));
@@ -64,16 +64,16 @@ fn sum_instance_name(name: &str, args: &[Type], span: Span) -> R<String> {
         return Ok(mangled);
     }
     if name.len() > MAX_AGGREGATE_NAME_BYTES {
-        return Err(error(span, "generic aggregate sum name exceeds 4096 bytes"));
+        return Err(error(span, "generic aggregate name exceeds 4096 bytes"));
     }
-    let mut mangled = format!("{PREFIX}enum_agg_{}_{name}_{}", name.len(), args.len());
+    let mut mangled = format!("{PREFIX}{kind}_agg_{}_{name}_{}", name.len(), args.len());
     for arg in args {
-        let token = sum_arg_token(arg, span)?;
+        let token = owned_arg_token(arg, span)?;
         mangled.push_str(&format!("_{}_{}", token.len(), token));
         if mangled.len() > MAX_AGGREGATE_NAME_BYTES {
             return Err(error(
                 span,
-                "generic aggregate sum instance name exceeds 4096 bytes",
+                "generic aggregate instance name exceeds 4096 bytes",
             ));
         }
     }
@@ -85,6 +85,7 @@ fn sum_instance_name(name: &str, args: &[Type], span: Span) -> R<String> {
 pub(super) struct Concrete {
     pub program: ast::Program,
     pub sum_arguments: Vec<(Type, Span)>,
+    pub function_arguments: Vec<(Type, Span)>,
 }
 
 fn user_name(n: &str, span: Span) -> R<()> {
@@ -137,6 +138,7 @@ struct Mono<'a> {
     instances: BTreeMap<String, ast::StructDecl>,
     enum_instances: BTreeMap<String, ast::EnumDecl>,
     sum_arguments: Vec<(Type, Span)>,
+    function_arguments: Vec<(Type, Span)>,
     remaining: usize,
     functions: BTreeMap<&'a str, &'a ast::Function>,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
@@ -190,6 +192,7 @@ impl<'a> Mono<'a> {
             user_name(n, span)?;
             if args.is_empty()
                 && let Some(bound) = self.substitution.get(n)
+                && scalar_token(bound).is_some()
             {
                 return Ok(bound.clone());
             }
@@ -322,14 +325,15 @@ impl<'a> Mono<'a> {
         if let Type::Named(name, args) = t {
             user_name(name, span)?;
             if let Some(bound) = self.substitution.get(name) {
-                if args.is_empty() && scalar_token(bound).is_some() {
+                // A forwarded closed argument still passes the independent payload-layout check.
+                if args.is_empty() && (allow_array || !matches!(bound, Type::Array(..))) {
                     return Ok(bound.clone());
                 }
             } else if self.structs.contains_key(name.as_str()) {
                 if name.len() > MAX_AGGREGATE_NAME_BYTES {
                     return Err(error(
                         span,
-                        "generic aggregate sum argument name exceeds 4096 bytes",
+                        "generic aggregate argument name exceeds 4096 bytes",
                     ));
                 }
                 let concrete = self.named(name, args, span, false, depth + 1)?;
@@ -388,7 +392,7 @@ impl<'a> Mono<'a> {
             return Err(error(
                 span,
                 format!(
-                    "generic function '{name}' requires {} explicit scalar type arguments, found {}",
+                    "generic function '{name}' requires {} explicit type arguments, found {}",
                     f.generics.len(),
                     args.len()
                 ),
@@ -403,14 +407,23 @@ impl<'a> Mono<'a> {
                 ),
             ));
         }
-        let mut mangled = format!("{PREFIX}fn_{}_{name}", name.len());
-        let mut concrete = vec![];
+        let mut concrete = Vec::with_capacity(args.len());
         for arg in args {
-            let t = self.scalar_arg(arg, span, depth + 1)?;
-            mangled.push('_');
-            mangled.push_str(scalar_token(&t).expect("scalar argument"));
+            let t = self.ty(arg, span, depth + 1)?;
+            // This syntactic gate also applies during structural validation of
+            // unused templates. Check nominal layouts once the catalog exists.
+            let leaf = |t: &Type| {
+                scalar_token(t).is_some() || matches!(t, Type::Named(_, p) if p.is_empty())
+            };
+            if !leaf(&t) && !matches!(&t, Type::Array(elem, _) if leaf(elem)) {
+                return Err(error(
+                    span,
+                    "generic function argument requires a concrete bounded owned type",
+                ));
+            }
             concrete.push(t);
         }
+        let mangled = instance_name("fn", name, &concrete, span)?;
         if !self.validation_only && !self.fn_instances.contains(&mangled) {
             if self.fn_instances.len() >= MAX_INSTANCES {
                 return Err(error(
@@ -421,6 +434,15 @@ impl<'a> Mono<'a> {
             // Reserve before processing the function body. Recursive calls
             // reuse this name, and the ordinary typed call graph rejects any
             // actual cycle after the bounded worklist has been expanded.
+            // Validate phantom arguments as well; only the semantic ABI layer
+            // knows a concrete nominal's owned layout and flattened width.
+            self.function_arguments.extend(
+                concrete
+                    .iter()
+                    .filter(|t| scalar_token(t).is_none())
+                    .cloned()
+                    .map(|t| (t, span)),
+            );
             self.fn_instances.insert(mangled.clone());
             self.pending.push_back(FunctionInstance {
                 template: f,
@@ -492,7 +514,7 @@ impl<'a> Mono<'a> {
             .iter()
             .map(|arg| self.sum_arg(arg, span, depth + 1, true))
             .collect::<R<Vec<_>>>()?;
-        let mangled = sum_instance_name(name, &concrete_args, span)?;
+        let mangled = instance_name("enum", name, &concrete_args, span)?;
         if !self.validation_only && !self.enum_instances.contains_key(&mangled) {
             if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
                 return Err(error(
@@ -1499,6 +1521,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         instances: BTreeMap::new(),
         enum_instances: BTreeMap::new(),
         sum_arguments: vec![],
+        function_arguments: vec![],
         remaining: MAX_NODES,
         functions: BTreeMap::new(),
         structs: BTreeMap::new(),
@@ -1636,5 +1659,6 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
     Ok(Concrete {
         program: out,
         sum_arguments: m.sum_arguments,
+        function_arguments: m.function_arguments,
     })
 }
