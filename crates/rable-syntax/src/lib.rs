@@ -87,16 +87,26 @@ pub enum ExprKind {
     Field(Box<Expr>, String),
     EnumVariant {
         name: String,
+        type_args: Vec<Type>,
         variant: String,
+    },
+    /// Explicit generic payload construction, not a generic function call.
+    EnumConstruct {
+        name: String,
+        type_args: Vec<Type>,
+        variant: String,
+        args: Vec<Expr>,
     },
     IsVariant {
         value: Box<Expr>,
         enum_name: String,
+        type_args: Vec<Type>,
         variant: String,
     },
     Payload {
         value: Box<Expr>,
         enum_name: String,
+        type_args: Vec<Type>,
         variant: String,
         index: usize,
     },
@@ -174,6 +184,7 @@ pub enum StmtKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatchArm {
     pub enum_name: String,
+    pub type_args: Vec<Type>,
     pub variant: String,
     pub bindings: Vec<String>,
     pub body: Vec<Stmt>,
