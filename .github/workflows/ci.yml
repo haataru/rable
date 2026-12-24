@@ -52,3 +52,4 @@ jobs:
           bash formal/lean/check-freestanding-model.sh
           bash formal/lean/check-generic-functions.sh
           bash formal/lean/check-lexical-slices.sh
+          bash formal/lean/check-shared-refs.sh
