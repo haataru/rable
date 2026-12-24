@@ -63,3 +63,8 @@ canonical path containment, source offsets, generic specialization,
 actual resolution and module contract translation are implementation
 properties and need their own tests. The Lean model does not certify
 these components or convert arbitrary Rable source to Lean terms.
+
+The full integrated check has passed: 26 Lean declarations, two validated
+projects and four expected rejections. An independent integration audit
+also found and fixed capture of imported root nominal types by generic
+binders after flattening, with actual source and native regressions.
