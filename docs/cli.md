@@ -148,7 +148,8 @@ rable verify --json examples/owned-queue/negative/out_of_bounds.rb
 The [owned queue artifact](owned-queue-artifact.md) implements a four-cell
 FIFO with typed success flags, exact relative index/frame contracts,
 wrap/full/empty behavior and an independent scalar native C observation.
-Arrays of records, nested arrays, reference/sum fields, arbitrary external
+Bounded arrays of records are described below. Arrays of arrays in the
+owned aggregate ABI, reference/sum fields in records, arbitrary external
 addresses and general dynamic allocation remain excluded.
 
 ## Finite-width bitwise operators
@@ -329,7 +330,7 @@ A checked raw certificate establishes a contradiction of that query in the suppo
 
 ## Nominal record diagnostics and ABI
 
-A concrete `struct` declares a nominal owned record with 1–16 fields, scalar leaves, bounded flat scalar arrays or nested bounded records. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations, and field mutation through immutable or non-owned roots are MIR errors. Whole replacement and typed field-path writes to a mutable owned record are by value.
+A concrete `struct` declares a nominal owned record with 1–16 fields, scalar leaves, bounded scalar arrays, bounded arrays of records or nested bounded records. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations, and field mutation through immutable or non-owned roots are MIR errors. Whole replacement and typed field-path writes to a mutable owned record are by value.
 
 Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Flat record results are supported for explicitly total non-entry helpers; aggregate results from the process entry are rejected.
 
