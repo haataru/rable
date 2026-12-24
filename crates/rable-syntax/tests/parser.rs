@@ -1589,3 +1589,38 @@ fn generated_nominal_prefix_is_lexically_reserved_in_all_source_positions() {
     assert!(parse("/* __rable_mono_X */ fn prefix__rable_mono_X() {} // __rable_mono_Y").is_ok());
     assert!(parse("fn __rable_mono() {}").is_ok());
 }
+
+#[test]
+fn no_main_modules_preserve_named_entry_annotations_and_contracts() {
+    let source = "#[verified] #[total] fn twice(x:i64)->i64 requires {x<=100} ensures {result==2*x} {return x*2;} #[total] #[verified] fn boot_main()->i64 ensures {result==42} {return twice(21);}";
+    let program = parse(source).unwrap();
+    assert_eq!(program.functions.len(), 2);
+    assert!(program.functions.iter().all(|f| f.name != "main"));
+    let entry = &program.functions[1];
+    assert_eq!(entry.name, "boot_main");
+    assert!(entry.verified && entry.total);
+    assert!(entry.params.is_empty());
+    assert_eq!(entry.ret, Type::I64);
+    assert!(entry.requires.is_empty());
+    assert_eq!(entry.ensures.len(), 1);
+    let StmtKind::Return(Some(e)) = &entry.body[0].kind else {
+        panic!("expected return")
+    };
+    assert!(
+        matches!(&e.kind, ExprKind::Call(name,args) if name=="twice" && args[0].kind==ExprKind::Int(21))
+    );
+}
+
+#[test]
+fn entry_eligibility_is_not_a_source_grammar_restriction() {
+    // All four functions are structurally valid. Which one may be exported
+    // as a freestanding entry is checked by the target, not by the parser.
+    let p = parse("fn ordinary() {} #[verified] fn non_total() {} #[verified] #[total] fn parameterized(x:bool)->bool {return x;} #[verified] #[total] fn conditional()->i64 requires {1==1} {return 1;}").unwrap();
+    assert!(!p.functions[0].verified);
+    assert!(!p.functions[1].total);
+    assert_eq!(p.functions[2].params.len(), 1);
+    assert!(matches!(
+        p.functions[3].requires[0].kind,
+        ExprKind::Binary(BinOp::Eq, _, _)
+    ));
+}

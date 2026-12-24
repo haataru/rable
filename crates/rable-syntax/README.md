@@ -97,6 +97,12 @@ list(X)          = [nonempty-list(X)] ;
   determines otherwise. The mathematical value is preserved and the target
   integer representation must be proved; no implicit narrowing, wrapping,
   saturation, `as` syntax, or literal suffix syntax is introduced.
+- A source module need not contain a function named `main`. For example,
+  `#[verified] #[total] fn boot_main() -> i64 { return 42; }` is a complete
+  source module. Which function can serve as a Linux executable or a
+  freestanding object entry is a target-specific semantic check, not a
+  grammar rule; the parser preserves attributes, parameters and contracts
+  for that check.
 - Attributes cannot repeat; only functions accept them. Each function or loop
   takes at most one `decreases`. Omitting `-> T` selects `()`; explicit return
   syntax is `return x;`, not a Rust-style tail expression. Assignment targets,
