@@ -252,9 +252,15 @@ Any same-origin combination involving exclusive permission or
 a value transfer is forbidden, even an empty vector, and even
 if names/types differ. Use lexical/provenance identities, not
 equality of bytes or local labels from different activations.
-A borrowed formal may forward the exact same mode to another
-internal function; that child call suspends the parent's
-conflicting access for the duration. A live exclusive formal
+The baseline admits direct borrowing from a live owned caller
+slot, while a borrowed formal can execute its primitive
+operations. Same-mode forwarding of a borrowed formal to another
+internal function is the intended next substage: that child call
+suspends the parent's conflicting access for the duration. Until
+nested permission suspension and restoration have separately
+passed typed, proof and reference checks, reject forwarding
+borrowed formals rather than treating their descriptors as owners.
+A live exclusive formal
 may read directly via Len/At, but converting it to a shared
 child in a call, mixing modes, general lexical loans or
 deriving a slice/element reference are deferred. Terminate only
@@ -360,7 +366,11 @@ provenance clause, either
 `proof_fresh_owner(result)` (fresh identity created inside this
 activation, not any live input/peer) or
 `proof_same_owner(result, old(taken_param))` (the precise
-specified by-value entry identity). These predicates are
+specified by-value entry identity). Fresh is specifically an identity minted within the dynamic
+extent of this activation (including a nested creation helper and
+ordinary transfer back), with a generation strictly newer than
+the entry identity high-water mark. Retiring a preexisting live
+identity does not make it fresh or reusable. These predicates are
 checked structural resource/provenance statements, not arithmetic
 comparisons or integer observations of identity. Bind them to
 concrete function parameter IDs and actual normal return slots.
@@ -375,6 +385,12 @@ no owner-export clause.
 For every helper, verify its actual body universally over all
 admissible bounded entry resource states, initializer/loan
 states, scalar inputs and all permitted allocation outcomes.
+Shared formal inputs may alias; universal verification must admit
+that case or safely overapproximate their read-only contents by
+independent values without assuming distinct identities. Actual
+call substitution of shared aliases uses the same identity and
+exact coherent snapshot for each alias. Any separated exclusive
+or taken actual retains the unique-origin requirement.
 Use a bounded symbolic byte backing (up to 64 cells), exact
 logical length/cap and sequence of active initialized values;
 cells outside active prefix have no observable value or
@@ -464,7 +480,7 @@ checks are not universal proof.
 | One return Fresh, another returns original input | Rejected until conditional return provenance exists |
 | Shared inspector, repeated shared actual of same owner | Exact immutable frame, no additional owner |
 | Exclusive reserve denial / success; push full / available | Exact status, capacity and initialized-prefix contract; no stale caller content facts |
-| Borrowed formal forwarded same mode to helper | Loan scope nested, no identity transfer/escape; caller observes exact current state |
+| Borrowed formal forwarded same mode to helper | Baseline rejects; later scoped-forwarding stage verifies nested reservation/restoration, no identity escape, and exact current state |
 | Earlier Take then later use/borrow same owner; shared+exclusive aliases, duplicate Takes | Structural/source rejection, including statically dead call site |
 | Return borrowed formal, drop borrowed identity, copy owner through scalar slot, overwrite live destination | Rejected before proof |
 | Branch-local owner forgotten, live-vs-dropped join, different origin classes collide | Reject unless explicit cleanup/transfer balances the checked graph |
