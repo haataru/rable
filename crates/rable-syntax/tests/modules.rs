@@ -87,7 +87,7 @@ fn state()->Mode {return Mode::Ready;}
         panic!()
     };
     assert!(
-        matches!(&e.kind, ExprKind::EnumVariant{name,variant} if name=="Mode" && variant=="Ready")
+        matches!(&e.kind, ExprKind::EnumVariant{name,type_args,variant} if type_args.is_empty() && name=="Mode" && variant=="Ready")
     );
 }
 
