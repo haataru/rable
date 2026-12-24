@@ -92,6 +92,10 @@ jobs:
         run: bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
       - name: Validate composed bounded storage journal
         run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
+      - name: Validate source library text functions
+        run: bash ../src/scripts/check-stdlib-text.sh target/debug/rable
+      - name: Validate standalone Linux byte-buffer runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -133,3 +137,4 @@ jobs:
           bash ../src/formal/lean/check-structured-loop-control.sh
           bash ../src/formal/lean/check-owned-record-tables.sh
           bash ../src/formal/lean/check-owned-aggregate-sums.sh
+          lean -DwarningAsError=true ../src/formal/lean/OwnedBufferFootprint.lean

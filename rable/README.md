@@ -33,9 +33,12 @@ Use a fresh output filename for each `build`. To inspect a rejected contract, ru
 | Path | Start here for |
 | --- | --- |
 | [compiler](compiler/) | Syntax, typed MIR, SMT verification, code generation, reference semantics and CLI. |
+| [library](library/) | Verified borrowed byte/text routines and explicit error values. |
 | [examples](examples/) | Runnable programs, including [module imports](examples/modules/demo/main.rb) and [binary search](examples/binary_search.rb). |
 | [docs](docs/) | The [architecture](docs/architecture.md), feature specifications and [roadmap](docs/roadmap.md). |
 | [Tessera](../tessera/) | Standalone explicit proof checking, distinct from MIR verification. |
 | [x86 model](../x86-model/) | The supported machine semantics used by translation validation. |
 
 The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented; a general-purpose allocator, arbitrary raw memory access and a bootable kernel are not.
+
+The [core and standard library expansion](docs/core-stdlib-rfc.md) documents the next ownership and heap integration stages. Independent buffer runtime, footprint checks and CFG analysis are groundwork, not source-level heap support.
