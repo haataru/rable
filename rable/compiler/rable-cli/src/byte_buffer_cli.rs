@@ -3,10 +3,10 @@
 use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
 use rable_logic::{
     ByteBufferError, ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation,
-    VerifiedByteBuffer, verify_byte_buffer,
+    VerifiedByteBuffer, verify_byte_buffer_multi,
 };
 use rable_mir::byte_buffer::{Op, Operand};
-use rable_semantics::byte_buffer_cfg::explore_closed;
+use rable_semantics::byte_buffer_cfg::explore_closed_multi;
 use rable_semantics::{ElfStdioObservation, Stdin, StdioPolicy, Stdout, model_linux_stdio_elf};
 use std::{
     fs,
@@ -19,8 +19,8 @@ type Source = project::BufferSource;
 
 fn checked(source: Source) -> Result<VerifiedByteBuffer, Failure> {
     let (function, allowed) = source;
-    let proof = verify_byte_buffer(&function, &allowed).map_err(Failure::Proof)?;
-    let report = explore_closed(proof.function(), 200_000)
+    let proof = verify_byte_buffer_multi(&function, &allowed).map_err(Failure::Proof)?;
+    let report = explore_closed_multi(proof.function(), 200_000)
         .map_err(|e| Failure::Observation(format!("reference CFG rejected: {e:?}")))?;
     proof.check_reference_observations(&report).map_err(|e| {
         Failure::Observation(format!(

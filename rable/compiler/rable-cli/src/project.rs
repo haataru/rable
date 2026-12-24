@@ -94,7 +94,7 @@ pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFa
         return Some(Err(FrontEndFailure::message_at("byte-buffer", path, "allocation profile requires a closed standalone source file without modules, imports or visibility markers".into())));
     }
     Some(
-        rable_mir::byte_buffer::lower_source(&root.file.program)
+        rable_mir::byte_buffer::lower_source_multi(&root.file.program)
             .map_err(|e| FrontEndFailure::diagnostics("byte-buffer", &loader.sources.files, e)),
     )
 }

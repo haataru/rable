@@ -16,7 +16,7 @@ nor is it a way of constructing a general verified MIR token.
 
 First the existing typed structural checker validates all operations and
 ownership transitions. This profile rejects parameters and cycles anywhere
-in the graph, including unreachable cycles. It has at most one owner local.
+in the graph, including unreachable cycles. The multi-owner entry point has at most four distinct owner locals; the legacy entry point has at most one.
 The independent proof replay tracks exact initialized scalars and the one
 owner's logical capacity and sequence of bytes. It starts with no live
 owner. Empty creates a live empty sentinel; reserve to a lower/equal
@@ -51,7 +51,7 @@ A partial/faulting reference report cannot pass. This does not claim
 ordering of host events, actual stdout contents, or verified native
 machine correspondence.
 
-Every ordinary return must release the owner and produce a member of its
+Every ordinary return must release all live owners and produce a member of its
 allowed set. At least one normal return is required. A concrete bad index
 or result is a refutation; resource exhaustion is an inconclusive
 rejection. The local caps are 256 locals, 256 blocks, 4096 total operations,
