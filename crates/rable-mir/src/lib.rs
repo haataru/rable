@@ -1,0 +1,42 @@
+//! Shared typed CFG contract. Worker 2 owns this crate.
+pub use rable_syntax::{BinOp, UnOp, Span, Diagnostic};
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ty { I64, U64, Bool, Unit, Array(Box<Ty>, usize), Ref { mutable: bool, inner: Box<Ty> } }
+pub type LocalId = usize;
+pub type BlockId = usize;
+pub type CheckId = u32;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local { pub name: String, pub ty: Ty, pub mutable: bool }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expr { pub ty: Ty, pub kind: ExprKind }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExprKind {
+    Int(i128), Bool(bool), Unit, Local(LocalId), Result, Old(LocalId),
+    Binary(BinOp, Box<Expr>, Box<Expr>), Unary(UnOp, Box<Expr>),
+    Index(Box<Expr>, Box<Expr>), Len(Box<Expr>), Array(Vec<Expr>),
+    Borrow { mutable: bool, local: LocalId }, Deref(Box<Expr>),
+    Quantifier { universal: bool, local: LocalId, lower: Box<Expr>, upper: Box<Expr>, body: Box<Expr> },
+    Fits { ty: Ty, value: Box<Expr> },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place { Local(LocalId), Index { local: LocalId, index: Expr } }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckKind { Bounds, Overflow, Division, Assertion }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Statement {
+    Assign { place: Place, value: Expr },
+    Check { id: CheckId, kind: CheckKind, predicate: Expr, span: Span },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Terminator { Goto(BlockId), Branch { condition: Expr, then_block: BlockId, else_block: BlockId }, Return(Expr), Unreachable }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BasicBlock { pub statements: Vec<Statement>, pub terminator: Terminator, pub invariants: Vec<Expr>, pub decreases: Option<Expr> }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: String, pub locals: Vec<Local>, pub params: Vec<LocalId>, pub ret: Ty,
+    pub entry: BlockId, pub blocks: Vec<BasicBlock>, pub requires: Vec<Expr>, pub ensures: Vec<Expr>,
+    pub total: bool, pub verified: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Program { pub functions: Vec<Function> }
+pub fn lower(_program: &rable_syntax::Program) -> Result<Program, Vec<Diagnostic>> { Err(vec![Diagnostic{span:Span::default(), message:"MIR lowering not implemented".into()}]) }

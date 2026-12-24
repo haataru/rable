@@ -1,0 +1,45 @@
+//! Shared syntax contract. Worker 1 owns this crate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span { pub start: usize, pub end: usize }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic { pub span: Span, pub message: String }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type { I64, U64, Bool, Unit, Array(Box<Type>, usize), Slice(Box<Type>), Ref { mutable: bool, inner: Box<Type> }, Named(String, Vec<Type>) }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, And, Or }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp { Not, Neg }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expr { pub kind: ExprKind, pub span: Span }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExprKind {
+    Int(i128), Bool(bool), Var(String), Result, Old(Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>), Unary(UnOp, Box<Expr>),
+    Index(Box<Expr>, Box<Expr>), Len(Box<Expr>), Array(Vec<Expr>),
+    Call(String, Vec<Expr>), Borrow { mutable: bool, expr: Box<Expr> }, Deref(Box<Expr>),
+    Quantifier { universal: bool, name: String, ty: Type, lower: Box<Expr>, upper: Box<Expr>, body: Box<Expr> },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Param { pub name: String, pub ty: Type, pub mutable: bool, pub span: Span }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: String, pub generics: Vec<String>, pub params: Vec<Param>, pub ret: Type,
+    pub total: bool, pub verified: bool, pub requires: Vec<Expr>, pub ensures: Vec<Expr>,
+    pub decreases: Option<Expr>, pub body: Vec<Stmt>, pub span: Span,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stmt { pub kind: StmtKind, pub span: Span }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StmtKind {
+    Let { name: String, ty: Option<Type>, mutable: bool, value: Expr },
+    Assign { target: Expr, value: Expr }, If { condition: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
+    While { condition: Expr, invariants: Vec<Expr>, decreases: Option<Expr>, body: Vec<Stmt> },
+    Return(Option<Expr>), Assert(Expr), Expr(Expr),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructDecl { pub name: String, pub generics: Vec<String>, pub fields: Vec<Param>, pub span: Span }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumDecl { pub name: String, pub generics: Vec<String>, pub variants: Vec<(String, Vec<Type>)>, pub span: Span }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Program { pub functions: Vec<Function>, pub structs: Vec<StructDecl>, pub enums: Vec<EnumDecl> }
+pub fn parse(_source: &str) -> Result<Program, Vec<Diagnostic>> { Err(vec![Diagnostic { span: Span::default(), message: "parser not implemented".into() }]) }
