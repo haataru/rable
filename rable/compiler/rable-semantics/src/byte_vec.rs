@@ -1,10 +1,11 @@
-//! Executable specification for the proposed single-owner byte-buffer profile.
+//! Executable specification for the bounded byte-buffer owner profile.
 //! This is an IR-neutral evaluator, not source/MIR admission or native linkage.
 use crate::memory_model::{
     Access, Cell, Element, Error, Event, Limits, Memory, Op, Place, Reservation, Snapshot,
 };
 
 pub const CAPACITY_LIMIT: u64 = 1024 * 1024;
+pub const OWNER_LIMIT: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReserveOutcome {
@@ -44,6 +45,8 @@ pub enum Value {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     WrongPlace,
+    OwnerLimit,
+    DuplicateOwner,
     AlreadyOwned,
     NoOwner,
     MissingDrop,
@@ -68,14 +71,21 @@ pub enum Stop {
     Inconclusive(Inconclusive),
 }
 
-/// A single owner declaration; it can be reinitialized after a successful
-/// drop. Capacity zero is a logical sentinel with no native token or slot.
-/// Positive capacity is related to one opaque native token. The underlying
-/// logical identity has no numerical correspondence to the token.
+/// A bounded set of distinct owner declarations. All owners share one
+/// logical allocation identity supply and exact memory store. Each positive
+/// capacity corresponds to a distinct opaque native token; an empty sentinel
+/// owns no physical slot. The logical ID is not a native token or address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ByteFrame {
+    owners: Vec<Place>,
+    memory: Memory,
+}
+
+/// Compatibility wrapper for the independent single-declaration profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ByteVec {
     owner: Place,
-    memory: Memory,
+    frame: ByteFrame,
 }
 
 fn step_error(error: Error) -> Stop {
@@ -87,31 +97,40 @@ fn step_error(error: Error) -> Stop {
     }
 }
 
-impl ByteVec {
-    pub fn new(owner: Place) -> Self {
-        Self {
-            owner,
-            memory: Memory::new(Limits {
-                elements_per_allocation: CAPACITY_LIMIT,
-                bytes: CAPACITY_LIMIT,
-            }),
+impl ByteFrame {
+    pub fn new(owners: &[Place]) -> Result<Self, Stop> {
+        if owners.len() > OWNER_LIMIT {
+            return Err(Stop::Fault(Fault::OwnerLimit));
         }
+        let mut owners = owners.to_vec();
+        owners.sort_unstable();
+        if owners.windows(2).any(|p| p[0] == p[1]) {
+            return Err(Stop::Fault(Fault::DuplicateOwner));
+        }
+        let limits = Limits {
+            elements_per_allocation: CAPACITY_LIMIT,
+            bytes: CAPACITY_LIMIT * owners.len() as u64,
+        };
+        Ok(Self {
+            owners,
+            memory: Memory::new(limits),
+        })
     }
 
     /// Debug observation; not a source-level read.
-    pub fn observe(&self) -> Option<Snapshot<'_>> {
-        self.memory.observe(self.owner)
+    pub fn observe(&self, place: Place) -> Option<Snapshot<'_>> {
+        self.memory.observe(place)
     }
 
     fn check(&self, place: Place) -> Result<(), Stop> {
-        if place != self.owner {
+        if !self.owners.contains(&place) {
             return Err(Stop::Fault(Fault::WrongPlace));
         }
         Ok(())
     }
 
-    fn live(&self) -> Result<Snapshot<'_>, Stop> {
-        self.observe().ok_or(Stop::Fault(Fault::NoOwner))
+    fn live(&self, place: Place) -> Result<Snapshot<'_>, Stop> {
+        self.observe(place).ok_or(Stop::Fault(Fault::NoOwner))
     }
 
     fn done(&mut self, op: Op) -> Result<(), Stop> {
@@ -140,7 +159,7 @@ impl ByteVec {
             }
             VecOp::ReserveTo(p, target, outcome) => {
                 self.check(p)?;
-                let cap = self.live()?.capacity;
+                let cap = self.live(p)?.capacity;
                 // This higher-level op is an absolute-capacity minimum, not
                 // the raw ABI grow (which rejects decreasing capacity).
                 if target <= cap {
@@ -177,7 +196,7 @@ impl ByteVec {
             }
             VecOp::Len(p) => {
                 self.check(p)?;
-                Ok(Value::U64(self.live()?.initialized.len() as u64))
+                Ok(Value::U64(self.live(p)?.initialized.len() as u64))
             }
             VecOp::At(p, index) => {
                 self.check(p)?;
@@ -192,7 +211,7 @@ impl ByteVec {
             }
             VecOp::Drop(p, outcome) => {
                 self.check(p)?;
-                if self.live()?.capacity != 0 {
+                if self.live(p)?.capacity != 0 {
                     match outcome {
                         ReleaseOutcome::Released => (),
                         ReleaseOutcome::Failed => {
@@ -211,7 +230,7 @@ impl ByteVec {
 
     /// A normal return is allowed only after the owner has been consumed.
     pub fn finish(&self) -> Result<(), Stop> {
-        if self.observe().is_some() {
+        if self.owners.iter().any(|&p| self.observe(p).is_some()) {
             Err(Stop::Fault(Fault::MissingDrop))
         } else {
             Ok(())
@@ -230,5 +249,26 @@ impl ByteVec {
         }
         self.finish()?;
         Ok(observations)
+    }
+}
+
+impl ByteVec {
+    pub fn new(owner: Place) -> Self {
+        Self {
+            owner,
+            frame: ByteFrame::new(&[owner]).expect("one declaration fits the frame"),
+        }
+    }
+    pub fn observe(&self) -> Option<Snapshot<'_>> {
+        self.frame.observe(self.owner)
+    }
+    pub fn step(&mut self, op: VecOp) -> Result<Value, Stop> {
+        self.frame.step(op)
+    }
+    pub fn finish(&self) -> Result<(), Stop> {
+        self.frame.finish()
+    }
+    pub fn run(&mut self, ops: &[VecOp], fuel: usize) -> Result<Vec<Value>, Stop> {
+        self.frame.run(ops, fuel)
     }
 }
