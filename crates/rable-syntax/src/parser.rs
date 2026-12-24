@@ -550,10 +550,29 @@ impl<'s> Parser<'s, '_> {
             let mut e = self.atom()?;
             loop {
                 if self.eat("[") {
+                    if self.at("..") {
+                        return Err(self.err("slice range requires a start expression"));
+                    }
                     let sub = self.expr()?;
+                    let kind = if self.eat("..") {
+                        if self.at("=") {
+                            return Err(self.err("inclusive slice ranges are not supported"));
+                        }
+                        if self.at("]") {
+                            return Err(self.err("slice range requires an end expression"));
+                        }
+                        let end = Box::new(self.expr()?);
+                        ExprKind::RangeIndex {
+                            base: Box::new(e),
+                            start: Box::new(sub),
+                            end,
+                        }
+                    } else {
+                        ExprKind::Index(Box::new(e), Box::new(sub))
+                    };
                     self.need("]")?;
                     e = Expr {
-                        kind: ExprKind::Index(Box::new(e), Box::new(sub)),
+                        kind,
                         span: self.span(start),
                     };
                 } else if self.eat(".") {
