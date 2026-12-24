@@ -10,10 +10,11 @@ use rable_mir::owned_sequence::{
 };
 
 use rable_semantics::owned_sequence_reference::{
-    Event, Incomplete, ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport, ModuleSite,
-    TypedValue, run_module,
+    Event, Identity, Incomplete, ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport,
+    ModuleSite, Snapshot, TypedValue, run_module,
 };
 use rable_semantics::resource_reference::ReserveResponse as R;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Do not seed the independent interpreter with the proof's reported
 // schedules. Discover every demanded response by replaying the reference
@@ -601,4 +602,495 @@ fn uncalled_false_relation_is_not_proved_but_malformed_unreachable_metadata_reje
     };
     assert_eq!(proof_error, reference_error);
     assert_eq!(proof_error.function, Some(4));
+}
+
+const RECORD_TEACHING: &str =
+    include_str!("../../../tests/spec/owned-sequence-copy-helpers/record_replay.rb.txt");
+const SCALAR_TEACHING: &str =
+    include_str!("../../../tests/spec/owned-sequence-copy-helpers/scalar_and_unit.rb.txt");
+const TEACHING_TRACE: &str =
+    include_str!("../../../tests/spec/owned-sequence-copy-helpers/reference.trace");
+
+fn lower_teaching(source: &str) -> SequenceModule {
+    let ast = rable_syntax::parse(source).expect("teaching syntax");
+    assert!(
+        ir::lower_source(&ast).is_err(),
+        "module must use separate source route"
+    );
+    ir::lower_module(&ast).unwrap_or_else(|d| panic!("teaching module source: {d:?}"))
+}
+
+fn teaching_shape(ty: &Ty) -> &'static str {
+    match ty {
+        Ty::I16 => "i16",
+        Ty::U16 => "u16",
+        Ty::U64 => "u64",
+        Ty::Bool => "bool",
+        Ty::Array(element, 0) if **element == Ty::U8 => "empty_u8",
+        Ty::Record { name, fields } => {
+            assert!(name.contains("Sample"));
+            assert_eq!(
+                fields,
+                &[
+                    ("tick".into(), Ty::U64),
+                    ("reading".into(), Ty::I16),
+                    ("tags".into(), Ty::Array(Box::new(Ty::U8), 2)),
+                ]
+            );
+            "sample"
+        }
+        other => panic!("unexpected teaching shape {other:?}"),
+    }
+}
+
+fn teaching_value(module: &SequenceModule, shape: usize, value: &Value) -> String {
+    ir::validate_value(&module.shapes[shape], value).unwrap();
+    let label = teaching_shape(&module.shapes[shape]);
+    match value {
+        Value::U16(n) => format!("{label}({n})"),
+        Value::I16(n) => format!("{label}({n})"),
+        Value::U64(n) => format!("{label}({n})"),
+        Value::Bool(v) => format!("b{}", u8::from(*v)),
+        Value::Array(values) => {
+            assert_eq!(label, "empty_u8");
+            assert!(values.is_empty());
+            "a()".into()
+        }
+        Value::Record { fields, .. } => {
+            let [Value::U64(tick), Value::I16(reading), Value::Array(tags)] = fields.as_slice()
+            else {
+                panic!("unexpected record shape {fields:?}")
+            };
+            let [Value::U8(a), Value::U8(b)] = tags.as_slice() else {
+                panic!("unexpected tag array {tags:?}")
+            };
+            format!("s({tick},{reading},{a},{b})")
+        }
+        other => panic!("unexpected teaching value {other:?}"),
+    }
+}
+
+fn teaching_typed(module: &SequenceModule, value: &TypedValue) -> String {
+    teaching_value(module, value.shape, &value.value)
+}
+
+fn teaching_frame(module: &SequenceModule, site: ModuleSite) -> String {
+    format!(
+        "{}.{}",
+        site.activation, module.functions[site.function].name
+    )
+}
+
+fn teaching_arguments(
+    module: &SequenceModule,
+    caller: Option<ModuleSite>,
+    args: &[TypedValue],
+) -> String {
+    let caller = caller
+        .map(|site| teaching_frame(module, site))
+        .unwrap_or_else(|| "-".into());
+    let args = args
+        .iter()
+        .map(|arg| teaching_typed(module, arg))
+        .collect::<Vec<_>>()
+        .join(";");
+    format!("{caller}:[{args}]")
+}
+
+fn teaching_optional(module: &SequenceModule, old: Option<&TypedValue>) -> String {
+    old.map(|v| format!("some({})", teaching_typed(module, v)))
+        .unwrap_or_else(|| "none".into())
+}
+
+type TeachingNames = BTreeMap<(usize, usize), String>;
+type TeachingIds = BTreeMap<Identity, usize>;
+
+fn teaching_snapshot(
+    module: &SequenceModule,
+    activation: usize,
+    owner: &Snapshot,
+    names: &TeachingNames,
+    ids: &TeachingIds,
+) -> String {
+    let name = &names[&(activation, owner.local)];
+    let id = ids[&owner.id];
+    let label = teaching_shape(&module.shapes[owner.shape]);
+    let items = owner
+        .initialized
+        .iter()
+        .map(|value| teaching_value(module, owner.shape, value))
+        .collect::<Vec<_>>()
+        .join(";");
+    format!("{name}@{id}:{label}:{}:[{items}]", owner.capacity)
+}
+
+fn teaching_bool(value: bool) -> String {
+    format!("b{}", u8::from(value))
+}
+
+// Independently normalized oracle projection: include actual arguments,
+// helper returns and every live current/suspended owner snapshot. We
+// omit redundant Call/Resume bookkeeping and ordinary local Copy
+// observations, but each sequence event remains tied to its activation.
+fn teaching_trace(
+    case: &str,
+    module: &SequenceModule,
+    report: &ModuleReport,
+) -> (String, Vec<String>) {
+    let mut names = TeachingNames::new();
+    let mut ids = TeachingIds::new();
+    let mut retired = BTreeSet::new();
+    let mut rows = Vec::new();
+    let mut responses = String::new();
+    let mut returned = None;
+    for step in &report.steps {
+        let activation = step.site.activation;
+        let function = &module.functions[step.site.function].name;
+        let frame = teaching_frame(module, step.site);
+        let (op, owner, detail, result) = match &step.event {
+            ModuleEvent::Enter { caller, arguments } => {
+                assert!(step.live.iter().all(|s| s.activation != activation));
+                (
+                    "enter",
+                    "-".into(),
+                    teaching_arguments(module, *caller, arguments),
+                    "-".into(),
+                )
+            }
+            ModuleEvent::Return {
+                caller,
+                arguments,
+                value,
+                relation_holds,
+            } => {
+                assert!(relation_holds);
+                assert!(step.live.iter().all(|s| s.activation != activation));
+                let value = value
+                    .as_ref()
+                    .map(|value| teaching_typed(module, value))
+                    .unwrap_or_else(|| "unit".into());
+                if activation == 0 {
+                    assert!(returned.replace(value.clone()).is_none());
+                }
+                (
+                    "return",
+                    "-".into(),
+                    teaching_arguments(module, *caller, arguments),
+                    value,
+                )
+            }
+            ModuleEvent::Operation(Event::Empty { owner }) => {
+                let local = match function.as_str() {
+                    "main" => "anchor",
+                    "save_sample" => "saved",
+                    "visit_empty" | "save_scalar" => "scratch",
+                    other => panic!("unexpected teaching owner in {other}"),
+                };
+                let name = format!("{frame}.{local}");
+                assert!(names.insert((activation, *owner), name.clone()).is_none());
+                let created = step
+                    .live
+                    .iter()
+                    .find(|s| {
+                        s.activation == activation
+                            && s.function == step.site.function
+                            && s.owner.local == *owner
+                    })
+                    .expect("created owner");
+                let id = ids.len() + 1;
+                assert!(ids.insert(created.owner.id, id).is_none());
+                assert_eq!(created.owner.capacity, 0);
+                assert!(created.owner.initialized.is_empty());
+                (
+                    "empty",
+                    name,
+                    teaching_shape(&module.shapes[created.owner.shape]).into(),
+                    "-".into(),
+                )
+            }
+            ModuleEvent::Operation(Event::Reserve {
+                owner,
+                target,
+                response,
+                success,
+            }) => {
+                let answer = match response {
+                    Some(R::Available) => "A",
+                    Some(R::Denied) => "D",
+                    None => "-",
+                };
+                if response.is_some() {
+                    responses.push_str(answer);
+                }
+                (
+                    "reserve",
+                    names[&(activation, *owner)].clone(),
+                    format!("{target},{answer}"),
+                    teaching_bool(*success),
+                )
+            }
+            ModuleEvent::Operation(Event::Push {
+                owner,
+                value,
+                success,
+            }) => (
+                "push",
+                names[&(activation, *owner)].clone(),
+                teaching_typed(module, value),
+                teaching_bool(*success),
+            ),
+            ModuleEvent::Operation(Event::TryPop { owner, dest, old }) => {
+                assert_eq!(step.site.op, None);
+                assert!(
+                    matches!(module.functions[step.site.function].blocks[step.site.block].exit,
+                    Exit::TryPop { owner: actual, dest: target, .. } if actual == *owner && target == *dest)
+                );
+                (
+                    "pop",
+                    names[&(activation, *owner)].clone(),
+                    "-".into(),
+                    teaching_optional(module, old.as_ref()),
+                )
+            }
+            ModuleEvent::Operation(Event::Len { owner, length, .. }) => (
+                "len",
+                names[&(activation, *owner)].clone(),
+                "-".into(),
+                format!("u64({length})"),
+            ),
+            ModuleEvent::Operation(Event::Drop { retired: old }) => {
+                assert!(retired.insert(ids[&old.id]));
+                assert!(step.live.iter().all(|s| s.owner.id != old.id));
+                (
+                    "drop",
+                    names[&(activation, old.local)].clone(),
+                    "-".into(),
+                    teaching_snapshot(module, activation, old, &names, &ids),
+                )
+            }
+            ModuleEvent::Call { .. }
+            | ModuleEvent::Resume { .. }
+            | ModuleEvent::Operation(Event::Copy { .. }) => continue,
+            other => panic!("unexpected teaching event {other:?}"),
+        };
+        let mut live = step
+            .live
+            .iter()
+            .map(|s| {
+                assert_eq!(
+                    module.functions[s.function].locals[s.owner.local].kind,
+                    LocalKind::Owner(s.owner.shape)
+                );
+                teaching_snapshot(module, s.activation, &s.owner, &names, &ids)
+            })
+            .collect::<Vec<_>>();
+        live.sort();
+        let live = if live.is_empty() {
+            "-".into()
+        } else {
+            live.join(",")
+        };
+        rows.push(format!("E|{frame}|{op}|{owner}|{detail}|{result}|{live}"));
+    }
+    assert_eq!(retired, (1..=ids.len()).collect());
+    assert_eq!(responses.len(), report.reserves_consumed);
+    assert!(report.live.is_empty());
+    let returned = returned.expect("root result");
+    let retired = retired
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    rows.insert(
+        0,
+        format!(
+            "S|{case}|{responses}|{returned}|{}|{}|{}|{retired}|{}",
+            report.reserves_consumed, report.peak_owners, report.peak_cells, report.peak_depth
+        ),
+    );
+    (responses, rows)
+}
+
+#[test]
+fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
+    let lines = TEACHING_TRACE.lines().collect::<Vec<_>>();
+    let mut expected = BTreeMap::new();
+    for group in lines.split(|line| *line == "X").filter(|g| !g.is_empty()) {
+        let fields = group[0].split('|').collect::<Vec<_>>();
+        assert_eq!(fields[0], "S");
+        assert!(
+            expected
+                .insert((fields[1].to_owned(), fields[2].to_owned()), group)
+                .is_none()
+        );
+    }
+    let mut schedules = 0;
+    let mut steps = 0;
+    for (case, source, count) in [
+        ("record_replay", RECORD_TEACHING, 8),
+        ("scalar_and_unit", SCALAR_TEACHING, 4),
+    ] {
+        let module = lower_teaching(source);
+        let proof = verify_sequence_module(&module).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(proof.module(), &module);
+        assert_eq!(proof.normal_paths(), count);
+        let expected_returns = module.functions[module.entry]
+            .returns
+            .iter()
+            .map(|relation| {
+                let ReturnAlternative::Literal(value) = relation else {
+                    panic!("closed root literal")
+                };
+                Some(value.clone())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected_returns.len(), proof.observed_returns().len());
+        assert!(
+            expected_returns
+                .iter()
+                .all(|v| proof.observed_returns().contains(v))
+        );
+        let reports = reference_leaves(&module);
+        assert_eq!(reports.len(), count);
+        let mut observations = proof.observations().to_vec();
+        for report in reports {
+            let actual_observation = project(&module, &report);
+            let pos = observations
+                .iter()
+                .position(|o| o == &actual_observation)
+                .expect("ordered module proof/reference row");
+            observations.swap_remove(pos);
+            assert!(report.peak_owners <= proof.bounds().peak_owners);
+            assert!(report.peak_cells <= proof.bounds().peak_cells as u64);
+            assert!(report.peak_locals <= proof.bounds().peak_locals);
+            assert!(report.peak_depth <= proof.bounds().call_depth);
+            let (schedule, actual) = teaching_trace(case, &module, &report);
+            let oracle = expected
+                .remove(&(case.to_owned(), schedule.clone()))
+                .expect("independent oracle row");
+            assert_eq!(actual, oracle, "{case} {schedule}");
+            schedules += 1;
+            steps += actual.len() - 1;
+        }
+        assert!(observations.is_empty());
+    }
+    assert!(expected.is_empty());
+    assert_eq!((schedules, steps), (12, 228));
+}
+
+#[test]
+fn actual_teaching_helper_relation_refuses_wrong_reachable_return() {
+    let original = RECORD_TEACHING.replace("\r\n", "\n");
+    let old = "ensures {\n    result == value ||\n    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]}\n}";
+    assert_eq!(original.matches(old).count(), 2);
+    // Change only save_sample; the unchanged root and replay relations
+    // still permit the concrete fallback, but must never excuse the
+    // actual helper's false captured-parameter-only claim.
+    let bad = original.replacen(old, "ensures {result == value}", 1);
+    let module = lower_teaching(&bad);
+    let error = verify_sequence_module(&module).unwrap_err();
+    let SequenceModuleProofError::UnexpectedReturn {
+        site,
+        callers,
+        arguments,
+        actual,
+    } = error
+    else {
+        panic!("expected actual helper relation refusal: {error:?}")
+    };
+    assert_eq!(module.functions[site.function].name, "save_sample");
+    assert_eq!(callers.len(), 2);
+    assert_eq!(module.functions[callers[0].function].name, "main");
+    assert_eq!(module.functions[callers[1].function].name, "replay_sample");
+    assert!(
+        module.functions[module.entry]
+            .returns
+            .iter()
+            .any(|r| matches!(r,ReturnAlternative::Literal(v) if Some(v) == actual.as_deref()))
+    );
+    assert_ne!(arguments.first(), actual.as_deref());
+
+    // A concrete denied call fails the helper even though its suspended
+    // caller owns a valid empty descriptor and its planned result is
+    // permitted by the main relation.
+    let report = run_module(&module, &[R::Denied, R::Denied], ir::MAX_WORK as u64).unwrap();
+    let ModuleCompletion::Postcondition { site: stopped } = report.completion else {
+        panic!("expected independent reference helper failure")
+    };
+    assert_eq!(module.functions[stopped.function].name, "save_sample");
+    assert_eq!(stopped.activation, 2);
+    let last = report.steps.last().unwrap();
+    assert_eq!(last.site, stopped);
+    let ModuleEvent::Return {
+        arguments: args,
+        value,
+        relation_holds,
+        ..
+    } = &last.event
+    else {
+        panic!("missing actual return")
+    };
+    assert!(!relation_holds);
+    assert_eq!(teaching_typed(&module, &args[0]), "s(7,-32768,1,255)");
+    assert_eq!(
+        teaching_typed(&module, value.as_ref().unwrap()),
+        "s(0,0,0,0)"
+    );
+    assert_eq!(report.live.len(), 1);
+    assert_eq!(report.live[0].activation, 0);
+    assert!(report.live[0].owner.initialized.is_empty());
+
+    assert!(reference_leaves(&module).iter().any(|report| {
+        let ModuleCompletion::Postcondition { site: stopped } = report.completion else {
+            return false;
+        };
+        let Some(last) = report.steps.last() else {
+            return false;
+        };
+        let ModuleEvent::Return {
+            arguments: args,
+            value,
+            relation_holds,
+            caller,
+        } = &last.event
+        else {
+            return false;
+        };
+        !relation_holds
+            && proof_site(stopped) == site
+            && caller.map(proof_site) == Some(callers[1])
+            && args.iter().map(|arg| &arg.value).eq(arguments.iter())
+            && value.as_ref().map(|v| &v.value) == actual.as_deref()
+    }));
+}
+
+#[test]
+fn ordinary_teaching_module_type_effect_and_cleanup_errors_refuse_lowering() {
+    let record = RECORD_TEACHING.replace("\r\n", "\n");
+    let scalar = SCALAR_TEACHING.replace("\r\n", "\n");
+    for (base, old, new) in [
+        (
+            record.as_str(),
+            "fn replay_sample(value:Sample<i16,const 2>) -> Sample<i16,const 2> effects [Alloc]",
+            "fn replay_sample(value:Sample<i16,const 2>) -> Sample<i16,const 2> effects []",
+        ),
+        (
+            scalar.as_str(),
+            "let input:i16 = -32768;",
+            "let input:u16 = 65535;",
+        ),
+        (
+            scalar.as_str(),
+            "if ready {} else { vec_drop(scratch); return -1; }",
+            "if ready {} else { return -1; }",
+        ),
+    ] {
+        assert_eq!(base.matches(old).count(), 1);
+        let changed = base.replace(old, new);
+        let ast = rable_syntax::parse(&changed).expect("ordinary negative syntax");
+        assert!(
+            ir::lower_module(&ast).is_err(),
+            "unexpected ordinary module admission: {new}"
+        );
+    }
 }

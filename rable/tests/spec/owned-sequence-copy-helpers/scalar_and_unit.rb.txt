@@ -1,4 +1,4 @@
-// Proposed copy-only helper and unit-call source; no physical allocation.
+// Proof-only copy helper and unit call; no physical allocation.
 #[verified]
 fn echo_empty(value:[u8;0]) -> [u8;0] effects []
     ensures { result == value }

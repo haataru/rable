@@ -1,4 +1,4 @@
-// Proposed closed copy-helper sequence module, not executable source.
+// Proof-only closed copy-helper sequence module, not executable source.
 struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
 
 #[verified]

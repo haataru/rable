@@ -1,14 +1,15 @@
-# Proposed copy-helper sequence teaching sources
+# Copy-helper sequence teaching sources (proof-only)
 
-These are **inactive proof-only source drafts** for
-[the closed copy-helper module design](../../../docs/owned-sequence-copy-helpers-design.md).
+These two sources are checked by the separate closed-module source
+lowerer, finite proof and independent reference consumers for
+[the copy-helper module design](../../../docs/owned-sequence-copy-helpers-design.md).
 They use nonrecursive ordinary helper signatures, explicit fully initialized
 copy actuals and results, immediate conditional sequence matches, and
-function-local owners with explicit retirement. The proposed contracts are
-literal or captured-parameter alternatives and literal true for unit.
-No owner is passed or returned by a helper; no lexical loan, native
-call ABI, host allocation or new ordinary operator is assumed.
-
+function-local owners with explicit retirement. The contracts are literal
+or captured-parameter alternatives and literal true for unit. No owner is
+passed or returned by a helper; no lexical loan, native call ABI, host
+allocation or new ordinary operator is assumed. The .rb.txt suffix keeps
+these examples apart from the ordinary executable source sweeps.
 ## Two closed programs
 
 [record_replay.rb.txt](record_replay.rb.txt) uses the concrete type
@@ -68,7 +69,10 @@ every actual helper result against its captured argument or literal
 relation, retains the complete suspended caller owner frame at every
 boundary, and checks all exact initialized prefixes, identities and
 retirements. The checked-in [reference.trace](reference.trace) records
-228 abstract boundary/owner steps. The oracle checks not just finite
+228 abstract boundary/owner steps. The actual lowered modules and
+independent reference demand trees match every one of these rows, and
+the finite proof observations match exact ordered growth and helper
+return tuples. The oracle checks not just finite
 allowed root result sets but the exact response/result correlation.
 
 Normalized format extends the previous teaching and pop/replace traces:
@@ -94,12 +98,27 @@ python3 rable/tests/spec/owned-sequence-copy-helpers/helper_oracle.py \
     rable/tests/spec/owned-sequence-copy-helpers/reference.trace --check
 ~~~
 
-This is specification evidence until the actual new source lowerer and
-closed-module proof/reference consumers are checked. Do not treat it as
-proof of universal helper contracts: the proposed finite verifier checks
-all *reachable* calls from this main and their actual captured parameters,
-not arbitrary callers or a reusable symbolic summary. In particular,
-if save_sample were given a parameter-only result contract, the
-reachable denial of an input distinct from fallback must refute that
-helper even though main still allows the fallback. No executable Rable
-artifact, native comparison, or source-admission CI is provided here.
+Run the active module proof/reference teaching tests from rable/:
+
+~~~sh
+cargo test --locked -p rable-logic --test owned_sequence_module_proof
+~~~
+
+The Rust tests check both original modules, exact closed root result sets
+and all twelve reachable schedules with independently captured entry and
+returned values. Three ordinary negative sources omit a required
+effect, supply the wrong exact scalar argument type or omit a helper's
+explicit drop on a denial branch; each refuses typed module lowering.
+A fourth changes only save_sample to require its captured parameter as
+the sole allowed return, excluding the legitimate fallback. The actual
+reachable denial refutes the helper even though unchanged main allows the
+fallback; independent replay stops at the same helper return with the
+captured argument and mismatching result. The suspended caller owner is
+still live and unchanged at that refusal.
+
+Do not treat this as proof of universal helper contracts: the finite
+verifier checks all *reachable* calls from this main and their actual
+captured parameters, not arbitrary callers or a reusable symbolic
+summary. No executable Rable artifact, native comparison, or host
+execution is provided by this test. It participates in ordinary Rust
+workspace testing through the distinct module proof interface.
