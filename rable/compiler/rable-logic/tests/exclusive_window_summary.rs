@@ -1,6 +1,6 @@
 use rable_logic::{QueryOutcome, verify_with_trace};
 use rable_mir::lower;
-const SOURCE: &str = include_str!("../../../tests/spec/exclusive-window-update/future-main.rb.txt");
+const SOURCE: &str = include_str!("../../../examples/exclusive-subslices/window_update.rb");
 #[test]
 fn exact_window_source_proof() {
     let p = lower(&rable_syntax::parse(SOURCE).unwrap()).unwrap();

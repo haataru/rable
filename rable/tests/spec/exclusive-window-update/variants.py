@@ -1,4 +1,4 @@
-"""Inactive near-miss drafts for one-child exclusive subslice updates."""
+"""Rejected near-miss fixtures for one-child exclusive subslice updates."""
 from pathlib import Path
 import sys
 
@@ -63,7 +63,7 @@ def main():
             "ensures { result == old(*r).len() }", "ensures { result == 0 }"),
     }
     for name, result in variants.items():
-        (directory / f"negative-{name}.rb.txt").write_text(result, encoding="utf-8")
+        (directory / f"negative-{name}.rb").write_text(result, encoding="utf-8")
 
 
 if __name__ == "__main__":

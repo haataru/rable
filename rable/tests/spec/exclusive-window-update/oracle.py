@@ -133,9 +133,23 @@ def bad_splices():
     return count
 
 
+def modular_negative_witnesses():
+    # False frame: replace_at updates both bytes. The mutated contract
+    # incorrectly requires every cell to remain unchanged.
+    parent = b"\x01\x02"
+    previous, after = replace_at(parent, 0, 255, 255)
+    assert previous == 258 and after == b"\xff\xff" and after != parent
+    # False extent result: empty_window must return the restored parent
+    # length, not zero for its empty child.
+    parent = b"x"
+    after = replace_child(parent, 1, 1, b"")
+    assert after == parent and len(after) == 1 and len(after) != 0
+
+
 if __name__ == "__main__":
     check_main()
+    modular_negative_witnesses()
     empty, marker = empty_and_marker()
     print(f"Pure sequence specification only: {dynamic_frames()} dynamic update/frame cases, "
           f"{empty} empty endpoints, {marker} marker-copy cases, "
-          f"{bad_splices()} invalid data splices refused; main expectation checked.")
+          f"{bad_splices()} invalid data splices refused; main expectation and two modular negative witnesses checked.")

@@ -1,4 +1,4 @@
-// FUTURE pure source candidate for one-child exclusive subslice reborrows.
+// Checked pure single-child exclusive subslice reborrows.
 // Ordinary initialized scalar array only. No heap/host/machine semantics.
 const TRUNCATED: u32 = 65536;
 const BAD_WINDOW: u32 = 65537;
