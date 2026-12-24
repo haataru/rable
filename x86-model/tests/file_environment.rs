@@ -142,6 +142,121 @@ fn statx_fixture(known: bool) -> Vec<u8> {
 }
 
 #[test]
+fn file_profile_js_uses_only_known_sign_flag() {
+    fn trace(value: u32, cmp: bool) -> Vec<u8> {
+        let mut b = vec![0xb8];
+        b.extend(value.to_le_bytes());
+        if cmp {
+            b.extend([0x83, 0xf8, 1]);
+        } else {
+            b.extend([0x85, 0xc0]);
+        }
+        b.extend([
+            0x78, 7, 0xbf, 1, 0, 0, 0, 0xeb, 5, 0xbf, 2, 0, 0, 0, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+        ]);
+        elf(&b)
+    }
+    let p = policy(FileOpenPolicy::Opened);
+    for (value, cmp, expected) in [
+        (0, false, 1),
+        (u32::MAX, false, 2),
+        (0x80000000, true, 1),
+        (0, true, 2),
+    ] {
+        let image = trace(value, cmp);
+        assert!(model_linux_elf(&image, 64).is_err());
+        assert_eq!(
+            model_linux_file_elf(&image, 64, p).unwrap().elf.exit_arg,
+            expected
+        );
+    }
+    assert!(
+        model_linux_file_elf(&elf(&[0x78, 0]), 64, p)
+            .unwrap_err()
+            .contains("unspecified condition")
+    );
+}
+
+#[test]
+fn file_profile_movaps_requires_known_vector_aligned_private_stack() {
+    fn trace(clear: bool, offset: u8) -> Vec<u8> {
+        let mut b = vec![];
+        if clear {
+            b.extend([0x0f, 0x57, 0xc0]);
+        } // xorps xmm0,xmm0
+        b.extend([0x0f, 0x29, 0x44, 0x24, offset]); // movaps [rsp+offset],xmm0
+        b.extend([0x48, 0x8b, 0x44, 0x24, offset]); // mov rax,[rsp+offset]
+        exit_rax(&mut b);
+        elf(&b)
+    }
+    let p = policy(FileOpenPolicy::Opened);
+    assert_eq!(
+        model_linux_file_elf(&trace(true, 0xf0), 64, p)
+            .unwrap()
+            .elf
+            .exit_arg,
+        0
+    );
+    assert!(
+        model_linux_file_elf(&trace(true, 0xf1), 64, p)
+            .unwrap_err()
+            .contains("unaligned MOVAPS")
+    );
+    assert!(
+        model_linux_file_elf(&trace(false, 0xf0), 64, p)
+            .unwrap_err()
+            .contains("unspecified vector")
+    );
+    assert!(model_linux_elf(&trace(true, 0xf0), 64).is_err());
+}
+
+#[test]
+fn file_profile_mul_has_full_product_and_only_defined_flags() {
+    fn trace(lhs: u64, rhs: u64, suffix: &[u8]) -> Vec<u8> {
+        let mut b = vec![0x48, 0xb8];
+        b.extend(lhs.to_le_bytes());
+        b.extend([0x48, 0xbb]);
+        b.extend(rhs.to_le_bytes());
+        b.extend([0x48, 0xf7, 0xe3]); // mul rbx -> rdx:rax
+        b.extend(suffix);
+        exit_rax(&mut b);
+        elf(&b)
+    }
+    let p = policy(FileOpenPolicy::Opened);
+    for (a, b) in [(0, 0), (7, 9), (u64::MAX, 2), (u64::MAX, u64::MAX)] {
+        let product = (a as u128) * (b as u128);
+        let low = trace(a, b, &[]);
+        assert_eq!(
+            model_linux_file_elf(&low, 64, p).unwrap().elf.exit_arg,
+            product as u64
+        );
+        assert!(model_linux_elf(&low, 64).is_err());
+        assert_eq!(
+            model_linux_file_elf(&trace(a, b, &[0x48, 0x89, 0xd0]), 64, p)
+                .unwrap()
+                .elf
+                .exit_arg,
+            (product >> 64) as u64
+        );
+        for cc in [0x92, 0x90] {
+            // SETB(CF), SETO(OF), then MOVZX
+            assert_eq!(
+                model_linux_file_elf(&trace(a, b, &[0x0f, cc, 0xc0, 0x0f, 0xb6, 0xc0]), 64, p)
+                    .unwrap()
+                    .elf
+                    .exit_arg,
+                u64::from(product >> 64 != 0)
+            );
+        }
+    }
+    assert!(
+        model_linux_file_elf(&trace(1, 1, &[0x0f, 0x94, 0xc0]), 64, p)
+            .unwrap_err()
+            .contains("unspecified condition")
+    );
+}
+
+#[test]
 fn metadata_initializes_only_known_fields_and_never_uses_old_scratch_bytes() {
     let policy = policy(FileOpenPolicy::Deny(OpenFailure::ProbeMissingMask));
     let obs = model_linux_file_elf(&statx_fixture(true), 128, policy).unwrap();

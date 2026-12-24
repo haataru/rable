@@ -569,6 +569,7 @@ impl Cpu<'_> {
             M::Jo | M::Seto | M::Cmovo => get(f.of)?,
             M::Jno | M::Setno | M::Cmovno => !get(f.of)?,
             M::Sets if self.memory.is_some() => get(f.sf)?,
+            M::Js if self.file.is_some() => get(f.sf)?,
             M::Jns | M::Cmovns if self.memory.is_some() => !get(f.sf)?,
             _ => return err("unsupported condition"),
         })
@@ -654,7 +655,8 @@ impl Cpu<'_> {
             | M::Ja
             | M::Jo
             | M::Jno
-            | M::Jns => {
+            | M::Jns
+            | M::Js => {
                 if self.conditional(m)? {
                     self.ip = Self::target(i)?;
                 }
@@ -853,6 +855,41 @@ impl Cpu<'_> {
             {
                 let dst = xmm_index(i.op0_register())?;
                 self.xmm[dst] = Some([0; 16]);
+            }
+            M::Movaps
+                if self.file.is_some()
+                    && i.op0_kind() == K::Memory
+                    && i.op1_kind() == K::Register
+                    && i.memory_size().size() == 16 =>
+            {
+                let value = self.xmm[xmm_index(i.op1_register())?]
+                    .ok_or("read of unspecified vector register")?;
+                let addr = self.addr(i)?;
+                if addr % 16 != 0 {
+                    return err("unaligned MOVAPS store");
+                }
+                // File helper initializes a private, aligned stack array.
+                // No other vector operations or memory classes are admitted.
+                self.file_stack_write(addr, &value)?;
+            }
+            M::Mul
+                if self.file.is_some()
+                    && i.op0_kind() == K::Register
+                    && Self::width(i, 0)? == 8 =>
+            {
+                // Unsigned MUL r64: exact full double-width product.
+                // Only CF and OF are defined by the instruction.
+                let lhs = self.reg(R::RAX)? as u128;
+                let rhs = self.read(i, 0)? as u128;
+                let result = lhs * rhs;
+                let high = (result >> 64) as u64;
+                self.setreg(R::RAX, result as u64)?;
+                self.setreg(R::RDX, high)?;
+                self.flags = Flags {
+                    cf: Some(high != 0),
+                    of: Some(high != 0),
+                    ..Default::default()
+                };
             }
             M::Movups
                 if self.memory.is_some()
