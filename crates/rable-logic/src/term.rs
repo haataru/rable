@@ -9,6 +9,13 @@ const MAX_TERM: usize = 128 * 1024;
 #[derive(Clone, Debug)]
 pub(super) enum Repr {
     Atom(String),
+    // A finite operation has both its mathematical integer
+    // interpretation and the exact canonical declared-width BV term.
+    // The independent operand-domain guards still accompany the value.
+    Word {
+        integer: String,
+        bits: String,
+    },
     Unit,
     Array(Vec<Term>),
     BorrowedArray(Box<Term>),
@@ -42,10 +49,9 @@ impl Term {
         }
     }
     pub fn atom(&self) -> Res<&str> {
-        if let Repr::Atom(s) = &self.repr {
-            Ok(s)
-        } else {
-            Err("expected scalar term".into())
+        match &self.repr {
+            Repr::Atom(s) | Repr::Word { integer: s, .. } => Ok(s),
+            _ => Err("expected scalar term".into()),
         }
     }
     pub fn array(&self) -> Res<&[Term]> {
@@ -72,8 +78,13 @@ impl Term {
         if &self.ty != ty {
             return Err("ill-typed MIR expression".into());
         }
-        if matches!(&self.repr, Repr::Atom(s) if s.len()>MAX_TERM) {
+        if matches!(&self.repr, Repr::Atom(s) if s.len()>MAX_TERM)
+            || matches!(&self.repr,Repr::Word{integer,bits} if integer.len()>MAX_TERM || bits.len()>MAX_TERM)
+        {
             return Err("symbolic expression size limit".into());
+        }
+        if matches!(self.repr, Repr::Word { .. }) && !integer(ty) {
+            return Err("finite word requires an exact integer type".into());
         }
         Ok(self)
     }
@@ -127,6 +138,13 @@ fn add_sub_numerals(x: &str, y: &str, subtract: bool) -> Option<String> {
 /// the result mathematically in the original type. The caller must prove
 /// operand representability (and shift count validity) independently.
 fn as_word(t: &Term, width: u32) -> Res<String> {
+    // At the same declared width, converting the signed/unsigned
+    // interpretation back into bits is exactly the original word.
+    if t.ty.integer_width() == Some(width)
+        && let Repr::Word { bits, .. } = &t.repr
+    {
+        return Ok(bits.clone());
+    }
     Ok(format!("((_ int2bv {width}) {})", t.atom()?))
 }
 /// For a representable finite word, complement is max-x for an
@@ -135,7 +153,15 @@ fn as_word(t: &Term, width: u32) -> Res<String> {
 /// independently generated operand-domain proof.
 fn complement_word(t: &Term) -> Res<Term> {
     let all_ones = word_all_ones(&t.ty)?;
-    Term::a(t.ty.clone(), format!("(- {all_ones} {})", t.atom()?)).checked(&t.ty)
+    let width = t.ty.integer_width().ok_or("integer word type required")?;
+    Term {
+        ty: t.ty.clone(),
+        repr: Repr::Word {
+            integer: format!("(- {all_ones} {})", t.atom()?),
+            bits: format!("(bvnot {})", as_word(t, width)?),
+        },
+    }
+    .checked(&t.ty)
 }
 fn word_all_ones(ty: &Ty) -> Res<String> {
     let (_, max) = ty.integer_bounds().ok_or("integer word type required")?;
@@ -176,7 +202,14 @@ fn interpret_word(ty: &Ty, word: &str) -> Res<Term> {
     } else {
         format!("(bv2int {word})")
     };
-    Term::a(ty.clone(), value).checked(ty)
+    Term {
+        ty: ty.clone(),
+        repr: Repr::Word {
+            integer: value,
+            bits: word.to_owned(),
+        },
+    }
+    .checked(ty)
 }
 pub(super) fn conjunction(xs: &[String]) -> String {
     match xs {
@@ -189,7 +222,46 @@ fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
     if a.ty != b.ty {
         return Err("equality type mismatch".into());
     }
+    // Complement and the exact identities may already provide a pure
+    // mathematical integer interpretation. In that case preserve
+    // ordinary integer equality rather than introducing an unnecessary
+    // mixed-theory conversion. Both representations are exact; this
+    // tests only the generated expression shape, not a proof fact.
+    if (matches!(a.repr, Repr::Word { .. }) || matches!(b.repr, Repr::Word { .. }))
+        && let (Ok(x), Ok(y)) = (a.atom(), b.atom())
+        && !x.contains("bv2int")
+        && !y.contains("bv2int")
+    {
+        return Ok(format!("(= {x} {y})"));
+    }
     match (&a.repr, &b.repr) {
+        (Repr::Word { bits: a, .. }, Repr::Word { bits: b, .. }) => {
+            // Fixed width and signedness agree (checked above), so the
+            // mathematical interpretation is injective on its bits.
+            Ok(format!("(= {a} {b})"))
+        }
+        (Repr::Word { bits, .. }, Repr::Atom(_)) | (Repr::Atom(_), Repr::Word { bits, .. }) => {
+            // A plain mathematical expression may lie outside its
+            // annotated machine type. Comparing modulo the word width
+            // would be wrong in that case. Equality with a finite word
+            // is then false, not undefined: conjoin the exact range
+            // predicate with bitvector equality rather than adding a
+            // new definedness obligation for the plain expression.
+            let plain = if matches!(a.repr, Repr::Word { .. }) {
+                b
+            } else {
+                a
+            };
+            let width = plain
+                .ty
+                .integer_width()
+                .ok_or("finite word comparison requires integer type")?;
+            Ok(format!(
+                "(and {} (= {bits} {}))",
+                range(&plain.ty, plain.atom()?)?,
+                as_word(plain, width)?
+            ))
+        }
         (Repr::Unit, Repr::Unit) => Ok("true".into()),
         (Repr::Array(aa), Repr::Array(bb)) if aa.len() == bb.len() => Ok(conjunction(
             &aa.iter()
@@ -1170,7 +1242,7 @@ impl Eval<'_> {
 }
 fn x_atom(r: &Repr) -> Res<&str> {
     match r {
-        Repr::Atom(x) => Ok(x),
+        Repr::Atom(x) | Repr::Word { integer: x, .. } => Ok(x),
         _ => Err("expected scalar".into()),
     }
 }
