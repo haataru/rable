@@ -638,6 +638,48 @@ impl Engine<'_, '_, '_, '_> {
                         };
                         backing.as_ref().clone()
                     }
+                    ExprKind::BorrowExclusiveSubslice { parent, .. } => {
+                        if *parent != origin {
+                            return Err("exclusive subslice parent origin mismatch".into());
+                        }
+                        // The post-child and caller parent share the exact same
+                        // fresh backing. The caller retains its original geometry,
+                        // not the child's narrower descriptor.
+                        let parent_value = s
+                            .env
+                            .get(origin)
+                            .and_then(Option::as_ref)
+                            .ok_or("missing exclusive subslice parent on writeback")?;
+                        let Repr::Slice {
+                            backing: parent_backing,
+                            start,
+                            len,
+                        } = &parent_value.repr
+                        else {
+                            return Err("missing exclusive subslice parent geometry".into());
+                        };
+                        let Repr::Slice {
+                            backing: child_backing,
+                            ..
+                        } = &fresh.repr
+                        else {
+                            return Err("missing exclusive subslice post-child backing".into());
+                        };
+                        if parent_value.ty != fresh.ty
+                            || parent_backing.ty != child_backing.ty
+                            || parent_backing.array()?.len() != child_backing.array()?.len()
+                        {
+                            return Err("exclusive subslice writeback shape mismatch".into());
+                        }
+                        Term {
+                            ty: parent_value.ty.clone(),
+                            repr: Repr::Slice {
+                                backing: child_backing.clone(),
+                                start: start.clone(),
+                                len: len.clone(),
+                            },
+                        }
+                    }
                     ExprKind::Local(_) => fresh.clone(),
                     _ => return Err("invalid exclusive writeback origin".into()),
                 };

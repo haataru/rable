@@ -816,14 +816,15 @@ impl Eval<'_> {
                     repr: Repr::BorrowedArray(Box::new(owner)),
                 }
             }
-            E::BorrowExclusiveSubslice { .. } => {
-                return Err("exclusive subslice proof admission is not implemented".into());
-            }
-            E::BorrowSharedSubslice { parent, start, len } => {
+            E::BorrowSharedSubslice { parent, start, len }
+            | E::BorrowExclusiveSubslice { parent, start, len } => {
                 if mode != Mode::Exec {
-                    return Err("shared subslice only allowed as executable call argument".into());
+                    return Err("subslice only allowed as executable call argument".into());
                 }
-                let elem = e.ty.shared_slice().ok_or("invalid shared subslice type")?;
+                let (elem, exclusive) = e.ty.borrowed_slice().ok_or("invalid subslice type")?;
+                if exclusive != matches!(e.kind, E::BorrowExclusiveSubslice { .. }) {
+                    return Err("subslice authority mode mismatch".into());
+                }
                 if self
                     .locals
                     .get(*parent)
@@ -831,13 +832,13 @@ impl Eval<'_> {
                     || !crate::calls::captured_u64(self.locals, start)
                     || !crate::calls::captured_u64(self.locals, len)
                 {
-                    return Err("invalid shared subslice parent or captured coordinate".into());
+                    return Err("invalid subslice parent or captured coordinate".into());
                 }
                 let parent = self
                     .current
                     .get(*parent)
                     .and_then(Option::as_ref)
-                    .ok_or("uninitialized shared subslice parent")?
+                    .ok_or("uninitialized subslice parent")?
                     .clone()
                     .checked(&e.ty)?;
                 let Repr::Slice {
@@ -846,10 +847,10 @@ impl Eval<'_> {
                     len: parent_len,
                 } = parent.repr
                 else {
-                    return Err("shared subslice parent has no slice view".into());
+                    return Err("subslice parent has no slice view".into());
                 };
                 let Ty::Array(t, n) = &backing.ty else {
-                    return Err("shared subslice parent has no array backing".into());
+                    return Err("subslice parent has no array backing".into());
                 };
                 if elem != t.as_ref()
                     || *n > MAX_CELLS
@@ -857,7 +858,7 @@ impl Eval<'_> {
                     || parent_start.ty != Ty::U64
                     || parent_len.ty != Ty::U64
                 {
-                    return Err("shared subslice parent shape mismatch".into());
+                    return Err("subslice parent shape mismatch".into());
                 }
                 let start = sub(start, g)?.checked(&Ty::U64)?;
                 let len = sub(len, g)?.checked(&Ty::U64)?;

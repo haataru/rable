@@ -131,6 +131,7 @@ pub(super) fn reference_origin(arg: &Expr) -> Option<(usize, bool)> {
                 Some((*local, exclusive))
             }
             ExprKind::BorrowSharedSubslice { parent, .. } if !exclusive => Some((*parent, false)),
+            ExprKind::BorrowExclusiveSubslice { parent, .. } if exclusive => Some((*parent, true)),
             _ => None,
         };
     }
@@ -356,6 +357,9 @@ fn validate_nominals<'a>(
         work: usize,
         allow_old_ref: bool,
         uses_finite_words: bool,
+        // Only a call-local exclusive child suspends its immediate parent.
+        // Later raw expression operands must not access the reserved origin.
+        suspended_subslice_parents: BTreeSet<usize>,
     }
     impl<'a> Scanner<'a, '_> {
         fn tick(&mut self, depth: usize) -> Result<(), String> {
@@ -475,6 +479,9 @@ fn validate_nominals<'a>(
                 ExprKind::Local(id) | ExprKind::Old(id)
                     if matches!(e.kind, ExprKind::Local(_)) || allow_old =>
                 {
+                    if self.suspended_subslice_parents.contains(id) {
+                        return Err("access to suspended exclusive subslice parent".into());
+                    }
                     let local = f.locals.get(*id).ok_or("invalid reference parameter")?;
                     if !f.params.contains(id) || local.ty != e.ty || local.mutable {
                         return Err("reference binding must be an immutable parameter".into());
@@ -488,16 +495,18 @@ fn validate_nominals<'a>(
                         return Err("borrowed owner has wrong array type or mode".into());
                     }
                 }
-                ExprKind::BorrowExclusiveSubslice { .. } => {
-                    return Err("exclusive subslice proof admission is not implemented".into());
-                }
-                ExprKind::BorrowSharedSubslice { parent, start, len } if allow_borrow => {
-                    let owner = f.locals.get(*parent).ok_or("invalid shared subslice parent")?;
-                    if e.ty.shared_slice().is_none() || owner.ty != e.ty
-                        || owner.mutable || !f.params.contains(parent)
+                ExprKind::BorrowSharedSubslice { parent, start, len }
+                | ExprKind::BorrowExclusiveSubslice { parent, start, len } if allow_borrow => {
+                    if self.suspended_subslice_parents.contains(parent) {
+                        return Err("access to suspended exclusive subslice parent".into());
+                    }
+                    let owner = f.locals.get(*parent).ok_or("invalid subslice parent")?;
+                    let expected_exclusive = matches!(e.kind, ExprKind::BorrowExclusiveSubslice { .. });
+                    if e.ty.borrowed_slice().is_none_or(|(_, exclusive)| exclusive != expected_exclusive)
+                        || owner.ty != e.ty || owner.mutable || !f.params.contains(parent)
                         || !captured_u64(&f.locals, start) || !captured_u64(&f.locals, len)
                     {
-                        return Err("shared subslice requires immutable shared parameter and captured u64 coordinates".into());
+                        return Err("subslice requires exact immutable parameter mode and captured u64 coordinates".into());
                     }
                     self.expr(f, start, depth + 1, false)?;
                     self.expr(f, len, depth + 1, false)?;
@@ -829,10 +838,10 @@ fn validate_nominals<'a>(
                     self.expr(f, upper, depth + 1, math)?;
                     self.expr(f, body, depth + 1, math)?;
                 }
-                BorrowExclusiveSubslice { .. } => {
-                    return Err("exclusive subslice proof admission is not implemented".into());
-                }
-                Borrow { .. } | BorrowSlice { .. } | BorrowSharedSubslice { .. } => {
+                Borrow { .. }
+                | BorrowSlice { .. }
+                | BorrowSharedSubslice { .. }
+                | BorrowExclusiveSubslice { .. } => {
                     return Err("borrow only allowed as direct reference call argument".into());
                 }
                 Local(id) | Old(id) => {
@@ -1060,8 +1069,10 @@ fn validate_nominals<'a>(
                             for x in args {
                                 if matches!(x.ty, Ty::Ref { .. }) {
                                     self.ref_operand(f, x, 0, false, true)?;
-                                    if let ExprKind::BorrowSharedSubslice { start, len, .. } =
-                                        &x.kind
+                                    if let ExprKind::BorrowSharedSubslice { start, len, .. }
+                                    | ExprKind::BorrowExclusiveSubslice {
+                                        start, len, ..
+                                    } = &x.kind
                                     {
                                         for coordinate in [start, len] {
                                             if let ExprKind::Local(id) = coordinate.kind {
@@ -1078,10 +1089,14 @@ fn validate_nominals<'a>(
                                             "call arguments alias an exclusive array".into()
                                         );
                                     }
+                                    if matches!(x.kind, ExprKind::BorrowExclusiveSubslice { .. }) {
+                                        self.suspended_subslice_parents.insert(origin);
+                                    }
                                 } else {
                                     self.expr(f, x, 0, false)?;
                                 }
                             }
+                            self.suspended_subslice_parents.clear();
                         }
                     }
                 }
@@ -1110,6 +1125,7 @@ fn validate_nominals<'a>(
         work: 1_000_000,
         allow_old_ref: false,
         uses_finite_words: false,
+        suspended_subslice_parents: BTreeSet::new(),
     };
     for f in &program.functions {
         scan.function(f).map_err(|why| unknown(&f.name, why))?;
@@ -1117,7 +1133,7 @@ fn validate_nominals<'a>(
     Ok(scan.uses_finite_words)
 }
 
-/// Shared subslice coordinates are either literal u64s or immutable typed
+/// Subslice coordinates are either literal u64s or immutable typed
 /// snapshots. No deferred expression evaluation, stale old() or reference
 ///-valued operand is admitted.
 pub(super) fn captured_u64(locals: &[Local], e: &Expr) -> bool {
@@ -1255,12 +1271,20 @@ fn check_subslice_captures(
             if let Statement::Call { args, .. } = st {
                 charge(work, args.len())?;
                 for arg in args {
-                    if let ExprKind::BorrowSharedSubslice { start, len, .. } = &arg.kind {
+                    if let ExprKind::BorrowSharedSubslice { start, len, .. }
+                    | ExprKind::BorrowExclusiveSubslice { start, len, .. } = &arg.kind
+                    {
                         for coordinate in [start, len] {
                             if let ExprKind::Local(id) = coordinate.kind
                                 && !initialized.contains(&id)
                             {
-                                return Err("uninitialized shared subslice coordinate".into());
+                                return Err(
+                                    if matches!(arg.kind, ExprKind::BorrowSharedSubslice { .. }) {
+                                        "uninitialized shared subslice coordinate".into()
+                                    } else {
+                                        "uninitialized exclusive subslice coordinate".into()
+                                    },
+                                );
                             }
                         }
                     }
