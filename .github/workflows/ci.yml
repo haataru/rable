@@ -91,5 +91,6 @@ jobs:
           bash formal/lean/check-typed-constants.sh
           bash formal/lean/check-const-generic-records.sh
           bash formal/lean/check-checked-range-loops.sh
+          bash formal/lean/check-structured-loop-control.sh
           bash formal/lean/check-owned-record-tables.sh
           bash formal/lean/check-owned-aggregate-sums.sh
