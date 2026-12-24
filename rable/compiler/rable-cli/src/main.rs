@@ -2,6 +2,7 @@
 //! reach native code generation; "unknown" is not a request to run unchecked.
 mod bulk_stream_cli;
 mod byte_buffer_cli;
+mod file_buffer_cli;
 mod linear_file;
 mod mir_file;
 mod portable_commands;
@@ -575,6 +576,9 @@ fn build_object(
 }
 
 fn dispatch(i: Invocation) -> Result<u8, String> {
+    if let Some(result) = file_buffer_cli::dispatch(&i) {
+        return result;
+    }
     if let Some(result) = bulk_stream_cli::dispatch(&i) {
         return result;
     }

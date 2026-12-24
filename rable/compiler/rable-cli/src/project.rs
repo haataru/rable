@@ -99,6 +99,114 @@ pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFa
     )
 }
 
+/// File operations never enter the legacy allocation/stdio proof route.
+/// The selector uses parsed calls, including a direct match scrutinee.
+fn file_hint_expr(e: &rable_syntax::Expr) -> bool {
+    use rable_syntax::ExprKind;
+    match &e.kind {
+        ExprKind::Call(name, args) | ExprKind::GenericCall { name, args, .. } => {
+            matches!(
+                name.as_str(),
+                "file_open_readonly" | "file_path_valid" | "file_read_into" | "file_close"
+            ) || args.iter().any(file_hint_expr)
+        }
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => file_hint_expr(a) || file_hint_expr(b),
+        ExprKind::RangeIndex { base, start, end } => {
+            file_hint_expr(base) || file_hint_expr(start) || file_hint_expr(end)
+        }
+        ExprKind::Unary(_, value)
+        | ExprKind::Old(value)
+        | ExprKind::Len(value)
+        | ExprKind::Field(value, _)
+        | ExprKind::Deref(value) => file_hint_expr(value),
+        ExprKind::Borrow { expr, .. } => file_hint_expr(expr),
+        ExprKind::Cast { operand, .. } => file_hint_expr(operand),
+        ExprKind::Array(args) | ExprKind::EnumConstruct { args, .. } => {
+            args.iter().any(file_hint_expr)
+        }
+        ExprKind::Record { fields, .. } => fields.iter().any(|(_, value)| file_hint_expr(value)),
+        ExprKind::IsVariant { value, .. } | ExprKind::Payload { value, .. } => {
+            file_hint_expr(value)
+        }
+        ExprKind::Quantifier {
+            lower, upper, body, ..
+        } => file_hint_expr(lower) || file_hint_expr(upper) || file_hint_expr(body),
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::ConstValue { .. }
+        | ExprKind::Var(_)
+        | ExprKind::Result
+        | ExprKind::EnumVariant { .. } => false,
+    }
+}
+
+fn file_hint(body: &[rable_syntax::Stmt]) -> bool {
+    use rable_syntax::StmtKind;
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Assert(value) => {
+            file_hint_expr(value)
+        }
+        StmtKind::Assign { target, value } => file_hint_expr(target) || file_hint_expr(value),
+        StmtKind::If {
+            condition,
+            then_body,
+            else_body,
+        } => file_hint_expr(condition) || file_hint(then_body) || file_hint(else_body),
+        StmtKind::While {
+            condition,
+            invariants,
+            decreases,
+            body,
+        } => {
+            file_hint_expr(condition)
+                || invariants.iter().any(file_hint_expr)
+                || decreases.as_ref().is_some_and(file_hint_expr)
+                || file_hint(body)
+        }
+        StmtKind::ForRange {
+            start,
+            end,
+            invariants,
+            body,
+            ..
+        } => {
+            file_hint_expr(start)
+                || file_hint_expr(end)
+                || invariants.iter().any(file_hint_expr)
+                || file_hint(body)
+        }
+        StmtKind::Match { scrutinee, arms } => {
+            file_hint_expr(scrutinee) || arms.iter().any(|arm| file_hint(&arm.body))
+        }
+        StmtKind::Return(Some(value)) => file_hint_expr(value),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+    })
+}
+
+pub(crate) fn load_file_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFailure>> {
+    let loader = load_sources(path).ok()?;
+    let root = loader.units.first()?;
+    if !root.file.program.functions.iter().any(|f| {
+        !f.effects.is_empty()
+            && (file_hint(&f.body)
+                || f.requires.iter().chain(&f.ensures).any(file_hint_expr)
+                || f.decreases.as_ref().is_some_and(file_hint_expr))
+    }) {
+        return None;
+    }
+    if loader.units.len() != 1
+        || !root.file.modules.is_empty()
+        || !root.file.imports.is_empty()
+        || !root.file.public.is_empty()
+    {
+        return Some(Err(FrontEndFailure::message_at("file-buffer", path, "file profile requires closed standalone source without modules, imports or visibility markers".into())));
+    }
+    Some(
+        rable_mir::byte_buffer::lower_source_file(&root.file.program)
+            .map_err(|e| FrontEndFailure::diagnostics("file-buffer", &loader.sources.files, e)),
+    )
+}
+
 /// The loop-capable effect profile is deliberately separate from the acyclic
 /// one. Select it from the parsed AST, not from a source substring or a
 /// successful attempt at lowering. Unsupported effectful loops fail closed.
