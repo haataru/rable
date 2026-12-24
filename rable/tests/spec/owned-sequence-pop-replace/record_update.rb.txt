@@ -1,4 +1,4 @@
-// Proposed proof-only complete generic record replacement/removal.
+// Proof-only complete generic record replacement/removal.
 struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
 
 #[verified]

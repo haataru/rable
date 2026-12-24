@@ -1,4 +1,4 @@
-// Proposed proof-only typed pop/replace source; no physical allocation.
+// Proof-only typed pop/replace source; no physical allocation.
 #[verified]
 fn main() -> i16 effects [Alloc]
     ensures { result == -1 || result == 32767 }

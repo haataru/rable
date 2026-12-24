@@ -1,4 +1,4 @@
-// Proposed proof-only Some(empty array) is distinct from None.
+// Proof-only Some(empty array) is distinct from None.
 #[verified]
 fn main() -> bool effects [Alloc]
     ensures { result == true }

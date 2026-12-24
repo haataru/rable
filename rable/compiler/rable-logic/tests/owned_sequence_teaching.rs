@@ -24,6 +24,14 @@ const ZERO: &str =
     include_str!("../../../tests/spec/owned-sequence-examples/zero_width_value.rb.txt");
 const TRACE: &str = include_str!("../../../tests/spec/owned-sequence-examples/reference.trace");
 const VARIANTS: &str = include_str!("../../../tests/spec/owned-sequence-examples/variants.tsv");
+const SCALAR_UPDATE: &str =
+    include_str!("../../../tests/spec/owned-sequence-pop-replace/scalar_update.rb.txt");
+const RECORD_UPDATE: &str =
+    include_str!("../../../tests/spec/owned-sequence-pop-replace/record_update.rb.txt");
+const ZERO_UPDATE: &str =
+    include_str!("../../../tests/spec/owned-sequence-pop-replace/zero_width_update.rb.txt");
+const UPDATE_TRACE: &str =
+    include_str!("../../../tests/spec/owned-sequence-pop-replace/reference.trace");
 
 fn source(case: &str) -> &'static str {
     match case {
@@ -31,6 +39,9 @@ fn source(case: &str) -> &'static str {
         "signed_scalar" => SCALAR,
         "mixed_lengths" => MIXED,
         "zero_width_value" => ZERO,
+        "scalar_update" => SCALAR_UPDATE,
+        "record_update" => RECORD_UPDATE,
+        "zero_width_update" => ZERO_UPDATE,
         _ => panic!("unknown teaching case {case}"),
     }
 }
@@ -219,6 +230,7 @@ fn normalized(case: &str, p: &SequenceProgram, schedule: &[R], report: &Report) 
                 let name = match (case, ids.len()) {
                     ("record_samples", 0) => "samples",
                     ("mixed_lengths", 1) => "flags",
+                    ("scalar_update" | "record_update" | "zero_width_update", 0) => "v",
                     (_, 0) => "values",
                     other => panic!("unexpected creation {other:?}"),
                 };
@@ -284,6 +296,39 @@ fn normalized(case: &str, p: &SequenceProgram, schedule: &[R], report: &Report) 
                     snapshot(p, old, &names, &ids),
                 )
             }
+            Event::TryPop { owner, dest, old } => {
+                assert_eq!(step.op, None);
+                assert!(
+                    matches!(p.blocks[step.block].exit, ir::Exit::TryPop {owner: actual, dest: target, ..} if actual == *owner && target == *dest)
+                );
+                let result = old
+                    .as_ref()
+                    .map(|value| format!("some({})", typed(p, value)))
+                    .unwrap_or_else(|| "none".into());
+                ("pop", names[owner], "-".into(), result)
+            }
+            Event::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                old,
+            } => {
+                assert_eq!(step.op, None);
+                assert!(
+                    matches!(p.blocks[step.block].exit, ir::Exit::TryReplace {owner: actual, dest: target, ..} if actual == *owner && target == *dest)
+                );
+                let result = old
+                    .as_ref()
+                    .map(|value| format!("some({})", typed(p, value)))
+                    .unwrap_or_else(|| "none".into());
+                (
+                    "replace",
+                    names[owner],
+                    format!("{index},{}", typed(p, value)),
+                    result,
+                )
+            }
             Event::Return(Some(value)) => {
                 let value = typed(p, value);
                 assert!(returned.replace(value.clone()).is_none());
@@ -328,9 +373,8 @@ fn normalized(case: &str, p: &SequenceProgram, schedule: &[R], report: &Report) 
     rows
 }
 
-#[test]
-fn actual_teaching_sources_match_finite_proofs_and_all_independent_traces() {
-    let lines = TRACE.lines().collect::<Vec<_>>();
+fn compare_teaching_cases(trace: &str, cases: &[&str], expected_counts: (usize, usize)) {
+    let lines = trace.lines().collect::<Vec<_>>();
     let mut expected = BTreeMap::new();
     for group in lines.split(|line| *line == "X").filter(|g| !g.is_empty()) {
         let fields = group[0].split('|').collect::<Vec<_>>();
@@ -343,12 +387,7 @@ fn actual_teaching_sources_match_finite_proofs_and_all_independent_traces() {
     }
     let mut schedules = 0;
     let mut steps = 0;
-    for case in [
-        "record_samples",
-        "signed_scalar",
-        "mixed_lengths",
-        "zero_width_value",
-    ] {
+    for &case in cases {
         let (p, allowed) = lower(source(case));
         let proof = verify_owned_sequence(&p, &allowed).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         assert_eq!(proof.program(), &p);
@@ -381,7 +420,30 @@ fn actual_teaching_sources_match_finite_proofs_and_all_independent_traces() {
         assert!(observations.is_empty());
     }
     assert!(expected.is_empty());
-    assert_eq!((schedules, steps), (11, 104));
+    assert_eq!((schedules, steps), expected_counts);
+}
+
+#[test]
+fn actual_teaching_sources_match_finite_proofs_and_all_independent_traces() {
+    compare_teaching_cases(
+        TRACE,
+        &[
+            "record_samples",
+            "signed_scalar",
+            "mixed_lengths",
+            "zero_width_value",
+        ],
+        (11, 104),
+    );
+}
+
+#[test]
+fn conditional_teaching_sources_match_finite_proofs_and_old_value_traces() {
+    compare_teaching_cases(
+        UPDATE_TRACE,
+        &["scalar_update", "record_update", "zero_width_update"],
+        (6, 57),
+    );
 }
 
 fn unescape(field: &str) -> String {
