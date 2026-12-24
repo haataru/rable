@@ -1,0 +1,769 @@
+//! Strict source boundary for the finite, closed owned-sequence proof.
+//! Reuses ordinary concrete record/const specialization and value shape
+//! resolution; never lowers to the byte-owner or pure MIR profile.
+use super::*;
+use crate::owned_sequence as seq;
+use ast::{ExprKind as E, StmtKind as S, Type};
+
+const MAX_RETURNS: usize = 256;
+
+fn need(ok: bool, span: Span, message: &str) -> R<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(error(span, message))
+    }
+}
+fn reserved(name: &str) -> bool {
+    matches!(
+        name,
+        "Vec"
+            | "vec_empty"
+            | "vec_try_reserve"
+            | "vec_try_push"
+            | "vec_len"
+            | "vec_at"
+            | "vec_drop"
+    )
+}
+fn signature(program: &ast::Program) -> R<&ast::Function> {
+    let span = program
+        .functions
+        .first()
+        .map_or(Span::default(), |f| f.span);
+    need(
+        program.functions.len() == 1 && program.enums.is_empty(),
+        span,
+        "owned sequence requires one standalone main and no enum declarations",
+    )?;
+    let f = &program.functions[0];
+    need(
+        f.name == "main"
+            && f.verified
+            && !f.total
+            && !f.is_generic()
+            && f.params.is_empty()
+            && f.decreases.is_none()
+            && f.effects == [ast::Effect::Alloc],
+        f.span,
+        "owned sequence requires #[verified] parameterless non-generic main, no totality, exactly effects [Alloc]",
+    )?;
+    need(
+        matches!(
+            f.requires.as_slice(),
+            [] | [ast::Expr {
+                kind: E::Bool(true),
+                ..
+            }]
+        ) && f.ensures.len() == 1,
+        f.span,
+        "owned sequence requires no precondition (or literal true) and one explicit ensures",
+    )?;
+    for item in &program.structs {
+        need(
+            !reserved(&item.name),
+            item.span,
+            "reserved owned sequence nominal name",
+        )?;
+    }
+    for item in &program.constants {
+        need(
+            !reserved(&item.name),
+            item.span,
+            "reserved owned sequence constant name",
+        )?;
+    }
+    Ok(f)
+}
+fn copy_type(t: &Type, span: Span, nominals: &Nominals) -> R<Ty> {
+    let ty = records::closed_owned_value_type(t, nominals).ok_or_else(|| {
+        error(
+            span,
+            "expected exact concrete closed scalar, record, or bounded array value type",
+        )
+    })?;
+    seq::shape(&ty)
+        .map_err(|issue| error(span, format!("owned sequence element shape: {issue:?}")))?;
+    Ok(ty)
+}
+type SourceResult = (seq::SequenceProgram, Vec<Option<seq::Value>>);
+/// Canonical complete copy literal by its already resolved exact type.
+/// No arbitrary expressions or partially constructed aggregate operands.
+fn literal(
+    ty: &Ty,
+    e: &ast::Expr,
+    nominals: &Nominals,
+    work: &mut usize,
+    depth: usize,
+) -> R<seq::Value> {
+    *work = work
+        .checked_sub(1)
+        .ok_or_else(|| error(e.span, "owned sequence literal work limit"))?;
+    need(depth <= 64, e.span, "owned sequence literal nesting limit")?;
+    use seq::Value as V;
+    let value = match (&e.kind, ty) {
+        (E::Bool(b), Ty::Bool) => V::Bool(*b),
+        (E::ConstValue { ty: source, value }, _) => {
+            constants::validated(source, *value, e.span)?;
+            need(
+                calls::scalar(source).as_ref() == Some(ty),
+                e.span,
+                "constant has different exact type",
+            )?;
+            match value {
+                ast::ConstScalar::Bool(b) => V::Bool(*b),
+                ast::ConstScalar::Int(n) => integer(ty, *n, e.span)?,
+            }
+        }
+        (E::Int(n), _) => integer(ty, *n, e.span)?,
+        (E::Unary(ast::UnOp::Neg, x), _) => {
+            need(
+                ty.is_signed_integer(),
+                e.span,
+                "negative literal needs a signed integer type",
+            )?;
+            let E::Int(n) = x.kind else {
+                return Err(error(
+                    e.span,
+                    "only signed integer literal negation is supported",
+                ));
+            };
+            let n = n
+                .checked_neg()
+                .ok_or_else(|| error(e.span, "signed literal overflow"))?;
+            integer(ty, n, e.span)?
+        }
+        (
+            E::Record {
+                name,
+                type_args,
+                fields,
+            },
+            Ty::Record {
+                name: expected,
+                fields: declared,
+            },
+        ) => {
+            need(
+                type_args.is_empty() && name == expected && nominals.get(name) == Some(ty),
+                e.span,
+                "record literal has wrong exact concrete nominal type",
+            )?;
+            let mut out = vec![None; declared.len()];
+            for (index, field_ty, expr) in records::record_initializers(ty, fields, e.span)? {
+                out[index] = Some(literal(field_ty, expr, nominals, work, depth + 1)?);
+            }
+            let fields = out
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| error(e.span, "missing record initializer"))?;
+            V::Record {
+                name: name.clone(),
+                fields,
+            }
+        }
+        (E::Array(items), Ty::Array(elem, n)) => {
+            need(
+                items.len() == *n,
+                e.span,
+                "array literal extent differs from exact type",
+            )?;
+            V::Array(
+                items
+                    .iter()
+                    .map(|x| literal(elem, x, nominals, work, depth + 1))
+                    .collect::<R<_>>()?,
+            )
+        }
+        _ => {
+            return Err(error(
+                e.span,
+                "expected complete owned sequence literal (not a computation or partial initializer)",
+            ));
+        }
+    };
+    Ok(value)
+}
+fn integer(ty: &Ty, n: i128, span: Span) -> R<seq::Value> {
+    use seq::Value as V;
+    let invalid = || error(span, "integer literal outside exact declared type");
+    let (lo, hi) = ty.integer_bounds().ok_or_else(invalid)?;
+    need(
+        lo <= n && n <= hi,
+        span,
+        "integer literal outside exact declared type",
+    )?;
+    // The checked width is explicit before converting to the matching
+    // scalar variant. No implicit cast or common integer type.
+    Ok(match ty {
+        Ty::I8 => V::I8(i8::try_from(n).map_err(|_| invalid())?),
+        Ty::I16 => V::I16(i16::try_from(n).map_err(|_| invalid())?),
+        Ty::I32 => V::I32(i32::try_from(n).map_err(|_| invalid())?),
+        Ty::I64 => V::I64(i64::try_from(n).map_err(|_| invalid())?),
+        Ty::U8 => V::U8(u8::try_from(n).map_err(|_| invalid())?),
+        Ty::U16 => V::U16(u16::try_from(n).map_err(|_| invalid())?),
+        Ty::U32 => V::U32(u32::try_from(n).map_err(|_| invalid())?),
+        Ty::U64 => V::U64(u64::try_from(n).map_err(|_| invalid())?),
+        _ => return Err(invalid()),
+    })
+}
+fn checked_literal(ty: &Ty, e: &ast::Expr, nominals: &Nominals, work: &mut usize) -> R<seq::Value> {
+    let value = literal(ty, e, nominals, work, 0)?;
+    seq::validate_value(ty, &value)
+        .map_err(|issue| error(e.span, format!("owned sequence literal shape: {issue:?}")))?;
+    Ok(value)
+}
+fn allowed_returns(
+    f: &ast::Function,
+    result: Option<&Ty>,
+    nominals: &Nominals,
+    work: &mut usize,
+) -> R<Vec<Option<seq::Value>>> {
+    let clause = &f.ensures[0];
+    let Some(ty) = result else {
+        need(
+            clause.kind == E::Bool(true),
+            clause.span,
+            "unit owned sequence requires ensures {true}",
+        )?;
+        return Ok(vec![None]);
+    };
+    fn walk(
+        e: &ast::Expr,
+        ty: &Ty,
+        nominals: &Nominals,
+        work: &mut usize,
+        depth: usize,
+        out: &mut Vec<Option<seq::Value>>,
+    ) -> R<()> {
+        *work = work
+            .checked_sub(1)
+            .ok_or_else(|| error(e.span, "owned sequence contract work limit"))?;
+        need(
+            depth <= 64,
+            e.span,
+            "owned sequence result clause nesting limit",
+        )?;
+        match &e.kind {
+            E::Binary(BinOp::Or, a, b) => {
+                walk(a, ty, nominals, work, depth + 1, out)?;
+                walk(b, ty, nominals, work, depth + 1, out)
+            }
+            E::Binary(BinOp::Eq, l, r) if l.kind == E::Result => {
+                need(
+                    out.len() < MAX_RETURNS,
+                    e.span,
+                    "owned sequence allowed result limit",
+                )?;
+                out.push(Some(checked_literal(ty, r, nominals, work)?));
+                Ok(())
+            }
+            _ => Err(error(
+                e.span,
+                "owned sequence ensures requires result == complete literal, or a disjunction of those equalities",
+            )),
+        }
+    }
+    let mut out = vec![];
+    walk(clause, ty, nominals, work, 0, &mut out)?;
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocalBinding {
+    id: LocalId,
+    kind: seq::LocalKind,
+    mutable: bool,
+    available: bool,
+}
+#[derive(Default)]
+struct Draft {
+    ops: Vec<seq::Op>,
+    spans: Vec<Span>,
+    exit: Option<(seq::Exit, Span)>,
+}
+struct SourceBuilder<'a> {
+    nominals: &'a Nominals,
+    shapes: Vec<Ty>,
+    locals: Vec<seq::LocalDecl>,
+    scopes: Vec<BTreeMap<String, LocalBinding>>,
+    blocks: Vec<Draft>,
+    at: Option<BlockId>,
+    result: Option<seq::ShapeId>,
+    work: usize,
+    ops: usize,
+}
+impl<'a> SourceBuilder<'a> {
+    fn new(nominals: &'a Nominals) -> Self {
+        Self {
+            nominals,
+            shapes: vec![],
+            locals: vec![],
+            scopes: vec![BTreeMap::new()],
+            blocks: vec![Draft::default()],
+            at: Some(0),
+            result: None,
+            work: seq::MAX_WORK,
+            ops: 0,
+        }
+    }
+    fn charge(&mut self, span: Span) -> R<()> {
+        self.work = self
+            .work
+            .checked_sub(1)
+            .ok_or_else(|| error(span, "owned sequence source work limit"))?;
+        need(
+            self.scopes.len() <= 64,
+            span,
+            "owned sequence source scope limit",
+        )
+    }
+    fn intern(&mut self, ty: Ty, span: Span) -> R<seq::ShapeId> {
+        seq::shape(&ty)
+            .map_err(|issue| error(span, format!("owned sequence element shape: {issue:?}")))?;
+        if let Some(id) = self.shapes.iter().position(|t| *t == ty) {
+            return Ok(id);
+        }
+        need(
+            self.shapes.len() < seq::MAX_SHAPES,
+            span,
+            "owned sequence shape limit",
+        )?;
+        let id = self.shapes.len();
+        self.shapes.push(ty);
+        Ok(id)
+    }
+    fn copy_shape(&mut self, t: &Type, span: Span) -> R<seq::ShapeId> {
+        self.intern(copy_type(t, span, self.nominals)?, span)
+    }
+    fn local_kind(&mut self, t: &Type, span: Span) -> R<seq::LocalKind> {
+        if let Type::Named(name, args) = t
+            && name == "Vec"
+        {
+            let [element] = args.as_slice() else {
+                return Err(error(span, "Vec requires one concrete element type"));
+            };
+            return Ok(seq::LocalKind::Owner(self.copy_shape(element, span)?));
+        }
+        Ok(seq::LocalKind::Value(self.copy_shape(t, span)?))
+    }
+    fn slot(&mut self, kind: seq::LocalKind, mutable: bool, span: Span) -> R<LocalId> {
+        need(
+            self.locals.len() < seq::MAX_LOCALS,
+            span,
+            "owned sequence local limit",
+        )?;
+        let id = self.locals.len();
+        self.locals.push(seq::LocalDecl { kind, mutable });
+        Ok(id)
+    }
+    fn block(&mut self, span: Span) -> R<BlockId> {
+        need(
+            self.blocks.len() < seq::MAX_BLOCKS,
+            span,
+            "owned sequence block limit",
+        )?;
+        let id = self.blocks.len();
+        self.blocks.push(Draft::default());
+        Ok(id)
+    }
+    fn emit(&mut self, op: seq::Op, span: Span) -> R<()> {
+        need(
+            self.ops < seq::MAX_OPS,
+            span,
+            "owned sequence operation limit",
+        )?;
+        self.ops += 1;
+        let b = &mut self.blocks[self.at.expect("active source block")];
+        b.ops.push(op);
+        b.spans.push(span);
+        Ok(())
+    }
+    fn finish(&mut self, exit: seq::Exit, span: Span) {
+        self.blocks[self.at.take().expect("active source block")].exit = Some((exit, span));
+    }
+    fn binding(&self, name: &str, span: Span) -> R<LocalBinding> {
+        let b = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .copied()
+            .ok_or_else(|| error(span, format!("unknown owned sequence local '{name}'")))?;
+        need(b.available, span, "use after move or drop of owner")?;
+        Ok(b)
+    }
+    fn direct(&self, e: &ast::Expr) -> R<LocalBinding> {
+        let E::Var(name) = &e.kind else {
+            return Err(error(e.span, "expected direct local"));
+        };
+        self.binding(name, e.span)
+    }
+    fn consume(&mut self, e: &ast::Expr) -> R<(LocalId, seq::ShapeId)> {
+        let b = self.direct(e)?;
+        let seq::LocalKind::Owner(shape) = b.kind else {
+            return Err(error(e.span, "expected owning Vec, not copy value"));
+        };
+        let E::Var(name) = &e.kind else {
+            unreachable!()
+        };
+        self.scopes
+            .iter_mut()
+            .rev()
+            .find_map(|s| s.get_mut(name))
+            .expect("resolved binding")
+            .available = false;
+        Ok((b.id, shape))
+    }
+    fn borrow_owner(&self, e: &ast::Expr, mutate: bool) -> R<(LocalId, seq::ShapeId)> {
+        let E::Borrow { mutable, expr } = &e.kind else {
+            return Err(error(
+                e.span,
+                "primitive requires explicit whole-owner borrow",
+            ));
+        };
+        let b = self.direct(expr)?;
+        let seq::LocalKind::Owner(shape) = b.kind else {
+            return Err(error(e.span, "borrow must identify an owned Vec"));
+        };
+        need(
+            *mutable == mutate && (!mutate || b.mutable),
+            e.span,
+            "wrong borrow mode or immutable owner",
+        )?;
+        Ok((b.id, shape))
+    }
+    fn operand(&mut self, e: &ast::Expr, shape: seq::ShapeId) -> R<seq::Operand> {
+        self.charge(e.span)?;
+        if let E::Var(name) = &e.kind {
+            let b = self.binding(name, e.span)?;
+            need(
+                b.kind == seq::LocalKind::Value(shape),
+                e.span,
+                "expected copy value of exact element type (not an owner)",
+            )?;
+            Ok(seq::Operand::Local(b.id))
+        } else {
+            let value = checked_literal(&self.shapes[shape], e, self.nominals, &mut self.work)?;
+            Ok(seq::Operand::Literal { shape, value })
+        }
+    }
+    fn copy_rhs(&mut self, dest: LocalId, shape: seq::ShapeId, e: &ast::Expr) -> R<()> {
+        if let E::Call(name, args) = &e.kind {
+            let op = match (name.as_str(), args.as_slice()) {
+                ("vec_try_reserve", [owner, target]) => {
+                    need(
+                        self.shapes[shape] == Ty::Bool,
+                        e.span,
+                        "reserve returns bool",
+                    )?;
+                    let (owner, _) = self.borrow_owner(owner, true)?;
+                    let u64_shape = self.intern(Ty::U64, e.span)?;
+                    seq::Op::ReserveTo {
+                        owner,
+                        target: self.operand(target, u64_shape)?,
+                        success: dest,
+                    }
+                }
+                ("vec_try_push", [owner, value]) => {
+                    need(self.shapes[shape] == Ty::Bool, e.span, "push returns bool")?;
+                    let (owner, element) = self.borrow_owner(owner, true)?;
+                    seq::Op::Push {
+                        owner,
+                        value: self.operand(value, element)?,
+                        success: dest,
+                    }
+                }
+                ("vec_len", [owner]) => {
+                    need(self.shapes[shape] == Ty::U64, e.span, "len returns u64")?;
+                    let (owner, _) = self.borrow_owner(owner, false)?;
+                    seq::Op::Len { owner, dest }
+                }
+                ("vec_at", [owner, index]) => {
+                    let (owner, element) = self.borrow_owner(owner, false)?;
+                    need(
+                        element == shape,
+                        e.span,
+                        "vec_at result must match exact element type",
+                    )?;
+                    let u64_shape = self.intern(Ty::U64, e.span)?;
+                    seq::Op::At {
+                        owner,
+                        index: self.operand(index, u64_shape)?,
+                        dest,
+                    }
+                }
+                _ => {
+                    return Err(error(
+                        e.span,
+                        "unsupported owned sequence primitive or arity",
+                    ));
+                }
+            };
+            return self.emit(op, e.span);
+        }
+        let value = self.operand(e, shape)?;
+        self.emit(seq::Op::Copy { dest, value }, e.span)
+    }
+    fn owner_rhs(&mut self, dest: LocalId, shape: seq::ShapeId, e: &ast::Expr) -> R<()> {
+        match &e.kind {
+            E::GenericCall {
+                name,
+                type_args,
+                args,
+            } if name == "vec_empty" && type_args.len() == 1 && args.is_empty() => {
+                let element = self.copy_shape(&type_args[0], e.span)?;
+                need(
+                    element == shape,
+                    e.span,
+                    "vec_empty type argument differs from exact Vec element",
+                )?;
+                self.emit(seq::Op::Empty { owner: dest }, e.span)
+            }
+            E::Var(_) => {
+                let (source, element) = self.consume(e)?;
+                need(
+                    element == shape,
+                    e.span,
+                    "move must preserve exact Vec element type",
+                )?;
+                self.emit(seq::Op::Move { source, dest }, e.span)
+            }
+            _ => Err(error(
+                e.span,
+                "owner requires exact vec_empty::<T>() or consuming move",
+            )),
+        }
+    }
+    fn scoped_body(&mut self, body: &[ast::Stmt], span: Span) -> R<()> {
+        need(
+            self.scopes.len() < 64,
+            span,
+            "owned sequence lexical scope limit",
+        )?;
+        self.scopes.push(BTreeMap::new());
+        self.body(body)?;
+        let scope = self.scopes.pop().expect("scope");
+        if self.at.is_some() {
+            need(
+                !scope
+                    .values()
+                    .any(|b| matches!(b.kind, seq::LocalKind::Owner(_)) && b.available),
+                span,
+                "live branch-local owner at scope exit; consume or drop explicitly",
+            )?;
+        }
+        Ok(())
+    }
+    fn branches(
+        &mut self,
+        condition: &ast::Expr,
+        then_body: &[ast::Stmt],
+        else_body: &[ast::Stmt],
+        span: Span,
+    ) -> R<()> {
+        let bool_shape = self.intern(Ty::Bool, condition.span)?;
+        let condition_value = self.operand(condition, bool_shape)?;
+        let then_block = self.block(span)?;
+        let else_block = self.block(span)?;
+        self.finish(
+            seq::Exit::Branch {
+                condition: condition_value,
+                then_block,
+                else_block,
+            },
+            condition.span,
+        );
+        let incoming = self.scopes.clone();
+        self.at = Some(then_block);
+        self.scoped_body(then_body, span)?;
+        let then_end = self.at;
+        let left = std::mem::replace(&mut self.scopes, incoming);
+        self.at = Some(else_block);
+        self.scoped_body(else_body, span)?;
+        let else_end = self.at;
+        if else_end.is_none() {
+            self.scopes = left;
+        } else if then_end.is_some() {
+            need(
+                left == self.scopes,
+                span,
+                "incoming branches disagree on live owner bindings",
+            )?;
+        }
+        if then_end.is_some() || else_end.is_some() {
+            let join = self.block(span)?;
+            for end in [then_end, else_end].into_iter().flatten() {
+                self.at = Some(end);
+                self.finish(seq::Exit::Goto(join), span);
+            }
+            self.at = Some(join);
+        }
+        Ok(())
+    }
+    fn body(&mut self, body: &[ast::Stmt]) -> R<()> {
+        for stmt in body {
+            self.charge(stmt.span)?;
+            need(
+                self.at.is_some(),
+                stmt.span,
+                "statement after unconditional return is unsupported",
+            )?;
+            match &stmt.kind {
+                S::Let {
+                    name,
+                    ty,
+                    mutable,
+                    value,
+                } => {
+                    need(
+                        !self.scopes.last().expect("scope").contains_key(name),
+                        stmt.span,
+                        "duplicate local declaration",
+                    )?;
+                    let t = ty.as_ref().ok_or_else(|| {
+                        error(stmt.span, "owned sequence local requires explicit type")
+                    })?;
+                    let kind = self.local_kind(t, stmt.span)?;
+                    let dest = self.slot(kind, *mutable, stmt.span)?;
+                    match kind {
+                        seq::LocalKind::Value(shape) => self.copy_rhs(dest, shape, value)?,
+                        seq::LocalKind::Owner(shape) => self.owner_rhs(dest, shape, value)?,
+                    }
+                    self.scopes.last_mut().expect("scope").insert(
+                        name.clone(),
+                        LocalBinding {
+                            id: dest,
+                            kind,
+                            mutable: *mutable,
+                            available: true,
+                        },
+                    );
+                }
+                S::Assign { target, value } => {
+                    let b = self.direct(target)?;
+                    need(b.mutable, target.span, "immutable local assignment")?;
+                    let seq::LocalKind::Value(shape) = b.kind else {
+                        return Err(error(target.span, "owner overwrite is unsupported"));
+                    };
+                    self.copy_rhs(b.id, shape, value)?;
+                }
+                S::Expr(e) => {
+                    let E::Call(name, args) = &e.kind else {
+                        return Err(error(e.span, "expected explicit vec_drop statement"));
+                    };
+                    let [owner] = args.as_slice() else {
+                        return Err(error(e.span, "vec_drop takes one owner"));
+                    };
+                    need(
+                        name == "vec_drop",
+                        e.span,
+                        "only explicit vec_drop is a statement operation",
+                    )?;
+                    let (id, _) = self.consume(owner)?;
+                    self.emit(seq::Op::Drop { owner: id }, e.span)?;
+                }
+                S::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => self.branches(condition, then_body, else_body, stmt.span)?,
+                S::Return(value) => {
+                    let result = match (self.result, value) {
+                        (None, None) => None,
+                        (Some(shape), Some(e)) => Some(self.operand(e, shape)?),
+                        _ => {
+                            return Err(error(
+                                stmt.span,
+                                "return does not match owned sequence signature",
+                            ));
+                        }
+                    };
+                    self.finish(seq::Exit::Return(result), stmt.span);
+                }
+                _ => {
+                    return Err(error(
+                        stmt.span,
+                        "unsupported statement in closed owned sequence profile",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lower(program: &ast::Program) -> Result<SourceResult, Vec<Diagnostic>> {
+    signature(program).map_err(|e| vec![e])?;
+    let concrete = mono::preprocess_sequence(program).map_err(|e| vec![e])?;
+    let f = signature(&concrete.program).map_err(|e| vec![e])?;
+    let declarations = BTreeMap::from([(f.name.as_str(), f)]);
+    let nominals = resolve_nominal_catalog(
+        &concrete.program,
+        &declarations,
+        &concrete.record_arguments,
+        &concrete.sum_arguments,
+        &concrete.function_arguments,
+    )?;
+    lower_concrete_source(f, &nominals).map_err(|e| vec![e])
+}
+fn lower_concrete_source(f: &ast::Function, nominals: &Nominals) -> R<SourceResult> {
+    let mut b = SourceBuilder::new(nominals);
+    let result = if f.ret == Type::Unit {
+        None
+    } else {
+        Some(copy_type(&f.ret, f.span, nominals)?)
+    };
+    if let Some(ty) = &result {
+        b.result = Some(b.intern(ty.clone(), f.span)?);
+    }
+    let allowed = allowed_returns(f, result.as_ref(), nominals, &mut b.work)?;
+    b.body(&f.body)?;
+    need(
+        b.at.is_none(),
+        f.span,
+        "all ordinary owned sequence paths must return explicitly",
+    )?;
+    let spans = b
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.spans.clone(),
+                block.exit.as_ref().expect("terminated").1,
+            )
+        })
+        .collect::<Vec<_>>();
+    let graph = seq::SequenceProgram {
+        shapes: b.shapes,
+        locals: b.locals,
+        entry: 0,
+        result: b.result,
+        blocks: b
+            .blocks
+            .into_iter()
+            .map(|draft| seq::Block {
+                ops: draft.ops,
+                exit: draft.exit.expect("terminated").0,
+            })
+            .collect(),
+    };
+    seq::check(&graph).map_err(|d| {
+        let at = d
+            .block
+            .and_then(|id| spans.get(id))
+            .map_or(f.span, |(ops, exit)| {
+                d.op.and_then(|i| ops.get(i)).copied().unwrap_or(*exit)
+            });
+        error(
+            at,
+            format!("owned sequence structural check: {:?}", d.issue),
+        )
+    })?;
+    Ok((graph, allowed))
+}
+/// Exact typed graph and finite caller-declared allowed results. Structural
+/// lowering only; the independent proof must check every ordinary outcome.
+pub fn lower_source(program: &ast::Program) -> Result<SourceResult, Vec<Diagnostic>> {
+    lower(program)
+}

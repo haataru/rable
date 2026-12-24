@@ -13,6 +13,7 @@ mod loans;
 mod mono;
 mod records;
 mod references;
+pub(crate) mod sequence;
 mod slices;
 use loans::Binding;
 use records::Nominals;
@@ -69,46 +70,19 @@ fn lower_concrete(
         }
     }
     let mut names = BTreeSet::new();
-    let mut nominals = match records::collect(&program.structs, &declarations) {
-        Ok(records) => records,
+    let nominals = match resolve_nominal_catalog(
+        program,
+        &declarations,
+        record_arguments,
+        sum_arguments,
+        function_arguments,
+    ) {
+        Ok(nominals) => nominals,
         Err(ds) => {
             errors.extend(ds);
             return Err(errors);
         }
     };
-    // Phantom type arguments must be valid owned layouts too. The nominal
-    // record catalog is already resolved, including every unused DAG edge.
-    for (argument, span) in record_arguments {
-        if enums::payload_type(argument, &nominals).is_none() {
-            return Err(vec![error(
-                *span,
-                "generic record argument has invalid bounded owned layout",
-            )]);
-        }
-    }
-    for (argument, span) in sum_arguments {
-        if enums::payload_type(argument, &nominals).is_none() {
-            return Err(vec![error(
-                *span,
-                "generic sum argument has invalid bounded owned layout",
-            )]);
-        }
-    }
-    if let Err(ds) = enums::collect(&program.enums, &declarations, &mut nominals) {
-        errors.extend(ds);
-        return Err(errors);
-    }
-    for (argument, span) in function_arguments {
-        // Unit and borrowed values are not in the source type-argument grammar.
-        // result_type is the private call ABI's closed owned-value check; unlike
-        // a payload slot, this domain includes independently validated sums.
-        if calls::result_type(argument, &nominals).is_none() {
-            return Err(vec![error(
-                *span,
-                "generic function argument has unsupported owned ABI layout",
-            )]);
-        }
-    }
     for f in &program.functions {
         if !names.insert(&f.name) {
             continue;
@@ -124,6 +98,47 @@ fn lower_concrete(
     } else {
         Err(errors)
     }
+}
+
+fn resolve_nominal_catalog(
+    program: &ast::Program,
+    declarations: &BTreeMap<&str, &ast::Function>,
+    record_arguments: &[(ast::Type, Span)],
+    sum_arguments: &[(ast::Type, Span)],
+    function_arguments: &[(ast::Type, Span)],
+) -> Result<Nominals, Vec<Diagnostic>> {
+    let mut nominals = records::collect(&program.structs, declarations)?;
+    // Phantom type arguments must be valid owned layouts too. The nominal
+    // record catalog is already resolved, including every unused DAG edge.
+    for (argument, span) in record_arguments {
+        if records::closed_owned_value_type(argument, &nominals).is_none() {
+            return Err(vec![error(
+                *span,
+                "generic record argument has invalid bounded owned layout",
+            )]);
+        }
+    }
+    for (argument, span) in sum_arguments {
+        if records::closed_owned_value_type(argument, &nominals).is_none() {
+            return Err(vec![error(
+                *span,
+                "generic sum argument has invalid bounded owned layout",
+            )]);
+        }
+    }
+    enums::collect(&program.enums, declarations, &mut nominals)?;
+    for (argument, span) in function_arguments {
+        // Unit and borrowed values are not in the source type-argument grammar.
+        // result_type is the private call ABI's closed owned-value check; unlike
+        // a payload slot, this domain includes independently validated sums.
+        if calls::result_type(argument, &nominals).is_none() {
+            return Err(vec![error(
+                *span,
+                "generic function argument has unsupported owned ABI layout",
+            )]);
+        }
+    }
+    Ok(nominals)
 }
 
 fn ty(t: &ast::Type, span: Span, nominals: &Nominals) -> R<Ty> {

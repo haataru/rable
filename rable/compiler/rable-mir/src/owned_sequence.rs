@@ -6,6 +6,7 @@ use crate::{BlockId, LocalId, Ty};
 
 mod check;
 mod shape;
+pub use crate::lower::sequence::lower_source;
 pub use check::check;
 pub use shape::{ElementShape, shape, validate_value};
 

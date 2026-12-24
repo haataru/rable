@@ -1,12 +1,12 @@
 # Source boundary for bounded typed owned sequences
 
-Status: design proposal, documentation only. At the integrated typed
+Status: implemented as a library source-to-typed-graph boundary; no CLI or execution admission. At the integrated typed
 sequence and finite-proof milestone, `owned_sequence::SequenceProgram`
 is an independent closed, acyclic, one-frame graph. It admits fully
 initialized values of exact concrete scalar/record/array shape, and
 `verify_owned_sequence` checks all modeled abstract reserve outcomes
-against a finite set of allowed normal results. Neither accepts ordinary
-source yet. This note proposes that missing boundary, without changing
+against a finite set of allowed normal results. At the design baseline neither accepted ordinary
+source. This note specifies that boundary, without changing
 the existing byte-owner or pure MIR routes.
 
 ## Existing reusable resolution machinery
@@ -218,7 +218,7 @@ verification even if the body and all typed operations are well formed.
 
 ## Motivating source
 
-Proposed combined grammar, not yet tested by an implemented lowerer:
+Implemented combined grammar, covered by the source/proof/reference regression:
 
 ~~~rb
 struct Sample<T> { tick:u64, reading:T }

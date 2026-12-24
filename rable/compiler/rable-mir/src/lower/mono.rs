@@ -183,6 +183,7 @@ struct Mono<'a> {
     sum_arguments: Vec<(Type, Span)>,
     function_arguments: Vec<(Type, Span)>,
     remaining: usize,
+    sequence_profile: bool,
     functions: BTreeMap<&'a str, &'a ast::Function>,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
     enums: BTreeMap<&'a str, &'a ast::EnumDecl>,
@@ -857,6 +858,25 @@ impl<'a> Mono<'a> {
             _ => t.clone(),
         })
     }
+    fn local_type(&mut self, t: &Type, span: Span, depth: usize) -> R<Type> {
+        if self.sequence_profile
+            && let Type::Named(name, args) = t
+            && name == "Vec"
+        {
+            self.visit(depth, span)?;
+            let [element] = args.as_slice() else {
+                return Err(error(
+                    span,
+                    "Vec requires exactly one concrete element type",
+                ));
+            };
+            return Ok(Type::Named(
+                name.clone(),
+                vec![self.ty(element, span, depth + 1)?],
+            ));
+        }
+        self.ty(t, span, depth)
+    }
     fn param(&mut self, p: &ast::Param, depth: usize) -> R<ast::Param> {
         self.visit(depth, p.span)?;
         user_name(&p.name, p.span)?;
@@ -954,8 +974,25 @@ impl<'a> Mono<'a> {
                 type_args,
                 args,
             } => {
-                let name = self.generic_call(name, type_args, args.len(), span, d)?;
-                E::Call(name, self.exprs(args, d)?)
+                if self.sequence_profile && name == "vec_empty" {
+                    let [element] = type_args.as_slice() else {
+                        return Err(error(
+                            span,
+                            "vec_empty requires exactly one concrete element type",
+                        ));
+                    };
+                    if !args.is_empty() {
+                        return Err(error(span, "vec_empty takes no value arguments"));
+                    }
+                    E::GenericCall {
+                        name: name.clone(),
+                        type_args: vec![self.ty(element, span, d)?],
+                        args: vec![],
+                    }
+                } else {
+                    let name = self.generic_call(name, type_args, args.len(), span, d)?;
+                    E::Call(name, self.exprs(args, d)?)
+                }
             }
             E::Call(n, xs) => {
                 path(n, span)?;
@@ -1180,7 +1217,10 @@ impl<'a> Mono<'a> {
                 value,
             } => {
                 user_name(name, span)?;
-                let ty = ty.as_ref().map(|t| self.ty(t, span, d)).transpose()?;
+                let ty = ty
+                    .as_ref()
+                    .map(|t| self.local_type(t, span, d))
+                    .transpose()?;
                 let value = self.expr(value, d)?;
                 self.bind(name, span)?;
                 S::Let {
@@ -1649,6 +1689,16 @@ fn enum_template_valid(item: &ast::EnumDecl) -> R<()> {
 }
 
 pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
+    preprocess_profile(program, false)
+}
+
+/// The exact closed sequence signature is checked by the separate lowerer
+/// before selecting this preprocessing profile.
+pub(super) fn preprocess_sequence(program: &ast::Program) -> R<Concrete> {
+    preprocess_profile(program, true)
+}
+
+fn preprocess_profile(program: &ast::Program, sequence_profile: bool) -> R<Concrete> {
     if program.structs.len().saturating_add(program.enums.len()) > MAX_NOMINALS {
         return Err(error(Span::default(), "nominal declaration limit exceeded"));
     }
@@ -1661,6 +1711,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         sum_arguments: vec![],
         function_arguments: vec![],
         remaining: MAX_NODES,
+        sequence_profile,
         functions: BTreeMap::new(),
         structs: BTreeMap::new(),
         enums: BTreeMap::new(),

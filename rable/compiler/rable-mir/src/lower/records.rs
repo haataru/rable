@@ -220,6 +220,78 @@ impl LayoutBudget {
         Ok(())
     }
 }
+/// Resolve an exact concrete scalar, record, or bounded one-dimensional array.
+pub(super) fn closed_owned_value_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
+    if let Some(scalar) = calls::scalar(t) {
+        return Some(scalar);
+    }
+    match t {
+        ast::Type::Named(name, args) if args.is_empty() => {
+            let t = nominals.get(name)?;
+            t.record_layout()?;
+            Some(t.clone())
+        }
+        ast::Type::Array(elem, n) if *n <= MAX_RECORD_ARRAY_ELEMENTS => {
+            if let Some(scalar) = calls::scalar(elem) {
+                Some(Ty::Array(Box::new(scalar), *n))
+            } else if let ast::Type::Named(name, args) = elem.as_ref()
+                && args.is_empty()
+            {
+                let t = nominals.get(name)?;
+                t.record_layout()?;
+                let array = Ty::Array(Box::new(t.clone()), *n);
+                array.owned_record_array_layout()?;
+                Some(array)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Validate all named initializers against the exact concrete record.
+/// The returned slots preserve source order so callers retain their
+/// own evaluation order and choose the declaration-order representation.
+pub(super) fn record_initializers<'a>(
+    ty: &'a Ty,
+    given: &'a [(String, ast::Expr)],
+    span: Span,
+) -> R<Vec<(usize, &'a Ty, &'a ast::Expr)>> {
+    let Ty::Record { name, fields } = ty else {
+        return Err(error(span, "expected concrete record initializer"));
+    };
+    let mut seen = BTreeSet::new();
+    let mut selected = Vec::new();
+    for (field_name, expr) in given {
+        let (index, (_, field_ty)) = fields
+            .iter()
+            .enumerate()
+            .find(|(_, (n, _))| n == field_name)
+            .ok_or_else(|| {
+                error(
+                    expr.span,
+                    format!("unknown field '{field_name}' in record '{name}'"),
+                )
+            })?;
+        if !seen.insert(index) {
+            return Err(error(
+                expr.span,
+                format!("duplicate initializer for field '{field_name}'"),
+            ));
+        }
+        selected.push((index, field_ty, expr));
+    }
+    for (i, (field, _)) in fields.iter().enumerate() {
+        if !seen.contains(&i) {
+            return Err(error(
+                span,
+                format!("missing initializer for field '{field}'"),
+            ));
+        }
+    }
+    Ok(selected)
+}
 impl Builder<'_> {
     pub(super) fn record(
         &mut self,
@@ -240,25 +312,8 @@ impl Builder<'_> {
             ));
         };
         let mut by_index = vec![None; fields.len()];
-        // Respect source initializer order: evaluate and store each value
-        // before selecting its declaration-order slot in the aggregate.
-        for (field_name, expr) in given {
-            let (index, (_, field_ty)) = fields
-                .iter()
-                .enumerate()
-                .find(|(_, (n, _))| n == field_name)
-                .ok_or_else(|| {
-                    error(
-                        expr.span,
-                        format!("unknown field '{field_name}' in record '{name}'"),
-                    )
-                })?;
-            if by_index[index].is_some() {
-                return Err(error(
-                    expr.span,
-                    format!("duplicate initializer for field '{field_name}'"),
-                ));
-            }
+        // The helper returns source order, not declaration order.
+        for (index, field_ty, expr) in record_initializers(&t, given, span)? {
             let value = self.expr(expr, Some(field_ty), mode)?;
             let value = if mode == Mode::Runtime {
                 self.materialize(value)

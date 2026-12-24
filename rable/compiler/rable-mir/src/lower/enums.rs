@@ -55,35 +55,6 @@ pub(super) fn collect(
         Err(errors)
     }
 }
-pub(super) fn payload_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
-    if let Some(scalar) = calls::scalar(t) {
-        return Some(scalar);
-    }
-    match t {
-        ast::Type::Named(name, args) if args.is_empty() => {
-            let t = nominals.get(name)?;
-            t.record_layout()?;
-            Some(t.clone())
-        }
-        ast::Type::Array(elem, n) if *n <= MAX_RECORD_ARRAY_ELEMENTS => {
-            if let Some(scalar) = calls::scalar(elem) {
-                Some(Ty::Array(Box::new(scalar), *n))
-            } else if let ast::Type::Named(name, args) = elem.as_ref()
-                && args.is_empty()
-            {
-                let t = nominals.get(name)?;
-                t.record_layout()?;
-                let array = Ty::Array(Box::new(t.clone()), *n);
-                array.owned_record_array_layout()?;
-                Some(array)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
 fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
     if !item.generics.is_empty() {
         return Err(error(
@@ -113,7 +84,7 @@ fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
                 "sum requires at most 15 total payload slots",
             ));
         }
-        let fields = payload.iter().map(|t| payload_type(t, nominals).ok_or_else(|| error(item.span, format!("payload-bearing variant '{name}' requires scalar integer or bool, a bounded owned record, scalar array or owned record array field")))).collect::<R<Vec<_>>>()?;
+        let fields = payload.iter().map(|t| records::closed_owned_value_type(t, nominals).ok_or_else(|| error(item.span, format!("payload-bearing variant '{name}' requires scalar integer or bool, a bounded owned record, scalar array or owned record array field")))).collect::<R<Vec<_>>>()?;
         variants.push((name.clone(), fields));
     }
     Ok(if slots == 0 {
