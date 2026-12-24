@@ -4,6 +4,7 @@
 //! selected closed function. See the crate README for both ABI boundaries.
 mod freestanding;
 mod lower;
+mod shared_ref;
 
 use cranelift_codegen::{ir, isa, settings};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -168,7 +169,8 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
         Ty::Array(element, len) if field_scalar(element) && *len <= 16 => Ok(*len),
         Ty::Record { .. } => Ok(record_fields(t)?.len()),
         Ty::Sum { .. } => sum_words(t),
-        _ => Err("unsupported native argument type or array length (maximum 16)".into()),
+        t if t.shared_array().is_some() => Ok(1),
+        _ => Err("unsupported native argument type or array length (maximum 16 by value)".into()),
     }
 }
 
@@ -225,19 +227,24 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 sum_variants(ty)?;
                 name
             }
-            Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
+            Ty::Array(inner, _) => {
                 let mut inner = inner.as_ref();
                 loop {
                     match inner {
-                        Ty::Enum { .. } | Ty::Sum { .. } => {
+                        Ty::Enum { .. } | Ty::Sum { .. } | Ty::Ref { .. } => {
                             return Err(
-                                "native enum or sum cannot be nested in an array or reference"
-                                    .into(),
+                                "native enum, sum or reference cannot be nested in an array".into(),
                             );
                         }
-                        Ty::Array(t, _) | Ty::Ref { inner: t, .. } => inner = t,
+                        Ty::Array(t, _) => inner = t,
                         _ => break,
                     }
+                }
+                return Ok(());
+            }
+            Ty::Ref { .. } => {
+                if ty.shared_array().is_none() {
+                    return Err("unsupported native shared reference shape".into());
                 }
                 return Ok(());
             }
@@ -395,6 +402,7 @@ fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
         return Err("duplicate native function".into());
     }
     validate_nominals(p, &names)?;
+    shared_ref::validate(p)?;
     let entry = *names
         .get(selected.name.as_str())
         .ok_or("unknown native entry")?;
