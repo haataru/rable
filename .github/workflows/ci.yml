@@ -51,6 +51,8 @@ jobs:
         run: bash scripts/check-const-generic-buffer.sh target/debug/rable
       - name: Validate bounded arena initialization and lifetime API
         run: bash scripts/check-owned-arena.sh target/debug/rable
+      - name: Validate bounded range buffer codec
+        run: bash scripts/check-range-buffer-codec.sh target/debug/rable
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
