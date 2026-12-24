@@ -14,7 +14,7 @@ A loan site identifies one static place and shared/exclusive mode. Disjoint fiel
 
 Clone the incoming state at a branch. Join equal leaf states unchanged and unequal states to maybe; keep the union of loan sites. A loan can authorize access or be ended only when active on **every** predecessor. Even a merely possible loan still prohibits conflicting direct access, moves and drops. End a branch-local loan before joining if no handle must escape. Joins fail rather than merge distinct target/mode bindings for a single site.
 
-For a loop, check the entry and **all** back edges (including continues) with `head.accepts_edge(edge)`, and check the body from the same head. A head covers an edge exactly when joining it into the head leaves the head unchanged. Include zero iterations on paths that may exit immediately, and join all breaks into the exit. This API checks an invariant supplied by its caller; it does not yet discover one or traverse arbitrary CFGs.
+For a loop, check the entry and **all** back edges (including continues) with `head.accepts_edge(edge)`, and check the body from the same head. A head covers an edge exactly when joining it into the head leaves the head unchanged. Include zero iterations on paths that may exit immediately, and join all breaks into the exit. This state API checks an invariant supplied by its caller. The separate [CFG ownership plan analysis](ownership-cfg.md) discovers conservative incoming states over explicit events.
 
 ## Integration boundary
 
