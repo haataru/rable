@@ -76,6 +76,16 @@ impl Ty {
             *mutable,
         ))
     }
+    /// Bit width of a fixed-width integer, excluding bool, unit and aggregates.
+    pub fn integer_width(&self) -> Option<u32> {
+        Some(match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
+            _ => return None,
+        })
+    }
     /// Inclusive mathematical bounds of a fixed-width integer representation.
     pub fn integer_bounds(&self) -> Option<(i128, i128)> {
         Some(match self {
@@ -198,6 +208,7 @@ pub enum CheckKind {
     Overflow,
     Division,
     Assertion,
+    Shift,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Statement {
