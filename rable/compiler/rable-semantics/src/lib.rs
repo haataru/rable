@@ -9,6 +9,7 @@ mod machine;
 pub mod memory_model;
 mod observation;
 pub mod resource_descriptors;
+pub mod resource_plan_reference;
 pub mod resource_reference;
 pub mod stream_loop_reference;
 mod transport;
