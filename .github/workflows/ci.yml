@@ -43,6 +43,8 @@ jobs:
         run: bash scripts/check-bitwise.sh target/debug/rable
       - name: Validate named capacity constants and literal equivalence
         run: bash scripts/check-named-constants.sh target/debug/rable
+      - name: Validate bounded slot-table lifecycle and stale handles
+        run: bash scripts/check-slot-table.sh target/debug/rable
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -78,3 +80,4 @@ jobs:
           bash formal/lean/check-canonical-mir.sh
           bash formal/lean/check-portable-proof.sh
           bash formal/lean/check-typed-constants.sh
+          bash formal/lean/check-owned-record-tables.sh

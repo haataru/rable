@@ -215,6 +215,30 @@ the named project against a literal-equivalent source copy and observe the
 same scalar C interface. Invalid constant graphs, types, capacities and checked
 arithmetic fail closed before native output.
 
+## Bounded owned record arrays
+
+A named owned record may appear as the exact element type of a bounded
+one-dimensional owned array, including a record field. Indexing yields an
+owned element snapshot; a direct mutable owned path may replace the whole
+element under a proved relative index. Nested field projection from a copied
+element is allowed; partial dynamic field assignment through an indexed
+element is not. The recursively flattened element width and count contribute
+to the existing 32-word private storage/signature limits even for nested
+fields. A zero-length record array may share a record with another nonzero
+field; cycles through zero-count arrays still fail.
+
+```sh
+rable validate examples/slot-table/main.rb
+rable validate examples/slot-table/exhausted.rb
+rable validate examples/slot-table/cell_order.rb
+rable build-scalar-object examples/slot-table/main.rb --entry exercise -o out/slots.o
+```
+
+The [slot table](owned-slot-table.md) uses named capacity, bounded first-fit,
+generation and occupancy fields to reject full/exhausted/stale/invalid
+operations without any raw address. Independent C observes only the scalar
+entry; the private whole-cell array layout is never exported.
+
 ## Checking explicit dependent proofs
 
 `rable prove FILE.rproof` checks one closed theorem in a separate dependent calculus. It accepts a theorem only after checking both the declared type and the proof against that type under the empty context. Successful checking returns 0 and prints the theorem's label; 1 reports an invalid term (including malformed input), a resource-limited inconclusive result, or a file-read error. Invalid invocation syntax returns 2.
