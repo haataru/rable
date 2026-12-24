@@ -567,7 +567,12 @@ fn array_abi_is_checked_even_if_call_does_not_execute() {
     let run = |p: &Program| execute(p, "run", std::slice::from_ref(&data), 1000);
     let mut wrong = valid.clone();
     if let Statement::Call { args, .. } = &mut wrong.functions[1].blocks[0].statements[0] {
-        args[0].ty = Ty::Array(Box::new(Ty::I64), 2);
+        // This is a well-typed two-element value but not the callee's
+        // required three-element array, independently of local retyping.
+        args[0] = e(
+            Ty::Array(Box::new(Ty::I64), 2),
+            E::Array(vec![int(10), int(17)]),
+        );
     }
     trapped(run(&wrong), "call argument type mismatch");
     let mut write = valid.clone();
@@ -586,7 +591,7 @@ fn array_abi_is_checked_even_if_call_does_not_execute() {
     trapped(run(&mutable), "callee parameter must be immutable");
     let mut bad_arg = valid;
     if let Statement::Call { args, .. } = &mut bad_arg.functions[1].blocks[0].statements[0] {
-        // Exact annotated type but wrong shape: dynamic evaluator catches it.
+        // Exact annotated type but wrong shape: annotation scan rejects it.
         args[0].kind = E::Array(vec![int(1)]);
     }
     trapped(run(&bad_arg), "expression type mismatch");
@@ -1211,8 +1216,11 @@ fn malformed_record_layouts_and_record_result_abi_fail_closed() {
             fields: vec![("recursive".into(), good.clone())],
         },
         Ty::Record {
-            name: "ArrayField".into(),
-            fields: vec![("array".into(), Ty::Array(Box::new(Ty::I8), 1))],
+            name: "NestedArrayField".into(),
+            fields: vec![(
+                "array".into(),
+                Ty::Array(Box::new(Ty::Array(Box::new(Ty::I8), 1)), 1),
+            )],
         },
         Ty::Record {
             name: "Long".into(),
