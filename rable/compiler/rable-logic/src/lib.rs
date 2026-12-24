@@ -1,6 +1,7 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
 mod calls;
 mod engine;
+pub mod owned;
 pub mod portable;
 mod replay;
 mod solver;
