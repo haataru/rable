@@ -1,0 +1,36 @@
+# Native images
+`emit_elf(&VerifiedProgram, path)` accepts a verification result, not a bare
+MIR graph. It compiles the reachable program from a parameterless `main`
+through Cranelift into an x86-64 System V object. GNU `as` assembles a fixed
+entry stub and GNU `ld` links a static, libc-free ELF64 image. No LLVM or
+external code downloaded at runtime. Link failure does not replace the target.
+
+The process calls `main` and exits with Linux syscall 60. The observable
+normal termination is the low eight bits of the result, empty stdout and
+empty stderr. Booleans are 0/1 and unit is 0. A signal is *not* an ordinary
+exit. Full-word equality cannot be inferred from equal exit codes. Standalone
+entry contracts must be empty or literally true; otherwise a vacuous proof
+could be applied outside its preconditions. There are no calls in this MIR
+version, so helpers are verified but not exported or emitted.
+
+Scalars are SSA registers via Cranelift's frontend; local arrays of scalars
+are fixed-size stack slots with eight-byte elements and by-value copy
+semantics. The backend rejects nested arrays, executable references and
+unlowered operators, and caps array slots at 256 KiB combined. Native checked
+arithmetic and indexing retain a trap unless the immediately applicable,
+numbered proof concerns exactly this expression and type/array length.
+Facts never survive a local write or basic-block boundary. Signed negative
+indices fail the same unsigned comparison as large positive indices.
+Signed divide and remainder by zero or on MIN/-1 are explicitly guarded.
+Reads must be definitely initialized along all CFG predecessors.
+
+Cranelift, the assembler, linker and the Linux process ABI are trusted.
+Cranelift's IR verifier is a structural check, not a semantic equivalence
+proof. A test running one executable only establishes its observed result.
+
+Typed literal boolean branches are pruned consistently in dataflow and code
+generation, because they cannot reach the untaken successor. The emitter does
+not infer arbitrary dead paths: verifier-dependent dead blocks with no proof
+for their checks may still be rejected. Proof IDs remain unique over the whole
+function, including skipped blocks. Direct indexing of a scalar array literal
+evaluates its elements before selecting the requested value.

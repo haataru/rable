@@ -1,0 +1,93 @@
+# Executable semantics and translation validation
+
+This crate supplies independent, concrete observations. It neither certifies a
+proof nor accepts code for native generation. In particular, running an example
+to completion cannot establish that a loop terminates for every input.
+
+## MIR transition system
+
+An invocation state is `(function, block, statement, locals, old, result, fuel)`.
+A local contains a typed value or is uninitialized. Argument binding checks
+arity, types, and duplicate parameter IDs; the immutable entry environment is
+captured immediately. There are no host pointers in this state.
+
+* Entry: each precondition must evaluate to true in the entry environment.
+  Failed preconditions trap rather than supplying a vacuous successful test.
+* Block entry: evaluate invariants. Assignments evaluate the RHS and update one
+  typed local or one in-range array slot. Changing an array never changes
+  `old(parameter)`. A check whose predicate is false traps with its kind and ID.
+* `Goto` and `Branch` choose a successor in the same function. A return evaluates
+  its expression in the pre-return store, binds `result`, checks each
+  postcondition, and returns the value. Reaching `Unreachable` traps.
+* `decreases` and `total` are proof obligations in the logic crate, not permission
+  to assume that this particular execution returns. Fuel is consumed at every
+  block/statement/expression and quantified iteration. Exhaustion produces
+  `StepLimit`, distinct from a language trap; fuel is not a time bound.
+* Checked runtime operations use fixed-width i64/u64 values. Division and
+  remainder truncate toward zero; zero divisors and signed MIN/-1 trap (both
+  division and remainder). Bounds are checked independently of native codegen.
+  Pure specification integers, including intermediate expressions inside
+  `Fits`, are arbitrary-precision mathematical integers; no host overflow can
+  turn a true range obligation into a false one. All numeric operators retain
+  their MIR sort, and division by zero remains undefined.
+* Boolean operators short-circuit. Bounded quantifiers iterate `[lo,hi)` in
+  increasing order; an empty universal is true and an empty existential is
+  false. Bindings are local to the quantifier. Arrays are fixed-length values.
+  Nonescaping lexical loans are resolved statically by MIR lowering to
+  direct accesses to their owner locations, so the interpreter needs no host
+  pointers or reference values for them. Remaining reference MIR nodes are
+  rejected, not represented by fabricated addresses.
+
+## Linux observable and x86 subset
+
+The emitted closed, parameterless scalar entry returns its value bits in RAX;
+the startup stub passes them unchanged in RDI to Linux `exit` (syscall 60).
+Unit is 0; bool is 0 or 1. The native process exit status reveals **only eight
+bits**. For example, 298 and 42 both exit 42; comparing native status cannot
+detect that change.
+
+`model_linux_elf` reads the program headers of an actual ELF64 x86-64 ET_EXEC
+and uses iced-x86 to decode instructions reached from its entry. It steps a
+separate Rable-authored interpreter with registers, condition flags, initialized
+stack bytes, read-only file-backed constants, and an instruction budget. It
+observes the complete syscall argument before truncation, making the 298/42
+distinction testable. It never executes the input on the host. Supported
+operations are a deliberately restricted scalar subset: `MOV/MOVZX/MOVSX/MOVSXD`,
+`LEA`, `PUSH/POP` of 64-bit general registers, direct `CALL/JMP`, plain
+64-bit `RET`, `NOP`, `ADD/SUB/CMP`, `AND/OR/XOR/TEST`, `NEG/NOT`,
+two- and three-operand `IMUL`, `CQO`, 64-bit `DIV/IDIV`, signed/unsigned
+and overflow condition codes for `Jcc/SETcc/CMOVcc`, and `SYSCALL`
+with syscall number 60. Other operand forms, high-byte registers, vector
+operations, parity conditions and unmodeled instructions are rejected.
+32-bit register writes zero-extend. Bitwise operations track defined bits
+separately, so undefined high bits after a byte write can be masked away
+without inventing a value for them.
+
+**Trust and limits.** This is a restricted concrete ISA/ABI model for files from
+our backend, not a Linux loader, emulator of arbitrary binaries, or proof that
+Cranelift preserves every MIR program. It uses one initial stack placement,
+representative zero values for callee-saved registers, limited stack storage
+(256 KiB), and rejects unspecified reads except when shown irrelevant by
+bitwise masking. It does not model initial argv/envp, TLS, dynamic loading,
+or general writable ELF data segments. It cannot certify all address layouts, CPU exceptions, kernel
+behavior, hostile input resource consumption, observable elapsed time, memory
+traces, or behavior outside the supported instruction subset. Unknown opcodes,
+unmodeled system calls, unmapped reads/writes, malformed/incompatible images,
+and budget exhaustion return errors. Strict validation compares the modeled
+full result **and** the actual native status on one run. A rejected or unsupported
+case is not reported as a successful validation.
+
+## Reproduce
+
+From the workspace root on Linux x86-64 (with the linker/toolchain requirements
+in the top-level README), run:
+
+```sh
+cargo test -p rable-semantics
+cargo run -p rable-cli -- validate examples/binary_search.rb
+```
+
+Unit and integration tests cover old array snapshots, contract failures,
+mathematical overflows beyond i128, signed remainders, quantifier scope and fuel,
+distinguishing equal low bytes, signed versus unsigned x86 branches, and
+rejection of truncated ELF images. The CLI exercises freshly linked artifacts.

@@ -1,0 +1,425 @@
+//! Typed SMT terms. Rable scalars have mathematical-Int denotations with explicit
+//! representation constraints at every executable operation. Fixed arrays are
+//! represented extensionally (including zero-length arrays), never via an
+//! unconstrained "out of bounds" value usable on an executable path.
+use rable_mir::{BinOp as B, Expr, ExprKind as E, Local, Ty, UnOp};
+pub(super) type Res<T> = Result<T, String>;
+pub(super) const MAX_CELLS: usize = 256;
+const MAX_TERM: usize = 128 * 1024;
+#[derive(Clone, Debug)]
+pub(super) enum Repr {
+    Atom(String),
+    Unit,
+    Array(Vec<Term>),
+}
+#[derive(Clone, Debug)]
+pub(super) struct Term {
+    pub ty: Ty,
+    pub repr: Repr,
+}
+impl Term {
+    pub fn a(ty: Ty, s: impl Into<String>) -> Self {
+        Self {
+            ty,
+            repr: Repr::Atom(s.into()),
+        }
+    }
+    fn unit() -> Self {
+        Self {
+            ty: Ty::Unit,
+            repr: Repr::Unit,
+        }
+    }
+    pub fn atom(&self) -> Res<&str> {
+        if let Repr::Atom(s) = &self.repr {
+            Ok(s)
+        } else {
+            Err("expected scalar term".into())
+        }
+    }
+    pub fn array(&self) -> Res<&[Term]> {
+        if let Repr::Array(a) = &self.repr {
+            Ok(a)
+        } else {
+            Err("expected fixed-size array".into())
+        }
+    }
+    fn checked(self, ty: &Ty) -> Res<Self> {
+        if &self.ty != ty {
+            return Err("ill-typed MIR expression".into());
+        }
+        if matches!(&self.repr, Repr::Atom(s) if s.len()>MAX_TERM) {
+            return Err("symbolic expression size limit".into());
+        }
+        Ok(self)
+    }
+}
+pub(super) fn integer(ty: &Ty) -> bool {
+    matches!(ty, Ty::I64 | Ty::U64)
+}
+pub(super) fn range(ty: &Ty, s: &str) -> Res<String> {
+    let (a, b) = match ty {
+        Ty::I64 => ("(- 9223372036854775808)", "9223372036854775807"),
+        Ty::U64 => ("0", "18446744073709551615"),
+        _ => return Err("expected integer range".into()),
+    };
+    Ok(format!("(and (<= {a} {s}) (<= {s} {b}))"))
+}
+fn numeral(n: i128) -> String {
+    if n < 0 {
+        format!("(- {})", n.unsigned_abs())
+    } else {
+        n.to_string()
+    }
+}
+pub(super) fn conjunction(xs: &[String]) -> String {
+    match xs {
+        [] => "true".into(),
+        [x] => x.clone(),
+        x => format!("(and {})", x.join(" ")),
+    }
+}
+fn scalar_eq(a: &Term, b: &Term) -> Res<String> {
+    if a.ty != b.ty {
+        return Err("equality type mismatch".into());
+    }
+    match (&a.repr, &b.repr) {
+        (Repr::Unit, Repr::Unit) => Ok("true".into()),
+        (Repr::Array(aa), Repr::Array(bb)) if aa.len() == bb.len() => Ok(conjunction(
+            &aa.iter()
+                .zip(bb)
+                .map(|(x, y)| scalar_eq(x, y))
+                .collect::<Res<Vec<_>>>()?,
+        )),
+        _ => Ok(format!("(= {} {})", a.atom()?, b.atom()?)),
+    }
+}
+fn choose(cond: &str, a: &Term, b: &Term) -> Res<Term> {
+    if a.ty != b.ty {
+        return Err("ite type mismatch".into());
+    }
+    let ty = a.ty.clone();
+    match (&a.repr, &b.repr) {
+        (Repr::Unit, Repr::Unit) => Ok(Term::unit()),
+        (Repr::Array(aa), Repr::Array(bb)) if aa.len() == bb.len() => Ok(Term {
+            ty,
+            repr: Repr::Array(
+                aa.iter()
+                    .zip(bb)
+                    .map(|(x, y)| choose(cond, x, y))
+                    .collect::<Res<_>>()?,
+            ),
+        }),
+        _ => Term::a(
+            ty.clone(),
+            format!("(ite {cond} {} {})", a.atom()?, b.atom()?),
+        )
+        .checked(&ty),
+    }
+}
+pub(super) fn valid_index(i: &Term, n: usize) -> Res<String> {
+    if !integer(&i.ty) {
+        return Err("noninteger index".into());
+    }
+    let s = i.atom()?;
+    Ok(format!("(and (<= 0 {s}) (< {s} {n}))"))
+}
+pub(super) fn store(a: &Term, i: &Term, v: &Term) -> Res<Term> {
+    let Ty::Array(ty, _) = &a.ty else {
+        return Err("expected array".into());
+    };
+    if ty.as_ref() != &v.ty {
+        return Err("store type mismatch".into());
+    }
+    let mut xs = vec![];
+    for (j, old) in a.array()?.iter().enumerate() {
+        xs.push(choose(&format!("(= {} {j})", i.atom()?), v, old)?);
+    }
+    Ok(Term {
+        ty: a.ty.clone(),
+        repr: Repr::Array(xs),
+    })
+}
+pub(super) fn default_term(ty: &Ty) -> Res<Term> {
+    match ty {
+        Ty::I64 | Ty::U64 => Ok(Term::a(ty.clone(), "0")),
+        Ty::Bool => Ok(Term::a(Ty::Bool, "false")),
+        Ty::Unit => Ok(Term::unit()),
+        Ty::Array(t, n) if *n <= MAX_CELLS => Ok(Term {
+            ty: ty.clone(),
+            repr: Repr::Array(vec![default_term(t)?; *n]),
+        }),
+        _ => Err("unsupported array element type".into()),
+    }
+}
+pub(super) struct Eval<'a> {
+    pub locals: &'a [Local],
+    pub current: &'a [Option<Term>],
+    pub old: &'a [Option<Term>],
+    pub result: Option<&'a Term>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Math,
+    Exec,
+}
+impl Eval<'_> {
+    pub fn value(&self, expr: &Expr, mode: Mode) -> Res<(Term, Vec<String>)> {
+        let mut guards = vec![];
+        let value = self.visit(expr, mode, &mut guards, &mut vec![], 0)?;
+        Ok((value, guards))
+    }
+    fn visit(
+        &self,
+        e: &Expr,
+        mode: Mode,
+        g: &mut Vec<String>,
+        bindings: &mut Vec<(usize, Term)>,
+        depth: usize,
+    ) -> Res<Term> {
+        if depth > 64 {
+            return Err("expression nesting limit".into());
+        }
+        let mut sub = |e: &Expr, g: &mut Vec<String>| self.visit(e, mode, g, bindings, depth + 1);
+        let t = match &e.kind {
+            E::Int(i) if integer(&e.ty) => {
+                let t = Term::a(e.ty.clone(), numeral(*i));
+                if mode == Mode::Exec {
+                    g.push(range(&t.ty, t.atom()?)?);
+                }
+                t
+            }
+            E::Bool(b) => Term::a(Ty::Bool, b.to_string()),
+            E::Unit => Term::unit(),
+            E::Local(k) => bindings
+                .iter()
+                .rev()
+                .find(|(i, _)| i == k)
+                .map(|(_, x)| x)
+                .or_else(|| self.current.get(*k).and_then(Option::as_ref))
+                .ok_or("uninitialized or invalid local")?
+                .clone(),
+            E::Old(k) if mode == Mode::Math => self
+                .old
+                .get(*k)
+                .and_then(Option::as_ref)
+                .ok_or("old requires an initialized entry value")?
+                .clone(),
+            E::Result if mode == Mode::Math => self
+                .result
+                .ok_or("result used outside a postcondition")?
+                .clone(),
+            E::Array(xs) => {
+                let Ty::Array(inner, n) = &e.ty else {
+                    return Err("array expression type mismatch".into());
+                };
+                if *n != xs.len() || *n > MAX_CELLS {
+                    return Err("unsupported array length".into());
+                }
+                let mut values = vec![];
+                for x in xs {
+                    values.push(sub(x, g)?.checked(inner)?);
+                }
+                Term {
+                    ty: e.ty.clone(),
+                    repr: Repr::Array(values),
+                }
+            }
+            E::Len(a) => {
+                let a = sub(a, g)?;
+                Term::a(Ty::U64, a.array()?.len().to_string())
+            }
+            E::Index(a, i) => {
+                let a = sub(a, g)?;
+                let i = sub(i, g)?;
+                let vs = a.array()?;
+                g.push(valid_index(&i, vs.len())?);
+                let Ty::Array(elem, _) = &a.ty else {
+                    return Err("expected array".into());
+                };
+                let mut v = vs
+                    .last()
+                    .cloned()
+                    .map(Ok)
+                    .unwrap_or_else(|| default_term(elem))?;
+                for (j, x) in vs.iter().enumerate().rev().skip(1) {
+                    v = choose(&format!("(= {} {j})", i.atom()?), x, &v)?;
+                }
+                v
+            }
+            E::Fits { ty, value } => {
+                if mode != Mode::Math || ty != &value.ty {
+                    return Err("invalid use of Fits".into());
+                }
+                let v = self.visit(value, Mode::Math, g, bindings, depth + 1)?;
+                Term::a(Ty::Bool, range(ty, v.atom()?)?)
+            }
+            E::Unary(op, x) => {
+                let a = sub(x, g)?;
+                match op {
+                    UnOp::Not if a.ty == Ty::Bool => {
+                        Term::a(Ty::Bool, format!("(not {})", a.atom()?))
+                    }
+                    UnOp::Neg if integer(&a.ty) => {
+                        let t = Term::a(a.ty, format!("(- {})", x_atom(&a.repr)?));
+                        if mode == Mode::Exec {
+                            g.push(range(&t.ty, t.atom()?)?);
+                        }
+                        t
+                    }
+                    _ => return Err("unary type mismatch".into()),
+                }
+            }
+            E::Binary(op, x, y) => {
+                let a = sub(x, g)?;
+                let mut gy = vec![];
+                let b = sub(y, &mut gy)?;
+                if a.ty != b.ty {
+                    return Err("binary operand types differ".into());
+                }
+                if matches!(op, B::And | B::Or) {
+                    if a.ty != Ty::Bool {
+                        return Err("logical operands must be bool".into());
+                    }
+                    let cond = if *op == B::And {
+                        a.atom()?.to_string()
+                    } else {
+                        format!("(not {})", a.atom()?)
+                    };
+                    for v in gy {
+                        g.push(format!("(=> {cond} {v})"));
+                    }
+                } else {
+                    g.extend(gy);
+                }
+                match op {
+                    B::Eq | B::Ne => {
+                        let s = scalar_eq(&a, &b)?;
+                        Term::a(
+                            Ty::Bool,
+                            if *op == B::Eq {
+                                s
+                            } else {
+                                format!("(not {s})")
+                            },
+                        )
+                    }
+                    B::And | B::Or => Term::a(
+                        Ty::Bool,
+                        format!(
+                            "({} {} {})",
+                            if *op == B::And { "and" } else { "or" },
+                            a.atom()?,
+                            b.atom()?
+                        ),
+                    ),
+                    _ if !integer(&a.ty) => return Err("expected integer operands".into()),
+                    B::Lt | B::Le | B::Gt | B::Ge => {
+                        let o = match op {
+                            B::Lt => "<",
+                            B::Le => "<=",
+                            B::Gt => ">",
+                            _ => ">=",
+                        };
+                        Term::a(Ty::Bool, format!("({o} {} {})", a.atom()?, b.atom()?))
+                    }
+                    _ => {
+                        let (x, y) = (a.atom()?, b.atom()?);
+                        let s = match op {
+                            B::Add => format!("(+ {x} {y})"),
+                            B::Sub => format!("(- {x} {y})"),
+                            B::Mul => format!("(* {x} {y})"),
+                            B::Div | B::Rem => {
+                                g.push(format!("(distinct {y} 0)"));
+                                if mode == Mode::Exec && a.ty == Ty::I64 {
+                                    g.push(format!(
+                                        "(not (and (= {x} (- 9223372036854775808)) (= {y} (- 1))))"
+                                    ));
+                                }
+                                // SMT integer div is Euclidean, Rable uses truncation toward zero.
+                                let ax = format!("(ite (< {x} 0) (- {x}) {x})");
+                                let ay = format!("(ite (< {y} 0) (- {y}) {y})");
+                                let q = format!(
+                                    "(let ((q (div {ax} {ay}))) (ite (= (< {x} 0) (< {y} 0)) q (- q)))"
+                                );
+                                if *op == B::Div {
+                                    q
+                                } else {
+                                    format!("(- {x} (* {y} {q}))")
+                                }
+                            }
+                            _ => return Err("unhandled arithmetic".into()),
+                        };
+                        if mode == Mode::Exec {
+                            g.push(range(&a.ty, &s)?);
+                        }
+                        Term::a(a.ty, s)
+                    }
+                }
+            }
+            E::Quantifier {
+                universal,
+                local,
+                lower,
+                upper,
+                body,
+            } if mode == Mode::Math => {
+                let lo = sub(lower, g)?;
+                let hi = sub(upper, g)?;
+                let ty = &self
+                    .locals
+                    .get(*local)
+                    .ok_or("invalid quantifier local")?
+                    .ty;
+                if !integer(ty) || lo.ty != *ty || hi.ty != *ty {
+                    return Err("quantifier bound type mismatch".into());
+                }
+                let name = format!("q{depth}");
+                let interval =
+                    format!("(and (<= {} {name}) (< {name} {}))", lo.atom()?, hi.atom()?);
+                bindings.push((*local, Term::a(ty.clone(), &name)));
+                let mut gb = vec![];
+                let b = self
+                    .visit(body, mode, &mut gb, bindings, depth + 1)?
+                    .checked(&Ty::Bool)?;
+                bindings.pop();
+                if !gb.is_empty() {
+                    // Quantifiers visit [lo, hi) in ascending order, stopping
+                    // at the first witness/counterexample. Only bodies reached
+                    // before that short circuit must be defined.
+                    let p = format!("p{depth}");
+                    let continues = if *universal {
+                        b.atom()?.to_string()
+                    } else {
+                        format!("(not {})", b.atom()?)
+                    };
+                    let prior = format!(
+                        "(forall (({p} Int)) (=> (and (<= {} {p}) (< {p} {name})) (let (({name} {p})) {continues})))",
+                        lo.atom()?
+                    );
+                    g.push(format!(
+                        "(forall (({name} Int)) (=> (and {interval} {prior}) {}))",
+                        conjunction(&gb)
+                    ));
+                }
+                let (q, o) = if *universal {
+                    ("forall", "=>")
+                } else {
+                    ("exists", "and")
+                };
+                Term::a(
+                    Ty::Bool,
+                    format!("({q} (({name} Int)) ({o} {interval} {}))", b.atom()?),
+                )
+            }
+            _ => return Err("expression not supported in this proof context".into()),
+        };
+        t.checked(&e.ty)
+    }
+}
+fn x_atom(r: &Repr) -> Res<&str> {
+    match r {
+        Repr::Atom(x) => Ok(x),
+        _ => Err("expected scalar".into()),
+    }
+}

@@ -1,0 +1,192 @@
+use super::*;
+use ast::{ExprKind as A, StmtKind as S};
+
+impl Builder {
+    pub(super) fn body(&mut self, xs: &[ast::Stmt]) -> R<()> {
+        self.scopes.push(BTreeMap::new());
+        for s in xs {
+            if self.current.is_none() {
+                return Err(error(s.span, "unreachable statement after return"));
+            }
+            self.statement(s)?;
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+    fn writable(&self, name: &str, span: Span) -> R<LocalId> {
+        let id = self.lookup_at(name, span)?;
+        if !self.f.locals[id].mutable {
+            return Err(error(
+                span,
+                format!("cannot assign to immutable binding '{name}'"),
+            ));
+        }
+        self.direct_access(id, true, span)?;
+        Ok(id)
+    }
+    fn write_target(&self, e: &ast::Expr) -> R<LocalId> {
+        match &e.kind {
+            A::Var(name) => self.writable(name, e.span),
+            A::Deref(r) => self.loan_target(r, true),
+            _ => Err(error(
+                e.span,
+                "assignment requires a mutable local or an exclusive loan to a whole local",
+            )),
+        }
+    }
+    fn statement(&mut self, s: &ast::Stmt) -> R<()> {
+        match &s.kind {
+            S::Let {
+                name,
+                ty: t,
+                mutable,
+                value,
+            } => {
+                if let A::Borrow {
+                    mutable: exclusive,
+                    expr,
+                } = &value.kind
+                {
+                    if *mutable {
+                        return Err(error(
+                            s.span,
+                            "a lexical loan binding cannot be reassigned; use 'let r = &mut x' to change x",
+                        ));
+                    }
+                    return self.declare_loan(name, *exclusive, expr, t.as_ref(), s.span);
+                }
+                let t = t.as_ref().map(|t| ty(t, s.span)).transpose()?;
+                let v = self.expr(value, t.as_ref(), Mode::Runtime)?;
+                let id = self.declare(name, v.ty.clone(), *mutable, s.span)?;
+                self.emit(Statement::Assign {
+                    place: Place::Local(id),
+                    value: v,
+                });
+            }
+            S::Assign { target, value } => match &target.kind {
+                A::Var(_) | A::Deref(_) => {
+                    let id = self.write_target(target)?;
+                    let t = self.f.locals[id].ty.clone();
+                    let v = self.expr(value, Some(&t), Mode::Runtime)?;
+                    self.emit(Statement::Assign {
+                        place: Place::Local(id),
+                        value: v,
+                    });
+                }
+                A::Index(base, index) => {
+                    let id = self.write_target(base)?;
+                    let Ty::Array(elem, n) = self.f.locals[id].ty.clone() else {
+                        return Err(error(
+                            base.span,
+                            "indexed assignment requires a fixed-size array",
+                        ));
+                    };
+                    // Assignment evaluates the RHS before the index expression.
+                    let v = self.expr(value, Some(&elem), Mode::Runtime)?;
+                    let i = self.expr(index, None, Mode::Runtime)?;
+                    if !numeric(&i.ty) {
+                        return Err(error(index.span, "array index must be i64 or u64"));
+                    }
+                    self.bounds(&i, n, target.span)?;
+                    self.emit(Statement::Assign {
+                        place: Place::Index {
+                            local: id,
+                            index: i,
+                        },
+                        value: v,
+                    });
+                }
+                _ => {
+                    return Err(error(
+                        target.span,
+                        "assignment target must be a mutable local or an index of a mutable local array",
+                    ));
+                }
+            },
+            S::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                let c = self.expr(condition, Some(&Ty::Bool), Mode::Runtime)?;
+                let a = self.block();
+                let b = self.block();
+                self.finish(Terminator::Branch {
+                    condition: c,
+                    then_block: a,
+                    else_block: b,
+                });
+                self.current = Some(a);
+                self.body(then_body)?;
+                let a_end = self.current;
+                self.current = Some(b);
+                self.body(else_body)?;
+                let b_end = self.current;
+                self.current = None;
+                if a_end.is_some() || b_end.is_some() {
+                    let join = self.block();
+                    for id in [a_end, b_end].into_iter().flatten() {
+                        self.f.blocks[id].terminator = Terminator::Goto(join);
+                    }
+                    self.current = Some(join);
+                }
+            }
+            S::While {
+                condition,
+                invariants,
+                decreases,
+                body,
+            } => {
+                if self.f.total && decreases.is_none() {
+                    return Err(error(
+                        s.span,
+                        "a loop in a #[total] function requires a decreases measure",
+                    ));
+                }
+                let h = self.block();
+                self.finish(Terminator::Goto(h));
+                self.current = Some(h);
+                self.f.blocks[h].invariants = self.formulas(invariants, Mode::Invariant)?;
+                if let Some(x) = decreases {
+                    let measure = self.expr(x, None, Mode::Measure)?;
+                    if !numeric(&measure.ty) {
+                        return Err(error(x.span, "decreases measure must be an integer"));
+                    }
+                    self.f.blocks[h].decreases = Some(measure);
+                }
+                let c = self.expr(condition, Some(&Ty::Bool), Mode::Runtime)?;
+                let body_id = self.block();
+                let exit = self.block();
+                self.finish(Terminator::Branch {
+                    condition: c,
+                    then_block: body_id,
+                    else_block: exit,
+                });
+                self.current = Some(body_id);
+                self.body(body)?;
+                if self.current.is_some() {
+                    self.finish(Terminator::Goto(h));
+                }
+                self.current = Some(exit);
+            }
+            S::Return(x) => {
+                let t = self.f.ret.clone();
+                let v = if let Some(x) = x {
+                    self.expr(x, Some(&t), Mode::Runtime)?
+                } else {
+                    needs(&Ty::Unit, &t, s.span)?;
+                    unit()
+                };
+                self.finish(Terminator::Return(v));
+            }
+            S::Assert(x) => {
+                let p = self.expr(x, Some(&Ty::Bool), Mode::Runtime)?;
+                self.check(CheckKind::Assertion, p, s.span)?;
+            }
+            S::Expr(x) => {
+                self.expr(x, None, Mode::Runtime)?;
+            }
+        }
+        Ok(())
+    }
+}

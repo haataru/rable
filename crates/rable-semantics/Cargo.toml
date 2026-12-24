@@ -2,6 +2,8 @@
 name = "rable-semantics"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 [dependencies]
 rable-mir = { path = "../rable-mir" }
+num-bigint = "0.4"
+num-traits = "0.2"
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }

@@ -1,0 +1,101 @@
+//! Nonescaping lexical loans. A loan designates one *whole*, preexisting
+//! location for its entire life; there are no reference-valued runtime slots.
+//! Thus every admitted dereference can be replaced by its target local after
+//! checking conflicts. No pointer alias assumptions are delegated to codegen.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Binding {
+    Value(LocalId),
+    Loan { target: LocalId, exclusive: bool },
+}
+
+impl Builder {
+    // Includes loans whose binding names are temporarily shadowed. Those
+    // names can be used again after the inner scope exits: hiding != dropping.
+    pub(super) fn direct_access(&self, id: LocalId, write: bool, span: Span) -> R<()> {
+        for b in self.scopes.iter().flat_map(|s| s.values()) {
+            if let Binding::Loan { target, exclusive } = *b
+                && target == id
+                && (exclusive || write)
+            {
+                return Err(error(
+                    span,
+                    format!(
+                        "'{}' has a live {} loan",
+                        self.f.locals[id].name,
+                        if exclusive { "exclusive" } else { "shared" }
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn declare_loan(
+        &mut self,
+        name: &str,
+        exclusive: bool,
+        value: &ast::Expr,
+        annotation: Option<&ast::Type>,
+        span: Span,
+    ) -> R<()> {
+        if self.scopes.last().unwrap().contains_key(name) {
+            return Err(error(
+                span,
+                format!("duplicate local '{name}' in this scope"),
+            ));
+        }
+        let ast::ExprKind::Var(owner) = &value.kind else {
+            return Err(error(
+                value.span,
+                "can only borrow a whole owned local, not an element, temporary, or reborrow",
+            ));
+        };
+        let id = self.lookup_at(owner, value.span)?;
+        if exclusive && !self.f.locals[id].mutable {
+            return Err(error(
+                value.span,
+                format!("cannot exclusively borrow immutable '{owner}'"),
+            ));
+        }
+        self.direct_access(id, exclusive, value.span)?;
+        if let Some(t) = annotation {
+            let ast::Type::Ref { mutable, inner } = t else {
+                return Err(error(span, "loan requires a reference type annotation"));
+            };
+            if *mutable != exclusive {
+                return Err(error(
+                    span,
+                    "loan mutability differs from its declared type",
+                ));
+            }
+            needs(&self.f.locals[id].ty, &ty(inner, span)?, span)?;
+        }
+        self.scopes.last_mut().unwrap().insert(
+            name.to_owned(),
+            Binding::Loan {
+                target: id,
+                exclusive,
+            },
+        );
+        Ok(())
+    }
+    pub(super) fn loan_target(&self, reference: &ast::Expr, write: bool) -> R<LocalId> {
+        let ast::ExprKind::Var(name) = &reference.kind else {
+            return Err(error(
+                reference.span,
+                "dereference requires a lexical loan name",
+            ));
+        };
+        match self.binding(name) {
+            Some(Binding::Loan { target, exclusive }) if !write || exclusive => Ok(target),
+            Some(Binding::Loan { .. }) => {
+                Err(error(reference.span, "cannot write through a shared loan"))
+            }
+            _ => Err(error(
+                reference.span,
+                format!("'{name}' is not a lexical loan"),
+            )),
+        }
+    }
+}

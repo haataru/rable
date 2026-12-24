@@ -1,0 +1,641 @@
+//! An independent *partial* model for the scalar ELF files emitted by Rable.
+//! Unsupported instructions/state return Err; they never count as a match.
+use crate::{Outcome, Value};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
+use std::collections::BTreeMap;
+
+fn expected_abi_bits(outcome: &Outcome) -> Result<u64, String> {
+    match outcome {
+        Outcome::Returned(Value::I64(x)) => Ok(*x as u64),
+        Outcome::Returned(Value::U64(x)) => Ok(*x),
+        Outcome::Returned(Value::Bool(b)) => Ok(u64::from(*b)),
+        Outcome::Returned(Value::Unit) => Ok(0),
+        _ => Err("no comparable scalar MIR return".into()),
+    }
+}
+
+pub fn expected_linux_exit(outcome: &Outcome) -> Result<u8, String> {
+    Ok(expected_abi_bits(outcome)? as u8)
+}
+
+/// A stronger differential check than the eight bits exposed by wait(2).
+/// The emitted ABI passes the unmodified scalar return in the exit argument.
+pub fn compare_model_return(mir: &Outcome, observed: &ElfObservation) -> Result<(), String> {
+    let want = expected_abi_bits(mir)?;
+    if want == observed.exit_arg {
+        Ok(())
+    } else {
+        Err(format!(
+            "MIR result bits {want:#x} differ from modeled exit argument {:#x}",
+            observed.exit_arg
+        ))
+    }
+}
+
+pub fn compare_linux_exit(mir: &Outcome, native_status: i32) -> Result<(), String> {
+    let want = expected_linux_exit(mir)?;
+    if i32::from(want) == native_status {
+        Ok(())
+    } else {
+        Err(format!(
+            "MIR exit {want} differs from Linux exit {native_status}"
+        ))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElfObservation {
+    pub exit: u8,
+    pub exit_arg: u64,
+    pub instructions: u64,
+}
+
+fn err<T>(msg: &str) -> Result<T, String> {
+    Err(msg.to_string())
+}
+fn word(bytes: &[u8], at: usize, len: usize) -> Result<u64, String> {
+    let mut dst = [0; 8];
+    let end = at.checked_add(len).ok_or("offset overflow")?;
+    dst.get_mut(..len)
+        .ok_or("invalid word width")?
+        .copy_from_slice(bytes.get(at..end).ok_or("truncated ELF")?);
+    Ok(u64::from_le_bytes(dst))
+}
+struct Load<'a> {
+    addr: u64,
+    data: &'a [u8],
+}
+struct Image<'a> {
+    entry: u64,
+    code: Vec<Load<'a>>,
+    readonly: Vec<Load<'a>>,
+}
+
+impl<'a> Image<'a> {
+    fn new(b: &'a [u8]) -> Result<Self, String> {
+        if b.get(..7) != Some(b"\x7fELF\x02\x01\x01")
+            || word(b, 16, 2)? != 2
+            || word(b, 18, 2)? != 62
+            || word(b, 20, 4)? != 1
+        {
+            return err("requires a static little-endian ELF64 x86-64 ET_EXEC");
+        }
+        let entry = word(b, 24, 8)?;
+        let off = usize::try_from(word(b, 32, 8)?).map_err(|_| "invalid table offset")?;
+        let n = word(b, 56, 2)? as usize;
+        if word(b, 52, 2)? != 64 || word(b, 54, 2)? != 56 || n == 0 || n > 256 {
+            return err("unsupported ELF header");
+        }
+        let table_end = off.checked_add(n * 56).ok_or("table overflow")?;
+        let table = b.get(off..table_end).ok_or("truncated program headers")?;
+        let mut code = Vec::new();
+        let mut readonly = Vec::new();
+        let mut ranges = Vec::new();
+        for p in table.as_chunks::<56>().0 {
+            let kind = word(p, 0, 4)?;
+            let flags = word(p, 4, 4)?;
+            if matches!(kind, 2 | 3 | 7) {
+                return err("dynamic, interpreted or TLS image unsupported");
+            }
+            if kind != 1 {
+                continue;
+            }
+            let offset = word(p, 8, 8)?;
+            let addr = word(p, 16, 8)?;
+            let filesz = word(p, 32, 8)?;
+            let memsz = word(p, 40, 8)?;
+            let end = addr.checked_add(memsz).ok_or("segment overflow")?;
+            if memsz < filesz
+                || ranges.iter().any(|&(lo, hi)| addr < hi && lo < end)
+                || (addr < STACK_TOP && STACK_LOW < end)
+            {
+                return err("invalid or overlapping segment");
+            }
+            ranges.push((addr, end));
+            let stop = offset.checked_add(filesz).ok_or("file segment overflow")?;
+            let data = b
+                .get(
+                    usize::try_from(offset).map_err(|_| "offset out of range")?
+                        ..usize::try_from(stop).map_err(|_| "offset out of range")?,
+                )
+                .ok_or("invalid file segment")?;
+            if flags & 6 == 4 {
+                readonly.push(Load { addr, data });
+            }
+            if flags & 1 != 0 {
+                if flags & 2 != 0 {
+                    return err("writable executable segment unsupported");
+                }
+                code.push(Load { addr, data });
+            }
+        }
+        Ok(Self {
+            entry,
+            code,
+            readonly,
+        })
+    }
+    fn instr(&self, ip: u64) -> Result<Instruction, String> {
+        for s in &self.code {
+            if let Some(bytes) = ip
+                .checked_sub(s.addr)
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| s.data.get(n..))
+                .filter(|b| !b.is_empty())
+            {
+                let decoder = &mut Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE);
+                let i = decoder.decode();
+                if i.is_invalid()
+                    || i.has_lock_prefix()
+                    || i.has_rep_prefix()
+                    || i.has_repne_prefix()
+                    || i.segment_prefix() != R::None
+                {
+                    return err("unsupported instruction or prefix");
+                }
+                return Ok(i);
+            }
+        }
+        err("instruction pointer outside executable bytes")
+    }
+}
+
+const STACK_TOP: u64 = 0x0000_7fff_0000_0000;
+const STACK_LOW: u64 = STACK_TOP - (1 << 18);
+const FULL: u64 = u64::MAX;
+#[derive(Clone, Copy, Default)]
+struct Reg {
+    value: u64,
+    known: u64,
+}
+#[derive(Clone, Copy, Default)]
+struct Flags {
+    zf: Option<bool>,
+    sf: Option<bool>,
+    of: Option<bool>,
+    cf: Option<bool>,
+}
+fn mask(bytes: usize) -> Result<u64, String> {
+    match bytes {
+        1 => Ok(0xff),
+        2 => Ok(0xffff),
+        4 => Ok(0xffff_ffff),
+        8 => Ok(FULL),
+        _ => err("invalid scalar width"),
+    }
+}
+fn gpr(r: R) -> Result<(usize, usize), String> {
+    let full = r.full_register() as u32;
+    if !(R::RAX as u32..=R::R15 as u32).contains(&full)
+        || matches!(r, R::AH | R::BH | R::CH | R::DH)
+    {
+        return err("unsupported general register");
+    }
+    Ok(((full - R::RAX as u32) as usize, r.size()))
+}
+struct Cpu<'a> {
+    image: Image<'a>,
+    r: [Reg; 16],
+    stack: BTreeMap<u64, u8>,
+    flags: Flags,
+    ip: u64,
+}
+impl Cpu<'_> {
+    fn reg(&self, r: R) -> Result<u64, String> {
+        let (index, w) = gpr(r)?;
+        let m = mask(w)?;
+        let slot = self.r[index];
+        if slot.known & m != m {
+            return err("read of unspecified register");
+        }
+        Ok(slot.value & m)
+    }
+    fn setreg(&mut self, r: R, v: u64) -> Result<(), String> {
+        let (index, w) = gpr(r)?;
+        let m = mask(w)?;
+        let slot = &mut self.r[index];
+        if w == 4 {
+            slot.value = v & m;
+            slot.known = FULL;
+        } else {
+            slot.value = (slot.value & !m) | (v & m);
+            slot.known |= m;
+        }
+        Ok(())
+    }
+    /// Bitwise operations can discard unspecified high bits (a common pattern
+    /// after SETcc). Carry per-bit knowledge, never assuming them zero.
+    fn known_operand(&self, i: &Instruction, k: u32) -> Result<Reg, String> {
+        if i.op_kind(k) == K::Register {
+            let (j, w) = gpr(i.op_register(k))?;
+            let m = mask(w)?;
+            let x = self.r[j];
+            Ok(Reg {
+                value: x.value & m,
+                known: x.known & m,
+            })
+        } else {
+            Ok(Reg {
+                value: self.read(i, k)?,
+                known: FULL,
+            })
+        }
+    }
+    fn bitop(&mut self, i: &Instruction) -> Result<(), String> {
+        let w = Self::width(i, 0)?;
+        let width = mask(w)?;
+        let sign = 1u64 << (w * 8 - 1);
+        let a = self.known_operand(i, 0)?;
+        let b = self.known_operand(i, 1)?;
+        let same = i.op0_kind() == K::Register
+            && i.op1_kind() == K::Register
+            && i.op0_register() == i.op1_register();
+        let both = a.known & b.known;
+        let (v, known) = match i.mnemonic() {
+            M::Test | M::And => (
+                a.value & b.value,
+                both | (a.known & !a.value) | (b.known & !b.value),
+            ),
+            M::Or => (
+                a.value | b.value,
+                both | (a.known & a.value) | (b.known & b.value),
+            ),
+            M::Xor if same => (0, FULL),
+            M::Xor => (a.value ^ b.value, both),
+            _ => return err("invalid bit operation"),
+        };
+        let known = known & width;
+        let v = v & known;
+        self.flags = Flags {
+            cf: Some(false),
+            of: Some(false),
+            sf: (known & sign != 0).then_some(v & sign != 0),
+            zf: if v != 0 {
+                Some(false)
+            } else {
+                (known == width).then_some(true)
+            },
+        };
+        if i.mnemonic() == M::Test {
+            return Ok(());
+        }
+        if known == width {
+            return self.write(i, 0, v);
+        }
+        if i.op0_kind() != K::Register {
+            return err("storing unspecified bits unsupported");
+        }
+        let (j, _) = gpr(i.op0_register())?;
+        self.setreg(i.op0_register(), v)?;
+        self.r[j].known = (self.r[j].known & !width) | known;
+        Ok(())
+    }
+    fn addr(&self, i: &Instruction) -> Result<u64, String> {
+        if i.is_ip_rel_memory_operand() {
+            return Ok(i.ip_rel_memory_address());
+        }
+        let mut a = i.memory_displacement64();
+        if i.memory_base() != R::None {
+            if i.memory_base().size() != 8 {
+                return err("non-64-bit addressing unsupported");
+            }
+            a = a.wrapping_add(self.reg(i.memory_base())?);
+        }
+        if i.memory_index() != R::None {
+            if i.memory_index().size() != 8 {
+                return err("non-64-bit addressing unsupported");
+            }
+            a = a.wrapping_add(
+                self.reg(i.memory_index())?
+                    .wrapping_mul(i.memory_index_scale().into()),
+            );
+        }
+        Ok(a)
+    }
+    fn stack_range(a: u64, w: usize) -> Result<(), String> {
+        mask(w)?;
+        if a < STACK_LOW || a.checked_add(w as u64).is_none_or(|e| e > STACK_TOP) {
+            return err("memory outside modeled stack");
+        }
+        Ok(())
+    }
+    fn mem(&self, a: u64, w: usize) -> Result<u64, String> {
+        mask(w)?;
+        for seg in &self.image.readonly {
+            if let Some(off) = a
+                .checked_sub(seg.addr)
+                .and_then(|off| usize::try_from(off).ok())
+                && off < seg.data.len()
+            {
+                return word(seg.data, off, w);
+            }
+        }
+        Self::stack_range(a, w)?;
+        let mut b = [0; 8];
+        for (off, byte) in b[..w].iter_mut().enumerate() {
+            *byte = *self
+                .stack
+                .get(&(a + off as u64))
+                .ok_or("uninitialized stack read")?;
+        }
+        Ok(u64::from_le_bytes(b))
+    }
+    fn setmem(&mut self, a: u64, w: usize, v: u64) -> Result<(), String> {
+        Self::stack_range(a, w)?;
+        for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
+            self.stack.insert(a + j as u64, *b);
+        }
+        Ok(())
+    }
+    fn width(i: &Instruction, k: u32) -> Result<usize, String> {
+        match i.op_kind(k) {
+            K::Register => Ok(i.op_register(k).size()),
+            K::Memory => Ok(i.memory_size().size()),
+            _ => err("unsupported operand width"),
+        }
+    }
+    fn read(&self, i: &Instruction, k: u32) -> Result<u64, String> {
+        Ok(match i.op_kind(k) {
+            K::Register => self.reg(i.op_register(k))?,
+            K::Memory => self.mem(self.addr(i)?, Self::width(i, k)?)?,
+            K::Immediate8 => i.immediate8().into(),
+            K::Immediate16 => i.immediate16().into(),
+            K::Immediate32 => i.immediate32().into(),
+            K::Immediate64 => i.immediate64(),
+            K::Immediate8to16 => i.immediate8to16() as u64,
+            K::Immediate8to32 => i.immediate8to32() as u64,
+            K::Immediate8to64 => i.immediate8to64() as u64,
+            K::Immediate32to64 => i.immediate32to64() as u64,
+            _ => return err("unsupported operand"),
+        })
+    }
+    fn write(&mut self, i: &Instruction, k: u32, v: u64) -> Result<(), String> {
+        match i.op_kind(k) {
+            K::Register => self.setreg(i.op_register(k), v),
+            K::Memory => self.setmem(self.addr(i)?, Self::width(i, k)?, v),
+            _ => err("invalid destination"),
+        }
+    }
+    fn push(&mut self, v: u64) -> Result<(), String> {
+        let sp = self.reg(R::RSP)?.checked_sub(8).ok_or("stack overflow")?;
+        self.setmem(sp, 8, v)?;
+        self.setreg(R::RSP, sp)
+    }
+    fn pop(&mut self) -> Result<u64, String> {
+        let sp = self.reg(R::RSP)?;
+        let v = self.mem(sp, 8)?;
+        self.setreg(R::RSP, sp + 8)?;
+        Ok(v)
+    }
+    fn target(i: &Instruction) -> Result<u64, String> {
+        if i.op0_kind() != K::NearBranch64 {
+            return err("indirect branch unsupported");
+        }
+        Ok(i.near_branch64())
+    }
+    fn conditional(&self, m: M) -> Result<bool, String> {
+        let f = self.flags;
+        let get = |v: Option<bool>| v.ok_or_else(|| "unspecified condition flags".to_string());
+        Ok(match m {
+            M::Je | M::Sete | M::Cmove => get(f.zf)?,
+            M::Jne | M::Setne | M::Cmovne => !get(f.zf)?,
+            M::Jl | M::Setl | M::Cmovl => get(f.sf)? != get(f.of)?,
+            M::Jge | M::Setge | M::Cmovge => get(f.sf)? == get(f.of)?,
+            M::Jle | M::Setle | M::Cmovle => get(f.zf)? || get(f.sf)? != get(f.of)?,
+            M::Jg | M::Setg | M::Cmovg => !get(f.zf)? && get(f.sf)? == get(f.of)?,
+            M::Jb | M::Setb | M::Cmovb => get(f.cf)?,
+            M::Jae | M::Setae | M::Cmovae => !get(f.cf)?,
+            M::Jbe | M::Setbe | M::Cmovbe => get(f.cf)? || get(f.zf)?,
+            M::Ja | M::Seta | M::Cmova => !get(f.cf)? && !get(f.zf)?,
+            M::Jo | M::Seto | M::Cmovo => get(f.of)?,
+            M::Jno | M::Setno | M::Cmovno => !get(f.of)?,
+            _ => return err("unsupported condition"),
+        })
+    }
+    fn step(&mut self, i: &Instruction) -> Result<Option<u64>, String> {
+        self.ip = i.next_ip();
+        let m = i.mnemonic();
+        match m {
+            M::Nop => {}
+            M::Mov | M::Movzx | M::Movsx | M::Movsxd => {
+                let mut v = self.read(i, 1)?;
+                if matches!(m, M::Movsx | M::Movsxd) {
+                    let n = 64 - 8 * Self::width(i, 1)?;
+                    v = (((v << n) as i64) >> n) as u64;
+                }
+                self.write(i, 0, v)?;
+            }
+            M::Lea => {
+                let v = self.addr(i)?;
+                self.write(i, 0, v)?;
+            }
+            M::Push if i.op0_kind() == K::Register && i.op0_register().size() == 8 => {
+                self.push(self.read(i, 0)?)?;
+            }
+            M::Pop if i.op0_kind() == K::Register && i.op0_register().size() == 8 => {
+                let v = self.pop()?;
+                self.write(i, 0, v)?;
+            }
+            M::Call => {
+                let dest = Self::target(i)?;
+                self.push(self.ip)?;
+                self.ip = dest;
+            }
+            M::Ret if i.op_count() == 0 && i.code() == iced_x86::Code::Retnq => {
+                self.ip = self.pop()?;
+            }
+            M::Jmp => self.ip = Self::target(i)?,
+            M::Je
+            | M::Jne
+            | M::Jl
+            | M::Jge
+            | M::Jle
+            | M::Jg
+            | M::Jb
+            | M::Jae
+            | M::Jbe
+            | M::Ja
+            | M::Jo
+            | M::Jno => {
+                if self.conditional(m)? {
+                    self.ip = Self::target(i)?;
+                }
+            }
+            M::Sete
+            | M::Setne
+            | M::Setl
+            | M::Setge
+            | M::Setle
+            | M::Setg
+            | M::Setb
+            | M::Setae
+            | M::Setbe
+            | M::Seta
+            | M::Seto
+            | M::Setno => {
+                let v = u64::from(self.conditional(m)?);
+                self.write(i, 0, v)?;
+            }
+            M::Cmove
+            | M::Cmovne
+            | M::Cmovl
+            | M::Cmovge
+            | M::Cmovle
+            | M::Cmovg
+            | M::Cmovb
+            | M::Cmovae
+            | M::Cmovbe
+            | M::Cmova
+            | M::Cmovo
+            | M::Cmovno => {
+                let src = self.read(i, 1)?;
+                if self.conditional(m)? {
+                    self.write(i, 0, src)?;
+                } else if Self::width(i, 0)? == 4 {
+                    let old = self.read(i, 0)?;
+                    self.write(i, 0, old)?;
+                }
+            }
+            M::Test | M::Xor | M::And | M::Or => self.bitop(i)?,
+            M::Add | M::Sub | M::Cmp => {
+                let w = Self::width(i, 0)?;
+                let mask = mask(w)?;
+                let sign = 1u64 << (w * 8 - 1);
+                let (a, b) = (self.read(i, 0)? & mask, self.read(i, 1)? & mask);
+                let (v, cf, of) = match m {
+                    M::Add => {
+                        let v = a.wrapping_add(b) & mask;
+                        (
+                            v,
+                            u128::from(a) + u128::from(b) > u128::from(mask),
+                            (!(a ^ b) & (a ^ v) & sign) != 0,
+                        )
+                    }
+                    M::Sub | M::Cmp => {
+                        let v = a.wrapping_sub(b) & mask;
+                        (v, a < b, ((a ^ b) & (a ^ v) & sign) != 0)
+                    }
+                    _ => return err("invalid ALU operation"),
+                };
+                self.flags = Flags {
+                    zf: Some(v == 0),
+                    sf: Some(v & sign != 0),
+                    cf: Some(cf),
+                    of: Some(of),
+                };
+                if m != M::Cmp {
+                    self.write(i, 0, v)?;
+                }
+            }
+            M::Neg | M::Not => {
+                let w = Self::width(i, 0)?;
+                let width = mask(w)?;
+                let sign = 1u64 << (w * 8 - 1);
+                let a = self.read(i, 0)? & width;
+                let v = if m == M::Neg {
+                    let v = a.wrapping_neg() & width;
+                    self.flags = Flags {
+                        zf: Some(v == 0),
+                        sf: Some(v & sign != 0),
+                        cf: Some(a != 0),
+                        of: Some(a == sign),
+                    };
+                    v
+                } else {
+                    (!a) & width
+                };
+                self.write(i, 0, v)?;
+            }
+            M::Cqo => {
+                self.setreg(R::RDX, ((self.reg(R::RAX)? as i64) >> 63) as u64)?;
+            }
+            M::Idiv | M::Div if Self::width(i, 0)? == 8 => {
+                let hi = self.reg(R::RDX)?;
+                let lo = self.reg(R::RAX)?;
+                let dividend = (u128::from(hi) << 64) | u128::from(lo);
+                let b = self.read(i, 0)?;
+                if b == 0 {
+                    return err("zero divisor");
+                }
+                let (q, r) = if m == M::Idiv {
+                    let a = dividend as i128;
+                    let b = i128::from(b as i64);
+                    let q = a
+                        .checked_div(b)
+                        .and_then(|x| i64::try_from(x).ok())
+                        .ok_or("signed division overflow")?;
+                    (q as u64, (a % b) as u64)
+                } else {
+                    let b = u128::from(b);
+                    (
+                        u64::try_from(dividend / b).map_err(|_| "unsigned division overflow")?,
+                        (dividend % b) as u64,
+                    )
+                };
+                self.setreg(R::RAX, q)?;
+                self.setreg(R::RDX, r)?;
+                self.flags = Flags::default();
+            }
+            M::Imul if (2..=3).contains(&i.op_count()) => {
+                let w = Self::width(i, 0)?;
+                let shift = 64 - 8 * w;
+                let signed = |v: u64| i128::from(((v << shift) as i64) >> shift);
+                let value = signed(self.read(i, i.op_count() - 2)?)
+                    * signed(self.read(i, i.op_count() - 1)?);
+                let v = value as u64 & mask(w)?;
+                let overflow = signed(v) != value;
+                self.write(i, 0, v)?;
+                self.flags = Flags {
+                    cf: Some(overflow),
+                    of: Some(overflow),
+                    ..Default::default()
+                };
+            }
+            M::Syscall => {
+                if self.reg(R::RAX)? != 60 {
+                    return err("unsupported Linux syscall");
+                }
+                return Ok(Some(self.reg(R::RDI)?));
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported x86 instruction {m:?} at {:#x}",
+                    i.ip()
+                ));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Decode and execute actual file-backed ELF instructions, without invoking
+/// the host kernel. This is a bounded concrete experiment for one initial state.
+pub fn model_linux_elf(bytes: &[u8], fuel: u64) -> Result<ElfObservation, String> {
+    let image = Image::new(bytes)?;
+    let mut cpu = Cpu {
+        r: [Reg::default(); 16],
+        stack: BTreeMap::new(),
+        flags: Flags::default(),
+        ip: image.entry,
+        image,
+    };
+    cpu.setreg(R::RSP, STACK_TOP)?;
+    // Callee-saved registers initialized to one representative process state.
+    for r in [R::RBP, R::RBX, R::R12, R::R13, R::R14, R::R15] {
+        cpu.setreg(r, 0)?;
+    }
+    for steps in 0..fuel {
+        let i = cpu.image.instr(cpu.ip)?;
+        if let Some(exit_arg) = cpu
+            .step(&i)
+            .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+        {
+            return Ok(ElfObservation {
+                exit: exit_arg as u8,
+                exit_arg,
+                instructions: steps + 1,
+            });
+        }
+    }
+    err("x86 instruction budget exhausted (inconclusive)")
+}

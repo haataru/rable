@@ -1,0 +1,89 @@
+use crate::{Diagnostic, Span};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Word,
+    Int,
+    Symbol,
+    End,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Token<'a> {
+    pub kind: Kind,
+    pub text: &'a str,
+    pub span: Span,
+}
+
+pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        let c = bytes[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if s[i..].starts_with("//") {
+            i += s[i..].find('\n').unwrap_or(s.len() - i);
+            continue;
+        }
+        if s[i..].starts_with("/*") {
+            let Some(n) = s[i + 2..].find("*/") else {
+                return Err(Diagnostic {
+                    span: Span {
+                        start,
+                        end: s.len(),
+                    },
+                    message: "unterminated block comment".into(),
+                });
+            };
+            i += n + 4;
+            continue;
+        }
+        let kind = if c.is_ascii_alphabetic() || c == b'_' {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            Kind::Word
+        } else if c.is_ascii_digit() {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            Kind::Int
+        } else if ["->", "::", "..", "==", "!=", "<=", ">=", "&&", "||"]
+            .iter()
+            .any(|op| s[i..].starts_with(op))
+        {
+            i += 2;
+            Kind::Symbol
+        } else if b"()[]{}<>#;:,.+-*/%!&=".contains(&c) {
+            i += 1;
+            Kind::Symbol
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            return Err(Diagnostic {
+                span: Span {
+                    start,
+                    end: i + ch.len_utf8(),
+                },
+                message: format!("unexpected character {ch:?}"),
+            });
+        };
+        out.push(Token {
+            kind,
+            text: &s[start..i],
+            span: Span { start, end: i },
+        });
+    }
+    out.push(Token {
+        kind: Kind::End,
+        text: "",
+        span: Span { start: i, end: i },
+    });
+    Ok(out)
+}

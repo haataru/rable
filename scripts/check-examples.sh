@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run only curated, ordinary Rable examples; no external source is fetched.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+driver="${1:-target/debug/rable}"
+test -x "$driver"
+for source in examples/*.rb; do
+    printf '\n== %s ==\n' "$source"
+    "$driver" verify "$source"
+    "$driver" validate "$source"
+done
+for source in examples/negative/*.rb; do
+    printf '\n== expected rejection: %s ==\n' "$source"
+    if "$driver" verify "$source"; then
+        printf 'unexpected verification success: %s\n' "$source" >&2
+        exit 1
+    fi
+done

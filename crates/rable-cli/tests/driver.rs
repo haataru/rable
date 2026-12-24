@@ -1,0 +1,282 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn rable() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rable"))
+}
+fn example(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name)
+}
+fn errors(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+#[test]
+fn help_and_malformed_invocations() {
+    assert!(rable().arg("--help").output().unwrap().status.success());
+    assert_eq!(
+        rable()
+            .args(["verify", "f.rb", "unexpected"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(rable().arg("run").output().unwrap().status.code(), Some(2));
+}
+#[test]
+fn source_error_reports_file_and_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.rb");
+    fs::write(&path, "// explanatory line\n@").unwrap();
+    let o = rable().arg("verify").arg(path).output().unwrap();
+    assert!(!o.status.success());
+    assert!(errors(&o).contains("bad.rb:2:1: syntax"), "{}", errors(&o));
+}
+#[test]
+fn accepts_positive_contract_and_rejects_counterexample() {
+    let good = rable()
+        .arg("verify")
+        .arg(example("answer.rb"))
+        .output()
+        .unwrap();
+    assert!(good.status.success(), "{}", errors(&good));
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("forbidden");
+    let bad = rable()
+        .arg("build")
+        .arg(example("negative/off_by_one.rb"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(!exe.exists());
+    assert!(errors(&bad).contains("refuted"), "{}", errors(&bad));
+    assert!(errors(&bad).contains("x=1"), "{}", errors(&bad));
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn produces_real_elf_and_compares_native_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("answer");
+    let build = || {
+        rable()
+            .arg("build")
+            .arg(example("answer.rb"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap()
+    };
+    let o = build();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert_eq!(&fs::read(&exe).unwrap()[..4], b"\x7fELF");
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+    // Building never clobbers a previous file at the requested destination.
+    fs::write(&exe, b"keep me").unwrap();
+    assert!(!build().status.success());
+    assert_eq!(fs::read(&exe).unwrap(), b"keep me");
+    let run = rable()
+        .arg("run")
+        .arg(example("answer.rb"))
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(42), "{}", errors(&run));
+    assert!(errors(&run).contains("MIR and native exit agree: 42"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn positive_examples_match_both_models_and_real_linux() {
+    for (name, expected) in [
+        ("answer.rb", 42),
+        ("local_loan.rb", 7),
+        ("bounded_at.rb", 7),
+        ("binary_search.rb", 3),
+        ("countdown.rb", 0),
+        ("read_packet.rb", 12),
+    ] {
+        let o = rable().arg("validate").arg(example(name)).output().unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains("decoded ELF model"));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn unknown_obligation_and_false_entry_precondition_are_not_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("not-generated");
+    let o = rable()
+        .arg("build")
+        .arg(example("negative/nondecreasing.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(!out.exists());
+    assert!(
+        errors(&o).contains("unknown") || errors(&o).contains("refuted"),
+        "{}",
+        errors(&o)
+    );
+    let src = dir.path().join("false.rb");
+    fs::write(
+        &src,
+        "fn main() -> i64 requires { false } ensures { true } { return 0; }",
+    )
+    .unwrap();
+    let o = rable()
+        .arg("build")
+        .arg(src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(!out.exists());
+}
+
+#[test]
+fn lower_bound_contract_requires_sorted_input() {
+    let src = fs::read_to_string(example("binary_search.rb")).unwrap();
+    let without_sort = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("requires { table[0]"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(src.trim_end(), without_sort);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unsorted.rb");
+    fs::write(&path, without_sort).unwrap();
+    let o = rable().arg("verify").arg(path).output().unwrap();
+    assert!(!o.status.success(), "unsorted lower_bound was admitted");
+}
+
+#[test]
+fn rejects_aliasing_and_invalid_index() {
+    for (name, reason) in [
+        ("overlapping_loans.rb", "loan"),
+        ("out_of_bounds.rb", "refuted"),
+    ] {
+        let o = rable()
+            .arg("verify")
+            .arg(example(&format!("negative/{name}")))
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        assert!(errors(&o).contains(reason), "{name}: {}", errors(&o));
+    }
+}
+
+#[test]
+fn json_reports_machine_readable_proof_status_and_counterexample() {
+    fn verify(name: &str) -> Output {
+        rable()
+            .arg("verify")
+            .arg(example(name))
+            .arg("--json")
+            .output()
+            .unwrap()
+    }
+    let good = verify("answer.rb");
+    assert!(good.status.success());
+    assert!(good.stderr.is_empty());
+    let json = String::from_utf8(good.stdout).unwrap();
+    assert!(json.contains("\"schema_version\":1"));
+    assert!(json.contains("\"status\":\"verified\",\"admitted\":true"));
+    assert!(json.contains("\"function\":\"main\""));
+    let bad = verify("negative/off_by_one.rb");
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stderr.is_empty());
+    let repeated = verify("negative/off_by_one.rb");
+    assert_eq!(bad.stdout, repeated.stdout);
+    let json = String::from_utf8(bad.stdout).unwrap();
+    assert!(json.contains("\"status\":\"refuted\",\"admitted\":false"));
+    assert!(json.contains("\"counterexample\":[{\"name\":\"x\",\"value\":\"1\"}]"));
+    let unknown = verify("negative/nondecreasing.rb");
+    assert_eq!(unknown.status.code(), Some(1));
+    let json = String::from_utf8(unknown.stdout).unwrap();
+    assert!(json.contains("\"status\":\"unknown\",\"admitted\":false"));
+}
+
+#[test]
+fn json_reports_syntax_error_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.rb");
+    fs::write(&path, "// explanatory line\n@").unwrap();
+    let o = rable()
+        .arg("verify")
+        .arg(path)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stderr.is_empty());
+    let json = String::from_utf8(o.stdout).unwrap();
+    assert!(json.contains("\"status\":\"error\",\"admitted\":false"));
+    assert!(json.contains("\"stage\":\"syntax\""));
+    assert!(json.contains("\"line\":2,\"column\":1"));
+    assert!(json.contains("\"findings\":[]"));
+}
+
+#[test]
+fn emits_actual_solver_queries_for_non_admitted_program_and_never_clobbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vcs.json");
+    let export = || {
+        rable()
+            .arg("verify")
+            .arg("--json")
+            .arg("--emit-vcs")
+            .arg(&path)
+            .arg(example("negative/off_by_one.rb"))
+            .output()
+            .unwrap()
+    };
+    let result = export();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stderr.is_empty(), "{}", errors(&result));
+    let artifact = fs::read_to_string(&path).unwrap();
+    assert!(artifact.contains("\"trace_complete\":true"));
+    assert!(artifact.contains("\"solver_outcome\":\"sat\""));
+    assert!(artifact.contains("(check-sat)"));
+    assert!(artifact.contains("(get-value"));
+    assert!(artifact.contains("prove:"));
+    fs::write(&path, "keep existing output").unwrap();
+    let second = export();
+    assert_eq!(second.status.code(), Some(1));
+    assert!(
+        errors(&second).contains("cannot publish"),
+        "{}",
+        errors(&second)
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "keep existing output");
+}
+
+#[test]
+fn export_good_queries_is_reproducible_in_same_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let export = |name: &str| {
+        let path = dir.path().join(name);
+        let result = rable()
+            .arg("verify")
+            .arg(example("answer.rb"))
+            .arg("--emit-vcs")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", errors(&result));
+        fs::read_to_string(path).unwrap()
+    };
+    let first = export("first.json");
+    let second = export("second.json");
+    assert_eq!(first, second);
+    assert!(first.contains("\"admitted\":true"));
+    assert!(first.contains("\"solver_outcome\":\"unsat\""));
+}

@@ -1,0 +1,537 @@
+use crate::{
+    Finding, QueryOutcome, QueryRecord, Trace, Verdict,
+    solver::{self, Answer},
+    term::*,
+};
+use rable_mir::*;
+use std::collections::{BTreeSet, HashSet};
+
+struct Failure {
+    reason: String,
+    verdict: Verdict,
+    example: Vec<(String, String)>,
+}
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            verdict: Verdict::Unknown,
+            example: vec![],
+        }
+    }
+}
+impl From<&str> for Failure {
+    fn from(s: &str) -> Self {
+        s.to_owned().into()
+    }
+}
+type V<T> = Result<T, Failure>;
+
+#[derive(Clone)]
+struct State {
+    env: Vec<Option<Term>>,
+    assumptions: Vec<String>,
+    abstracted: bool,
+    // Any repeat of an ordinary block since the last cutpoint is a cycle we
+    // have not justified. Recurring annotated cutpoints are closed by induction.
+    path: Vec<BlockId>,
+    anchors: Vec<(BlockId, Option<Term>)>,
+}
+struct Engine<'a, 't> {
+    f: &'a Function,
+    decls: Vec<(String, Ty)>,
+    inputs: Vec<(String, String)>,
+    old: Vec<Option<Term>>,
+    findings: Vec<Finding>,
+    seen_checks: BTreeSet<CheckId>,
+    steps: usize,
+    queries: usize,
+    trace: Option<&'t mut Trace>,
+}
+const MAX_VISITS: usize = 2048;
+const MAX_QUERY: usize = 2 * 1024 * 1024;
+fn cells(ty: &Ty, depth: usize) -> Option<usize> {
+    if depth > 8 {
+        return None;
+    }
+    match ty {
+        Ty::I64 | Ty::U64 | Ty::Bool | Ty::Unit => Some(1),
+        Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
+        _ => None,
+    }
+}
+
+pub(super) fn function(
+    f: &Function,
+    trace: Option<&mut Trace>,
+) -> (Vec<Finding>, BTreeSet<CheckId>) {
+    let mut e = Engine {
+        f,
+        decls: vec![],
+        inputs: vec![],
+        old: vec![],
+        findings: vec![],
+        seen_checks: BTreeSet::new(),
+        steps: 0,
+        queries: 0,
+        trace,
+    };
+    match e.run() {
+        Ok(()) => e.record(
+            "all reachable checks and contracts",
+            Verdict::Proved,
+            vec![],
+        ),
+        Err(x) => e.record(&x.reason, x.verdict, x.example),
+    }
+    (e.findings, e.seen_checks)
+}
+impl Engine<'_, '_> {
+    fn record(&mut self, reason: &str, verdict: Verdict, counterexample: Vec<(String, String)>) {
+        if !self.findings.iter().any(|x| {
+            x.obligation == reason && x.verdict == verdict && x.counterexample == counterexample
+        }) {
+            self.findings.push(Finding {
+                function: self.f.name.clone(),
+                obligation: reason.to_owned(),
+                verdict,
+                counterexample,
+            });
+        }
+    }
+    fn fresh(&mut self, ty: &Ty, input: Option<String>) -> V<Term> {
+        if self.decls.len() > 4096 {
+            return Err("symbolic variable limit".into());
+        }
+        match ty {
+            Ty::I64 | Ty::U64 | Ty::Bool => {
+                let name = format!("v{}", self.decls.len());
+                self.decls.push((name.clone(), ty.clone()));
+                if let Some(label) = input {
+                    self.inputs.push((label, name.clone()));
+                }
+                Ok(Term::a(ty.clone(), name))
+            }
+            Ty::Unit => Ok(default_term(ty)?),
+            Ty::Array(elem, n) => {
+                let mut vals = vec![];
+                for j in 0..*n {
+                    vals.push(self.fresh(elem, input.as_ref().map(|s| format!("{s}[{j}]")))?);
+                }
+                Ok(Term {
+                    ty: ty.clone(),
+                    repr: Repr::Array(vals),
+                })
+            }
+            _ => Err("unmodeled reference input".into()),
+        }
+    }
+    fn query(&mut self, s: &State, extra: &str, model: bool, why: &str) -> V<Answer> {
+        self.queries += 1;
+        if self.queries > 2048 {
+            return Err("verification query budget exhausted".into());
+        }
+        let mut smt = String::from("(set-option :timeout 2500)\n(set-option :rlimit 1500000)\n");
+        for (v, t) in &self.decls {
+            smt += &format!(
+                "(declare-const {v} {})\n",
+                if *t == Ty::Bool { "Bool" } else { "Int" }
+            );
+            if integer(t) {
+                smt += &format!("(assert {})\n", range(t, v)?);
+            }
+        }
+        for a in &s.assumptions {
+            if smt.len() + a.len() > MAX_QUERY {
+                return Err("SMT query size limit".into());
+            }
+            smt += &format!("(assert {a})\n");
+        }
+        if smt.len() + extra.len() > MAX_QUERY {
+            return Err("SMT query size limit".into());
+        }
+        smt += &format!("(assert {extra})\n(check-sat)\n");
+        let vars = if model {
+            self.inputs.iter().map(|(_, v)| v.clone()).collect()
+        } else {
+            vec![]
+        };
+        let prefix = if model { "prove: " } else { "feasible: " };
+        let charge = smt
+            .len()
+            .saturating_add(prefix.len())
+            .saturating_add(why.len())
+            .saturating_add(self.f.name.len())
+            .saturating_add(512)
+            .saturating_add(vars.iter().map(|v| v.len() + 1).sum::<usize>());
+        if self
+            .trace
+            .as_ref()
+            .is_some_and(|trace| !trace.has_room(charge))
+        {
+            return Err("solver trace budget exhausted; exported queries are partial".into());
+        }
+        let mut commands = String::new();
+        let recording = self.trace.is_some();
+        let answer = solver::solve(&smt, &vars, |command| {
+            if recording {
+                commands += command;
+                commands.push('\n');
+            }
+        });
+        if let Some(trace) = self.trace.as_mut() {
+            let (outcome, detail) = match &answer {
+                Answer::Sat(_) => (QueryOutcome::Sat, None),
+                Answer::Unsat => (QueryOutcome::Unsat, None),
+                Answer::Unknown(msg) => (QueryOutcome::Unknown, Some(msg.clone())),
+            };
+            smt += &commands;
+            trace.records.push(QueryRecord {
+                id: trace.records.len(),
+                function: self.f.name.clone(),
+                obligation: format!("{prefix}{why}"),
+                smtlib: smt,
+                outcome,
+                detail,
+            });
+            trace.used += charge;
+        }
+        Ok(answer)
+    }
+    fn prove(&mut self, s: &State, goal: &str, why: &str) -> V<()> {
+        if goal == "true" || s.assumptions.iter().any(|a| a == goal) {
+            return Ok(());
+        }
+        let answer = self.query(s, &format!("(not {goal})"), true, why)?;
+        match answer {
+            Answer::Unsat => Ok(()),
+            Answer::Unknown(msg) => Err(format!("{why}: {msg}").into()),
+            Answer::Sat(values) => {
+                let mut example = Vec::new();
+                for (n, v) in &self.inputs {
+                    let val = values.get(v).ok_or("incomplete input model")?;
+                    example.push((n.clone(), val.clone()));
+                }
+                // Abstract countermodels are candidates, not evidence. Only a
+                // concrete replay at an unambiguous point can promote one.
+                if s.abstracted && !crate::replay::unique_site(self.f, why) {
+                    return Err(format!(
+                        "{why}: insufficient invariant (unvalidated inductive countermodel)"
+                    )
+                    .into());
+                }
+                if !crate::replay::confirms(self.f, &example, why) {
+                    let reason = if s.abstracted {
+                        "insufficient invariant (countermodel not reproduced from entry)"
+                    } else {
+                        "SAT witness did not reproduce the required MIR failure within replay limits"
+                    };
+                    return Err(format!("{why}: {reason}").into());
+                }
+                Err(Failure {
+                    reason: why.to_owned(),
+                    verdict: Verdict::Refuted,
+                    example,
+                })
+            }
+        }
+    }
+
+    fn eval(
+        &mut self,
+        s: &State,
+        e: &Expr,
+        mode: Mode,
+        result: Option<&Term>,
+        why: &str,
+    ) -> V<Term> {
+        let ctx = Eval {
+            locals: &self.f.locals,
+            current: &s.env,
+            old: &self.old,
+            result,
+        };
+        let (t, guards) = ctx.value(e, mode)?;
+        if !guards.is_empty() {
+            self.prove(
+                s,
+                &conjunction(&guards),
+                &format!("{why}: expression definedness"),
+            )?;
+        }
+        Ok(t)
+    }
+    fn prop(&mut self, s: &State, e: &Expr, result: Option<&Term>, why: &str) -> V<String> {
+        let t = self.eval(s, e, Mode::Math, result, why)?;
+        if t.ty != Ty::Bool {
+            return Err(format!("{why}: expected bool").into());
+        }
+        Ok(t.atom()?.to_string())
+    }
+    fn run(&mut self) -> V<()> {
+        let f = self.f;
+        if f.blocks.len() > 512 || f.locals.len() > 512 || f.entry >= f.blocks.len() {
+            return Err("invalid or oversized function CFG".into());
+        }
+        if f.locals
+            .iter()
+            .map(|l| &l.ty)
+            .chain([&f.ret])
+            .any(|t| cells(t, 0).is_none_or(|n| n > MAX_CELLS))
+        {
+            return Err("unsupported type, reference, or oversized fixed array".into());
+        }
+        let mut s = State {
+            env: vec![None; f.locals.len()],
+            assumptions: vec![],
+            path: vec![],
+            anchors: vec![],
+            abstracted: false,
+        };
+        let mut labels = HashSet::new();
+        for p in &f.params {
+            let l = f.locals.get(*p).ok_or("parameter ID out of range")?;
+            if s.env[*p].is_some() || !labels.insert(l.name.clone()) {
+                return Err("duplicate parameter".into());
+            }
+            s.env[*p] = Some(self.fresh(&l.ty, Some(l.name.clone()))?);
+        }
+        self.old = s.env.clone();
+        let mut ids = HashSet::new();
+        for bb in &f.blocks {
+            for st in &bb.statements {
+                if let Statement::Check { id, .. } = st
+                    && !ids.insert(*id)
+                {
+                    return Err("duplicate check ID".into());
+                }
+            }
+            if edges(bb).iter().any(|k| *k >= f.blocks.len()) {
+                return Err("CFG edge out of range".into());
+            }
+        }
+        for (i, p) in f.requires.iter().enumerate() {
+            let t = self.prop(&s, p, None, &format!("requires[{}]", i + 1))?;
+            s.assumptions.push(t);
+        }
+        // Avoid silently passing contradictory preconditions or missing SMT support.
+        match self.query(&s, "true", false, "entry preconditions")? {
+            Answer::Sat(_) => {}
+            Answer::Unsat => {
+                return Err("contradictory entry assumptions (vacuous precondition)".into());
+            }
+            Answer::Unknown(r) => {
+                return Err(format!("cannot establish precondition satisfiability: {r}").into());
+            }
+        }
+        self.walk(f.entry, s, 0)
+    }
+    fn walk(&mut self, id: BlockId, mut s: State, depth: usize) -> V<()> {
+        self.steps += 1;
+        if depth > 192 || self.steps > MAX_VISITS {
+            return Err("control-flow verification budget exhausted".into());
+        }
+        let f = self.f;
+        let b = &f.blocks[id];
+        let label = format!("bb{id}");
+        if !b.invariants.is_empty() || b.decreases.is_some() {
+            let back = s.anchors.iter().find(|(h, _)| *h == id).cloned();
+            for (j, p) in b.invariants.iter().enumerate() {
+                let why = format!(
+                    "{label} invariant[{}] {}",
+                    j + 1,
+                    if back.is_some() {
+                        "preservation"
+                    } else {
+                        "initialization"
+                    }
+                );
+                let v = self.prop(&s, p, None, &why)?;
+                self.prove(&s, &v, &why)?;
+            }
+            if let Some((_, saved)) = back {
+                if f.total && saved.is_none() {
+                    return Err(format!("{label}: total cycle lacks a decreases measure").into());
+                }
+                if let (Some(m), Some(old)) = (&b.decreases, saved) {
+                    let t = self.eval(&s, m, Mode::Math, None, "loop measure")?;
+                    let (x, y) = (old.atom()?, t.atom()?);
+                    // Both endpoints are nonnegative, so '<' is well founded.
+                    self.prove(
+                        &s,
+                        &format!("(and (<= 0 {x}) (<= 0 {y}) (< {y} {x}))"),
+                        &format!("{label} decreases"),
+                    )?;
+                }
+                return Ok(());
+            }
+            // Conservatively havoc all initialized locals modified on any path
+            // from this header back to itself before reaching an enclosing header.
+            // Old input terms and facts about unchanged locals remain valid.
+            let kill = self.writes_in_cycle(id, &s.anchors);
+            if !kill.is_empty() {
+                s.abstracted = true;
+                for l in kill {
+                    let decl = f.locals.get(l).ok_or("invalid assignment local")?;
+                    if s.env[l].is_some() {
+                        s.env[l] = Some(self.fresh(&decl.ty, None)?);
+                    }
+                }
+            }
+            for p in &b.invariants {
+                let v = self.prop(&s, p, None, "invariant definedness")?;
+                s.assumptions.push(v);
+            }
+            let saved = if let Some(m) = &b.decreases {
+                let t = self.eval(&s, m, Mode::Math, None, "loop measure")?;
+                if !integer(&t.ty) {
+                    return Err("decreases must be an integer".into());
+                }
+                Some(t)
+            } else {
+                None
+            };
+            s.anchors.push((id, saved));
+            s.path.clear();
+        } else if s.path.contains(&id) {
+            return Err(format!("{label}: cycle without a supported invariant cutpoint").into());
+        }
+        s.path.push(id);
+        for (n, stmt) in b.statements.iter().enumerate() {
+            let loc = format!("{label}:{n}");
+            match stmt {
+                Statement::Check {
+                    id,
+                    kind,
+                    predicate,
+                    ..
+                } => {
+                    let why = format!("{loc} {kind:?} check #{id}");
+                    let v = self.prop(&s, predicate, None, &why)?;
+                    self.prove(&s, &v, &why)?;
+                    s.assumptions.push(v);
+                    self.seen_checks.insert(*id);
+                }
+                Statement::Assign { place, value } => {
+                    let v = self.eval(&s, value, Mode::Exec, None, &loc)?;
+                    match place {
+                        Place::Local(l) => {
+                            if f.locals.get(*l).is_none_or(|x| x.ty != v.ty) {
+                                return Err("assignment type mismatch".into());
+                            }
+                            s.env[*l] = Some(v);
+                        }
+                        Place::Index { local, index } => {
+                            let a = s
+                                .env
+                                .get(*local)
+                                .and_then(Option::as_ref)
+                                .ok_or("uninitialized array destination")?;
+                            let ix = self.eval(&s, index, Mode::Exec, None, &loc)?;
+                            self.prove(
+                                &s,
+                                &valid_index(&ix, a.array()?.len())?,
+                                &format!("{loc} store bounds"),
+                            )?;
+                            s.env[*local] = Some(store(a, &ix, &v)?);
+                        }
+                    }
+                }
+            }
+        }
+        match &b.terminator {
+            Terminator::Goto(k) => self.walk(*k, s, depth + 1),
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let t = self.eval(&s, condition, Mode::Exec, None, "branch condition")?;
+                if t.ty != Ty::Bool {
+                    return Err("branch condition must be bool".into());
+                }
+                for (k, v) in [
+                    (*then_block, t.atom()?.to_owned()),
+                    (*else_block, format!("(not {})", t.atom()?)),
+                ] {
+                    let mut arm = s.clone();
+                    arm.assumptions.push(v);
+                    match self.query(&arm, "true", false, &format!("{label} -> bb{k}"))? {
+                        Answer::Unsat => continue,
+                        Answer::Sat(_) => {}
+                        Answer::Unknown(r) => {
+                            return Err(format!("{label} branch feasibility: {r}").into());
+                        }
+                    }
+                    self.walk(k, arm, depth + 1)?;
+                }
+                Ok(())
+            }
+            Terminator::Return(e) => {
+                let val = self.eval(&s, e, Mode::Exec, None, "return")?;
+                if val.ty != f.ret {
+                    return Err("return type mismatch".into());
+                }
+                for (i, p) in f.ensures.iter().enumerate() {
+                    let why = format!("ensures[{}] at {label}", i + 1);
+                    let v = self.prop(&s, p, Some(&val), &why)?;
+                    self.prove(&s, &v, &why)?;
+                }
+                Ok(())
+            }
+            Terminator::Unreachable => {
+                self.prove(&s, "false", &format!("{label} claimed unreachable"))
+            }
+        }
+    }
+    fn writes_in_cycle(&self, start: usize, active: &[(usize, Option<Term>)]) -> BTreeSet<usize> {
+        let blocks = &self.f.blocks;
+        let outer: BTreeSet<_> = active.iter().map(|x| x.0).collect();
+        let mut fwd = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(k) = stack.pop() {
+            if outer.contains(&k) || !fwd.insert(k) {
+                continue;
+            }
+            stack.extend(edges(&blocks[k]));
+        }
+        let mut back = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(k) = stack.pop() {
+            if outer.contains(&k) || !back.insert(k) {
+                continue;
+            }
+            for &p in &fwd {
+                if edges(&blocks[p]).contains(&k) {
+                    stack.push(p);
+                }
+            }
+        }
+        // A non-cyclic annotation is just an assertion; it changes no locals.
+        if back.len() == 1 && !edges(&blocks[start]).contains(&start) {
+            return BTreeSet::new();
+        }
+        let mut kill = BTreeSet::new();
+        for &k in fwd.intersection(&back) {
+            for st in &blocks[k].statements {
+                if let Statement::Assign { place, .. } = st {
+                    kill.insert(match place {
+                        Place::Local(l) | Place::Index { local: l, .. } => *l,
+                    });
+                }
+            }
+        }
+        kill
+    }
+}
+fn edges(b: &BasicBlock) -> Vec<usize> {
+    match b.terminator {
+        Terminator::Goto(k) => vec![k],
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![then_block, else_block],
+        _ => vec![],
+    }
+}

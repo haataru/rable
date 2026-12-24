@@ -1,0 +1,521 @@
+use cranelift_codegen::ir::{
+    Block, InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, TrapCode, Value,
+    condcodes::IntCC, types::I64,
+};
+use cranelift_frontend::{FunctionBuilder, Variable};
+use rable_mir::{
+    BasicBlock, BinOp, CheckKind, Expr, ExprKind, Function, Place, Statement, Terminator, Ty, UnOp,
+};
+use std::collections::{BTreeSet, VecDeque};
+
+type R<T> = Result<T, String>;
+const TRAP: TrapCode = TrapCode::unwrap_user(1);
+const MAX_FRAME: usize = 256 * 1024;
+
+#[derive(Clone, Copy)]
+enum Location {
+    Scalar(Variable),
+    Array(StackSlot, usize),
+}
+
+/// Native integer registers always carry 64 bits; booleans are canonical 0/1.
+fn scalar(t: &Ty) -> bool {
+    matches!(t, Ty::I64 | Ty::U64 | Ty::Bool | Ty::Unit)
+}
+fn numeric(t: &Ty) -> bool {
+    matches!(t, Ty::I64 | Ty::U64)
+}
+
+pub(super) fn function(
+    mut b: FunctionBuilder<'_>,
+    f: &Function,
+    proved: impl Fn(u32) -> bool,
+) -> R<()> {
+    if f.blocks.len().saturating_mul(1 + f.locals.len()) > 4_000_000 {
+        return Err("native CFG exceeds backend resource limit".into());
+    }
+    let inputs = initialized_inputs(f)?;
+    let blocks: Vec<_> = f.blocks.iter().map(|_| b.create_block()).collect();
+    let mut locs = Vec::new();
+    let mut frame = 0usize;
+    for (i, l) in f.locals.iter().enumerate() {
+        let loc = match &l.ty {
+            t if scalar(t) => {
+                let v = Variable::from_u32(u32::try_from(i).map_err(|_| "too many locals")?);
+                b.declare_var(v, I64);
+                Location::Scalar(v)
+            }
+            Ty::Array(elem, n) if scalar(elem) => {
+                let size = n.checked_mul(8).ok_or("native array too large")?.max(8);
+                frame = frame
+                    .checked_add(size)
+                    .filter(|n| *n <= MAX_FRAME)
+                    .ok_or("native arrays exceed frame budget (256 KiB)")?;
+                Location::Array(
+                    b.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        size as u32,
+                        3,
+                    )),
+                    *n,
+                )
+            }
+            _ => return Err(format!("unsupported native local type: {:?}", l.ty)),
+        };
+        locs.push(loc);
+    }
+    // Identity of a proof is global to the function, even if a duplicate
+    // occurs in a dead branch. Reject before pruning any literal branch.
+    let mut ids = BTreeSet::new();
+    for block in &f.blocks {
+        for stmt in &block.statements {
+            if let Statement::Check { id, .. } = stmt
+                && !ids.insert(*id)
+            {
+                return Err(format!("{}: duplicate proof identity #{id}", f.name));
+            }
+        }
+    }
+    // Fresh function-entry block: the source CFG's entry can be a loop target.
+    let start = b.create_block();
+    b.switch_to_block(start);
+    b.ins().jump(blocks[f.entry], &[]);
+
+    let mut s = State {
+        b,
+        f,
+        blocks,
+        locs,
+        initialized: vec![],
+        facts: vec![],
+    };
+    for (i, block) in f.blocks.iter().enumerate() {
+        let Some(input) = &inputs[i] else { continue };
+        s.b.switch_to_block(s.blocks[i]);
+        s.initialized.clone_from(input);
+        s.facts.clear();
+        for stmt in &block.statements {
+            match stmt {
+                Statement::Check {
+                    id,
+                    kind,
+                    predicate,
+                    ..
+                } => {
+                    if !proved(*id) || predicate.ty != Ty::Bool {
+                        return Err(format!(
+                            "{}: missing or invalid proof for check #{id}",
+                            f.name
+                        ));
+                    }
+                    s.facts.push((*kind, predicate));
+                }
+                Statement::Assign { place, value } => {
+                    s.assign(place, value)?;
+                    // Facts apply to the value of locals at their check point,
+                    // not to subsequent values after writes.
+                    s.facts.clear();
+                }
+            }
+        }
+        match &block.terminator {
+            Terminator::Goto(n) => {
+                s.b.ins().jump(s.blocks[*n], &[]);
+            }
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                if condition.ty != Ty::Bool {
+                    return Err("non-boolean branch".into());
+                }
+                if let Some(target) = literal_branch(condition, *then_block, *else_block) {
+                    s.b.ins().jump(s.blocks[target], &[]);
+                } else {
+                    let v = s.value(condition)?;
+                    s.b.ins()
+                        .brif(v, s.blocks[*then_block], &[], s.blocks[*else_block], &[]);
+                }
+            }
+            Terminator::Return(e) => {
+                if e.ty != f.ret {
+                    return Err("native return type mismatch".into());
+                }
+                let value = s.value(e)?;
+                s.b.ins().return_(&[value]);
+            }
+            Terminator::Unreachable => {
+                s.b.ins().trap(TRAP);
+            }
+        }
+    }
+    s.b.seal_all_blocks();
+    s.b.finalize();
+    Ok(())
+}
+
+// Do not infer proof reachability from arbitrary expressions. A typed
+// boolean literal has no evaluation effects and always selects one edge.
+// Use this single decision both for dataflow and actual machine CFG.
+fn literal_branch(condition: &Expr, then_block: usize, else_block: usize) -> Option<usize> {
+    match (&condition.ty, &condition.kind) {
+        (Ty::Bool, ExprKind::Bool(true)) => Some(then_block),
+        (Ty::Bool, ExprKind::Bool(false)) => Some(else_block),
+        _ => None,
+    }
+}
+
+fn successors(bb: &BasicBlock) -> impl Iterator<Item = usize> {
+    let a = match &bb.terminator {
+        Terminator::Goto(n) => [Some(*n), None],
+        Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        } => match literal_branch(condition, *then_block, *else_block) {
+            Some(target) => [Some(target), None],
+            None => [Some(*then_block), Some(*else_block)],
+        },
+        _ => [None, None],
+    };
+    a.into_iter().flatten()
+}
+
+/// Forward must analysis; NULL entry means unreachable, not an all-initialized
+/// predecessor. Never trust Cranelift's default values or uninitialized slots.
+fn initialized_inputs(f: &Function) -> R<Vec<Option<Vec<bool>>>> {
+    if f.entry >= f.blocks.len() {
+        return Err("invalid native entry block".into());
+    }
+    let mut input = vec![None; f.blocks.len()];
+    input[f.entry] = Some(vec![false; f.locals.len()]);
+    let mut work = VecDeque::from([f.entry]);
+    while let Some(i) = work.pop_front() {
+        let mut out = input[i].clone().ok_or("unreachable predecessor")?;
+        for s in &f.blocks[i].statements {
+            if let Statement::Assign {
+                place: Place::Local(n),
+                ..
+            } = s
+            {
+                *out.get_mut(*n).ok_or("invalid assignment local")? = true;
+            }
+        }
+        for j in successors(&f.blocks[i]) {
+            let slot = input.get_mut(j).ok_or("invalid CFG target")?;
+            let changed = match slot {
+                None => {
+                    *slot = Some(out.clone());
+                    true
+                }
+                Some(old) => {
+                    let mut changed = false;
+                    for (o, v) in old.iter_mut().zip(&out) {
+                        if *o && !*v {
+                            *o = false;
+                            changed = true;
+                        }
+                    }
+                    changed
+                }
+            };
+            if changed {
+                work.push_back(j);
+            }
+        }
+    }
+    Ok(input)
+}
+
+struct State<'b, 'p> {
+    b: FunctionBuilder<'b>,
+    f: &'p Function,
+    blocks: Vec<Block>,
+    locs: Vec<Location>,
+    initialized: Vec<bool>,
+    facts: Vec<(CheckKind, &'p Expr)>,
+}
+
+impl State<'_, '_> {
+    fn loc(&self, n: usize) -> R<Location> {
+        self.locs
+            .get(n)
+            .copied()
+            .ok_or_else(|| "invalid local".into())
+    }
+    fn ty(&self, n: usize) -> R<&Ty> {
+        self.f
+            .locals
+            .get(n)
+            .map(|l| &l.ty)
+            .ok_or_else(|| "invalid local".into())
+    }
+    fn read(&self, n: usize) -> R<()> {
+        if self.initialized.get(n) == Some(&true) {
+            Ok(())
+        } else {
+            Err("read before definite initialization".into())
+        }
+    }
+    fn assign(&mut self, place: &Place, value: &Expr) -> R<()> {
+        match place {
+            Place::Local(n) => {
+                if self.ty(*n)? != &value.ty {
+                    return Err("assignment type mismatch".into());
+                }
+                match self.loc(*n)? {
+                    Location::Scalar(var) => {
+                        let v = self.value(value)?;
+                        self.b.def_var(var, v);
+                    }
+                    Location::Array(slot, _) => {
+                        let items = self.aggregate(value)?;
+                        for (i, v) in items.into_iter().enumerate() {
+                            self.b.ins().stack_store(v, slot, (i * 8) as i32);
+                        }
+                    }
+                }
+                self.initialized[*n] = true;
+            }
+            Place::Index { local, index } => {
+                self.read(*local)?;
+                if !matches!(self.ty(*local)?,Ty::Array(elem,_) if elem.as_ref()==&value.ty) {
+                    return Err("indexed assignment type mismatch".into());
+                }
+                let v = self.value(value)?;
+                let p = self.address(*local, index)?;
+                self.b.ins().store(MemFlags::new(), v, p, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// The compiler's bounds predicate must refer to this expression and
+    /// exactly this length at this point. A certificate somewhere else in
+    /// the function is not authority to eliminate this particular guard.
+    fn address(&mut self, n: usize, i: &Expr) -> R<Value> {
+        let Location::Array(slot, len) = self.loc(n)? else {
+            return Err("indexing non-array".into());
+        };
+        if !numeric(&i.ty) {
+            return Err("noninteger index".into());
+        }
+        let admitted = self
+            .facts
+            .iter()
+            .any(|(k, p)| *k == CheckKind::Bounds && bounds(p, i, len));
+        let index = self.value(i)?;
+        if !admitted {
+            // One unsigned comparison excludes signed negative values as well.
+            let ok = self
+                .b
+                .ins()
+                .icmp_imm(IntCC::UnsignedLessThan, index, len as i64);
+            self.b.ins().trapz(ok, TRAP);
+        }
+        let base = self.b.ins().stack_addr(I64, slot, 0);
+        let bytes = self.b.ins().ishl_imm(index, 3);
+        Ok(self.b.ins().iadd(base, bytes))
+    }
+
+    fn aggregate(&mut self, e: &Expr) -> R<Vec<Value>> {
+        let Ty::Array(elem, n) = &e.ty else {
+            return Err("expected fixed array".into());
+        };
+        if !scalar(elem) || *n > MAX_FRAME / 8 {
+            return Err("unsupported native array".into());
+        }
+        match &e.kind {
+            ExprKind::Array(xs) if xs.len() == *n && xs.iter().all(|x| &x.ty == elem.as_ref()) => {
+                xs.iter().map(|x| self.value(x)).collect()
+            }
+            ExprKind::Local(id) if self.ty(*id)? == &e.ty => {
+                self.read(*id)?;
+                let Location::Array(slot, _) = self.loc(*id)? else {
+                    return Err("expected array storage".into());
+                };
+                Ok((0..*n)
+                    .map(|i| self.b.ins().stack_load(I64, slot, (8 * i) as i32))
+                    .collect())
+            }
+            _ => Err("native array value requires a fixed scalar array literal or local".into()),
+        }
+    }
+
+    fn value(&mut self, e: &Expr) -> R<Value> {
+        use ExprKind as E;
+        match &e.kind {
+            E::Int(n) if e.ty == Ty::I64 => Ok(self.b.ins().iconst(
+                I64,
+                i64::try_from(*n).map_err(|_| "i64 literal out of range")?,
+            )),
+            E::Int(n) if e.ty == Ty::U64 => Ok(self.b.ins().iconst(
+                I64,
+                u64::try_from(*n).map_err(|_| "u64 literal out of range")? as i64,
+            )),
+            E::Bool(v) if e.ty == Ty::Bool => Ok(self.b.ins().iconst(I64, *v as i64)),
+            E::Unit if e.ty == Ty::Unit => Ok(self.b.ins().iconst(I64, 0)),
+            E::Local(n) if self.ty(*n)? == &e.ty => {
+                self.read(*n)?;
+                let Location::Scalar(var) = self.loc(*n)? else {
+                    return Err("array in scalar context".into());
+                };
+                Ok(self.b.use_var(var))
+            }
+            E::Unary(UnOp::Not, x) if e.ty == Ty::Bool && x.ty == Ty::Bool => {
+                let a = self.value(x)?;
+                Ok(self.b.ins().bxor_imm(a, 1))
+            }
+            E::Unary(UnOp::Neg, x) if e.ty == Ty::I64 && x.ty == Ty::I64 => {
+                let a = self.value(x)?;
+                if !self.fits(e) {
+                    let bad = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                    self.b.ins().trapnz(bad, TRAP);
+                }
+                Ok(self.b.ins().ineg(a))
+            }
+            E::Binary(op, x, y) => self.binary(e, *op, x, y),
+            E::Index(base, i) => {
+                let Ty::Array(inner, n) = &base.ty else {
+                    return Err("indexing non-array".into());
+                };
+                if inner.as_ref() != &e.ty || !scalar(inner) || !numeric(&i.ty) {
+                    return Err("ill-typed index".into());
+                }
+                if let E::Local(local) = base.kind {
+                    if self.ty(local)? != &base.ty {
+                        return Err("invalid index base local".into());
+                    }
+                    self.read(local)?;
+                    let p = self.address(local, i)?;
+                    Ok(self.b.ins().load(I64, MemFlags::new(), p, 0))
+                } else {
+                    // Evaluate a by-value literal in element order, then its
+                    // index. Use a register selection rather than allocating
+                    // another array slot. Unlike a pointer access, each select
+                    // is independently safe even when the proof is unavailable.
+                    let items = self.aggregate(base)?;
+                    let index = self.value(i)?;
+                    let admitted = self
+                        .facts
+                        .iter()
+                        .any(|(k, p)| *k == CheckKind::Bounds && bounds(p, i, *n));
+                    if !admitted || items.is_empty() {
+                        let ok = self
+                            .b
+                            .ins()
+                            .icmp_imm(IntCC::UnsignedLessThan, index, *n as i64);
+                        self.b.ins().trapz(ok, TRAP);
+                    }
+                    let mut selected = self.b.ins().iconst(I64, 0);
+                    for (j, v) in items.into_iter().enumerate() {
+                        let matched = self.b.ins().icmp_imm(IntCC::Equal, index, j as i64);
+                        selected = self.b.ins().select(matched, v, selected);
+                    }
+                    Ok(selected)
+                }
+            }
+            E::Len(a) if e.ty == Ty::U64 => {
+                let Ty::Array(_, n) = &a.ty else {
+                    return Err("len on non-array".into());
+                };
+                // Evaluate the argument even though the length is known.
+                match &a.kind {
+                    E::Local(id) if self.ty(*id)? == &a.ty => self.read(*id)?,
+                    _ => {
+                        self.aggregate(a)?;
+                    }
+                }
+                Ok(self.b.ins().iconst(I64, *n as i64))
+            }
+            _ => Err("unsupported or ill-typed native value expression".into()),
+        }
+    }
+    fn fits(&self, e: &Expr) -> bool {
+        self.facts.iter().any(|(k, p)| {
+            *k == CheckKind::Overflow
+                && matches!(&p.kind, ExprKind::Fits{ty,value} if ty==&e.ty && value.as_ref()==e)
+        })
+    }
+
+    fn binary(&mut self, e: &Expr, op: BinOp, x: &Expr, y: &Expr) -> R<Value> {
+        use BinOp::*;
+        if x.ty != y.ty {
+            return Err("binary operand type mismatch".into());
+        }
+        // Short-circuit operators must be lowered to CFG. An eager instruction
+        // would incorrectly evaluate a trapping right-hand expression.
+        if matches!(op, And | Or) {
+            return Err("runtime logical operator was not lowered to short-circuit CFG".into());
+        }
+        let a = self.value(x)?;
+        let b = self.value(y)?;
+        let signed = x.ty == Ty::I64;
+        match op {
+            Add | Sub | Mul if e.ty == x.ty && numeric(&x.ty) => {
+                if self.fits(e) {
+                    return Ok(match op {
+                        Add => self.b.ins().iadd(a, b),
+                        Sub => self.b.ins().isub(a, b),
+                        _ => self.b.ins().imul(a, b),
+                    });
+                }
+                let (v, overflow) = match (op, signed) {
+                    (Add, true) => self.b.ins().sadd_overflow(a, b),
+                    (Add, false) => self.b.ins().uadd_overflow(a, b),
+                    (Sub, true) => self.b.ins().ssub_overflow(a, b),
+                    (Sub, false) => self.b.ins().usub_overflow(a, b),
+                    (Mul, true) => self.b.ins().smul_overflow(a, b),
+                    _ => self.b.ins().umul_overflow(a, b),
+                };
+                self.b.ins().trapnz(overflow, TRAP);
+                Ok(v)
+            }
+            Div | Rem if e.ty == x.ty && numeric(&x.ty) => {
+                // In particular CLIF srem(MIN,-1) is zero, unlike MIR's trap.
+                self.b.ins().trapz(b, TRAP);
+                if signed {
+                    let min = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                    let neg1 = self.b.ins().icmp_imm(IntCC::Equal, b, -1);
+                    let bad = self.b.ins().band(min, neg1);
+                    self.b.ins().trapnz(bad, TRAP);
+                }
+                Ok(match (op, signed) {
+                    (Div, true) => self.b.ins().sdiv(a, b),
+                    (Div, false) => self.b.ins().udiv(a, b),
+                    (Rem, true) => self.b.ins().srem(a, b),
+                    _ => self.b.ins().urem(a, b),
+                })
+            }
+            Eq | Ne | Lt | Le | Gt | Ge
+                if e.ty == Ty::Bool
+                    && (numeric(&x.ty) || (scalar(&x.ty) && matches!(op, Eq | Ne))) =>
+            {
+                let cc = match (op, signed) {
+                    (Eq, _) => IntCC::Equal,
+                    (Ne, _) => IntCC::NotEqual,
+                    (Lt, true) => IntCC::SignedLessThan,
+                    (Lt, false) => IntCC::UnsignedLessThan,
+                    (Le, true) => IntCC::SignedLessThanOrEqual,
+                    (Le, false) => IntCC::UnsignedLessThanOrEqual,
+                    (Gt, true) => IntCC::SignedGreaterThan,
+                    (Gt, false) => IntCC::UnsignedGreaterThan,
+                    (Ge, true) => IntCC::SignedGreaterThanOrEqual,
+                    _ => IntCC::UnsignedGreaterThanOrEqual,
+                };
+                let c = self.b.ins().icmp(cc, a, b);
+                Ok(self.b.ins().uextend(I64, c))
+            }
+            _ => Err("unsupported native binary operation".into()),
+        }
+    }
+}
+
+fn bounds(p: &Expr, i: &Expr, n: usize) -> bool {
+    let ExprKind::Binary(BinOp::And, left, right) = &p.kind else {
+        return false;
+    };
+    let side = |s: &Expr, op, num| matches!(&s.kind,ExprKind::Binary(o,v,c) if *o==op && s.ty==Ty::Bool && v.as_ref()==i && c.ty==i.ty && c.kind==ExprKind::Int(num));
+    side(left, BinOp::Ge, 0) && side(right, BinOp::Lt, n as i128)
+}

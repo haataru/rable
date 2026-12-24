@@ -1,0 +1,105 @@
+use rable_semantics::{Outcome, Value, compare_linux_exit, compare_model_return, model_linux_elf};
+const BASE: u64 = 0x40_0000;
+fn put(b: &mut [u8], i: usize, n: usize, v: u64) {
+    b[i..i + n].copy_from_slice(&v.to_le_bytes()[..n]);
+}
+fn elf(text: &[u8]) -> Vec<u8> {
+    let mut b = vec![0; 128];
+    b.extend_from_slice(text);
+    let end = b.len() as u64;
+    b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    put(&mut b, 16, 2, 2);
+    put(&mut b, 18, 2, 62);
+    put(&mut b, 20, 4, 1);
+    put(&mut b, 24, 8, BASE + 128);
+    put(&mut b, 32, 8, 64);
+    put(&mut b, 52, 2, 64);
+    put(&mut b, 54, 2, 56);
+    put(&mut b, 56, 2, 1);
+    put(&mut b, 64, 4, 1);
+    put(&mut b, 68, 4, 5);
+    put(&mut b, 80, 8, BASE);
+    put(&mut b, 88, 8, BASE);
+    put(&mut b, 96, 8, end);
+    put(&mut b, 104, 8, end);
+    put(&mut b, 112, 8, 4096);
+    b
+}
+fn answer() -> Vec<u8> {
+    // _start: call main; mov %rax,%rdi; mov $60,%eax; syscall; ud2
+    let mut b = vec![
+        0xe8, 12, 0, 0, 0, 0x48, 0x89, 0xc7, 0xb8, 60, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b,
+    ];
+    // main: push rbp; mov rsp,rbp; mov eax,298; pop rbp; ret
+    b.extend_from_slice(&[0x55, 0x48, 0x89, 0xe5, 0xb8, 0x2a, 1, 0, 0, 0x5d, 0xc3]);
+    elf(&b)
+}
+#[test]
+fn model_observes_full_abi_value_and_truncated_exit() {
+    let obs = model_linux_elf(&answer(), 32).unwrap();
+    assert_eq!(obs.exit, 42);
+    assert_eq!(obs.exit_arg, 298);
+    assert_eq!(obs.instructions, 9);
+    assert!(compare_model_return(&Outcome::Returned(Value::I64(298)), &obs).is_ok());
+    // wait(2) alone cannot distinguish these two. The model can.
+    let wrong = Outcome::Returned(Value::I64(42));
+    assert!(compare_linux_exit(&wrong, obs.exit.into()).is_ok());
+    assert!(compare_model_return(&wrong, &obs).is_err());
+}
+#[test]
+fn exhausted_unknown_and_malformed_never_count_as_validation() {
+    assert!(
+        model_linux_elf(&answer(), 1)
+            .unwrap_err()
+            .contains("budget")
+    );
+    assert!(
+        model_linux_elf(&elf(&[0x0f, 0x0b]), 10)
+            .unwrap_err()
+            .contains("unsupported")
+    );
+    assert!(model_linux_elf(&elf(&[0x0f, 0x05]), 10).is_err());
+    let image = answer();
+    for cut in 0..image.len() {
+        assert!(model_linux_elf(&image[..cut], 32).is_err());
+    }
+}
+#[test]
+fn signed_and_unsigned_flags_differ() {
+    // Load EAX=0xffffffff, CMP EAX,1, SETL DIL, MOVZX EDI,DIL. Signed -1<1.
+    let mut t = vec![
+        0xb8, 0xff, 0xff, 0xff, 0xff, 0x83, 0xf8, 1, 0x40, 0x0f, 0x9c, 0xc7, 0x40, 0x0f, 0xb6,
+        0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ];
+    assert_eq!(model_linux_elf(&elf(&t), 20).unwrap().exit, 1);
+    t[10] = 0x92; // SETB unsigned: 0xffffffff is not below one.
+    assert_eq!(model_linux_elf(&elf(&t), 20).unwrap().exit, 0);
+}
+
+#[test]
+fn irrelevant_high_bits_after_byte_write_are_not_assumed_zero() {
+    // AL and CL are defined, the remaining bits are not. AND ECX,EAX
+    // preserves uncertainty above bit 7, but MOVZX EDI,AL discards it.
+    let mut t = vec![
+        0xb0, 0x55, 0xb1, 0x36, 0x21, 0xc8, 0x0f, 0xb6, 0xf8, 0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ];
+    assert_eq!(model_linux_elf(&elf(&t), 16).unwrap().exit, 0x14);
+    // Replacing the zero-extension by MOV EDI,EAX would depend on unknown bits.
+    t.splice(6..9, [0x89, 0xc7]);
+    assert!(model_linux_elf(&elf(&t), 16).is_err());
+}
+
+#[test]
+fn negation_updates_flags_but_not_preserves_them() {
+    // NEG of INT64_MIN wraps in the CPU, and sets OF.
+    let mut trace = vec![
+        0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0xf7, 0xd8, // neg rax
+        0x48, 0xf7, 0xd0, // not rax
+        0x40, 0x0f, 0x90, 0xc7, // seto dil
+        0x40, 0x0f, 0xb6, 0xff, // movzx edi,dil
+        0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+    ];
+    assert_eq!(model_linux_elf(&elf(&trace), 32).unwrap().exit, 1);
+    trace[9] = 0x00; // negating zero never overflows
+    assert_eq!(model_linux_elf(&elf(&trace), 32).unwrap().exit, 0);
+}

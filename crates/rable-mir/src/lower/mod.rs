@@ -1,0 +1,295 @@
+//! Lower only operations with an explicit representation. A rejected function
+//! never contributes a partial CFG to the returned program.
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use rable_syntax as ast;
+
+mod expr;
+mod loans;
+use loans::Binding;
+mod stmt;
+
+type R<T> = Result<T, Diagnostic>;
+
+fn error(span: Span, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        span,
+        message: message.into(),
+    }
+}
+
+pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut functions = Vec::new();
+    let mut names = BTreeSet::new();
+    for item in &program.structs {
+        errors.push(error(
+            item.span,
+            "struct layout is not supported by this MIR",
+        ));
+    }
+    for item in &program.enums {
+        errors.push(error(item.span, "enum layout is not supported by this MIR"));
+    }
+    for f in &program.functions {
+        if !names.insert(&f.name) {
+            errors.push(error(f.span, format!("duplicate function '{}'", f.name)));
+            continue;
+        }
+        match Builder::function(f) {
+            Ok(f) => functions.push(f),
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() {
+        Ok(Program { functions })
+    } else {
+        Err(errors)
+    }
+}
+
+fn ty(t: &ast::Type, span: Span) -> R<Ty> {
+    Ok(match t {
+        ast::Type::I64 => Ty::I64,
+        ast::Type::U64 => Ty::U64,
+        ast::Type::Bool => Ty::Bool,
+        ast::Type::Unit => Ty::Unit,
+        ast::Type::Array(elem, n) => {
+            if i64::try_from(*n).is_err() {
+                return Err(error(
+                    span,
+                    "array length exceeds the representable index range",
+                ));
+            }
+            Ty::Array(Box::new(ty(elem, span)?), *n)
+        }
+        ast::Type::Ref { .. } | ast::Type::Slice(_) => {
+            return Err(error(
+                span,
+                "references and unsized slices are not supported by this MIR; use a fixed-size array by value",
+            ));
+        }
+        ast::Type::Named(..) => {
+            return Err(error(
+                span,
+                "named and generic types are not supported by this MIR",
+            ));
+        }
+    })
+}
+
+fn needs(found: &Ty, expected: &Ty, span: Span) -> R<()> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(error(
+            span,
+            format!("expected {expected:?}, found {found:?}"),
+        ))
+    }
+}
+
+fn numeric(t: &Ty) -> bool {
+    matches!(t, Ty::I64 | Ty::U64)
+}
+
+fn binary(op: BinOp, l: Expr, r: Expr, t: Ty) -> Expr {
+    Expr {
+        ty: t,
+        kind: ExprKind::Binary(op, Box::new(l), Box::new(r)),
+    }
+}
+fn unary(op: UnOp, x: Expr, t: Ty) -> Expr {
+    Expr {
+        ty: t,
+        kind: ExprKind::Unary(op, Box::new(x)),
+    }
+}
+fn int(n: i128, t: Ty) -> Expr {
+    Expr {
+        ty: t,
+        kind: ExprKind::Int(n),
+    }
+}
+fn boolean(b: bool) -> Expr {
+    Expr {
+        ty: Ty::Bool,
+        kind: ExprKind::Bool(b),
+    }
+}
+fn unit() -> Expr {
+    Expr {
+        ty: Ty::Unit,
+        kind: ExprKind::Unit,
+    }
+}
+fn empty() -> BasicBlock {
+    BasicBlock {
+        statements: vec![],
+        terminator: Terminator::Unreachable,
+        invariants: vec![],
+        decreases: None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Runtime,
+    Requires,
+    Ensures,
+    Invariant,
+    Measure,
+}
+struct Builder {
+    f: Function,
+    scopes: Vec<BTreeMap<String, Binding>>,
+    current: Option<BlockId>,
+    next_check: CheckId,
+}
+
+impl Builder {
+    fn function(src: &ast::Function) -> R<Function> {
+        if !src.generics.is_empty() {
+            return Err(error(
+                src.span,
+                "generic functions require monomorphization, which is not supported by this MIR",
+            ));
+        }
+        if src.decreases.is_some() {
+            return Err(error(
+                src.span,
+                "function-level decreases is not supported; recursive calls are not supported",
+            ));
+        }
+        let mut b = Self {
+            f: Function {
+                name: src.name.clone(),
+                locals: vec![],
+                params: vec![],
+                ret: ty(&src.ret, src.span)?,
+                entry: 0,
+                blocks: vec![empty()],
+                requires: vec![],
+                ensures: vec![],
+                total: src.total,
+                verified: src.verified,
+            },
+            scopes: vec![BTreeMap::new()],
+            current: Some(0),
+            next_check: 0,
+        };
+        for p in &src.params {
+            let id = b.declare(&p.name, ty(&p.ty, p.span)?, p.mutable, p.span)?;
+            b.f.params.push(id);
+        }
+        b.f.requires = b.formulas(&src.requires, Mode::Requires)?;
+        b.f.ensures = b.formulas(&src.ensures, Mode::Ensures)?;
+        b.body(&src.body)?;
+        if b.current.is_some() {
+            if b.f.ret != Ty::Unit {
+                return Err(error(
+                    src.span,
+                    "reachable fallthrough in function returning a non-unit value",
+                ));
+            }
+            b.finish(Terminator::Return(unit()));
+        }
+        Ok(b.f)
+    }
+
+    fn formulas(&mut self, xs: &[ast::Expr], mode: Mode) -> R<Vec<Expr>> {
+        xs.iter()
+            .map(|x| self.expr(x, Some(&Ty::Bool), mode))
+            .collect()
+    }
+    fn binding(&self, name: &str) -> Option<Binding> {
+        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+    }
+    fn lookup(&self, name: &str) -> Option<LocalId> {
+        match self.binding(name)? {
+            Binding::Value(id) => Some(id),
+            Binding::Loan { .. } => None,
+        }
+    }
+    fn lookup_at(&self, name: &str, span: Span) -> R<LocalId> {
+        match self.binding(name) {
+            Some(Binding::Value(id)) => Ok(id),
+            Some(Binding::Loan { .. }) => Err(error(
+                span,
+                "lexical loans are not first-class values; explicitly dereference the loan",
+            )),
+            None => Err(error(span, format!("unknown local '{name}'"))),
+        }
+    }
+    fn reserve(&mut self, name: String, ty: Ty, mutable: bool) -> LocalId {
+        let n = self.f.locals.len();
+        self.f.locals.push(Local { name, ty, mutable });
+        n
+    }
+    fn declare(&mut self, name: &str, t: Ty, mutable: bool, span: Span) -> R<LocalId> {
+        if self.scopes.last().unwrap().contains_key(name) {
+            return Err(error(
+                span,
+                format!("duplicate local '{name}' in this scope"),
+            ));
+        }
+        let id = self.reserve(name.to_owned(), t, mutable);
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_owned(), Binding::Value(id));
+        Ok(id)
+    }
+    fn local(&self, id: LocalId) -> Expr {
+        Expr {
+            ty: self.f.locals[id].ty.clone(),
+            kind: ExprKind::Local(id),
+        }
+    }
+    fn block(&mut self) -> BlockId {
+        let n = self.f.blocks.len();
+        self.f.blocks.push(empty());
+        n
+    }
+    fn here(&self) -> BlockId {
+        self.current
+            .expect("internal invariant: no statement lowered after terminator")
+    }
+    fn emit(&mut self, s: Statement) {
+        let b = self.here();
+        self.f.blocks[b].statements.push(s);
+    }
+    fn finish(&mut self, t: Terminator) {
+        let b = self.here();
+        self.f.blocks[b].terminator = t;
+        self.current = None;
+    }
+    fn check(&mut self, kind: CheckKind, predicate: Expr, span: Span) -> R<()> {
+        let id = self.next_check;
+        self.next_check = id
+            .checked_add(1)
+            .ok_or_else(|| error(span, "too many checks"))?;
+        self.emit(Statement::Check {
+            id,
+            kind,
+            predicate,
+            span,
+        });
+        Ok(())
+    }
+    fn bounds(&mut self, index: &Expr, n: usize, span: Span) -> R<()> {
+        let nonnegative = binary(BinOp::Ge, index.clone(), int(0, index.ty.clone()), Ty::Bool);
+        let below = binary(
+            BinOp::Lt,
+            index.clone(),
+            int(n as i128, index.ty.clone()),
+            Ty::Bool,
+        );
+        self.check(
+            CheckKind::Bounds,
+            binary(BinOp::And, nonnegative, below, Ty::Bool),
+            span,
+        )
+    }
+}

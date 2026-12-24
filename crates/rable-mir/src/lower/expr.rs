@@ -1,0 +1,330 @@
+use super::*;
+use ast::ExprKind as A;
+
+impl Builder {
+    // Numeric literals are context sensitive but never silently converted.
+    // Infer a type from a nonliteral peer without evaluating or generating MIR.
+    fn hint(&self, x: &ast::Expr) -> Option<Ty> {
+        match &x.kind {
+            A::Int(_) => None,
+            A::Var(n) => self.lookup(n).map(|id| self.f.locals[id].ty.clone()),
+            A::Deref(e) => self
+                .loan_target(e, false)
+                .ok()
+                .map(|id| self.f.locals[id].ty.clone()),
+            A::Result => Some(self.f.ret.clone()),
+            A::Old(x) | A::Unary(UnOp::Neg, x) => self.hint(x),
+            A::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, a, b) => {
+                self.hint(a).or_else(|| self.hint(b))
+            }
+            A::Binary(..) | A::Bool(_) | A::Quantifier { .. } | A::Unary(UnOp::Not, _) => {
+                Some(Ty::Bool)
+            }
+            A::Len(_) => Some(Ty::U64),
+            A::Index(x, _) => match self.hint(x)? {
+                Ty::Array(t, _) => Some(*t),
+                _ => None,
+            },
+            A::Array(xs) => Some(Ty::Array(
+                Box::new(xs.iter().find_map(|x| self.hint(x))?),
+                xs.len(),
+            )),
+            _ => None,
+        }
+    }
+
+    fn literal(&self, n: i128, expected: Option<&Ty>, span: Span) -> R<Expr> {
+        let t = expected.unwrap_or(&Ty::I64);
+        let fits = match t {
+            Ty::I64 => i64::try_from(n).is_ok(),
+            Ty::U64 => u64::try_from(n).is_ok(),
+            _ => false,
+        };
+        if !fits {
+            return Err(error(
+                span,
+                format!("integer literal {n} cannot be represented as {t:?}"),
+            ));
+        }
+        Ok(int(n, t.clone()))
+    }
+    fn materialize(&mut self, value: Expr) -> Expr {
+        let id = self.reserve(
+            format!("$tmp{}", self.f.locals.len()),
+            value.ty.clone(),
+            false,
+        );
+        self.emit(Statement::Assign {
+            place: Place::Local(id),
+            value,
+        });
+        self.local(id)
+    }
+    fn checked_arith(&mut self, value: Expr, mode: Mode, span: Span) -> R<Expr> {
+        if mode == Mode::Runtime {
+            let predicate = Expr {
+                ty: Ty::Bool,
+                kind: ExprKind::Fits {
+                    ty: value.ty.clone(),
+                    value: Box::new(value.clone()),
+                },
+            };
+            self.check(CheckKind::Overflow, predicate, span)?;
+            Ok(self.materialize(value))
+        } else {
+            Ok(value)
+        }
+    }
+    fn short_circuit(&mut self, op: BinOp, a: &ast::Expr, b: &ast::Expr) -> R<Expr> {
+        let left = self.expr(a, Some(&Ty::Bool), Mode::Runtime)?;
+        let rhs = self.block();
+        let skip = self.block();
+        let join = self.block();
+        let id = self.reserve(format!("$bool{}", self.f.locals.len()), Ty::Bool, true);
+        let (then_block, else_block) = if op == BinOp::And {
+            (rhs, skip)
+        } else {
+            (skip, rhs)
+        };
+        self.finish(Terminator::Branch {
+            condition: left,
+            then_block,
+            else_block,
+        });
+        self.current = Some(skip);
+        self.emit(Statement::Assign {
+            place: Place::Local(id),
+            value: boolean(op == BinOp::Or),
+        });
+        self.finish(Terminator::Goto(join));
+        self.current = Some(rhs);
+        let right = self.expr(b, Some(&Ty::Bool), Mode::Runtime)?;
+        self.emit(Statement::Assign {
+            place: Place::Local(id),
+            value: right,
+        });
+        self.finish(Terminator::Goto(join));
+        self.current = Some(join);
+        Ok(self.local(id))
+    }
+    pub(super) fn expr(&mut self, x: &ast::Expr, expected: Option<&Ty>, mode: Mode) -> R<Expr> {
+        let span = x.span;
+        let v = match &x.kind {
+            A::Int(n) => self.literal(*n, expected, span)?,
+            A::Bool(b) => boolean(*b),
+            A::Var(n) => {
+                let id = self.lookup_at(n, span)?;
+                self.direct_access(id, false, span)?;
+                self.local(id)
+            }
+            A::Deref(e) => self.local(self.loan_target(e, false)?),
+            A::Result if mode == Mode::Ensures => Expr {
+                ty: self.f.ret.clone(),
+                kind: ExprKind::Result,
+            },
+            A::Result => return Err(error(span, "result is only valid in a postcondition")),
+            A::Old(inner) => {
+                if mode != Mode::Ensures {
+                    return Err(error(span, "old is only valid in a postcondition"));
+                }
+                let A::Var(name) = &inner.kind else {
+                    return Err(error(span, "old expects a function parameter name"));
+                };
+                let id = self.lookup_at(name, inner.span)?;
+                if !self.f.params.contains(&id) {
+                    return Err(error(
+                        inner.span,
+                        "old expects a function parameter, not a local binder",
+                    ));
+                }
+                Expr {
+                    ty: self.f.locals[id].ty.clone(),
+                    kind: ExprKind::Old(id),
+                }
+            }
+            A::Unary(UnOp::Not, x) => {
+                unary(UnOp::Not, self.expr(x, Some(&Ty::Bool), mode)?, Ty::Bool)
+            }
+            A::Unary(UnOp::Neg, x) => {
+                // -2^63 is a single representable literal even though +2^63
+                // would not be a valid i64 operand.
+                if let A::Int(n @ 0..) = x.kind {
+                    self.literal(-n, Some(&Ty::I64), span)?
+                } else {
+                    let e = self.expr(x, Some(&Ty::I64), mode)?;
+                    self.checked_arith(unary(UnOp::Neg, e, Ty::I64), mode, span)?
+                }
+            }
+            A::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                if mode == Mode::Runtime {
+                    self.short_circuit(*op, a, b)?
+                } else {
+                    let a = self.expr(a, Some(&Ty::Bool), mode)?;
+                    let b = self.expr(b, Some(&Ty::Bool), mode)?;
+                    binary(*op, a, b, Ty::Bool)
+                }
+            }
+            A::Binary(op, a, b) => {
+                let arithmetic = matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                );
+                let operand = if arithmetic { expected.cloned() } else { None }
+                    .or_else(|| self.hint(a))
+                    .or_else(|| self.hint(b))
+                    .unwrap_or(Ty::I64);
+                if !(numeric(&operand)
+                    || operand == Ty::Bool && matches!(op, BinOp::Eq | BinOp::Ne))
+                {
+                    return Err(error(
+                        span,
+                        format!("{op:?} cannot compare or compute values of type {operand:?}"),
+                    ));
+                }
+                let l = self.expr(a, Some(&operand), mode)?;
+                let r = self.expr(b, Some(&operand), mode)?;
+                if !arithmetic {
+                    binary(*op, l, r, Ty::Bool)
+                } else if matches!(op, BinOp::Div | BinOp::Rem) {
+                    if mode != Mode::Runtime {
+                        return Err(error(
+                            span,
+                            "division and remainder in specifications are not supported (definedness obligation required)",
+                        ));
+                    }
+                    let nonzero = binary(BinOp::Ne, r.clone(), int(0, operand.clone()), Ty::Bool);
+                    let valid = if operand == Ty::I64 {
+                        let min = binary(
+                            BinOp::Eq,
+                            l.clone(),
+                            int(i128::from(i64::MIN), Ty::I64),
+                            Ty::Bool,
+                        );
+                        let neg_one = binary(BinOp::Eq, r.clone(), int(-1, Ty::I64), Ty::Bool);
+                        let safe = unary(
+                            UnOp::Not,
+                            binary(BinOp::And, min, neg_one, Ty::Bool),
+                            Ty::Bool,
+                        );
+                        binary(BinOp::And, nonzero, safe, Ty::Bool)
+                    } else {
+                        nonzero
+                    };
+                    self.check(CheckKind::Division, valid, span)?;
+                    self.materialize(binary(*op, l, r, operand))
+                } else {
+                    self.checked_arith(binary(*op, l, r, operand), mode, span)?
+                }
+            }
+            A::Array(xs) => {
+                let elem = match expected {
+                    Some(Ty::Array(t, n)) if *n == xs.len() => Some((**t).clone()),
+                    Some(t) => {
+                        return Err(error(
+                            span,
+                            format!("array literal of length {} does not match {t:?}", xs.len()),
+                        ));
+                    }
+                    None => xs.iter().find_map(|e| self.hint(e)),
+                };
+                if xs.is_empty() && elem.is_none() {
+                    return Err(error(span, "empty array requires an explicit element type"));
+                }
+                let mut out = Vec::with_capacity(xs.len());
+                let mut t = elem;
+                for x in xs {
+                    let v = self.expr(x, t.as_ref(), mode)?;
+                    t = Some(v.ty.clone());
+                    out.push(v);
+                }
+                Expr {
+                    ty: Ty::Array(Box::new(t.expect("known array element type")), xs.len()),
+                    kind: ExprKind::Array(out),
+                }
+            }
+            A::Index(arr, idx) => {
+                let a = self.expr(arr, None, mode)?;
+                let Ty::Array(elem, n) = &a.ty else {
+                    return Err(error(arr.span, "indexing requires a fixed-size array"));
+                };
+                let i = self.expr(idx, None, mode)?;
+                if !numeric(&i.ty) {
+                    return Err(error(idx.span, "array index must be i64 or u64"));
+                }
+                if mode == Mode::Runtime {
+                    self.bounds(&i, *n, span)?;
+                }
+                let v = Expr {
+                    ty: (**elem).clone(),
+                    kind: ExprKind::Index(Box::new(a), Box::new(i)),
+                };
+                if mode == Mode::Runtime {
+                    self.materialize(v)
+                } else {
+                    v
+                }
+            }
+            A::Len(a) => {
+                let a = self.expr(a, None, mode)?;
+                if !matches!(a.ty, Ty::Array(..)) {
+                    return Err(error(span, "len requires a fixed-size array"));
+                }
+                Expr {
+                    ty: Ty::U64,
+                    kind: ExprKind::Len(Box::new(a)),
+                }
+            }
+            A::Quantifier {
+                universal,
+                name,
+                ty: t,
+                lower,
+                upper,
+                body,
+            } => {
+                if mode == Mode::Runtime {
+                    return Err(error(
+                        span,
+                        "quantifiers are specification expressions, not executable loops",
+                    ));
+                }
+                let t = ty(t, span)?;
+                if !numeric(&t) {
+                    return Err(error(span, "bounded quantifier binder must be i64 or u64"));
+                }
+                let lo = self.expr(lower, Some(&t), mode)?;
+                let hi = self.expr(upper, Some(&t), mode)?;
+                self.scopes.push(BTreeMap::new());
+                let id = self.declare(name, t, false, span)?;
+                let pred = self.expr(body, Some(&Ty::Bool), mode)?;
+                self.scopes.pop();
+                Expr {
+                    ty: Ty::Bool,
+                    kind: ExprKind::Quantifier {
+                        universal: *universal,
+                        local: id,
+                        lower: Box::new(lo),
+                        upper: Box::new(hi),
+                        body: Box::new(pred),
+                    },
+                }
+            }
+            A::Borrow { .. } => {
+                return Err(error(
+                    span,
+                    "a borrow must initialize a lexical loan binding; references may not be stored or escape",
+                ));
+            }
+            A::Call(name, _) => {
+                return Err(error(
+                    span,
+                    format!("call to '{name}' is not supported by this MIR"),
+                ));
+            }
+        };
+        if let Some(t) = expected {
+            needs(&v.ty, t, span)?;
+        }
+        Ok(v)
+    }
+}

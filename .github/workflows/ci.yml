@@ -1,0 +1,29 @@
+name: Rable CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libz3-4 binutils
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Format
+        run: cargo +1.100.1 fmt --all -- --check
+      - name: Lint
+        run: cargo +1.100.1 clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test compiler and models
+        run: cargo +1.100.1 test --locked --workspace
+      - name: Build compiler
+        run: cargo +1.100.1 build --locked -p rable-cli
+      - name: Validate executable examples
+        run: bash scripts/check-examples.sh target/debug/rable

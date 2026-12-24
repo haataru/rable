@@ -1,0 +1,85 @@
+# Admission of checked MIR
+
+`verify` issues an opaque token containing an owned, exact copy of the input
+MIR; neither the token nor its check set has a public constructor. Codegen can
+ask whether a particular check ID in a particular function was proved. The
+theorem is conditional on valid typed arguments satisfying that function's
+preconditions. It is not a theorem about arbitrary machine entry states.
+
+## Verification conditions
+
+For an acyclic path we symbolically substitute current local terms into the
+next predicate. For assumption Γ and required predicate P, the validity query
+is satisfiability of **Γ ∧ ¬P**. Only UNSAT proves it. This is path-based VC
+generation, equivalent to applying assignment substitution in weakest
+preconditions; the crate does not implement a general dependent type checker.
+Unsatisfiable entry requirements are rejected rather than advertised as a
+successful proof. A failed initialization, undefined expression, failed
+invariant, inconclusive query, unsupported construct or unmodeled cycle never
+grants an admission token.
+
+- Integer inputs range over exactly i64/u64. Contracts interpret arithmetic in
+  the mathematical integers; executable arithmetic separately proves bounds at
+  every operation, even if a malformed MIR omitted an explicit check.
+  Signed division truncates toward zero. Both machine division and remainder
+  exclude division by zero and the signed MIN/-1 pair.
+- Fixed-size arrays are finite tuples, with symbolic select/store implemented
+  by conditional expressions. Element access first proves the index is in
+  range, including inside contracts. Boolean operators short circuit. Bounded
+  quantifiers range over the half-open interval of *mathematical* integer
+  bounds; empty intervals and short-circuit evaluation have their usual values.
+- At annotated CFG headers, first prove initialization. Replace precisely a
+  **conservative superset** of the initialized locals mutable along a cycle by
+  fresh, type-bounded variables. Assume the header invariant for these fresh
+  values, then prove preservation at recurrent edges. Exit paths are verified
+  for arbitrary states satisfying the invariant. An unannotated residual cycle
+  is unsupported. In total functions each recurrent header needs a natural
+  ranking measure with nonnegative endpoints and a strict decrease on every
+  traversal back to the header; this is termination, not a wall-clock bound.
+- `old(parameter)` uses the entry-state value, never the loop header value.
+  Locals not yet initialized cannot be read. SSA names in solver constraints
+  are generated internally; user names never become SMT-LIB code.
+- Unknown is distinct from refuted. A satisfiable negated condition after invariant
+  havoc alone means “invariant insufficient,” not “the program actually
+  reaches this state.” SAT input candidates are decoded to typed arguments and
+  independently replayed by the MIR interpreter. A candidate from an abstract
+  path is promoted only for an unambiguous check ID or unique postcondition
+  at a unique return site that actually fails during replay. A mismatch
+  or exhausted replay budget yields Unknown; successful execution on samples
+  is **never** used to admit code.
+
+## Trust boundary and limits
+
+A Linux host with `libz3.so.4` (or `libz3.so`, e.g. a distribution's Z3
+runtime package) is required to admit programs. Each SMT question uses a fresh
+Z3 context, time/resource limits, a deliberately small SMT-LIB emitter, and
+generated scalar identifiers. Error, timeout, malformed model and missing
+library all fail closed. There is no solver network service or subprocess.
+This release **trusts Z3**; it does not certify Z3 proofs independently. This
+is not an implementation of AnTT or a proof that Cranelift preserves every
+source program. Emitted-code comparison is a separate layer.
+
+This prototype admits a scalar/fixed-array fragment. No aliasing, general heap,
+references, recursive calls or arbitrary unannotated cyclic reasoning in the
+modeled MIR. Source-level nonescaping lexical loans are erased to precise
+places by the lowering pass before this verification stage. Tuple
+expansion, nesting, explored paths, query sizes, and solver work are limited;
+hitting a limit is an inconclusive result, never a proof. Nonlinear or
+quantified formulas may be inconclusive. The goal is soundness for this
+fragment, not completeness. The trusted base includes the MIR interpretation,
+VC generation, solver/runtime library, Rust implementation and host. Source
+typing/lowering and native code emission/validation have their own obligations.
+
+## Audit trace
+
+`verify_with_trace` opts into recording real solver interactions in execution
+order. It exports the exact SMT-LIB used for each SAT question, including the
+model-value request when issued. Each record has a stable traversal-order ID,
+function, obligation, and classified solver outcome. The `prove:` prefix
+indicates a negated proof goal (UNSAT discharges it); `feasible:` indicates a
+precondition/path satisfiability query, for which SAT is expected. Trivial
+syntactic discharges do not produce solver queries. SAT models are still
+candidates subject to replay; the trace is not a proof certificate, nor a
+second admission path. The collector has a separate 64 MiB/8192-record
+budget. On exhaustion the affected verification reports Unknown with an
+explicit partial-trace reason rather than silently dropping a solver call.

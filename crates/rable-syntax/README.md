@@ -1,0 +1,104 @@
+# Rable surface grammar
+
+`rable_syntax::parse(&str)` parses one entire UTF-8 file. Success produces the
+public syntax tree in `src/lib.rs`. Failure returns one deterministic diagnostic
+and no partial program. Spans are half-open **byte** ranges into that original
+file, including a node’s own delimiters and excluding surrounding whitespace.
+Contract braces delimit the clause and are not part of its expression child. EOF has an
+empty span. Lexing precedes parsing, so a lexical error takes precedence.
+This crate makes *no* assertion that a parsed program type-checks, terminates,
+satisfies its contracts, or can be compiled by the prototype backend.
+
+~~~ebnf
+file          = { function | struct-decl | enum-decl }, EOF ;
+function      = { "#", "[", ("total" | "verified"), "]" },
+                "fn", ident, [generics], "(", list(param), ")", ["->", type],
+                { fn-clause }, block ;
+generics      = "<", nonempty-list(ident), ">" ;
+param         = ["mut"], ident, ":", type ;
+field         = ident, ":", type ;
+struct-decl   = "struct", ident, [generics], "{", list(field), "}" ;
+enum-decl     = "enum", ident, [generics], "{", list(variant), "}" ;
+variant       = ident, ["(", list(type), ")"] ;
+type          = "i64" | "u64" | "bool" | "(", ")"
+              | "&", ["mut"], type | "[", type, [";", nat], "]"
+              | path, ["<", nonempty-list(type), ">"] ;
+path          = ident, { "::", ident } ;
+fn-clause     = ("requires" | "ensures" | "decreases"), braced-expr ;
+loop-clause   = ("invariant" | "decreases"), braced-expr ;
+braced-expr   = "{", expr, "}" ;
+block         = "{", {stmt}, "}" ;
+stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
+              | "return", [expr], ";" | "assert", "(", expr, ")", ";"
+              | if-stmt | "while", expr, {loop-clause}, block
+              | expr, ["=", expr], ";" ;
+if-stmt       = "if", expr, block, ["else", (block | if-stmt)] ;
+expr          = disjunction ;
+disjunction   = conjunction, {"||", conjunction} ;
+conjunction   = equality, {"&&", equality} ;
+equality      = relation, {("==" | "!="), relation} ;
+relation      = sum, {("<" | "<=" | ">" | ">="), sum} ;
+sum           = product, {("+" | "-"), product} ;
+product       = prefix, {("*" | "/" | "%"), prefix} ;
+prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
+postfix       = atom, { "[", expr, "]" | ".", "len", "(", ")" } ;
+atom          = nat | "true" | "false" | "result" | ident
+              | path, "(", list(expr), ")" | "(", expr, ")"
+              | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
+              | ("forall" | "exists"), ident, ":", type,
+                "in", expr, "..", expr, braced-expr ;
+nonempty-list(X) = X, { ",", X }, [","] ;
+list(X)          = [nonempty-list(X)] ;
+~~~
+
+- Identifiers are case-sensitive ASCII: a letter or underscore, then letters,
+  decimal digits, or underscores. Grammar keywords are reserved; attribute
+  names are contextual. Decimal integers are digits without suffix/separators;
+  literal magnitudes must fit a positive signed 128-bit integer (or zero),
+  and array lengths a host `usize`. Narrowing to a machine type is not parsing.
+- Longest-match operators, ASCII whitespace, `//` line comments and non-nesting
+  `/* ... */` comments; text in comments may use any Unicode. For example,
+  write `Box<T> = ...` with a space so the lexer does not form `>=`. Likewise,
+  a nested reference is written `& &T` to distinguish it from the `&&` operator.
+- All binary operators associate left. Logical comparison chains are not
+  mathematical sugar: `a < b < c` parses as `(a < b) < c`. Grouping parentheses
+  extend the expression span without inserting a semantic node.
+- The upper bound of a quantified range is **exclusive**. `old(e)` and
+  `result` have their own AST forms rather than being user-defined calls.
+  `len(x)` and `x.len()` produce the same AST kind. A qualified expression path
+  must be called (`Vec::at(xs, i)`). Other method-call sugar is not supported.
+- Attributes cannot repeat; only functions accept them. Each function or loop
+  takes at most one `decreases`. Omitting `-> T` selects `()`; explicit return
+  syntax is `return x;`, not a Rust-style tail expression. Assignment targets,
+  names, old-state legality, and types are checked downstream, never inferred
+  by the parser.
+- The parser represents structs, enums, generic types, calls, and
+  function-level decreases as syntax; the current MIR rejects these unmodeled
+  features. It does support lexical, immutable, nonescaping loan bindings
+  `let r = &local;` and `let r = &mut local;` (optionally with an explicit
+  reference type), followed by an admissible dereference `*r` or exclusive
+  write `*r = value;` / `(*r)[i] = value;`. Other references, including
+  parameters, returns, reborrows, and borrows of array elements, are parse-only
+  and rejected downstream. MIR restricts `old(name)` to function parameter
+  names in postconditions, `result` to postconditions, and bounded quantifiers
+  to specification expressions. See the [MIR crate](../rable-mir) for the
+  supported lowering and static loan rules.
+- The prototype limits recursive parser depth (48 frames) and an individual
+  expression (192 tokens). No AST is produced when those limits are exceeded.
+  The limits are resource guards, not language proof obligations.
+
+Example:
+
+~~~rust
+#[verified]
+#[total]
+fn advance(mut i: i64, n: i64) -> i64
+  requires { 0 <= i && i <= n }
+  ensures { result == n }
+{
+    while i < n invariant { 0 <= i && i <= n } decreases { n - i } {
+        i = i + 1;
+    }
+    return i;
+}
+~~~

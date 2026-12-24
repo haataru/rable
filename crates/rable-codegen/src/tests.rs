@@ -1,0 +1,388 @@
+use super::*;
+use rable_mir::*;
+
+fn expr(ty: Ty, kind: ExprKind) -> Expr {
+    Expr { ty, kind }
+}
+fn num(v: i128) -> Expr {
+    expr(Ty::I64, ExprKind::Int(v))
+}
+fn pred(v: bool) -> Expr {
+    expr(Ty::Bool, ExprKind::Bool(v))
+}
+fn local(i: usize, t: Ty) -> Expr {
+    expr(t, ExprKind::Local(i))
+}
+fn bin(op: BinOp, a: Expr, b: Expr, t: Ty) -> Expr {
+    expr(t, ExprKind::Binary(op, Box::new(a), Box::new(b)))
+}
+fn bb(stmts: Vec<Statement>, term: Terminator) -> BasicBlock {
+    BasicBlock {
+        statements: stmts,
+        terminator: term,
+        invariants: vec![],
+        decreases: None,
+    }
+}
+fn main_return(e: Expr) -> Function {
+    Function {
+        name: "main".into(),
+        locals: vec![],
+        params: vec![],
+        ret: e.ty.clone(),
+        entry: 0,
+        blocks: vec![bb(vec![], Terminator::Return(e))],
+        requires: vec![],
+        ensures: vec![],
+        total: false,
+        verified: true,
+    }
+}
+fn assign(n: usize, v: Expr) -> Statement {
+    Statement::Assign {
+        place: Place::Local(n),
+        value: v,
+    }
+}
+fn decl(t: Ty) -> Local {
+    Local {
+        name: "v".into(),
+        ty: t,
+        mutable: true,
+    }
+}
+fn chk(id: u32, kind: CheckKind, predicate: Expr) -> Statement {
+    Statement::Check {
+        id,
+        kind,
+        predicate,
+        span: Span::default(),
+    }
+}
+fn bounded(i: Expr, n: i128) -> Expr {
+    bin(
+        BinOp::And,
+        bin(BinOp::Ge, i.clone(), num(0), Ty::Bool),
+        bin(BinOp::Lt, i, num(n), Ty::Bool),
+        Ty::Bool,
+    )
+}
+fn ir(f: &Function, proved: impl Fn(u32) -> bool) -> Result<String, String> {
+    let mut func = ir::Function::new();
+    func.signature
+        .returns
+        .push(ir::AbiParam::new(ir::types::I64));
+    let mut ctx = FunctionBuilderContext::new();
+    lower::function(FunctionBuilder::new(&mut func, &mut ctx), f, proved)?;
+    Ok(func.display().to_string())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn run_main(f: &Function, proved: impl Fn(u32) -> bool) -> std::process::Output {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("path with spaces");
+    link(&object(f, proved).unwrap(), &file).unwrap();
+    Command::new(file).output().unwrap()
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn linux_main_observes_low_eight_bits_and_empty_output() {
+    for (v, want) in [
+        (num(-1), 255),
+        (num(257), 1),
+        (expr(Ty::Unit, ExprKind::Unit), 0),
+        (pred(true), 1),
+    ] {
+        let o = run_main(&main_return(v), |_| false);
+        assert_eq!(o.status.code(), Some(want));
+        assert!(o.stdout.is_empty() && o.stderr.is_empty());
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn signed_unsigned_comparisons_and_checked_ops() {
+    let u = |n| expr(Ty::U64, ExprKind::Int(n));
+    for (op, a, b, t, expected) in [
+        (BinOp::Gt, u(u64::MAX as i128), u(0), Ty::Bool, 1),
+        (BinOp::Lt, num(-1), num(0), Ty::Bool, 1),
+        (BinOp::Div, num(-7), num(2), Ty::I64, 253),
+        (BinOp::Rem, num(-7), num(2), Ty::I64, 255),
+        (BinOp::Mul, num(-7), num(-9), Ty::I64, 63),
+        (BinOp::Sub, u(8), u(7), Ty::U64, 1),
+    ] {
+        assert_eq!(
+            run_main(&main_return(bin(op, a, b, t)), |_| false)
+                .status
+                .code(),
+            Some(expected)
+        );
+    }
+    for (op, a, b) in [
+        (BinOp::Rem, num(i64::MIN.into()), num(-1)),
+        (BinOp::Add, num(i64::MAX.into()), num(1)),
+        (BinOp::Div, num(3), num(0)),
+    ] {
+        assert!(
+            run_main(&main_return(bin(op, a, b, Ty::I64)), |_| false)
+                .status
+                .code()
+                .is_none()
+        );
+    }
+}
+
+fn indexed() -> Function {
+    let array = Ty::Array(Box::new(Ty::I64), 3);
+    let i = local(1, Ty::I64);
+    let at = expr(
+        Ty::I64,
+        ExprKind::Index(Box::new(local(0, array.clone())), Box::new(i.clone())),
+    );
+    let mut f = main_return(at);
+    f.locals = vec![decl(array.clone()), decl(Ty::I64)];
+    f.blocks[0].statements = vec![
+        assign(
+            0,
+            expr(array, ExprKind::Array(vec![num(8), num(9), num(10)])),
+        ),
+        assign(1, num(1)),
+        chk(7, CheckKind::Bounds, bounded(i, 3)),
+    ];
+    f
+}
+
+#[test]
+fn bounds_elision_requires_the_right_proof_at_the_right_point() {
+    let mut f = indexed();
+    assert!(ir(&f, |_| false).unwrap_err().contains("check #7"));
+    assert!(!ir(&f, |id| id == 7).unwrap().contains("trapz"));
+    f.blocks[0].statements.push(assign(1, num(8)));
+    assert!(
+        ir(&f, |_| true).unwrap().contains("trapz"),
+        "stale proof after write"
+    );
+    f.blocks[0].statements.pop();
+    f.blocks[0].statements.pop();
+    f.blocks[0]
+        .statements
+        .push(chk(9, CheckKind::Bounds, bounded(local(1, Ty::I64), 30)));
+    assert!(
+        ir(&f, |_| true).unwrap().contains("trapz"),
+        "proof of a different extent"
+    );
+    f.blocks[0]
+        .statements
+        .push(chk(9, CheckKind::Assertion, pred(true)));
+    assert!(ir(&f, |_| true).unwrap_err().contains("duplicate"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn real_array_read_write_copy_and_fallback_bounds_trap() {
+    let mut f = indexed();
+    assert_eq!(run_main(&f, |_| true).status.code(), Some(9));
+    let ty = f.locals[0].ty.clone();
+    f.locals.push(decl(ty.clone()));
+    f.blocks[0].statements.extend([
+        assign(2, local(0, ty.clone())),
+        Statement::Assign {
+            place: Place::Index {
+                local: 0,
+                index: num(1),
+            },
+            value: num(15),
+        },
+    ]);
+    assert_eq!(run_main(&f, |_| true).status.code(), Some(15));
+    f.blocks[0].terminator = Terminator::Return(expr(
+        Ty::I64,
+        ExprKind::Index(Box::new(local(2, ty)), Box::new(local(1, Ty::I64))),
+    ));
+    assert_eq!(run_main(&f, |_| true).status.code(), Some(9));
+    f.blocks[0].statements.push(assign(1, num(-1)));
+    assert!(run_main(&f, |_| true).status.code().is_none());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn loops_merge_ssa_values() {
+    let i = local(0, Ty::I64);
+    let mut f = main_return(i.clone());
+    f.locals = vec![decl(Ty::I64)];
+    f.blocks = vec![
+        bb(vec![assign(0, num(0))], Terminator::Goto(1)),
+        bb(
+            vec![],
+            Terminator::Branch {
+                condition: bin(BinOp::Lt, i.clone(), num(5), Ty::Bool),
+                then_block: 2,
+                else_block: 3,
+            },
+        ),
+        bb(
+            vec![assign(0, bin(BinOp::Add, i.clone(), num(1), Ty::I64))],
+            Terminator::Goto(1),
+        ),
+        bb(vec![], Terminator::Return(i)),
+    ];
+    assert_eq!(run_main(&f, |_| false).status.code(), Some(5));
+}
+
+#[test]
+fn rejects_partial_initialization_and_bad_entry() {
+    let mut f = main_return(local(0, Ty::I64));
+    f.locals = vec![decl(Ty::I64)];
+    f.blocks = vec![
+        bb(
+            vec![],
+            Terminator::Branch {
+                condition: pred(false),
+                then_block: 1,
+                else_block: 2,
+            },
+        ),
+        bb(vec![assign(0, num(1))], Terminator::Goto(3)),
+        bb(vec![], Terminator::Goto(3)),
+        bb(vec![], Terminator::Return(local(0, Ty::I64))),
+    ];
+    assert!(ir(&f, |_| true).unwrap_err().contains("initialization"));
+    f.requires = vec![pred(false)];
+    assert!(entry(&Program { functions: vec![f] }).is_err());
+    let mut f = main_return(num(0));
+    f.blocks[0].terminator = Terminator::Goto(50);
+    assert!(ir(&f, |_| true).unwrap_err().contains("CFG"));
+}
+
+#[test]
+fn output_is_not_clobbered_by_a_link_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("saved");
+    fs::write(&out, b"unchanged").unwrap();
+    assert!(link(b"not an object", &out).is_err());
+    assert_eq!(fs::read(out).unwrap(), b"unchanged");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn admitted_program_passes_public_boundary_and_runs() {
+    let program = Program {
+        functions: vec![indexed()],
+    };
+    let report = rable_logic::verify(&program);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("expected proof, got {:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&sealed, &target).expect("emit verified program");
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(&bytes[..7], b"\x7fELF\x02\x01\x01");
+    assert_eq!(&bytes[16..20], &[2, 0, 62, 0]); // ET_EXEC, EM_X86_64
+    let o = Command::new(&target).output().unwrap();
+    assert_eq!(o.status.code(), Some(9));
+    assert!(o.stdout.is_empty() && o.stderr.is_empty());
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn literal_branch_eliminates_only_the_unreachable_obligation() {
+    for (condition, dead) in [
+        ("false", "if false { return a[2]; } return a[1];"),
+        ("true", "if true { return a[1]; } return a[2];"),
+    ] {
+        let source =
+            format!("fn main() -> i64 ensures {{result==42}} {{ let a:[i64;2]=[41,42]; {dead} }}");
+        let syntax = rable_syntax::parse(&source).unwrap();
+        let program = rable_mir::lower(&syntax).unwrap();
+        let report = rable_logic::verify(&program);
+        let admitted = report
+            .verified
+            .unwrap_or_else(|| panic!("{condition}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("main");
+        emit_elf(&admitted, &target).unwrap();
+        assert_eq!(Command::new(&target).status().unwrap().code(), Some(42));
+    }
+}
+
+#[test]
+fn literal_branch_pruning_preserves_proof_identity() {
+    let mut f = main_return(num(0));
+    f.blocks = vec![
+        bb(
+            vec![],
+            Terminator::Branch {
+                condition: pred(true),
+                then_block: 1,
+                else_block: 2,
+            },
+        ),
+        bb(
+            vec![chk(7, CheckKind::Assertion, pred(true))],
+            Terminator::Return(num(0)),
+        ),
+        bb(
+            vec![chk(7, CheckKind::Assertion, pred(false))],
+            Terminator::Return(num(0)),
+        ),
+    ];
+    assert!(ir(&f, |_| true).unwrap_err().contains("duplicate"));
+    f.blocks[2].statements = vec![chk(8, CheckKind::Assertion, pred(false))];
+    assert!(ir(&f, |id| id == 7).is_ok());
+    assert!(ir(&f, |id| id == 8).unwrap_err().contains("check #7"));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_array_literal_index_is_native() {
+    for source in [
+        "fn main() -> i64 ensures {result==42} { return [41,42][1]; }",
+        "fn main() -> i64 ensures {result==42} { let i:u64=1; return [41,42][i]; }",
+        "fn main() -> i64 ensures {result==42} { let mut a:[i64;2]=[41,42]; a[0]=42; return a[0]; }",
+    ] {
+        let syntax = rable_syntax::parse(source).unwrap();
+        let program = rable_mir::lower(&syntax).unwrap();
+        let report = rable_logic::verify(&program);
+        let admitted = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("main");
+        emit_elf(&admitted, &target).unwrap();
+        assert_eq!(Command::new(&target).status().unwrap().code(), Some(42));
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn edge_values_and_lexical_loans_preserve_machine_semantics() {
+    // At opposite ends of the machine-word range, signed and unsigned
+    // values have the same low bits but different ordered comparisons.
+    for source in [
+        "fn main() -> bool ensures {result} { let x:u64=18446744073709551615; return x > 9223372036854775807; }",
+        "fn main() -> bool ensures {result} { let x:i64=-9223372036854775808; return x < 0; }",
+        "fn main() -> bool ensures {result} { let x:u64=18446744073709551615; return x / 9223372036854775808 == 1; }",
+        "fn main() -> bool ensures {result} { let x:i64=-9223372036854775808; return x / 2 == -4611686018427387904; }",
+        "fn main() -> bool ensures {result} { let x:i64=-9223372036854775808; return x % 3 == -2; }",
+        "fn main() -> bool ensures {result} { let a:[bool;2]=[false,true]; return a[1] && !a[0]; }",
+        "fn main() -> bool ensures {result} { let a:[i64;0]=[]; return len(a)==0; }",
+        "fn main() -> bool ensures {result} { let mut x:i64=0; if true { let r=&mut x; *r=1; } return x==1; }",
+    ] {
+        let syntax = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let program = rable_mir::lower(&syntax).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let report = rable_logic::verify(&program);
+        let admitted = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("main");
+        emit_elf(&admitted, &target).unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(
+            Command::new(&target).status().unwrap().code(),
+            Some(1),
+            "{source}"
+        );
+    }
+}

@@ -1,0 +1,70 @@
+# Rable typed MIR
+
+`lower(&rable_syntax::Program)` either returns a typed, explicit-local CFG for
+each function, or returns diagnostics and **no program**. It does not prove a
+function's contracts and its output is not authorization to omit a check.
+
+## Values and control flow
+
+* Values are `i64`, `u64`, `bool`, unit, and fixed-size arrays of values.
+  Arrays have value (copy/snapshot) semantics, not an implicit pointer.
+  There are no implicit numeric casts. An unsuffixed integer literal uses its
+  context, otherwise `i64`. A fixed array's `len` is a `u64`.
+* Local IDs are fresh, including shadowed names, temporaries, and bounded
+  quantifier binders. A let initializer runs before the binding becomes
+  visible. All local reads resolve to a parameter, a binder, or a lexical
+  declaration with an initializer. Branch- and loop-local variables do not
+  leak to the continuation. There are no uninitialized declarations.
+* Blocks have one terminator. Conditionals stitch only live exits to a join.
+  Loop backedges enter the annotated header; a condition may itself introduce
+  blocks for short-circuit evaluation. A loop in a `#[total]` function must
+  declare an integer measure. Lowering does **not** prove the measure.
+* Ordinary subexpressions evaluate left-to-right. `&&` and `||` execute the
+  right operand only when necessary. Array store evaluates the RHS before the
+  target index. Assignments place resulting values into local IDs, not names.
+  This stage is **not SSA**. Downstream passes may translate to SSA.
+
+## Numeric and specification semantics
+
+* Runtime integers never silently wrap. Every add/subtract/multiply and
+  signed negation (except a representable folded negative literal) emits
+  `Check(Overflow, Fits(target, exact expression))`. Every division and
+  remainder emits a check excluding zero divisors and signed `MIN / -1`
+  or `MIN % -1`. Every executable indexed read or write emits a check for
+  `0 <= index && index < length`. Assertions also get a check.
+  Check IDs are unique **per function**, monotonically assigned while lowering.
+* Preconditions, postconditions, invariants, and measures are typed pure
+  expressions, not extra executable instructions. Their integer arithmetic
+  is mathematical. The proof consumer must check definedness before using
+  them, including spec array accesses and quantifier bodies. It must not
+  assume an implicit stronger input domain. Division/remainder in specs are
+  rejected in this language subset rather than leaving partiality implicit.
+* Quantifiers have fresh integer binder IDs and half-open ranges
+  `[lower, upper)`. `result` exists only in postconditions. `old(x)` names an
+  input's entry value, not its most recent assignment; a local shadow of an
+  input cannot be used with `old`.
+* CFG reachability is structural here; this stage may conservatively reject
+  fallthrough even when a particular precondition makes it infeasible.
+
+## Lexical loans, not a general Rust borrow checker
+
+A let initializer may borrow a **whole, already-initialized local**:
+`let r = &x;` or `let r = &mut x;`. The binding is immutable and nonescaping.
+The target local must be mutable for an exclusive loan. Shared loans coexist
+and allow direct reads, but no writes to the original. An exclusive loan bars
+both direct reads and writes. `*r` accesses the target; `*r = v` and
+`(*r)[i] = v` require an exclusive loan. All loans end at the end of their
+lexical scope, not at their last use. Shadowing the loan's name does not release
+it early. No heap, destructors, raw addresses, aliasable value fields, or
+cross-function references exist in this subset.
+
+The checker substitutes the exact original local ID for each admitted
+dereference. This erases the static loan *after* checking its uses; it neither
+allocates a second array nor needs backend pointer tracking. First-class refs,
+ref return/parameters, assignment of a ref value, borrows of array elements
+or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
+`ExprKind::Borrow/Deref` variants are reserved and never emitted by this
+lowerer. Named/unsized types, structs/enums/generics, calls and recursion are
+also unsupported, not ignored.
+
+Run `cargo test -p rable-mir` for parser-to-MIR regression tests.

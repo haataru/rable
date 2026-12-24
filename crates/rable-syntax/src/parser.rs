@@ -1,0 +1,592 @@
+use crate::{
+    lexer::{Kind, Token},
+    *,
+};
+
+type P<T> = Result<T, Diagnostic>;
+const KEYWORDS: &[&str] = &[
+    "fn",
+    "let",
+    "mut",
+    "return",
+    "struct",
+    "enum",
+    "while",
+    "if",
+    "else",
+    "forall",
+    "exists",
+    "in",
+    "requires",
+    "ensures",
+    "decreases",
+    "invariant",
+    "assert",
+    "len",
+    "old",
+    "result",
+    "true",
+    "false",
+    "i64",
+    "u64",
+    "bool",
+];
+// Explicit limits keep recursive descent and the recursively owned AST bounded.
+const MAX_NESTING: usize = 48;
+const MAX_EXPR_TOKENS: usize = 192;
+
+pub(crate) fn program(tokens: &[Token<'_>]) -> P<Program> {
+    let mut p = Parser {
+        tokens,
+        i: 0,
+        depth: 0,
+        expr_start: None,
+    };
+    let mut file = Program::default();
+    while p.peek().kind != Kind::End {
+        let start = p.start();
+        let mut total = false;
+        let mut verified = false;
+        while p.eat("#") {
+            p.need("[")?;
+            let a = p.peek();
+            match a.text {
+                "total" if !total => total = true,
+                "verified" if !verified => verified = true,
+                _ => return Err(p.err("unknown or repeated function attribute")),
+            }
+            p.i += 1;
+            p.need("]")?;
+        }
+        if p.eat("fn") {
+            file.functions.push(p.func(start, total, verified)?);
+        } else if total || verified {
+            return Err(p.err("function attribute must precede fn"));
+        } else if p.eat("struct") {
+            file.structs.push(p.structure(start)?);
+        } else if p.eat("enum") {
+            file.enums.push(p.enumeration(start)?);
+        } else {
+            return Err(p.err("expected fn, struct, or enum declaration"));
+        }
+    }
+    Ok(file)
+}
+
+struct Parser<'s, 't> {
+    tokens: &'t [Token<'s>],
+    i: usize,
+    depth: usize,
+    expr_start: Option<usize>,
+}
+
+impl<'s> Parser<'s, '_> {
+    fn peek(&self) -> Token<'s> {
+        self.tokens[self.i]
+    }
+    fn start(&self) -> usize {
+        self.peek().span.start
+    }
+    fn span(&self, start: usize) -> Span {
+        Span {
+            start,
+            end: self.tokens[self.i - 1].span.end,
+        }
+    }
+    fn err(&self, s: &str) -> Diagnostic {
+        Diagnostic {
+            span: self.peek().span,
+            message: s.into(),
+        }
+    }
+    fn at(&self, s: &str) -> bool {
+        self.peek().text == s
+    }
+    fn eat(&mut self, s: &str) -> bool {
+        if self.at(s) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn need(&mut self, s: &str) -> P<()> {
+        if self.eat(s) {
+            Ok(())
+        } else {
+            Err(self.err(&format!("expected `{s}`")))
+        }
+    }
+    fn ident(&mut self) -> P<String> {
+        let t = self.peek();
+        if t.kind != Kind::Word || KEYWORDS.contains(&t.text) {
+            return Err(self.err("expected an identifier"));
+        }
+        self.i += 1;
+        Ok(t.text.into())
+    }
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> P<T>) -> P<T> {
+        if self.depth >= MAX_NESTING {
+            return Err(self.err("syntax nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+    // Caller consumes opening delimiter; trailing commas are permitted.
+    fn list<T>(&mut self, end: &str, mut element: impl FnMut(&mut Self) -> P<T>) -> P<Vec<T>> {
+        let mut v = vec![];
+        if !self.eat(end) {
+            loop {
+                v.push(element(self)?);
+                if self.eat(end) {
+                    break;
+                }
+                self.need(",")?;
+                if self.eat(end) {
+                    break;
+                }
+            }
+        }
+        Ok(v)
+    }
+    fn generics(&mut self) -> P<Vec<String>> {
+        if !self.eat("<") {
+            return Ok(vec![]);
+        }
+        if self.at(">") {
+            return Err(self.err("empty generic parameter list"));
+        }
+        self.list(">", Self::ident)
+    }
+    fn ty(&mut self) -> P<Type> {
+        self.nested(|p| {
+            if p.eat("&") {
+                return Ok(Type::Ref {
+                    mutable: p.eat("mut"),
+                    inner: Box::new(p.ty()?),
+                });
+            }
+            if p.eat("[") {
+                let inner = Box::new(p.ty()?);
+                if p.eat(";") {
+                    let t = p.peek();
+                    if t.kind != Kind::Int {
+                        return Err(p.err("array length must be a nonnegative integer literal"));
+                    }
+                    let n = t
+                        .text
+                        .parse::<usize>()
+                        .map_err(|_| p.err("array length too large"))?;
+                    p.i += 1;
+                    p.need("]")?;
+                    return Ok(Type::Array(inner, n));
+                }
+                p.need("]")?;
+                return Ok(Type::Slice(inner));
+            }
+            if p.eat("(") {
+                p.need(")")?;
+                return Ok(Type::Unit);
+            }
+            if p.eat("i64") {
+                return Ok(Type::I64);
+            }
+            if p.eat("u64") {
+                return Ok(Type::U64);
+            }
+            if p.eat("bool") {
+                return Ok(Type::Bool);
+            }
+            let mut name = p.ident()?;
+            while p.eat("::") {
+                name.push_str("::");
+                name.push_str(&p.ident()?);
+            }
+            let args = if p.eat("<") {
+                if p.at(">") {
+                    return Err(p.err("empty type argument list"));
+                }
+                p.list(">", Self::ty)?
+            } else {
+                vec![]
+            };
+            Ok(Type::Named(name, args))
+        })
+    }
+    fn param(&mut self, allow_mut: bool) -> P<Param> {
+        let start = self.start();
+        let mutable = allow_mut && self.eat("mut");
+        let name = self.ident()?;
+        self.need(":")?;
+        let ty = self.ty()?;
+        Ok(Param {
+            name,
+            ty,
+            mutable,
+            span: self.span(start),
+        })
+    }
+    fn structure(&mut self, start: usize) -> P<StructDecl> {
+        let name = self.ident()?;
+        let generics = self.generics()?;
+        self.need("{")?;
+        let fields = self.list("}", |p| p.param(false))?;
+        Ok(StructDecl {
+            name,
+            generics,
+            fields,
+            span: self.span(start),
+        })
+    }
+    fn enumeration(&mut self, start: usize) -> P<EnumDecl> {
+        let name = self.ident()?;
+        let generics = self.generics()?;
+        self.need("{")?;
+        let variants = self.list("}", |p| {
+            let v = p.ident()?;
+            let args = if p.eat("(") {
+                p.list(")", Self::ty)?
+            } else {
+                vec![]
+            };
+            Ok((v, args))
+        })?;
+        Ok(EnumDecl {
+            name,
+            generics,
+            variants,
+            span: self.span(start),
+        })
+    }
+    fn func(&mut self, start: usize, total: bool, verified: bool) -> P<Function> {
+        let name = self.ident()?;
+        let generics = self.generics()?;
+        self.need("(")?;
+        let params = self.list(")", |p| p.param(true))?;
+        let ret = if self.eat("->") {
+            self.ty()?
+        } else {
+            Type::Unit
+        };
+        let (mut requires, mut ensures, mut decreases) = (vec![], vec![], None);
+        loop {
+            if self.eat("requires") {
+                requires.push(self.braced_expr()?);
+            } else if self.eat("ensures") {
+                ensures.push(self.braced_expr()?);
+            } else if self.at("decreases") {
+                if decreases.is_some() {
+                    return Err(self.err("repeated decreases clause"));
+                }
+                self.i += 1;
+                decreases = Some(self.braced_expr()?);
+            } else {
+                break;
+            }
+        }
+        let body = self.block()?;
+        Ok(Function {
+            name,
+            generics,
+            params,
+            ret,
+            total,
+            verified,
+            requires,
+            ensures,
+            decreases,
+            body,
+            span: self.span(start),
+        })
+    }
+    fn braced_expr(&mut self) -> P<Expr> {
+        self.need("{")?;
+        let e = self.expr()?;
+        self.need("}")?;
+        Ok(e)
+    }
+    fn block(&mut self) -> P<Vec<Stmt>> {
+        self.nested(|p| {
+            p.need("{")?;
+            let mut v = vec![];
+            while !p.eat("}") {
+                if p.peek().kind == Kind::End {
+                    return Err(p.err("expected `}`"));
+                }
+                v.push(p.stmt()?);
+            }
+            Ok(v)
+        })
+    }
+    fn stmt(&mut self) -> P<Stmt> {
+        self.nested(|p| {
+            let start = p.start();
+            let kind = if p.eat("let") {
+                let mutable = p.eat("mut");
+                let name = p.ident()?;
+                let ty = if p.eat(":") { Some(p.ty()?) } else { None };
+                p.need("=")?;
+                let value = p.expr()?;
+                p.need(";")?;
+                StmtKind::Let {
+                    name,
+                    ty,
+                    mutable,
+                    value,
+                }
+            } else if p.eat("if") {
+                let condition = p.expr()?;
+                let then_body = p.block()?;
+                let else_body = if !p.eat("else") {
+                    vec![]
+                } else if p.at("if") {
+                    vec![p.stmt()?]
+                } else {
+                    p.block()?
+                };
+                StmtKind::If {
+                    condition,
+                    then_body,
+                    else_body,
+                }
+            } else if p.eat("while") {
+                let condition = p.expr()?;
+                let mut invariants = Vec::new();
+                let mut decreases = None;
+                loop {
+                    if p.eat("invariant") {
+                        invariants.push(p.braced_expr()?);
+                    } else if p.at("decreases") {
+                        if decreases.is_some() {
+                            return Err(p.err("repeated decreases clause"));
+                        }
+                        p.i += 1;
+                        decreases = Some(p.braced_expr()?);
+                    } else {
+                        break;
+                    }
+                }
+                let body = p.block()?;
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    decreases,
+                    body,
+                }
+            } else if p.eat("return") {
+                let v = if p.at(";") { None } else { Some(p.expr()?) };
+                p.need(";")?;
+                StmtKind::Return(v)
+            } else if p.eat("assert") {
+                p.need("(")?;
+                let e = p.expr()?;
+                p.need(")")?;
+                p.need(";")?;
+                StmtKind::Assert(e)
+            } else {
+                let target = p.expr()?;
+                let k = if p.eat("=") {
+                    let value = p.expr()?;
+                    StmtKind::Assign { target, value }
+                } else {
+                    StmtKind::Expr(target)
+                };
+                p.need(";")?;
+                k
+            };
+            Ok(Stmt {
+                kind,
+                span: p.span(start),
+            })
+        })
+    }
+    fn expr(&mut self) -> P<Expr> {
+        let saved = self.expr_start;
+        let start = *self.expr_start.get_or_insert(self.i);
+        let e = self.binary(0);
+        // Flat chains otherwise build a recursive AST even without deeply nested source.
+        let result = if self.i.saturating_sub(start) > MAX_EXPR_TOKENS {
+            Err(self.err("expression token limit exceeded"))
+        } else {
+            e
+        };
+        self.expr_start = saved;
+        result
+    }
+    fn consumed_expr_tokens(&self) -> usize {
+        self.i.saturating_sub(self.expr_start.unwrap_or(self.i))
+    }
+
+    /// Check that at least one token remains in the current expression budget.
+    fn budget(&self) -> P<()> {
+        if self.consumed_expr_tokens() >= MAX_EXPR_TOKENS {
+            return Err(self.err("expression token limit exceeded"));
+        }
+        Ok(())
+    }
+
+    /// Postfix operators may consume the last available token, so check the
+    /// inclusive maximum after a complete postfix, not before a new operand.
+    fn check_consumed_budget(&self) -> P<()> {
+        if self.consumed_expr_tokens() > MAX_EXPR_TOKENS {
+            return Err(self.err("expression token limit exceeded"));
+        }
+        Ok(())
+    }
+    fn binary(&mut self, min_prec: u8) -> P<Expr> {
+        self.nested(|p| {
+            p.budget()?;
+            let start = p.start();
+            let mut left = p.prefix()?;
+            while let Some((prec, op)) = infix(p.peek().text) {
+                if prec < min_prec {
+                    break;
+                }
+                p.i += 1;
+                let right = p.binary(prec + 1)?;
+                left = Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    span: p.span(start),
+                };
+            }
+            Ok(left)
+        })
+    }
+    fn prefix(&mut self) -> P<Expr> {
+        let start = self.start();
+        let kind = if self.eat("!") {
+            ExprKind::Unary(UnOp::Not, Box::new(self.nested(Self::prefix)?))
+        } else if self.eat("-") {
+            ExprKind::Unary(UnOp::Neg, Box::new(self.nested(Self::prefix)?))
+        } else if self.eat("*") {
+            ExprKind::Deref(Box::new(self.nested(Self::prefix)?))
+        } else if self.eat("&") {
+            let mutable = self.eat("mut");
+            let expr = Box::new(self.nested(Self::prefix)?);
+            ExprKind::Borrow { mutable, expr }
+        } else {
+            let mut e = self.atom()?;
+            loop {
+                if self.eat("[") {
+                    let sub = self.expr()?;
+                    self.need("]")?;
+                    e = Expr {
+                        kind: ExprKind::Index(Box::new(e), Box::new(sub)),
+                        span: self.span(start),
+                    };
+                } else if self.eat(".") {
+                    self.need("len")?;
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr {
+                        kind: ExprKind::Len(Box::new(e)),
+                        span: self.span(start),
+                    };
+                } else {
+                    break;
+                }
+                self.check_consumed_budget()?;
+            }
+            return Ok(e);
+        };
+        Ok(Expr {
+            kind,
+            span: self.span(start),
+        })
+    }
+    fn atom(&mut self) -> P<Expr> {
+        let t = self.peek();
+        let kind = if self.eat("true") {
+            ExprKind::Bool(true)
+        } else if self.eat("false") {
+            ExprKind::Bool(false)
+        } else if self.eat("result") {
+            ExprKind::Result
+        } else if self.eat("old") {
+            self.need("(")?;
+            let e = self.expr()?;
+            self.need(")")?;
+            ExprKind::Old(Box::new(e))
+        } else if self.eat("len") {
+            self.need("(")?;
+            let e = self.expr()?;
+            self.need(")")?;
+            ExprKind::Len(Box::new(e))
+        } else if t.kind == Kind::Int {
+            let n = t
+                .text
+                .parse::<i128>()
+                .map_err(|_| self.err("integer literal too large"))?;
+            self.i += 1;
+            ExprKind::Int(n)
+        } else if self.eat("(") {
+            let e = self.expr()?;
+            self.need(")")?;
+            e.kind
+        } else if self.eat("[") {
+            ExprKind::Array(self.list("]", Self::expr)?)
+        } else if self.at("forall") || self.at("exists") {
+            self.i += 1;
+            let universal = t.text == "forall";
+            let name = self.ident()?;
+            self.need(":")?;
+            let ty = self.ty()?;
+            self.need("in")?;
+            let lower = Box::new(self.expr()?);
+            self.need("..")?;
+            let upper = Box::new(self.expr()?);
+            let body = Box::new(self.braced_expr()?);
+            ExprKind::Quantifier {
+                universal,
+                name,
+                ty,
+                lower,
+                upper,
+                body,
+            }
+        } else if t.kind == Kind::Word && !KEYWORDS.contains(&t.text) {
+            let mut name = self.ident()?;
+            let mut path = false;
+            while self.eat("::") {
+                path = true;
+                name.push_str("::");
+                name.push_str(&self.ident()?);
+            }
+            if self.eat("(") {
+                ExprKind::Call(name, self.list(")", Self::expr)?)
+            } else if path {
+                return Err(self.err("qualified name requires call arguments"));
+            } else {
+                ExprKind::Var(name)
+            }
+        } else {
+            return Err(self.err("expected an expression"));
+        };
+        Ok(Expr {
+            kind,
+            span: self.span(t.span.start),
+        })
+    }
+}
+
+fn infix(t: &str) -> Option<(u8, BinOp)> {
+    use BinOp::*;
+    Some(match t {
+        "||" => (1, Or),
+        "&&" => (2, And),
+        "==" => (3, Eq),
+        "!=" => (3, Ne),
+        "<" => (4, Lt),
+        "<=" => (4, Le),
+        ">" => (4, Gt),
+        ">=" => (4, Ge),
+        "+" => (5, Add),
+        "-" => (5, Sub),
+        "*" => (6, Mul),
+        "/" => (6, Div),
+        "%" => (6, Rem),
+        _ => return None,
+    })
+}

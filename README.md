@@ -1,5 +1,86 @@
 # Rable
-Experimental clean-room Rust-like language with explicit contracts, typed control-flow MIR, proof admission and a Cranelift Linux x86-64 backend. This is a research prototype, not a production safety guarantee.
+
+Rable is an experimental language for writing small programs whose behavior can be checked against explicit contracts **before** emitting a Linux x86-64 executable. Files use the `.rb` extension; they are not Ruby. A postcondition is a claim to prove, not a way to make the program behave as specified.
+
+```rust
+#[verified]
+fn bounded_next(x: i64) -> i64
+    requires { 0 <= x }
+    requires { x <= 1 }
+    ensures { result <= 1 }
+{
+    return x + 1;
+}
+```
+
+This function is wrong: when `x = 1`, it returns `2`. The compiler must not produce an executable for a module containing this failed proof. Changing the postcondition to `result <= 2` describes what this implementation actually does; returning `x` retains the original upper bound. Those are different fixes, and the compiler cannot decide which behavior you intended.
+
+## Build and try it
+
+Use x86-64 Linux, a Rust toolchain supporting edition 2024, GNU binutils (`as` and `ld`), and the Z3 shared library (`libz3.so.4` or `libz3.so`). The compiler needs Z3 for proof search; a generated static ELF does not. No LLVM installation is needed for Rable code generation.
+
+```sh
+cargo build --locked -p rable-cli
+cargo test --locked --workspace
+target/debug/rable verify examples/answer.rb
+
+mkdir -p out
+target/debug/rable build examples/answer.rb -o out/answer
+./out/answer; echo "$?"                      # 42
+target/debug/rable run examples/answer.rb; echo "$?"   # 42
+target/debug/rable validate examples/answer.rb         # 0 on agreement
+
+target/debug/rable verify examples/negative/off_by_one.rb  # expected failure
+target/debug/rable verify --json examples/negative/off_by_one.rb
+```
+
+* `verify` parses, typechecks and checks the whole module, including functions other than `main`. A solver counterexample and an inconclusive obligation are different outcomes; neither admits code generation.
+* `build` also requires a parameterless `main` with no precondition except literal `true`. A standalone process has no caller to establish any other precondition. Publication is atomic and never replaces an existing output; choose a fresh path for a second build.
+* `run` interprets MIR with a step budget, emits a fresh ELF, executes it with a deadline, and compares the exit status. On agreement it returns the program's exit status, which need not be zero. A `return 300;` is externally observable as exit code 44, not 300.
+* `validate` additionally decodes and executes that same ELF with an independent, partial x86 model. It returns zero only when the full 64-bit exit argument in the model agrees with MIR and the OS-visible exit byte agrees with the real process. An unsupported instruction or exhausted model budget is **inconclusive**, not proof of a mismatch or success.
+
+## Verification diagnostics
+
+```sh
+target/debug/rable verify --json examples/negative/off_by_one.rb
+target/debug/rable verify --emit-vcs out/trace.json examples/binary_search.rb
+```
+
+The JSON report separates the final admission decision, source diagnostics, proof findings and replayed counterexamples. The optional trace exports the exact SMT-LIB queries actually sent to the solver, including their raw satisfiability status. It is reproducibility evidence, not an independently checked proof. See [the report schema and replay instructions](docs/cli.md).
+
+## Examples to inspect
+
+| Program | What the proof checks | Native fixture exit |
+| --- | --- | ---: |
+| [Array and logical slice access](examples/bounded_at.rb) | An arbitrary qualifying index stays in bounds, including the addition of a slice offset. | 7 |
+| [Binary search](examples/binary_search.rb) | For four *arbitrary sorted integers*, including duplicates, the returned index partitions the array into keys below the needle and keys at least equal to it. Quantified loop invariants and a decreasing interval justify the result. | 3 |
+| [Packet field](examples/read_packet.rb) | Two integer fields constrained to octets decode an unsigned big-endian payload length, represented by a nonnegative `i64` in `0..=65535`. | 12 |
+| [Lexical mutable borrow](examples/local_loan.rb) | An exclusive local borrow can update its owner, but a second overlapping loan is rejected. | 7 |
+| [Countdown](examples/countdown.rb) | The loop maintains a nonnegative counter and strictly decreases until zero. | 0 |
+
+Modules can contain both a parameterized function checked for all legal inputs and a closed `main` fixture. Only `main` is emitted; the verifier does not infer a general property from the single fixture.
+
+## Compiler boundaries
+
+| Crate | Responsibility |
+| --- | --- |
+| [rable-syntax](crates/rable-syntax) | Parse declarations, checked expressions, contracts, finite-range quantifiers and loop annotations with source spans. |
+| [rable-mir](crates/rable-mir) | Typecheck and lower the supported subset to basic blocks with typed locals, branches and explicit safety checks. MIR is an explicit-local CFG, not a claim that the input is SSA. |
+| [rable-logic](crates/rable-logic) | Produce solver obligations from MIR, preconditions, postconditions and loop cutpoints. Keep the exact admitted MIR together with the safety checks proved for it. |
+| [rable-codegen](crates/rable-codegen) | Lower the admitted entry function via Cranelift; assemble the fixed Linux process entry stub and link a static ELF. No allocator, C startup or GC in the generated image. |
+| [rable-semantics](crates/rable-semantics) | Execute checked MIR and a bounded subset of decoded x86-64 machine instructions independently of Cranelift. |
+| [rable-cli](crates/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |
+
+The intended prototype subset is finite-width scalar arithmetic, fixed arrays and structured control flow. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
+
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
+
+## What is trusted?
+
+The claim “verified” is relative to the written contract, its translation to logic, the solver, and the implemented semantics. A wrong or incomplete specification can pass. The verifier's private admission type prevents accidental unchecked entry to codegen; it is not an independently checkable proof certificate. Lowering, the verifier, Z3, Cranelift, the linker, the models and the host each have their own possible bugs.
+
+Comparing native Linux, the MIR interpreter and the decoder-driven x86 model for a particular input is an executable **translation check**, not a universal proof that every compiled instruction sequence preserves behavior. The model can compare the full exit argument; a parent observing a real Linux child sees only the low eight bits. The model is not a full Linux kernel or x86 specification; this prototype is not a sandbox or production safety certification.
 
 ## Inspiration / Acknowledgments
-The architectural concept of contracts, verifiable MIR and a formal model of x86-64 is inspired by [anthropics/rattle](https://github.com/anthropics/rattle). Rable is independently designed and implemented. AnTT-inspired refinement/contract reasoning is a research direction, not a claim of equivalence or reuse of Rattle's implementation.
+
+The architectural concept of contracts, verifiable MIR and a formal model of x86-64 is inspired by [**anthropics/rattle**](https://github.com/anthropics/rattle) and its AnTT verification approach. Rable's language, semantics and implementation were developed independently in a clean room. Rable does not claim to implement AnTT, reproduce Rattle, or inherit any of its proofs.

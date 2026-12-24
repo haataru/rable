@@ -1,0 +1,40 @@
+# Verification report format, version 1
+
+Use `rable verify --json source.rb` (or `rable verify source.rb --json`) to receive one JSON object on stdout. Source-read, parse, type-check and verification failures are represented structurally; the program returns 1 for any non-admitted module, 0 for an admitted module, and 2 for an invalid invocation. The latter is a CLI usage error, not a verification report.
+
+The schema is:
+
+- `schema_version`: currently integer 1.
+- `file`: path as provided to the CLI, rendered as UTF-8 (non-UTF-8 path bytes are replaced).
+- `status`: `verified`, `refuted`, `unknown`, or `error`. `error` indicates a failed front-end stage; `refuted` takes precedence over `unknown` when both kinds of proof findings exist.
+- `admitted`: true only if the verifier returned a witness and all reported findings are proved.
+- `diagnostics`: front-end errors, each containing `stage`, `message`, and `location`. A location is null for errors without source coordinates; otherwise it contains half-open UTF-8 byte offsets `start_byte/end_byte` and 1-based `line/column` measured in Unicode scalar values.
+- `findings`: proof findings in verifier report order, with 1-based integer `id`, `function`, `obligation`, `status` (`proved`, `refuted`, or `unknown`) and `counterexample`. A counterexample is an array of name/value string pairs, preserving exact integers rather than losing precision in JSON floating-point consumers.
+
+A report ID identifies a finding within one invocation, not a permanent source ID or proof hash. A successful function-wide summary is not a count of the underlying verification conditions. Findings use the verifier's own location information (e.g. MIR block/check IDs); no invented source span is attached. An empty counterexample does not imply correctness. Unknown findings, including insufficient inductive invariants, are not proof that a concrete input violates a specification. See the logic crate's proof documentation for the distinction between solver countermodels and replayed inputs.
+
+## Replaying solver queries
+
+When investigating a verification decision, collect the *actual* SMT-LIB strings supplied to the solver:
+
+```sh
+rable verify examples/negative/off_by_one.rb --json --emit-vcs /tmp/off_by_one-vcs.json
+```
+
+This command exits 1 because the example is refuted, but it still writes the trace artifact. Pick a fresh output path; the CLI never overwrites an existing file. If writing the requested artifact fails, the command exits nonzero and explains the publication error on stderr even when verification itself succeeded.
+
+The trace file is a versioned JSON object containing:
+
+- `schema_version`: integer 1.
+- `verification`: the same object as the ordinary JSON verification report.
+- `trace_complete`: false if the trace collection budget was exhausted; in that case verification reports an unknown finding. True means all attempted solver interactions were captured, **not** that all possible obligations were explored. Front-end errors have zero interactions.
+- `queries`: records in solver-call order, with zero-based IDs, function names, obligation labels (`prove:` for negated proof goals, `feasible:` for path/requires satisfiability), raw `solver_outcome` (`sat`, `unsat`, `unknown`), optional `detail`, and the exact `smtlib` string. The latter includes any model projection command actually sent.
+
+Extract a query as ordinary SMT-LIB using an optional external utility (Python is not required by Rable):
+
+```sh
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["queries"][int(sys.argv[2])]["smtlib"], end="")' /tmp/off_by_one-vcs.json 0 > /tmp/query.smt2
+z3 /tmp/query.smt2
+```
+
+The optional standalone `z3` executable is needed only for this replay; regular Rable verification uses the shared library. Inspect the query's label before interpreting its result: feasible SAT can be expected, and SAT for a negated goal is not necessarily a reachable counterexample. Goal simplifications may produce no solver calls at all. The trace is opt-in and limited to 64 MiB/8192 records. Timeouts, solver versions and model choice can change results or counterexamples; IDs refer to one run, not stable source locations. This is diagnostic evidence for reproducing the current verifier's queries, **not** a proof certificate, a complete dump of all mathematical obligations, or an alternate route into code generation.

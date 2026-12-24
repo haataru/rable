@@ -1,0 +1,318 @@
+use rable_syntax::*;
+
+fn ret(e: &str) -> Expr {
+    let source = format!("fn test() -> i64 {{ return {e}; }}");
+    let mut p = parse(&source)
+        .expect("expression should parse")
+        .functions
+        .remove(0);
+    match p.body.remove(0).kind {
+        StmtKind::Return(Some(e)) => e,
+        v => panic!("not return: {v:?}"),
+    }
+}
+
+#[test]
+fn syntax_trees_cover_declarations_and_annotations() {
+    let s = r#"/* 🌱 */ struct Pair<L,R> {left: L, right: R,}
+enum Maybe<T> { None, Some(T), Pair(T, T), }
+#[verified] #[total]
+fn search<T>(mut pos: i64, data: &[T]) -> bool
+requires { pos >= 0 } requires { pos <= data.len() }
+ensures { result || exists i: i64 in old(pos)..data.len() { i == pos } }
+decreases { data.len() - pos }
+{
+    while pos < len(data) invariant { pos >= 0 } decreases { len(data) - pos } {
+        if pos == 2 { return true; } else if pos > 2 { return false; }
+        pos = pos + 1;
+    }
+    assert(pos == data.len());
+    return false;
+}"#;
+    let p = parse(s).unwrap();
+    let pair = &p.structs[0];
+    assert_eq!(pair.generics, ["L", "R"]);
+    assert_eq!(pair.fields[0].ty, Type::Named("L".into(), vec![]));
+    assert!(s[pair.span.start..pair.span.end].starts_with("struct"));
+    assert_eq!(p.enums[0].variants[2].1.len(), 2);
+    let f = &p.functions[0];
+    assert!(f.total && f.verified);
+    assert_eq!(f.requires.len(), 2);
+    assert!(f.decreases.is_some());
+    assert!(f.params[0].mutable);
+    assert_eq!(
+        f.params[1].ty,
+        Type::Ref {
+            mutable: false,
+            inner: Box::new(Type::Slice(Box::new(Type::Named("T".into(), vec![]))))
+        }
+    );
+    assert_eq!(f.ensures.len(), 1);
+    let ExprKind::Binary(BinOp::Or, _, q) = &f.ensures[0].kind else {
+        panic!()
+    };
+    assert!(matches!(
+        q.kind,
+        ExprKind::Quantifier {
+            universal: false,
+            ..
+        }
+    ));
+    assert!(
+        matches!(f.body[0].kind, StmtKind::While { ref invariants, decreases:Some(_), .. } if invariants.len()==1)
+    );
+}
+
+#[test]
+fn precedence_and_associativity() {
+    let e = ret("a - b - c * -d");
+    let ExprKind::Binary(BinOp::Sub, l, r) = e.kind else {
+        panic!()
+    };
+    assert!(matches!(l.kind, ExprKind::Binary(BinOp::Sub, ..)));
+    let ExprKind::Binary(BinOp::Mul, _, d) = r.kind else {
+        panic!()
+    };
+    assert!(matches!(d.kind, ExprKind::Unary(UnOp::Neg, _)));
+    let e = ret("a || b && c == d < e");
+    let ExprKind::Binary(BinOp::Or, _, r) = e.kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::And, _, r) = r.kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Eq, _, r) = r.kind else {
+        panic!()
+    };
+    assert!(matches!(r.kind, ExprKind::Binary(BinOp::Lt, _, _)));
+}
+
+#[test]
+fn arrays_borrows_quantifiers_and_qualified_calls() {
+    let s = "fn f(x: Outer<Inner<u64>>, y: &mut [i64; 4]) { let mut buf: [i64; 2] = [1,2,]; let ap = &mut buf[0]; *ap = Vec::at(y, 1); assert(forall i: i64 in 0..2 { buf[i] >= 0 }); return; }";
+    let p = parse(s).unwrap();
+    let f = &p.functions[0];
+    assert_eq!(f.ret, Type::Unit);
+    let StmtKind::Let {
+        mutable: true,
+        ty: Some(Type::Array(_, 2)),
+        value,
+        ..
+    } = &f.body[0].kind
+    else {
+        panic!()
+    };
+    assert!(matches!(value.kind, ExprKind::Array(ref a) if a.len()==2));
+    let StmtKind::Let { value, .. } = &f.body[1].kind else {
+        panic!()
+    };
+    assert!(matches!(value.kind, ExprKind::Borrow { mutable: true, .. }));
+    let StmtKind::Assign { target, value } = &f.body[2].kind else {
+        panic!()
+    };
+    assert!(matches!(target.kind, ExprKind::Deref(_)));
+    assert!(matches!(value.kind,ExprKind::Call(ref n,_) if n=="Vec::at"));
+    let StmtKind::Assert(q) = &f.body[3].kind else {
+        panic!()
+    };
+    assert!(matches!(
+        q.kind,
+        ExprKind::Quantifier {
+            universal: true,
+            ..
+        }
+    ));
+    assert!(matches!(f.body[4].kind, StmtKind::Return(None)));
+}
+
+#[test]
+fn byte_spans_include_delimiters_not_following_comments() {
+    let s = "// я\nfn f() -> i64 { return (12 /* ok */ + 5); }";
+    let p = parse(s).unwrap();
+    let f = &p.functions[0];
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    assert_eq!(&s[f.span.start..f.span.end], &s[6..]);
+    assert_eq!(&s[e.span.start..e.span.end], "(12 /* ok */ + 5)");
+    let ExprKind::Binary(_, a, b) = &e.kind else {
+        panic!()
+    };
+    assert_eq!(&s[a.span.start..a.span.end], "12");
+    assert_eq!(&s[b.span.start..b.span.end], "5");
+}
+
+#[test]
+fn malformed_sources_are_deterministic_and_dont_lose_tokens() {
+    for s in [
+        "#[mystery] fn f() {}",
+        "#[total] #[total] fn f() {}",
+        "#[verified] struct X {}",
+        "fn f() { return 1 }",
+        "fn f() { assert(); }",
+        "fn f(x:[u64;-1]) {}",
+        "fn f() { while true decreases { 2 } decreases { 2 } {} }",
+        "enum E { X(u64 bool) }",
+        "fn f() { return 340282366920938463463374607431768211456; }",
+        "fn f() { let x = true; λ }",
+        "fn f() { return true; } trailing",
+        "fn f() { return 1..=4; }",
+        "fn f() { let a = 1foo; }",
+        "fn f() { a.foo(); }",
+        "fn f() { let x = ; }",
+        "fn f() {} /* not closed",
+        "fn if() {}",
+        "fn f<T,>() { return forall i in 0..1 { true }; }",
+    ] {
+        let d = parse(s).expect_err(s);
+        assert_eq!(d, parse(s).unwrap_err());
+        let span = d[0].span;
+        assert!(span.start <= span.end && s.get(span.start..span.end).is_some());
+    }
+    let s = "fn f() { λ }";
+    let d = parse(s).unwrap_err();
+    assert_eq!(&s[d[0].span.start..d[0].span.end], "λ");
+    let s = "fn f() {";
+    let d = parse(s).unwrap_err();
+    assert_eq!(
+        d[0].span,
+        Span {
+            start: s.len(),
+            end: s.len()
+        }
+    );
+}
+
+#[test]
+fn limit_diagnostics_handle_deep_and_long_expressions() {
+    for e in [
+        format!("{}1{}", "(".repeat(200), ")".repeat(200)),
+        "a+".repeat(2000) + "a",
+        "foo.len()".to_owned() + &".len()".repeat(1000),
+    ] {
+        assert!(
+            parse(&format!("fn f() {{return {e};}}")).unwrap_err()[0]
+                .message
+                .contains("limit")
+        );
+    }
+}
+
+#[test]
+fn ordinal_compact_inputs_terminate_and_keep_utf8_spans() {
+    // Deterministic corpus, including valid declarations followed by malformed syntax.
+    let alphabet = [
+        "0", "fn", "x", "{", "}", "-", "/", "[", "]", "(", ")", "λ", "&", "..", ";", " ", "/*",
+        "*/", "\n", "!=", "#", "=", "\u{0}",
+    ];
+    let mut state = 0xa897dcf1u32;
+    for width in 0..512 {
+        let mut s = if width % 2 == 0 {
+            "fn f() { return ".to_owned()
+        } else {
+            String::new()
+        };
+        for _ in 0..width % 35 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            s.push_str(alphabet[state as usize % alphabet.len()]);
+        }
+        if let Err(d) = parse(&s) {
+            let span = d[0].span;
+            assert!(s.get(span.start..span.end).is_some());
+        }
+    }
+}
+
+#[test]
+fn syntax_budget_counts_a_final_postfix_delimiter() {
+    // One identifier, 47 occurrences of four-token .len(), and one
+    // three-token [0]. Exactly 192 tokens should parse. The type checker
+    // independently rejects the nonsensical indexing.
+    let expression = "a".to_owned() + &".len()".repeat(47) + "[0]";
+    assert!(matches!(ret(&expression).kind, ExprKind::Index(_, _)));
+    let too_long = format!("fn f() {{return {expression}[0];}}");
+    assert!(parse(&too_long).unwrap_err()[0].message.contains("limit"));
+}
+
+#[test]
+fn mir_facing_ast_preserves_control_flow_and_contract_syntax() {
+    let source = r#"
+#[verified] #[total]
+fn search(mut lo: i64, data: [i64; 4]) -> i64
+  requires { 0 <= lo && lo <= len(data) }
+  ensures { old(lo) <= result && result <= data.len() }
+  ensures { forall j: i64 in old(lo)..result { data[j] < 6 } }
+{
+    while lo < data.len() && data[lo] < 6
+      invariant { 0 <= lo && lo <= data.len() }
+      invariant { old(lo) <= lo }
+      decreases { data.len() - lo }
+    {
+        lo = lo + 1;
+    }
+    return lo;
+}
+"#;
+    let program = parse(source).unwrap();
+    let f = &program.functions[0];
+    assert!(f.total && f.verified);
+    assert_eq!(f.params[1].ty, Type::Array(Box::new(Type::I64), 4));
+    let ExprKind::Quantifier {
+        universal: true,
+        lower,
+        upper,
+        ..
+    } = &f.ensures[1].kind
+    else {
+        panic!()
+    };
+    assert!(matches!(lower.kind, ExprKind::Old(_)));
+    assert!(matches!(upper.kind, ExprKind::Result));
+    let StmtKind::While {
+        condition,
+        invariants,
+        decreases,
+        body,
+    } = &f.body[0].kind
+    else {
+        panic!()
+    };
+    assert!(matches!(condition.kind, ExprKind::Binary(BinOp::And, _, _)));
+    assert_eq!(invariants.len(), 2);
+    assert!(matches!(
+        decreases.as_ref().unwrap().kind,
+        ExprKind::Binary(BinOp::Sub, _, _)
+    ));
+    assert!(matches!(body[0].kind, StmtKind::Assign { .. }));
+    // Contract validity is deliberately deferred: old() in the loop
+    // invariant is structurally representable but rejected by this MIR.
+}
+
+#[test]
+fn exact_error_spans_on_malformed_contracts() {
+    for (source, offending, message) in [
+        (
+            "#[unknown] fn f() {}",
+            "unknown",
+            "unknown or repeated function attribute",
+        ),
+        ("fn f() ensures { true false } {}", "false", "expected `}`"),
+        (
+            "fn f() decreases { 4 } decreases { 2 } {}",
+            "decreases",
+            "repeated decreases clause",
+        ),
+        (
+            "fn f() { let x = 340282366920938463463374607431768211456; }",
+            "340282366920938463463374607431768211456",
+            "integer literal too large",
+        ),
+    ] {
+        let diagnostic = &parse(source).unwrap_err()[0];
+        assert_eq!(
+            &source[diagnostic.span.start..diagnostic.span.end],
+            offending
+        );
+        assert_eq!(diagnostic.message, message);
+    }
+}

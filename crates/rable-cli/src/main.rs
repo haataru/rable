@@ -1,1 +1,334 @@
-fn main() { eprintln!("rable: workspace scaffold; CLI not implemented"); std::process::exit(1); }
+//! Driver for the checked compiler pipeline. Only a proof-admitted module can
+//! reach native code generation; "unknown" is not a request to run unchecked.
+mod report_json;
+use rable_logic::{Verdict, VerifiedProgram};
+use rable_semantics::{Outcome, Value};
+use std::env;
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Write as IoWrite;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+const HELP: &str = "\
+Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
+       rable build FILE.rb [-o OUTPUT]
+       rable run FILE.rb
+       rable validate FILE.rb
+
+verify  Parse, typecheck and verify every function. Unknown proofs fail.
+build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
+        Never overwrites an existing output.
+run     Compare MIR and native process exit values for main() on Linux x86-64.
+        On agreement, return the program's exit status (low eight bits).
+validate  Require the decoded ELF model, MIR and actual ELF to agree for this run.
+          Unsupported instructions are inconclusive, never a successful validation.
+";
+const MIR_FUEL: u64 = 1_000_000;
+const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum Action {
+    Verify { json: bool, vcs: Option<PathBuf> },
+    Build(PathBuf),
+    Run,
+    Validate,
+}
+struct Invocation {
+    action: Action,
+    input: PathBuf,
+}
+
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocation>, String> {
+    let Some(cmd) = args.next() else {
+        return Err(HELP.into());
+    };
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        return if args.next().is_none() {
+            Ok(None)
+        } else {
+            Err(HELP.into())
+        };
+    }
+    if cmd == "verify" {
+        let mut input = None;
+        let mut json = false;
+        let mut vcs = None;
+        while let Some(arg) = args.next() {
+            if arg == "--json" && !json {
+                json = true;
+            } else if arg == "--emit-vcs" && vcs.is_none() {
+                vcs = Some(PathBuf::from(
+                    args.next().ok_or("missing output after --emit-vcs")?,
+                ));
+            } else if arg.to_string_lossy().starts_with('-') || input.is_some() {
+                return Err(HELP.into());
+            } else {
+                input = Some(PathBuf::from(arg));
+            }
+        }
+        let input = input.ok_or(HELP)?;
+        return Ok(Some(Invocation {
+            action: Action::Verify { json, vcs },
+            input,
+        }));
+    }
+    let input = PathBuf::from(args.next().ok_or(HELP)?);
+    let action = if cmd == "run" {
+        Action::Run
+    } else if cmd == "validate" {
+        Action::Validate
+    } else if cmd == "build" {
+        let out = match args.next() {
+            None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
+            None => return Err("specify -o OUTPUT for an input without the .rb extension".into()),
+            Some(s) if s == "-o" => PathBuf::from(args.next().ok_or("missing output after -o")?),
+            _ => return Err(HELP.into()),
+        };
+        Action::Build(out)
+    } else {
+        return Err(HELP.into());
+    };
+    if args.next().is_some() {
+        return Err(HELP.into());
+    }
+    Ok(Some(Invocation { action, input }))
+}
+
+fn load_mir(path: &Path) -> Result<rable_mir::Program, report_json::FrontEndFailure> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| report_json::FrontEndFailure::message("source", e.to_string()))?;
+    let ast = rable_syntax::parse(&source)
+        .map_err(|e| report_json::FrontEndFailure::diagnostics("syntax", &source, e))?;
+    rable_mir::lower(&ast).map_err(|e| report_json::FrontEndFailure::diagnostics("MIR", &source, e))
+}
+
+fn checked(path: &Path) -> Result<VerifiedProgram, String> {
+    let mir = load_mir(path).map_err(|e| e.human(path))?;
+    let report = rable_logic::verify(&mir);
+    checked_report(path, report)
+}
+
+fn checked_report(path: &Path, report: rable_logic::Report) -> Result<VerifiedProgram, String> {
+    let mut failures = String::new();
+    for f in &report.findings {
+        let label = match f.verdict {
+            Verdict::Proved => continue,
+            Verdict::Refuted => "refuted",
+            Verdict::Unknown => "unknown",
+        };
+        let _ = writeln!(
+            failures,
+            "{}: {label}: {}: {}",
+            path.display(),
+            f.function,
+            f.obligation
+        );
+        if !f.counterexample.is_empty() {
+            let args = f
+                .counterexample
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(failures, "  counterexample: {args}");
+        }
+    }
+    if !failures.is_empty() {
+        return Err(failures.trim_end().into());
+    }
+    report
+        .verified
+        .ok_or_else(|| "verification produced no admission witness".into())
+}
+
+// A standalone ELF has no caller to establish the main function's entry contract.
+fn check_entry(p: &VerifiedProgram) -> Result<(), String> {
+    let f = p
+        .program()
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .ok_or("native entry requires fn main()")?;
+    if !f.params.is_empty() {
+        return Err("native main must have no parameters".into());
+    }
+    if !matches!(
+        f.ret,
+        rable_mir::Ty::I64 | rable_mir::Ty::U64 | rable_mir::Ty::Bool | rable_mir::Ty::Unit
+    ) {
+        return Err("native main must return i64, u64, bool, or ()".into());
+    }
+    if !f
+        .requires
+        .iter()
+        .all(|e| matches!(e.kind, rable_mir::ExprKind::Bool(true)))
+    {
+        return Err("native main has no caller: omit requires or use literal true".into());
+    }
+    Ok(())
+}
+
+fn build(p: &VerifiedProgram, output: &Path) -> Result<(), String> {
+    check_entry(p)?;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = tempfile::tempdir_in(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let elf = temp.path().join("program");
+    rable_codegen::emit_elf(p, &elf).map_err(|e| format!("codegen: {e}"))?;
+    // Same filesystem, atomic no-clobber publication, including existing symlinks.
+    fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
+}
+
+fn run(p: &VerifiedProgram, validate: bool) -> Result<u8, String> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("native run needs Linux x86-64 (including x86-64 WSL2)".into());
+    }
+    check_entry(p)?;
+    let mir = rable_semantics::execute(p.program(), "main", &[], MIR_FUEL);
+    match &mir {
+        Outcome::Returned(Value::Array(_)) => {
+            return Err("array-valued main has no process exit representation".into());
+        }
+        Outcome::Returned(_) => {}
+        Outcome::Trapped(e) => return Err(format!("MIR trapped: {e}")),
+        Outcome::StepLimit => {
+            return Err(format!(
+                "MIR exhausted {MIR_FUEL} steps; native program not run"
+            ));
+        }
+    }
+    let tmp = tempfile::tempdir().map_err(|e| format!("temporary directory: {e}"))?;
+    let exe = tmp.path().join("program");
+    rable_codegen::emit_elf(p, &exe).map_err(|e| format!("codegen: {e}"))?;
+    if validate {
+        let bytes = fs::read(&exe).map_err(|e| format!("reading freshly emitted ELF: {e}"))?;
+        let observed = rable_semantics::model_linux_elf(&bytes, 1_000_000)
+            .map_err(|e| format!("ELF model inconclusive: {e}"))?;
+        rable_semantics::compare_model_return(&mir, &observed)
+            .map_err(|e| format!("decoded ELF model: {e}"))?;
+        eprintln!(
+            "MIR and decoded ELF model agree on full return (exit {}, {} instructions)",
+            observed.exit, observed.instructions
+        );
+    }
+    let mut child = Command::new(&exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run generated ELF: {e}"))?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("waiting for ELF: {e}"))?
+        {
+            let code = status
+                .code()
+                .ok_or_else(|| format!("native ELF terminated without an exit code ({status})"))?;
+            rable_semantics::compare_linux_exit(&mir, code)?;
+            eprintln!("MIR and native exit agree: {code}");
+            return if validate {
+                Ok(0)
+            } else {
+                u8::try_from(code).map_err(|_| format!("invalid exit code {code}"))
+            };
+        }
+        if start.elapsed() >= NATIVE_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("native execution exceeded 5 seconds; no equivalence verdict".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn write_artifact(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|e| format!("creating report: {e}"))?;
+    tmp.write_all(content.as_bytes())
+        .map_err(|e| format!("writing report: {e}"))?;
+    tmp.persist_noclobber(path)
+        .map_err(|e| format!("cannot publish {}: {}", path.display(), e.error))?;
+    Ok(())
+}
+
+fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
+    let mut trace = vec![];
+    let result = load_mir(path).map(|p| {
+        if vcs.is_some() {
+            let (r, t) = rable_logic::verify_with_trace(&p);
+            trace = t;
+            r
+        } else {
+            rable_logic::verify(&p)
+        }
+    });
+    let export = if let Some(output) = vcs {
+        write_artifact(output, &report_json::trace_document(path, &result, &trace))
+    } else {
+        Ok(())
+    };
+    if json {
+        println!("{}", report_json::document(path, &result));
+        export?;
+        return Ok(if result.as_ref().is_ok_and(report_json::admitted) {
+            0
+        } else {
+            1
+        });
+    }
+    export?;
+    let p = checked_report(path, result.map_err(|e| e.human(path))?)?;
+    println!(
+        "verified {}: {} function(s)",
+        path.display(),
+        p.program().functions.len()
+    );
+    Ok(0)
+}
+
+fn dispatch(i: Invocation) -> Result<u8, String> {
+    if let Action::Verify { json, vcs } = i.action {
+        return verify(&i.input, json, vcs.as_deref());
+    }
+    let p = checked(&i.input)?;
+    match i.action {
+        Action::Verify { .. } => unreachable!(),
+        Action::Build(out) => {
+            build(&p, &out)?;
+            println!("built {}", out.display());
+            Ok(0)
+        }
+        Action::Run => run(&p, false),
+        Action::Validate => run(&p, true),
+    }
+}
+fn main() -> ExitCode {
+    let invocation = match parse_args(env::args_os().skip(1)) {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            print!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match dispatch(invocation) {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("rable: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

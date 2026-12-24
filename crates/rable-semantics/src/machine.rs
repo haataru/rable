@@ -1,0 +1,382 @@
+use crate::Value;
+use num_bigint::BigInt;
+use num_traits::{ToPrimitive, Zero};
+use rable_mir::{
+    BinOp as B, CheckKind, Expr, ExprKind as E, Function, Place, Statement, Terminator, Ty, UnOp,
+};
+
+#[derive(Debug)]
+pub(crate) enum Stop {
+    Limit,
+    Trap(String),
+}
+type Result<T> = std::result::Result<T, Stop>;
+fn trap<T>(reason: &str) -> Result<T> {
+    Err(Stop::Trap(reason.into()))
+}
+
+/// Number operations in Spec mode act in Z, *including intermediates*. An
+/// expression's MIR annotation still constrains its sort, not its magnitude.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Data {
+    Int(BigInt),
+    Bool(bool),
+    Unit,
+    Array(Vec<Data>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Spec,
+    Machine,
+}
+
+fn numeric(ty: &Ty) -> bool {
+    matches!(ty, Ty::I64 | Ty::U64)
+}
+fn fits(n: &BigInt, ty: &Ty) -> bool {
+    match ty {
+        Ty::I64 => n.to_i64().is_some(),
+        Ty::U64 => n.to_u64().is_some(),
+        _ => false,
+    }
+}
+fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
+    match (d, ty) {
+        (Data::Int(n), t) if numeric(t) => mode == Mode::Spec || fits(n, t),
+        (Data::Bool(_), Ty::Bool) | (Data::Unit, Ty::Unit) => true,
+        (Data::Array(v), Ty::Array(t, n)) => {
+            v.len() == *n && v.iter().all(|i| check_sort(i, t, mode))
+        }
+        _ => false,
+    }
+}
+impl Data {
+    fn int(self) -> Result<BigInt> {
+        match self {
+            Self::Int(n) => Ok(n),
+            _ => trap("integer required"),
+        }
+    }
+    fn boolean(self) -> Result<bool> {
+        match self {
+            Self::Bool(b) => Ok(b),
+            _ => trap("boolean required"),
+        }
+    }
+    fn index(self) -> Result<usize> {
+        self.int()?
+            .to_usize()
+            .ok_or_else(|| Stop::Trap("index out of range".into()))
+    }
+    fn import(v: &Value, ty: &Ty) -> Result<Self> {
+        Ok(match (v, ty) {
+            (Value::I64(x), Ty::I64) => Self::Int((*x).into()),
+            (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
+            (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
+            (Value::Unit, Ty::Unit) => Self::Unit,
+            (Value::Array(a), Ty::Array(t, n)) if a.len() == *n => Self::Array(
+                a.iter()
+                    .map(|x| Self::import(x, t))
+                    .collect::<Result<_>>()?,
+            ),
+            _ => return trap("argument type mismatch"),
+        })
+    }
+    fn export(self, ty: &Ty) -> Result<Value> {
+        Ok(match (self, ty) {
+            (Self::Int(n), Ty::I64) => Value::I64(
+                n.to_i64()
+                    .ok_or_else(|| Stop::Trap("i64 out of range".into()))?,
+            ),
+            (Self::Int(n), Ty::U64) => Value::U64(
+                n.to_u64()
+                    .ok_or_else(|| Stop::Trap("u64 out of range".into()))?,
+            ),
+            (Self::Bool(b), Ty::Bool) => Value::Bool(b),
+            (Self::Unit, Ty::Unit) => Value::Unit,
+            (Self::Array(a), Ty::Array(t, n)) if a.len() == *n => {
+                Value::Array(a.into_iter().map(|x| x.export(t)).collect::<Result<_>>()?)
+            }
+            _ => return trap("result type mismatch"),
+        })
+    }
+}
+
+struct Frame<'a> {
+    f: &'a Function,
+    slots: Vec<Option<Data>>,
+    entry: Vec<Option<Data>>,
+    result: Option<Data>,
+    fuel: u64,
+}
+impl Frame<'_> {
+    fn tick(&mut self) -> Result<()> {
+        self.fuel = self.fuel.checked_sub(1).ok_or(Stop::Limit)?;
+        Ok(())
+    }
+    fn local_ty(&self, id: usize) -> Result<&Ty> {
+        self.f
+            .locals
+            .get(id)
+            .map(|l| &l.ty)
+            .ok_or_else(|| Stop::Trap("unknown local".into()))
+    }
+    fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
+        self.tick()?;
+        let data = match &e.kind {
+            E::Int(i) => Data::Int((*i).into()),
+            E::Bool(b) => Data::Bool(*b),
+            E::Unit => Data::Unit,
+            E::Local(i) | E::Old(i) => {
+                if self.local_ty(*i)? != &e.ty {
+                    return trap("local type mismatch");
+                }
+                let s = match &e.kind {
+                    E::Old(_) if mode == Mode::Spec => &self.entry,
+                    E::Old(_) => return trap("old only allowed in specification"),
+                    _ => &self.slots,
+                };
+                s.get(*i)
+                    .and_then(Option::as_ref)
+                    .cloned()
+                    .ok_or_else(|| Stop::Trap("uninitialized local".into()))?
+            }
+            E::Result if mode == Mode::Spec && e.ty == self.f.ret => self
+                .result
+                .clone()
+                .ok_or_else(|| Stop::Trap("result unavailable".into()))?,
+            E::Result => return trap("invalid result expression"),
+            E::Array(xs) => Data::Array(
+                xs.iter()
+                    .map(|x| self.eval(x, mode))
+                    .collect::<Result<_>>()?,
+            ),
+            E::Len(a) => match self.eval(a, mode)? {
+                Data::Array(xs) => Data::Int(xs.len().into()),
+                _ => return trap("length of non-array"),
+            },
+            E::Index(a, i) => {
+                let v = self.eval(a, mode)?;
+                let i = self.eval(i, mode)?.index()?;
+                match v {
+                    Data::Array(xs) => xs
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| Stop::Trap("index out of bounds".into()))?,
+                    _ => return trap("index of non-array"),
+                }
+            }
+            E::Borrow { .. } | E::Deref(_) => return trap("reference semantics unsupported"),
+            E::Fits { ty, value } => {
+                if !numeric(ty) || mode != Mode::Spec {
+                    return trap("invalid Fits expression");
+                }
+                Data::Bool(fits(&self.eval(value, Mode::Spec)?.int()?, ty))
+            }
+            E::Unary(op, x) => {
+                let d = self.eval(x, mode)?;
+                match op {
+                    UnOp::Neg => Data::Int(-d.int()?),
+                    UnOp::Not => Data::Bool(!d.boolean()?),
+                }
+            }
+            E::Binary(op, x, y) => {
+                let left = self.eval(x, mode)?;
+                match op {
+                    B::And => Data::Bool(left.boolean()? && self.eval(y, mode)?.boolean()?),
+                    B::Or => Data::Bool(left.boolean()? || self.eval(y, mode)?.boolean()?),
+                    B::Eq | B::Ne => {
+                        if x.ty != y.ty {
+                            return trap("equality type mismatch");
+                        }
+                        let eq = left == self.eval(y, mode)?;
+                        Data::Bool(if *op == B::Eq { eq } else { !eq })
+                    }
+                    _ => {
+                        if x.ty != y.ty || !numeric(&x.ty) {
+                            return trap("integer operand type mismatch");
+                        }
+                        let a = left.int()?;
+                        let b = self.eval(y, mode)?.int()?;
+                        match op {
+                            B::Lt => Data::Bool(a < b),
+                            B::Le => Data::Bool(a <= b),
+                            B::Gt => Data::Bool(a > b),
+                            B::Ge => Data::Bool(a >= b),
+                            B::Add => Data::Int(a + b),
+                            B::Sub => Data::Int(a - b),
+                            B::Mul => Data::Int(a * b),
+                            B::Div | B::Rem => {
+                                if b.is_zero() {
+                                    return trap("division by zero");
+                                }
+                                if mode == Mode::Machine
+                                    && x.ty == Ty::I64
+                                    && a == BigInt::from(i64::MIN)
+                                    && b == BigInt::from(-1)
+                                {
+                                    return trap("signed division overflow");
+                                }
+                                Data::Int(if *op == B::Div { a / b } else { a % b })
+                            }
+                            _ => return trap("invalid arithmetic operator"),
+                        }
+                    }
+                }
+            }
+            E::Quantifier {
+                universal,
+                local,
+                lower,
+                upper,
+                body,
+            } => {
+                if mode != Mode::Spec {
+                    return trap("quantifier outside specification");
+                }
+                let binder_ty = self.local_ty(*local)?.clone();
+                if !numeric(&binder_ty) || lower.ty != binder_ty || upper.ty != binder_ty {
+                    return trap("invalid quantifier bounds");
+                }
+                let mut i = self.eval(lower, mode)?.int()?;
+                let end = self.eval(upper, mode)?.int()?;
+                let saved = self.slots[*local].take();
+                let mut truth = *universal;
+                while i < end {
+                    self.tick()?;
+                    self.slots[*local] = Some(Data::Int(i.clone()));
+                    let p = self.eval(body, mode)?.boolean()?;
+                    if p != *universal {
+                        truth = p;
+                        break;
+                    }
+                    i += 1;
+                }
+                self.slots[*local] = saved;
+                Data::Bool(truth)
+            }
+        };
+        if !check_sort(&data, &e.ty, mode) {
+            return trap("expression type mismatch or machine integer overflow");
+        }
+        Ok(data)
+    }
+
+    fn check(&mut self, e: &Expr, label: &str) -> Result<()> {
+        if self.eval(e, Mode::Spec)?.boolean()? {
+            Ok(())
+        } else {
+            trap(label)
+        }
+    }
+    fn set(&mut self, place: &Place, value: &Expr) -> Result<()> {
+        let v = self.eval(value, Mode::Machine)?;
+        match place {
+            Place::Local(id) => {
+                if self.local_ty(*id)? != &value.ty {
+                    return trap("assignment type mismatch");
+                }
+                self.slots[*id] = Some(v);
+            }
+            Place::Index { local, index } => {
+                let i = self.eval(index, Mode::Machine)?.index()?;
+                match self.local_ty(*local)? {
+                    Ty::Array(t, _) if **t == value.ty => {}
+                    _ => return trap("index assignment type mismatch"),
+                }
+                let Some(Data::Array(arr)) = &mut self.slots[*local] else {
+                    return trap("uninitialized array");
+                };
+                *arr.get_mut(i)
+                    .ok_or_else(|| Stop::Trap("index out of bounds".into()))? = v;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn invoke(f: &Function, args: &[Value], fuel: u64) -> Result<Value> {
+    if f.params.len() != args.len() {
+        return trap("argument count mismatch");
+    }
+    let mut slots = vec![None; f.locals.len()];
+    for (&id, arg) in f.params.iter().zip(args) {
+        let Some(local) = f.locals.get(id) else {
+            return trap("invalid parameter index");
+        };
+        if slots[id].is_some() {
+            return trap("duplicate parameter");
+        }
+        slots[id] = Some(Data::import(arg, &local.ty)?);
+    }
+    let mut frame = Frame {
+        f,
+        entry: slots.clone(),
+        slots,
+        result: None,
+        fuel,
+    };
+    for e in &f.requires {
+        frame.check(e, "precondition false")?;
+    }
+    let mut pc = f.entry;
+    loop {
+        frame.tick()?;
+        let block = f
+            .blocks
+            .get(pc)
+            .ok_or_else(|| Stop::Trap("unknown block".into()))?;
+        for e in &block.invariants {
+            frame.check(e, "loop invariant false")?;
+        }
+        for s in &block.statements {
+            frame.tick()?;
+            match s {
+                Statement::Assign { place, value } => frame.set(place, value)?,
+                Statement::Check {
+                    id,
+                    kind,
+                    predicate,
+                    ..
+                } => {
+                    let tag = match kind {
+                        CheckKind::Bounds => "bounds",
+                        CheckKind::Overflow => "overflow",
+                        CheckKind::Division => "division",
+                        CheckKind::Assertion => "assertion",
+                    };
+                    if !frame.eval(predicate, Mode::Spec)?.boolean()? {
+                        return Err(Stop::Trap(format!("{tag} check #{id} false")));
+                    }
+                }
+            }
+        }
+        match &block.terminator {
+            Terminator::Goto(next) => pc = *next,
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                pc = if frame.eval(condition, Mode::Machine)?.boolean()? {
+                    *then_block
+                } else {
+                    *else_block
+                };
+            }
+            Terminator::Return(expr) => {
+                if expr.ty != f.ret {
+                    return trap("return type mismatch");
+                }
+                let value = frame.eval(expr, Mode::Machine)?;
+                frame.result = Some(value.clone());
+                for post in &f.ensures {
+                    frame.check(post, "postcondition false")?;
+                }
+                return value.export(&f.ret);
+            }
+            Terminator::Unreachable => return trap("unreachable executed"),
+        }
+    }
+}
