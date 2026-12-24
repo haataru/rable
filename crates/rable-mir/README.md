@@ -69,7 +69,7 @@ allocates a second array nor needs backend pointer tracking. First-class refs,
 ref return/parameters, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Unsized types, generic functions/enums, and recursion are
+lowerer. Unsized types, generic enums, and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
@@ -205,7 +205,7 @@ even if never instantiated. It may have one to four distinct type parameters
 and one to sixteen flat fields, each either a builtin integer/bool or an
 exact bound parameter. All concrete uses provide explicit integer/bool type
 arguments, such as `Box<i8>` and `new Box<i8> { value:7 }`. No inference,
-recursive template expansion, generic function, generic enum, nested
+recursive template expansion, generic enum, nested
 aggregate argument, or implicit type conversion exists.
 
 A deterministic preprocessing pass traverses every source type and term
@@ -221,3 +221,28 @@ by the layout. There are at most 256 instantiated specializations, with
 bounded preprocessing traversal depth/nodes and normal nominal layout
 limits. The existing typed MIR, proof and codegen stages see only these
 ordinary concrete records; there is no unchecked generic representation.
+
+## Explicit scalar generic functions
+
+Generic functions with 1..4 bound scalar type parameters use explicit calls
+such as `identity::<i16>(x)`. A generic function may use its parameters in
+annotations, scalar casts, field types of explicit generic record instances,
+and further explicit generic calls. No argument inference, implicit
+conversion, trait system, or generic `main` exists.
+
+The preprocessing pass checks every template structurally, including
+unused ones: declaration and binding names, scalar type argument references,
+generic call arities, constructor references and lexical scopes. It does
+not prove a universal theorem about unused templates. Concrete instances
+are discovered in deterministic source traversal order and reserved on a
+bounded worklist before expanding bodies. Each instance name is injective,
+e.g. `__rable_mono_fn_8_identity_i16`; at most 256 concrete function instances
+are generated independently of the 256-record cap. A repeated specialization
+reuses its single name. All expanded calls are ordinary typed calls, so the
+existing cycle check rejects direct or mutual recursion. Each concrete body
+is independently typechecked and its contracts independently verified;
+a failing concrete type or proof is not rescued by another passing instance.
+
+Generated names are compiler-owned and are forbidden as source identifiers
+and external freestanding entry names. Generic helpers can be reached only
+through concrete, ordinary source wrappers.
