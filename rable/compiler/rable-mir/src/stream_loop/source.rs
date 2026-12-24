@@ -1,183 +1,28 @@
-//! Strict AST recognizer for the canonical bounded stream-loop pilot.
-//! Every accepted expression/statement is matched structurally, with
-//! lexical identifiers resolved to the exact typed plan role. Nothing is
-//! passed through the old acyclic lowerer and no clause is discarded.
+//! Strict AST recognizer for the canonical bounded scalar stream-loop pilot.
 use super::{MAX_READS, StreamLoopPlan, check};
 use crate::LocalId;
-use rable_syntax::{
-    self as ast, BinOp, Diagnostic, Expr, ExprKind, Span, Stmt, StmtKind, Type, UnOp,
-};
-use std::collections::BTreeMap;
-
-type Result<T> = std::result::Result<T, Diagnostic>;
-
-fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        span,
-        message: message.into(),
-    }
-}
-
-fn require(condition: bool, span: Span, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(error(span, message))
-    }
-}
-
-fn literal(expr: &Expr, value: u64) -> bool {
-    matches!(&expr.kind, ExprKind::Int(n) if *n == i128::from(value))
-}
-fn number(expr: &Expr) -> Result<u64> {
-    match expr.kind {
-        ExprKind::Int(n) => u64::try_from(n)
-            .map_err(|_| error(expr.span, "stream bound must be a nonnegative u64 literal")),
-        _ => Err(error(
-            expr.span,
-            "stream bound must be a nonnegative u64 literal",
-        )),
-    }
-}
-
-fn call<'a>(expr: &'a Expr, expected: &str, arity: usize) -> Result<&'a [Expr]> {
-    if let ExprKind::Call(name, args) = &expr.kind
-        && name == expected
-        && args.len() == arity
-    {
-        return Ok(args);
-    }
-    Err(error(
-        expr.span,
-        format!("expected {expected} with {arity} argument(s)"),
-    ))
-}
-fn nullary(expr: &Expr, expected: &str) -> bool {
-    call(expr, expected, 0).is_ok()
-}
-
-fn binary(expr: &Expr, op: BinOp) -> Option<(&Expr, &Expr)> {
-    if let ExprKind::Binary(actual, left, right) = &expr.kind
-        && *actual == op
-    {
-        Some((left, right))
-    } else {
-        None
-    }
-}
-
-#[derive(Default)]
-struct Names {
-    // The pilot disallows shadowing: binder roles occur in fixed lexical
-    // positions, and no name may denote two different role IDs. References
-    // are always checked against the role in scope at that exact AST site.
-    ids: BTreeMap<String, LocalId>,
-}
-impl Names {
-    fn bind<'a>(
-        &mut self,
-        stmt: &'a Stmt,
-        id: LocalId,
-        ty: &Type,
-        mutable: bool,
-    ) -> Result<&'a Expr> {
-        let StmtKind::Let {
-            name,
-            ty: actual,
-            mutable: actual_mut,
-            value,
-        } = &stmt.kind
-        else {
-            return Err(error(stmt.span, "expected a typed local declaration"));
-        };
-        require(
-            actual.as_ref() == Some(ty) && *actual_mut == mutable,
-            stmt.span,
-            "incorrect declared type or mutability in stream loop",
-        )?;
-        if self.ids.insert(name.clone(), id).is_some() {
-            return Err(error(
-                stmt.span,
-                "stream-loop bindings must have distinct lexical names",
-            ));
-        }
-        Ok(value)
-    }
-
-    fn var(&self, expr: &Expr, id: LocalId) -> bool {
-        matches!(&expr.kind,ExprKind::Var(name) if self.ids.get(name)==Some(&id))
-    }
-
-    fn borrow(&self, expr: &Expr, id: LocalId, mutable: bool) -> bool {
-        matches!(&expr.kind,ExprKind::Borrow{mutable:m,expr:target} if *m==mutable && self.var(target,id))
-    }
-
-    fn unary_query(&self, expr: &Expr, name: &str, owner: LocalId) -> bool {
-        call(expr, name, 1).is_ok_and(|args| self.borrow(&args[0], owner, false))
-    }
-
-    fn drop_owner(&self, stmt: &Stmt, owner: LocalId) -> Result<()> {
-        let StmtKind::Expr(expr) = &stmt.kind else {
-            return Err(error(stmt.span, "expected explicit vec_drop(owner)"));
-        };
-        let args = call(expr, "vec_drop", 1)?;
-        require(
-            self.var(&args[0], owner),
-            args[0].span,
-            "drop must consume the pilot owner",
-        )
-    }
-
-    fn return_local(&self, stmt: &Stmt, id: LocalId) -> Result<()> {
-        require(
-            matches!(&stmt.kind,StmtKind::Return(Some(expr)) if self.var(expr,id)),
-            stmt.span,
-            "return must use the captured initialized length",
-        )
-    }
-}
-
-fn return_zero(stmt: &Stmt) -> Result<()> {
-    require(
-        matches!(&stmt.kind,StmtKind::Return(Some(expr)) if literal(expr,0)),
-        stmt.span,
-        "failure path must return literal zero",
-    )
-}
-
-fn if_parts(stmt: &Stmt) -> Result<(&Expr, &[Stmt], &[Stmt])> {
-    if let StmtKind::If {
-        condition,
-        then_body,
-        else_body,
-    } = &stmt.kind
-    {
-        Ok((condition, then_body, else_body))
-    } else {
-        Err(error(
-            stmt.span,
-            "expected explicit if in canonical stream pilot",
-        ))
-    }
-}
-
+use crate::effect_loop_source::*;
+use rable_syntax::{self as ast, BinOp, Diagnostic, Expr, ExprKind, Span, Stmt, StmtKind, Type};
 fn postconditions(f: &ast::Function, limit: u64) -> Result<()> {
+    use Clause::*;
+    use NatTerm::*;
     if f.ensures.len() != 2 {
         return Err(error(
             f.span,
             "stream pilot requires both exact successful-read-count and request-bound postconditions",
         ));
     }
-    let result = f.ensures.iter().any(|expr| {
-        binary(expr, BinOp::Eq)
-            .is_some_and(|(l, r)| l.kind == ExprKind::Result && nullary(r, "proof_read_ok_count"))
-    });
-    let bounded = f.ensures.iter().any(|expr| {
-        binary(expr, BinOp::Le)
-            .is_some_and(|(l, r)| nullary(l, "proof_read_count") && literal(r, limit))
-    });
     require(
-        result && bounded,
+        exact_clauses(
+            &f.ensures,
+            &[
+                Eq(NatTerm::Result, ReadOkCount),
+                Le(ReadRequests, Literal(limit)),
+            ],
+            &Names::default(),
+            None,
+            None,
+        ),
         f.span,
         "stream pilot postconditions must match exact read count and literal request bound",
     )
@@ -191,49 +36,30 @@ fn invariants(
     limit: u64,
     span: Span,
 ) -> Result<()> {
+    use Clause::*;
+    use NatTerm::*;
     if clauses.len() != 7 {
         return Err(error(
             span,
             "stream pilot requires exactly seven complete header invariant clauses",
         ));
     }
-    // Each required clause has a distinct syntactic/typed role. With seven
-    // clauses and every role present, no weaker, duplicate or unrecognized
-    // clause can be silently erased. Order is immaterial.
-    let bound = clauses.iter().any(|e| {
-        binary(e, BinOp::Le).is_some_and(|(l, r)| names.var(l, attempts) && literal(r, limit))
-    });
-    let count = clauses.iter().any(|e| {
-        binary(e, BinOp::Eq)
-            .is_some_and(|(l, r)| names.var(l, attempts) && nullary(r, "proof_read_count"))
-    });
-    let ok_count = clauses.iter().any(|e| {
-        binary(e, BinOp::Eq)
-            .is_some_and(|(l, r)| names.var(l, attempts) && nullary(r, "proof_read_ok_count"))
-    });
-    let length = clauses.iter().any(|e| {
-        binary(e, BinOp::Eq).is_some_and(|(l, r)| {
-            names.var(l, attempts) && names.unary_query(r, "proof_len", owner)
-        })
-    });
-    let capacity = clauses.iter().any(|e| {
-        binary(e, BinOp::Eq)
-            .is_some_and(|(l, r)| names.unary_query(l, "proof_cap", owner) && literal(r, limit))
-    });
-    let prefix = clauses
-        .iter()
-        .any(|e| names.unary_query(e, "proof_matches_successful_reads", owner));
-    let nondata = clauses.iter().any(
-        |e| matches!(&e.kind,ExprKind::Unary(UnOp::Not,arg) if nullary(arg,"proof_read_ended")),
-    );
-
+    let local = Local(attempts);
+    let expected = [
+        Le(local, Literal(limit)),
+        Eq(local, ReadRequests),
+        Eq(local, ReadOkCount),
+        Eq(local, OwnerLen(owner)),
+        Eq(OwnerCap(owner), Literal(limit)),
+        PrefixMatches(owner),
+        NoNondata,
+    ];
     require(
-        bound && count && ok_count && length && capacity && prefix && nondata,
+        exact_clauses(clauses, &expected, names, Some(attempts), Some(owner)),
         span,
         "stream loop invariant must contain exact attempt/read/success counts, initialized length, capacity, prefix equality and no-nondata",
     )
 }
-
 fn lower(program: &ast::Program) -> Result<StreamLoopPlan> {
     let span = program
         .functions
