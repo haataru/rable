@@ -2,6 +2,7 @@
 pub mod bulk_stream_reference;
 pub mod byte_buffer_cfg;
 pub mod byte_vec;
+pub mod file_reference;
 mod machine;
 pub mod memory_model;
 mod observation;

@@ -217,6 +217,13 @@ impl ByteFrame {
         Ok(true)
     }
 
+    /// Publish only the already acknowledged bytes into reserved spare
+    /// storage. Private effect-model helper, not a source operation.
+    pub(crate) fn append_input(&mut self, place: Place, data: &[u8]) -> Result<(), Stop> {
+        self.require(place, OwnerKind::Bytes)?;
+        self.memory.append_bytes(place, data).map_err(step_error)
+    }
+
     fn done(&mut self, op: Op) -> Result<(), Stop> {
         match self.memory.step(&op).map_err(step_error)? {
             Event::Done => Ok(()),

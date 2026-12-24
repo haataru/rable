@@ -227,6 +227,31 @@ impl Memory {
         Ok(())
     }
 
+    /// Append an explicit external byte observation into already reserved
+    /// spare capacity. All validation and fallible model storage reservation
+    /// precede the logical mutation. Never grow the logical allocation.
+    pub(crate) fn append_bytes(&mut self, place: Place, data: &[u8]) -> Result<(), Error> {
+        let b = self.owner(place)?;
+        self.unloaned(place)?;
+        if b.element != Element::Byte {
+            return Err(Error::WrongType);
+        }
+        let total = b
+            .initialized
+            .len()
+            .checked_add(data.len())
+            .ok_or(Error::LayoutOverflow)?;
+        if u64::try_from(total).map_err(|_| Error::LayoutOverflow)? > b.capacity {
+            return Err(Error::Full);
+        }
+        let b = self.buffers.get_mut(&place).ok_or(Error::NoOwner)?;
+        b.initialized
+            .try_reserve_exact(data.len())
+            .map_err(|_| Error::ModelMemoryExhausted)?;
+        b.initialized.extend(data.iter().copied().map(Cell::Byte));
+        Ok(())
+    }
+
     /// Atomically append the entire initialized prefix of another unloaned
     /// same-element owner. This is a private logical helper for the staged
     /// owner frame, not an admitted raw memory instruction. Failed growth or
