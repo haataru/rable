@@ -184,7 +184,7 @@ A checked raw certificate establishes a contradiction of that query in the suppo
 
 ## Nominal record diagnostics and ABI
 
-A concrete `struct` declares a nominal scalar record type with 1–16 fields. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
+A concrete `struct` declares a nominal owned record with 1–16 fields, scalar leaves or nested bounded records. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
 
 Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Flat record results are supported for explicitly total non-entry helpers; aggregate results from the process entry are rejected.
 
@@ -201,7 +201,7 @@ Linear certification can check record-based arithmetic when its actual UNSAT que
 
 ## Returned aggregates
 
-A helper declared `#[total]` can return an exact flat nominal record or fixed scalar array of length 0–16. It may inspect all result fields or indices in `ensures` and compare against entry snapshots. Wrong nominal identity, incompatible array length, nested or oversized return shape and an aggregate process entry result are MIR errors. False field or index contracts produce replayed input witness paths in the same verification JSON format as other failures.
+A helper declared `#[total]` can return an exact bounded nominal owned record or fixed scalar array of length 0–16. It may inspect all result fields or indices in `ensures` and compare against entry snapshots. Wrong nominal identity, incompatible array length, unsupported or oversized return shape and an aggregate process entry result are MIR errors. False field or index contracts produce replayed input witness paths in the same verification JSON format as other failures.
 
 The native ABI passes an internal caller-owned result pointer as its first argument word, never a source-visible pointer or an aliased argument. Each returned field is initialized before use; independent returned values may be copied, reassigned or passed onward. The pointer counts toward the 32-word signature limit. A zero-length array occupies a minimum temporary stack slot but writes no elements. `validate` still compares the scalar process result after the program's aggregate helper calls.
 
@@ -249,7 +249,7 @@ A payload sum has up to 16 total variants and up to 15 scalar payload slots acro
 
 Use `struct Box<T> { value: T }` and explicitly instantiate `Box<i8>` in both types and constructors, e.g. `new Box<i8> { value: -7 }`. Templates support 1–4 distinct parameters, whose actual arguments must be scalar fixed-width integers or bool. Template validation also covers unused templates and concrete type references in dead branches. Flat scalar layout and exact nominal identity are retained through monomorphization; the CLI diagnostics may display generated internal type labels, but user counterexample paths retain the original binding and field names, e.g. `b.value`.
 
-Different arguments give different nominal types, even when a parameter is absent from the fields. Missing, excess or invalid type arguments, generic enums, nested generic record fields, conflicting reserved-prefix identifiers and unknown or duplicate type parameters are rejected. Up to 256 concrete generic record instantiations are supported. Every instantiated record is verified through the ordinary MIR pipeline, and native ABI/result slots follow the existing record rules.
+Different arguments give different nominal types, even when a parameter is absent from the fields. Missing, excess or invalid type arguments, unsupported nested generic template fields, conflicting reserved-prefix identifiers and unknown or duplicate type parameters are rejected. Up to 256 concrete generic record instantiations are supported. Every instantiated record is verified through the ordinary MIR pipeline, and native ABI/result slots follow the existing record rules.
 
 ```sh
 rable validate examples/generics/mixed_instances.rb

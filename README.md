@@ -201,7 +201,7 @@ target/debug/rable verify --json examples/casts/negative/u64_max_to_signed.rb
 
 The [cast fixtures](examples/casts) include signed widening, signed and unsigned narrowing, signedness changes, length conversion, guarded parametric casts, and mixed-width octet arithmetic. A negative case witnesses the exact value `18446744073709551615`, which is outside signed 64-bit range.
 
-### Nominal scalar records
+### Nominal owned records
 
 For bounded owned records containing other named records, see the [nested storage metadata state](docs/nested-record-storage.md), including exact by-value snapshots and a checked scalar C entry.
 
@@ -227,7 +227,7 @@ fn main() -> i16 ensures { result == 12 } {
 }
 ```
 
-Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. Field access is read-only; a mutable record local can be replaced as a whole value. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 scalar fields and count against the existing 32-word argument limit; nested records, arrays of records, references in record fields and in-place field mutation are not supported. Explicit scalar generic record templates are described below. Verified total helpers may also return these flat records by value.
+Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. Field access is read-only; a mutable record local can be replaced as a whole value. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 declared fields, with scalar leaves or nested owned records; total flattened width is at most 32 words and record depth at most eight. Arrays and references in record fields, arrays of records, and in-place field mutation are not supported in this profile. Explicit scalar generic record templates are described below. Verified total helpers may also return these records by value.
 
 ```sh
 target/debug/rable validate examples/records/point.rb
@@ -240,7 +240,7 @@ The [record examples](examples/records) exercise whole-value replacement, hetero
 
 ### Aggregate returns
 
-A verified total helper can return a flat nominal record or a fixed scalar array of 0–16 elements by value. Its postconditions can inspect the complete result and compare it with entry snapshots. The same rules for nominal identity and exact array shape apply to returned values.
+A verified total helper can return a bounded nominal owned record or a fixed scalar array of 0–16 elements by value. Its postconditions can inspect the complete result and compare it with entry snapshots. The same rules for nominal identity and exact array shape apply to returned values.
 
 ```rust
 #[verified]
@@ -594,7 +594,7 @@ universal theorem over every possible generic type.
 | [rable-semantics](crates/rable-semantics) | Execute checked MIR and a bounded subset of decoded x86-64 machine instructions independently of Cranelift. |
 | [rable-cli](crates/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |
 
-The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
+The intended prototype subset is finite-width scalar arithmetic, fixed arrays, bounded nominal owned records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
 See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit scalar-parameter record, sum and function templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows, bounded lexical slices and internal shared/exclusive fixed-array reference and shared dynamic-slice parameters are narrower supported features. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, shared/exclusive fixed-array reference, shared dynamic slice, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum, unit, or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments outside the supported internal fixed-array and shared-slice ABI are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays, lexical slices, and these internal reference parameters do not stand in for an implemented allocator, general external pointer ABI or full Rust lifetime system.
 
