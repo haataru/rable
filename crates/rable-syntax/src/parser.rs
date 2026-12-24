@@ -6,6 +6,11 @@ use crate::{
 type P<T> = Result<T, Diagnostic>;
 const KEYWORDS: &[&str] = &[
     "fn",
+    "pub",
+    "mod",
+    "use",
+    "crate",
+    "as",
     "let",
     "mut",
     "return",
@@ -58,14 +63,14 @@ fn reserved(text: &str) -> bool {
 const MAX_NESTING: usize = 48;
 const MAX_EXPR_TOKENS: usize = 192;
 
-pub(crate) fn program(tokens: &[Token<'_>]) -> P<Program> {
+pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<ModuleFile> {
     let mut p = Parser {
         tokens,
         i: 0,
         depth: 0,
         expr_start: None,
     };
-    let mut file = Program::default();
+    let mut file = ModuleFile::default();
     while p.peek().kind != Kind::End {
         let start = p.start();
         let mut total = false;
@@ -81,16 +86,47 @@ pub(crate) fn program(tokens: &[Token<'_>]) -> P<Program> {
             p.i += 1;
             p.need("]")?;
         }
-        if p.eat("fn") {
-            file.functions.push(p.func(start, total, verified)?);
+        let public = p.eat("pub");
+        let name = if p.eat("fn") {
+            let item = p.func(start, total, verified)?;
+            let name = public.then(|| item.name.clone());
+            file.program.functions.push(item);
+            name
         } else if total || verified {
             return Err(p.err("function attribute must precede fn"));
         } else if p.eat("struct") {
-            file.structs.push(p.structure(start)?);
+            let item = p.structure(start)?;
+            let name = public.then(|| item.name.clone());
+            file.program.structs.push(item);
+            name
         } else if p.eat("enum") {
-            file.enums.push(p.enumeration(start)?);
+            let item = p.enumeration(start)?;
+            let name = public.then(|| item.name.clone());
+            file.program.enums.push(item);
+            name
+        } else if public {
+            return Err(p.err("pub must precede fn, struct, or enum declaration"));
+        } else if p.at("mod") || p.at("use") {
+            if !allow_modules {
+                return Err(p.err("module directives require parse_module and project resolution"));
+            }
+            if p.eat("mod") {
+                let name = p.ident()?;
+                p.need(";")?;
+                file.modules.push(ModuleDecl {
+                    name,
+                    span: p.span(start),
+                });
+            } else {
+                p.need("use")?;
+                file.imports.push(p.import(start)?);
+            }
+            None
         } else {
-            return Err(p.err("expected fn, struct, or enum declaration"));
+            return Err(p.err("expected fn, struct, enum, mod, or use declaration"));
+        };
+        if let Some(name) = name {
+            file.public.insert(name);
         }
     }
     Ok(file)
@@ -158,6 +194,25 @@ impl<'s> Parser<'s, '_> {
             return Ok(t.text.into());
         }
         self.ident()
+    }
+    fn import(&mut self, start: usize) -> P<ImportDecl> {
+        self.need("crate")?;
+        self.need("::")?;
+        let mut path = vec![self.ident()?];
+        while self.eat("::") {
+            path.push(self.ident()?);
+        }
+        let alias = if self.eat("as") {
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        self.need(";")?;
+        Ok(ImportDecl {
+            path,
+            alias,
+            span: self.span(start),
+        })
     }
     fn variant_path(&mut self) -> P<(String, String)> {
         let enum_name = self.ident()?;
