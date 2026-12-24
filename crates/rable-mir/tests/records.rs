@@ -111,10 +111,10 @@ fn invalid_declarations_and_initializers_fail_closed() {
     fail("struct A{x:i8} struct A{y:u8}", "conflicting record name");
     fail("struct A{x:i8} fn A(){}", "conflicting record name");
     fail("struct A{x:i8,x:u8}", "duplicate record field");
-    fail("struct A{}", "scalar fields");
+    fail("struct A{}", "1..=16 fields");
     fail("struct A<T>{x:[i8;2]}", "generic record field");
     fail("struct A{x:&i8}", "record fields");
-    fail("struct A{x:A}", "record fields");
+    fail("struct A{x:A}", "recursive record layout");
     fail("struct A{x:[i8;1]}", "record fields");
     fail("struct A{x:()}", "record fields");
     fail(
@@ -182,6 +182,6 @@ fn helper_flattened_word_bound_and_contract_old_field() {
     assert!(p.functions[1].blocks[0].statements.iter().any(|s|matches!(s,Statement::Call{args,..} if args.iter().all(|v|matches!(v.ty,Ty::Record{..})&&matches!(v.kind,ExprKind::Local(_))))));
     fail(
         &format!("struct Big {{{fields},extra:u8}}"),
-        "scalar fields",
+        "1..=16 fields",
     );
 }
