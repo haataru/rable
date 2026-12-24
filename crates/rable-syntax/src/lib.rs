@@ -25,7 +25,10 @@ pub enum Type {
     /// Fixed length selected by an exact u64 compile-time constant.
     ArrayConst(Box<Type>, String),
     Slice(Box<Type>),
-    Ref { mutable: bool, inner: Box<Type> },
+    Ref {
+        mutable: bool,
+        inner: Box<Type>,
+    },
     Named(String, Vec<Type>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +73,10 @@ pub enum ExprKind {
     Int(i128),
     Bool(bool),
     /// Compiler-generated typed literal after constant resolution.
-    ConstValue { ty: Type, value: ConstScalar },
+    ConstValue {
+        ty: Type,
+        value: ConstScalar,
+    },
     Var(String),
     Result,
     Old(Box<Expr>),

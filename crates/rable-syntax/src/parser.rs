@@ -12,6 +12,7 @@ const KEYWORDS: &[&str] = &[
     "crate",
     "as",
     "let",
+    "const",
     "mut",
     "return",
     "struct",
@@ -104,8 +105,13 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
             let name = public.then(|| item.name.clone());
             file.program.enums.push(item);
             name
+        } else if p.eat("const") {
+            let item = p.constant(start)?;
+            let name = public.then(|| item.name.clone());
+            file.program.constants.push(item);
+            name
         } else if public {
-            return Err(p.err("pub must precede fn, struct, or enum declaration"));
+            return Err(p.err("pub must precede fn, struct, enum, or const declaration"));
         } else if p.at("mod") || p.at("use") {
             if !allow_modules {
                 return Err(p.err("module directives require parse_module and project resolution"));
@@ -123,7 +129,7 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
             }
             None
         } else {
-            return Err(p.err("expected fn, struct, enum, mod, or use declaration"));
+            return Err(p.err("expected fn, struct, enum, const, mod, or use declaration"));
         };
         if let Some(name) = name {
             file.public.insert(name);
@@ -283,16 +289,24 @@ impl<'s> Parser<'s, '_> {
                 let inner = Box::new(p.ty()?);
                 if p.eat(";") {
                     let t = p.peek();
-                    if t.kind != Kind::Int {
-                        return Err(p.err("array length must be a nonnegative integer literal"));
-                    }
-                    let n = t
-                        .text
-                        .parse::<usize>()
-                        .map_err(|_| p.err("array length too large"))?;
-                    p.i += 1;
+                    let ty = match t.kind {
+                        Kind::Int => {
+                            let n = t
+                                .text
+                                .parse::<usize>()
+                                .map_err(|_| p.err("array length too large"))?;
+                            p.i += 1;
+                            Type::Array(inner, n)
+                        }
+                        Kind::Word if !reserved(t.text) => Type::ArrayConst(inner, p.ident()?),
+                        _ => {
+                            return Err(p.err(
+                                "array length must be a nonnegative integer literal or constant name",
+                            ));
+                        }
+                    };
                     p.need("]")?;
-                    return Ok(Type::Array(inner, n));
+                    return Ok(ty);
                 }
                 p.need("]")?;
                 return Ok(Type::Slice(inner));
@@ -328,6 +342,20 @@ impl<'s> Parser<'s, '_> {
             name,
             ty,
             mutable,
+            span: self.span(start),
+        })
+    }
+    fn constant(&mut self, start: usize) -> P<ConstDecl> {
+        let name = self.ident()?;
+        self.need(":")?;
+        let ty = self.ty()?;
+        self.need("=")?;
+        let value = self.expr()?;
+        self.need(";")?;
+        Ok(ConstDecl {
+            name,
+            ty,
+            value,
             span: self.span(start),
         })
     }
@@ -444,6 +472,8 @@ impl<'s> Parser<'s, '_> {
                     mutable,
                     value,
                 }
+            } else if p.at("const") {
+                return Err(p.err("const declarations must be at module scope"));
             } else if p.eat("if") {
                 let condition = p.expr()?;
                 let then_body = p.block()?;

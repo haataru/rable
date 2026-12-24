@@ -14,7 +14,7 @@ This crate makes *no* assertion that a parsed program type-checks, terminates,
 satisfies its contracts, or can be compiled by the prototype backend.
 
 ~~~ebnf
-file          = { function | struct-decl | enum-decl | mod-decl | import-decl }, EOF ;
+file          = { function | struct-decl | enum-decl | const-decl | mod-decl | import-decl }, EOF ;
 mod-decl      = "mod", ident, ";" ;
 import-decl   = "use", "crate", "::", path, ["as", ident], ";" ;
 function      = { "#", "[", ("total" | "verified"), "]" },
@@ -25,10 +25,11 @@ param         = ["mut"], ident, ":", type ;
 field         = field-ident, ":", type ;
 struct-decl   = ["pub"], "struct", ident, [generics], "{", list(field), "}" ;
 enum-decl     = ["pub"], "enum", ident, [generics], "{", list(variant), "}" ;
+const-decl    = ["pub"], "const", ident, ":", type, "=", expr, ";" ;
 variant       = ident, ["(", nonempty-list(type), ")"] ;
 type          = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
               | "bool" | "(", ")"
-              | "&", ["mut"], type | "[", type, [";", nat], "]"
+              | "&", ["mut"], type | "[", type, [";", (nat | ident)], "]"
               | path, ["<", nonempty-list(type), ">"] ;
 path          = ident, { "::", ident } ;
 fn-clause     = ("requires" | "ensures" | "decreases"), braced-expr ;
@@ -80,7 +81,7 @@ list(X)          = [nonempty-list(X)] ;
   decimal digits, or underscores. Generated nominal and module identity prefixes
   `__rable_mono_` and `__rable_module_` are reserved lexically on every source
   word, including names inside unreachable branches and explicit paths. Grammar
-  keywords (including `mod`, `use`, `crate`, `as` and `pub`) are reserved; attribute
+  keywords (including `mod`, `use`, `crate`, `as`, `const` and `pub`) are reserved; attribute
   names are contextual. Decimal integers are digits without suffix/separators;
   literal magnitudes must fit a positive signed 128-bit integer (or zero),
   and array lengths a host `usize`. Narrowing to a machine type is not parsing.
@@ -88,6 +89,17 @@ list(X)          = [nonempty-list(X)] ;
   32, 64). Literal suffixes and implicit casts are not introduced; the later
   type checker selects a contextual type and checks representability. In the
   executable subset, array indices remain i64/u64 and `len` is u64.
+- Module-scope immutable constants use an explicit type and initializer,
+  e.g. `pub const CAPACITY: u64 = 8;` and `const MASK: u8 = (1 << 4) - 1;`.
+  Their declarations and initializer spans are retained; ordinary expression
+  references parse as identifiers. Named fixed-array lengths such as
+  `[i64; CAPACITY]` have a distinct type node; imports may supply an alias
+  for that single identifier. Arbitrary length expressions, qualified paths
+  in length positions, local constant declarations, and attributes on
+  constants are not accepted. The parser preserves ordinary expressions in
+  initializers; the constant checker determines supported scalar types,
+  dependency resolution, scope, immutability and exact evaluation.
+  The compiler-only typed constant literal node is never emitted by parsing.
 - Longest-match operators, ASCII whitespace, `//` line comments and non-nesting
   `/* ... */` comments; text in comments may use any Unicode. For example,
   write `Box<T> = ...` with a space so the lexer does not form `>=`. Likewise,
