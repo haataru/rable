@@ -1,0 +1,957 @@
+[
+  {
+    "name": "pilot: N=0 never reads or allocates",
+    "mode": "pilot",
+    "capacity": 0,
+    "replies": [
+      {
+        "eof": true
+      }
+    ],
+    "reserve": "deny",
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "",
+      "read_attempts": 0,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "reserve_requests": 0,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "pilot: initial allocation denial",
+    "mode": "pilot",
+    "capacity": 5,
+    "replies": [
+      {
+        "byte": 65
+      }
+    ],
+    "reserve": "deny",
+    "expect": {
+      "reason": "AllocationDenied",
+      "prefix_hex": "",
+      "read_attempts": 0,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "pilot: EOF on first request",
+    "mode": "pilot",
+    "capacity": 4,
+    "replies": [
+      {
+        "eof": true
+      },
+      {
+        "byte": 65
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 1,
+      "utf8_at_eof": true,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Eof",
+          "status": 1,
+          "byte": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "pilot: error on first request",
+    "mode": "pilot",
+    "capacity": 4,
+    "replies": [
+      {
+        "error": true
+      }
+    ],
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 0,
+      "utf8_at_eof": null,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Error",
+          "status": 2,
+          "byte": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "pilot: stop exactly at one without probing EOF",
+    "mode": "pilot",
+    "capacity": 1,
+    "replies": [
+      {
+        "byte": 0
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "00",
+      "read_attempts": 1,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Byte",
+          "status": 0,
+          "byte": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "pilot: successful arbitrary byte then read failure",
+    "mode": "pilot",
+    "capacity": 4,
+    "replies": [
+      {
+        "byte": 255
+      },
+      {
+        "byte": 0
+      },
+      {
+        "error": true
+      },
+      {
+        "byte": 65
+      }
+    ],
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "ff00",
+      "read_attempts": 3,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Byte",
+          "status": 0,
+          "byte": 255
+        },
+        {
+          "response": "Byte",
+          "status": 0,
+          "byte": 0
+        },
+        {
+          "response": "Error",
+          "status": 2,
+          "byte": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "pilot: exact cap might end in incomplete scalar",
+    "mode": "pilot",
+    "capacity": 2,
+    "replies": [
+      {
+        "byte": 226
+      },
+      {
+        "byte": 130
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "e282",
+      "read_attempts": 2,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "pilot: invalid byte before EOF is allowed as raw input",
+    "mode": "pilot",
+    "capacity": 4,
+    "replies": [
+      {
+        "byte": 255
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "ff",
+      "read_attempts": 2,
+      "unused_read_responses": 0,
+      "utf8_at_eof": false,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "pilot: valid 4-byte U+10FFFF before EOF",
+    "mode": "pilot",
+    "capacity": 5,
+    "replies": [
+      {
+        "byte": 244
+      },
+      {
+        "byte": 143
+      },
+      {
+        "byte": 191
+      },
+      {
+        "byte": 191
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "f48fbfbf",
+      "read_attempts": 5,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "reserve_requests": 1,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "probe: zero-cap EOF",
+    "mode": "probe",
+    "capacity": 0,
+    "replies": [
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "write_attempts": 1,
+      "exit": 0,
+      "output_hex": "56",
+      "owner_released": true,
+      "reserve_requests": 0
+    }
+  },
+  {
+    "name": "probe: zero-cap nonempty input",
+    "mode": "probe",
+    "capacity": 0,
+    "replies": [
+      {
+        "byte": 65
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "TooLong",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 4,
+      "output_hex": "4c",
+      "owner_released": true,
+      "reserve_requests": 0
+    }
+  },
+  {
+    "name": "probe: zero-cap read error",
+    "mode": "probe",
+    "capacity": 0,
+    "replies": [
+      {
+        "error": true
+      }
+    ],
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 0,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 2,
+      "output_hex": "45",
+      "owner_released": true,
+      "reserve_requests": 0
+    }
+  },
+  {
+    "name": "probe: exact capacity EOF accepts complete scalar",
+    "mode": "probe",
+    "capacity": 3,
+    "replies": [
+      {
+        "byte": 226
+      },
+      {
+        "byte": 130
+      },
+      {
+        "byte": 172
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "e282ac",
+      "read_attempts": 4,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "write_attempts": 1,
+      "exit": 0,
+      "output_hex": "56",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "probe: exact capacity plus one rejects oversize",
+    "mode": "probe",
+    "capacity": 2,
+    "replies": [
+      {
+        "byte": 194
+      },
+      {
+        "byte": 162
+      },
+      {
+        "byte": 0
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "TooLong",
+      "prefix_hex": "c2a2",
+      "read_attempts": 3,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 4,
+      "output_hex": "4c",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "probe: exact-capacity incomplete scalar is invalid on EOF",
+    "mode": "probe",
+    "capacity": 2,
+    "replies": [
+      {
+        "byte": 226
+      },
+      {
+        "byte": 130
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "e282",
+      "read_attempts": 3,
+      "unused_read_responses": 0,
+      "utf8_at_eof": false,
+      "write_attempts": 1,
+      "exit": 1,
+      "output_hex": "49",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "probe: too long takes precedence over invalid truncated prefix",
+    "mode": "probe",
+    "capacity": 2,
+    "replies": [
+      {
+        "byte": 255
+      },
+      {
+        "byte": 255
+      },
+      {
+        "byte": 255
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "TooLong",
+      "prefix_hex": "ffff",
+      "read_attempts": 3,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 4,
+      "output_hex": "4c",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "probe: extra request host error is not EOF or a byte",
+    "mode": "probe",
+    "capacity": 2,
+    "replies": [
+      {
+        "byte": 65
+      },
+      {
+        "byte": 66
+      },
+      {
+        "error": true
+      }
+    ],
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "4142",
+      "read_attempts": 3,
+      "unused_read_responses": 0,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 2,
+      "output_hex": "45",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "probe: pre-reservation denial writes M without input",
+    "mode": "probe",
+    "capacity": 3,
+    "replies": [
+      {
+        "byte": 65
+      },
+      {
+        "eof": true
+      }
+    ],
+    "reserve": "deny",
+    "expect": {
+      "reason": "AllocationDenied",
+      "prefix_hex": "",
+      "read_attempts": 0,
+      "unused_read_responses": 2,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 5,
+      "output_hex": "4d",
+      "owner_released": true,
+      "reserve_requests": 1
+    }
+  },
+  {
+    "name": "probe: denied allocation and output failure reports write error",
+    "mode": "probe",
+    "capacity": 3,
+    "replies": [
+      {
+        "byte": 65
+      }
+    ],
+    "reserve": "deny",
+    "write": "error",
+    "expect": {
+      "reason": "AllocationDenied",
+      "prefix_hex": "",
+      "read_attempts": 0,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 6,
+      "output_hex": "",
+      "owner_released": true,
+      "write_response": "error"
+    }
+  },
+  {
+    "name": "probe: zero-progress output is explicit failure",
+    "mode": "probe",
+    "capacity": 2,
+    "replies": [
+      {
+        "byte": 65
+      },
+      {
+        "eof": true
+      }
+    ],
+    "write": "zero",
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "41",
+      "read_attempts": 2,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "write_attempts": 1,
+      "exit": 6,
+      "output_hex": "",
+      "owner_released": true,
+      "write_response": "zero"
+    }
+  },
+  {
+    "name": "bulk: short chunks split a UTF-8 scalar",
+    "mode": "bulk",
+    "capacity": 5,
+    "replies": [
+      {
+        "bytes": "41e2"
+      },
+      {
+        "bytes": "82"
+      },
+      {
+        "bytes": "ac"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "chunk": 4,
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "41e282ac",
+      "read_attempts": 4,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "write_attempts": 1,
+      "exit": 0,
+      "output_hex": "56",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Bytes",
+          "requested": 4,
+          "count": 2,
+          "bytes_hex": "41e2"
+        },
+        {
+          "response": "Bytes",
+          "requested": 3,
+          "count": 1,
+          "bytes_hex": "82"
+        },
+        {
+          "response": "Bytes",
+          "requested": 2,
+          "count": 1,
+          "bytes_hex": "ac"
+        },
+        {
+          "response": "Eof",
+          "requested": 1,
+          "count": 0,
+          "bytes_hex": ""
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk: exact-capacity EOF uses a separate scalar probe",
+    "mode": "bulk",
+    "capacity": 4,
+    "replies": [
+      {
+        "bytes": "41"
+      },
+      {
+        "bytes": "c2a2"
+      },
+      {
+        "bytes": "00"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "chunk": 2,
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "41c2a200",
+      "read_attempts": 4,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "write_attempts": 1,
+      "exit": 0,
+      "output_hex": "56",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Bytes",
+          "requested": 2,
+          "count": 1,
+          "bytes_hex": "41"
+        },
+        {
+          "response": "Bytes",
+          "requested": 2,
+          "count": 2,
+          "bytes_hex": "c2a2"
+        },
+        {
+          "response": "Bytes",
+          "requested": 1,
+          "count": 1,
+          "bytes_hex": "00"
+        },
+        {
+          "response": "Eof",
+          "status": 1,
+          "byte": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk: oversized stream does not append probe byte",
+    "mode": "bulk",
+    "capacity": 3,
+    "replies": [
+      {
+        "bytes": "616263"
+      },
+      {
+        "byte": 255
+      },
+      {
+        "eof": true
+      }
+    ],
+    "chunk": 4,
+    "expect": {
+      "reason": "TooLong",
+      "prefix_hex": "616263",
+      "read_attempts": 2,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 4,
+      "output_hex": "4c",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "bulk: partial prefix then error unchanged",
+    "mode": "bulk",
+    "capacity": 4,
+    "replies": [
+      {
+        "bytes": "e2"
+      },
+      {
+        "error": true
+      }
+    ],
+    "chunk": 4,
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "e2",
+      "read_attempts": 2,
+      "unused_read_responses": 0,
+      "utf8_at_eof": null,
+      "write_attempts": 1,
+      "exit": 2,
+      "output_hex": "45",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Bytes",
+          "requested": 4,
+          "count": 1,
+          "bytes_hex": "e2"
+        },
+        {
+          "response": "Error",
+          "requested": 3,
+          "count": -10,
+          "bytes_hex": ""
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk: truncated tail after short read followed by EOF",
+    "mode": "bulk",
+    "capacity": 4,
+    "replies": [
+      {
+        "bytes": "e282"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "chunk": 4,
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "e282",
+      "read_attempts": 2,
+      "unused_read_responses": 0,
+      "utf8_at_eof": false,
+      "write_attempts": 1,
+      "exit": 1,
+      "output_hex": "49",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "write-all: empty zero request issues no transfer",
+    "mode": "write-all",
+    "data_hex": "",
+    "budget": 0,
+    "replies": [
+      "error"
+    ],
+    "expect": {
+      "reason": "Complete",
+      "written": 0,
+      "output_hex": "",
+      "write_attempts": 0,
+      "unused_write_responses": 1
+    }
+  },
+  {
+    "name": "write-all: repeated short positive transfers",
+    "mode": "write-all",
+    "data_hex": "564f0a",
+    "budget": 3,
+    "replies": [
+      1,
+      1,
+      1
+    ],
+    "expect": {
+      "reason": "Complete",
+      "written": 3,
+      "output_hex": "564f0a",
+      "write_attempts": 3,
+      "unused_write_responses": 0
+    }
+  },
+  {
+    "name": "write-all: error preserves acknowledged prefix",
+    "mode": "write-all",
+    "data_hex": "414243",
+    "budget": 4,
+    "replies": [
+      2,
+      "error",
+      1
+    ],
+    "expect": {
+      "reason": "WriteError",
+      "written": 2,
+      "output_hex": "4142",
+      "write_attempts": 2,
+      "unused_write_responses": 1
+    }
+  },
+  {
+    "name": "write-all: nonempty zero-progress write cannot loop",
+    "mode": "write-all",
+    "data_hex": "414243",
+    "budget": 4,
+    "replies": [
+      1,
+      0,
+      2
+    ],
+    "expect": {
+      "reason": "NoProgress",
+      "written": 1,
+      "output_hex": "41",
+      "write_attempts": 2,
+      "unused_write_responses": 1
+    }
+  },
+  {
+    "name": "write-all: budget exhaustion retains exact partial result",
+    "mode": "write-all",
+    "data_hex": "414243",
+    "budget": 2,
+    "replies": [
+      1,
+      1,
+      1
+    ],
+    "expect": {
+      "reason": "BudgetExhausted",
+      "written": 2,
+      "output_hex": "4142",
+      "write_attempts": 2,
+      "unused_write_responses": 1
+    }
+  },
+  {
+    "name": "reject out-of-profile capacity",
+    "mode": "pilot",
+    "capacity": 65,
+    "replies": [],
+    "expected_error": "capacity outside 0..64"
+  },
+  {
+    "name": "reject incomplete response schedule",
+    "mode": "pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "byte": 65
+      }
+    ],
+    "expected_error": "missing scheduled read response"
+  },
+  {
+    "name": "reject invalid scalar byte",
+    "mode": "pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "byte": 256
+      }
+    ],
+    "expected_error": "byte outside 0..255"
+  },
+  {
+    "name": "reject bulk reply beyond requested bytes",
+    "mode": "bulk",
+    "capacity": 2,
+    "replies": [
+      {
+        "bytes": "010203"
+      }
+    ],
+    "expected_error": "bulk count exceeds requested"
+  },
+  {
+    "name": "reject ambiguous empty bulk data",
+    "mode": "bulk",
+    "capacity": 3,
+    "replies": [
+      {
+        "bytes": ""
+      }
+    ],
+    "expected_error": "empty bulk data must use explicit EOF"
+  },
+  {
+    "name": "reject bulk read at full buffer instead of scalar probe",
+    "mode": "bulk",
+    "capacity": 1,
+    "replies": [
+      {
+        "bytes": "61"
+      },
+      {
+        "bytes": "62"
+      }
+    ],
+    "expected_error": "expected scalar byte/EOF/error reply"
+  },
+  {
+    "name": "reject hidden pilot output",
+    "mode": "pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "eof": true
+      }
+    ],
+    "write": "ok",
+    "expected_error": "pilot has no output operation"
+  },
+  {
+    "name": "reject zero bulk chunk",
+    "mode": "bulk",
+    "capacity": 3,
+    "replies": [
+      {
+        "eof": true
+      }
+    ],
+    "chunk": 0,
+    "expected_error": "bulk chunk must be positive"
+  },
+  {
+    "name": "reject impossible write count",
+    "mode": "write-all",
+    "data_hex": "4142",
+    "budget": 1,
+    "replies": [
+      3
+    ],
+    "expected_error": "write count exceeds requested"
+  }
+]
