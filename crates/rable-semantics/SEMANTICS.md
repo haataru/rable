@@ -50,6 +50,15 @@ captured immediately. There are no host pointers in this state.
   turn a true range obligation into a false one. All numeric operators retain
   their MIR sort, contextual literals must be representable, and division by
   zero remains undefined.
+* Explicit integer `cast::<T>(operand)` is a checked value-preserving
+  conversion, not reinterpretation. Machine operand evaluation checks its
+  original type's arithmetic before converting; specification operands can
+  be mathematical intermediate values. In either mode the resulting value
+  must fit the target's inclusive mathematical representation interval,
+  otherwise evaluation traps with `cast target out of range`. The Math-only
+  `Fits` predicate tests these same bounds across integer widths; it does not
+  turn invalid executable intermediate arithmetic into a valid source value.
+  There are no casts to or from bool, arrays, references or unit.
 * Boolean operators short-circuit. Bounded quantifiers iterate `[lo,hi)` in
   increasing order; an empty universal is true and an empty existential is
   false. Bindings are local to the quantifier. Arrays are fixed-length values.
@@ -70,7 +79,8 @@ The emitted closed, parameterless scalar entry returns its value bits in RAX;
 the startup stub passes them unchanged in RDI to Linux `exit` (syscall 60).
 Unit is 0; bool is 0 or 1. The canonical ABI gives signed values a
 64-bit sign extension and unsigned values a zero extension, including narrow
-integers in arrays and internal calls. This preserves the mathematical value
+integers in arrays and internal calls. A successful checked cast leaves its
+mathematical value and therefore its canonical 64-bit bits unchanged. This preserves the mathematical value
 and allows full-bit validation. For example, i8(-1) must use all 64 bits set,
 not 0xff. The native process exit status reveals **only eight bits**. For example, 298 and 42 both exit 42; comparing native status cannot
 detect that change.

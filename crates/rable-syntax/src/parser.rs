@@ -23,6 +23,7 @@ const KEYWORDS: &[&str] = &[
     "invariant",
     "assert",
     "len",
+    "cast",
     "old",
     "result",
     "true",
@@ -527,6 +528,15 @@ impl<'s> Parser<'s, '_> {
             let e = self.expr()?;
             self.need(")")?;
             ExprKind::Len(Box::new(e))
+        } else if self.eat("cast") {
+            self.need("::")?;
+            self.need("<")?;
+            let target = self.ty()?;
+            self.need(">")?;
+            self.need("(")?;
+            let operand = Box::new(self.expr()?);
+            self.need(")")?;
+            ExprKind::Cast { target, operand }
         } else if t.kind == Kind::Int {
             let n = t
                 .text

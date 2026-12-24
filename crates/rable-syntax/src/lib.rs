@@ -65,6 +65,10 @@ pub enum ExprKind {
     Len(Box<Expr>),
     Array(Vec<Expr>),
     Call(String, Vec<Expr>),
+    Cast {
+        target: Type,
+        operand: Box<Expr>,
+    },
     Borrow {
         mutable: bool,
         expr: Box<Expr>,

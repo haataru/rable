@@ -46,6 +46,7 @@ postfix       = atom, { "[", expr, "]" | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
+              | "cast", "::", "<", type, ">", "(", expr, ")"
               | ("forall" | "exists"), ident, ":", type,
                 "in", expr, "..", expr, braced-expr ;
 nonempty-list(X) = X, { ",", X }, [","] ;
@@ -72,6 +73,16 @@ list(X)          = [nonempty-list(X)] ;
   `result` have their own AST forms rather than being user-defined calls.
   `len(x)` and `x.len()` produce the same AST kind. A qualified expression path
   must be called (`Vec::at(xs, i)`). Other method-call sugar is not supported.
+- `cast::<i32>(expr)` is an explicit checked conversion, not a generic function
+  call or a syntactic type annotation. It binds as an atom, can be nested,
+  and accepts one operand with no trailing comma. The reserved keyword
+  `cast` cannot be a user identifier. Convert only between fixed-width integers
+  in the checked subset; other grammar-accepted target types are rejected by
+  MIR. Operand expressions are typed independently of the cast target, so
+  an unsuffixed operand literal defaults to i64 unless its own context
+  determines otherwise. The mathematical value is preserved and the target
+  integer representation must be proved; no implicit narrowing, wrapping,
+  saturation, `as` syntax, or literal suffix syntax is introduced.
 - Attributes cannot repeat; only functions accept them. Each function or loop
   takes at most one `decreases`. Omitting `-> T` selects `()`; explicit return
   syntax is `return x;`, not a Rust-style tail expression. Assignment targets,

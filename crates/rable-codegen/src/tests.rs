@@ -839,3 +839,190 @@ fn narrow_overflow_guard_elision_uses_exact_typed_expression() {
     f.blocks[0].statements = vec![chk(1, CheckKind::Overflow, predicate)];
     assert!(ir(&f, |id| id == 1).unwrap().contains("trapnz"));
 }
+
+fn cast(target: &Ty, operand: Expr) -> Expr {
+    expr(target.clone(), ExprKind::Cast(Box::new(operand)))
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn all_integer_cast_width_pairs_preserve_or_reject_boundary_values() {
+    // Test backend fallback separately from verification. Build an unsealed
+    // MIR witness inside this crate only, intentionally omitting proof facts.
+    // Probe both source limits and both target limits, including neighbors.
+    let types = [
+        Ty::I8,
+        Ty::I16,
+        Ty::I32,
+        Ty::I64,
+        Ty::U8,
+        Ty::U16,
+        Ty::U32,
+        Ty::U64,
+    ];
+    for src in &types {
+        let (slo, shi) = src.integer_bounds().unwrap();
+        for dst in &types {
+            let (dlo, dhi) = dst.integer_bounds().unwrap();
+            let vals = std::collections::BTreeSet::from([
+                slo,
+                shi,
+                dlo - 1,
+                dlo,
+                dlo + 1,
+                dhi - 1,
+                dhi,
+                dhi + 1,
+                0,
+                1,
+                -1,
+            ]);
+            for n in vals.into_iter().filter(|n| *n >= slo && *n <= shi) {
+                let f = main_return(cast(dst, integer(src, n)));
+                let tmp = tempfile::tempdir().unwrap();
+                let target = tmp.path().join("main");
+                link(&object(&f, |_| false).unwrap(), &target).unwrap();
+                let status = Command::new(&target).status().unwrap();
+                if (dlo..=dhi).contains(&n) {
+                    assert_eq!(status.code(), Some(n as u8 as i32), "{src:?}->{dst:?} {n}");
+                    let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 1000)
+                        .unwrap();
+                    assert_eq!(model.exit_arg, n as u64, "{src:?}->{dst:?} {n}");
+                } else {
+                    assert!(status.code().is_none(), "{src:?}->{dst:?} {n}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cast_elision_uses_exact_typed_fit_and_containment() {
+    let source = integer(&Ty::I64, 7);
+    let value = cast(&Ty::U8, source.clone());
+    let mut f = main_return(value.clone());
+    assert!(ir(&f, |_| false).unwrap().contains("trapnz"));
+    let fact = |t, x| {
+        expr(
+            Ty::Bool,
+            ExprKind::Fits {
+                ty: t,
+                value: Box::new(x),
+            },
+        )
+    };
+    f.blocks[0].statements = vec![chk(3, CheckKind::Overflow, fact(Ty::U8, source.clone()))];
+    assert!(!ir(&f, |id| id == 3).unwrap().contains("trapnz"));
+    assert!(
+        ir(&f, |_| false).is_err(),
+        "an explicit but unadmitted proof is not a request for fallback"
+    );
+    for predicate in [
+        fact(Ty::U16, source.clone()),
+        fact(Ty::U8, integer(&Ty::I64, 6)),
+        fact(Ty::U8, integer(&Ty::I16, 7)),
+        fact(Ty::U8, value),
+    ] {
+        f.blocks[0].statements = vec![chk(3, CheckKind::Overflow, predicate)];
+        assert!(ir(&f, |_| true).unwrap().contains("trapnz"));
+    }
+    f.blocks[0].statements = vec![chk(3, CheckKind::Assertion, fact(Ty::U8, source))];
+    assert!(ir(&f, |_| true).unwrap().contains("trapnz"));
+
+    for (a, b) in [
+        (Ty::I8, Ty::I64),
+        (Ty::U8, Ty::I16),
+        (Ty::U32, Ty::U64),
+        (Ty::I16, Ty::I16),
+    ] {
+        let f = main_return(cast(&b, integer(&a, 7)));
+        assert!(
+            !ir(&f, |_| false).unwrap().contains("trapnz"),
+            "{a:?}->{b:?}"
+        );
+    }
+    // A check refers to the value at its statement, not a local's future
+    // content. Clear after writes even if the operation has the same AST.
+    let mut f = main_return(cast(&Ty::U8, local(0, Ty::I64)));
+    f.locals = vec![decl(Ty::I64)];
+    f.blocks[0].statements = vec![
+        assign(0, num(7)),
+        chk(3, CheckKind::Overflow, fact(Ty::U8, local(0, Ty::I64))),
+        assign(0, num(300)),
+    ];
+    assert!(ir(&f, |_| true).unwrap().contains("trapnz"));
+}
+
+#[test]
+fn rejects_casts_between_noninteger_types_at_native_boundary() {
+    for operand in [
+        pred(true),
+        expr(Ty::Unit, ExprKind::Unit),
+        expr(
+            Ty::Array(Box::new(Ty::I64), 1),
+            ExprKind::Array(vec![num(1)]),
+        ),
+    ] {
+        assert!(object(&main_return(cast(&Ty::I64, operand)), |_| false).is_err());
+    }
+    for target in [
+        Ty::Bool,
+        Ty::Unit,
+        Ty::Array(Box::new(Ty::I64), 1),
+        Ty::Ref {
+            mutable: false,
+            inner: Box::new(Ty::I64),
+        },
+    ] {
+        assert!(object(&main_return(cast(&target, num(1))), |_| false).is_err());
+    }
+    assert!(
+        object(&main_return(cast(&Ty::I64, integer(&Ty::I8, 128))), |_| {
+            false
+        })
+        .is_err()
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_explicit_casts_survive_calls_arrays_contracts_and_full_native_model() {
+    for source in [
+        "fn main()->i64 ensures{result == -128} {let x:i8=-128; return cast::<i64>(x);}",
+        "fn main()->u8 ensures{result == 255} {let x:i64=255; return cast::<u8>(x);}",
+        "fn main()->i16 ensures{result == 255} {let x:u8=255; return cast::<i16>(x);}",
+        "fn main()->u64 ensures{result == 4294967295} {let x:u32=4294967295; return cast::<u64>(x);}",
+        "fn main()->u32 ensures{result == 3} {let a:[i16;3]=[-1,2,7]; return cast::<u32>(len(a));}",
+        "
+        fn main()->u8 ensures{result==255} {return narrow(255);}
+        #[total] fn narrow(x:i64)->u8 requires{x>=0 && x<=255} ensures{result==cast::<u8>(x)}
+          {return cast::<u8>(x);}
+        ",
+        "
+        fn main()->i32 ensures{result == -31} {
+          let a:[i8;2]=[-31,2];
+          return cast::<i32>(a[0]);
+        }
+        ",
+        "fn main()->i16 ensures{result == -1} {return cast::<i16>(-1);}",
+    ] {
+        let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let program = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let report = rable_logic::verify(&program);
+        let admitted = report
+            .verified
+            .unwrap_or_else(|| panic!("{source}: {:?}", report.findings));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("main");
+        emit_elf(&admitted, &target).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+        let expected = rable_semantics::execute(&program, "main", &[], 100000);
+        rable_semantics::compare_model_return(&expected, &model)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&target).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}

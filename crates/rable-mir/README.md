@@ -95,3 +95,20 @@ lowering the next argument. The resulting MIR call writes a fresh typed
 destination local; only this value enters the surrounding expression.
 Short-circuit expressions execute the call only on the evaluated branch.
 Call preconditions and postconditions remain proof-engine obligations.
+
+## Explicit checked integer casts
+
+`cast::<T>(x)` converts an integer to another integer width or signedness
+without changing its mathematical value. It is not a truncation, wrapping
+operation, or reinterpretation. The operand is evaluated and typed first,
+with no contextual type from the destination: `cast::<u8>(255)` begins
+with an i64 literal.
+
+Runtime MIR evaluates the operand's own checks before a numbered overflow
+guard `Fits(target, operand)`, then materializes a typed `Cast` node.
+The guard carries the exact destination type and original source expression;
+a source-width arithmetic guard cannot substitute for a narrower cast guard.
+In contracts and measures it stays a pure typed Cast node, whose explicit
+partiality requires representability in the destination interval. No
+noninteger conversion is admitted. Explicit casts are the only way to change
+integer widths; array indices still require i64 or u64.

@@ -834,3 +834,166 @@ fn arrays_and_calls_preserve_narrow_signed_values_and_element_types() {
         "expression type mismatch",
     );
 }
+
+#[test]
+fn all_integer_cast_width_transitions_preserve_exact_math_value() {
+    fn typed(ty: &Ty, n: i128) -> Value {
+        match ty {
+            Ty::I8 => Value::I8(i8::try_from(n).unwrap()),
+            Ty::I16 => Value::I16(i16::try_from(n).unwrap()),
+            Ty::I32 => Value::I32(i32::try_from(n).unwrap()),
+            Ty::I64 => Value::I64(i64::try_from(n).unwrap()),
+            Ty::U8 => Value::U8(u8::try_from(n).unwrap()),
+            Ty::U16 => Value::U16(u16::try_from(n).unwrap()),
+            Ty::U32 => Value::U32(u32::try_from(n).unwrap()),
+            Ty::U64 => Value::U64(u64::try_from(n).unwrap()),
+            _ => panic!("invalid integer type"),
+        }
+    }
+    let widths = [
+        Ty::I8,
+        Ty::I16,
+        Ty::I32,
+        Ty::I64,
+        Ty::U8,
+        Ty::U16,
+        Ty::U32,
+        Ty::U64,
+    ];
+    for src in &widths {
+        for dst in &widths {
+            let (smin, smax) = src.integer_bounds().unwrap();
+            let (dmin, dmax) = dst.integer_bounds().unwrap();
+            let mut f = fun(e(
+                dst.clone(),
+                E::Cast(Box::new(e(src.clone(), E::Local(0)))),
+            ));
+            f.locals = vec![local("x", src.clone())];
+            f.params = vec![0];
+            let p = Program { functions: vec![f] };
+            let values = [
+                smin,
+                smin + 1,
+                smax - 1,
+                smax,
+                0,
+                1,
+                -1,
+                dmin - 1,
+                dmin,
+                dmin + 1,
+                dmax - 1,
+                dmax,
+                dmax + 1,
+            ]
+            .into_iter()
+            .filter(|n| (smin..=smax).contains(n))
+            .collect::<std::collections::BTreeSet<_>>();
+            for n in values {
+                let actual = execute(&p, "run", &[typed(src, n)], 100);
+                if (dmin..=dmax).contains(&n) {
+                    assert_eq!(
+                        actual,
+                        Outcome::Returned(typed(dst, n)),
+                        "{src:?}->{dst:?} for {n}"
+                    );
+                } else {
+                    trapped(actual, "cast target out of range");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn cast_in_spec_checks_target_but_not_mathematical_intermediate_source_range() {
+    let source = op(
+        Ty::I8,
+        BinOp::Add,
+        e(Ty::I8, E::Int(127)),
+        e(Ty::I8, E::Int(1)),
+    );
+    let cast = e(Ty::U8, E::Cast(Box::new(source.clone())));
+    let mut f = fun(e(Ty::U8, E::Int(128)));
+    f.ensures
+        .push(op(Ty::Bool, BinOp::Eq, e(Ty::U8, E::Result), cast.clone()));
+    assert_eq!(run(f, &[], 100), Outcome::Returned(Value::U8(128)));
+    trapped(run(fun(cast), &[], 100), "machine integer overflow");
+    let bad = e(Ty::I8, E::Cast(Box::new(source)));
+    let mut f = fun(int(0));
+    f.requires
+        .push(op(Ty::Bool, BinOp::Eq, bad, e(Ty::I8, E::Int(127))));
+    trapped(run(f, &[], 100), "cast target out of range");
+    let valid = fun(e(Ty::I64, E::Cast(Box::new(e(Ty::I8, E::Int(-128))))));
+    assert_eq!(run(valid, &[], 100), Outcome::Returned(Value::I64(-128)));
+}
+#[test]
+fn fits_is_math_only_and_accepts_cross_width_integer_ranges() {
+    let check = |target, value| {
+        e(
+            Ty::Bool,
+            E::Fits {
+                ty: target,
+                value: Box::new(value),
+            },
+        )
+    };
+    let f = check(Ty::U8, e(Ty::I64, E::Int(255)));
+    let out = check(Ty::I8, e(Ty::U16, E::Int(128)));
+    let mut helper = fun(int(0));
+    helper.requires.push(f.clone());
+    helper
+        .ensures
+        .push(e(Ty::Bool, E::Unary(rable_mir::UnOp::Not, Box::new(out))));
+    assert_eq!(run(helper, &[], 100), Outcome::Returned(Value::I64(0)));
+    trapped(run(fun(f), &[], 100), "invalid Fits expression");
+    let mut f = fun(int(0));
+    f.requires.push(check(Ty::I64, b(true)));
+    trapped(run(f, &[], 100), "invalid Fits expression");
+    for bad in [
+        e(Ty::U8, E::Cast(Box::new(b(false)))),
+        e(Ty::Bool, E::Cast(Box::new(int(1)))),
+    ] {
+        trapped(run(fun(bad), &[], 100), "integer cast type mismatch");
+    }
+}
+#[test]
+fn cast_integrates_with_array_index_and_checked_call_return() {
+    let a = Ty::Array(Box::new(Ty::I8), 2);
+    let at = e(
+        Ty::I8,
+        E::Index(
+            Box::new(e(a.clone(), E::Local(0))),
+            Box::new(e(Ty::U64, E::Cast(Box::new(e(Ty::U8, E::Int(1)))))),
+        ),
+    );
+    let mut f = fun(e(Ty::I16, E::Cast(Box::new(at))));
+    f.name = "lookup".into();
+    f.total = true;
+    f.locals = vec![Local {
+        name: "a".into(),
+        ty: a.clone(),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    let mut caller = fun(e(Ty::I64, E::Cast(Box::new(e(Ty::I16, E::Local(0))))));
+    caller.locals = vec![local("r", Ty::I16)];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "lookup".into(),
+        args: vec![e(
+            a,
+            E::Array(vec![e(Ty::I8, E::Int(127)), e(Ty::I8, E::Int(-128))]),
+        )],
+    }];
+    assert_eq!(
+        execute(
+            &Program {
+                functions: vec![f, caller]
+            },
+            "run",
+            &[],
+            100
+        ),
+        Outcome::Returned(Value::I64(-128))
+    );
+}

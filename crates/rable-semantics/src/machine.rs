@@ -218,8 +218,22 @@ impl Frame<'_, '_> {
                 }
             }
             E::Borrow { .. } | E::Deref(_) => return trap("reference semantics unsupported"),
+            E::Cast(operand) => {
+                if !numeric(&operand.ty) || !numeric(&e.ty) {
+                    return trap("integer cast type mismatch");
+                }
+                // Evaluate the source according to the surrounding context:
+                // machine arithmetic is checked at its *source* width; pure
+                // arithmetic is mathematical. The conversion itself always
+                // demands target representability, even inside a contract.
+                let value = self.eval(operand, mode)?.int()?;
+                if !fits(&value, &e.ty) {
+                    return trap("cast target out of range");
+                }
+                Data::Int(value)
+            }
             E::Fits { ty, value } => {
-                if !numeric(ty) || mode != Mode::Spec {
+                if !numeric(ty) || !numeric(&value.ty) || mode != Mode::Spec {
                     return trap("invalid Fits expression");
                 }
                 Data::Bool(fits(&self.eval(value, Mode::Spec)?.int()?, ty))

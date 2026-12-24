@@ -248,8 +248,21 @@ impl Eval<'_> {
                 }
                 v
             }
+            E::Cast(value) => {
+                // Both machine and mathematical explicit casts are partial:
+                // the source value is unchanged, and the target must contain
+                // it. Machine mode additionally checks all source operations
+                // in their original widths.
+                if !integer(&e.ty) || !integer(&value.ty) {
+                    return Err("cast requires integer source and target".into());
+                }
+                let v = sub(value, g)?;
+                let repr = v.atom()?.to_owned();
+                g.push(range(&e.ty, &repr)?);
+                Term::a(e.ty.clone(), repr)
+            }
             E::Fits { ty, value } => {
-                if mode != Mode::Math || ty != &value.ty {
+                if mode != Mode::Math || !integer(ty) || !integer(&value.ty) {
                     return Err("invalid use of Fits".into());
                 }
                 let v = self.visit(value, Mode::Math, g, bindings, depth + 1)?;

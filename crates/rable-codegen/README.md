@@ -34,7 +34,11 @@ values zero-extended, and bool 0/1. This same representation is used in
 array stores, calls and return values. For all integer widths, literals are
 range-checked and fallback arithmetic guards check both machine-word
 overflow and the declared target-width range. No implicit truncation.
-Signed min/-1 division and remainder use the declared width.
+Signed min/-1 division and remainder use the declared width. Explicit
+integer casts preserve canonical bits without truncation. Identity/widening
+where the target range contains the source range need no conversion guard.
+Other casts require the exact dominating admitted Fits fact for the target
+and operand, or retain range guards comparing in source signedness.
 Local arrays of scalars
 are fixed-size stack slots with eight-byte elements and by-value copy
 semantics. The backend rejects nested arrays, executable references and

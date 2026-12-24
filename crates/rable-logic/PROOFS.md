@@ -145,3 +145,25 @@ literal nodes must represent a value in their annotated type. Negation
 requires a signed integer type. Array indexes remain i64/u64; len remains u64.
 Concrete witness replay decodes each scalar and array element at its actual
 machine width instead of coercing everything to i64/u64.
+
+### Explicit checked integer casts
+
+A cast preserves the operand's mathematical integer, changing only its type.
+It is defined exactly when that value lies in the target representation
+interval, regardless of evaluation mode. The operand itself retains its
+original mode: runtime arithmetic is checked before conversion; mathematical
+contract arithmetic is not silently narrowed to its annotated machine width.
+Thus widening a runtime expression cannot rescue an earlier overflow, while
+a contract can explicitly cast an unbounded mathematical intermediate when
+the new target contains it. Conditional and quantified spec casts obey the
+usual guarded definedness rules.
+
+MIR's `Fits(target, value)` now accepts any two integer widths (Math mode
+only). It evaluates its operand mathematically and tests the target range;
+its definedness obligations must still hold. Executable Cast also independently
+constrains the value to the target range, so deleting an explicit check from
+manually constructed MIR cannot admit an unsafe conversion. Noninteger
+operands or destinations are unsupported. Refuted cast witnesses are
+interpreted using the original value's width and replayed against the
+reference cast operation. No truncation, saturation, reinterpretation or
+implicit conversion is modeled.

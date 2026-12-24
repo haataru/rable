@@ -67,6 +67,7 @@ pub enum ExprKind {
     Old(LocalId),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Unary(UnOp, Box<Expr>),
+    Cast(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Len(Box<Expr>),
     Array(Vec<Expr>),

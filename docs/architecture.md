@@ -21,7 +21,7 @@ These properties are relative to the written specifications and the implementati
 
 ## Contract and supported subset
 
-- Checked 8/16/32/64-bit signed and unsigned integers, booleans, fixed arrays, typed local storage, branches and loops.
+- Checked 8/16/32/64-bit signed and unsigned integers, explicit range-checked integer conversions, booleans, fixed arrays, typed local storage, branches and loops.
 - Explicit requires/ensures/invariant/decreases, old/result, bounded quantified logical expressions.
 - Nonrecursive calls to verified explicitly total pure helpers, with immutable scalar or small fixed-array arguments by value and scalar results; callee-first admission, call-site checks and imported postconditions.
 - Lexical shared/exclusive borrowing of supported nonescaping locals; no heap, general reference ABI or unrestricted aliasing.

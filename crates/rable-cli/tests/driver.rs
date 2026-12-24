@@ -589,3 +589,84 @@ fn narrow_invalid_arithmetic_and_types_block_emission() {
         assert!(!out.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn explicit_integer_casts_match_full_native_model() {
+    for (name, expected, bits) in [
+        ("signed_widen", 128, "0xffffffffffffff80"),
+        ("unsigned_widen", 255, "0x00000000000000ff"),
+        ("sign_change", 255, "0x7fffffffffffffff"),
+        ("length", 4, "0x0000000000000004"),
+        ("guarded_narrow", 255, "0x00000000000000ff"),
+        ("mixed_width", 255, "0x000000000000ffff"),
+        ("signed_narrow", 249, "0xfffffffffffffff9"),
+        ("unsigned_narrow", 255, "0x00000000000000ff"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("casts/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn invalid_casts_and_undefined_contracts_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    let base = example("casts/negative");
+    for entry in fs::read_dir(base).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if name.starts_with("invalid_")
+            || matches!(
+                name.as_ref(),
+                "implicit_conversion" | "literal_not_target_typed"
+            ) {
+            "error"
+        } else {
+            "refuted"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        if let Some(value) = match name.as_ref() {
+            "negative_to_unsigned" => Some("-1"),
+            "narrow_above_range" => Some("256"),
+            "narrow_below_range" => Some("-129"),
+            "source_overflow" => Some("255"),
+            "u64_max_to_signed" => Some("18446744073709551615"),
+            _ => None,
+        } {
+            assert!(
+                json.contains(&format!(
+                    "\"counterexample\":[{{\"name\":\"x\",\"value\":\"{value}\"}}]"
+                )),
+                "{name}: {json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!build.status.success(), "{name}: invalid program compiled");
+        assert!(!out.exists());
+    }
+}

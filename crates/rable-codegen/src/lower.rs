@@ -437,6 +437,41 @@ impl State<'_, '_> {
                 };
                 Ok(self.b.use_var(var))
             }
+            E::Cast(operand) => {
+                let (from_lo, from_hi) = operand
+                    .ty
+                    .integer_bounds()
+                    .ok_or("native cast source must be an integer")?;
+                let (to_lo, to_hi) =
+                    e.ty.integer_bounds()
+                        .ok_or("native cast destination must be an integer")?;
+                let value = self.value(operand)?;
+                // No bit operation is needed to change the type of a
+                // representable canonical word. When necessary, compare in
+                // the *source* ordering before admitting the unchanged value.
+                if !self.fits_value(&e.ty, operand) {
+                    let signed = operand.ty.is_signed_integer();
+                    if from_lo < to_lo {
+                        let cc = if signed {
+                            IntCC::SignedLessThan
+                        } else {
+                            IntCC::UnsignedLessThan
+                        };
+                        let bad = self.b.ins().icmp_imm(cc, value, to_lo as i64);
+                        self.b.ins().trapnz(bad, TRAP);
+                    }
+                    if from_hi > to_hi {
+                        let cc = if signed {
+                            IntCC::SignedGreaterThan
+                        } else {
+                            IntCC::UnsignedGreaterThan
+                        };
+                        let bad = self.b.ins().icmp_imm(cc, value, to_hi as i64);
+                        self.b.ins().trapnz(bad, TRAP);
+                    }
+                }
+                Ok(value)
+            }
             E::Unary(UnOp::Not, x) if e.ty == Ty::Bool && x.ty == Ty::Bool => {
                 let a = self.value(x)?;
                 Ok(self.b.ins().bxor_imm(a, 1))
@@ -508,9 +543,13 @@ impl State<'_, '_> {
         }
     }
     fn fits(&self, e: &Expr) -> bool {
+        self.fits_value(&e.ty, e)
+    }
+
+    fn fits_value(&self, target: &Ty, operand: &Expr) -> bool {
         self.facts.iter().any(|(k, p)| {
             *k == CheckKind::Overflow
-                && matches!(&p.kind, ExprKind::Fits{ty,value} if ty==&e.ty && value.as_ref()==e)
+                && matches!(&p.kind, ExprKind::Fits{ty,value} if ty==target && value.as_ref()==operand)
         })
     }
 

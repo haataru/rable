@@ -13,6 +13,7 @@ impl Builder<'_> {
                 .ok()
                 .map(|id| self.f.locals[id].ty.clone()),
             A::Result => Some(self.f.ret.clone()),
+            A::Cast { target, .. } => calls::scalar(target).filter(Ty::is_integer),
             A::Call(name, _) => self
                 .declarations
                 .get(name.as_str())
@@ -331,6 +332,42 @@ impl Builder<'_> {
                         upper: Box::new(hi),
                         body: Box::new(pred),
                     },
+                }
+            }
+            A::Cast { target, operand } => {
+                let t = ty(target, span)?;
+                if !t.is_integer() {
+                    return Err(error(span, "cast target must be an integer"));
+                }
+                // The target does not supply an expected source width.
+                // Thus cast::<u8>(255) starts from an i64 literal.
+                let source = self.expr(operand, None, mode)?;
+                if !source.ty.is_integer() {
+                    return Err(error(operand.span, "cast operand must be an integer"));
+                }
+                if mode == Mode::Runtime {
+                    self.check(
+                        CheckKind::Overflow,
+                        Expr {
+                            ty: Ty::Bool,
+                            kind: ExprKind::Fits {
+                                ty: t.clone(),
+                                value: Box::new(source.clone()),
+                            },
+                        },
+                        span,
+                    )?;
+                    self.materialize(Expr {
+                        ty: t,
+                        kind: ExprKind::Cast(Box::new(source)),
+                    })
+                } else {
+                    // Partial mathematical cast. The proof consumer must
+                    // establish target representability before using it.
+                    Expr {
+                        ty: t,
+                        kind: ExprKind::Cast(Box::new(source)),
+                    }
                 }
             }
             A::Borrow { .. } => {

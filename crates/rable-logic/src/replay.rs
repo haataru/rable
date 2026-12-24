@@ -86,6 +86,7 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
                 | "index out of bounds"
                 | "division by zero"
                 | "signed division overflow"
+                | "cast target out of range"
                 | "expression type mismatch or machine integer overflow"
         );
     }

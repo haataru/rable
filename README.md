@@ -117,6 +117,31 @@ target/debug/rable verify --json examples/numeric/negative/overflow_i8.rb
 
 The first example returns signed -128. Validation compares the full canonical sign-extended representation `0xffffffffffffff80` in the decoded machine model with the reference semantics, and the OS-visible exit code 128 with the actual Linux process. Narrow unsigned values are zero-extended. The second example produces the concrete boundary counterexample `x=127` for `x+1` in an `i8` body. [Numeric examples](examples/numeric) exercise every narrow width, array argument passing, multiplication, division and remainder; the [negative suite](examples/numeric/negative) includes overflow, signed division/remainder edge cases and type mismatches.
 
+### Explicit checked conversions
+
+Convert integer types with `cast::<TARGET>(expression)`. A cast preserves the mathematical value and must prove that the target type can represent it; there is no truncation, wrapping, saturation or signed-bit reinterpretation. The compiler checks executable operand arithmetic **before** the conversion, so `cast::<i64>(x + 1)` still overflows for `x: u8` equal to 255. Widening the operand first is the correct implementation when the intended result is 256.
+
+```rust
+#[verified]
+#[total]
+fn narrow(x: i64) -> u8
+    requires { 0 <= x && x <= 255 }
+    ensures { result == cast::<u8>(x) }
+{
+    return cast::<u8>(x);
+}
+```
+
+Contracts may contain casts as long as their target-domain definedness is proved under the surrounding assumptions and short-circuit guards. Unsuffixed operands use their ordinary contextual type (otherwise `i64`), not the cast target; for a larger unsigned constant, declare a typed `u64` binding first. For array lengths use `cast::<u32>(len(array))` when the bound can be proved. Noninteger source/target types are rejected.
+
+```sh
+target/debug/rable validate examples/casts/guarded_narrow.rb
+target/debug/rable validate examples/casts/mixed_width.rb
+target/debug/rable verify --json examples/casts/negative/u64_max_to_signed.rb
+```
+
+The [cast fixtures](examples/casts) include signed widening, signed and unsigned narrowing, signedness changes, length conversion, guarded parametric casts, and mixed-width octet arithmetic. A negative case witnesses the exact value `18446744073709551615`, which is outside signed 64-bit range.
+
 ## Compiler boundaries
 
 | Crate | Responsibility |

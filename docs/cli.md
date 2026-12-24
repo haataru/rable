@@ -86,6 +86,19 @@ The named front end is bounded and fail-closed. It has no imports, I/O, arbitrar
 
 ## Fixed-width integer observations
 
-The executable entry function may return any of the signed or unsigned 8-, 16-, 32- or 64-bit integer types (or bool/unit). Native representation is canonical: signed values are sign-extended and unsigned values are zero-extended to the process ABI's 64-bit return register. `validate` prints and compares the entire bit pattern via its decoded ELF model, in addition to comparing the low exit byte observed by the OS. Thus `-128:i8` (written as a contextual literal in Rable, not cast syntax) is modeled as `0xffffffffffffff80`; its actual process exit status is 128. A successful `validate` still exits 0.
+The executable entry function may return any of the signed or unsigned 8-, 16-, 32- or 64-bit integer types (or bool/unit). Native representation is canonical: signed values are sign-extended and unsigned values are zero-extended to the process ABI's 64-bit return register. `validate` prints and compares the entire bit pattern via its decoded ELF model, in addition to comparing the low exit byte observed by the OS. Thus a contextual literal `-128` at type `i8` is modeled as `0xffffffffffffff80`; its actual process exit status is 128. A successful `validate` still exits 0.
 
 Widths are distinct, and the CLI does not coerce mismatched integer arguments, results or array indexes. Overflow, underflow, zero divisors and signed minimum divided by -1 (also for remainder) are checked at each width. Proof counterexamples appear as exact decimal strings.
+
+
+## Explicit integer conversions
+
+`cast::<TARGET>(operand)` is an explicit, checked conversion between integer types. It never implicitly changes the operand's type or hides its prior arithmetic checks. For a runtime operand that would overflow its own width, verification reports the original overflow even if the destination width is larger. The mathematical value of a well-defined cast is unchanged, and the destination's inclusive representable interval is a proof obligation. In specification expressions, casts also have a definedness obligation; mathematical arithmetic remains exact for the supported terms.
+
+The target does not contextually type unsuffixed integer operands. Declare a `u64` literal in a `u64` binding before converting if the literal is outside `i64`. A successful build doesn't truncate or reinterpret the numeric value; the internal representation remains a canonical 64-bit value. An unsafe cast's concrete input, if replayed, appears in counterexamples as an exact decimal string. Noninteger source or target, and implicit conversions, are MIR-stage errors.
+
+```sh
+rable validate examples/casts/signed_widen.rb
+rable verify --json examples/casts/negative/negative_to_unsigned.rb
+rable verify --json examples/casts/negative/u64_max_to_signed.rb
+```

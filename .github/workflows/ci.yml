@@ -38,3 +38,4 @@ jobs:
           bash formal/lean/check-kernel.sh
           bash formal/lean/check-modules.sh
           bash formal/lean/check-widths.sh
+          bash formal/lean/check-casts.sh

@@ -491,7 +491,158 @@ fn narrow_integer_literals_and_mixed_types_have_no_new_syntactic_coercions() {
         panic!()
     };
     assert!(matches!(e.kind, ExprKind::Binary(BinOp::Add, _, _)));
-    // A type-suffixed literal or explicit cast is not part of this phase.
+    // A type-suffixed literal and Rust-style `as` cast remain unsupported.
     assert!(parse("fn f()->i8{return 7i8;}").is_err());
     assert!(parse("fn f(x:i16)->i8{return x as i8;}").is_err());
+}
+
+#[test]
+fn explicit_casts_cover_all_fixed_width_integer_types() {
+    for (spelling, expected) in integer_type_tokens() {
+        let source = format!(
+            "fn f(x:i64)->{spelling} ensures {{ result == cast::<{spelling}>(old(x)) }} {{return cast::<{spelling}>(x);}}"
+        );
+        let p = parse(&source).unwrap();
+        let f = &p.functions[0];
+        let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+            panic!()
+        };
+        let ExprKind::Cast { target, operand } = &e.kind else {
+            panic!()
+        };
+        assert_eq!(target, &expected);
+        assert!(matches!(operand.kind,ExprKind::Var(ref v) if v=="x"));
+        assert_eq!(
+            &source[e.span.start..e.span.end],
+            format!("cast::<{spelling}>(x)")
+        );
+        assert_eq!(&source[operand.span.start..operand.span.end], "x");
+        let ExprKind::Binary(BinOp::Eq, _, r) = &f.ensures[0].kind else {
+            panic!()
+        };
+        assert!(
+            matches!(&r.kind, ExprKind::Cast{target, operand} if target == &expected && matches!(operand.kind, ExprKind::Old(_)))
+        );
+    }
+}
+
+#[test]
+fn cast_nesting_prefix_and_postfix_preserve_expression_order() {
+    let source = "fn f(x:i64) -> u8 {return -cast::<i32>(cast::<u16>(x + 1))[2] * 3 + 4;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let StmtKind::Return(Some(expr)) = &f.body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(BinOp::Add, left, four) = &expr.kind else {
+        panic!()
+    };
+    assert!(matches!(four.kind, ExprKind::Int(4)));
+    let ExprKind::Binary(BinOp::Mul, neg, three) = &left.kind else {
+        panic!()
+    };
+    assert!(matches!(three.kind, ExprKind::Int(3)));
+    let ExprKind::Unary(UnOp::Neg, index) = &neg.kind else {
+        panic!()
+    };
+    let ExprKind::Index(outer, two) = &index.kind else {
+        panic!()
+    };
+    assert!(matches!(two.kind, ExprKind::Int(2)));
+    let ExprKind::Cast {
+        target: Type::I32,
+        operand: inner,
+    } = &outer.kind
+    else {
+        panic!()
+    };
+    let ExprKind::Cast {
+        target: Type::U16,
+        operand: sum,
+    } = &inner.kind
+    else {
+        panic!()
+    };
+    assert!(matches!(sum.kind, ExprKind::Binary(BinOp::Add, _, _)));
+    assert_eq!(
+        &source[outer.span.start..outer.span.end],
+        "cast::<i32>(cast::<u16>(x + 1))"
+    );
+    assert_eq!(
+        &source[inner.span.start..inner.span.end],
+        "cast::<u16>(x + 1)"
+    );
+    assert_eq!(
+        &source[index.span.start..index.span.end],
+        "cast::<i32>(cast::<u16>(x + 1))[2]"
+    );
+    // This postfix is syntactically valid but MIR rejects indexing an integer.
+}
+
+#[test]
+fn cast_targets_parse_types_but_do_not_establish_semantic_admission() {
+    for (text, expected) in [
+        ("bool", Type::Bool),
+        ("()", Type::Unit),
+        ("[u8;2]", Type::Array(Box::new(Type::U8), 2)),
+        (
+            "&i8",
+            Type::Ref {
+                mutable: false,
+                inner: Box::new(Type::I8),
+            },
+        ),
+        ("Maybe<u8>", Type::Named("Maybe".into(), vec![Type::U8])),
+    ] {
+        let expr = ret(&format!("cast::<{text}>(0)"));
+        assert!(matches!(expr.kind,ExprKind::Cast{target,..} if target == expected));
+    }
+}
+
+#[test]
+fn malformed_casts_are_rejected_at_exact_offending_tokens() {
+    for (text, token, message) in [
+        ("cast(1)", "(", "expected `::`"),
+        ("cast<i8>(1)", "<", "expected `::`"),
+        ("cast::i8(1)", "i8", "expected `<`"),
+        ("cast::<i8(1)", "(", "expected `>`"),
+        ("cast::<>(1)", ">", "expected an identifier"),
+        ("cast::<i8,u8>(1)", ",", "expected `>`"),
+        ("cast::<i8>1", "1", "expected `(`"),
+        ("cast::<i8>()", ")", "expected an expression"),
+        ("cast::<i8>(1,2)", ",", "expected `)`"),
+        ("cast::<i8>(1,)", ",", "expected `)`"),
+        ("cast::<i8>(1", ";", "expected `)`"),
+        ("cast::<i8>(1)(2)", "(", "expected `;`"),
+    ] {
+        let source = format!("fn f() {{return {text};}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+}
+
+#[test]
+fn cast_keyword_is_reserved_but_identifier_prefixes_are_not() {
+    for text in [
+        "fn cast() {}",
+        "fn f(cast:i64) {}",
+        "fn f<cast>() {}",
+        "struct cast {}",
+        "enum E { cast }",
+        "fn f() { let cast = 0; }",
+        "fn f() ensures {forall cast:i64 in 0..1 {true}} {}",
+        "fn f() {return pkg::cast(1);}",
+    ] {
+        let err = parse(text).expect_err(text).remove(0);
+        assert_eq!(&text[err.span.start..err.span.end], "cast");
+    }
+    let f = parse("fn cast_helper(x:cast_box) {return cast_item(x);}")
+        .unwrap()
+        .functions
+        .remove(0);
+    assert_eq!(f.name, "cast_helper");
+    assert!(matches!(f.params[0].ty,Type::Named(ref n,_) if n=="cast_box"));
+    assert!(
+        matches!(f.body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Call(ref n,_),..})) if n=="cast_item")
+    );
 }
