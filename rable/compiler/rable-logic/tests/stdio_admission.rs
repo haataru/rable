@@ -414,3 +414,67 @@ fn unattempted_and_failed_write_are_not_interchangeable() {
         return_value: ProofValue::U8(2)
     }));
 }
+
+#[test]
+fn swapping_two_input_bytes_is_detected_even_with_identical_output_sets() {
+    use rable_semantics::byte_buffer_cfg::explore_closed;
+    let f = echo();
+    let proof = verify_byte_buffer(&f, ECHO_ALLOWED).unwrap();
+    let mut swapped = f.clone();
+    // Two input bytes are exchanged before the single write; every
+    // individual byte still appears in the set of possible writes with
+    // exactly the same return statuses. The input/write relation differs.
+    let write = swapped.blocks[1].clone();
+    swapped.blocks[1] = Block {
+        ops: vec![Op::Eq {
+            dest: 2,
+            left: V::Local(0),
+            right: V::U8(17),
+        }],
+        exit: Exit::Branch {
+            condition: V::Local(2),
+            then_block: 5,
+            else_block: 6,
+        },
+    };
+    swapped.blocks.extend([
+        Block {
+            ops: vec![Op::Assign {
+                dest: 0,
+                value: V::U8(42),
+            }],
+            exit: Exit::Goto(8),
+        },
+        Block {
+            ops: vec![Op::Eq {
+                dest: 2,
+                left: V::Local(0),
+                right: V::U8(42),
+            }],
+            exit: Exit::Branch {
+                condition: V::Local(2),
+                then_block: 7,
+                else_block: 8,
+            },
+        },
+        Block {
+            ops: vec![Op::Assign {
+                dest: 0,
+                value: V::U8(17),
+            }],
+            exit: Exit::Goto(8),
+        },
+        write,
+    ]);
+    let reference = explore_closed(&swapped, 65_536).unwrap();
+    assert_eq!(reference.normal_paths(), 514);
+    let observations = reference.complete_normal_observations().unwrap();
+    assert_eq!(observations.len(), 514);
+    for value in 0..=u8::MAX {
+        assert!(observations.iter().any(|o| o.stdout_byte() == Some(value)));
+    }
+    assert!(matches!(
+        proof.check_reference_observations(&reference),
+        Err(ObservationMismatch::Missing(_))
+    ));
+}
