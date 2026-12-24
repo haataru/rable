@@ -754,6 +754,12 @@ impl State<'_, '_> {
                         .ok_or("native record field missing".into())
                 }
             }
+            // Runtime lexical slices must already be lowered to a checked
+            // backing-array access. The logical accessor is not a request to
+            // synthesize pointer arithmetic or drop a missing runtime guard.
+            E::SliceIndex { .. } => {
+                Err("specification-only slice index cannot execute natively".into())
+            }
             E::Index(base, i) => {
                 let Ty::Array(inner, n) = &base.ty else {
                     return Err("indexing non-array".into());

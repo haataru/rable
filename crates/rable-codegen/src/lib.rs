@@ -334,7 +334,16 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     start,
                     len,
                     index,
-                } => roots.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]),
+                } => {
+                    if !matches!(&base.ty, Ty::Array(element,_) if element.as_ref()==&e.ty && field_scalar(element))
+                        || start.ty != Ty::U64
+                        || len.ty != Ty::U64
+                        || index.ty != Ty::U64
+                    {
+                        return Err("invalid specification-only slice index layout".into());
+                    }
+                    roots.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]);
+                }
                 ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
                     roots.push(a);
                     roots.push(b);
