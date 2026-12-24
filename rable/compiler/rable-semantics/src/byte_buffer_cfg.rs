@@ -73,7 +73,7 @@ pub struct Stopped {
 /// Distinct normal observations with separate counts for all completed paths.
 /// Normal-release assumption: unexpected host mapping-release faults are not
 /// enumerated nondeterministic alternatives. This models all ordinary
-/// Available/Denied reservation choices, not arbitrary host failures.
+/// Available/Denied reservation choices and one-byte standard I/O outcomes, not arbitrary host failures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exploration {
     returns: Vec<Value>,
@@ -305,10 +305,11 @@ fn record(result: &mut Exploration, state: &State, location: Location, reason: S
     }
 }
 
-/// Enumerate all normally modeled host reservation responses for a closed,
+/// Enumerate all normally modeled host responses for a closed,
 /// acyclic CFG. Fuel is a global node-visit bound, not a per-path bound. It
 /// counts one occupied CFG operation/terminator per popped work item; a
-/// reservation fork generates at most two successors. The structural check
+/// reservation fork generates at most two successors, and input choices are
+/// expanded lazily across exactly 258 arms. The structural check
 /// validates even dead blocks, and any cycle (even dead) rejects the profile.
 /// No search result is used to authorize native emission.
 pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {

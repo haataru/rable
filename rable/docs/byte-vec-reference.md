@@ -125,3 +125,38 @@ an unsafe access on denial, global fuel stopping after only the successful
 arm, repeated reserve's three possible traces, deterministically false
 resource-limit branches, exact typed values and duplicate observations,
 ownerless unit return, malformed cleanup/edges, parameters and cycles.
+
+### One-byte standard I/O exploration
+
+The staged typed CFG may contain at most one stdin-byte operation and one
+stdout-byte operation across the entire acyclic graph. The structural checker
+rejects repeated operations, open input parameters, aliased byte/status
+outputs, and cycles before the concrete search. `Eq` compares exact typed
+scalar values. For a read, the reference explores 256 successful byte values
+(status 0), EOF (status 1, byte 0), and error (status 2, byte 0). For each
+write it explores success (true, exactly the requested output byte) and
+failure (false, no output byte). These are abstract effect choices; the model
+never reads a console, writes a stream, opens a file or invokes a host syscall.
+No claim is made about blocking/termination or arbitrary host behavior.
+
+`complete_normal_observations()` associates each normal return with its
+optional input outcome and optional attempted write (byte and success flag).
+`stdout_byte()` projects the actual one-byte output, if any. This relation
+is not the Cartesian product of possible return values and possible outputs.
+`complete_normal_returns()` still projects only distinct scalar/unit returns,
+for callers who do not validate output. Partial observations and earlier
+output on aborted paths are distinct from successful complete results.
+Read alternatives are expanded lazily to avoid copying live buffers 258
+times at once. The existing global node-visit fuel bounds the search and
+an exhausted search remains inconclusive.
+
+```sh
+cargo test --locked -p rable-semantics --test stdio_reference
+```
+
+Tests exhaust all 258 read choices, all 514 echo leaves (two writes for
+ each successful byte plus EOF and error), and 774 combined allocation/I/O
+leaves. They check exact zero/status behavior, output/return correlation,
+typed equality, duplicate return projection, early fuel exhaustion, aborted
+output and repeated-operation rejection. These are isolated reference checks,
+not native standard I/O observations or proof of arbitrary programs.
