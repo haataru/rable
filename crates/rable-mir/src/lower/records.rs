@@ -1,5 +1,5 @@
 //! Nominal owned records with bounded recursive scalar layout. No dynamic
-//! fields, references, arrays, sums, conversions or field-level update places.
+//! fields, references, nested arrays, sums or layout conversions.
 use super::*;
 
 pub(super) type Nominals = BTreeMap<String, Ty>;
@@ -85,7 +85,7 @@ fn resolve<'a>(
         if f.mutable {
             return Err(error(
                 f.span,
-                "record fields must be immutable owned scalar or record values",
+                "record fields must be immutable owned scalar, scalar array or record values",
             ));
         }
         let field_ty;
@@ -93,6 +93,21 @@ fn resolve<'a>(
         if let Some(scalar) = calls::scalar(&f.ty) {
             field_ty = scalar;
             width = 1;
+        } else if let ast::Type::Array(elem, n) = &f.ty {
+            let scalar = calls::scalar(elem).ok_or_else(|| {
+                error(
+                    f.span,
+                    "record fields require a flat scalar array element type",
+                )
+            })?;
+            if *n > MAX_RECORD_ARRAY_ELEMENTS {
+                return Err(error(
+                    f.span,
+                    format!("record array field length exceeds {MAX_RECORD_ARRAY_ELEMENTS}"),
+                ));
+            }
+            field_ty = Ty::Array(Box::new(scalar), *n);
+            width = *n;
         } else if let ast::Type::Named(child, args) = &f.ty
             && args.is_empty()
             && catalog.contains_key(child.as_str())
@@ -129,7 +144,7 @@ fn resolve<'a>(
         } else {
             return Err(error(
                 f.span,
-                "record fields must be scalar integer or bool or a known owned record",
+                "record fields must be scalar integer or bool, flat scalar array, or a known owned record",
             ));
         }
         words = words
@@ -142,6 +157,12 @@ fn resolve<'a>(
             ));
         }
         fields.push((f.name.clone(), field_ty));
+    }
+    if words == 0 {
+        return Err(error(
+            item.span,
+            "record layout requires at least one stored scalar word",
+        ));
     }
     let t = Ty::Record {
         name: item.name.clone(),
@@ -224,22 +245,56 @@ impl Builder<'_> {
         mode: Mode,
     ) -> R<Expr> {
         let value = self.expr(base, None, mode)?;
-        let Ty::Record { fields, .. } = &value.ty else {
-            return Err(error(span, "field projection requires a record"));
-        };
-        let (index, (_, ty)) = fields
-            .iter()
-            .enumerate()
-            .find(|(_, (n, _))| n == name)
-            .ok_or_else(|| error(span, format!("unknown field '{name}'")))?;
-        let result = Expr {
-            ty: ty.clone(),
-            kind: ExprKind::Field(Box::new(value), index),
-        };
+        let result = project(value, name, span)?;
         Ok(if mode == Mode::Runtime {
             self.materialize(result)
         } else {
             result
         })
     }
+
+    /// Index/len of a direct owned field path uses the original place,
+    /// not an intermediate by-value copy of each nested aggregate. Its
+    /// root read is still checked normally. Other field expressions (e.g.
+    /// a returned record) retain the ordinary snapshot semantics.
+    pub(super) fn direct_field_base(&mut self, base: &ast::Expr, mode: Mode) -> R<Option<Expr>> {
+        if mode != Mode::Runtime || !matches!(base.kind, ast::ExprKind::Field(..)) {
+            return Ok(None);
+        }
+        let mut path = Vec::new();
+        let mut root = base;
+        while let ast::ExprKind::Field(parent, name) = &root.kind {
+            if path.len() >= MAX_RECORD_DEPTH {
+                return Err(error(
+                    base.span,
+                    format!("record field path exceeds depth {MAX_RECORD_DEPTH}"),
+                ));
+            }
+            path.push((name.as_str(), root.span));
+            root = parent;
+        }
+        if !matches!(root.kind, ast::ExprKind::Var(_)) {
+            return Ok(None);
+        }
+        let mut value = self.expr(root, None, mode)?;
+        for (name, span) in path.into_iter().rev() {
+            value = project(value, name, span)?;
+        }
+        Ok(Some(value))
+    }
+}
+
+fn project(value: Expr, name: &str, span: Span) -> R<Expr> {
+    let Ty::Record { fields, .. } = &value.ty else {
+        return Err(error(span, "field projection requires a record"));
+    };
+    let (index, (_, ty)) = fields
+        .iter()
+        .enumerate()
+        .find(|(_, (n, _))| n == name)
+        .ok_or_else(|| error(span, format!("unknown field '{name}'")))?;
+    Ok(Expr {
+        ty: ty.clone(),
+        kind: ExprKind::Field(Box::new(value), index),
+    })
 }

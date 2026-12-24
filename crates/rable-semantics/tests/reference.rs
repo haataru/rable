@@ -567,7 +567,12 @@ fn array_abi_is_checked_even_if_call_does_not_execute() {
     let run = |p: &Program| execute(p, "run", std::slice::from_ref(&data), 1000);
     let mut wrong = valid.clone();
     if let Statement::Call { args, .. } = &mut wrong.functions[1].blocks[0].statements[0] {
-        args[0].ty = Ty::Array(Box::new(Ty::I64), 2);
+        // This is a well-typed two-element value but not the callee's
+        // required three-element array, independently of local retyping.
+        args[0] = e(
+            Ty::Array(Box::new(Ty::I64), 2),
+            E::Array(vec![int(10), int(17)]),
+        );
     }
     trapped(run(&wrong), "call argument type mismatch");
     let mut write = valid.clone();
@@ -586,7 +591,7 @@ fn array_abi_is_checked_even_if_call_does_not_execute() {
     trapped(run(&mutable), "callee parameter must be immutable");
     let mut bad_arg = valid;
     if let Statement::Call { args, .. } = &mut bad_arg.functions[1].blocks[0].statements[0] {
-        // Exact annotated type but wrong shape: dynamic evaluator catches it.
+        // Exact annotated type but wrong shape: annotation scan rejects it.
         args[0].kind = E::Array(vec![int(1)]);
     }
     trapped(run(&bad_arg), "expression type mismatch");
@@ -1175,10 +1180,17 @@ fn malformed_record_projection_and_annotation_cannot_type_confuse() {
     );
     let mut bad = record_copy_fixture();
     bad.functions[1].locals[0].ty = reading_ty("Unrelated");
-    // update typed argument annotation consistently with caller but not callee
+    // Update every caller-side use consistently; the call's declared
+    // argument type must still disagree with the actual callee signature.
     if let Statement::Call { args, .. } = &mut bad.functions[1].blocks[0].statements[0] {
         args[0].ty = reading_ty("Unrelated");
     }
+    bad.functions[1].blocks[0].terminator = Terminator::Return(op(
+        Ty::U32,
+        BinOp::Add,
+        e(Ty::U32, E::Local(1)),
+        reading_field(&reading_ty("Unrelated"), E::Local(0), 1),
+    ));
     trapped(
         execute(&bad, "run", &[reading_value("Unrelated", 17, true)], 1000),
         "call argument type mismatch",
@@ -1197,13 +1209,18 @@ fn malformed_record_layouts_and_record_result_abi_fail_closed() {
             name: "Dup".into(),
             fields: vec![("same".into(), Ty::I8), ("same".into(), Ty::U8)],
         },
+        // A recursive nominal-by-value identity is invalid even if
+        // hand-built as a finite, contradictory nested type tree.
         Ty::Record {
-            name: "Nested".into(),
-            fields: vec![("nested".into(), good.clone())],
+            name: "Reading".into(),
+            fields: vec![("recursive".into(), good.clone())],
         },
         Ty::Record {
-            name: "ArrayField".into(),
-            fields: vec![("array".into(), Ty::Array(Box::new(Ty::I8), 1))],
+            name: "NestedArrayField".into(),
+            fields: vec![(
+                "array".into(),
+                Ty::Array(Box::new(Ty::Array(Box::new(Ty::I8), 1)), 1),
+            )],
         },
         Ty::Record {
             name: "Long".into(),

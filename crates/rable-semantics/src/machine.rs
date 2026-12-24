@@ -71,16 +71,10 @@ fn record_fields(ty: &Ty) -> Option<(&str, &[(String, Ty)])> {
     let Ty::Record { name, fields } = ty else {
         return None;
     };
-    if name.is_empty() || fields.is_empty() || fields.len() > 16 {
-        return None;
-    }
-    let mut names = BTreeSet::new();
-    if fields
-        .iter()
-        .any(|(name, ty)| name.is_empty() || !names.insert(name) || !aggregate_scalar(ty))
-    {
-        return None;
-    }
+    // Shared layout validates the bounded recursive nominal tree, not
+    // value typing. Data import, construction and projection still
+    // independently compare each exact type and immediate field index.
+    ty.record_layout()?;
     Some((name.as_str(), fields.as_slice()))
 }
 fn contains_record(ty: &Ty) -> bool {
@@ -1162,6 +1156,50 @@ impl Frame<'_, '_> {
                 }
                 self.slots[*id] = Some(v);
             }
+            Place::Field { local, path } => {
+                validate_owned_field_store(self.f, *local, path, &value.ty)?;
+                let expected = self.local_ty(*local)?.clone();
+                let Some(root) = self.slots.get_mut(*local).and_then(Option::as_mut) else {
+                    return trap("uninitialized record field owner");
+                };
+                if !check_sort(root, &expected, Mode::Machine) {
+                    return trap("record field owner value type mismatch");
+                }
+                // v was fully evaluated before any mutation. The selected
+                // child is an owned value, even if v came from the same
+                // record or a sibling projection.
+                replace_record_path(root, &expected, path, v)?;
+            }
+            Place::FieldIndex { local, path, index } => {
+                let extent =
+                    validate_owned_field_index(self.f, *local, path, &index.ty, &value.ty)?;
+                // RHS v is already completely evaluated. Relative index
+                // evaluation precedes loading the current owned field.
+                let ix = self
+                    .eval(index, Mode::Machine)?
+                    .int()?
+                    .to_usize()
+                    .filter(|i| *i < extent)
+                    .ok_or_else(|| Stop::Trap("record array field index out of bounds".into()))?;
+                let expected = self.local_ty(*local)?.clone();
+                let Some(root) = self.slots.get_mut(*local).and_then(Option::as_mut) else {
+                    return trap("uninitialized record field owner");
+                };
+                if !check_sort(root, &expected, Mode::Machine) {
+                    return trap("record field owner value type mismatch");
+                }
+                let child = record_path_mut(root, &expected, path)?;
+                let Data::Array(cells) = child else {
+                    return trap("record array field value type mismatch");
+                };
+                if cells.len() != extent {
+                    return trap("record array field value type mismatch");
+                }
+                *cells
+                    .get_mut(ix)
+                    .ok_or_else(|| Stop::Trap("record array field index out of bounds".into()))? =
+                    v;
+            }
             Place::DerefIndex { local, index } => {
                 self.validate_exclusive_store(*local, &index.ty, &value.ty)?;
                 let expected = self.local_ty(*local)?.clone();
@@ -1238,7 +1276,7 @@ fn argument_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if aggregate_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
-        Ty::Record { .. } => record_fields(ty).map(|(_, fields)| fields.len()),
+        Ty::Record { .. } => ty.record_layout().map(|layout| layout.words),
         Ty::Sum { .. } => sum_layout(ty).map(|(_, _, words)| words),
         _ => None,
     }
@@ -1250,6 +1288,89 @@ fn aggregate_result(ty: &Ty) -> bool {
 fn called_result(ty: &Ty) -> bool {
     *ty == Ty::Unit || call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
 }
+/// Validate only the source-level owned mutable place. The shared layout
+/// helper establishes the exact terminal type; the interpreter does not
+/// use its flattened offset to access a value tree.
+fn owned_field_terminal<'a>(f: &'a Function, local: usize, path: &[usize]) -> Result<&'a Ty> {
+    let Some(owner) = f.locals.get(local) else {
+        return trap("record field assignment root out of range");
+    };
+    if !owner.mutable || f.params.contains(&local) || !matches!(owner.ty, Ty::Record { .. }) {
+        return trap("record field assignment root must be mutable owned non-parameter");
+    }
+    let Some((_, terminal)) = owner.ty.record_field_path(path) else {
+        return trap("record field assignment path invalid");
+    };
+    Ok(terminal)
+}
+fn validate_owned_field_store(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    value: &Ty,
+) -> Result<()> {
+    if owned_field_terminal(f, local, path)? != value {
+        return trap("record field assignment type mismatch");
+    }
+    Ok(())
+}
+fn validate_owned_field_index(
+    f: &Function,
+    local: usize,
+    path: &[usize],
+    index: &Ty,
+    value: &Ty,
+) -> Result<usize> {
+    let Ty::Array(element, extent) = owned_field_terminal(f, local, path)? else {
+        return trap("record array field index type mismatch");
+    };
+    if !valid_index(index)
+        || element.as_ref() != value
+        || !aggregate_scalar(element)
+        || *extent > rable_mir::MAX_RECORD_ARRAY_ELEMENTS
+    {
+        return trap("record array field index type mismatch");
+    }
+    Ok(*extent)
+}
+/// Traverse immediate declaration indices, retaining the actual nested value
+/// tree, rather than adding flattened word offsets or using host addresses.
+fn record_path_mut<'a>(data: &'a mut Data, ty: &Ty, path: &[usize]) -> Result<&'a mut Data> {
+    let Some((&index, rest)) = path.split_first() else {
+        return Ok(data);
+    };
+    let Some((_, layout)) = record_fields(ty) else {
+        return trap("record field assignment path invalid");
+    };
+    let Some((_, child_ty)) = layout.get(index) else {
+        return trap("record field assignment path invalid");
+    };
+    let Data::Record { ty: stored, fields } = data else {
+        return trap("record field owner value type mismatch");
+    };
+    if stored != ty || fields.len() != layout.len() {
+        return trap("record field owner value type mismatch");
+    }
+    let child = fields
+        .get_mut(index)
+        .ok_or_else(|| Stop::Trap("record field assignment path invalid".into()))?;
+    record_path_mut(child, child_ty, rest)
+}
+/// Replace exactly one declaration-order path in a validated, owned record
+/// value. Every visited node has its declared nominal type; disjoint fields
+/// and all independent snapshots remain unchanged. No flattened addresses,
+/// pointers or mutable reference values participate in this operation.
+fn replace_record_path(data: &mut Data, ty: &Ty, path: &[usize], value: Data) -> Result<()> {
+    let Some((_, terminal)) = ty.record_field_path(path) else {
+        return trap("record field assignment path invalid");
+    };
+    if !check_sort(&value, terminal, Mode::Machine) {
+        return trap("record field assignment type mismatch");
+    }
+    *record_path_mut(data, ty, path)? = value;
+    Ok(())
+}
+
 fn is_exclusive(ty: &Ty) -> bool {
     ty.borrowed_array().is_some_and(|(_, _, mutable)| mutable)
         || ty.borrowed_slice().is_some_and(|(_, mutable)| mutable)
@@ -1380,7 +1501,11 @@ fn immutable_parameters(f: &Function) -> Result<()> {
     for st in f.blocks.iter().flat_map(|b| &b.statements) {
         let write = match st {
             Statement::Assign {
-                place: Place::Local(id) | Place::Index { local: id, .. },
+                place:
+                    Place::Local(id)
+                    | Place::Index { local: id, .. }
+                    | Place::Field { local: id, .. }
+                    | Place::FieldIndex { local: id, .. },
                 ..
             }
             | Statement::Call { dest: id, .. } => Some(*id),
@@ -1513,50 +1638,85 @@ fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefConte
         _ => trap("shared reference value escapes permitted use"),
     }
 }
-/// Keep the same nominal declaration shape for a name throughout direct MIR,
-/// including literal/projection annotations absent from the local table.
-fn register_nominal_type<'a>(ty: &'a Ty, nominals: &mut BTreeMap<&'a str, &'a Ty>) -> Result<()> {
-    let name = match ty {
-        Ty::Record { .. } => {
-            record_fields(ty)
-                .ok_or_else(|| Stop::Trap("invalid record layout".into()))?
-                .0
-        }
-        Ty::Enum { .. } => {
-            enum_variants(ty)
-                .ok_or_else(|| Stop::Trap("invalid enum layout".into()))?
-                .0
-        }
-        Ty::Sum { .. } => {
-            sum_layout(ty)
-                .ok_or_else(|| Stop::Trap("invalid sum layout".into()))?
-                .0
-        }
-        _ if !matches!(ty, Ty::Ref { .. } | Ty::Slice(_)) && contains_slice(ty) => {
-            return trap("nested unsized slices unsupported");
-        }
-        _ if contains_record(ty) => return trap("arrays of records unsupported"),
-        _ if contains_enum(ty) => return trap("nested enums unsupported"),
-        _ if !matches!(ty, Ty::Ref { .. }) && contains_ref(ty) => {
-            return trap("nested references unsupported");
-        }
-        _ => return Ok(()),
-    };
-    if nominals.insert(name, ty).is_some_and(|old| old != ty) {
-        return trap(if matches!(ty, Ty::Sum { .. }) {
-            "inconsistent nominal sum layout"
-        } else if matches!(ty, Ty::Enum { .. }) {
-            "inconsistent nominal enum layout"
-        } else {
-            "inconsistent nominal record layout"
-        });
-    }
-    Ok(())
+/// Keep the same nominal declaration shape for every name throughout
+/// direct MIR. Recursively register each nested record declaration rather
+/// than considering only its enclosing aggregate. All previously stored
+/// trees have passed the shared finite-depth/word layout check, so exact
+/// structural equality is bounded as well.
+struct NominalRegistry<'a> {
+    types: BTreeMap<&'a str, &'a Ty>,
+    record_count: usize,
+    remaining: usize,
 }
-fn scan_nominal_annotations<'a>(
-    f: &'a Function,
-    records: &mut BTreeMap<&'a str, &'a Ty>,
-) -> Result<()> {
+impl<'a> NominalRegistry<'a> {
+    fn new() -> Self {
+        Self {
+            types: BTreeMap::new(),
+            record_count: 0,
+            remaining: 4_000_000,
+        }
+    }
+    fn register(&mut self, ty: &'a Ty) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or_else(|| Stop::Trap("nominal annotation budget exceeded".into()))?;
+        let name = match ty {
+            Ty::Record { .. } => {
+                record_fields(ty)
+                    .ok_or_else(|| Stop::Trap("invalid record layout".into()))?
+                    .0
+            }
+            Ty::Enum { .. } => {
+                enum_variants(ty)
+                    .ok_or_else(|| Stop::Trap("invalid enum layout".into()))?
+                    .0
+            }
+            Ty::Sum { .. } => {
+                sum_layout(ty)
+                    .ok_or_else(|| Stop::Trap("invalid sum layout".into()))?
+                    .0
+            }
+            _ if !matches!(ty, Ty::Ref { .. } | Ty::Slice(_)) && contains_slice(ty) => {
+                return trap("nested unsized slices unsupported");
+            }
+            _ if contains_record(ty) => return trap("arrays of records unsupported"),
+            _ if contains_enum(ty) => return trap("nested enums unsupported"),
+            _ if !matches!(ty, Ty::Ref { .. }) && contains_ref(ty) => {
+                return trap("nested references unsupported");
+            }
+            _ => return Ok(()),
+        };
+        if let Some(old) = self.types.get(name) {
+            if *old != ty {
+                return trap(if matches!(ty, Ty::Sum { .. }) {
+                    "inconsistent nominal sum layout"
+                } else if matches!(ty, Ty::Enum { .. }) {
+                    "inconsistent nominal enum layout"
+                } else {
+                    "inconsistent nominal record layout"
+                });
+            }
+            // An identical already validated declaration has already
+            // registered its nested child identities.
+            return Ok(());
+        }
+        self.types.insert(name, ty);
+        if let Ty::Record { fields, .. } = ty {
+            self.record_count += 1;
+            if self.record_count > 1024 {
+                return trap("record declaration limit exceeded");
+            }
+            for (_, child) in fields {
+                if matches!(child, Ty::Record { .. }) {
+                    self.register(child)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'a>) -> Result<()> {
     let mut work = f
         .requires
         .iter()
@@ -1583,11 +1743,29 @@ fn scan_nominal_annotations<'a>(
                         .map(|e| (e, Mode::Machine, RefContext::CallArgument)),
                 ),
                 Statement::Assign { place, value } => {
+                    if let Place::Local(local) = place {
+                        let dest = f.locals.get(*local);
+                        if (contains_record(&value.ty)
+                            || dest.is_some_and(|l| contains_record(&l.ty)))
+                            && dest.is_none_or(|l| l.ty != value.ty)
+                        {
+                            return trap("assignment type mismatch");
+                        }
+                    }
                     if let Place::DerefIndex { local, index } = place {
                         validate_exclusive_store(f, *local, &index.ty, &value.ty)?;
                     }
+                    if let Place::Field { local, path } = place {
+                        validate_owned_field_store(f, *local, path, &value.ty)?;
+                    }
+                    if let Place::FieldIndex { local, path, index } = place {
+                        validate_owned_field_index(f, *local, path, &index.ty, &value.ty)?;
+                    }
                     work.push((value, Mode::Machine, RefContext::Ordinary));
-                    if let Place::Index { index, .. } | Place::DerefIndex { index, .. } = place {
+                    if let Place::Index { index, .. }
+                    | Place::DerefIndex { index, .. }
+                    | Place::FieldIndex { index, .. } = place
+                    {
                         work.push((index, Mode::Machine, RefContext::Ordinary));
                     }
                 }
@@ -1605,7 +1783,7 @@ fn scan_nominal_annotations<'a>(
         }
     }
     while let Some((expr, mode, context)) = work.pop() {
-        register_nominal_type(&expr.ty, records)?;
+        records.register(&expr.ty)?;
         validate_reference_expr(f, expr, mode, context)?;
         match &expr.kind {
             E::Local(id) | E::Old(id)
@@ -1614,6 +1792,31 @@ fn scan_nominal_annotations<'a>(
                     .is_some_and(|l| contains_ref(&l.ty) && l.ty != expr.ty) =>
             {
                 return trap("reference parameter cannot be retyped");
+            }
+            E::Local(id) | E::Old(id)
+                if (contains_record(&expr.ty)
+                    || f.locals.get(*id).is_some_and(|l| contains_record(&l.ty)))
+                    && f.locals.get(*id).is_none_or(|l| l.ty != expr.ty) =>
+            {
+                return trap("record local type mismatch");
+            }
+            E::Local(id) | E::Old(id)
+                if (matches!(expr.ty, Ty::Array(..))
+                    || f.locals
+                        .get(*id)
+                        .is_some_and(|l| matches!(l.ty, Ty::Array(..))))
+                    && f.locals.get(*id).is_none_or(|l| l.ty != expr.ty) =>
+            {
+                return trap("local type mismatch");
+            }
+            E::Result
+                if (contains_record(&expr.ty)
+                    || contains_record(&f.ret)
+                    || matches!(expr.ty, Ty::Array(..))
+                    || matches!(f.ret, Ty::Array(..)))
+                    && (expr.ty != f.ret || mode != Mode::Spec) =>
+            {
+                return trap("invalid result expression");
             }
             E::EnumVariant(tag) => {
                 let Some((_, variants)) = enum_variants(&expr.ty) else {
@@ -1667,7 +1870,11 @@ fn scan_nominal_annotations<'a>(
                         .map(|e| (e, mode, RefContext::Ordinary)),
                 );
             }
-            E::Binary(_, a, b) => {
+            E::Binary(op, a, b) => {
+                if matches!(op, B::Eq | B::Ne) && (contains_record(&a.ty) || contains_record(&b.ty))
+                {
+                    return trap("equality type mismatch");
+                }
                 work.push((a.as_ref(), mode, RefContext::Ordinary));
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
             }
@@ -1676,6 +1883,11 @@ fn scan_nominal_annotations<'a>(
                     validate_slice_index(&expr.ty, a, b)?;
                     RefContext::SliceBase
                 } else {
+                    if !valid_index(&b.ty)
+                        || !matches!(&a.ty, Ty::Array(elem,_) if elem.as_ref()==&expr.ty)
+                    {
+                        return trap("index expression type mismatch");
+                    }
                     RefContext::Ordinary
                 };
                 work.push((a.as_ref(), mode, usage));
@@ -1716,15 +1928,50 @@ fn scan_nominal_annotations<'a>(
                     }
                     RefContext::SliceBase
                 } else {
+                    if expr.ty != Ty::U64 || !matches!(a.ty, Ty::Array(..)) {
+                        return trap("length of non-array");
+                    }
                     RefContext::Ordinary
                 };
                 work.push((a.as_ref(), mode, usage));
             }
-            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) => {
-                work.push((a.as_ref(), mode, RefContext::Ordinary))
+            E::Field(base, index) => {
+                let Some((_, layout)) = record_fields(&base.ty) else {
+                    return trap("invalid record projection");
+                };
+                let Some((_, field_ty)) = layout.get(*index) else {
+                    return trap("record field index out of range");
+                };
+                if field_ty != &expr.ty {
+                    return trap("record field type mismatch");
+                }
+                work.push((base.as_ref(), mode, RefContext::Ordinary));
             }
-            E::Array(xs) | E::Record(xs) => {
-                work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)))
+            E::Record(xs) => {
+                let Some((_, layout)) = record_fields(&expr.ty) else {
+                    return trap("invalid record layout");
+                };
+                if xs.len() != layout.len() || xs.iter().zip(layout).any(|(x, (_, ty))| &x.ty != ty)
+                {
+                    return trap("record field type mismatch");
+                }
+                work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)));
+            }
+            E::Unary(_, a) | E::Cast(a) => work.push((a.as_ref(), mode, RefContext::Ordinary)),
+            E::Array(xs) => {
+                let Ty::Array(elem, n) = &expr.ty else {
+                    return trap("array expression type mismatch");
+                };
+                if contains_record(elem)
+                    || contains_enum(elem)
+                    || contains_ref(elem)
+                    || contains_slice(elem)
+                    || *n != xs.len()
+                    || xs.iter().any(|x| &x.ty != elem.as_ref())
+                {
+                    return trap("expression type mismatch");
+                }
+                work.extend(xs.iter().map(|e| (e, mode, RefContext::Ordinary)));
             }
             E::Quantifier {
                 lower, upper, body, ..
@@ -1737,7 +1984,7 @@ fn scan_nominal_annotations<'a>(
                 if contains_slice(ty) {
                     return trap("unsized shared slice value escapes index or length");
                 }
-                register_nominal_type(ty, records)?;
+                records.register(ty)?;
                 work.push((value.as_ref(), mode, RefContext::Ordinary));
             }
             _ => {}
@@ -1751,7 +1998,7 @@ fn scan_nominal_annotations<'a>(
 /// every actual callee, preserving standalone invocation of array fixtures.
 fn call_graph(program: &Program) -> Result<Functions<'_>> {
     let mut names = Functions::new();
-    let mut nominal_types = BTreeMap::<&str, &Ty>::new();
+    let mut nominal_types = NominalRegistry::new();
     for f in &program.functions {
         validate_aggregate_result(f)?;
         if f.params
@@ -1760,12 +2007,12 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
         {
             return trap("unit parameter ABI is unsupported");
         }
-        register_nominal_type(&f.ret, &mut nominal_types)?;
+        nominal_types.register(&f.ret)?;
         for local in &f.locals {
             if matches!(local.ty, Ty::Slice(_)) {
                 return trap("unsized shared slice local unsupported");
             }
-            register_nominal_type(&local.ty, &mut nominal_types)?;
+            nominal_types.register(&local.ty)?;
         }
         validate_reference_parameters(f)?;
         scan_nominal_annotations(f, &mut nominal_types)?;
@@ -1773,7 +2020,7 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
             return trap("duplicate function name");
         }
     }
-    if nominal_types.keys().any(|n| names.contains_key(n)) {
+    if nominal_types.types.keys().any(|n| names.contains_key(n)) {
         return trap("nominal type conflicts with function name");
     }
     let mut incoming = names
