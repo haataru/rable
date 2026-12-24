@@ -1,9 +1,11 @@
 //! An executable small-step CFG semantics. See SEMANTICS.md for the model's boundaries.
 mod machine;
 mod process;
+mod transport;
 pub use process::{
     ElfObservation, compare_linux_exit, compare_model_return, expected_linux_exit, model_linux_elf,
 };
+pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;
 
@@ -24,6 +26,8 @@ pub enum Value {
     SharedArray(Vec<Value>),
     /// Abstract read-only dynamic view with exactly its active elements.
     SharedSlice(Vec<Value>),
+    /// Abstract exclusively borrowed dynamic view, exactly its active elements.
+    ExclusiveSlice(Vec<Value>),
     /// Abstract exclusively borrowed array referent; never a host address.
     ExclusiveArray(Vec<Value>),
     Enum {

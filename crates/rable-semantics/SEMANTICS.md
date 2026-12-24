@@ -77,7 +77,7 @@ captured immediately. There are no host pointers in this state.
   direct accesses to their owner locations, so the interpreter needs no host
   pointers or reference values for them.
 * Fixed-array helper parameters `&[T;N]` and `&mut [T;N]` (scalar T,
-  N at most 256) and immutable dynamic shared slices (below) are the
+  N at most 256) and shared/exclusive dynamic slices (below) are the
   supported materialized reference types. An immediate
   call-argument borrow reads a live initialized owned array local of the
   exact shape; exclusive borrowing also requires a mutable owner. A
@@ -112,26 +112,38 @@ captured immediately. There are no host pointers in this state.
   successful observed result, not a rollback guarantee for native memory.
   A direct replay invocation uses independent input snapshots and reports
   the scalar/aggregate result only, not a host-side mutation API.
-* Read-only dynamic slice parameters `&[T]` accept the exact active
+* Dynamic slice parameters `&[T]` and `&mut [T]` accept the exact active
   sequence of scalar values, at most 64 cells under the current proof
   resource profile. A call-only `BorrowSlice(owner,start,len)` requires an
   initialized, exact typed, one-dimensional owned backing array (at most
   256 elements), with u64 start/length. The abstract interpreter checks
   `0 <= start,len && start+len <= N && len <= 64` over mathematical integers
   before selecting the contiguous subrange, and represents its content and
-  length with `SharedSlice(Vec<Value>)` at the replay boundary. There is no
-  padding, host pointer, or inactive-cell visibility. Empty views at the
-  backing endpoint are valid. A shared-only alias may select different
-  ranges of the same owner; any concurrent exclusive call loan on that
-  owner is rejected even when its range is disjoint. Forwarding a slice
-  parameter preserves the exact view. Its unsized `Deref(param)` result is
-  transient: only an Index or Len base, never a storable value. The index
-  must be u64 and satisfy `0 <= index < len` in both modes; a valid
-  physical backing address outside the logical view is insufficient.
-  `Deref(Old(param))` follows the same rules in contracts and reads the
-  immutable entry snapshot. Reference annotations are checked even on
-  dead control-flow paths. No mutable dynamic slice parameter, reborrow,
-  nested slice shape, slice-valued ordinary local or return is admitted.
+  length with mode-tagged `SharedSlice(Vec<Value>)` or
+  `ExclusiveSlice(Vec<Value>)` at the replay boundary. An exclusive borrow
+  requires a mutable owner. There is no padding, host pointer, or inactive-cell
+  visibility. Empty views at the backing endpoint are valid. A shared-only
+  alias may select different ranges of the same owner; any overlapping
+  exclusive argument origin is rejected, conservatively covering the whole
+  backing even for disjoint intervals. Forwarding preserves the exact mode
+  and view. Its unsized `Deref(param)` result is transient: only an Index
+  or Len base, never a storable value. The index must be u64 and satisfy
+  `0 <= index < len` in both modes; a valid physical backing address outside
+  the logical view is insufficient. `Deref(Old(param))` follows the same rules
+  in contracts and reads the immutable entry snapshot.
+* An exclusive slice `DerefIndex` place performs a relative typed cell
+  store only within the active length, which cannot change. Successful
+  exclusive slice effects are distinct from full-array effects: the caller
+  captures the exact start and length while evaluating the original
+  `BorrowSlice` argument, retains those coordinates during the call, and
+  writes back exactly that same interval, leaving every outside cell
+  untouched. Coordinates are never reevaluated after mutation. Forwarded
+  views preserve their length and replace only their own active cells;
+  entry snapshots remain unchanged. Unit results carry these effects too.
+  Reference annotations are checked even on dead control-flow paths. No
+  slice reborrow, nested slice shape, slice-valued ordinary local or return
+  is admitted. No claim is made about concurrent memory, external pointers,
+  native rollback on trap, or arbitrary aliasing.
 * Lexical slice borrows similarly have no reference value in runtime MIR.
   Their backing-array accesses are ordinary fixed-array indexes following
   explicit borrow-interval, relative-index, offset-addition and backing-array
@@ -199,7 +211,7 @@ Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
 with scalar parameters. Each admitted fixed-array reference parameter takes
 exactly one internal pointer word, independent of its backing length; a
-shared slice takes two words (pointer to the first element, active length).
+shared or exclusive slice takes two words (pointer to the first element, active length).
 Both count toward the fixed 32-word call bound including empty views and
 a hidden aggregate result pointer. Native code
 passes a compiler-owned initialized stack slot's address (or forwards the
@@ -303,3 +315,25 @@ check deterministic input-order independence, lexical binders, private
 visibility, distinct nominal identities, and child file span offsets. This
 is a finite semantic cross-check, not a proof of all namespace rewrites or
 of the native compiler.
+
+## Checked external scalar transport
+
+The independent `execute_scalar_entry(program, entry, words, fuel)` model
+selects a closed source-level verified/total scalar entry according to the
+shared ABI policy, then decodes the exact supplied 64-bit words. Its result
+`ScalarObservation { status, value }` represents both full return words,
+not the eight-bit Linux process status. Narrow signed inputs must round-trip
+as sign-extended words; narrow unsigned inputs as zero-extended words.
+A Boolean input is exactly zero or one; all full-width signed and unsigned
+words are canonical in their selected type. Invalid transport returns
+`{status:1,value:0}` without invoking the interpreter or spending body
+fuel, including invalid later arguments. On valid input the model executes
+the selected ordinary MIR function, encoding its exact scalar result or
+zero for unit as `{status:0,value:canonical}`. A trap, resource limit,
+incorrect model word count, or policy rejection is an error, not status
+one; actual native functions have a fixed entry signature, no arity word.
+Object emission separately requires verified-program admission; this
+reference model is not a proof of admission, foreign calling conventions,
+external memory, hardware execution, or native rollback. Hosted C/assembly
+differential checks of the actual two-word return are separate from this
+model. No source or native pointer values enter this scalar transport.
