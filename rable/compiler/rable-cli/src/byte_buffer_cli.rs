@@ -1,0 +1,249 @@
+//! CLI route for the deliberately closed, acyclic, allocation-only profile.
+//! Every native emission consumes the separate unforgeable admission token.
+use super::{Action, Invocation, NATIVE_TIMEOUT, project, report_json};
+use rable_logic::{ByteBufferError, VerifiedByteBuffer, verify_byte_buffer};
+use rable_mir::byte_buffer::Operand;
+use rable_semantics::byte_buffer_cfg::{Value, explore_closed};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+type Source = project::BufferSource;
+
+fn from_value(value: Value) -> Option<Operand> {
+    match value {
+        Value::Unit => None,
+        Value::Bool(v) => Some(Operand::Bool(v)),
+        Value::U8(v) => Some(Operand::U8(v)),
+        Value::U64(v) => Some(Operand::U64(v)),
+    }
+}
+
+fn checked(source: Source) -> Result<VerifiedByteBuffer, Failure> {
+    let (function, allowed) = source;
+    let proof = verify_byte_buffer(&function, &allowed).map_err(Failure::Proof)?;
+    let report = explore_closed(proof.function(), 200_000)
+        .map_err(|e| Failure::Observation(format!("reference CFG rejected: {e:?}")))?;
+    let exact = report.complete_normal_returns().ok_or_else(|| {
+        Failure::Observation(format!(
+            "reference CFG did not complete: {:?}",
+            report.stopped()
+        ))
+    })?;
+    let observed: Vec<_> = exact.iter().copied().map(from_value).collect();
+    let proved = proof.observed_returns();
+    if !observed.iter().all(|v| proved.contains(v)) || !proved.iter().all(|v| observed.contains(v))
+    {
+        return Err(Failure::Observation(
+            "proof/reference normal-return sets disagree".into(),
+        ));
+    }
+    Ok(proof)
+}
+
+#[derive(Debug)]
+enum Failure {
+    Proof(ByteBufferError),
+    Observation(String),
+}
+impl Failure {
+    fn status(&self) -> &'static str {
+        match self {
+            Self::Proof(
+                ByteBufferError::OutOfBounds { .. } | ByteBufferError::UnexpectedReturn { .. },
+            ) => "refuted",
+            Self::Proof(ByteBufferError::ResourceLimit) | Self::Observation(_) => "unknown",
+            _ => "error",
+        }
+    }
+    fn describe(&self) -> String {
+        match self {
+            Self::Proof(e) => format!("byte-buffer proof: {e:?}"),
+            Self::Observation(e) => e.clone(),
+        }
+    }
+}
+
+fn verify_json(path: &Path, result: &Result<VerifiedByteBuffer, Failure>) -> String {
+    let mut out =
+        String::from("{\"schema_version\":1,\"profile\":\"closed-byte-buffer\",\"file\":");
+    report_json::quoted(&mut out, &path.to_string_lossy());
+    out.push_str(",\"status\":");
+    report_json::quoted(
+        &mut out,
+        match result {
+            Ok(_) => "verified",
+            Err(e) => e.status(),
+        },
+    );
+    out.push_str(if result.is_ok() {
+        ",\"admitted\":true"
+    } else {
+        ",\"admitted\":false"
+    });
+    out.push_str(
+        ",\"diagnostics\":[],\"findings\":[{\"id\":1,\"function\":\"main\",\"obligation\":",
+    );
+    let description = match result {
+        Ok(proof) => format!(
+            "closed typed byte-buffer CFG: every modeled ordinary allocation outcome meets the return contract; observed returns {:?}",
+            proof.observed_returns()
+        ),
+        Err(e) => e.describe(),
+    };
+    report_json::quoted(&mut out, &description);
+    out.push_str(",\"status\":");
+    report_json::quoted(
+        &mut out,
+        match result {
+            Ok(_) => "proved",
+            Err(e) => e.status(),
+        },
+    );
+    out.push_str(",\"counterexample\":[");
+    let evidence = match result {
+        Err(Failure::Proof(ByteBufferError::OutOfBounds {
+            block,
+            op,
+            index,
+            initialized,
+        })) => vec![
+            ("block", block.to_string()),
+            ("operation", op.to_string()),
+            ("index", index.to_string()),
+            ("initialized", initialized.to_string()),
+        ],
+        Err(Failure::Proof(ByteBufferError::UnexpectedReturn { block, actual })) => vec![
+            ("block", block.to_string()),
+            ("result", format!("{actual:?}")),
+        ],
+        _ => vec![],
+    };
+    for (i, (name, value)) in evidence.iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        report_json::quoted(&mut out, name);
+        out.push_str(",\"value\":");
+        report_json::quoted(&mut out, value);
+        out.push('}');
+    }
+    out.push_str("]}]}");
+    out
+}
+
+fn publish(proof: &VerifiedByteBuffer, output: &Path) -> Result<(), String> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp = tempfile::tempdir_in(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let elf = tmp.path().join("program");
+    rable_codegen::emit_byte_buffer_elf(proof, &elf).map_err(|e| format!("codegen: {e}"))?;
+    fs::hard_link(elf, output).map_err(|e| format!("cannot publish {}: {e}", output.display()))
+}
+
+fn exit_byte(value: Option<Operand>) -> Option<u8> {
+    match value {
+        None => Some(0),
+        Some(Operand::Bool(v)) => Some(u8::from(v)),
+        Some(Operand::U8(v)) => Some(v),
+        Some(Operand::U64(v)) => Some((v & 255) as u8),
+        Some(Operand::Local(_)) => None,
+    }
+}
+
+fn run(proof: &VerifiedByteBuffer) -> Result<u8, String> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("byte-buffer native run requires Linux x86-64".into());
+    }
+    let tmp = tempfile::tempdir().map_err(|e| format!("temporary directory: {e}"))?;
+    let exe = tmp.path().join("program");
+    rable_codegen::emit_byte_buffer_elf(proof, &exe).map_err(|e| format!("codegen: {e}"))?;
+    let mut child = Command::new(&exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run generated ELF: {e}"))?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| format!("waiting for ELF: {e}"))?
+        {
+            let code = status
+                .code()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| format!("native ELF terminated abnormally ({status})"))?;
+            if !proof
+                .observed_returns()
+                .iter()
+                .any(|v| exit_byte(*v) == Some(code))
+            {
+                return Err(format!(
+                    "native exit {code} not in proved/reference return set"
+                ));
+            }
+            eprintln!(
+                "Native exit {code} agrees with the modeled ordinary outcome set (exit byte only)"
+            );
+            return Ok(code);
+        }
+        if start.elapsed() >= NATIVE_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("native execution exceeded 5 seconds; no equivalence verdict".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
+    if !matches!(
+        &i.action,
+        Action::Verify { .. } | Action::Build(_) | Action::Run | Action::Validate
+    ) {
+        return None;
+    }
+    let src = project::load_buffer(&i.input)?;
+    let result = (|| {
+        let source = match src {
+            Ok(s) => s,
+            Err(failure) => {
+                if matches!(&i.action, Action::Verify { json: true, .. }) {
+                    println!("{}", report_json::document(&i.input, &Err(failure)));
+                    return Ok(1);
+                }
+                return Err(failure.human(&i.input));
+            }
+        };
+        if matches!(&i.action, Action::Verify { vcs: Some(_), .. }) {
+            return Err(
+                "SMT query export is unsupported for the closed byte-buffer profile".into(),
+            );
+        }
+        let checked = checked(source);
+        if matches!(&i.action, Action::Verify { json: true, .. }) {
+            println!("{}", verify_json(&i.input, &checked));
+            return Ok(if checked.is_ok() { 0 } else { 1 });
+        }
+        let proof = checked
+            .map_err(|e| format!("{}: {}: {}", i.input.display(), e.status(), e.describe()))?;
+        match &i.action {
+            Action::Verify {..} => {
+                println!("verified {}: closed byte-buffer profile; modeled ordinary returns {:?}",i.input.display(),proof.observed_returns());
+                Ok(0)
+            }
+            Action::Build(out) => {publish(&proof,out)?; println!("built {}",out.display()); Ok(0)}
+            Action::Run => run(&proof),
+            Action::Validate => Err("decoded ELF validation of the allocation runtime is currently unsupported; use verify/build/run for the closed byte-buffer profile".into()),
+            _ => unreachable!("action checked before route selection"),
+        }
+    })();
+    Some(result)
+}

@@ -1,5 +1,6 @@
 //! Driver for the checked compiler pipeline. Only a proof-admitted module can
 //! reach native code generation; "unknown" is not a request to run unchecked.
+mod byte_buffer_cli;
 mod linear_file;
 mod mir_file;
 mod portable_commands;
@@ -572,6 +573,9 @@ fn build_object(
 }
 
 fn dispatch(i: Invocation) -> Result<u8, String> {
+    if let Some(result) = byte_buffer_cli::dispatch(&i) {
+        return result;
+    }
     let path = &i.input;
     match i.action {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),

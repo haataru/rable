@@ -65,6 +65,40 @@ pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
         .map_err(|e| FrontEndFailure::diagnostics("MIR", &loader.sources.files, e))
 }
 
+/// Select the closed experimental allocation profile from the exact parsed
+/// root, never by scanning source text. Invalid nonempty declarations may
+/// not fall back to pure admission. Existing pure/module diagnostics retain
+/// their original path when initial loading failed.
+pub(crate) type BufferSource = (
+    rable_mir::byte_buffer::BufferFunction,
+    Vec<Option<rable_mir::byte_buffer::Operand>>,
+);
+
+pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFailure>> {
+    let loader = load_sources(path).ok()?;
+    let root = loader.units.first()?;
+    if !root
+        .file
+        .program
+        .functions
+        .iter()
+        .any(|f| f.effects.contains(&rable_syntax::Effect::Alloc))
+    {
+        return None;
+    }
+    if loader.units.len() != 1
+        || !root.file.modules.is_empty()
+        || !root.file.imports.is_empty()
+        || !root.file.public.is_empty()
+    {
+        return Some(Err(FrontEndFailure::message_at("byte-buffer", path, "allocation profile requires a closed standalone source file without modules, imports or visibility markers".into())));
+    }
+    Some(
+        rable_mir::byte_buffer::lower_source(&root.file.program)
+            .map_err(|e| FrontEndFailure::diagnostics("byte-buffer", &loader.sources.files, e)),
+    )
+}
+
 impl Loader {
     fn declaration_error(&self, span: Span, message: impl Into<String>) -> FrontEndFailure {
         FrontEndFailure::diagnostics(

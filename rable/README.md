@@ -39,6 +39,6 @@ Use a fresh output filename for each `build`. To inspect a rejected contract, ru
 | [Tessera](../tessera/) | Standalone explicit proof checking, distinct from MIR verification. |
 | [x86 model](../x86-model/) | The supported machine semantics used by translation validation. |
 
-The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented; a general-purpose allocator, arbitrary raw memory access and a bootable kernel are not.
+The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented. The [closed owned byte-buffer example](examples/owned-byte-buffer/) additionally verifies and compiles a restricted `Vec<u8>` profile to a static native binary with explicit allocation failure. A general allocator interface, arbitrary raw memory access, source I/O and a bootable kernel are not supported.
 
-The [core and standard library expansion](docs/core-stdlib-rfc.md) documents the next ownership and heap integration stages. Independent buffer runtime, footprint checks and CFG analysis are groundwork, not source-level heap support.
+The [core and standard library expansion](docs/core-stdlib-rfc.md) documents the next ownership and heap integration stages. General ownership, heap and I/O integration remains incomplete; the closed single-owner profile is deliberately separate from ordinary pure MIR admission.

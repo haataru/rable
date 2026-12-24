@@ -31,6 +31,8 @@ jobs:
       run:
         working-directory: rable
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@v4
       - name: Install host dependencies
@@ -92,6 +94,8 @@ jobs:
         run: bash ../src/scripts/check-range-buffer-codec.sh target/debug/rable
       - name: Validate composed bounded storage journal
         run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
+      - name: Verify and execute the closed owned byte-buffer source profile
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash ../src/scripts/check-byte-buffer-source.sh target/debug/rable
       - name: Validate wide decimal parsing and formatting
         run: bash ../src/scripts/check-stdlib-wide-decimal.sh target/debug/rable
       - name: Validate source library text functions

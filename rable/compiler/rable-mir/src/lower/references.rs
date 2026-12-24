@@ -196,11 +196,14 @@ impl Builder<'_> {
                     ));
                 }
                 let ast::ExprKind::Var(name) = &expr.kind else {
-                    return Err(error(span, if scalar.is_some() {
-                        "reference borrow requires a whole owned local scalar"
-                    } else {
-                        "reference borrow requires a whole owned local array"
-                    }));
+                    return Err(error(
+                        span,
+                        if scalar.is_some() {
+                            "reference borrow requires a whole owned local scalar"
+                        } else {
+                            "reference borrow requires a whole owned local array"
+                        },
+                    ));
                 };
                 let id = self.lookup_at(name, expr.span)?;
                 if matches!(self.f.locals[id].ty, Ty::Ref { .. }) {
