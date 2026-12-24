@@ -155,3 +155,5 @@ mod tests {
         assert!(verify(&p).verified.is_some());
     }
 }
+
+pub mod kernel;

@@ -1,0 +1,31 @@
+(theorem dependent_composition
+  (pi
+    (sort 0)
+    (pi
+      (pi (var 0) (sort 0))
+      (pi
+        (pi (var 1) (sort 0))
+        (pi
+          (pi (var 2) (sort 0))
+          (pi
+            (pi (var 3) (pi (app (var 3) (var 0)) (app (var 3) (var 1))))
+            (pi
+              (pi (var 4) (pi (app (var 3) (var 0)) (app (var 3) (var 1))))
+              (pi (var 5) (pi (app (var 5) (var 0)) (app (var 4) (var 1))))))))))
+  (lam
+    (sort 0)
+    (lam
+      (pi (var 0) (sort 0))
+      (lam
+        (pi (var 1) (sort 0))
+        (lam
+          (pi (var 2) (sort 0))
+          (lam
+            (pi (var 3) (pi (app (var 3) (var 0)) (app (var 3) (var 1))))
+            (lam
+              (pi (var 4) (pi (app (var 3) (var 0)) (app (var 3) (var 1))))
+              (lam
+                (var 5)
+                (lam
+                  (app (var 5) (var 0))
+                  (app (app (var 2) (var 1)) (app (app (var 3) (var 1)) (var 0))))))))))))

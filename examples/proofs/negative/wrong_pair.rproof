@@ -1,0 +1,1 @@
+(theorem wrong_pair (sigma nat nat) (pair (sigma nat nat) zero (sort 0)))

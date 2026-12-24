@@ -1,0 +1,3 @@
+(theorem beta_conversion
+  (eq nat (app (lam nat (var 0)) (succ zero)) (succ zero))
+  (refl nat (succ zero)))

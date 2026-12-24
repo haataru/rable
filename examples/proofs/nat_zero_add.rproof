@@ -1,0 +1,37 @@
+(theorem nat_zero_add
+  (pi
+    nat
+    (eq nat (nat-elim (lam nat nat) zero (lam nat (lam nat (succ (var 0)))) (var 0)) (var 0)))
+  (lam
+    nat
+    (nat-elim
+      (lam
+        nat
+        (eq
+          nat
+          (nat-elim (lam nat nat) zero (lam nat (lam nat (succ (var 0)))) (var 0))
+          (var 0)))
+      (refl nat zero)
+      (lam
+        nat
+        (lam
+          (eq
+            nat
+            (nat-elim (lam nat nat) zero (lam nat (lam nat (succ (var 0)))) (var 0))
+            (var 0))
+          (transport
+            nat
+            (nat-elim (lam nat nat) zero (lam nat (lam nat (succ (var 0)))) (var 1))
+            (var 1)
+            (lam
+              nat
+              (eq
+                nat
+                (succ
+                  (nat-elim (lam nat nat) zero (lam nat (lam nat (succ (var 0)))) (var 2)))
+                (succ (var 0))))
+            (var 0)
+            (refl
+              nat
+              (succ (nat-elim (lam nat nat) zero (lam nat (lam nat (succ (var 0)))) (var 1)))))))
+      (var 0))))

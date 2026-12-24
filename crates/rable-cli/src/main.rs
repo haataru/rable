@@ -7,7 +7,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as IoWrite;
+use std::io::{Read, Write as IoWrite};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable build FILE.rb [-o OUTPUT]
        rable run FILE.rb
        rable validate FILE.rb
+       rable prove FILE.rproof
 
 verify  Parse, typecheck and verify every function. Unknown proofs fail.
 build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
@@ -25,6 +26,7 @@ run     Compare MIR and native process exit values for main() on Linux x86-64.
         On agreement, return the program's exit status (low eight bits).
 validate  Require the decoded ELF model, MIR and actual ELF to agree for this run.
           Unsupported instructions are inconclusive, never a successful validation.
+prove   Check a closed explicit dependent proof term. No SMT fallback or proof search.
 ";
 const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -34,6 +36,7 @@ enum Action {
     Build(PathBuf),
     Run,
     Validate,
+    Prove,
 }
 struct Invocation {
     action: Action,
@@ -79,6 +82,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         Action::Run
     } else if cmd == "validate" {
         Action::Validate
+    } else if cmd == "prove" {
+        Action::Prove
     } else if cmd == "build" {
         let out = match args.next() {
             None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
@@ -296,13 +301,46 @@ fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
     Ok(0)
 }
 
+fn prove(path: &Path) -> Result<u8, String> {
+    use rable_logic::kernel::{Limits, check_closed, parse_theorem};
+    // Bound the file read as well as parser work. The core parser's independent
+    // input cap is 8 MiB; fetching one extra byte distinguishes an oversized
+    // source from one that ends exactly at the limit.
+    const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(MAX_SOURCE_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(format!(
+            "{}: proof checking inconclusive: source byte budget exceeded",
+            path.display()
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "{}: invalid proof term: source must be UTF-8",
+            path.display()
+        )
+    })?;
+    let theorem =
+        parse_theorem(&text, Limits::default()).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_closed(&theorem.proof, &theorem.ty, Limits::default())
+        .map_err(|e| format!("{}: {}: {e}", path.display(), theorem.name))?;
+    println!("proved {}: {}", path.display(), theorem.name);
+    Ok(0)
+}
+
 fn dispatch(i: Invocation) -> Result<u8, String> {
     if let Action::Verify { json, vcs } = i.action {
         return verify(&i.input, json, vcs.as_deref());
     }
+    if matches!(i.action, Action::Prove) {
+        return prove(&i.input);
+    }
     let p = checked(&i.input)?;
     match i.action {
-        Action::Verify { .. } => unreachable!(),
+        Action::Verify { .. } | Action::Prove => unreachable!(),
         Action::Build(out) => {
             build(&p, &out)?;
             println!("built {}", out.display());

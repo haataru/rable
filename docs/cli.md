@@ -44,3 +44,27 @@ The optional standalone `z3` executable is needed only for this replay; regular 
 For a module with acyclic function calls, including supported fixed-array arguments, `verify` reports findings in proof order: a callee is checked before functions depending on its contract. Thus finding IDs need not follow declaration order. A precondition failure is attributed to the call site in the caller's MIR; a false callee postcondition prevents any caller from being admitted simply on that declaration's say-so. The JSON report format and the requirement for a private verifier admission witness are unchanged.
 
 Array arguments are checked against the declared shape. The called function receives an independent value copy and its contract observes that value, including any entry snapshot. Array arguments must contain at most 16 scalar elements; no more than 32 flattened ABI words may be passed to a function. These constraints are internal and do not change the process exit observation.
+
+## Checking explicit dependent proofs
+
+`rable prove FILE.rproof` checks one closed theorem in a separate dependent calculus. It accepts a theorem only after checking both the declared type and the proof against that type under the empty context. Successful checking returns 0 and prints the theorem's label; 1 reports an invalid term (including malformed input), a resource-limited inconclusive result, or a file-read error. Invalid invocation syntax returns 2.
+
+The proof syntax is a single S-expression with ASCII whitespace, no comments, and an ASCII name:
+
+```lisp
+(theorem identity_nat
+  (pi nat nat)
+  (lam nat (var 0)))
+```
+
+All variables are zero-based de Bruijn indices: `(var 0)` refers to the nearest enclosing binder, not a free variable. Binder domains are outside their scope; the codomain of `pi`/`sigma` or body of `lam` is inside it. The constructors are:
+
+- `(var N)`, `(sort N)`
+- `(pi A B)`, `(lam A body)`, `(app f x)`
+- `(sigma A B)`, `(pair Sigma a b)`, `(fst p)`, `(snd p)`
+- `nat`, `zero`, `(succ n)`, `(nat-elim motive base step scrutinee)`
+- `(eq type lhs rhs)`, `(refl type value)`, `(transport type from to motive proof value)`
+
+See [the dependent kernel design](dependent-kernel-design.md) for precise typing and equality rules. The name is diagnostic only; there are no global theorem declarations, recursive definitions, imported axioms, tactics or inference holes. Default limits include 8 MiB input, depth 128, 100000 structural nodes, a 200000-step budget per checking invocation and universe bound 16. The parser and checker enforce their own resource limits independently. These bounds are implementation constraints, not theoretical restrictions on the mathematics.
+
+Proof documents are not compiler certificates: they carry no relationship to any specific `.rb` source, MIR, native ELF, or SMT-LIB query. The `prove` command neither calls Z3 nor grants an admission witness for codegen. See [the proof fixtures](../examples/proofs/) and [independent Lean models](../formal/lean/) for comparisons.

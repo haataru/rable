@@ -1,0 +1,5 @@
+(theorem dependent_identity
+  (pi
+    (sort 0)
+    (pi (pi (var 0) (sort 0)) (pi (var 1) (pi (app (var 1) (var 0)) (app (var 2) (var 1))))))
+  (lam (sort 0) (lam (pi (var 0) (sort 0)) (lam (var 1) (lam (app (var 1) (var 0)) (var 0))))))

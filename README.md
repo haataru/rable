@@ -48,6 +48,26 @@ target/debug/rable verify --emit-vcs out/trace.json examples/binary_search.rb
 
 The JSON report separates the final admission decision, source diagnostics, proof findings and replayed counterexamples. The optional trace exports the exact SMT-LIB queries actually sent to the solver, including their raw satisfiability status. It is reproducibility evidence, not an independently checked proof. See [the report schema and replay instructions](docs/cli.md).
 
+## Explicit dependent proof kernel
+
+Rable also contains a small, **separate** checker for explicit dependent proof terms. Proofs use `.rproof` files rather than executable `.rb` source. The checker has predicative universes, dependent functions (`Pi`/lambda/application), dependent pairs (`Sigma`/projections), Nat with dependent elimination, homogeneous equality, reflexivity and transport. Type checking uses capture-avoiding substitution and definitional equality by normalization.
+
+```lisp
+(theorem identity_nat
+  (pi nat nat)
+  (lam nat (var 0)))
+```
+
+```sh
+target/debug/rable prove examples/proofs/dependent_composition.rproof
+target/debug/rable prove examples/proofs/nat_zero_add.rproof
+target/debug/rable prove examples/proofs/negative/wrong_refl.rproof  # expected failure
+```
+
+The mathematical fragment includes [dependent composition](examples/proofs/dependent_composition.rproof), [induction on natural numbers](examples/proofs/nat_zero_add.rproof), [equality transport](examples/proofs/dependent_transport.rproof), and [dependent Sigma projection](examples/proofs/sigma_second.rproof). The checker accepts only closed explicit terms, without assumed axioms, proof holes, SMT fallback or proof search. Exceeding a resource budget is inconclusive, never acceptance.
+
+For comparison, [independent Lean models](formal/lean/) formalize mathematical properties and corresponding theorem statements. Neither the Lean model nor this dependent-term kernel establishes the correctness of the Rust compiler as a whole. In particular `rable prove` does **not** certify MIR, generate an executable, or certify solver answers. It is an exploratory dependent-calculus fragment, not an implementation of AnTT.
+
 ## Examples to inspect
 
 | Program | What the proof checks | Native fixture exit |
@@ -70,7 +90,7 @@ Modules can contain both a parameterized function checked for all legal inputs a
 | --- | --- |
 | [rable-syntax](crates/rable-syntax) | Parse declarations, checked expressions, contracts, finite-range quantifiers and loop annotations with source spans. |
 | [rable-mir](crates/rable-mir) | Typecheck and lower the supported subset to basic blocks with typed locals, branches and explicit safety checks. MIR is an explicit-local CFG, not a claim that the input is SSA. |
-| [rable-logic](crates/rable-logic) | Produce solver obligations from MIR, preconditions, postconditions and loop cutpoints. Keep the exact admitted MIR together with the safety checks proved for it. |
+| [rable-logic](crates/rable-logic) | Produce solver obligations and keep the exact admitted MIR with its checks. Independently check explicit dependent proof terms for the auxiliary `prove` command. |
 | [rable-codegen](crates/rable-codegen) | Lower the admitted entry and its reachable callees via Cranelift; assemble the fixed Linux process entry stub and link a static ELF. No allocator, C startup or GC in the generated image. |
 | [rable-semantics](crates/rable-semantics) | Execute checked MIR and a bounded subset of decoded x86-64 machine instructions independently of Cranelift. |
 | [rable-cli](crates/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |

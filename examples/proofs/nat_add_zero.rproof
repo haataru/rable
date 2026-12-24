@@ -1,0 +1,5 @@
+(theorem nat_add_zero
+  (pi
+    nat
+    (eq nat (nat-elim (lam nat nat) (var 0) (lam nat (lam nat (succ (var 0)))) zero) (var 0)))
+  (lam nat (refl nat (var 0))))

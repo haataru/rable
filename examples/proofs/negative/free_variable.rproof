@@ -1,0 +1,1 @@
+(theorem free_variable nat (var 0))

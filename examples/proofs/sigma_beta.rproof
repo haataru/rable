@@ -1,0 +1,18 @@
+(theorem sigma_beta
+  (pi
+    (sort 0)
+    (pi
+      (pi (var 0) (sort 0))
+      (pi
+        (var 1)
+        (pi
+          (app (var 1) (var 0))
+          (eq
+            (app (var 2) (var 1))
+            (snd (pair (sigma (var 3) (app (var 3) (var 0))) (var 1) (var 0)))
+            (var 0))))))
+  (lam
+    (sort 0)
+    (lam
+      (pi (var 0) (sort 0))
+      (lam (var 1) (lam (app (var 1) (var 0)) (refl (app (var 2) (var 1)) (var 0)))))))

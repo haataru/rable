@@ -1,0 +1,9 @@
+(theorem sigma_second
+  (pi
+    (sort 0)
+    (pi
+      (pi (var 0) (sort 0))
+      (pi (sigma (var 1) (app (var 1) (var 0))) (app (var 1) (fst (var 0))))))
+  (lam
+    (sort 0)
+    (lam (pi (var 0) (sort 0)) (lam (sigma (var 1) (app (var 1) (var 0))) (snd (var 0))))))

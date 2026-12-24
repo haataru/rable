@@ -377,3 +377,64 @@ fn main() -> i64 ensures { result == 5 } {
     assert!(o.status.success(), "{}", errors(&o));
     assert!(errors(&o).contains("MIR and native exit agree: 5"));
 }
+
+#[test]
+fn explicit_dependent_proof_examples_are_checked() {
+    for name in [
+        "dependent_identity",
+        "dependent_composition",
+        "indexed_reflexivity",
+        "nat_add_zero",
+        "nat_zero_add",
+        "dependent_transport",
+        "sigma_second",
+        "sigma_beta",
+        "beta_conversion",
+    ] {
+        let o = rable()
+            .arg("prove")
+            .arg(example(&format!("proofs/{name}.rproof")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        let out = String::from_utf8(o.stdout).unwrap();
+        assert!(out.starts_with("proved "));
+        assert!(out.ends_with(&format!(": {name}\n")));
+    }
+}
+
+#[test]
+fn explicit_proof_errors_never_report_success() {
+    for name in [
+        "wrong_refl",
+        "type_in_type",
+        "free_variable",
+        "wrong_pair",
+        "hole",
+    ] {
+        let o = rable()
+            .arg("prove")
+            .arg(example(&format!("proofs/negative/{name}.rproof")))
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1), "{name}: {}", errors(&o));
+        assert!(o.stdout.is_empty());
+        assert!(
+            errors(&o).contains("invalid proof term"),
+            "{name}: {}",
+            errors(&o)
+        );
+    }
+}
+
+#[test]
+fn exhausted_proof_resource_limit_is_inconclusive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.rproof");
+    let term = format!("{}zero{}", "(succ ".repeat(200), ")".repeat(200));
+    fs::write(&path, format!("(theorem too_deep nat {term})")).unwrap();
+    let o = rable().arg("prove").arg(path).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+    assert!(errors(&o).contains("inconclusive"), "{}", errors(&o));
+}

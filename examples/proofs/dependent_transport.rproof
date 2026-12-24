@@ -1,0 +1,23 @@
+(theorem dependent_transport
+  (pi
+    (sort 0)
+    (pi
+      (pi (var 0) (sort 0))
+      (pi
+        (var 1)
+        (pi
+          (var 2)
+          (pi (eq (var 3) (var 1) (var 0)) (pi (app (var 3) (var 2)) (app (var 4) (var 2))))))))
+  (lam
+    (sort 0)
+    (lam
+      (pi (var 0) (sort 0))
+      (lam
+        (var 1)
+        (lam
+          (var 2)
+          (lam
+            (eq (var 3) (var 1) (var 0))
+            (lam
+              (app (var 3) (var 2))
+              (transport (var 5) (var 3) (var 2) (var 4) (var 1) (var 0)))))))))
