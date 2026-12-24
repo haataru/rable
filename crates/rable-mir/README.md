@@ -408,3 +408,27 @@ retain their original identity. All AST spans are shifted, including
 nested expression/statement/arm spans, with checked arithmetic.
 The resolver neither opens files nor bypasses the verifier; it retains all
 declarations for ordinary concrete lowering and verification.
+
+## Exact fixed-width bitwise expressions
+
+`&`, `|`, `^` and unary `~` operate on a declared fixed-width
+integer word; binary operands have the exact same integer width and
+signedness, and the result has that same type. Boolean `!` and
+short-circuit `&&`/`||` stay distinct. Shifts require a separate exact
+`u64` count, independent of the left operand type. Unsuffixed literals
+receive normal contextual typing, with no silent promotion. Runtime
+`<<`/`>>` lower to a materialized typed expression after a numbered
+`Check(Shift, count < declared_width)`. The finite-word left shift
+truncates the high bits, signed right shift is arithmetic, and unsigned
+right shift is logical; these are not wrapping versions of ordinary
+checked arithmetic.
+
+Specification bitwise nodes remain explicit typed expressions rather
+than executable checks. The proof layer must establish representability
+of mathematical operands and nonnegative count below width before
+interpreting the finite word, even if an earlier mathematical expression
+has exceeded the declared integer range. Runtime bitwise operations do
+not emit unrelated arithmetic overflow checks; ordinary addition,
+subtraction, multiplication, division and casts retain their existing
+checked behavior. Earlier by-value operands are materialized as needed
+before later effectful expressions.
