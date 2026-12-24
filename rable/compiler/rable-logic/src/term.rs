@@ -366,6 +366,17 @@ pub(super) fn offset(start: &str, index: &str) -> String {
     if index == "0" {
         return start.to_owned();
     }
+    // Quantifying a slice through its physical backing substitutes the
+    // relative index as (physical - start). Cancel exactly this integer
+    // expression so its projection selects one concrete backing cell.
+    if let Some(physical) = index
+        .strip_prefix("(- ")
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| s.strip_suffix(&format!(" {start}")))
+        .and_then(|s| s.parse::<u128>().ok())
+    {
+        return physical.to_string();
+    }
     if let (Ok(s), Ok(i)) = (start.parse::<u128>(), index.parse::<u128>())
         && let Some(sum) = s.checked_add(i)
     {
@@ -1246,9 +1257,43 @@ impl Eval<'_> {
                 } else {
                     None
                 };
+                // A composed subview can have symbolic start and compound
+                // length. Enumerate physical cells instead of relative
+                // indices; j = physical-start is an order-preserving
+                // bijection exactly when the displayed geometry holds.
+                // This keeps same-view old/current reads direct selections
+                // rather than rebuilding a 64-way selector for each j.
+                let mut physical = None;
                 if self.finite_slice_quantifiers
-                    && let Some((first, last, requires_cap)) =
-                        literal_interval.or(bounded_slice_interval)
+                    && let Ok(lower) = lo_atom.parse::<u128>()
+                    && let E::Len(view) = &upper.kind
+                    && matches!(view.ty, Ty::Slice(_))
+                {
+                    let projected = sub(view, g)?;
+                    if let Repr::Slice {
+                        backing,
+                        start,
+                        len,
+                    } = &projected.repr
+                        && let Ty::Array(_, capacity) = &backing.ty
+                        && *capacity <= MAX_CELLS
+                        && backing.array()?.len() == *capacity
+                        && start.ty == Ty::U64
+                        && len.ty == Ty::U64
+                        && len.atom()? == h
+                        && integer_numeral(start.atom()?).is_none()
+                    {
+                        let s = start.atom()?.to_owned();
+                        physical = Some((s, *capacity, lower));
+                    }
+                }
+                let physical_interval = physical
+                    .as_ref()
+                    .map(|(_, capacity, _)| (0, *capacity as i128, true));
+                if self.finite_slice_quantifiers
+                    && let Some((first, last, requires_cap)) = physical_interval
+                        .or(literal_interval)
+                        .or(bounded_slice_interval)
                 {
                     // Try finite expansion privately. Its guards and
                     // temporary bound-variable environment are published
@@ -1272,12 +1317,19 @@ impl Eval<'_> {
                         // suffix only while evaluation would continue.
                         for k in (first..last).rev() {
                             let numeral = numeral(k);
-                            let active = if requires_cap {
-                                format!("(< {numeral} {h})")
+                            let (bound, active) = if let Some((s, _, lower)) = &physical {
+                                (
+                                    format!("(- {numeral} {s})"),
+                                    format!(
+                                        "(and (<= (+ {s} {lower}) {numeral}) (< {numeral} (+ {s} {h})))"
+                                    ),
+                                )
+                            } else if requires_cap {
+                                (numeral.clone(), format!("(< {numeral} {h})"))
                             } else {
-                                "true".into()
+                                (numeral, "true".into())
                             };
-                            trial_bindings.push((*local, Term::a(ty.clone(), numeral)));
+                            trial_bindings.push((*local, Term::a(ty.clone(), bound)));
                             let mut gb = vec![];
                             let b = self
                                 .visit(
@@ -1303,7 +1355,26 @@ impl Eval<'_> {
                                 return Ok(None);
                             }
                             truth.push(clause);
-                            if !gb.is_empty() || defined != "true" {
+                            if physical.is_some() {
+                                // Physical enumeration can have inactive
+                                // cells *before* the first active cell. Skip
+                                // such a cell, rather than suppressing all
+                                // later definedness obligations. A suffix is
+                                // required when skipped OR when evaluation
+                                // of an active body actually continues.
+                                let guards = conjunction(&gb);
+                                let continues = if *universal {
+                                    b.to_owned()
+                                } else {
+                                    format!("(not {b})")
+                                };
+                                defined = format!(
+                                    "(and (=> {active} {guards}) (=> (or (not {active}) {continues}) {defined}))"
+                                );
+                                if defined.len() > MAX_TERM {
+                                    return Ok(None);
+                                }
+                            } else if !gb.is_empty() || defined != "true" {
                                 let suffix = if defined == "true" {
                                     String::from("true")
                                 } else {
@@ -1351,7 +1422,9 @@ impl Eval<'_> {
                         other => other?,
                     };
                     if let Some((value, defined)) = finite {
-                        if requires_cap {
+                        if let Some((s, capacity, _)) = &physical {
+                            g.push(format!("(and (<= 0 {s}) (<= 0 {h}) (<= {h} {MAX_SHARED_SLICE_LEN}) (<= (+ {s} {h}) {capacity}))"));
+                        } else if requires_cap {
                             g.push(format!("(and (<= 0 {h}) (<= {h} {MAX_SHARED_SLICE_LEN}))"));
                         }
                         if defined != "true" {
@@ -1407,5 +1480,152 @@ fn x_atom(r: &Repr) -> Res<&str> {
     match r {
         Repr::Atom(x) | Repr::Word { integer: x, .. } => Ok(x),
         _ => Err("expected scalar".into()),
+    }
+}
+
+#[cfg(test)]
+mod physical_quantifier_tests {
+    use super::*;
+    use crate::solver::{self, Answer};
+
+    fn expr(ty: Ty, kind: E) -> Expr {
+        Expr { ty, kind }
+    }
+
+    fn u64_(value: i128) -> Expr {
+        expr(Ty::U64, E::Int(value))
+    }
+
+    fn binary(ty: Ty, op: B, left: Expr, right: Expr) -> Expr {
+        expr(ty, E::Binary(op, Box::new(left), Box::new(right)))
+    }
+
+    #[test]
+    fn exact_physical_translation_matches_ordered_reference_including_inactive_prefix() {
+        let data = [3, 9, 4, 9, 7];
+        let elem = Ty::I64;
+        let view_ty = Ty::Slice(Box::new(elem.clone()));
+        let ref_ty = Ty::Ref {
+            mutable: true,
+            inner: Box::new(view_ty.clone()),
+        };
+        let locals = [
+            Local {
+                name: "r".into(),
+                ty: ref_ty.clone(),
+                mutable: false,
+            },
+            Local {
+                name: "j".into(),
+                ty: Ty::U64,
+                mutable: false,
+            },
+        ];
+        let view = expr(
+            view_ty,
+            E::Deref(Box::new(expr(ref_ty.clone(), E::Local(0)))),
+        );
+        let parent = Term {
+            ty: ref_ty,
+            repr: Repr::Slice {
+                backing: Box::new(Term {
+                    ty: Ty::Array(Box::new(elem.clone()), data.len()),
+                    repr: Repr::Array(
+                        data.iter()
+                            .map(|n| Term::a(elem.clone(), n.to_string()))
+                            .collect(),
+                    ),
+                }),
+                start: Box::new(Term::a(Ty::U64, "s")),
+                len: Box::new(Term::a(Ty::U64, "n")),
+            },
+        };
+        let snapshot = [Some(parent), None];
+        let context = Eval {
+            locals: &locals,
+            current: &snapshot,
+            old: &snapshot,
+            result: None,
+            finite_slice_quantifiers: true,
+        };
+        // At j+1 the final active j is undefined. Whether that body is
+        // reached depends on both polarity and preceding truth values;
+        // inactive physical cells before s must never suppress it.
+        for universal in [true, false] {
+            for lower in [0, 1, 6] {
+                for delta in [0, 1] {
+                    let j = binary(Ty::U64, B::Add, expr(Ty::U64, E::Local(1)), u64_(delta));
+                    let body = binary(
+                        Ty::Bool,
+                        B::Eq,
+                        expr(elem.clone(), E::Index(Box::new(view.clone()), Box::new(j))),
+                        expr(elem.clone(), E::Int(9)),
+                    );
+                    let e = expr(
+                        Ty::Bool,
+                        E::Quantifier {
+                            universal,
+                            local: 1,
+                            lower: Box::new(u64_(lower)),
+                            upper: Box::new(expr(Ty::U64, E::Len(Box::new(view.clone())))),
+                            body: Box::new(body),
+                        },
+                    );
+                    let (term, guards) = context.value(&e, Mode::Math).unwrap();
+                    let truth = term.atom().unwrap();
+                    let defined = conjunction(&guards);
+                    assert!(!truth.contains("(forall") && !truth.contains("(exists"));
+                    assert!(!defined.contains("(forall") && !defined.contains("(exists"));
+                    let mut expected = Vec::new();
+                    for start in 0..=data.len() {
+                        for len in 0..=data.len() - start {
+                            let mut result = Some(universal);
+                            for index in lower as usize..len {
+                                let actual = index + delta as usize;
+                                if actual >= len {
+                                    result = None;
+                                    break;
+                                }
+                                let b = data[start + actual] == 9;
+                                if universal != b {
+                                    result = Some(b);
+                                    break;
+                                }
+                            }
+                            let observation = match result {
+                                Some(result) => format!("(and g (= t {result}))"),
+                                None => "(not g)".into(),
+                            };
+                            expected.push(format!(
+                                "(=> (and (= s {start}) (= n {len})) {observation})"
+                            ));
+                        }
+                    }
+                    // The explicit geometry guard must also reject an invalid
+                    // backing extent; shortcut truth cannot license it.
+                    expected.push("(=> (and (= s 4) (= n 2)) (not g))".into());
+                    let domain = format!(
+                        "(or (and (<= 0 s) (<= 0 n) (<= (+ s n) {})) (and (= s 4) (= n 2)))",
+                        data.len()
+                    );
+                    let query = format!(
+                        "(set-option :timeout 2500)\n(set-option :rlimit 1500000)\n(declare-const s Int)\n(declare-const n Int)\n(define-fun t () Bool {truth})\n(define-fun g () Bool {defined})\n(assert {domain})\n(assert (not {}))\n(check-sat)\n",
+                        conjunction(&expected),
+                    );
+                    assert!(
+                        matches!(solver::solve(&query, &[], |_| {}), Answer::Unsat),
+                        "universal={universal}, lower={lower}, delta={delta}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_offset_cancellation_requires_matching_subtrahend() {
+        assert_eq!(offset("v1", "(- 3 v1)"), "3");
+        assert_eq!(offset("(+ v1 v2)", "(- 7 (+ v1 v2))"), "7");
+        assert_eq!(offset("v1", "(- 3 v10)"), "(+ v1 (- 3 v10))");
+        assert_eq!(offset("v1", "(- v2 v1)"), "(+ v1 (- v2 v1))");
     }
 }
