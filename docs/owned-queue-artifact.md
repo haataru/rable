@@ -24,7 +24,7 @@ operation assumes this of arbitrary values without a proved precondition.
   a scalar value; they are not nested generic sum payloads.
 - `queue.rb`: `empty` creates a known zeroed queue. `enqueue` rejects a
   full queue without modifying its state, otherwise writes the single
-  physical cell `(head + count) % 4` and increments count. Its contracts
+  physical cell congruent to `(head + count) % 4` and increments count. The actual implementation and contracts use the equivalent bounded two-branch wrap (less than four, otherwise subtract four) because specification remainder is not admitted. Its contracts
   establish success exactly, new metadata, the selected value, preservation
   of every unrelated backing cell, and all prior logical entries.
   `dequeue` returns the logical head if present, advances the head modulo

@@ -26,21 +26,34 @@ pub fn enqueue(q: Queue, value: u16) -> Push
     ensures { result.state.cursor.head == old(q).cursor.head }
     ensures { !result.accepted || result.state.cursor.count == old(q).cursor.count + 1 }
     ensures { result.accepted || result.state.cursor.count == old(q).cursor.count }
-    ensures { !result.accepted || result.state.storage.data[(old(q).cursor.head + old(q).cursor.count) % 4] == value }
+    ensures { !result.accepted ||
+        (old(q).cursor.head + old(q).cursor.count < 4 &&
+         result.state.storage.data[old(q).cursor.head + old(q).cursor.count] == value) ||
+        (old(q).cursor.head + old(q).cursor.count >= 4 &&
+         result.state.storage.data[old(q).cursor.head + old(q).cursor.count - 4] == value)
+    }
     ensures { forall k: u64 in 0..4 {
-        (result.accepted && k == (old(q).cursor.head + old(q).cursor.count) % 4) ||
+        (result.accepted &&
+            ((old(q).cursor.head + old(q).cursor.count < 4 && k == old(q).cursor.head + old(q).cursor.count) ||
+             (old(q).cursor.head + old(q).cursor.count >= 4 && k == old(q).cursor.head + old(q).cursor.count - 4))) ||
         result.state.storage.data[k] == old(q).storage.data[k]
     } }
-    ensures { forall k: u64 in 0..old(q).cursor.count {
-        result.state.storage.data[(result.state.cursor.head + k) % 4] ==
-        old(q).storage.data[(old(q).cursor.head + k) % 4]
+    // With head unchanged, the exact old logical prefix is preserved.
+    // The guarded two-branch wrap is equivalent to mod 4 on 0..7.
+    ensures { forall k: u64 in 0..4 {
+        k >= old(q).cursor.count ||
+        (old(q).cursor.head + k < 4 &&
+         result.state.storage.data[old(q).cursor.head + k] == old(q).storage.data[old(q).cursor.head + k]) ||
+        (old(q).cursor.head + k >= 4 &&
+         result.state.storage.data[old(q).cursor.head + k - 4] == old(q).storage.data[old(q).cursor.head + k - 4])
     } }
 {
     let mut next: Queue = q;
     if next.cursor.count == 4 {
         return new Push { state: next, accepted: false };
     }
-    let tail: u64 = (next.cursor.head + next.cursor.count) % 4;
+    let mut tail: u64 = next.cursor.head + next.cursor.count;
+    if tail >= 4 { tail = tail - 4; }
     next.storage.data[tail] = value;
     next.cursor.count = next.cursor.count + 1;
     return new Push { state: next, accepted: true };
@@ -55,14 +68,22 @@ pub fn dequeue(q: Queue) -> Pop
     ensures { result.present == (old(q).cursor.count > 0) }
     ensures { !result.present || result.value == old(q).storage.data[old(q).cursor.head] }
     ensures { result.present || result.value == 0 }
-    ensures { !result.present || result.state.cursor.head == (old(q).cursor.head + 1) % 4 }
+    ensures { !result.present ||
+        (old(q).cursor.head == 3 && result.state.cursor.head == 0) ||
+        (old(q).cursor.head < 3 && result.state.cursor.head == old(q).cursor.head + 1)
+    }
     ensures { result.present || result.state.cursor.head == old(q).cursor.head }
     ensures { !result.present || result.state.cursor.count + 1 == old(q).cursor.count }
     ensures { result.present || result.state.cursor.count == 0 }
     ensures { forall k: u64 in 0..4 { result.state.storage.data[k] == old(q).storage.data[k] } }
-    ensures { forall k: u64 in 0..result.state.cursor.count {
-        result.state.storage.data[(result.state.cursor.head + k) % 4] ==
-        old(q).storage.data[(old(q).cursor.head + k + 1) % 4]
+    // The advanced head maps each new logical offset to the old suffix
+    // offset k+1. The physical cell in that mapping is exactly preserved.
+    ensures { forall k: u64 in 0..4 {
+        k >= result.state.cursor.count ||
+        (old(q).cursor.head + k + 1 < 4 &&
+         result.state.storage.data[old(q).cursor.head + k + 1] == old(q).storage.data[old(q).cursor.head + k + 1]) ||
+        (old(q).cursor.head + k + 1 >= 4 &&
+         result.state.storage.data[old(q).cursor.head + k + 1 - 4] == old(q).storage.data[old(q).cursor.head + k + 1 - 4])
     } }
 {
     let mut next: Queue = q;
@@ -70,7 +91,11 @@ pub fn dequeue(q: Queue) -> Pop
         return new Pop { state: next, value: 0, present: false };
     }
     let value: u16 = next.storage.data[next.cursor.head];
-    next.cursor.head = (next.cursor.head + 1) % 4;
+    if next.cursor.head == 3 {
+        next.cursor.head = 0;
+    } else {
+        next.cursor.head = next.cursor.head + 1;
+    }
     next.cursor.count = next.cursor.count - 1;
     return new Pop { state: next, value: value, present: true };
 }
@@ -79,7 +104,14 @@ pub fn dequeue(q: Queue) -> Pop
 #[total]
 pub fn peek(q: Queue, offset: u64) -> u16
     requires { q.cursor.head < 4 && q.cursor.count <= 4 && offset < q.cursor.count }
-    ensures { result == old(q).storage.data[(old(q).cursor.head + offset) % 4] }
+    ensures {
+        (old(q).cursor.head + offset < 4 && result == old(q).storage.data[old(q).cursor.head + offset]) ||
+        (old(q).cursor.head + offset >= 4 && result == old(q).storage.data[old(q).cursor.head + offset - 4])
+    }
 {
-    return q.storage.data[(q.cursor.head + offset) % 4];
+    let physical: u64 = q.cursor.head + offset;
+    if physical < 4 {
+        return q.storage.data[physical];
+    }
+    return q.storage.data[physical - 4];
 }
