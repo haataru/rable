@@ -1,4 +1,5 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
+pub mod bulk_prefix_rule;
 mod byte_buffer;
 mod byte_utf8;
 pub use byte_buffer::{
