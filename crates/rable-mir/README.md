@@ -329,27 +329,29 @@ caller and include them in loop havoc, preserving separately the old
 entry values. Exact effects follow from the admitted callee postconditions;
 the borrow checker does not manufacture an unstated postcondition.
 
-## Internal shared slice reference parameters
+## Internal dynamic slice reference parameters
 
-A total internal helper may declare an immutable parameter `r: &[T]`,
+A total internal helper may declare an immutable parameter `r: &[T]` or `r: &mut [T]`,
 where `T` is a fixed-width integer or bool. It consumes two words in
-the private callable ABI. Dynamic slice references are read-only and
+the private callable ABI. Only exclusive references permit referent mutation. The reference binding is immutable and
 the inferred unsized referent itself is not a value or local slot.
-Only `(*r)[i]` (exact `u64` index) and `(*r).len()` are allowed,
+Only `(*r)[i]` (exact `u64` index), exclusive indexed stores, and `(*r).len()` are allowed,
 including `old(*r)` as their base inside ensures. Runtime indexing emits
-an explicit relative bound `i < Len(Deref(r))` before the cell load.
+an explicit relative bound `i < Len(Deref(r))` before the cell load or relative store. Stores complete the RHS value before
+evaluating an effectful index, then write `Place::DerefIndex`.
 
-Callers must use an existing checked shared lexical slice, a direct
-shared range borrow `&data[start..end]`, or forward an exact slice
-parameter. Direct bounds evaluate once left-to-right and are captured in
+Callers must use an existing checked lexical slice of the exact mode, a direct
+range borrow `&data[start..end]` or `&mut data[start..end]`, or forward an
+exact slice parameter. Exclusive borrows require a mutable owner. Direct bounds evaluate once left-to-right and are captured in
 immutable locals; a checked ordered extent and checked subtraction yield
 the length. The backing array is at most 256 scalar cells and the ABI
 additionally requires a proof of length <= 64 (the current proof-resource
 profile). Lexical slices outside the parameter ABI retain their existing
 range rules. The exact owner/start/length is expressed by `BorrowSlice`
 only as an immediate call argument, and its whole owner is reserved
-against mutation until the call returns. No implicit whole-array
-coercion, mutable slice parameter, reborrow, unsized copy, pointer
+against conflicting accesses until the call returns. Only shared/shared
+aliases are permitted, even when two exclusive ranges would be disjoint. No implicit whole-array
+coercion, shared/exclusive conversion, reborrow, unsized copy, pointer
 operation, external entry reference, or reference result is permitted.
 ## Source module resolution
 

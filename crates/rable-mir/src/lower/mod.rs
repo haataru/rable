@@ -249,7 +249,7 @@ impl<'a> Builder<'a> {
                 if matches!(p.ty, ast::Type::Ref { .. }) && calls::reference_type(&p.ty).is_none() {
                     return Err(error(
                         p.span,
-                        "only shared or exclusive references to fixed scalar arrays of length 0..=256, or shared scalar slices are supported as parameters",
+                        "only shared or exclusive references to fixed scalar arrays of length 0..=256, or shared/exclusive scalar slices are supported as parameters",
                     ));
                 }
             }

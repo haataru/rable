@@ -97,7 +97,7 @@ fn shared_reference_shapes_and_abi_are_bounded() {
     );
     lower_src("#[total] fn f(r:&mut [i64;2])->i64{return (*r)[0];}").unwrap();
     fail(
-        "#[total] fn f(r:&mut [i64])->i64{return (*r)[0];}",
+        "#[total] fn f(r:&mut [[i64;2]])->i64{return (*r)[0][0];}",
         "only shared or exclusive references",
     );
     fail(

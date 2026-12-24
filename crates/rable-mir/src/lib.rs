@@ -43,17 +43,18 @@ pub const MAX_SHARED_SLICE_LEN: usize = 64;
 impl Ty {
     /// Element shape of an admissible read-only dynamic slice reference.
     pub fn shared_slice(&self) -> Option<&Ty> {
-        let Self::Ref {
-            mutable: false,
-            inner,
-        } = self
-        else {
+        let (element, mutable) = self.borrowed_slice()?;
+        (!mutable).then_some(element)
+    }
+    /// Element shape and capability of an internal scalar dynamic slice reference.
+    pub fn borrowed_slice(&self) -> Option<(&Ty, bool)> {
+        let Self::Ref { mutable, inner } = self else {
             return None;
         };
         let Self::Slice(element) = inner.as_ref() else {
             return None;
         };
-        (element.is_integer() || **element == Self::Bool).then_some(element.as_ref())
+        (element.is_integer() || **element == Self::Bool).then_some((element.as_ref(), *mutable))
     }
     /// Shape of an admissible internal shared array reference. This is an
     /// ABI/type restriction, not a proof of a reference's lifetime.

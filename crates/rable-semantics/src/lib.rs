@@ -24,6 +24,8 @@ pub enum Value {
     SharedArray(Vec<Value>),
     /// Abstract read-only dynamic view with exactly its active elements.
     SharedSlice(Vec<Value>),
+    /// Abstract exclusively borrowed dynamic view, exactly its active elements.
+    ExclusiveSlice(Vec<Value>),
     /// Abstract exclusively borrowed array referent; never a host address.
     ExclusiveArray(Vec<Value>),
     Enum {
