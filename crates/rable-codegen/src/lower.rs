@@ -33,10 +33,24 @@ fn wide_index(t: &Ty) -> bool {
     matches!(t, Ty::I64 | Ty::U64)
 }
 
+#[cfg(test)]
 pub(super) fn function(
+    b: FunctionBuilder<'_>,
+    f: &Function,
+    proved: impl Fn(u32) -> bool,
+    calls: &BTreeMap<&str, FuncRef>,
+) -> R<()> {
+    function_with_admission(b, f, proved, |_| false, calls)
+}
+
+/// Lower with independent positive check evidence and infeasible-block
+/// evidence. The raw test API above cannot manufacture either kind by
+/// interpreting absent evidence as a proof.
+pub(super) fn function_with_admission(
     mut b: FunctionBuilder<'_>,
     f: &Function,
     proved: impl Fn(u32) -> bool,
+    unreachable: impl Fn(usize) -> bool,
     calls: &BTreeMap<&str, FuncRef>,
 ) -> R<()> {
     if f.blocks.len().saturating_mul(1 + f.locals.len()) > 4_000_000 {
@@ -196,6 +210,15 @@ pub(super) fn function(
         s.b.switch_to_block(s.blocks[i]);
         s.initialized.clone_from(input);
         s.facts.clear();
+        let dead = unreachable(i);
+        if dead {
+            // Explicit whole-program evidence that this block was infeasible.
+            // Keep the structural CFG for strict lowering, but never execute
+            // even its first effect if the verified path claim is mistaken.
+            // A false guard is not a proof of any individual check predicate.
+            let impossible = s.b.ins().iconst(I64, 0);
+            s.b.ins().trapz(impossible, TRAP);
+        }
         for stmt in &block.statements {
             match stmt {
                 Statement::Check {
@@ -204,13 +227,20 @@ pub(super) fn function(
                     predicate,
                     ..
                 } => {
-                    if !proved(*id) || predicate.ty != Ty::Bool {
-                        return Err(format!(
-                            "{}: missing or invalid proof for check #{id}",
-                            f.name
-                        ));
+                    if predicate.ty != Ty::Bool {
+                        return Err(format!("{}: invalid predicate for check #{id}", f.name));
                     }
-                    s.facts.push((*kind, predicate));
+                    if !dead {
+                        if !proved(*id) {
+                            return Err(format!(
+                                "{}: missing or invalid proof for check #{id}",
+                                f.name
+                            ));
+                        }
+                        s.facts.push((*kind, predicate));
+                    }
+                    // A certified dead block emits no proof facts; the
+                    // mandatory trap dominates its whole body.
                 }
                 Statement::Call {
                     dest,

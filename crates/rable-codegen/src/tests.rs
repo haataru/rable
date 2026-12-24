@@ -6727,3 +6727,130 @@ fn aggregate_sum_layout_cap_and_nominal_checks_do_not_widen_equality() {
         assert!(sum_words(&ty).is_err());
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_infeasible_scalar_and_aggregate_branches_keep_missing_check_ids_unproved() {
+    for source in [
+        "#[verified] #[total] fn main()->u64 ensures{result==42} {let a:[u64;1]=[42];let flag:bool=false;if flag{return a[0];}else{return 42;}}",
+        "enum R{A(u64),B([u64;1])} #[verified] #[total] fn main()->u64 ensures{result==42}{let r=R::A(42);match r{R::A(v)=>{return v;},R::B(a)=>{return a[0];}}}",
+        // Missing proof can also follow a modular call postcondition, not
+        // merely a constant value visible to frontend branch pruning.
+        "enum R{A(u64),B([u64;1])} #[total] fn source()->R ensures{is_variant(result,R::A)&&payload(result,R::A,0)==42}{return R::A(42);} #[verified] #[total] fn main()->u64 ensures{result==42}{let r=source();match r{R::A(v)=>{return v;},R::B(a)=>{return a[0];}}}",
+    ] {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        let token = report
+            .verified
+            .unwrap_or_else(|| panic!("{:?}", report.findings));
+        let main = p.functions.iter().find(|f| f.name == "main").unwrap();
+        let missing: Vec<_> = main
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(block, b)| {
+                b.statements.iter().filter_map(move |s| {
+                    if let Statement::Check { id, .. } = s {
+                        Some((block, *id))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .filter(|(_, id)| !token.check_proved("main", *id))
+            .collect();
+        assert!(
+            !missing.is_empty(),
+            "fixture must require separately certified infeasible block"
+        );
+        assert!(
+            missing
+                .iter()
+                .all(|(block, id)| token.block_unreachable("main", *block)
+                    && !token.check_proved("main", *id))
+        );
+        assert!(!token.block_unreachable("main", main.entry));
+        assert!(
+            object_program(&p, |name, id| token.check_proved(name, id)).is_err(),
+            "raw callback without block evidence remains strict"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("main");
+        emit_elf(&token, &target).unwrap();
+        let expected = rable_semantics::execute(&p, "main", &[], 100000);
+        let observed =
+            rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+        rable_semantics::compare_model_return(&expected, &observed).unwrap();
+        assert_eq!(observed.exit_arg, 42);
+        assert_eq!(Command::new(&target).status().unwrap().code(), Some(42));
+        // Each separate public ET_REL entry path uses the same exact token.
+        emit_freestanding_object(&token, "main", &dir.path().join("closed.o")).unwrap();
+        build_scalar_object(&token, "main", &dir.path().join("scalar.o")).unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn certified_block_trap_dominates_effects_and_never_grants_a_check_fact() {
+    // Test only the internal lowering mechanism with a hypothetical, incorrect
+    // block certificate. The user-facing token cannot be constructed here.
+    // Even if upstream proof evidence were wrong, this code must fail closed
+    // before a write or subsequent read/return rather than treating an
+    // omitted check as proof. Raw object_program still refuses this check.
+    let mut f = main_return(num(0));
+    let array = Ty::Array(Box::new(Ty::I64), 1);
+    f.locals = vec![decl(array.clone())];
+    f.blocks[0].statements = vec![
+        assign(0, expr(array.clone(), ExprKind::Array(vec![num(42)]))),
+        chk(9, CheckKind::Bounds, bounded(num(0), 1)),
+    ];
+    f.blocks[0].terminator = Terminator::Return(expr(
+        Ty::I64,
+        ExprKind::Index(Box::new(local(0, array)), Box::new(num(0))),
+    ));
+    assert!(object(&f, |_| false).is_err());
+    let mut func = ir::Function::new();
+    func.signature
+        .returns
+        .push(ir::AbiParam::new(ir::types::I64));
+    let mut ctx = FunctionBuilderContext::new();
+    lower::function_with_admission(
+        FunctionBuilder::new(&mut func, &mut ctx),
+        &f,
+        |_| false,
+        |block| block == 0,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let text = func.display().to_string();
+    let trap = text.find("trapz").unwrap();
+    let store = text.find("stack_store").unwrap();
+    assert!(trap < store, "first block effect must follow trap: {text}");
+    assert_eq!(
+        text.matches("trapz").count(),
+        2,
+        "absent proof must not erase the index guard: {text}"
+    );
+    let p = Program {
+        functions: vec![f.clone()],
+    };
+    let bytes = object_for_graph(
+        &p,
+        graph(&p).unwrap(),
+        NativeTarget::Linux,
+        |_, _| false,
+        |_, block| block == 0,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("traps");
+    link(&bytes, &file).unwrap();
+    assert!(!Command::new(&file).status().unwrap().success());
+    assert!(rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).is_err());
+    f.blocks[0].statements[1] = chk(9, CheckKind::Bounds, num(1));
+    let malformed = Program { functions: vec![f] };
+    assert!(
+        graph(&malformed).is_err(),
+        "typed predicate validation is global"
+    );
+}
