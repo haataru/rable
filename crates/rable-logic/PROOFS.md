@@ -167,35 +167,41 @@ interpreted using the original value's width and replayed against the
 reference cast operation. No truncation, saturation, reinterpretation or
 implicit conversion is modeled.
 
-### Nominal scalar records
+### Bounded compositional nominal records
 
-A symbolic record is a heterogeneous finite tuple carrying its exact nominal
-name and ordered field layout. The verifier reconstructs a consistent nominal
-type table from all MIR type annotations, including those in dead blocks;
-conflicting layouts under one name, empty/oversized records, duplicate field
-names, non-scalar fields, nesting, unsupported aggregate return types, and malformed
-construction or projection indices/types are rejected. Each input record
-field becomes a separate typed SMT variable, constrained by its own width
-or Boolean sort. Construction checks each field in the current evaluation
-mode. Projection reads the corresponding exact value; records have no
+A symbolic record is a heterogeneous finite value tree carrying its exact nominal
+name and ordered field layout. The shared MIR layout helper independently bounds
+depth (8), immediate field count (1..16), and flattened scalar word count (32).
+Only scalar integer/Boolean leaves and recursively owned nominal record fields
+are admitted; references, slices, arrays and sums are not record fields in this
+phase. The verifier reconstructs a consistent nominal type table recursively
+from all MIR type annotations, including those in dead blocks; conflicting
+layouts under one name (also across nested children), recursive nominal
+trees, empty/oversized records, duplicate field names, unsupported aggregate
+return types, and malformed construction or projection indices/types are
+rejected. Each input record leaf becomes a separate typed SMT variable,
+constrained by its own width or Boolean sort. Construction checks each field in the current evaluation
+mode. Projection reads the corresponding exact immediate value (which can itself be
+a complete checked subrecord); records have no
 pointer identity or field-mutation operation in the modeled MIR.
 
 Assignments and loop havoc preserve record value semantics. An old snapshot
 or local copy keeps its previous field tuple when the original local is
 reassigned. Immutable record parameters can cross the verified call boundary
-by value, charged one ABI word per field against the existing 32-word cap;
+by value, charged one ABI word per flattened scalar leaf against the existing 32-word cap;
 postconditions use the copied typed field terms. Nominally different records
 cannot be substituted merely because their layouts coincide. As before,
 callee-before-caller admission and replay remain required. Counterexamples
-name record fields `parameter.field`, reconstructing their exact nominal
-type and typed field values in the reference interpreter. Linear arithmetic
+name complete record paths such as `parameter.inner.field`, reconstructing
+the exact nested nominal type and typed scalar leaves in the reference interpreter. Linear arithmetic
 on scalar fields can use the existing independent linear certificate path;
 no new solver theory or unsupported whole-record equality is assumed.
 
 ### Checked aggregate results
 
 A verified, explicitly total helper may also return a one-dimensional fixed
-scalar array (0..16 elements) or flat nominal record (1..16 scalar fields).
+scalar array (0..16 elements) or bounded compositional nominal record
+(1..32 flattened scalar words, at most 8 record levels).
 Process entry remains non-aggregate. All aggregate-return signatures require
 immutable ABI-admitted parameters, including for standalone functions; the
 existing 32-word cap includes one hidden caller-owned result-slot argument
@@ -210,7 +216,7 @@ preserve previous tuples, and a weak contract does not magically imply
 identity. A SAT model of this overapproximation becomes Refuted only when
 whole-program replay reproduces the failure at an unambiguous obligation.
 Malformed constructor shapes, mismatched nominal/array returns, aggregate
-main results, nested shapes, and wrong arity/flattened ABI signatures cannot
+main results, unsupported nested shapes, and wrong arity/flattened ABI signatures cannot
 produce an admission token. Linear formulas involving the scalar fields
 of an aggregate result remain eligible for independent contradiction
 certificate replay.
