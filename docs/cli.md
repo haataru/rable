@@ -252,3 +252,19 @@ rable build-object examples/slices/freestanding/entry.rb --entry boot_value -o o
 ```
 
 There is no general slice runtime type for external calling conventions: lexical slice construction is local and lowered into captured bounds and checked indexing of the existing array. The freestanding object exposes only the usual closed scalar entry. The existing native validation compares concrete scalar output after slice reads/writes; this is not a universal proof of physical memory behavior.
+
+
+## Shared fixed-array helper references
+
+Explicitly total nonrecursive helpers may take immutable `&[T; N]` parameters with scalar integer/bool elements and fixed length 0–256. Supported caller arguments are a live shared lexical whole-array loan, an explicit `&data` of an owned array, or a forwarded shared parameter of the exact declared shape. A helper reads through `(*r)[i]` and `(*r).len()`, and contracts refer to the immutable entry referent using `old(*r)`. Dereferencing can also produce a by-value copy within existing aggregate limits.
+
+These references are internal read-only call parameters, not unrestricted local/return values or external ABI arguments. A single native canonical pointer word addresses the caller-owned initialized array slot. The ordinary verifier checks bounds and treats the referent as an immutable snapshot. The independently executed model compares actual shared stack loads with the scalar result after the call. The pointer word counts toward the 32-word internal ABI limit, including any hidden aggregate result word.
+
+```sh
+rable validate examples/shared-refs/forward_alias.rb
+rable validate examples/shared-refs/large_array.rb
+rable verify --json examples/shared-refs/negative/out_of_bounds.rb
+rable build-object examples/shared-refs/freestanding/entry.rb --entry boot_value -o out/shared.o
+```
+
+The bounds failure example reports a concrete `i=4` and referent values such as `r[0]=7`. Refuted postconditions use the same exact referent-index witness format. Writes through shared parameters, escaping/reborrowing/materializing reference values, explicit mutable-reference arguments, incompatible shapes and calls crossing the purity/totality boundary fail closed.

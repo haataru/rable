@@ -1601,3 +1601,94 @@ fn lexical_slice_freestanding_entry_emits_relocatable_object() {
     assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
     assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn shared_reference_helpers_match_native_model() {
+    for (name, expected, bits) in [
+        ("read", 50, "0x0000000000000032"),
+        ("forward_alias", 42, "0x000000000000002a"),
+        ("large_array", 255, "0x000000000000ffff"),
+        ("copy_result", 42, "0x000000000000002a"),
+        ("empty_ref", 0, "0x0000000000000000"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("shared-refs/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn shared_reference_writes_escapes_and_invalid_bounds_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("shared-refs/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if matches!(name.as_ref(), "out_of_bounds" | "false_reference_contract") {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        let witness: &[(&str, &str)] = match name.as_ref() {
+            "out_of_bounds" => &[("i", "4"), ("r[0]", "7")],
+            "false_reference_contract" => &[("r[0]", "2"), ("r[1]", "3")],
+            _ => &[],
+        };
+        for (binding, value) in witness {
+            assert!(
+                json.contains(&format!("{{\"name\":\"{binding}\",\"value\":\"{value}\"}}")),
+                "{name}: {json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid shared-reference program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn shared_reference_freestanding_entry_emits_relocatable_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("reference.o");
+    let o = rable()
+        .arg("build-object")
+        .arg(example("shared-refs/freestanding/entry.rb"))
+        .args(["--entry", "boot_value", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    let bytes = fs::read(out).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 1);
+    assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+}
