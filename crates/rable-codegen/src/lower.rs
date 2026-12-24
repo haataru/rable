@@ -502,6 +502,34 @@ impl State<'_, '_> {
                 }
                 self.initialized[*n] = true;
             }
+            Place::Field { local, path } => {
+                let (offset, width) = super::record_field_place(self.f, *local, path, &value.ty)?;
+                self.read(*local)?;
+                let Location::Record(slot, root_words) = self.loc(*local)? else {
+                    return Err("native record place owner has no owned record slot".into());
+                };
+                if root_words != super::record_words(self.ty(*local)?)?
+                    || offset.checked_add(width).is_none_or(|end| end > root_words)
+                {
+                    return Err("native record place storage width mismatch".into());
+                }
+                // Snapshot *all* source words first. The RHS may be another
+                // subtree of the same owner, so interleaving stores and reads
+                // would break deep by-value assignment semantics.
+                let cells = if super::field_scalar(&value.ty) {
+                    vec![self.value(value)?]
+                } else {
+                    self.aggregate(value)?
+                };
+                if cells.len() != width {
+                    return Err("native record field assignment value width mismatch".into());
+                }
+                for (i, v) in cells.into_iter().enumerate() {
+                    self.b.ins().stack_store(v, slot, ((offset + i) * 8) as i32);
+                }
+                // Owner was already initialized. No other word is written.
+                // The caller clears the entire proof-fact set after assignment.
+            }
             Place::DerefIndex { local, index } => {
                 let reference = Expr {
                     ty: self.ty(*local)?.clone(),
