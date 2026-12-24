@@ -27,6 +27,23 @@ fn expect_unknown(p: &ResourceProgram, helper: &str) {
 }
 
 #[test]
+fn checked_record_token_matches_all_independent_traces() {
+    let program = lower(record::SOURCE);
+    let token = verify_resource_program(&program).expect("all resource functions proved");
+    assert_eq!(token.program(), &program);
+    assert_eq!(token.bounds().len(), program.functions.len());
+    assert!(token.proof_queries() > 0);
+    // The independently generated oracle is checked against actual typed
+    // body execution on the immutable graph identified by the proof token.
+    record::assert_traces(token.program());
+    eprintln!(
+        "{} functions, {} proof queries; all 8 concrete schedules match",
+        token.program().functions.len(),
+        token.proof_queries()
+    );
+}
+
+#[test]
 fn failed_identity_contract_has_closed_application_witness() {
     let p = change(
         "proof_len(result) == proof_len(old(v))",
