@@ -203,27 +203,116 @@ impl<'a> Mono<'a> {
         }
     }
     fn array_capacity(&self, name: &str, span: Span) -> R<usize> {
-        user_name(name, span)?;
-        let value = self
-            .constants
-            .get(name)
-            .ok_or_else(|| error(span, format!("unknown array capacity constant '{name}'")))?;
-        let (Type::U64, ast::ConstScalar::Int(n)) = (&value.ty, value.value) else {
+        array_capacity(&self.constants, name, span)
+    }
+
+    fn bounded_const_arg(&mut self, argument: &Type, span: Span, depth: usize) -> R<usize> {
+        self.visit(depth, span)?;
+        match argument {
+            Type::ConstArg(ast::ConstArgument::Literal(n)) => usize::try_from(*n)
+                .ok()
+                .filter(|n| *n <= MAX_RECORD_ARRAY_ELEMENTS)
+                .ok_or_else(|| error(span, "const generic capacity exceeds 32")),
+            Type::ConstArg(ast::ConstArgument::Name(name)) => {
+                let n = self.array_capacity(name, span)?;
+                bounded_capacity(n, span)
+            }
+            _ => Err(error(
+                span,
+                "const generic argument requires explicit 'const' marker",
+            )),
+        }
+    }
+
+    /// Instantiate a validated scalar/owned record leaf using declaration
+    /// bindings, never the caller's lexical type substitution.
+    fn record_template_leaf(
+        &mut self,
+        t: &Type,
+        mapping: &BTreeMap<&str, &Type>,
+        span: Span,
+        depth: usize,
+    ) -> R<Type> {
+        self.visit(depth, span)?;
+        if scalar_token(t).is_some() {
+            return Ok(t.clone());
+        }
+        let Type::Named(name, args) = t else {
+            return Err(error(span, "invalid owned const-generic record field"));
+        };
+        if let Some(bound) = mapping.get(name.as_str()) {
+            if args.is_empty() {
+                return Ok((*bound).clone());
+            }
             return Err(error(
                 span,
-                format!("array capacity constant '{name}' must have exact u64 type"),
+                "bound type parameter cannot take type arguments",
             ));
-        };
-        usize::try_from(n).map_err(|_| {
-            error(
+        }
+        let child = self
+            .structs
+            .get(name.as_str())
+            .ok_or_else(|| error(span, "unknown concrete owned record field"))?;
+        if !child.const_generics.is_empty() {
+            return Err(error(
                 span,
-                format!("array capacity '{name}' exceeds the host index range"),
-            )
-        })
+                "nested const-generic record templates are not supported",
+            ));
+        }
+        let mut scalar_args = vec![];
+        for arg in args {
+            self.visit(depth + 1, span)?;
+            let concrete = if scalar_token(arg).is_some() {
+                arg.clone()
+            } else if let Type::Named(param, a) = arg
+                && a.is_empty()
+                && let Some(bound) = mapping.get(param.as_str())
+            {
+                (*bound).clone()
+            } else {
+                return Err(error(span, "record child requires scalar type arguments"));
+            };
+            scalar_args.push(concrete);
+        }
+        // Any caller type parameter sharing the source spelling of this
+        // definition's child must not capture the declaration's record name.
+        let saved = std::mem::take(&mut self.substitution);
+        let result = self.named(name, &scalar_args, span, false, depth + 1);
+        self.substitution = saved;
+        Ok(Type::Named(result?, vec![]))
+    }
+
+    fn record_template_field(
+        &mut self,
+        t: &Type,
+        mapping: &BTreeMap<&str, &Type>,
+        capacities: &BTreeMap<&str, usize>,
+        span: Span,
+        depth: usize,
+    ) -> R<Type> {
+        self.visit(depth, span)?;
+        match t {
+            Type::Array(elem, n) => Ok(Type::Array(
+                Box::new(self.record_template_leaf(elem, mapping, span, depth + 1)?),
+                bounded_capacity(*n, span)?,
+            )),
+            Type::ArrayConst(elem, name) => {
+                let n = if let Some(n) = capacities.get(name.as_str()) {
+                    *n
+                } else {
+                    self.array_capacity(name, span)?
+                };
+                Ok(Type::Array(
+                    Box::new(self.record_template_leaf(elem, mapping, span, depth + 1)?),
+                    bounded_capacity(n, span)?,
+                ))
+            }
+            _ => self.record_template_leaf(t, mapping, span, depth + 1),
+        }
     }
 
     /// Resolve sum arguments without entering a nested enum specialization.
-    /// Record templates continue to accept only scalar parameters.
+    /// Record templates accept scalar type and explicit bounded const parameters.
     fn sum_arg(&mut self, t: &Type, span: Span, depth: usize, allow_array: bool) -> R<Type> {
         self.visit(depth, span)?;
         if scalar_token(t).is_some() {
@@ -484,19 +573,32 @@ impl<'a> Mono<'a> {
             return self.enum_name(name, args, span, depth + 1);
         }
         if let Some(template) = self.templates.get(name).copied() {
-            if args.len() != template.generics.len() {
+            let type_count = template.generics.len();
+            let const_count = template.const_generics.len();
+            if args.len() != type_count + const_count {
+                let detail = if const_count == 0 {
+                    format!("{type_count} explicit scalar type arguments")
+                } else {
+                    format!("{type_count} explicit scalar type and {const_count} const arguments")
+                };
                 return Err(error(
                     span,
                     format!(
-                        "generic record '{name}' requires {} explicit scalar type arguments, found {}",
-                        template.generics.len(),
+                        "generic record '{name}' requires {detail}, found {}",
                         args.len()
                     ),
                 ));
             }
-            let mut mangled = format!("{PREFIX}{}_{name}", name.len());
+            if const_count != 0 && name.len() > MAX_AGGREGATE_NAME_BYTES {
+                return Err(error(span, "const generic record name exceeds 4096 bytes"));
+            }
+            let mut mangled = if const_count == 0 {
+                format!("{PREFIX}{}_{name}", name.len())
+            } else {
+                format!("{PREFIX}record_const_{}_{name}_{}", name.len(), args.len())
+            };
             let mut concrete_args = vec![];
-            for arg in args {
+            for arg in &args[..type_count] {
                 let t = self.scalar_arg(arg, span, depth + 1).map_err(|e| {
                     error(
                         e.span,
@@ -505,8 +607,23 @@ impl<'a> Mono<'a> {
                     )
                 })?;
                 mangled.push('_');
+                if const_count != 0 {
+                    mangled.push('t');
+                }
                 mangled.push_str(scalar_token(&t).expect("scalar argument"));
                 concrete_args.push(t);
+            }
+            let mut const_args = vec![];
+            for arg in &args[type_count..] {
+                let n = self.bounded_const_arg(arg, span, depth + 1)?;
+                mangled.push_str(&format!("_c{n}"));
+                const_args.push(n);
+            }
+            if const_count != 0 && mangled.len() > MAX_AGGREGATE_NAME_BYTES {
+                return Err(error(
+                    span,
+                    "const generic record instance name exceeds 4096 bytes",
+                ));
             }
             if !self.validation_only && !self.instances.contains_key(&mangled) {
                 if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
@@ -521,17 +638,32 @@ impl<'a> Mono<'a> {
                     .map(String::as_str)
                     .zip(&concrete_args)
                     .collect();
+                let capacities: BTreeMap<&str, usize> = template
+                    .const_generics
+                    .iter()
+                    .map(String::as_str)
+                    .zip(const_args)
+                    .collect();
                 let mut fields = Vec::with_capacity(template.fields.len());
                 for field in &template.fields {
                     self.visit(depth + 1, field.span)?;
                     let mut concrete = field.clone();
-                    if let Type::Named(param, _) = &field.ty {
-                        concrete.ty = (*mapping
-                            .get(param.as_str())
-                            .expect("validated bound parameter"))
-                        .clone();
-                    }
+                    concrete.ty = self.record_template_field(
+                        &field.ty,
+                        &mapping,
+                        &capacities,
+                        field.span,
+                        depth + 1,
+                    )?;
                     fields.push(concrete);
+                }
+                // A const generic may specialize a scalar generic child.
+                // Recheck the shared cap after recursive child discovery.
+                if self.instances.len() + self.enum_instances.len() >= MAX_INSTANCES {
+                    return Err(error(
+                        span,
+                        format!("generic record monomorphization limit {MAX_INSTANCES} exceeded"),
+                    ));
                 }
                 self.instances.insert(
                     mangled.clone(),
@@ -586,6 +718,9 @@ impl<'a> Mono<'a> {
             Type::ArrayConst(elem, name) => {
                 let n = self.array_capacity(name, span)?;
                 Type::Array(Box::new(self.ty(elem, span, depth + 1)?), n)
+            }
+            Type::ConstArg(_) => {
+                return Err(error(span, "const argument is not a standalone type"));
             }
             Type::Slice(elem) => Type::Slice(Box::new(self.ty(elem, span, depth + 1)?)),
             Type::Ref { mutable, inner } => Type::Ref {
@@ -1097,23 +1232,110 @@ impl<'a> Mono<'a> {
     }
 }
 
-fn template_valid(item: &ast::StructDecl) -> R<()> {
-    if !(1..=4).contains(&item.generics.len()) {
+fn array_capacity(constants: &constants::Constants, name: &str, span: Span) -> R<usize> {
+    user_name(name, span)?;
+    let value = constants
+        .get(name)
+        .ok_or_else(|| error(span, format!("unknown array capacity constant '{name}'")))?;
+    let (Type::U64, ast::ConstScalar::Int(n)) = (&value.ty, value.value) else {
+        return Err(error(
+            span,
+            format!("array capacity constant '{name}' must have exact u64 type"),
+        ));
+    };
+    usize::try_from(n).map_err(|_| {
+        error(
+            span,
+            format!("array capacity '{name}' exceeds the host index range"),
+        )
+    })
+}
+fn bounded_capacity(n: usize, span: Span) -> R<usize> {
+    if n > MAX_RECORD_ARRAY_ELEMENTS {
+        Err(error(span, "const generic capacity exceeds 32"))
+    } else {
+        Ok(n)
+    }
+}
+
+fn scalar_template_field(t: &Type, parameters: &BTreeSet<&str>, span: Span) -> R<bool> {
+    if scalar_token(t).is_some() {
+        return Ok(true);
+    }
+    if let Type::Named(n, args) = t {
+        user_name(n, span)?;
+        return Ok(args.is_empty() && parameters.contains(n.as_str()));
+    }
+    Ok(false)
+}
+
+fn owned_template_leaf(
+    t: &Type,
+    parameters: &BTreeSet<&str>,
+    structs: &BTreeMap<&str, &ast::StructDecl>,
+    span: Span,
+) -> R<()> {
+    if scalar_template_field(t, parameters, span)? {
+        return Ok(());
+    }
+    if let Type::Named(n, args) = t
+        && !parameters.contains(n.as_str())
+        && let Some(child) = structs.get(n.as_str())
+    {
+        if !child.const_generics.is_empty() {
+            return Err(error(
+                span,
+                "nested const-generic record templates are not supported",
+            ));
+        }
+        if args.len() == child.generics.len() {
+            for arg in args {
+                if !scalar_template_field(arg, parameters, span)? {
+                    return Err(error(span, "record child requires scalar type arguments"));
+                }
+            }
+            return Ok(());
+        }
+    }
+    Err(error(
+        span,
+        "const-generic record field requires scalar or concrete owned record leaf",
+    ))
+}
+
+fn template_valid(
+    item: &ast::StructDecl,
+    structs: &BTreeMap<&str, &ast::StructDecl>,
+    constants: &constants::Constants,
+) -> R<()> {
+    if !(1..=4).contains(
+        &item
+            .generics
+            .len()
+            .saturating_add(item.const_generics.len()),
+    ) {
         return Err(error(
             item.span,
-            "generic record requires 1..=4 type parameters",
+            "generic record requires 1..=4 total type/const parameters",
         ));
     }
     if !(1..=16).contains(&item.fields.len()) {
-        return Err(error(
-            item.span,
-            "generic record requires 1..=16 scalar fields",
-        ));
+        return Err(error(item.span, "generic record requires 1..=16 fields"));
     }
     let mut parameters = BTreeSet::new();
     for p in &item.generics {
         user_name(p, item.span)?;
         if !parameters.insert(p.as_str()) {
+            return Err(error(
+                item.span,
+                format!("duplicate generic parameter '{p}'"),
+            ));
+        }
+    }
+    let mut capacities = BTreeSet::new();
+    for p in &item.const_generics {
+        user_name(p, item.span)?;
+        if parameters.contains(p.as_str()) || !capacities.insert(p.as_str()) {
             return Err(error(
                 item.span,
                 format!("duplicate generic parameter '{p}'"),
@@ -1129,18 +1351,31 @@ fn template_valid(item: &ast::StructDecl) -> R<()> {
                 format!("duplicate record field '{}'", field.name),
             ));
         }
-        let scalar = scalar_token(&field.ty).is_some();
-        let bound = if let Type::Named(n, args) = &field.ty {
-            user_name(n, field.span)?;
-            args.is_empty() && parameters.contains(n.as_str())
+        if field.mutable {
+            return Err(error(field.span, "generic record field must be immutable"));
+        }
+        if item.const_generics.is_empty() {
+            if !scalar_template_field(&field.ty, &parameters, field.span)? {
+                return Err(error(
+                    field.span,
+                    "generic record field must be a scalar integer/bool or an exact bound type parameter",
+                ));
+            }
         } else {
-            false
-        };
-        if field.mutable || !(scalar || bound) {
-            return Err(error(
-                field.span,
-                "generic record field must be a scalar integer/bool or an exact bound type parameter",
-            ));
+            match &field.ty {
+                Type::Array(elem, n) => {
+                    bounded_capacity(*n, field.span)?;
+                    owned_template_leaf(elem, &parameters, structs, field.span)?;
+                }
+                Type::ArrayConst(elem, name) => {
+                    user_name(name, field.span)?;
+                    if !capacities.contains(name.as_str()) {
+                        bounded_capacity(array_capacity(constants, name, field.span)?, field.span)?;
+                    }
+                    owned_template_leaf(elem, &parameters, structs, field.span)?;
+                }
+                _ => owned_template_leaf(&field.ty, &parameters, structs, field.span)?,
+            }
         }
     }
     Ok(())
@@ -1255,12 +1490,6 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         }
     }
     for item in &program.structs {
-        if !item.const_generics.is_empty() {
-            return Err(error(
-                item.span,
-                "const generic specialization not admitted",
-            ));
-        }
         if function_names.contains(item.name.as_str()) || m.names.contains(item.name.as_str()) {
             return Err(error(
                 item.span,
@@ -1269,10 +1498,14 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         }
         m.declare_name(&item.name, item.span)?;
         m.structs.insert(&item.name, item);
-        if !item.generics.is_empty() {
-            template_valid(item)?;
+        if !item.generics.is_empty() || !item.const_generics.is_empty() {
             m.templates.insert(&item.name, item);
         }
+    }
+    // Complete declaration catalog first so const-bearing templates may
+    // reference later ordinary records without order-dependent acceptance.
+    for item in m.templates.values() {
+        template_valid(item, &m.structs, &m.constants)?;
     }
     for item in &program.enums {
         if !item.generics.is_empty() {
@@ -1289,7 +1522,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
     }
     let mut out = ast::Program::default();
     for item in &program.structs {
-        if item.generics.is_empty() {
+        if item.generics.is_empty() && item.const_generics.is_empty() {
             let fields = item
                 .fields
                 .iter()

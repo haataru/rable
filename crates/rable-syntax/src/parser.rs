@@ -275,26 +275,22 @@ impl<'s> Parser<'s, '_> {
         if self.at(">") {
             return Err(self.err("empty generic parameter list"));
         }
-        let params = self.list(">", |p| {
+        let (mut types, mut constants) = (vec![], vec![]);
+        self.list(">", |p| {
             let is_const = p.eat("const");
+            if !is_const && !constants.is_empty() {
+                return Err(p.err("type parameters must precede const parameters"));
+            }
             let name = p.ident()?;
             if is_const {
                 p.need(":")?;
                 p.need("u64")?;
-            }
-            Ok((is_const, name))
-        })?;
-        let (mut types, mut constants) = (vec![], vec![]);
-        for (is_const, name) in params {
-            if is_const {
                 constants.push(name);
             } else {
-                if !constants.is_empty() {
-                    return Err(self.err("type parameters must precede const parameters"));
-                }
                 types.push(name);
             }
-        }
+            Ok(())
+        })?;
         Ok((types, constants))
     }
     fn generic_argument(&mut self) -> P<Type> {

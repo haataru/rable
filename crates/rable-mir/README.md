@@ -132,7 +132,7 @@ eight record nodes per nesting path and 1..32 flattened scalar words per
 record. Zero-length array fields have zero words and are permitted only
 inside a record with other stored words. Named layouts remain distinct even if their field names and types
 match. A non-generic record may contain an exact concrete specialization of a
-scalar generic record, while generic templates retain their scalar-field
+scalar or const generic record. Scalar-only templates retain their scalar-field
 restriction.
 A constructor `new Name { field: value, ... }` must initialize each declared
 field exactly once. Field expressions get their declared type context;
@@ -262,7 +262,7 @@ results. No heap, raw pointers, record fields/arrays of sums or reference
 borrowing of sums is admitted.
 
 
-## Explicit scalar generic records
+## Explicit scalar and const generic records
 
 A template such as `struct Box<T> { value:T }` is validated independently
 even if never instantiated. It may have one to four distinct type parameters
@@ -285,6 +285,40 @@ by the layout. There are at most 256 instantiated specializations, with
 bounded preprocessing traversal depth/nodes and normal nominal layout
 limits. The existing typed MIR, proof and codegen stages see only these
 ordinary concrete records; there is no unchecked generic representation.
+
+A record template may also declare explicit u64 const capacity parameters
+after the scalar type parameters, with at most four parameters total:
+`struct Buffer<T, const N:u64>{data:[T;N],count:u64}`. Uses are
+`Buffer<u16,const 4>` or `Buffer<u16,const CAP>`, where `CAP` resolves
+through the compile-time immutable constant evaluator to an exact u64.
+Literal/alias spellings with the same numerical value instantiate the same
+nominal record. Capacity is bounded to 0..32 (even for phantom parameters);
+the concrete record must still satisfy the existing positive total
+word count, depth, metadata, nominal DAG, and ABI caps.
+
+Const binders scope only record-declaration capacity positions such as
+`[T;N]`; they shadow same-spelling global constants there, not the type
+namespace. Type and const parameter names cannot duplicate one another.
+At use sites, explicit const argument names select declared constants,
+not runtime local variables. Module resolution alpha-renames const binders
+and resolves global constant aliases before specialization. Const-bearing
+templates may contain supported scalar fields, ordinary owned records or
+one-dimensional arrays of scalar/bound or concrete owned record elements.
+A scalar-generic record child may use scalar template type parameters.
+Nested const-bearing template applications *within* const-generic
+template fields remain unsupported, as do recursive layouts, references,
+const arithmetic in argument lists, implicit inference and runtime lengths.
+
+Const-bearing specialization uses the distinct compiler-reserved prefix
+`__rable_mono_record_const_<name_length>_<name>_<arg_count>_<kind_tokens>`,
+where `t<scalar>` denotes an exact scalar type token and `c<decimal>`
+an exact capacity. Names are bounded to 4096 bytes; scalar-only generic
+names above remain unchanged. Actual fields are substituted into ordinary
+concrete record declarations and admitted by the same layout DAG; if a
+scalar record child specialization is discovered, the shared nominal
+budget is rechecked. Validation-only generic function traversal produces
+no executable instances. There are no new generic MIR types or runtime
+slots, and the canonical artifact encoding remains unchanged.
 
 ## Explicit scalar generic functions
 
@@ -441,9 +475,9 @@ Payload fields in the template are built-in integer/bool or exact bound
 parameters. Valid templates need not be instantiated; a malformed template
 (e.g. recursive fields, nested arrays of bound parameters, references) is
 rejected even when unused. A concrete instance can substitute a scalar,
-bounded owned record (including scalar-generic record specialization), or
-bounded one-dimensional scalar/record array. Generic records and functions
-still accept only scalar parameters, but their scalar substitution can
+bounded owned record (including scalar- or const-generic record specialization), or
+bounded one-dimensional scalar/record array. Generic record/function *type*
+arguments remain scalar (records may also accept const capacities), but scalar substitution can
 resolve an owned generic sum in a concrete function body or result type.
 No nested sum argument, reference, unit type, recursive type application,
 implicit generic inference or unrestricted polymorphism is admitted.
@@ -569,7 +603,7 @@ tag or proof assumption is needed.
 ## Bounded owned record arrays
 
 A one-dimensional `[Slot; CAP]` stores exact owned nominal record elements,
-including an explicitly specialized scalar-generic record. Arrays may be
+including an explicitly specialized scalar- or const-generic record. Arrays may be
 standalone values or fields of another owned record, and records within
 an array can themselves contain bounded record arrays through the same
 nonrecursive nominal DAG. `Ty::owned_record_array_layout()` returns the

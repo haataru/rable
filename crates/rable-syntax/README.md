@@ -21,16 +21,19 @@ function      = { "#", "[", ("total" | "verified"), "]" },
                 ["pub"], "fn", ident, [generics], "(", list(param), ")", ["->", type],
                 { fn-clause }, block ;
 generics      = "<", nonempty-list(ident), ">" ;
+record-generics = "<", nonempty-list(record-binder), ">" ;
+record-binder = ident | "const", ident, ":", "u64" ;
+generic-arg   = type | "const", (nat | ident) ;
 param         = ["mut"], ident, ":", type ;
 field         = field-ident, ":", type ;
-struct-decl   = ["pub"], "struct", ident, [generics], "{", list(field), "}" ;
+struct-decl   = ["pub"], "struct", ident, [record-generics], "{", list(field), "}" ;
 enum-decl     = ["pub"], "enum", ident, [generics], "{", list(variant), "}" ;
 const-decl    = ["pub"], "const", ident, ":", type, "=", expr, ";" ;
 variant       = ident, ["(", nonempty-list(type), ")"] ;
 type          = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
               | "bool" | "(", ")"
               | "&", ["mut"], type | "[", type, [";", (nat | ident)], "]"
-              | path, ["<", nonempty-list(type), ">"] ;
+              | path, ["<", nonempty-list(generic-arg), ">"] ;
 path          = ident, { "::", ident } ;
 fn-clause     = ("requires" | "ensures" | "decreases"), braced-expr ;
 loop-clause   = ("invariant" | "decreases"), braced-expr ;
@@ -43,7 +46,7 @@ stmt          = "let", ["mut"], ident, [":", type], "=", expr, ";"
               | expr, ["=", expr], ";" ;
 if-stmt       = "if", expr, block, ["else", (block | if-stmt)] ;
 match-arm     = enum-path, ["(", nonempty-list(ident), ")"], "=>", block ;
-enum-path     = ident, "::", ["<", nonempty-list(type), ">", "::"], ident ;
+enum-path     = ident, "::", ["<", nonempty-list(generic-arg), ">", "::"], ident ;
 expr          = disjunction ;
 disjunction   = conjunction, {"||", conjunction} ;
 conjunction   = equality, {"&&", equality} ;
@@ -60,15 +63,15 @@ postfix       = atom, { "[", expr, ["..", expr], "]"
                        | ".", field-ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
-              | ident, "::", "<", nonempty-list(type), ">", "(", list(expr), ")"
+              | ident, "::", "<", nonempty-list(generic-arg), ">", "(", list(expr), ")"
               | ident, "::", ident
-              | ident, "::", "<", nonempty-list(type), ">", "::", ident,
+              | ident, "::", "<", nonempty-list(generic-arg), ">", "::", ident,
                 ["(", nonempty-list(expr), ")"]
               | "is_variant", "(", expr, ",", enum-path, ")"
               | "payload", "(", expr, ",", enum-path, ",", nat, ")"
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
               | "cast", "::", "<", type, ">", "(", expr, ")"
-              | "new", ident, ["<", nonempty-list(type), ">"], "{", list(record-field), "}"
+              | "new", ident, ["<", nonempty-list(generic-arg), ">"], "{", list(record-field), "}"
               | ("forall" | "exists"), ident, ":", type,
                 "in", expr, "..", expr, braced-expr ;
 record-field  = field-ident, ":", expr ;
@@ -201,12 +204,20 @@ list(X)          = [nonempty-list(X)] ;
   preserved and no type arguments are inferred from initializer values.
   A constructor without type arguments is parsed as an ordinary record
   constructor; MIR rejects using it for a generic template.
-  Generic arguments are parsed with the ordinary type grammar, but MIR
-  accepts only concrete fixed-width integers and bool. Template fields may
-  be scalar types or bound type parameters, without nested aggregates.
-  Nested, empty or invalid records, unsupported field types, field assignment,
-  and function-level decreases remain rejected
-  downstream.
+  Scalar-only generic record templates have integer/bool and bound scalar
+  fields. A record may additionally declare const u64 capacity parameters,
+  e.g. `struct Buffer<T, const N: u64> { data: [T; N], count: u64 }`.
+  Type binders precede const binders. Concrete uses must specify the kind:
+  `Buffer<u16, const 4>` or `Buffer<u16, const CAP>` (an exact u64 constant).
+  Bare `CAP` parses as a type name, never an inferred const argument.
+  Const argument expressions, negative/overflowing numeric values, const
+  binders on functions/enums, and standalone const arguments in type positions
+  are unsupported. MIR validates parameter kind/arity, duplicate binders,
+  concrete layout and capacity bounds; no runtime const slot is created.
+  Const-bearing records allow bounded owned array fields, including scalar
+  and supported concrete-record elements; nested const template applications
+  in their field declarations, references and recursive layouts remain rejected.
+  All supported concrete owned field assignment uses normal checked MIR rules.
 - Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
   written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.
   Match arms use qualified variant names, an explicit `=>` and a block;

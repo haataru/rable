@@ -274,6 +274,7 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
             scope,
             offset: unit.offset,
             bound: BTreeMap::new(),
+            const_bound: BTreeMap::new(),
             values: vec![],
             budget: &mut budget,
         };
@@ -297,6 +298,7 @@ struct Rewrite<'a> {
     scope: Namespace,
     offset: usize,
     bound: BTreeMap<String, String>,
+    const_bound: BTreeMap<String, String>,
     values: Vec<BTreeSet<String>>,
     budget: &'a mut usize,
 }
@@ -343,6 +345,7 @@ impl Rewrite<'_> {
     // discriminator cannot collide with them or any user-written identifier.
     fn generic_names(&mut self, names: &[String], span: Span) -> R<Vec<String>> {
         self.bound.clear();
+        self.const_bound.clear();
         let mut renamed = Vec::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
             user_name(name, span)?;
@@ -353,6 +356,30 @@ impl Rewrite<'_> {
             renamed.push(binder);
         }
         Ok(renamed)
+    }
+    fn const_generic_names(&mut self, names: &[String], span: Span) -> R<Vec<String>> {
+        let mut renamed = vec![];
+        for (i, name) in names.iter().enumerate() {
+            user_name(name, span)?;
+            let binder = format!("{PREFIX}const_binder_{i}_{name}");
+            if self.bound.contains_key(name)
+                || self
+                    .const_bound
+                    .insert(name.clone(), binder.clone())
+                    .is_some()
+            {
+                return Err(error(span, format!("duplicate generic parameter '{name}'")));
+            }
+            renamed.push(binder);
+        }
+        Ok(renamed)
+    }
+    fn constant_reference(&self, name: &str, span: Span) -> R<String> {
+        if let Some(binder) = self.const_bound.get(name) {
+            Ok(binder.clone())
+        } else {
+            self.lookup(name, &[Kind::Const], span)
+        }
     }
     fn nominal(&self, name: &str, kind: Kind, span: Span) -> R<String> {
         if self.bound.contains_key(name) {
@@ -372,8 +399,11 @@ impl Rewrite<'_> {
             T::Array(elem, n) => T::Array(Box::new(self.typ(elem, span, depth + 1)?), *n),
             T::ArrayConst(elem, name) => T::ArrayConst(
                 Box::new(self.typ(elem, span, depth + 1)?),
-                self.lookup(name, &[Kind::Const], span)?,
+                self.constant_reference(name, span)?,
             ),
+            T::ConstArg(ast::ConstArgument::Name(name)) => T::ConstArg(ast::ConstArgument::Name(
+                self.constant_reference(name, span)?,
+            )),
             T::Slice(elem) => T::Slice(Box::new(self.typ(elem, span, depth + 1)?)),
             T::Ref { mutable, inner } => T::Ref {
                 mutable: *mutable,
@@ -407,6 +437,7 @@ impl Rewrite<'_> {
         let span = self.span(c.span)?;
         self.visit(0, span)?;
         self.bound.clear();
+        self.const_bound.clear();
         self.values.clear();
         Ok(ast::ConstDecl {
             name: self.lookup(&c.name, &[Kind::Const], span)?,
@@ -448,10 +479,11 @@ impl Rewrite<'_> {
         let span = self.span(s.span)?;
         self.visit(0, span)?;
         let generics = self.generic_names(&s.generics, span)?;
+        let const_generics = self.const_generic_names(&s.const_generics, span)?;
         Ok(ast::StructDecl {
             name: self.lookup(&s.name, &[Kind::Struct], span)?,
             generics,
-            const_generics: s.const_generics.clone(),
+            const_generics,
             fields: s.fields.iter().map(|p| self.param(p)).collect::<R<_>>()?,
             span,
         })
