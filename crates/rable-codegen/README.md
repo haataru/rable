@@ -99,7 +99,7 @@ termination and preconditions for each reachable call. The native backend
 independently checks the closed acyclic graph, immutable bounded parameter types,
 arity and types, and emits only helpers in the graph rooted at main. Calls
 use ordinary machine argument registers and stack words and return a scalar
-in RAX. Only main and the entry stub have global symbols; helper symbols use
+in RAX (canonical zero sentinel for Unit procedures, never a Unit parameter). Only main and the entry stub have global symbols; helper symbols use
 compiler-generated numeric identities, not user names. Native stack-chain
 budget (Cranelift reported frame bytes plus per-frame allowance) is limited to
 2 MiB. This is a compilation resource limit, not a proof of the stack supplied

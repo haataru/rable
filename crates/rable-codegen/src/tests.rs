@@ -3871,3 +3871,111 @@ fn exclusive_source_refutes_wrong_effect_and_out_of_bound_store() {
         );
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_unit_procedure_updates_owner_without_hidden_buffer() {
+    let mut p = direct_exclusive_program(19);
+    p.functions[1].ret = Ty::Unit;
+    p.functions[1].blocks[0].terminator = Terminator::Return(expr(Ty::Unit, ExprKind::Unit));
+    p.functions[0].locals[1].ty = Ty::Unit;
+    assert_eq!(signature_words(&p.functions[1]).unwrap(), 1);
+    assert_eq!(aggregate_result_words(&Ty::Unit).unwrap(), None);
+    assert!(argument_words(&Ty::Unit).is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, (-1001i64) as u64);
+    assert_eq!(
+        Command::new(&file).status().unwrap().code(),
+        Some((-1001i64) as u8 as i32)
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_unit_procedures_execute_and_export_with_exclusive_effects() {
+    let source = "
+      #[total] fn set(r:&mut [i64;2]) ensures{(*r)[0]==-1001}
+        {(*r)[0]=-1001;}
+      #[total] fn relay(r:&mut [i64;2]) ensures{(*r)[0]==-1001}
+        {set(r); return;}
+      #[verified] #[total] fn selected()->i64 ensures{result==-1001} {
+        let mut a:[i64;2]=[1,2]; relay(&mut a); return a[0];
+      }
+      fn main()->i64 ensures{result==-1001} {
+        return selected();
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-1001i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+    // Entry selection prohibits calls targeting the selected wrapper; omit the
+    // unrelated Linux main from this separately verified freestanding module.
+    let mut p = p.clone();
+    p.functions.retain(|f| f.name != "main");
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let out = tmp.path().join("entry.o");
+    emit_freestanding_object(&sealed, "selected", &out).unwrap();
+    freestanding::validate(&fs::read(&out).unwrap()).unwrap();
+    const HOST: &str = r#"
+.section .text.start,"ax",@progbits
+.globl _start
+.type _start,@function
+_start:
+    call rable_entry
+    mov %rax,%rdi
+    mov $60,%eax
+    syscall
+    ud2
+.size _start,.-_start
+.section .note.GNU-stack,"",@progbits
+"#;
+    fs::write(tmp.path().join("host.s"), HOST).unwrap();
+    run(Command::new("as")
+        .current_dir(tmp.path())
+        .args(["--64", "-o", "host.o", "host.s"]))
+    .unwrap();
+    run(Command::new("ld").current_dir(tmp.path()).args([
+        "-m",
+        "elf_x86_64",
+        "-static",
+        "-z",
+        "noexecstack",
+        "-e",
+        "_start",
+        "-o",
+        "host",
+        "host.o",
+        "entry.o",
+    ]))
+    .unwrap();
+    let host = tmp.path().join("host");
+    let expected = rable_semantics::execute(&p, "selected", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&host).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-1001i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&host).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}

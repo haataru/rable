@@ -174,7 +174,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
     }
 }
 
-/// None is the scalar RAX result convention. Some(n) is a private
+/// None is the scalar RAX result convention (zero sentinel for Unit). Some(n) is a private
 /// caller-owned result pointer, including Some(0) for an empty array.
 fn aggregate_result_words(t: &Ty) -> Result<Option<usize>, String> {
     match t {
@@ -432,7 +432,6 @@ fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
                 if j == entry
                     || callee.name == "main"
                     || !callee.total
-                    || callee.ret == Ty::Unit
                     || aggregate_result_words(&callee.ret).is_err()
                     || args.len() != callee.params.len()
                     || local(*dest)?.ty != callee.ret
