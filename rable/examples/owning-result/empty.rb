@@ -3,7 +3,7 @@
 fn main() -> u8 effects [Alloc]
     ensures { result == 7 }
 {
-    let bytes: Vec<u8> = vec_empty::<u8>();
+    let mut bytes: Vec<u8> = vec_empty::<u8>();
     match string_try_from_utf8(bytes) {
         Result::<String, Vec<u8>>::Err(raw) => {
             vec_drop(raw);
