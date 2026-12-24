@@ -116,6 +116,28 @@ wrap/full/empty behavior and an independent scalar native C observation.
 Arrays of records, nested arrays, reference/sum fields, arbitrary external
 addresses and general dynamic allocation remain excluded.
 
+## Finite-width bitwise operators
+
+Integer `&`, `|`, `^`, and unary `~` act on the declared fixed-width
+word. The binary operands must match widths and signedness exactly. Shifts
+use a `u64` count strictly below width; finite-word left shift truncates,
+while right shift is arithmetic for signed words and logical for unsigned
+words. This is separate from ordinary checked arithmetic; contract bitwise
+operands must themselves be representable.
+
+```sh
+rable validate examples/bitwise/page_flags/main.rb
+rable validate examples/bitwise/signed64.rb
+rable validate examples/bitwise/unsigned64.rb
+rable verify --json examples/bitwise/negative/count_width.rb
+rable build-scalar-object examples/bitwise/page_flags/main.rb --entry exercise -o out/flags.o
+```
+
+See the [page metadata codec](fixed-width-bitwise.md) for precise
+encode/decode/frame contracts and the independent exhaustive 256-word C
+transport fixture. Unsupported bitvector obligations cannot silently
+fall back in independent linear certification.
+
 ## External scalar object entry
 
 ```sh

@@ -1,0 +1,4 @@
+#[verified]
+fn main() -> bool {
+    return true & false;
+}
