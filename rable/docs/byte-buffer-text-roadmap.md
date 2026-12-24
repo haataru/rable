@@ -1,0 +1,76 @@
+# From the current closed byte buffer to a source String
+
+The [workspace command](../examples/workspace-command/README.md) is a real
+mixed-effect Rable executable. It uses typed status equality, conditionals,
+one owned Vec<u8>, checked indexing, explicit free and the one-byte I/O
+operations. The present closed effect CFG cannot call arbitrary verified
+library functions or borrow a heap slice as the pure text library's &[u8].
+It also cannot return an owning Result variant. In particular, the
+[hosted Rust String model](hosted-string-design.md) is not reachable from
+these source operations. A successful demonstration of byte allocation
+does not implement String.
+
+## First incremental source operation
+
+Introduce one checked observational operation, provisionally
+vec_utf8_valid(&v) -> bool, over the complete initialized prefix of a live
+byte owner. It changes neither bytes nor capacity, accepts zero length,
+and determines whether the entire initialized sequence is valid UTF-8.
+The effect declaration still covers the actual allocation operations,
+not a new ambient Io effect. The checker must reject a moved, consumed or
+wrong-typed owner; the token is not constructible from a scalar.
+
+Implement the relation independently in the exact closed proof replay
+and the reference evaluator, scanning scalar boundaries from index zero.
+Reuse the scalar-byte grammar already expressed in
+[utf8.rb](../library/text/utf8.rb); do not infer whole-string validity from
+its existing weaker scanner postcondition alone. Establish exact boundary
+and concat lemmas as specified in the hosted String design.
+
+A native private byte-buffer observation can scan its validated initialized
+extent, never capacity slack. Define a distinct internal success boolean
+and runtime-invalid-token error; the latter cannot silently map to
+"invalid text" after static ownership admission. This native helper must
+be added to the constrained linker import list only for programs that
+use it. Keep independent decode/model validation fail-closed until the
+helper's actual instruction and memory behavior is supported. Exercise
+empty, valid ASCII and multi-byte scalars, overlongs, surrogates, out-of-range
+scalars, incomplete tails, and rejected access to a consumed owner.
+This intermediate operation would enable validating an owned bounded
+byte sequence without exporting a raw pointer or claiming a String type.
+
+## First typed text owner
+
+After the observation and its semantic correspondence work, add a typed
+String owner, still backed by the same private token. A consuming
+from-UTF-8 conversion needs two proof-visible outcomes: on success the
+byte owner is invalidated and a String owner inherits its exact initialized
+prefix; on failure the original byte owner and invalid offset are returned.
+The current closed CFG has one unconditional owner type and no
+conditional Result owner payloads. Implement conditional ownership
+transfer, typed cleanup on every branch, and precise provenance rather than
+rebranding Vec<u8> or exposing a mutable byte alias through String.
+
+For first append operations, require bounded validated text, reserve
+before copying, preserve all old contents and logical capacity on
+allocation failure, and prevent borrow aliasing or escape across growth.
+Appending arbitrary bytes to String is not allowed. Source syntax and IR
+must express the invariant, logical length, checked UTF-8 boundaries and
+all failure transitions; private native guard success is not a proof.
+The existing fixed-slice width functions may be reused once borrowed
+views over owned initialized heap prefixes are supported.
+
+## Generalization blocker
+
+A literal effect range is expanded into a finite acyclic graph; it is not
+a data-dependent loop proof. The first closed I/O profile explores 258
+responses per read and deliberately limits read/write sites. Merely lifting
+that cap would cause exponential path growth and would not establish a
+stream invariant. To process a real file or dynamic string of arbitrary
+admitted length, introduce runtime-dependent loops with inductive
+invariants and ranking only where totality is justified, a symbolic
+effect/memory proof rule for input bytes, and bounded heap slice borrowing.
+Repeated reads can split a UTF-8 scalar across two chunks; maintain an
+unvalidated byte owner or explicitly represented incomplete tail until
+validity is proved for the complete sequence. No current source feature
+should be advertised as that general-purpose String/stream capability.
