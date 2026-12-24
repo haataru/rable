@@ -22,6 +22,11 @@ pub enum ByteBufferError {
         op: usize,
     },
     InvalidAllowedReturns,
+    InvalidUtf8 {
+        owner: LocalId,
+        block: BlockId,
+        op: usize,
+    },
     Structural(byte_buffer::Diagnostic),
     /// Applies to the whole graph, even if a cycle is not reachable.
     Cycle,
@@ -247,11 +252,18 @@ fn acyclic(function: &BufferFunction) -> bool {
     visited == function.blocks.len()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BufferKind {
+    Bytes,
+    Text,
+}
+
 #[derive(Clone, Debug)]
 struct Buffer {
     // Abstract identity, assigned once at Empty and never forwarded to native
     // code. The empty sentinel is a live logical owner even without a token.
     identity: u64,
+    kind: BufferKind,
     capacity: u64,
     bytes: Vec<u8>,
 }
@@ -322,6 +334,13 @@ impl Path {
             .get_mut(&owner)
             .filter(|b| b.identity < self.next_identity)
             .ok_or(e)
+    }
+
+    fn require_kind(&self, owner: LocalId, kind: BufferKind) -> Result<(), ByteBufferError> {
+        if self.buffer(owner)?.kind != kind {
+            return Err(self.invalid());
+        }
+        Ok(())
     }
 
     /// Take one normal operation and return each other modeled ordinary
@@ -401,6 +420,7 @@ impl Path {
                     owner,
                     Buffer {
                         identity,
+                        kind: BufferKind::Bytes,
                         capacity: 0,
                         bytes: Vec::new(),
                     },
@@ -411,6 +431,7 @@ impl Path {
                 capacity,
                 success,
             } => {
+                self.require_kind(owner, BufferKind::Bytes)?;
                 let target = self.u64(capacity)?;
                 let cap = self.buffer(owner)?.capacity;
                 if target <= cap {
@@ -435,6 +456,7 @@ impl Path {
                 byte,
                 success,
             } => {
+                self.require_kind(owner, BufferKind::Bytes)?;
                 let x = self.byte(byte)?;
                 let b = self.buffer_mut(owner)?;
                 let appended = (b.bytes.len() as u64) < b.capacity;
@@ -446,14 +468,24 @@ impl Path {
             Op::Len { owner, dest } => {
                 self.write(dest, Operand::U64(self.buffer(owner)?.bytes.len() as u64))?
             }
-            // Staging guard: no text proof token before a checked retag rule.
-            Op::IntoText { .. } | Op::IntoBytes { .. } => {
-                return Err(ByteBufferError::UnsupportedOperation {
-                    block: self.block,
-                    op: self.op,
-                });
+            Op::IntoText { owner } => {
+                self.require_kind(owner, BufferKind::Bytes)?;
+                // Check the present prefix, not any earlier validity query.
+                if !crate::byte_utf8::valid_utf8(&self.buffer(owner)?.bytes) {
+                    return Err(ByteBufferError::InvalidUtf8 {
+                        owner,
+                        block: self.block,
+                        op: self.op,
+                    });
+                }
+                self.buffer_mut(owner)?.kind = BufferKind::Text;
+            }
+            Op::IntoBytes { owner } => {
+                self.require_kind(owner, BufferKind::Text)?;
+                self.buffer_mut(owner)?.kind = BufferKind::Bytes;
             }
             Op::Utf8Valid { owner, dest } => {
+                self.require_kind(owner, BufferKind::Bytes)?;
                 let valid = crate::byte_utf8::valid_utf8(&self.buffer(owner)?.bytes);
                 self.write(dest, Operand::Bool(valid))?;
             }
@@ -528,19 +560,12 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for (id, block) in function.blocks.iter().enumerate() {
+    for block in &function.blocks {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
-        }
-        if let Some(op) = block
-            .ops
-            .iter()
-            .position(|op| matches!(op, Op::IntoText { .. } | Op::IntoBytes { .. }))
-        {
-            return Err(UnsupportedOperation { block: id, op });
         }
     }
     if allowed_returns.is_empty()
@@ -591,7 +616,7 @@ fn verify_profile(
                 // Charge the complete initialized prefix before scanning it:
                 // the new linear-time observation cannot turn the existing
                 // path-step budget into an unbounded byte traversal budget.
-                if let Op::Utf8Valid { owner, .. } = *op {
+                if let Op::Utf8Valid { owner, .. } | Op::IntoText { owner } = *op {
                     steps = steps
                         .checked_add(path.buffer(owner)?.bytes.len())
                         .ok_or(ResourceLimit)?;
