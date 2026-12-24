@@ -36,9 +36,38 @@ impl From<byte_vec::Stop> for Stop {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadOutcome {
+    Byte(u8),
+    Eof,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteObservation {
+    pub byte: u8,
+    pub success: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NormalObservation {
+    pub return_value: Value,
+    pub read: Option<ReadOutcome>,
+    pub write: Option<WriteObservation>,
+}
+
+impl NormalObservation {
+    /// A failed or unattempted write creates no output byte.
+    pub fn stdout_byte(self) -> Option<u8> {
+        self.write.filter(|w| w.success).map(|w| w.byte)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stopped {
     pub location: Location,
     pub reason: Stop,
+    pub read: Option<ReadOutcome>,
+    pub write: Option<WriteObservation>,
 }
 
 /// Distinct normal observations with separate counts for all completed paths.
@@ -48,6 +77,7 @@ pub struct Stopped {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exploration {
     returns: Vec<Value>,
+    observations: Vec<NormalObservation>,
     stopped: Vec<Stopped>,
     normal_paths: usize,
     visited: usize,
@@ -57,6 +87,12 @@ impl Exploration {
     /// Partial observations, even if a different path faults or fuel expires.
     pub fn observed_returns(&self) -> &[Value] {
         &self.returns
+    }
+    pub fn observed_normal_observations(&self) -> &[NormalObservation] {
+        &self.observations
+    }
+    pub fn complete_normal_observations(&self) -> Option<&[NormalObservation]> {
+        (self.stopped.is_empty() && self.normal_paths != 0).then_some(&self.observations)
     }
     pub fn stopped(&self) -> &[Stopped] {
         &self.stopped
@@ -118,9 +154,34 @@ struct State {
     index: usize,
     locals: Vec<Option<Value>>,
     buffer: ByteVec,
+    read: Option<ReadOutcome>,
+    write: Option<WriteObservation>,
 }
 
 impl State {
+    fn read_arm(&mut self, byte: usize, status: usize, choice: ReadOutcome) -> Result<(), Stop> {
+        // Static checking requires a previously initialized distinct U8 slot;
+        // independently check concrete initializedness/type before overwriting.
+        self.u8(Operand::Local(byte))?;
+        let (value, code) = match choice {
+            ReadOutcome::Byte(x) => (x, 0),
+            ReadOutcome::Eof => (0, 1),
+            ReadOutcome::Error => (0, 2),
+        };
+        self.set(byte, Value::U8(value))?;
+        self.set(status, Value::U8(code))?;
+        self.read = Some(choice);
+        Ok(())
+    }
+    fn write_arm(&mut self, byte: Operand, success: usize, outcome: bool) -> Result<(), Stop> {
+        let value = self.u8(byte)?;
+        self.set(success, Value::Bool(outcome))?;
+        self.write = Some(WriteObservation {
+            byte: value,
+            success: outcome,
+        });
+        Ok(())
+    }
     fn operand(&self, operand: Operand) -> Result<Value, Stop> {
         match operand {
             Operand::Local(id) => self
@@ -168,6 +229,15 @@ impl State {
     fn apply(&mut self, op: &Op, reserve: ReserveOutcome) -> Result<(), Stop> {
         let (dest, value) = match *op {
             Op::Assign { dest, value } => (dest, self.operand(value)?),
+            Op::Eq { dest, left, right } => (
+                dest,
+                Value::Bool(self.operand(left)? == self.operand(right)?),
+            ),
+            // Effect choices are expanded by the worklist, never invented as
+            // a single deterministic fallback.
+            Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } => {
+                return Err(Stop::Fault(Fault::ScalarType));
+            }
             Op::Empty { .. } => {
                 self.buffer.step(VecOp::Empty(OWNER))?;
                 return Ok(());
@@ -211,8 +281,25 @@ impl State {
     }
 }
 
-fn record(result: &mut Exploration, location: Location, reason: Stop) {
-    let stop = Stopped { location, reason };
+enum Work {
+    Visit(State),
+    // Lazy read-arm expansion: do not clone a potentially large initialized
+    // byte buffer 258 times at once.
+    ReadArm {
+        base: State,
+        next: u16,
+        byte: usize,
+        status: usize,
+    },
+}
+
+fn record(result: &mut Exploration, state: &State, location: Location, reason: Stop) {
+    let stop = Stopped {
+        location,
+        reason,
+        read: state.read,
+        write: state.write,
+    };
     if !result.stopped.contains(&stop) {
         result.stopped.push(stop);
     }
@@ -234,21 +321,67 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
     }
     let mut result = Exploration {
         returns: vec![],
+        observations: vec![],
         stopped: vec![],
         normal_paths: 0,
         visited: 0,
     };
-    let mut pending = vec![State {
+    let mut pending = vec![Work::Visit(State {
         block: f.entry,
         index: 0,
         locals: vec![None; f.locals.len()],
         buffer: ByteVec::new(OWNER),
-    }];
-    while let Some(mut s) = pending.pop() {
+        read: None,
+        write: None,
+    })];
+    while let Some(work) = pending.pop() {
+        let mut s = match work {
+            Work::Visit(s) => s,
+            Work::ReadArm {
+                base,
+                next,
+                byte,
+                status,
+            } => {
+                let location = base.location(f);
+                if result.visited == fuel {
+                    record(
+                        &mut result,
+                        &base,
+                        location,
+                        Stop::Inconclusive(byte_vec::Inconclusive::Fuel),
+                    );
+                    break;
+                }
+                let choice = match next {
+                    0..=255 => ReadOutcome::Byte(next as u8),
+                    256 => ReadOutcome::Eof,
+                    _ => ReadOutcome::Error,
+                };
+                let mut arm = base.clone();
+                if next < 257 {
+                    pending.push(Work::ReadArm {
+                        base,
+                        next: next + 1,
+                        byte,
+                        status,
+                    });
+                }
+                match arm.read_arm(byte, status, choice) {
+                    Ok(()) => {
+                        arm.index += 1;
+                        pending.push(Work::Visit(arm));
+                    }
+                    Err(reason) => record(&mut result, &arm, location, reason),
+                }
+                continue;
+            }
+        };
         let location = s.location(f);
         if result.visited == fuel {
             record(
                 &mut result,
+                &s,
                 location,
                 Stop::Inconclusive(byte_vec::Inconclusive::Fuel),
             );
@@ -257,6 +390,31 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
         result.visited += 1;
         let block = &f.blocks[s.block];
         if let Some(op) = block.ops.get(s.index) {
+            match *op {
+                Op::ReadStdinByte { byte, status } => {
+                    pending.push(Work::ReadArm {
+                        base: s,
+                        next: 0,
+                        byte,
+                        status,
+                    });
+                    continue;
+                }
+                Op::WriteStdoutByte { byte, success } => {
+                    for outcome in [false, true] {
+                        let mut arm = s.clone();
+                        match arm.write_arm(byte, success, outcome) {
+                            Ok(()) => {
+                                arm.index += 1;
+                                pending.push(Work::Visit(arm));
+                            }
+                            Err(reason) => record(&mut result, &arm, location, reason),
+                        }
+                    }
+                    continue;
+                }
+                _ => (),
+            }
             // Unknown is a probe, not a success or false fallback. Only a
             // real host-dependent reservation triggers the two concrete arms.
             match s.apply(op, ReserveOutcome::Unknown) {
@@ -266,24 +424,24 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
                         match arm.apply(op, choice) {
                             Ok(()) => {
                                 arm.index += 1;
-                                pending.push(arm);
+                                pending.push(Work::Visit(arm));
                             }
-                            Err(reason) => record(&mut result, location, reason),
+                            Err(reason) => record(&mut result, &arm, location, reason),
                         }
                     }
                 }
                 Ok(()) => {
                     s.index += 1;
-                    pending.push(s);
+                    pending.push(Work::Visit(s));
                 }
-                Err(reason) => record(&mut result, location, reason),
+                Err(reason) => record(&mut result, &s, location, reason),
             }
         } else {
             match block.exit {
                 Exit::Goto(to) => {
                     s.block = to;
                     s.index = 0;
-                    pending.push(s);
+                    pending.push(Work::Visit(s));
                 }
                 Exit::Branch {
                     condition,
@@ -293,9 +451,9 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
                     Ok(value) => {
                         s.block = if value { then_block } else { else_block };
                         s.index = 0;
-                        pending.push(s);
+                        pending.push(Work::Visit(s));
                     }
-                    Err(reason) => record(&mut result, location, reason),
+                    Err(reason) => record(&mut result, &s, location, reason),
                 },
                 Exit::Return(operand) => {
                     let returned = s
@@ -306,11 +464,19 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
                     match returned {
                         Ok(value) => {
                             result.normal_paths += 1;
+                            let obs = NormalObservation {
+                                return_value: value,
+                                read: s.read,
+                                write: s.write,
+                            };
+                            if !result.observations.contains(&obs) {
+                                result.observations.push(obs);
+                            }
                             if !result.returns.contains(&value) {
                                 result.returns.push(value);
                             }
                         }
-                        Err(reason) => record(&mut result, location, reason),
+                        Err(reason) => record(&mut result, &s, location, reason),
                     }
                 }
             }

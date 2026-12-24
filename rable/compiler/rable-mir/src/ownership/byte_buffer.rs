@@ -33,6 +33,22 @@ pub enum Op {
         dest: LocalId,
         value: Operand,
     },
+    Eq {
+        dest: LocalId,
+        left: Operand,
+        right: Operand,
+    },
+    /// Status 0 = byte read, 1 = EOF, 2 = host error. The byte is zero
+    /// on non-success. Both distinct slots are written on normal return.
+    ReadStdinByte {
+        byte: LocalId,
+        status: LocalId,
+    },
+    /// True exactly when one byte was written.
+    WriteStdoutByte {
+        byte: Operand,
+        success: LocalId,
+    },
     /// Creates a logically empty live owner without native allocation.
     Empty {
         owner: LocalId,
@@ -105,6 +121,9 @@ pub enum Issue {
     InvalidEntry,
     InvalidSuccessor,
     UninitializedScalar,
+    AliasedReadOutputs,
+    IoOperationCount,
+    IoCycle,
 }
 
 impl From<OwnershipIssue> for Issue {
@@ -164,6 +183,22 @@ impl BufferFunction {
     fn check_op(&self, op: &Op) -> Result<()> {
         match *op {
             Op::Assign { dest, value } => self.expect_local(dest, self.operand_type(value)?),
+            Op::Eq { dest, left, right } => {
+                self.expect_local(dest, LocalType::Bool)?;
+                self.expect_operand(right, self.operand_type(left)?)
+            }
+            Op::ReadStdinByte { byte, status } => {
+                self.expect_local(byte, LocalType::U8)?;
+                self.expect_local(status, LocalType::U8)?;
+                if byte == status {
+                    return Err(Issue::AliasedReadOutputs);
+                }
+                Ok(())
+            }
+            Op::WriteStdoutByte { byte, success } => {
+                self.expect_operand(byte, LocalType::U8)?;
+                self.expect_local(success, LocalType::Bool)
+            }
             Op::Empty { owner } | Op::Drop { owner } => self.expect_local(owner, LocalType::Owner),
             Op::ReserveTo {
                 owner,
@@ -253,6 +288,20 @@ impl Flow<'_> {
                 self.read(value)?;
                 self.scalars.insert(dest);
             }
+            Op::Eq { dest, left, right } => {
+                self.read(left)?;
+                self.read(right)?;
+                self.scalars.insert(dest);
+            }
+            Op::ReadStdinByte { byte, status } => {
+                self.read(Operand::Local(byte))?;
+                self.scalars.insert(byte);
+                self.scalars.insert(status);
+            }
+            Op::WriteStdoutByte { byte, success } => {
+                self.read(byte)?;
+                self.scalars.insert(success);
+            }
             Op::Empty { owner } => {
                 self.owner.step(&Event::Open(owner))?;
                 self.owner
@@ -330,8 +379,22 @@ pub fn check(function: &BufferFunction) -> CheckResult<()> {
             return Err(setup(Issue::InvalidParameter));
         }
     }
+    let mut reads = 0;
+    let mut writes = 0;
     for (block, b) in function.blocks.iter().enumerate() {
         for (index, op) in b.ops.iter().enumerate() {
+            if matches!(op, Op::ReadStdinByte { .. }) {
+                reads += 1;
+            }
+            if matches!(op, Op::WriteStdoutByte { .. }) {
+                writes += 1;
+            }
+            if reads > 1 || writes > 1 {
+                return Err(diag(
+                    Location::Event { block, index },
+                    Issue::IoOperationCount,
+                ));
+            }
             function
                 .check_op(op)
                 .map_err(|e| diag(Location::Event { block, index }, e))?;
@@ -346,6 +409,32 @@ pub fn check(function: &BufferFunction) -> CheckResult<()> {
                     Issue::InvalidSuccessor,
                 ));
             }
+        }
+    }
+
+    if reads + writes > 0 {
+        // The first stream profile is acyclic, not just one static I/O site:
+        // a cyclic edge could execute a single read/write site repeatedly.
+        // Check all structural edges (including unreachable ones).
+        let mut indegree = vec![0usize; n];
+        for b in &function.blocks {
+            for to in successors(&b.exit).into_iter().flatten() {
+                indegree[to] += 1;
+            }
+        }
+        let mut ready: VecDeque<_> = (0..n).filter(|&id| indegree[id] == 0).collect();
+        let mut visited = 0;
+        while let Some(id) = ready.pop_front() {
+            visited += 1;
+            for to in successors(&function.blocks[id].exit).into_iter().flatten() {
+                indegree[to] -= 1;
+                if indegree[to] == 0 {
+                    ready.push_back(to);
+                }
+            }
+        }
+        if visited != n {
+            return Err(setup(Issue::IoCycle));
         }
     }
 
