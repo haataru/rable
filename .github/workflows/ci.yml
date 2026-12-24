@@ -210,3 +210,4 @@ jobs:
           bash formal/lean/check-owned-aggregate-sums.sh
           lean -DwarningAsError=true formal/lean/OwnedBufferFootprint.lean
           lean -DwarningAsError=true formal/lean/FirstVecProfile.lean
+          lean -DwarningAsError=true formal/lean/ExclusiveSubsliceFrame.lean
