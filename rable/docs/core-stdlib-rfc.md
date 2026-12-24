@@ -1,5 +1,7 @@
 # Core and standard library expansion (stage 1)
 
+**Implementation status:** The original staged proposals below record the design history. The closed dynamic byte/string, fallible stdin/stdout, and acyclic read-only `File` profiles are now implemented; see the [language overview](../README.md), [owning Result](owning-result-profile.md) and [File capability](file-capability-language.md). General owned generic containers, arbitrary lifetimes, general effectful calls and filesystem operations are not yet admitted. A bounded cyclic file plan has a separate checked proof/reference foundation but is not an executable file profile.
+
 This RFC defines the initial engineering boundary, not a claim that the features exist. Preserve the current compiler's fail-closed admission and existing behavior. Target one ordinary Linux CLI wholly written in Rable, not a kernel or a general unsafe FFI.
 
 ## Memory and ownership

@@ -21,6 +21,9 @@ Rable is an original Rust implementation inspired by the public architectural co
 - Verified in-memory owned resource arena with explicit local identity, nonwrapping generation, initializedness and state-transition frames; not a heap allocator or global capability guarantee.
 - Explicit half-open range loops with one-time ordered endpoint captures, exact checked increments and well-founded proof measures. A bounded record codec verifies ordinary format checks, checksum, roundtrip and copy frames in actual native execution.
 - Native emission preserves independent evidence for genuinely unreachable control-flow blocks: trap at such blocks and never manufacture a proof for an absent check. Missing proof in a visited block denies emission.
+- Closed bounded dynamic byte owners with explicit fallible allocation, exact initialized prefixes, up to four owners, consuming moves, bulk append, typed UTF-8 `String` and a consuming `Result<String, Vec<u8>>` conversion. This remains separate from pure MIR and does not implement a general heap type.
+- Closed fallible stdin/stdout with bounded symbolic scalar and bulk reads; source, proof, reference, decoded policies and controlled Linux observations are integrated. Bounds are finite and host blocking is not a totality guarantee.
+- Linear read-only local `File` resource in the acyclic one-byte profile, exact ordinary host-response relations with independent reference, explicit close and controlled native source tests. No general file system, raw descriptor API or snapshot guarantee.
 
 ## Functional expansion (each stage needs documentation, negative tests, review, and passing CI)
 
