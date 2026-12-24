@@ -1,0 +1,71 @@
+// Proposed proof-only owned-sequence source. No executable allocator.
+struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
+
+#[verified]
+fn main() -> Sample<i16,const 2> effects [Alloc]
+ensures {
+    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]} ||
+    result == new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]} ||
+    result == new Sample<i16,const 2>{tick:9,reading:32767,tags:[255,0]}
+}
+{
+    let mut samples:Vec<Sample<i16,const 2>> = vec_empty::<Sample<i16,const 2>>();
+    let ready:bool = vec_try_reserve(&mut samples,2);
+    if ready {} else {
+        vec_drop(samples);
+        return new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]};
+    }
+
+    let first:Sample<i16,const 2> = new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]};
+    let second:Sample<i16,const 2> = new Sample<i16,const 2>{tick:9,reading:32767,tags:[255,0]};
+    let inserted_first:bool = vec_try_push(&mut samples,first);
+    if inserted_first {} else {
+        vec_drop(samples);
+        return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+    }
+    let inserted_second:bool = vec_try_push(&mut samples,second);
+    if inserted_second {} else {
+        vec_drop(samples);
+        return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+    }
+
+    // Full push must fail without reserving or publishing another value.
+    let third:Sample<i16,const 2> = new Sample<i16,const 2>{tick:11,reading:42,tags:[0,127]};
+    let full_push:bool = vec_try_push(&mut samples,third);
+    if full_push {
+        vec_drop(samples);
+        return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+    } else {}
+
+    // Lower reserve is a successful no-op; it cannot shrink or consume
+    // another abstract growth response.
+    let lower:bool = vec_try_reserve(&mut samples,1);
+    if lower {} else {
+        vec_drop(samples);
+        return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+    }
+
+    // A read copies the complete ordinary value. Overwrite that local
+    // with an unrelated literal, not the element in the owner.
+    let saved:Sample<i16,const 2> = vec_at(&samples,0);
+    let mut copied:Sample<i16,const 2> = saved;
+    copied = new Sample<i16,const 2>{tick:88,reading:-1,tags:[9,9]};
+
+    let grown:bool = vec_try_reserve(&mut samples,3);
+    if grown {
+        let inserted_third:bool = vec_try_push(&mut samples,third);
+        if inserted_third {} else {
+            vec_drop(samples);
+            return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+        }
+        let moved:Vec<Sample<i16,const 2>> = samples;
+        let observed:Sample<i16,const 2> = vec_at(&moved,0);
+        vec_drop(moved);
+        return observed;
+    } else {
+        // Genuine denial preserves both earlier records.
+        let observed:Sample<i16,const 2> = vec_at(&samples,1);
+        vec_drop(samples);
+        return observed;
+    }
+}

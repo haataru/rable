@@ -1,0 +1,32 @@
+// Proposed proof-only complete zero-width ordinary value; not an owner element.
+#[verified]
+fn main() -> bool effects [Alloc]
+    ensures { result == true }
+{
+    let mut values:Vec<[u8;0]> = vec_empty::<[u8;0]>();
+    let unit_value:[u8;0] = [];
+    let no_space:bool = vec_try_push(&mut values,unit_value);
+    if no_space {
+        vec_drop(values);
+        return false;
+    } else {}
+
+    let ready:bool = vec_try_reserve(&mut values,1);
+    if ready {} else {
+        vec_drop(values);
+        return true;
+    }
+    let inserted:bool = vec_try_push(&mut values,unit_value);
+    if inserted {} else {
+        vec_drop(values);
+        return false;
+    }
+    let copied:[u8;0] = vec_at(&values,0);
+    let full:bool = vec_try_push(&mut values,copied);
+    if full {
+        vec_drop(values);
+        return false;
+    } else {}
+    vec_drop(values);
+    return true;
+}

@@ -1,0 +1,45 @@
+// Proposed proof-only scalar sequence, with exact signed minimum.
+#[verified]
+fn main() -> i16 effects [Alloc]
+    ensures { result == -1 || result == -32768 }
+{
+    let mut values:Vec<i16> = vec_empty::<i16>();
+
+    let zero:bool = vec_try_reserve(&mut values,0);
+    if zero {} else {
+        vec_drop(values);
+        return 0;
+    }
+    let no_space:bool = vec_try_push(&mut values,32767);
+    if no_space {
+        vec_drop(values);
+        return 0;
+    } else {}
+
+    let ready:bool = vec_try_reserve(&mut values,1);
+    if ready {} else {
+        vec_drop(values);
+        return -1;
+    }
+    let item:i16 = -32768;
+    let inserted:bool = vec_try_push(&mut values,item);
+    if inserted {} else {
+        vec_drop(values);
+        return 0;
+    }
+    let full:bool = vec_try_push(&mut values,32767);
+    if full {
+        vec_drop(values);
+        return 0;
+    } else {}
+    let equal:bool = vec_try_reserve(&mut values,1);
+    if equal {} else {
+        vec_drop(values);
+        return 0;
+    }
+
+    let moved:Vec<i16> = values;
+    let result_item:i16 = vec_at(&moved,0);
+    vec_drop(moved);
+    return result_item;
+}

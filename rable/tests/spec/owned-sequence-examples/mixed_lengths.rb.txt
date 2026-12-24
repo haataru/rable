@@ -1,0 +1,47 @@
+// Proposed proof-only two typed peer owners; return one observed length.
+#[verified]
+fn main() -> u64 effects [Alloc]
+    ensures { result == 0 || result == 1 || result == 2 }
+{
+    let mut values:Vec<u16> = vec_empty::<u16>();
+    let mut flags:Vec<bool> = vec_empty::<bool>();
+
+    let values_ready:bool = vec_try_reserve(&mut values,2);
+    if values_ready {
+        let first:bool = vec_try_push(&mut values,65535);
+        if first {} else {
+            vec_drop(values);
+            vec_drop(flags);
+            return 99;
+        }
+        let second:bool = vec_try_push(&mut values,0);
+        if second {} else {
+            vec_drop(values);
+            vec_drop(flags);
+            return 99;
+        }
+    } else {}
+
+    // This independent grow has its own response; it does not depend
+    // on values_ready and does not mutate the values owner.
+    let flags_ready:bool = vec_try_reserve(&mut flags,1);
+    if flags_ready {
+        let added:bool = vec_try_push(&mut flags,true);
+        if added {} else {
+            vec_drop(values);
+            vec_drop(flags);
+            return 99;
+        }
+    } else {}
+
+    let moved:Vec<u16> = values;
+    let value_count:u64 = vec_len(&moved);
+    let flag_count:u64 = vec_len(&flags);
+    vec_drop(moved);
+    vec_drop(flags);
+    if values_ready {
+        return value_count;
+    } else {
+        return flag_count;
+    }
+}
