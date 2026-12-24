@@ -1,0 +1,553 @@
+[
+  {
+    "name": "bulk pilot N=0: no token allocation or read",
+    "mode": "bulk-pilot",
+    "capacity": 0,
+    "replies": [
+      {
+        "bytes": "ff"
+      }
+    ],
+    "reserve": "deny",
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "",
+      "read_attempts": 0,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "full_return": 0,
+      "native_exit_byte": 0,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "reserve_requests": 0,
+      "read_transcript": []
+    }
+  },
+  {
+    "name": "bulk pilot reserve denial before any data",
+    "mode": "bulk-pilot",
+    "capacity": 64,
+    "replies": [
+      {
+        "bytes": "41"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "reserve": "deny",
+    "expect": {
+      "reason": "AllocationDenied",
+      "prefix_hex": "",
+      "read_attempts": 0,
+      "unused_read_responses": 2,
+      "utf8_at_eof": null,
+      "full_return": 0,
+      "native_exit_byte": 0,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "reserve_requests": 1,
+      "read_transcript": []
+    }
+  },
+  {
+    "name": "bulk pilot immediate EOF on positive request",
+    "mode": "bulk-pilot",
+    "capacity": 8,
+    "replies": [
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "full_return": 0,
+      "native_exit_byte": 0,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Eof",
+          "status": 1,
+          "requested": 8,
+          "transferred": 0,
+          "bytes_hex": "",
+          "prefix_hex_after": ""
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot immediate error actual count zero",
+    "mode": "bulk-pilot",
+    "capacity": 8,
+    "replies": [
+      {
+        "error": true
+      }
+    ],
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "",
+      "read_attempts": 1,
+      "unused_read_responses": 0,
+      "utf8_at_eof": null,
+      "full_return": 0,
+      "native_exit_byte": 0,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Error",
+          "status": 2,
+          "requested": 8,
+          "transferred": 0,
+          "bytes_hex": "",
+          "prefix_hex_after": ""
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot full capacity with split UTF8 and unused EOF",
+    "mode": "bulk-pilot",
+    "capacity": 8,
+    "replies": [
+      {
+        "bytes": "41e2"
+      },
+      {
+        "bytes": "82"
+      },
+      {
+        "bytes": "acf0"
+      },
+      {
+        "bytes": "9f98"
+      },
+      {
+        "bytes": "80"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "41e282acf09f9880",
+      "read_attempts": 5,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "full_return": 8,
+      "native_exit_byte": 8,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 8,
+          "transferred": 2,
+          "bytes_hex": "41e2",
+          "prefix_hex_after": "41e2"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 6,
+          "transferred": 1,
+          "bytes_hex": "82",
+          "prefix_hex_after": "41e282"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 5,
+          "transferred": 2,
+          "bytes_hex": "acf0",
+          "prefix_hex_after": "41e282acf0"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 3,
+          "transferred": 2,
+          "bytes_hex": "9f98",
+          "prefix_hex_after": "41e282acf09f98"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 1,
+          "transferred": 1,
+          "bytes_hex": "80",
+          "prefix_hex_after": "41e282acf09f9880"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot split UTF8 scalar followed by EOF below bound",
+    "mode": "bulk-pilot",
+    "capacity": 9,
+    "replies": [
+      {
+        "bytes": "41e2"
+      },
+      {
+        "bytes": "82"
+      },
+      {
+        "bytes": "acf0"
+      },
+      {
+        "bytes": "9f98"
+      },
+      {
+        "bytes": "80"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "41e282acf09f9880",
+      "read_attempts": 6,
+      "unused_read_responses": 0,
+      "utf8_at_eof": true,
+      "full_return": 8,
+      "native_exit_byte": 8,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 9,
+          "transferred": 2,
+          "bytes_hex": "41e2",
+          "prefix_hex_after": "41e2"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 7,
+          "transferred": 1,
+          "bytes_hex": "82",
+          "prefix_hex_after": "41e282"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 6,
+          "transferred": 2,
+          "bytes_hex": "acf0",
+          "prefix_hex_after": "41e282acf0"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 4,
+          "transferred": 2,
+          "bytes_hex": "9f98",
+          "prefix_hex_after": "41e282acf09f98"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 2,
+          "transferred": 1,
+          "bytes_hex": "80",
+          "prefix_hex_after": "41e282acf09f9880"
+        },
+        {
+          "response": "Eof",
+          "status": 1,
+          "requested": 1,
+          "transferred": 0,
+          "bytes_hex": "",
+          "prefix_hex_after": "41e282acf09f9880"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot partial scalar then error keeps precise prefix",
+    "mode": "bulk-pilot",
+    "capacity": 8,
+    "replies": [
+      {
+        "bytes": "e2"
+      },
+      {
+        "bytes": "82"
+      },
+      {
+        "error": true
+      },
+      {
+        "bytes": "ac"
+      }
+    ],
+    "expect": {
+      "reason": "ReadError",
+      "prefix_hex": "e282",
+      "read_attempts": 3,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "full_return": 2,
+      "native_exit_byte": 2,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 8,
+          "transferred": 1,
+          "bytes_hex": "e2",
+          "prefix_hex_after": "e2"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 7,
+          "transferred": 1,
+          "bytes_hex": "82",
+          "prefix_hex_after": "e282"
+        },
+        {
+          "response": "Error",
+          "status": 2,
+          "requested": 6,
+          "transferred": 0,
+          "bytes_hex": "",
+          "prefix_hex_after": "e282"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot partial scalar then EOF remains raw invalid UTF8",
+    "mode": "bulk-pilot",
+    "capacity": 8,
+    "replies": [
+      {
+        "bytes": "e2"
+      },
+      {
+        "bytes": "82"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "Eof",
+      "prefix_hex": "e282",
+      "read_attempts": 3,
+      "unused_read_responses": 0,
+      "utf8_at_eof": false,
+      "full_return": 2,
+      "native_exit_byte": 2,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true
+    }
+  },
+  {
+    "name": "bulk pilot arbitrary raw bytes exact bound, no extra transfer",
+    "mode": "bulk-pilot",
+    "capacity": 4,
+    "replies": [
+      {
+        "bytes": "00ff80ff"
+      },
+      {
+        "bytes": "aa"
+      }
+    ],
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "00ff80ff",
+      "read_attempts": 1,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "full_return": 4,
+      "native_exit_byte": 4,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 4,
+          "transferred": 4,
+          "bytes_hex": "00ff80ff",
+          "prefix_hex_after": "00ff80ff"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot 4 sequential one-byte replies worst-case requests",
+    "mode": "bulk-pilot",
+    "capacity": 4,
+    "replies": [
+      {
+        "bytes": "00"
+      },
+      {
+        "bytes": "ff"
+      },
+      {
+        "bytes": "41"
+      },
+      {
+        "bytes": "42"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "expect": {
+      "reason": "BoundReached",
+      "prefix_hex": "00ff4142",
+      "read_attempts": 4,
+      "unused_read_responses": 1,
+      "utf8_at_eof": null,
+      "full_return": 4,
+      "native_exit_byte": 4,
+      "write_attempts": 0,
+      "exit": null,
+      "output_hex": "",
+      "owner_released": true,
+      "read_transcript": [
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 4,
+          "transferred": 1,
+          "bytes_hex": "00",
+          "prefix_hex_after": "00"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 3,
+          "transferred": 1,
+          "bytes_hex": "ff",
+          "prefix_hex_after": "00ff"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 2,
+          "transferred": 1,
+          "bytes_hex": "41",
+          "prefix_hex_after": "00ff41"
+        },
+        {
+          "response": "Data",
+          "status": 0,
+          "requested": 1,
+          "transferred": 1,
+          "bytes_hex": "42",
+          "prefix_hex_after": "00ff4142"
+        }
+      ]
+    }
+  },
+  {
+    "name": "bulk pilot rejects cap above 4096",
+    "mode": "bulk-pilot",
+    "capacity": 4097,
+    "replies": [],
+    "expected_error": "capacity outside 0..4096"
+  },
+  {
+    "name": "bulk pilot rejects a configurable chunk",
+    "mode": "bulk-pilot",
+    "capacity": 64,
+    "replies": [
+      {
+        "bytes": "41"
+      },
+      {
+        "eof": true
+      }
+    ],
+    "chunk": 4,
+    "expected_error": "bulk pilot requests exact remaining, not a chunk"
+  },
+  {
+    "name": "bulk pilot impossible host count exceeds current remaining",
+    "mode": "bulk-pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "bytes": "00ff"
+      },
+      {
+        "bytes": "0102"
+      }
+    ],
+    "expected_error": "bulk count exceeds requested"
+  },
+  {
+    "name": "bulk pilot empty reply must be explicit EOF",
+    "mode": "bulk-pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "bytes": ""
+      }
+    ],
+    "expected_error": "empty bulk data must use explicit EOF"
+  },
+  {
+    "name": "bulk pilot rejects hidden output",
+    "mode": "bulk-pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "eof": true
+      }
+    ],
+    "write": "ok",
+    "expected_error": "pilot has no output operation"
+  },
+  {
+    "name": "bulk pilot schedule exhaustion is not invented EOF",
+    "mode": "bulk-pilot",
+    "capacity": 3,
+    "replies": [
+      {
+        "bytes": "41"
+      }
+    ],
+    "expected_error": "missing scheduled read response"
+  }
+]

@@ -96,6 +96,8 @@ a runtime policy/allocation observation, verify every modeled response.
 
 ## 3. Future bulk transfer and file capabilities
 
+The first [bulk-prefix pilot](../tests/spec/bulk-stream-prefix/) is narrower than the complete validator below: exact remaining requests, N<=4096, no probe or output, actual transfer count determines the initialized prefix. The following complete-input bulk application remains a later profile.
+
 A compatible bounded bulk version reserves once, then requests
 min(chunk,N-len) positive bytes while len<N. Require a live exclusive
 owner and requested<=capacity-len. A positive actual count k must

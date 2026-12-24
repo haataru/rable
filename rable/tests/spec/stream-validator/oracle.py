@@ -13,6 +13,7 @@ import sys
 
 
 MAX_CAPACITY = 64
+BULK_PILOT_MAX = 4096
 MAX_CHUNK = 64
 MAX_WRITES = 64
 
@@ -71,15 +72,20 @@ def read_response(reply, *, scalar, requested):
 
 def simulate_validator(case):
     mode = case["mode"]
-    if mode not in ("pilot", "probe", "bulk"):
+    if mode not in ("pilot", "probe", "bulk", "bulk-pilot"):
         raise ValueError("unknown validator mode")
-    capacity = natural(case["capacity"], MAX_CAPACITY, "capacity")
+    cap_limit = BULK_PILOT_MAX if mode == "bulk-pilot" else MAX_CAPACITY
+    capacity = natural(case["capacity"], cap_limit, "capacity")
     reserve = case.get("reserve", "allow")
     if reserve not in ("allow", "deny"):
         raise ValueError("invalid reserve reply")
     replies = case.get("replies", [])
     if not isinstance(replies, list):
         raise ValueError("read replies must be a list")
+    # The initial bulk pilot requests the entire exact remaining extent.
+    # Optional chunking and the N+1 full-buffer probe are later profiles.
+    if mode == "bulk-pilot" and "chunk" in case:
+        raise ValueError("bulk pilot requests exact remaining, not a chunk")
     chunk = natural(case.get("chunk", 4), MAX_CHUNK, "chunk")
     if mode == "bulk" and chunk == 0:
         raise ValueError("bulk chunk must be positive")
@@ -102,6 +108,14 @@ def simulate_validator(case):
                 "status": {"Byte": 0, "Eof": 1, "Error": 2}[response],
                 "byte": payload[0] if payload else 0,
             })
+        elif mode == "bulk-pilot":
+            transcript.append({
+                "response": "Data" if response == "Bytes" else response,
+                "status": {"Bytes": 0, "Eof": 1, "Error": 2}[response],
+                "requested": requested, "transferred": len(payload),
+                "bytes_hex": payload.hex(),
+                "prefix_hex_after": prefix.hex() + payload.hex(),
+            })
         else:
             transcript.append({
                 "response": response, "requested": requested,
@@ -117,8 +131,11 @@ def simulate_validator(case):
     else:
         reason = None
         while len(prefix) < capacity:
-            scalar = mode != "bulk"
-            requested = 1 if scalar else min(chunk, capacity - len(prefix))
+            scalar = mode not in ("bulk", "bulk-pilot")
+            if mode == "bulk-pilot":
+                requested = capacity - len(prefix)
+            else:
+                requested = 1 if scalar else min(chunk, capacity - len(prefix))
             response, payload = request(scalar=scalar, requested=requested)
             if response == "Eof":
                 reason = "Eof"
@@ -131,21 +148,21 @@ def simulate_validator(case):
             # Pilot stops at N exactly, and cannot distinguish more data
             # from EOF. Future modes probe a separate scalar, never write
             # into the initialized buffer's nonexistent spare capacity.
-            if mode == "pilot":
+            if mode in ("pilot", "bulk-pilot"):
                 reason = "BoundReached"
             else:
                 response, _ = request(scalar=True, requested=1)
                 reason = {"Byte": "TooLong", "Eof": "Eof", "Error": "ReadError"}[response]
 
     assert len(prefix) <= capacity
-    assert cursor <= capacity + int(mode != "pilot")
+    assert cursor <= capacity + int(mode in ("probe", "bulk"))
     # UTF-8 is meaningful as a complete stream classification only on EOF.
     # This annotation is independent reference evidence, not a pilot proof.
     valid = strict_valid(prefix) if reason == "Eof" else None
     status, reply = None, b""
     write_attempts = 0
     write_response = None
-    if mode != "pilot":
+    if mode in ("probe", "bulk"):
         if reason == "Eof":
             status, reply = EOF_VALID if valid else EOF_INVALID
         elif reason == "ReadError":
@@ -167,7 +184,7 @@ def simulate_validator(case):
     elif "write" in case:
         raise ValueError("pilot has no output operation")
 
-    return {
+    observation = {
         "reason": reason,
         "prefix_hex": prefix.hex(),
         "utf8_at_eof": valid,
@@ -181,6 +198,9 @@ def simulate_validator(case):
         "read_transcript": transcript,
         "owner_released": True,
     }
+    if mode == "bulk-pilot":
+        observation.update(full_return=len(prefix), native_exit_byte=len(prefix) & 255)
+    return observation
 
 
 def simulate_write_all(case):
@@ -302,11 +322,76 @@ def all_two_byte_probe_cases():
     return count
 
 
+def exhaustive_small_bulk_pilot():
+    def schedules(remaining):
+        # A terminal response or every positive short/full count, with two
+        # deliberately different byte patterns, followed by another reply.
+        if remaining == 0:
+            yield [{"bytes": "ff"}], b"", "BoundReached", 0
+            return
+        yield [{"eof": True}, {"bytes": "ff"}], b"", "Eof", 1
+        yield [{"error": True}, {"bytes": "ff"}], b"", "ReadError", 1
+        for count in range(1, remaining + 1):
+            for chunk in (bytes(range(count)), b"\xff" * count):
+                for rest, prefix, reason, attempts in schedules(remaining - count):
+                    yield [{"bytes": chunk.hex()}] + rest, chunk + prefix, reason, attempts + 1
+
+    tested = 0
+    for capacity in range(5):
+        for schedule, expected_prefix, reason, requests in schedules(capacity):
+            actual = simulate_validator({
+                "mode": "bulk-pilot", "capacity": capacity, "replies": schedule,
+            })
+            assert (actual["reason"], actual["prefix_hex"], actual["read_attempts"]) == (
+                reason, expected_prefix.hex(), requests
+            )
+            assert actual["full_return"] == len(expected_prefix)
+            assert actual["unused_read_responses"] == len(schedule) - requests
+            assert actual["write_attempts"] == 0 and actual["owner_released"]
+            # Independently fold each acknowledged actual count into the
+            # expected exact initialized prefix. The next request must be
+            # the remaining extent, not the original capacity.
+            folded = b""
+            for event in actual["read_transcript"]:
+                assert event["requested"] == capacity - len(folded)
+                data = bytes.fromhex(event["bytes_hex"])
+                assert event["transferred"] == len(data)
+                if data:
+                    assert event["status"] == 0
+                else:
+                    assert event["status"] in (1, 2)
+                folded += data
+                assert event["prefix_hex_after"] == folded.hex()
+            assert folded == expected_prefix
+            tested += 1
+    return tested
+
+
+def bulk_full_width_boundary():
+    for length in (257, 4096):
+        data = (bytes(range(256)) * 16)[:length]
+        replies = [{"bytes": data.hex()}]
+        replies.append({"eof": True} if length < 4096 else {"bytes": "41"})
+        obs = simulate_validator({"mode": "bulk-pilot", "capacity": 4096, "replies": replies})
+        assert obs["full_return"] == length
+        assert obs["native_exit_byte"] == length & 255
+        assert obs["prefix_hex"] == data.hex()
+        assert obs["reason"] == ("Eof" if length < 4096 else "BoundReached")
+        assert obs["read_attempts"] == (2 if length < 4096 else 1)
+    return 2
+
+
 if __name__ == "__main__":
-    case_file = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name("cases.json")
-    cases = json.loads(case_file.read_text(encoding="utf-8"))
-    count = check_cases(cases)
+    directory = Path(__file__).parent
+    if len(sys.argv) > 1:
+        files = [Path(sys.argv[1])]
+    else:
+        files = [directory / "cases.json", directory / "bulk-pilot-cases.json"]
+    count = sum(check_cases(json.loads(file.read_text(encoding="utf-8"))) for file in files)
     pilot = exhaustive_small_pilot()
     probe = all_two_byte_probe_cases()
+    bulk = exhaustive_small_bulk_pilot()
+    full = bulk_full_width_boundary()
     print(f"Specification oracle only: {count} named cases, {pilot} scheduled pilot cases, "
-          f"{probe} two-byte probe cases passed.")
+          f"{probe} two-byte probe cases, {bulk} short-transfer bulk-pilot schedules, "
+          f"{full} full-width boundary cases passed.")
