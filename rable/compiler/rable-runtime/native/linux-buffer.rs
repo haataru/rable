@@ -591,7 +591,6 @@ mod file_capability {
         assert_eq!(file_close_result(1), IO_PROTOCOL);
     }
 
-
     // Linux x86-64 openat flags. No create, truncate, write, or arbitrary
     // mode from a source program.
     const AT_FDCWD: i64 = -100;
