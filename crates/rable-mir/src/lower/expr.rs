@@ -13,6 +13,11 @@ impl Builder<'_> {
                 .ok()
                 .map(|id| self.f.locals[id].ty.clone()),
             A::Result => Some(self.f.ret.clone()),
+            A::Record { name, .. } => self.records.get(name).cloned(),
+            A::Field(base, name) => match self.hint(base)? {
+                Ty::Record { fields, .. } => Some(fields.into_iter().find(|(n, _)| n == name)?.1),
+                _ => None,
+            },
             A::Cast { target, .. } => calls::scalar(target).filter(Ty::is_integer),
             A::Call(name, _) => self
                 .declarations
@@ -252,6 +257,9 @@ impl Builder<'_> {
                 let mut t = elem;
                 for x in xs {
                     let v = self.expr(x, t.as_ref(), mode)?;
+                    if matches!(v.ty, Ty::Record { .. }) {
+                        return Err(error(x.span, "arrays of records are not supported"));
+                    }
                     t = Some(v.ty.clone());
                     out.push(v);
                 }
@@ -313,7 +321,7 @@ impl Builder<'_> {
                         "quantifiers are specification expressions, not executable loops",
                     ));
                 }
-                let t = ty(t, span)?;
+                let t = ty(t, span, self.records)?;
                 if !numeric(&t) {
                     return Err(error(span, "bounded quantifier binder must be i64 or u64"));
                 }
@@ -335,7 +343,7 @@ impl Builder<'_> {
                 }
             }
             A::Cast { target, operand } => {
-                let t = ty(target, span)?;
+                let t = ty(target, span, self.records)?;
                 if !t.is_integer() {
                     return Err(error(span, "cast target must be an integer"));
                 }
@@ -370,6 +378,8 @@ impl Builder<'_> {
                     }
                 }
             }
+            A::Record { name, fields } => self.record(name, fields, span, mode)?,
+            A::Field(base, name) => self.field(base, name, span, mode)?,
             A::Borrow { .. } => {
                 return Err(error(
                     span,

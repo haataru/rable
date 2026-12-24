@@ -42,13 +42,15 @@ relation      = sum, {("<" | "<=" | ">" | ">="), sum} ;
 sum           = product, {("+" | "-"), product} ;
 product       = prefix, {("*" | "/" | "%"), prefix} ;
 prefix        = ("!" | "-" | "*"), prefix | "&", ["mut"], prefix | postfix ;
-postfix       = atom, { "[", expr, "]" | ".", "len", "(", ")" } ;
+postfix       = atom, { "[", expr, "]" | ".", ident | ".", "len", "(", ")" } ;
 atom          = nat | "true" | "false" | "result" | ident
               | path, "(", list(expr), ")" | "(", expr, ")"
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
               | "cast", "::", "<", type, ">", "(", expr, ")"
+              | "new", ident, "{", list(record-field), "}"
               | ("forall" | "exists"), ident, ":", type,
                 "in", expr, "..", expr, braced-expr ;
+record-field  = ident, ":", expr ;
 nonempty-list(X) = X, { ",", X }, [","] ;
 list(X)          = [nonempty-list(X)] ;
 ~~~
@@ -92,15 +94,30 @@ list(X)          = [nonempty-list(X)] ;
   Arguments remain in source order; calls bind as tightly as other atoms,
   so `helper(a) * 2` multiplies the call result. The verified-calls subset
   admits only direct, nonrecursive calls to named, explicitly `#[total]`
-  scalar functions, in executable expressions. Integer types of all four
-  supported widths and bool can appear in supported signatures. There is no method dispatch,
-  first-class callable value, external call, or call in a pure specification.
+  functions in executable expressions. Integer types of all four supported
+  widths and bool are supported scalar parameter/result types. Immutable
+  fixed scalar arrays and supported nominal records can also be passed
+  by value; aggregate returns remain unsupported. There is no method
+  dispatch, first-class callable value, external call, or call in a pure
+  specification.
   Qualified paths (such as `Vec::at(a, i)`) parse but are not resolved as
   callable namespace members. Call signatures, preconditions, termination,
   and expression evaluation order are checked downstream, not by syntax.
-- The parser represents structs, enums, generic types, and
-  function-level decreases as syntax; the current MIR rejects these unmodeled
-  features. It does support lexical, immutable, nonescaping loan bindings
+- Nominal value records use `struct Point { x: i32, y: i32 }`,
+  `let p: Point = new Point { y: 2, x: 1 };`, and `p.x`.
+  The `new` keyword explicitly introduces a constructor; an ordinary
+  condition followed by a brace still starts a control-flow block.
+  Initializer fields retain source order (without silently reordering or
+  dropping duplicates); the checker subsequently resolves their declared
+  types, identity and completeness. Field projection is an ordinary postfix
+  and can follow `old(p)` in a contract. `len` remains reserved and only
+  `p.len()` is syntactically a length operation. No arbitrary method-call
+  syntax is introduced.
+- The current MIR supports only non-generic nominal structs with scalar
+  fields and whole-value storage/copy semantics. Nested records, empty or
+  invalid records, unsupported field types, field assignment, enums,
+  generic types and function-level decreases remain rejected downstream.
+  It does support lexical, immutable, nonescaping loan bindings
   `let r = &local;` and `let r = &mut local;` (optionally with an explicit
   reference type), followed by an admissible dereference `*r` or exclusive
   write `*r = value;` / `(*r)[i] = value;`. Other references, including

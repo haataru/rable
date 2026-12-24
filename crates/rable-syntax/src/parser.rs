@@ -11,6 +11,7 @@ const KEYWORDS: &[&str] = &[
     "return",
     "struct",
     "enum",
+    "new",
     "while",
     "if",
     "else",
@@ -491,11 +492,16 @@ impl<'s> Parser<'s, '_> {
                         span: self.span(start),
                     };
                 } else if self.eat(".") {
-                    self.need("len")?;
-                    self.need("(")?;
-                    self.need(")")?;
+                    let kind = if self.eat("len") {
+                        self.need("(")?;
+                        self.need(")")?;
+                        ExprKind::Len(Box::new(e))
+                    } else {
+                        let field = self.ident()?;
+                        ExprKind::Field(Box::new(e), field)
+                    };
                     e = Expr {
-                        kind: ExprKind::Len(Box::new(e)),
+                        kind,
                         span: self.span(start),
                     };
                 } else {
@@ -537,6 +543,15 @@ impl<'s> Parser<'s, '_> {
             let operand = Box::new(self.expr()?);
             self.need(")")?;
             ExprKind::Cast { target, operand }
+        } else if self.eat("new") {
+            let name = self.ident()?;
+            self.need("{")?;
+            let fields = self.list("}", |p| {
+                let name = p.ident()?;
+                p.need(":")?;
+                Ok((name, p.expr()?))
+            })?;
+            ExprKind::Record { name, fields }
         } else if t.kind == Kind::Int {
             let n = t
                 .text

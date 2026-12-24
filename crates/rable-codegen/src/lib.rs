@@ -64,11 +64,36 @@ fn call_scalar(t: &Ty) -> bool {
 
 const MAX_ABI_WORDS: usize = 32;
 
+fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn record_fields(ty: &Ty) -> Result<&[(String, Ty)], String> {
+    let Ty::Record { name, fields } = ty else {
+        return Err("native record type expected".into());
+    };
+    if !identifier(name) || fields.is_empty() || fields.len() > 16 {
+        return Err("unsupported native record name or field count (1..=16)".into());
+    }
+    let mut seen = BTreeSet::new();
+    for (field, ty) in fields {
+        if !identifier(field) || !seen.insert(field) || !call_scalar(ty) {
+            return Err("native record fields must be distinct named integers or bool".into());
+        }
+    }
+    Ok(fields)
+}
+
 /// Source-level argument shape, not a pointer ABI.
 fn argument_words(t: &Ty) -> Result<usize, String> {
     match t {
         t if call_scalar(t) => Ok(1),
         Ty::Array(element, len) if call_scalar(element) && *len <= 16 => Ok(*len),
+        Ty::Record { .. } => Ok(record_fields(t)?.len()),
         _ => Err("unsupported native argument type or array length (maximum 16)".into()),
     }
 }
@@ -106,6 +131,20 @@ fn graph(p: &Program) -> Result<Graph, String> {
         .collect();
     if names.len() != p.functions.len() {
         return Err("duplicate native function".into());
+    }
+    let mut layouts: BTreeMap<&str, &[(String, Ty)]> = BTreeMap::new();
+    for f in &p.functions {
+        for local in &f.locals {
+            if let Ty::Record { name, .. } = &local.ty {
+                let fields = record_fields(&local.ty)?;
+                if names.contains_key(name.as_str())
+                    || layouts.get(name.as_str()).is_some_and(|old| *old != fields)
+                {
+                    return Err("conflicting nominal native record declaration".into());
+                }
+                layouts.insert(name, fields);
+            }
+        }
     }
     let main = names[entry.name.as_str()];
     let mut edges = vec![BTreeSet::new(); p.functions.len()];

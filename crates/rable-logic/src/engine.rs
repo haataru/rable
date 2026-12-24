@@ -60,6 +60,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
     match ty {
         Ty::Bool | Ty::Unit => Some(1),
         t if integer(t) => Some(1),
+        Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
     }
@@ -123,6 +124,18 @@ impl Engine<'_, '_, '_> {
                 Ok(Term::a(ty.clone(), name))
             }
             Ty::Unit => Ok(default_term(ty)?),
+            Ty::Record { .. } => {
+                let fields =
+                    crate::calls::record_fields(ty).ok_or("invalid record symbolic layout")?;
+                let mut vals = Vec::with_capacity(fields.len());
+                for (field, ty) in fields {
+                    vals.push(self.fresh(ty, input.as_ref().map(|s| format!("{s}.{field}")))?);
+                }
+                Ok(Term {
+                    ty: ty.clone(),
+                    repr: Repr::Record(vals),
+                })
+            }
             Ty::Array(elem, n) => {
                 let mut vals = vec![];
                 for j in 0..*n {

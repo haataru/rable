@@ -12,12 +12,13 @@ exit. Full-word equality cannot be inferred from equal exit codes. Standalone
 entry contracts must be empty or literally true; otherwise a vacuous proof
 could be applied outside its preconditions.
 
-Verified helpers may receive scalar parameters or one-dimensional arrays
-of i8/i16/i32/i64, u8/u16/u32/u64 or bool (length 0–16) by value, and return a scalar. Each array
-contributes its elements in source order to the internal System V ABI
-(zero words for an empty array), with a maximum of 32 machine words total
-per helper. The callee reconstructs independently allocated local array
-slots; there are no shared pointers or array result ABI.
+Verified helpers may receive scalar parameters, one-dimensional arrays of
+i8/i16/i32/i64, u8/u16/u32/u64 or bool (length 0–16), or nominal flat records
+of 1–16 scalar fields by value, and return a scalar. Arrays contribute their
+elements in order (zero words for an empty array); records contribute fields
+in declaration order to the internal System V ABI, with a maximum of 32
+machine words total per helper. Callees reconstruct independent local slots.
+There are no shared pointers or aggregate result ABI.
 The entire module must be admitted by the verifier, which establishes callee
 termination and preconditions for each reachable call. The native backend
 independently checks the closed acyclic graph, immutable bounded parameter types,
@@ -39,10 +40,12 @@ integer casts preserve canonical bits without truncation. Identity/widening
 where the target range contains the source range need no conversion guard.
 Other casts require the exact dominating admitted Fits fact for the target
 and operand, or retain range guards comparing in source signedness.
-Local arrays of scalars
-are fixed-size stack slots with eight-byte elements and by-value copy
-semantics. The backend rejects nested arrays, executable references and
-unlowered operators, and caps array slots at 256 KiB combined. Native checked
+Local arrays and records use fixed-size slots with eight-byte cells and
+by-value copy semantics. A record field projection is a statically typed
+offset read; the entire nominal shape and field index/type must agree.
+MIR materializes source initializer evaluations before arranging field cells
+in declaration order. The backend rejects nested aggregates, executable
+references and unlowered operators, and caps aggregate slots at 256 KiB combined. Native checked
 arithmetic and indexing retain a trap unless the immediately applicable,
 numbered proof concerns exactly this expression and type/array length.
 Facts never survive a local write or basic-block boundary. Signed negative

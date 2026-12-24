@@ -1,7 +1,7 @@
 //! Validate the closed call graph and compute a deterministic dependency order.
 //! All syntactic call edges participate, even those later proved unreachable.
 use crate::{Finding, Verdict};
-use rable_mir::{Function, Place, Program, Statement, Ty};
+use rable_mir::{Expr, ExprKind, Function, Place, Program, Statement, Terminator, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Graph<'a> {
@@ -13,6 +13,31 @@ pub(super) struct Graph<'a> {
 pub(super) fn scalar(ty: &Ty) -> bool {
     ty.is_integer() || *ty == Ty::Bool
 }
+fn identifier(s: &str) -> bool {
+    let mut b = s.bytes();
+    s.len() <= 1024
+        && b.next()
+            .is_some_and(|x| x.is_ascii_alphabetic() || x == b'_')
+        && b.all(|x| x.is_ascii_alphanumeric() || x == b'_')
+}
+/// Valid record layouts are flat, heterogeneous scalar tuples of 1..16
+/// named fields. Keep the nominal name and field order as part of the type.
+pub(super) fn record_fields(ty: &Ty) -> Option<&[(String, Ty)]> {
+    let Ty::Record { name, fields } = ty else {
+        return None;
+    };
+    if !identifier(name) || fields.is_empty() || fields.len() > 16 {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    if fields
+        .iter()
+        .any(|(n, t)| !identifier(n) || !scalar(t) || !names.insert(n.as_str()))
+    {
+        return None;
+    }
+    Some(fields)
+}
 /// Internal value ABI: each scalar contributes one word, a fixed array
 /// contributes its element count (including zero). No pointer arguments,
 /// nested arrays or unit arguments are modeled.
@@ -22,6 +47,7 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if scalar(elem) && *n <= 16 => Some(*n),
+        Ty::Record { .. } => record_fields(ty).map(|f| f.len()),
         _ => None,
     }
 }
@@ -80,6 +106,7 @@ impl<'a> Graph<'a> {
                 return Err(unknown(&f.name, "duplicate function name"));
             }
         }
+        validate_nominals(program, &graph.functions)?;
         let mut called = BTreeSet::new();
         for f in &program.functions {
             let mut deps = BTreeSet::new();
@@ -116,7 +143,7 @@ impl<'a> Graph<'a> {
                         return Err(unknown(
                             &f.name,
                             format!(
-                                "callee {function}: invalid immutable value signature (scalar or fixed scalar arrays <=16, <=32 ABI words)"
+                                "callee {function}: invalid immutable value signature (scalar, flat records, or fixed scalar arrays <=16, <=32 ABI words)"
                             ),
                         ));
                     }
@@ -136,7 +163,7 @@ impl<'a> Graph<'a> {
                             return Err(unknown(
                                 &f.name,
                                 format!(
-                                    "call {function}: arguments must match immutable scalar or fixed scalar array parameters"
+                                    "call {function}: arguments must match immutable scalar, record, or fixed scalar array parameters"
                                 ),
                             ));
                         }
@@ -195,4 +222,168 @@ impl<'a> Graph<'a> {
     pub fn dependencies(&self, name: &str) -> &BTreeSet<&'a str> {
         &self.deps[name]
     }
+}
+
+// Validate the nominal table reconstructed from *all* MIR type occurrences,
+// including dead blocks and inline constructor/projection nodes. The same
+// nominal name may not silently denote two different layouts.
+fn validate_nominals<'a>(
+    program: &'a Program,
+    functions: &BTreeMap<&'a str, &'a Function>,
+) -> Result<(), Finding> {
+    struct Scanner<'a, 'f> {
+        layouts: BTreeMap<&'a str, &'a [(String, Ty)]>,
+        functions: &'f BTreeMap<&'a str, &'a Function>,
+        work: usize,
+    }
+    impl<'a> Scanner<'a, '_> {
+        fn tick(&mut self, depth: usize) -> Result<(), String> {
+            if depth > 64 {
+                return Err("MIR nominal scan depth limit".into());
+            }
+            self.work = self
+                .work
+                .checked_sub(1)
+                .ok_or("MIR nominal scan work limit")?;
+            Ok(())
+        }
+        fn ty(&mut self, ty: &'a Ty, nested: bool, depth: usize) -> Result<(), String> {
+            self.tick(depth)?;
+            match ty {
+                Ty::Record { name, .. } => {
+                    if nested {
+                        return Err("nested record type is unsupported".into());
+                    }
+                    let fields = record_fields(ty).ok_or("invalid nominal record layout")?;
+                    if self.functions.contains_key(name.as_str()) {
+                        return Err("nominal record name conflicts with function".into());
+                    }
+                    if let Some(prior) = self.layouts.insert(name, fields)
+                        && prior != fields
+                    {
+                        return Err("conflicting layouts for nominal record name".into());
+                    }
+                }
+                Ty::Array(inner, _) | Ty::Ref { inner, .. } => self.ty(inner, true, depth + 1)?,
+                _ => {}
+            }
+            Ok(())
+        }
+        fn expr(&mut self, e: &'a Expr, depth: usize) -> Result<(), String> {
+            self.tick(depth)?;
+            self.ty(&e.ty, false, 0)?;
+            use ExprKind::*;
+            match &e.kind {
+                Record(xs) => {
+                    let f = record_fields(&e.ty)
+                        .ok_or("record construction requires valid nominal record")?;
+                    if f.len() != xs.len() || xs.iter().zip(f).any(|(x, (_, ty))| x.ty != *ty) {
+                        return Err("record constructor shape or field type mismatch".into());
+                    }
+                    for x in xs {
+                        self.expr(x, depth + 1)?;
+                    }
+                }
+                Field(base, k) => {
+                    let fields =
+                        record_fields(&base.ty).ok_or("field requires valid nominal record")?;
+                    if fields.get(*k).is_none_or(|(_, t)| *t != e.ty) {
+                        return Err("record projection index or field type mismatch".into());
+                    }
+                    self.expr(base, depth + 1)?;
+                }
+                Binary(_, a, b) | Index(a, b) => {
+                    self.expr(a, depth + 1)?;
+                    self.expr(b, depth + 1)?;
+                }
+                Unary(_, a) | Cast(a) | Len(a) | Deref(a) => self.expr(a, depth + 1)?,
+                Array(xs) => {
+                    for x in xs {
+                        self.expr(x, depth + 1)?;
+                    }
+                }
+                Fits { ty, value } => {
+                    self.ty(ty, false, 0)?;
+                    self.expr(value, depth + 1)?;
+                }
+                Quantifier {
+                    lower, upper, body, ..
+                } => {
+                    self.expr(lower, depth + 1)?;
+                    self.expr(upper, depth + 1)?;
+                    self.expr(body, depth + 1)?;
+                }
+                Int(_) | Bool(_) | Unit | Local(_) | Result | Old(_) | Borrow { .. } => {}
+            }
+            Ok(())
+        }
+        fn function(&mut self, f: &'a Function) -> Result<(), String> {
+            if matches!(f.ret, Ty::Record { .. }) {
+                return Err("record results are unsupported".into());
+            }
+            self.ty(&f.ret, false, 0)?;
+            for &id in &f.params {
+                if f.locals
+                    .get(id)
+                    .is_some_and(|l| matches!(l.ty, Ty::Record { .. }) && l.mutable)
+                {
+                    return Err("record parameters must be immutable".into());
+                }
+            }
+            for l in &f.locals {
+                self.ty(&l.ty, false, 0)?;
+            }
+            for e in f.requires.iter().chain(&f.ensures) {
+                self.expr(e, 0)?;
+            }
+            for b in &f.blocks {
+                self.tick(0)?;
+                for e in b.invariants.iter().chain(&b.decreases) {
+                    self.expr(e, 0)?;
+                }
+                for st in &b.statements {
+                    self.tick(0)?;
+                    match st {
+                        Statement::Assign { place, value } => {
+                            let local = match place {
+                                Place::Local(l) | Place::Index { local: l, .. } => *l,
+                            };
+                            if f.params.contains(&local)
+                                && f.locals
+                                    .get(local)
+                                    .is_some_and(|l| matches!(l.ty, Ty::Record { .. }))
+                            {
+                                return Err("record parameters cannot be assigned".into());
+                            }
+                            if let Place::Index { index, .. } = place {
+                                self.expr(index, 0)?;
+                            }
+                            self.expr(value, 0)?;
+                        }
+                        Statement::Check { predicate, .. } => self.expr(predicate, 0)?,
+                        Statement::Call { args, .. } => {
+                            for x in args {
+                                self.expr(x, 0)?;
+                            }
+                        }
+                    }
+                }
+                match &b.terminator {
+                    Terminator::Branch { condition, .. } => self.expr(condition, 0)?,
+                    Terminator::Return(e) => self.expr(e, 0)?,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut scan = Scanner {
+        layouts: BTreeMap::new(),
+        functions,
+        work: 1_000_000,
+    };
+    for f in &program.functions {
+        scan.function(f).map_err(|why| unknown(&f.name, why))?;
+    }
+    Ok(())
 }

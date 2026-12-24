@@ -19,7 +19,14 @@ pub enum Ty {
     Bool,
     Unit,
     Array(Box<Ty>, usize),
-    Ref { mutable: bool, inner: Box<Ty> },
+    Record {
+        name: String,
+        fields: Vec<(String, Ty)>,
+    },
+    Ref {
+        mutable: bool,
+        inner: Box<Ty>,
+    },
 }
 impl Ty {
     /// Inclusive mathematical bounds of a fixed-width integer representation.
@@ -68,6 +75,8 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Unary(UnOp, Box<Expr>),
     Cast(Box<Expr>),
+    Record(Vec<Expr>),
+    Field(Box<Expr>, usize),
     Index(Box<Expr>, Box<Expr>),
     Len(Box<Expr>),
     Array(Vec<Expr>),

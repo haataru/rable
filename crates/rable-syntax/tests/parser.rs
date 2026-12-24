@@ -646,3 +646,227 @@ fn cast_keyword_is_reserved_but_identifier_prefixes_are_not() {
         matches!(f.body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Call(ref n,_),..})) if n=="cast_item")
     );
 }
+
+#[test]
+fn record_construction_preserves_source_field_order_and_spans() {
+    let source = "struct Point { x:i32,y:i32 } fn f()->i32 {let p:Point=new Point { y: 1 + 2, x: 4, }; return p.x;}";
+    let p = parse(source).unwrap();
+    assert_eq!(p.structs[0].name, "Point");
+    assert_eq!(p.structs[0].fields[0].name, "x");
+    assert_eq!(p.structs[0].fields[1].name, "y");
+    let f = &p.functions[0];
+    let StmtKind::Let {
+        ty: Some(Type::Named(name, args)),
+        value,
+        ..
+    } = &f.body[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(name, "Point");
+    assert!(args.is_empty());
+    let ExprKind::Record { name, fields } = &value.kind else {
+        panic!()
+    };
+    assert_eq!(name, "Point");
+    assert_eq!(&fields[0].0, "y");
+    assert_eq!(&fields[1].0, "x");
+    assert!(matches!(
+        fields[0].1.kind,
+        ExprKind::Binary(BinOp::Add, _, _)
+    ));
+    assert_eq!(
+        &source[fields[0].1.span.start..fields[0].1.span.end],
+        "1 + 2"
+    );
+    assert_eq!(
+        &source[value.span.start..value.span.end],
+        "new Point { y: 1 + 2, x: 4, }"
+    );
+    let StmtKind::Return(Some(e)) = &f.body[1].kind else {
+        panic!()
+    };
+    let ExprKind::Field(base, name) = &e.kind else {
+        panic!()
+    };
+    assert_eq!(name, "x");
+    assert_eq!(&source[base.span.start..base.span.end], "p");
+    assert_eq!(&source[e.span.start..e.span.end], "p.x");
+}
+
+#[test]
+fn nested_record_projections_and_old_value_projections_parse() {
+    let source = "fn f(p: Point)->i64 ensures {result == old(p).x} {return new Outer { p: new Point {x: 2} }.p.x;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let ExprKind::Binary(BinOp::Eq, _, r) = &f.ensures[0].kind else {
+        panic!()
+    };
+    let ExprKind::Field(old, x) = &r.kind else {
+        panic!()
+    };
+    assert_eq!(x, "x");
+    assert!(matches!(old.kind, ExprKind::Old(_)));
+    assert_eq!(&source[r.span.start..r.span.end], "old(p).x");
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Field(inner, x) = &e.kind else {
+        panic!()
+    };
+    assert_eq!(x, "x");
+    let ExprKind::Field(outer, p) = &inner.kind else {
+        panic!()
+    };
+    assert_eq!(p, "p");
+    let ExprKind::Record { name, fields } = &outer.kind else {
+        panic!()
+    };
+    assert_eq!(name, "Outer");
+    assert_eq!(&fields[0].0, "p");
+    assert!(matches!(&fields[0].1.kind,ExprKind::Record{name,..} if name=="Point"));
+    assert_eq!(
+        &source[e.span.start..e.span.end],
+        "new Outer { p: new Point {x: 2} }.p.x"
+    );
+    // Nested records are representable syntax but unsupported by phase-9 MIR.
+}
+
+#[test]
+fn record_constructor_braces_are_distinct_from_condition_and_loop_blocks() {
+    let source = "fn f(p:Point)->i64 {if new Point {x:1}.x == p.x {return 1;} else if p.x == 2 {return 2;} else {while new Point {x:0}.x < p.x invariant {true} {return 3;} return 4;}}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let StmtKind::If {
+        condition,
+        then_body,
+        else_body,
+    } = &f.body[0].kind
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&condition.kind,ExprKind::Binary(BinOp::Eq,left,right) if matches!(left.kind,ExprKind::Field(_,_)) && matches!(right.kind,ExprKind::Field(_,_)))
+    );
+    assert_eq!(then_body.len(), 1);
+    let StmtKind::If { else_body, .. } = &else_body[0].kind else {
+        panic!()
+    };
+    let StmtKind::While {
+        condition,
+        invariants,
+        body,
+        ..
+    } = &else_body[0].kind
+    else {
+        panic!()
+    };
+    assert!(matches!(&condition.kind, ExprKind::Binary(BinOp::Lt, _, _)));
+    assert_eq!(invariants.len(), 1);
+    assert_eq!(body.len(), 1);
+    // Without an explicit 'new' the identifier belongs to the condition and
+    // the following brace begins the block, not a record constructor.
+    let f = parse("fn f()->i64 {if p {return 1;} return 0;}")
+        .unwrap()
+        .functions
+        .remove(0);
+    assert!(
+        matches!(&f.body[0].kind,StmtKind::If{condition,..} if matches!(&condition.kind,ExprKind::Var(n) if n=="p"))
+    );
+}
+
+#[test]
+fn record_projection_coexists_with_length_index_cast_and_unary_postfix() {
+    let e = ret("-new Box { data:[1,2], tag:3 }.data[0] + cast::<i64>(p.data.len())");
+    let ExprKind::Binary(BinOp::Add, left, right) = e.kind else {
+        panic!()
+    };
+    let ExprKind::Unary(UnOp::Neg, sub) = left.kind else {
+        panic!()
+    };
+    let ExprKind::Index(base, _) = sub.kind else {
+        panic!()
+    };
+    assert!(matches!(base.kind,ExprKind::Field(_,ref name) if name=="data"));
+    let ExprKind::Cast { operand, .. } = right.kind else {
+        panic!()
+    };
+    let ExprKind::Len(base) = operand.kind else {
+        panic!()
+    };
+    assert!(matches!(base.kind,ExprKind::Field(_,ref name) if name=="data"));
+    assert!(matches!(ret("x.len()").kind, ExprKind::Len(_)));
+}
+
+#[test]
+fn malformed_record_and_projection_syntax_is_rejected_at_offending_token() {
+    for (text, token, message) in [
+        ("new {x:1}", "{", "expected an identifier"),
+        ("new i64 {x:1}", "i64", "expected an identifier"),
+        ("new Point(x:1)", "(", "expected `{`"),
+        ("new pkg::Point {x:1}", "::", "expected `{`"),
+        ("new Point {x 1}", "1", "expected `:`"),
+        ("new Point {x:}", "}", "expected an expression"),
+        ("new Point {x:1 y:2}", "y", "expected `,`"),
+        ("new Point {x:1,,}", ",", "expected an identifier"),
+        ("p.7", "7", "expected an identifier"),
+        ("p..x", "..", "expected `;`"),
+        ("p.len", ";", "expected `(`"),
+        ("p.len(1)", "1", "expected `)`"),
+        ("p.x()", "(", "expected `;`"),
+    ] {
+        let source = format!("fn f() {{return {text};}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+}
+
+#[test]
+fn record_declaration_and_literal_semantic_constraints_are_left_to_mir() {
+    // Constructor duplicates, missing/extra fields, field mutation and unknown
+    // nominal types are grammatically representable. MIR must reject them.
+    let source = "struct Empty {} struct Point {x:i32,x:u32} fn f() {let mut p:Unknown=new Unknown {}; p.x=3; let q=new Point {x:1,x:2}; return;}";
+    let p = parse(source).unwrap();
+    assert!(p.structs[0].fields.is_empty());
+    assert_eq!(p.structs[1].fields[0].name, p.structs[1].fields[1].name);
+    let f = &p.functions[0];
+    assert!(
+        matches!(&f.body[0].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Record{fields,..} if fields.is_empty()))
+    );
+    assert!(
+        matches!(&f.body[1].kind,StmtKind::Assign{target,..} if matches!(&target.kind,ExprKind::Field(_,name) if name=="x"))
+    );
+    let StmtKind::Let { value, .. } = &f.body[2].kind else {
+        panic!()
+    };
+    let ExprKind::Record { fields, .. } = &value.kind else {
+        panic!()
+    };
+    assert_eq!(
+        fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["x", "x"]
+    );
+}
+
+#[test]
+fn new_keyword_is_reserved_and_prefixes_are_ordinary_identifiers() {
+    for source in [
+        "fn new() {}",
+        "fn f(new:i64) {}",
+        "fn f<new>() {}",
+        "struct new {}",
+        "struct X {new:i64}",
+        "enum E {new}",
+        "fn f() {let new=0;}",
+        "fn f() {return p.new;}",
+    ] {
+        let err = parse(source).expect_err(source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], "new");
+    }
+    let p = parse("struct new_point {new_x:i64} fn new_fn(p:new_point)->i64 {return p.new_x;}")
+        .unwrap();
+    assert_eq!(p.structs[0].name, "new_point");
+    assert_eq!(p.functions[0].name, "new_fn");
+    assert!(
+        matches!(&p.functions[0].body[0].kind,StmtKind::Return(Some(Expr{kind:ExprKind::Field(_,name),..})) if name=="new_x")
+    );
+}

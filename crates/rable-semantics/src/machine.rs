@@ -25,6 +25,7 @@ enum Data {
     Bool(bool),
     Unit,
     Array(Vec<Data>),
+    Record { ty: Ty, fields: Vec<Data> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,12 +44,44 @@ fn fits(n: &BigInt, ty: &Ty) -> bool {
 fn valid_index(ty: &Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::U64)
 }
+fn record_fields(ty: &Ty) -> Option<(&str, &[(String, Ty)])> {
+    let Ty::Record { name, fields } = ty else {
+        return None;
+    };
+    if name.is_empty() || fields.is_empty() || fields.len() > 16 {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    if fields
+        .iter()
+        .any(|(name, ty)| name.is_empty() || !names.insert(name) || !call_scalar(ty))
+    {
+        return None;
+    }
+    Some((name.as_str(), fields.as_slice()))
+}
+fn contains_record(ty: &Ty) -> bool {
+    match ty {
+        Ty::Record { .. } => true,
+        Ty::Array(elem, _) => contains_record(elem),
+        _ => false,
+    }
+}
 fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
     match (d, ty) {
         (Data::Int(n), t) if numeric(t) => mode == Mode::Spec || fits(n, t),
         (Data::Bool(_), Ty::Bool) | (Data::Unit, Ty::Unit) => true,
+        (Data::Record { ty: stored, fields }, Ty::Record { .. }) if stored == ty => {
+            record_fields(ty).is_some_and(|(_, layout)| {
+                fields.len() == layout.len()
+                    && fields
+                        .iter()
+                        .zip(layout)
+                        .all(|(value, (_, ty))| check_sort(value, ty, mode))
+            })
+        }
         (Data::Array(v), Ty::Array(t, n)) => {
-            v.len() == *n && v.iter().all(|i| check_sort(i, t, mode))
+            !contains_record(t) && v.len() == *n && v.iter().all(|i| check_sort(i, t, mode))
         }
         _ => false,
     }
@@ -83,11 +116,29 @@ impl Data {
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
-            (Value::Array(a), Ty::Array(t, n)) if a.len() == *n => Self::Array(
-                a.iter()
-                    .map(|x| Self::import(x, t))
-                    .collect::<Result<_>>()?,
-            ),
+            (Value::Record { name, fields }, Ty::Record { .. }) => {
+                let Some((expected, layout)) = record_fields(ty) else {
+                    return trap("invalid record layout");
+                };
+                if name != expected || fields.len() != layout.len() {
+                    return trap("record argument type mismatch");
+                }
+                Self::Record {
+                    ty: ty.clone(),
+                    fields: fields
+                        .iter()
+                        .zip(layout)
+                        .map(|(value, (_, field_ty))| Self::import(value, field_ty))
+                        .collect::<Result<_>>()?,
+                }
+            }
+            (Value::Array(a), Ty::Array(t, n)) if a.len() == *n && !contains_record(t) => {
+                Self::Array(
+                    a.iter()
+                        .map(|x| Self::import(x, t))
+                        .collect::<Result<_>>()?,
+                )
+            }
             _ => return trap("argument type mismatch"),
         })
     }
@@ -127,7 +178,23 @@ impl Data {
             ),
             (Self::Bool(b), Ty::Bool) => Value::Bool(b),
             (Self::Unit, Ty::Unit) => Value::Unit,
-            (Self::Array(a), Ty::Array(t, n)) if a.len() == *n => {
+            (Self::Record { ty: stored, fields }, Ty::Record { .. }) if stored == *ty => {
+                let Some((name, layout)) = record_fields(ty) else {
+                    return trap("invalid record layout");
+                };
+                if fields.len() != layout.len() {
+                    return trap("record result type mismatch");
+                }
+                Value::Record {
+                    name: name.into(),
+                    fields: fields
+                        .into_iter()
+                        .zip(layout)
+                        .map(|(value, (_, field_ty))| value.export(field_ty))
+                        .collect::<Result<_>>()?,
+                }
+            }
+            (Self::Array(a), Ty::Array(t, n)) if a.len() == *n && !contains_record(t) => {
                 Value::Array(a.into_iter().map(|x| x.export(t)).collect::<Result<_>>()?)
             }
             _ => return trap("result type mismatch"),
@@ -185,11 +252,51 @@ impl Frame<'_, '_> {
                 .clone()
                 .ok_or_else(|| Stop::Trap("result unavailable".into()))?,
             E::Result => return trap("invalid result expression"),
+            E::Record(xs) => {
+                let Some((_, layout)) = record_fields(&e.ty) else {
+                    return trap("invalid record layout");
+                };
+                if xs.len() != layout.len() || xs.iter().zip(layout).any(|(x, (_, ty))| &x.ty != ty)
+                {
+                    return trap("record field type mismatch");
+                }
+                Data::Record {
+                    ty: e.ty.clone(),
+                    fields: xs
+                        .iter()
+                        .map(|x| self.eval(x, mode))
+                        .collect::<Result<_>>()?,
+                }
+            }
+            E::Field(base, index) => {
+                let Some((_, layout)) = record_fields(&base.ty) else {
+                    return trap("invalid record projection");
+                };
+                let Some((_, field_ty)) = layout.get(*index) else {
+                    return trap("record field index out of range");
+                };
+                if field_ty != &e.ty {
+                    return trap("record field type mismatch");
+                }
+                let Data::Record { ty, fields } = self.eval(base, mode)? else {
+                    return trap("invalid record projection");
+                };
+                if ty != base.ty {
+                    return trap("record projection type mismatch");
+                }
+                fields
+                    .get(*index)
+                    .cloned()
+                    .ok_or_else(|| Stop::Trap("record field index out of range".into()))?
+            }
             E::Array(xs) => {
                 let Ty::Array(elem, n) = &e.ty else {
                     return trap("array expression type mismatch");
                 };
-                if *n != xs.len() || xs.iter().any(|x| &x.ty != elem.as_ref()) {
+                if contains_record(elem)
+                    || *n != xs.len()
+                    || xs.iter().any(|x| &x.ty != elem.as_ref())
+                {
                     return trap("expression type mismatch");
                 }
                 Data::Array(
@@ -252,7 +359,7 @@ impl Frame<'_, '_> {
                     B::And => Data::Bool(left.boolean()? && self.eval(y, mode)?.boolean()?),
                     B::Or => Data::Bool(left.boolean()? || self.eval(y, mode)?.boolean()?),
                     B::Eq | B::Ne => {
-                        if x.ty != y.ty {
+                        if x.ty != y.ty || contains_record(&x.ty) {
                             return trap("equality type mismatch");
                         }
                         let eq = left == self.eval(y, mode)?;
@@ -385,17 +492,92 @@ fn argument_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if call_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
+        Ty::Record { .. } => record_fields(ty).map(|(_, fields)| fields.len()),
         _ => None,
     }
 }
 
+/// Keep the same nominal declaration shape for a name throughout direct MIR,
+/// including literal/projection annotations absent from the local table.
+fn register_record_type<'a>(ty: &'a Ty, records: &mut BTreeMap<&'a str, &'a Ty>) -> Result<()> {
+    if let Ty::Record { .. } = ty {
+        let Some((name, _)) = record_fields(ty) else {
+            return trap("invalid record layout");
+        };
+        if records.insert(name, ty).is_some_and(|old| old != ty) {
+            return trap("inconsistent nominal record layout");
+        }
+    } else if contains_record(ty) {
+        return trap("arrays of records unsupported");
+    }
+    Ok(())
+}
+fn scan_record_annotations<'a>(
+    f: &'a Function,
+    records: &mut BTreeMap<&'a str, &'a Ty>,
+) -> Result<()> {
+    let mut work = f.requires.iter().chain(&f.ensures).collect::<Vec<_>>();
+    for block in &f.blocks {
+        work.extend(&block.invariants);
+        work.extend(block.decreases.as_ref());
+        for s in &block.statements {
+            match s {
+                Statement::Call { args, .. } => work.extend(args),
+                Statement::Assign { place, value } => {
+                    work.push(value);
+                    if let Place::Index { index, .. } = place {
+                        work.push(index);
+                    }
+                }
+                Statement::Check { predicate, .. } => work.push(predicate),
+            }
+        }
+        match &block.terminator {
+            Terminator::Branch { condition, .. } => work.push(condition),
+            Terminator::Return(expr) => work.push(expr),
+            _ => {}
+        }
+    }
+    while let Some(expr) = work.pop() {
+        register_record_type(&expr.ty, records)?;
+        match &expr.kind {
+            E::Binary(_, a, b) | E::Index(a, b) => {
+                work.push(a);
+                work.push(b);
+            }
+            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) | E::Len(a) | E::Deref(a) => work.push(a),
+            E::Array(xs) | E::Record(xs) => work.extend(xs),
+            E::Quantifier {
+                lower, upper, body, ..
+            } => {
+                work.push(lower);
+                work.push(upper);
+                work.push(body);
+            }
+            E::Fits { ty, value } => {
+                register_record_type(ty, records)?;
+                work.push(value);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
 /// Validate graph structure independent of which path execution takes.
 /// Topological removal is iterative so hostile recursion cannot consume
 /// the Rust call stack. Verify signature and parameter immutability for
 /// every actual callee, preserving standalone invocation of array fixtures.
 fn call_graph(program: &Program) -> Result<Functions<'_>> {
     let mut names = Functions::new();
+    let mut record_types = BTreeMap::<&str, &Ty>::new();
     for f in &program.functions {
+        if contains_record(&f.ret) {
+            return trap("record return unsupported");
+        }
+        for local in &f.locals {
+            register_record_type(&local.ty, &mut record_types)?;
+        }
+        scan_record_annotations(f, &mut record_types)?;
         if names.insert(&f.name, f).is_some() {
             return trap("duplicate function name");
         }

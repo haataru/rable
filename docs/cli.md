@@ -132,3 +132,19 @@ rable check-linear-query /tmp/affine.smt2 /tmp/affine.rlinear
 ```
 
 A checked raw certificate establishes a contradiction of that query in the supported normalization model. It is not an authenticated source fingerprint, a general proof certificate for MIR, or a proof that a particular executable is correct. Program certification still trusts the VC generator, syntactic simplifications and ordinary SAT feasibility behavior, and rejects unsupported UNSAT scripts instead of treating solver answers as mathematical witnesses.
+
+## Nominal record diagnostics and ABI
+
+A non-generic `struct` declares a nominal scalar record type with 1–16 fields. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested fields/generics and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
+
+Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Aggregate results (including record results) are not supported.
+
+Verification findings for a refuted record contract include replayed exact field values using name paths such as `p.x`, `p.y`, and `p.active`. They appear as decimal or boolean strings, preserving width-independent precision.
+
+```sh
+rable validate examples/records/heterogeneous.rb
+rable verify --json examples/records/negative/bad_field_contract.rb
+rable build-linear examples/records/linear_record.rb -o out/record
+```
+
+Linear certification can check record-based arithmetic when its actual UNSAT queries are in the supported fragment; it is not guaranteed for all record contracts.

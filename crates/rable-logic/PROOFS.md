@@ -167,3 +167,28 @@ operands or destinations are unsupported. Refuted cast witnesses are
 interpreted using the original value's width and replayed against the
 reference cast operation. No truncation, saturation, reinterpretation or
 implicit conversion is modeled.
+
+### Nominal scalar records
+
+A symbolic record is a heterogeneous finite tuple carrying its exact nominal
+name and ordered field layout. The verifier reconstructs a consistent nominal
+type table from all MIR type annotations, including those in dead blocks;
+conflicting layouts under one name, empty/oversized records, duplicate field
+names, non-scalar fields, nesting, record return types, and malformed
+construction or projection indices/types are rejected. Each input record
+field becomes a separate typed SMT variable, constrained by its own width
+or Boolean sort. Construction checks each field in the current evaluation
+mode. Projection reads the corresponding exact value; records have no
+pointer identity or field-mutation operation in the modeled MIR.
+
+Assignments and loop havoc preserve record value semantics. An old snapshot
+or local copy keeps its previous field tuple when the original local is
+reassigned. Immutable record parameters can cross the verified call boundary
+by value, charged one ABI word per field against the existing 32-word cap;
+postconditions use the copied typed field terms. Nominally different records
+cannot be substituted merely because their layouts coincide. As before,
+callee-before-caller admission and replay remain required. Counterexamples
+name record fields `parameter.field`, reconstructing their exact nominal
+type and typed field values in the reference interpreter. Linear arithmetic
+on scalar fields can use the existing independent linear certificate path;
+no new solver theory or unsupported whole-record equality is assumed.

@@ -20,6 +20,7 @@ pub enum Value {
     Bool(bool),
     Unit,
     Array(Vec<Value>),
+    Record { name: String, fields: Vec<Value> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

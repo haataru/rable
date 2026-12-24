@@ -1026,3 +1026,291 @@ fn verified_explicit_casts_survive_calls_arrays_contracts_and_full_native_model(
         .unwrap();
     }
 }
+
+fn record_ty(name: &str, fields: &[(&str, Ty)]) -> Ty {
+    Ty::Record {
+        name: name.into(),
+        fields: fields
+            .iter()
+            .map(|(n, t)| ((*n).into(), t.clone()))
+            .collect(),
+    }
+}
+
+fn record(ty: &Ty, items: Vec<Expr>) -> Expr {
+    expr(ty.clone(), ExprKind::Record(items))
+}
+
+fn field(ty: &Ty, base: Expr, index: usize) -> Expr {
+    expr(ty.clone(), ExprKind::Field(Box::new(base), index))
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_record_projection_and_independent_local_copy() {
+    let ty = record_ty(
+        "Point",
+        &[("x", Ty::I16), ("y", Ty::U32), ("ready", Ty::Bool)],
+    );
+    let a = record(
+        &ty,
+        vec![
+            integer(&Ty::I16, -301),
+            integer(&Ty::U32, 4294967295),
+            pred(true),
+        ],
+    );
+    let ret = field(&Ty::I16, a.clone(), 0);
+    let mut f = main_return(ret);
+    assert_eq!(
+        run_main(&f, |_| false).status.code(),
+        Some((-301i16) as u8 as i32)
+    );
+
+    f.locals = vec![decl(ty.clone()), decl(ty.clone())];
+    f.blocks[0].statements = vec![
+        assign(0, a),
+        assign(1, local(0, ty.clone())),
+        assign(
+            0,
+            record(
+                &ty,
+                vec![integer(&Ty::I16, 9), integer(&Ty::U32, 8), pred(false)],
+            ),
+        ),
+    ];
+    f.blocks[0].terminator = Terminator::Return(field(&Ty::I16, local(1, ty), 0));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    link(&object(&f, |_| false).unwrap(), &target).unwrap();
+    assert_eq!(
+        Command::new(&target).status().unwrap().code(),
+        Some((-301i16) as u8 as i32)
+    );
+    let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 10000).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+}
+
+#[test]
+fn rejects_malformed_record_layout_and_projection_before_emitting_object() {
+    let ty = record_ty("Point", &[("x", Ty::I64), ("ready", Ty::Bool)]);
+    let good = record(&ty, vec![num(1), pred(true)]);
+    let wrong = record(&ty, vec![pred(true), num(1)]);
+    for f in [
+        main_return(field(&Ty::I64, good.clone(), 2)),
+        main_return(field(&Ty::U64, good.clone(), 0)),
+        main_return(field(&Ty::I64, wrong, 0)),
+        main_return(field(&Ty::I64, record(&ty, vec![num(1)]), 0)),
+        main_return(field(
+            &Ty::I64,
+            record(&ty, vec![num(1), pred(true), num(9)]),
+            0,
+        )),
+        main_return(field(&Ty::I64, num(1), 0)),
+        main_return(good.clone()),
+    ] {
+        assert!(object(&f, |_| false).is_err(), "{f:?}");
+    }
+
+    for t in [
+        record_ty("Empty", &[]),
+        record_ty("Dup", &[("x", Ty::I64), ("x", Ty::Bool)]),
+        record_ty("Bad", &[("unit", Ty::Unit)]),
+        record_ty("Nested", &[("record", ty.clone())]),
+        record_ty("NestedArray", &[("array", Ty::Array(Box::new(Ty::I64), 1))]),
+        record_ty("BadName", &[("not-valid", Ty::I64)]),
+        Ty::Array(Box::new(ty.clone()), 1),
+    ] {
+        let mut f = main_return(num(0));
+        f.locals = vec![decl(t)];
+        assert!(object(&f, |_| false).is_err(), "{f:?}");
+    }
+    let mut f = main_return(field(&Ty::I64, local(0, ty.clone()), 0));
+    f.locals = vec![decl(ty.clone())];
+    assert!(object(&f, |_| false).is_err(), "uninitialized record field");
+    // Same physical layout, different nominal names: copy rejected.
+    let other = record_ty("Other", &[("x", Ty::I64), ("ready", Ty::Bool)]);
+    f.blocks[0].statements = vec![assign(0, record(&other, vec![num(1), pred(true)]))];
+    assert!(object(&f, |_| false).is_err());
+    // Repeated nominal name cannot describe contradictory local declarations.
+    f.locals.push(decl(record_ty("Point", &[("x", Ty::I32)])));
+    assert!(object(&f, |_| false).is_err());
+}
+
+#[test]
+fn record_abi_rejects_nominal_mismatch_size_and_mutable_parameters() {
+    let ty = record_ty("Point", &[("x", Ty::I64), ("ready", Ty::Bool)]);
+    let large = Ty::Record {
+        name: "Large".into(),
+        fields: (0..16).map(|i| (format!("field{i}"), Ty::U16)).collect(),
+    };
+    assert_eq!(argument_words(&ty).unwrap(), 2);
+    assert_eq!(argument_words(&large).unwrap(), 16);
+    let mut oversized = large.clone();
+    if let Ty::Record { fields, .. } = &mut oversized {
+        fields.push(("extra".into(), Ty::Bool));
+    }
+    assert!(argument_words(&oversized).is_err());
+    let mut helper = main_return(num(1));
+    helper.name = "helper".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "point".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    let mut main = main_return(local(0, Ty::I64));
+    main.locals = vec![decl(Ty::I64)];
+    main.blocks[0].statements.push(Statement::Call {
+        dest: 0,
+        function: "helper".into(),
+        args: vec![record(&ty, vec![num(1), pred(true)])],
+    });
+    let mut p = Program {
+        functions: vec![main, helper],
+    };
+    assert!(graph(&p).is_ok());
+    if let Statement::Call { args, .. } = &mut p.functions[0].blocks[0].statements[0] {
+        args[0].ty = record_ty("Other", &[("x", Ty::I64), ("ready", Ty::Bool)]);
+    }
+    assert!(graph(&p).is_err(), "distinct nominal arg");
+    if let Statement::Call { args, .. } = &mut p.functions[0].blocks[0].statements[0] {
+        args[0].ty = ty;
+    }
+    p.functions[1].locals[0].mutable = true;
+    assert!(graph(&p).is_err());
+    p.functions[1].locals = vec![
+        Local {
+            name: "a".into(),
+            ty: large.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "b".into(),
+            ty: large,
+            mutable: false,
+        },
+        Local {
+            name: "c".into(),
+            ty: Ty::Bool,
+            mutable: false,
+        },
+    ];
+    p.functions[1].params = vec![0, 1, 2];
+    assert!(
+        signature_words(&p.functions[1]).is_err(),
+        "33 flattened words"
+    );
+    p.functions[1].params.pop();
+    assert_eq!(signature_words(&p.functions[1]).unwrap(), 32);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_heterogeneous_record_value_calls_cross_register_stack_boundary() {
+    let source="
+        struct Reading { ready:bool, a:i8, b:u16, c:i32, d:u64, e:u8, payload:i16 }
+        fn main()->i16 ensures{result == -301} {
+           let mut r:Reading = new Reading { payload:-301, e:255, d:18446744073709551615, c:-99, b:500, a:-1, ready:true };
+           let copy:Reading=r;
+           r = new Reading { ready:false,a:0,b:0,c:0,d:0,e:0,payload:3 };
+           let bytes:[u8;2]=[7,8];
+           return read(copy,bytes,42);
+        }
+        #[total] fn read(r:Reading, bytes:[u8;2], marker:u16)->i16
+          requires {r.ready && r.d==18446744073709551615 && r.e==255 && bytes[1]==8 && marker==42}
+          ensures {result == r.payload}
+        {
+          let mut q:Reading = r;
+          q = new Reading { ready:false,a:0,b:0,c:0,d:0,e:0,payload:17 };
+          return r.payload;
+        }
+    ";
+    let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{e:?}"));
+    let program = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{e:?}"));
+    let report = rable_logic::verify(&program);
+    let admitted = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("main");
+    emit_elf(&admitted, &target).unwrap();
+    let expected = rable_semantics::execute(&program, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&target).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-301i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&target).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn exact_record_abi_word_limit_and_constructor_literal_projection() {
+    let source = "
+        struct Boxed { n:i32, ready:bool }
+        fn main()->i32 ensures {result==-12345} {
+          return new Boxed {ready:true,n:-12345}.n;
+        }
+    ";
+    let ast = rable_syntax::parse(source).unwrap();
+    let p = rable_mir::lower(&ast).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("literal");
+    emit_elf(&sealed, &file).unwrap();
+    assert_eq!(
+        rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 10000)
+            .unwrap()
+            .exit_arg,
+        (-12345i64) as u64
+    );
+    assert_eq!(
+        Command::new(&file).status().unwrap().code(),
+        Some((-12345i64) as u8 as i32)
+    );
+
+    let fields = (0..16)
+        .map(|i| format!("f{i}:u64"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let a = (0..16)
+        .map(|i| format!("f{i}:{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let b = (0..16)
+        .rev()
+        .map(|i| format!("f{i}:{}", if i == 15 { u64::MAX } else { 100 + i }))
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(
+        "
+        struct Wide {{{fields}}}
+        fn main()->u64 ensures{{result==18446744073709551615}} {{
+            let a:Wide=new Wide {{{a}}}; let b:Wide=new Wide {{{b}}};
+            return last(a,b);
+        }}
+        #[total] fn last(a:Wide,b:Wide)->u64
+            ensures{{result==old(b).f15}} {{return b.f15;}}
+    "
+    );
+    let ast = rable_syntax::parse(&source).unwrap();
+    let program = rable_mir::lower(&ast).unwrap();
+    let report = rable_logic::verify(&program);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let file = tmp.path().join("wide");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&program, "main", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
+}

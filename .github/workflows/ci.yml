@@ -42,3 +42,4 @@ jobs:
           bash formal/lean/check-widths.sh
           bash formal/lean/check-casts.sh
           bash formal/lean/check-linear-certs.sh
+          bash formal/lean/check-records.sh

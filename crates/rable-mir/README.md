@@ -69,7 +69,7 @@ allocates a second array nor needs backend pointer tracking. First-class refs,
 ref return/parameters, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Named/unsized types, structs/enums/generics and recursion are
+lowerer. Unsized types, enums, generics and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
@@ -78,8 +78,8 @@ Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
 Named helper calls may target functions declared anywhere in the same
 source program. Parameters must be immutable and passed by value, either
-scalar fixed-width integer/bool or one-dimensional arrays of those scalars (0 to 16
-elements inclusive). The signature is capped at 32 flattened ABI words
+scalar fixed-width integer/bool, nominal scalar records, or one-dimensional
+arrays of those scalars (0 to 16 elements inclusive). The signature is capped at 32 flattened ABI words
 (one word per scalar or array element). Results must be scalar. A called helper must explicitly declare `#[total]`; the verifier must
 actually prove termination and contracts before using those contracts.
 Function names occupy a separate namespace from locals. The call graph is a
@@ -112,3 +112,22 @@ In contracts and measures it stays a pure typed Cast node, whose explicit
 partiality requires representability in the destination interval. No
 noninteger conversion is admitted. Explicit casts are the only way to change
 integer widths; array indices still require i64 or u64.
+
+## Nominal scalar records
+
+Non-generic structs declare one to sixteen distinct scalar integer or bool
+fields, and at most 1024 record declarations per source program. Named
+layouts remain distinct even if their field names and types match.
+A constructor `new Name { field: value, ... }` must initialize each declared
+field exactly once. Field expressions get their declared type context;
+at runtime each is evaluated and materialized in source order. The typed
+record expression then arranges those independent values into declaration
+layout order. Projection `value.field` is read-only and carries the checked
+field index and exact type into MIR; contracts may project `old(param).field`.
+
+Record storage is by value, so a mutable whole-local replacement changes
+neither its previously copied locals nor helper parameters. No in-place
+field writes, record arrays, nested fields, record references, record
+returns, or whole-record equality are admitted. Helpers may receive
+immutable records, counted as one ABI word per field within the existing
+32-word limit. No implicit layout or type conversion exists.

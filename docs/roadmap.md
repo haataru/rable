@@ -7,8 +7,9 @@ Rable is an original Rust implementation inspired by the public architectural co
 - Six-crate compiler, contract parser, typed explicit-local CFG, exact checked arithmetic and fixed arrays.
 - SMT admission with genuine replay-refuted witnesses, inductive invariant and termination obligations, auditable SMT-LIB query logs, fail-closed unknown results.
 - Native Cranelift ELF, independent reference and decoded x86 models, concrete validation on real Linux.
-- Modular verified acyclic total calls, record-free immutable fixed array value arguments, verified collection examples.
+- Modular verified acyclic total calls, immutable fixed arrays and flat nominal record value arguments, checked integer conversions, verified collection examples.
 - Independent Lean 4 model and original theorem cross-checks (formal artifacts are separate from implementation proofs).
+- Explicit dependent Pi/Sigma/Nat/transport proof kernel and sequential named modules; independent linear arithmetic certificates on actual UNSAT scripts, with a stricter native build mode.
 
 ## Functional expansion (each stage needs documentation, negative tests, review, and passing CI)
 

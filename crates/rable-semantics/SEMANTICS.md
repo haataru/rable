@@ -21,7 +21,8 @@ captured immediately. There are no host pointers in this state.
   missing function names, unsupported signatures and assignment to callee
   parameters. The callee must be total, not `main`; arguments are immutable
   i8/i16/i32/i64/u8/u16/u32/u64/bool values or one-dimensional arrays of those scalars (at most
-  16 elements each), and results are scalar only. The internal ABI limits
+  16 elements each), or nominal scalar records (1–16 fields), and results
+  are scalar only. The internal ABI limits
   the combined argument width to 32 machine words and 512 logical parameters
   (an empty array contributes zero machine words). Evaluate arguments
   in caller order, copy their values into a fresh frame, and execute its
@@ -66,12 +67,21 @@ captured immediately. There are no host pointers in this state.
   direct accesses to their owner locations, so the interpreter needs no host
   pointers or reference values for them. Remaining reference MIR nodes are
   rejected, not represented by fabricated addresses.
+* Records contain 1–16 named scalar fields in declaration order. The concrete
+  value retains the exact nominal type (name, field names, field types);
+  independently annotated declarations must have one consistent layout for
+  each name. Imports validate names, field count and each exact value type,
+  and projections check both index and expected field type. Assignments
+  copy whole records, so replacing a mutable local cannot change a distinct
+  caller value or the old snapshot. No field mutation, record returns,
+  record arrays/nesting or whole-record equality are modeled.
 
 ## Linux observable and x86 subset
 
-Internal helpers pass fixed array elements as scalar ABI words, in source
-order, together with scalar parameters. Native lowering reconstructs local
-array slots from these copied words, not from shared pointers; model stack
+Internal helpers pass fixed array elements and flat record fields as scalar
+ABI words, in source parameter order and declared field order, together
+with scalar parameters. Native lowering reconstructs local aggregate slots
+from these copied words, not from shared pointers; model stack
 and register instructions therefore suffice to observe these ordinary calls
 and returns. The model does not certify the ABI transformation universally.
 

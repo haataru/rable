@@ -21,7 +21,7 @@ const MAX_ARRAY_ELEMENTS: usize = 16;
 const MAX_ABI_WORDS: usize = 32;
 
 /// Returns the admitted parameter type and its exact flattened ABI width.
-fn parameter_type(ty: &ast::Type) -> Option<(Ty, usize)> {
+fn parameter_type(ty: &ast::Type, records: &Records) -> Option<(Ty, usize)> {
     if let Some(t) = scalar(ty) {
         return Some((t, 1));
     }
@@ -29,6 +29,14 @@ fn parameter_type(ty: &ast::Type) -> Option<(Ty, usize)> {
         && *n <= MAX_ARRAY_ELEMENTS
     {
         return scalar(elem).map(|t| (Ty::Array(Box::new(t), *n), *n));
+    }
+    if let ast::Type::Named(name, args) = ty
+        && args.is_empty()
+    {
+        let t = records.get(name)?;
+        if let Ty::Record { fields, .. } = t {
+            return Some((t.clone(), fields.len()));
+        }
     }
     None
 }
@@ -94,11 +102,11 @@ impl Builder<'_> {
                         format!("callee parameter '{}' must be immutable", p.name),
                     ));
                 }
-                let (t, width) = parameter_type(&p.ty).ok_or_else(|| {
+                let (t, width) = parameter_type(&p.ty,self.records).ok_or_else(|| {
                     error(
                         span,
                         format!(
-                            "callee parameter '{}' must be scalar integer or bool, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
+                            "callee parameter '{}' must be scalar integer or bool, a nominal scalar record, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
                             p.name
                         ),
                     )
@@ -110,7 +118,7 @@ impl Builder<'_> {
             .collect::<R<Vec<_>>>()?;
         let mut values = Vec::with_capacity(args.len());
         // Exactly one materialization per argument before evaluating the
-        // next argument. Both scalars and arrays are value copies; no caller
+        // next argument. Scalars, records and arrays are value copies; no caller
         // state aliases the callee, even when dereferenced through a loan.
         for (arg, t) in args.iter().zip(params) {
             let v = self.expr(arg, Some(&t), mode)?;

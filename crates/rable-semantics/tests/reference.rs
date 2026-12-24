@@ -997,3 +997,320 @@ fn cast_integrates_with_array_index_and_checked_call_return() {
         Outcome::Returned(Value::I64(-128))
     );
 }
+
+fn reading_ty(name: &str) -> Ty {
+    Ty::Record {
+        name: name.into(),
+        fields: vec![
+            ("offset".into(), Ty::I8),
+            ("count".into(), Ty::U32),
+            ("valid".into(), Ty::Bool),
+        ],
+    }
+}
+fn reading_value(name: &str, count: u32, valid: bool) -> Value {
+    Value::Record {
+        name: name.into(),
+        fields: vec![Value::I8(-4), Value::U32(count), Value::Bool(valid)],
+    }
+}
+fn reading_field(ty: &Ty, base: E, i: usize) -> Expr {
+    let Ty::Record { fields, .. } = ty else {
+        unreachable!()
+    };
+    e(
+        fields[i].1.clone(),
+        E::Field(Box::new(e(ty.clone(), base)), i),
+    )
+}
+fn record_copy_fixture() -> Program {
+    let ty = reading_ty("Reading");
+    let mut helper = fun(reading_field(&ty, E::Local(2), 1));
+    helper.name = "update_copy".into();
+    helper.total = true;
+    helper.locals = vec![
+        Local {
+            name: "reading".into(),
+            ty: ty.clone(),
+            mutable: false,
+        },
+        Local {
+            name: "replacement".into(),
+            ty: Ty::U32,
+            mutable: false,
+        },
+        local("copy", ty.clone()),
+    ];
+    helper.params = vec![0, 1];
+    helper.requires = vec![reading_field(&ty, E::Local(0), 2)];
+    helper.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            e(Ty::U32, E::Result),
+            e(Ty::U32, E::Old(1)),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            reading_field(&ty, E::Local(0), 1),
+            reading_field(&ty, E::Old(0), 1),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            reading_field(&ty, E::Local(0), 0),
+            reading_field(&ty, E::Old(0), 0),
+        ),
+    ];
+    helper.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(2),
+            value: e(ty.clone(), E::Local(0)),
+        },
+        Statement::Assign {
+            place: Place::Local(2),
+            value: e(
+                ty.clone(),
+                E::Record(vec![
+                    reading_field(&ty, E::Local(2), 0),
+                    e(Ty::U32, E::Local(1)),
+                    b(false),
+                ]),
+            ),
+        },
+    ];
+    let mut caller = fun(op(
+        Ty::U32,
+        BinOp::Add,
+        e(Ty::U32, E::Local(1)),
+        reading_field(&ty, E::Local(0), 1),
+    ));
+    caller.locals = vec![local("r", ty.clone()), local("out", Ty::U32)];
+    caller.params = vec![0];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "update_copy".into(),
+        args: vec![e(ty, E::Local(0)), e(Ty::U32, E::Int(25))],
+    }];
+    Program {
+        functions: vec![helper, caller],
+    }
+}
+#[test]
+fn record_calls_copy_heterogeneous_values_and_preserve_old_snapshots() {
+    let p = record_copy_fixture();
+    assert_eq!(
+        execute(&p, "run", &[reading_value("Reading", 17, true)], 1000),
+        Outcome::Returned(Value::U32(42))
+    );
+    trapped(
+        execute(&p, "run", &[reading_value("Reading", 17, false)], 1000),
+        "call update_copy at block 0 statement 0: precondition false",
+    );
+    trapped(
+        execute(&p, "run", &[reading_value("Unrelated", 17, true)], 1000),
+        "record argument type mismatch",
+    );
+    let wrong = Value::Record {
+        name: "Reading".into(),
+        fields: vec![Value::I16(-4), Value::U32(17), Value::Bool(true)],
+    };
+    trapped(execute(&p, "run", &[wrong], 1000), "argument type mismatch");
+    let wrong = Value::Record {
+        name: "Reading".into(),
+        fields: vec![Value::I8(-4), Value::U32(17)],
+    };
+    trapped(
+        execute(&p, "run", &[wrong], 1000),
+        "record argument type mismatch",
+    );
+}
+#[test]
+fn malformed_record_projection_and_annotation_cannot_type_confuse() {
+    let ty = reading_ty("Reading");
+    let base = e(
+        ty.clone(),
+        E::Record(vec![e(Ty::I8, E::Int(-4)), e(Ty::U32, E::Int(17)), b(true)]),
+    );
+    let good = e(Ty::I8, E::Field(Box::new(base.clone()), 0));
+    assert_eq!(run(fun(good), &[], 100), Outcome::Returned(Value::I8(-4)));
+    for bad in [
+        e(Ty::I16, E::Field(Box::new(base.clone()), 0)),
+        e(
+            Ty::I8,
+            E::Field(
+                Box::new(e(
+                    ty.clone(),
+                    E::Record(vec![
+                        e(Ty::I16, E::Int(-4)),
+                        e(Ty::U32, E::Int(17)),
+                        b(true),
+                    ]),
+                )),
+                0,
+            ),
+        ),
+    ] {
+        trapped(run(fun(bad), &[], 100), "record field type mismatch");
+    }
+    trapped(
+        run(
+            fun(e(Ty::I8, E::Field(Box::new(base.clone()), 3))),
+            &[],
+            100,
+        ),
+        "record field index out of range",
+    );
+    trapped(
+        run(
+            fun(e(
+                Ty::Bool,
+                E::Binary(BinOp::Eq, Box::new(base.clone()), Box::new(base)),
+            )),
+            &[],
+            100,
+        ),
+        "equality type mismatch",
+    );
+    let mut bad = record_copy_fixture();
+    bad.functions[1].locals[0].ty = reading_ty("Unrelated");
+    // update typed argument annotation consistently with caller but not callee
+    if let Statement::Call { args, .. } = &mut bad.functions[1].blocks[0].statements[0] {
+        args[0].ty = reading_ty("Unrelated");
+    }
+    trapped(
+        execute(&bad, "run", &[reading_value("Unrelated", 17, true)], 1000),
+        "call argument type mismatch",
+    );
+}
+
+#[test]
+fn malformed_record_layouts_and_record_result_abi_fail_closed() {
+    let good = reading_ty("Reading");
+    let bad_types = [
+        Ty::Record {
+            name: "Empty".into(),
+            fields: vec![],
+        },
+        Ty::Record {
+            name: "Dup".into(),
+            fields: vec![("same".into(), Ty::I8), ("same".into(), Ty::U8)],
+        },
+        Ty::Record {
+            name: "Nested".into(),
+            fields: vec![("nested".into(), good.clone())],
+        },
+        Ty::Record {
+            name: "ArrayField".into(),
+            fields: vec![("array".into(), Ty::Array(Box::new(Ty::I8), 1))],
+        },
+        Ty::Record {
+            name: "Long".into(),
+            fields: (0..17).map(|i| (format!("field{i}"), Ty::U8)).collect(),
+        },
+    ];
+    for ty in bad_types {
+        let mut f = fun(int(0));
+        f.locals = vec![local("invalid", ty)];
+        trapped(run(f, &[], 100), "invalid record layout");
+    }
+    let mut f = fun(int(0));
+    f.locals = vec![local("bad", Ty::Array(Box::new(good.clone()), 1))];
+    trapped(run(f, &[], 100), "arrays of records unsupported");
+    let mut f = fun(int(0));
+    f.locals = vec![
+        local("first", good.clone()),
+        local(
+            "second",
+            Ty::Record {
+                name: "Reading".into(),
+                fields: vec![("offset".into(), Ty::U8)],
+            },
+        ),
+    ];
+    trapped(run(f, &[], 100), "inconsistent nominal record layout");
+    let record = e(
+        good,
+        E::Record(vec![e(Ty::I8, E::Int(-4)), e(Ty::U32, E::Int(17)), b(true)]),
+    );
+    trapped(run(fun(record), &[], 100), "record return unsupported");
+}
+#[test]
+fn mixed_record_abi_word_limit_matches_source_field_count() {
+    let ty = Ty::Record {
+        name: "Large".into(),
+        fields: (0..16).map(|i| (format!("f{i}"), Ty::U8)).collect(),
+    };
+    let fixture = |extra: bool| {
+        let mut helper = fun(int(42));
+        helper.total = true;
+        helper.name = "large".into();
+        helper.locals = vec![
+            Local {
+                name: "a".into(),
+                ty: ty.clone(),
+                mutable: false,
+            },
+            Local {
+                name: "b".into(),
+                ty: ty.clone(),
+                mutable: false,
+            },
+        ];
+        helper.params = vec![0, 1];
+        let constructor = || {
+            e(
+                ty.clone(),
+                E::Record((0..16).map(|i| e(Ty::U8, E::Int(i))).collect()),
+            )
+        };
+        let mut args = vec![constructor(), constructor()];
+        if extra {
+            helper.locals.push(Local {
+                name: "overflow".into(),
+                ty: Ty::Bool,
+                mutable: false,
+            });
+            helper.params.push(2);
+            args.push(b(true));
+        }
+        let mut caller = fun(loc(0));
+        caller.locals.push(local("result", Ty::I64));
+        caller.blocks[0].statements = vec![Statement::Call {
+            dest: 0,
+            function: "large".into(),
+            args,
+        }];
+        Program {
+            functions: vec![helper, caller],
+        }
+    };
+    assert_eq!(
+        execute(&fixture(false), "run", &[], 1000),
+        Outcome::Returned(Value::I64(42))
+    );
+    trapped(
+        execute(&fixture(true), "run", &[], 1000),
+        "call ABI word limit exceeded",
+    );
+}
+
+#[test]
+fn literal_annotation_cannot_redefine_an_existing_nominal_record() {
+    let ty = reading_ty("Reading");
+    let fake = Ty::Record {
+        name: "Reading".into(),
+        fields: vec![("offset".into(), Ty::I16)],
+    };
+    let expr = e(
+        Ty::I16,
+        E::Field(
+            Box::new(e(fake, E::Record(vec![e(Ty::I16, E::Int(123))]))),
+            0,
+        ),
+    );
+    let mut f = fun(expr);
+    f.locals.push(local("declared", ty));
+    trapped(run(f, &[], 100), "inconsistent nominal record layout");
+}

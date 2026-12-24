@@ -55,7 +55,10 @@ impl Builder<'_> {
                     }
                     return self.declare_loan(name, *exclusive, expr, t.as_ref(), s.span);
                 }
-                let t = t.as_ref().map(|t| ty(t, s.span)).transpose()?;
+                let t = t
+                    .as_ref()
+                    .map(|t| ty(t, s.span, self.records))
+                    .transpose()?;
                 let v = self.expr(value, t.as_ref(), Mode::Runtime)?;
                 let id = self.declare(name, v.ty.clone(), *mutable, s.span)?;
                 self.emit(Statement::Assign {
@@ -95,6 +98,12 @@ impl Builder<'_> {
                         },
                         value: v,
                     });
+                }
+                A::Field(..) => {
+                    return Err(error(
+                        target.span,
+                        "in-place field assignment is not supported; replace the whole mutable record",
+                    ));
                 }
                 _ => {
                     return Err(error(

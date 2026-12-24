@@ -69,6 +69,11 @@ pub enum ExprKind {
         target: Type,
         operand: Box<Expr>,
     },
+    Record {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    Field(Box<Expr>, String),
     Borrow {
         mutable: bool,
         expr: Box<Expr>,

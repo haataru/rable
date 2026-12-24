@@ -11,6 +11,7 @@ pub(super) enum Repr {
     Atom(String),
     Unit,
     Array(Vec<Term>),
+    Record(Vec<Term>),
 }
 #[derive(Clone, Debug)]
 pub(super) struct Term {
@@ -42,6 +43,13 @@ impl Term {
             Ok(a)
         } else {
             Err("expected fixed-size array".into())
+        }
+    }
+    pub fn record(&self) -> Res<&[Term]> {
+        if let Repr::Record(values) = &self.repr {
+            Ok(values)
+        } else {
+            Err("expected record value".into())
         }
     }
     fn checked(self, ty: &Ty) -> Res<Self> {
@@ -142,6 +150,16 @@ pub(super) fn default_term(ty: &Ty) -> Res<Term> {
         t if integer(t) => Ok(Term::a(t.clone(), "0")),
         Ty::Bool => Ok(Term::a(Ty::Bool, "false")),
         Ty::Unit => Ok(Term::unit()),
+        Ty::Record { .. } => Ok(Term {
+            ty: ty.clone(),
+            repr: Repr::Record(
+                crate::calls::record_fields(ty)
+                    .ok_or("invalid record layout")?
+                    .iter()
+                    .map(|(_, t)| default_term(t))
+                    .collect::<Res<_>>()?,
+            ),
+        }),
         Ty::Array(t, n) if *n <= MAX_CELLS => Ok(Term {
             ty: ty.clone(),
             repr: Repr::Array(vec![default_term(t)?; *n]),
@@ -225,6 +243,38 @@ impl Eval<'_> {
                     ty: e.ty.clone(),
                     repr: Repr::Array(values),
                 }
+            }
+            E::Record(xs) => {
+                let fields = crate::calls::record_fields(&e.ty)
+                    .ok_or("invalid record constructor layout")?;
+                if fields.len() != xs.len() {
+                    return Err("record constructor shape mismatch".into());
+                }
+                let mut values = Vec::with_capacity(xs.len());
+                for (x, (_, t)) in xs.iter().zip(fields) {
+                    values.push(sub(x, g)?.checked(t)?);
+                }
+                Term {
+                    ty: e.ty.clone(),
+                    repr: Repr::Record(values),
+                }
+            }
+            E::Field(base, index) => {
+                let a = sub(base, g)?;
+                let fields =
+                    crate::calls::record_fields(&a.ty).ok_or("invalid record projection layout")?;
+                let values = a.record()?;
+                if values.len() != fields.len() {
+                    return Err("record value shape mismatch".into());
+                }
+                let (_, ty) = fields
+                    .get(*index)
+                    .ok_or("record field index out of range")?;
+                let v = values
+                    .get(*index)
+                    .ok_or("record field index out of range")?
+                    .clone();
+                v.checked(ty)?
             }
             E::Len(a) => {
                 let a = sub(a, g)?;

@@ -8,7 +8,9 @@ use rable_syntax as ast;
 mod calls;
 mod expr;
 mod loans;
+mod records;
 use loans::Binding;
+use records::Records;
 mod stmt;
 
 type R<T> = Result<T, Diagnostic>;
@@ -30,12 +32,13 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
         }
     }
     let mut names = BTreeSet::new();
-    for item in &program.structs {
-        errors.push(error(
-            item.span,
-            "struct layout is not supported by this MIR",
-        ));
-    }
+    let records = match records::collect(&program.structs, &declarations) {
+        Ok(records) => records,
+        Err(ds) => {
+            errors.extend(ds);
+            return Err(errors);
+        }
+    };
     for item in &program.enums {
         errors.push(error(item.span, "enum layout is not supported by this MIR"));
     }
@@ -43,7 +46,7 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
         if !names.insert(&f.name) {
             continue;
         }
-        match Builder::function(f, &declarations) {
+        match Builder::function(f, &declarations, &records) {
             Ok(f) => functions.push(f),
             Err(e) => errors.push(e),
         }
@@ -56,7 +59,7 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     }
 }
 
-fn ty(t: &ast::Type, span: Span) -> R<Ty> {
+fn ty(t: &ast::Type, span: Span, records: &Records) -> R<Ty> {
     Ok(match t {
         ast::Type::I8 => Ty::I8,
         ast::Type::I16 => Ty::I16,
@@ -75,7 +78,11 @@ fn ty(t: &ast::Type, span: Span) -> R<Ty> {
                     "array length exceeds the representable index range",
                 ));
             }
-            Ty::Array(Box::new(ty(elem, span)?), *n)
+            let elem = ty(elem, span, records)?;
+            if matches!(elem, Ty::Record { .. }) {
+                return Err(error(span, "arrays of records are not supported"));
+            }
+            Ty::Array(Box::new(elem), *n)
         }
         ast::Type::Ref { .. } | ast::Type::Slice(_) => {
             return Err(error(
@@ -83,11 +90,14 @@ fn ty(t: &ast::Type, span: Span) -> R<Ty> {
                 "references and unsized slices are not supported by this MIR; use a fixed-size array by value",
             ));
         }
-        ast::Type::Named(..) => {
-            return Err(error(
-                span,
-                "named and generic types are not supported by this MIR",
-            ));
+        ast::Type::Named(name, args) => {
+            if !args.is_empty() {
+                return Err(error(span, "generic types are not supported by this MIR"));
+            }
+            records
+                .get(name)
+                .cloned()
+                .ok_or_else(|| error(span, format!("unknown record type '{name}'")))?
         }
     })
 }
@@ -160,6 +170,7 @@ enum Mode {
 }
 struct Builder<'a> {
     declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
+    records: &'a Records,
     f: Function,
     scopes: Vec<BTreeMap<String, Binding>>,
     current: Option<BlockId>,
@@ -170,6 +181,7 @@ impl<'a> Builder<'a> {
     fn function(
         src: &ast::Function,
         declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
+        records: &'a Records,
     ) -> R<Function> {
         if !src.generics.is_empty() {
             return Err(error(
@@ -183,13 +195,18 @@ impl<'a> Builder<'a> {
                 "function-level decreases is not supported; recursive calls are not supported",
             ));
         }
+        let ret = ty(&src.ret, src.span, records)?;
+        if matches!(ret, Ty::Record { .. }) {
+            return Err(error(src.span, "record return types are not supported"));
+        }
         let mut b = Self {
             declarations,
+            records,
             f: Function {
                 name: src.name.clone(),
                 locals: vec![],
                 params: vec![],
-                ret: ty(&src.ret, src.span)?,
+                ret,
                 entry: 0,
                 blocks: vec![empty()],
                 requires: vec![],
@@ -202,7 +219,11 @@ impl<'a> Builder<'a> {
             next_check: 0,
         };
         for p in &src.params {
-            let id = b.declare(&p.name, ty(&p.ty, p.span)?, p.mutable, p.span)?;
+            let t = ty(&p.ty, p.span, records)?;
+            if p.mutable && matches!(t, Ty::Record { .. }) {
+                return Err(error(p.span, "record parameters must be immutable"));
+            }
+            let id = b.declare(&p.name, t, p.mutable, p.span)?;
             b.f.params.push(id);
         }
         b.f.requires = b.formulas(&src.requires, Mode::Requires)?;

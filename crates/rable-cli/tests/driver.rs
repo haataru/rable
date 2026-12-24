@@ -810,3 +810,87 @@ fn build_linear_never_falls_back_to_ordinary_verification() {
         assert!(!output.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn nominal_record_examples_cross_native_abi_and_match_model() {
+    for (name, expected, bits) in [
+        ("point", 12, "0x000000000000000c"),
+        ("heterogeneous", 239, "0xffffffffffffffef"),
+        ("linear_record", 42, "0x000000000000002a"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("records/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn bad_record_contract_and_invalid_shapes_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("records/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if name == "bad_field_contract" {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        if name == "bad_field_contract" {
+            for (field, val) in [("p.x", "2"), ("p.y", "3"), ("p.active", "true")] {
+                assert!(
+                    json.contains(&format!("{{\"name\":\"{field}\",\"value\":\"{val}\"}}")),
+                    "{json}"
+                );
+            }
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid record program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linear_certificate_build_supports_compatible_record_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("record");
+    let o = rable()
+        .arg("build-linear")
+        .arg(example("records/linear_record.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
+    assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
+}

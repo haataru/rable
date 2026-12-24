@@ -16,6 +16,7 @@ const MAX_FRAME: usize = 256 * 1024;
 enum Location {
     Scalar(Variable),
     Array(StackSlot, usize),
+    Record(StackSlot, usize),
 }
 
 /// Native integer registers always carry 64 bits; booleans are canonical 0/1.
@@ -64,6 +65,22 @@ pub(super) fn function(
                     *n,
                 )
             }
+            Ty::Record { .. } => {
+                let n = super::record_fields(&l.ty)?.len();
+                let size = n * 8;
+                frame = frame
+                    .checked_add(size)
+                    .filter(|n| *n <= MAX_FRAME)
+                    .ok_or("native aggregates exceed frame budget (256 KiB)")?;
+                Location::Record(
+                    b.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        size as u32,
+                        3,
+                    )),
+                    n,
+                )
+            }
             _ => return Err(format!("unsupported native local type: {:?}", l.ty)),
         };
         locs.push(loc);
@@ -94,11 +111,11 @@ pub(super) fn function(
             Some(Location::Scalar(var)) => {
                 b.def_var(*var, words.next().ok_or("missing native scalar parameter")?);
             }
-            Some(Location::Array(slot, len)) => {
+            Some(Location::Array(slot, len) | Location::Record(slot, len)) => {
                 // All slots are freshly allocated in this callee. Even a
                 // zero-length array is initialized as a value, with no words.
                 for i in 0..*len {
-                    let v = words.next().ok_or("missing native array element")?;
+                    let v = words.next().ok_or("missing native aggregate element")?;
                     b.ins().stack_store(v, *slot, (8 * i) as i32);
                 }
             }
@@ -151,10 +168,10 @@ pub(super) fn function(
                     for e in args {
                         let count = super::argument_words(&e.ty)?;
                         match &e.ty {
-                            Ty::Array(..) => {
+                            Ty::Array(..) | Ty::Record { .. } => {
                                 let cells = s.aggregate(e)?;
                                 if cells.len() != count {
-                                    return Err("native array argument shape mismatch".into());
+                                    return Err("native aggregate argument shape mismatch".into());
                                 }
                                 values.extend(cells);
                             }
@@ -342,7 +359,7 @@ impl State<'_, '_> {
                         let v = self.value(value)?;
                         self.b.def_var(var, v);
                     }
-                    Location::Array(slot, _) => {
+                    Location::Array(slot, _) | Location::Record(slot, _) => {
                         let items = self.aggregate(value)?;
                         for (i, v) in items.into_iter().enumerate() {
                             self.b.ins().stack_store(v, slot, (i * 8) as i32);
@@ -393,26 +410,50 @@ impl State<'_, '_> {
     }
 
     fn aggregate(&mut self, e: &Expr) -> R<Vec<Value>> {
-        let Ty::Array(elem, n) = &e.ty else {
-            return Err("expected fixed array".into());
-        };
-        if !scalar(elem) || *n > MAX_FRAME / 8 {
-            return Err("unsupported native array".into());
-        }
-        match &e.kind {
-            ExprKind::Array(xs) if xs.len() == *n && xs.iter().all(|x| &x.ty == elem.as_ref()) => {
+        // MIR record elements are already laid out in declaration order;
+        // source evaluation ordering is established by scalar temporaries
+        // emitted during lowering. Whole local copies load every word first.
+        use ExprKind as E;
+        match (&e.ty, &e.kind) {
+            (Ty::Array(elem, n), E::Array(xs))
+                if scalar(elem)
+                    && *n <= MAX_FRAME / 8
+                    && xs.len() == *n
+                    && xs.iter().all(|x| &x.ty == elem.as_ref()) =>
+            {
                 xs.iter().map(|x| self.value(x)).collect()
             }
-            ExprKind::Local(id) if self.ty(*id)? == &e.ty => {
+            (Ty::Record { .. }, E::Record(xs)) => {
+                let fields = super::record_fields(&e.ty)?;
+                if xs.len() != fields.len() || !xs.iter().zip(fields).all(|(x, (_, t))| x.ty == *t)
+                {
+                    return Err("native record literal does not match declared field layout".into());
+                }
+                xs.iter().map(|x| self.value(x)).collect()
+            }
+            (Ty::Record { .. } | Ty::Array(..), E::Local(id)) if self.ty(*id)? == &e.ty => {
                 self.read(*id)?;
-                let Location::Array(slot, _) = self.loc(*id)? else {
-                    return Err("expected array storage".into());
+                let (slot, n) = match (self.loc(*id)?, &e.ty) {
+                    (Location::Array(slot, n), Ty::Array(elem, len))
+                        if scalar(elem) && n == *len =>
+                    {
+                        (slot, n)
+                    }
+                    (Location::Record(slot, n), Ty::Record { .. })
+                        if n == super::record_fields(&e.ty)?.len() =>
+                    {
+                        (slot, n)
+                    }
+                    _ => return Err("native aggregate storage does not match type".into()),
                 };
-                Ok((0..*n)
+                Ok((0..n)
                     .map(|i| self.b.ins().stack_load(I64, slot, (8 * i) as i32))
                     .collect())
             }
-            _ => Err("native array value requires a fixed scalar array literal or local".into()),
+            _ => Err(
+                "native aggregate value requires a fixed scalar array/record literal or local"
+                    .into(),
+            ),
         }
     }
 
@@ -486,6 +527,31 @@ impl State<'_, '_> {
                 Ok(self.b.ins().ineg(a))
             }
             E::Binary(op, x, y) => self.binary(e, *op, x, y),
+            E::Field(base, index) => {
+                let fields = super::record_fields(&base.ty)?;
+                if fields.get(*index).is_none_or(|(_, t)| *t != e.ty) {
+                    return Err("native record field index/type mismatch".into());
+                }
+                if let E::Local(local) = base.kind {
+                    if self.ty(local)? != &base.ty {
+                        return Err("native record field base type mismatch".into());
+                    }
+                    self.read(local)?;
+                    let Location::Record(slot, n) = self.loc(local)? else {
+                        return Err("native field base is not record storage".into());
+                    };
+                    if n != fields.len() {
+                        return Err("native record field storage mismatch".into());
+                    }
+                    Ok(self.b.ins().stack_load(I64, slot, (*index * 8) as i32))
+                } else {
+                    let values = self.aggregate(base)?;
+                    values
+                        .get(*index)
+                        .copied()
+                        .ok_or("native record field missing".into())
+                }
+            }
             E::Index(base, i) => {
                 let Ty::Array(inner, n) = &base.ty else {
                     return Err("indexing non-array".into());
