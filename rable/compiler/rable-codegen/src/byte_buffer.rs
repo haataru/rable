@@ -28,6 +28,13 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
+    if f.blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|op| matches!(op, Op::IntoText { .. } | Op::IntoBytes { .. }))
+    {
+        return Err("unsupported staged text retag".into());
+    }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
     byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
@@ -97,6 +104,9 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::ReserveTo { .. } => &[NEW, GROW, CAP][..],
                 Op::Push { .. } => &[PUSH],
                 Op::Len { .. } => &[LEN],
+                Op::IntoText { .. } | Op::IntoBytes { .. } => {
+                    unreachable!("staged text retags rejected before emission")
+                }
                 Op::Utf8Valid { .. } => &[UTF8],
                 Op::At { .. } => &[READ],
                 Op::Drop { .. } => &[RELEASE],
@@ -321,6 +331,9 @@ impl Lower<'_, '_> {
                         s.put(dest, len);
                     },
                 );
+            }
+            Op::IntoText { .. } | Op::IntoBytes { .. } => {
+                unreachable!("staged text retags rejected before emission")
             }
             Op::Utf8Valid { owner, dest } => {
                 let token = self.get(owner);

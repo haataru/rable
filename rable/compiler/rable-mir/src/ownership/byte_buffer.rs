@@ -6,13 +6,19 @@
 use super::cfg::{Event, FlowState, Issue as OwnershipIssue, Location};
 use super::{Access, Frame, OwnedPlace};
 use crate::{BlockId, Local, LocalId, Ty};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod source;
 pub use source::{lower_source, lower_source_multi};
 
 /// Maximum number of distinct declared physical owner locals in the staged profile.
 pub const MAX_OWNERS: usize = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerKind {
+    Bytes,
+    Text,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalType {
@@ -78,6 +84,15 @@ pub enum Op {
         owner: LocalId,
         dest: LocalId,
     },
+    /// Retag a byte owner as text; the proof must establish valid UTF-8 of
+    /// exactly the initialized prefix. Does not change the physical local.
+    IntoText {
+        owner: LocalId,
+    },
+    /// Consume the text view and return the same byte owner.
+    IntoBytes {
+        owner: LocalId,
+    },
     /// Requires a separate proof of index < initialized length.
     At {
         owner: LocalId,
@@ -122,6 +137,8 @@ pub struct BufferFunction {
 pub enum Issue {
     Ownership(OwnershipIssue),
     OwnerCount,
+    WrongOwnerKind,
+    DifferentOwnerKinds,
     InvalidLocal,
     OwnerOperand,
     WrongType,
@@ -208,7 +225,10 @@ impl BufferFunction {
                 self.expect_operand(byte, LocalType::U8)?;
                 self.expect_local(success, LocalType::Bool)
             }
-            Op::Empty { owner } | Op::Drop { owner } => self.expect_local(owner, LocalType::Owner),
+            Op::Empty { owner }
+            | Op::Drop { owner }
+            | Op::IntoText { owner }
+            | Op::IntoBytes { owner } => self.expect_local(owner, LocalType::Owner),
             Op::ReserveTo {
                 owner,
                 capacity,
@@ -272,6 +292,7 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
 #[derive(Clone)]
 struct Flow<'a> {
     owner: FlowState<'a>,
+    kinds: BTreeMap<LocalId, OwnerKind>,
     scalars: BTreeSet<LocalId>,
 }
 
@@ -290,6 +311,13 @@ impl Flow<'_> {
             place: OwnedPlace::local(local),
             mode,
         })?;
+        Ok(())
+    }
+
+    fn require_kind(&self, local: LocalId, kind: OwnerKind) -> Result<()> {
+        if self.kinds.get(&local) != Some(&kind) {
+            return Err(Issue::WrongOwnerKind);
+        }
         Ok(())
     }
 
@@ -319,6 +347,7 @@ impl Flow<'_> {
                 self.owner.step(&Event::Open(owner))?;
                 self.owner
                     .step(&Event::Initialize(OwnedPlace::local(owner)))?;
+                self.kinds.insert(owner, OwnerKind::Bytes);
             }
             Op::ReserveTo {
                 owner,
@@ -327,6 +356,7 @@ impl Flow<'_> {
             } => {
                 self.read(capacity)?;
                 self.access(owner, Access::Exclusive)?;
+                self.require_kind(owner, OwnerKind::Bytes)?;
                 self.scalars.insert(success);
             }
             Op::Push {
@@ -336,6 +366,7 @@ impl Flow<'_> {
             } => {
                 self.read(byte)?;
                 self.access(owner, Access::Exclusive)?;
+                self.require_kind(owner, OwnerKind::Bytes)?;
                 self.scalars.insert(success);
             }
             Op::Len { owner, dest } => {
@@ -344,7 +375,18 @@ impl Flow<'_> {
             }
             Op::Utf8Valid { owner, dest } => {
                 self.access(owner, Access::Shared)?;
+                self.require_kind(owner, OwnerKind::Bytes)?;
                 self.scalars.insert(dest);
+            }
+            Op::IntoText { owner } => {
+                self.access(owner, Access::Exclusive)?;
+                self.require_kind(owner, OwnerKind::Bytes)?;
+                self.kinds.insert(owner, OwnerKind::Text);
+            }
+            Op::IntoBytes { owner } => {
+                self.access(owner, Access::Exclusive)?;
+                self.require_kind(owner, OwnerKind::Text)?;
+                self.kinds.insert(owner, OwnerKind::Bytes);
             }
             Op::At { owner, index, dest } => {
                 self.read(index)?;
@@ -354,6 +396,7 @@ impl Flow<'_> {
             Op::Drop { owner } => {
                 self.owner.step(&Event::Drop(OwnedPlace::local(owner)))?;
                 self.owner.step(&Event::Close(owner))?;
+                self.kinds.remove(&owner);
             }
         }
         Ok(())
@@ -361,6 +404,9 @@ impl Flow<'_> {
 
     fn propagate(&mut self, edge: &Self) -> Result<bool> {
         let owner_changed = self.owner.propagate(&edge.owner)?;
+        if self.kinds != edge.kinds {
+            return Err(Issue::DifferentOwnerKinds);
+        }
         let before = self.scalars.len();
         self.scalars.retain(|id| edge.scalars.contains(id));
         Ok(owner_changed || before != self.scalars.len())
@@ -488,6 +534,7 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
     let mut incoming = vec![None; n];
     incoming[function.entry] = Some(Flow {
         owner: FlowState::empty(&frame),
+        kinds: BTreeMap::new(),
         scalars: params,
     });
     let mut queue = VecDeque::from([function.entry]);

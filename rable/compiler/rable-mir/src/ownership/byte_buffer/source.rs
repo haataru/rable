@@ -1,5 +1,7 @@
 //! Strict source boundary for the first closed byte-buffer program.
-use super::{Block, BufferFunction, Exit, LocalType, MAX_OWNERS, Op, Operand, check, check_multi};
+use super::{
+    Block, BufferFunction, Exit, LocalType, MAX_OWNERS, Op, Operand, OwnerKind, check, check_multi,
+};
 use crate::ownership::cfg::Location;
 use crate::{BlockId, LocalId};
 use rable_syntax::{self as ast, BinOp, Diagnostic, Expr, ExprKind, Span, Stmt, StmtKind, Type};
@@ -28,9 +30,10 @@ fn local_type(ty: &Type, span: Span) -> Result<LocalType> {
         Type::U64 => Ok(LocalType::U64),
         Type::Bool => Ok(LocalType::Bool),
         Type::Named(name, args) if name == "Vec" && args == &[Type::U8] => Ok(LocalType::Owner),
+        Type::Named(name, args) if name == "String" && args.is_empty() => Ok(LocalType::Owner),
         _ => Err(error(
             span,
-            "byte-buffer profile supports only Vec<u8>, u8, u64 and bool locals",
+            "byte-buffer profile supports only Vec<u8>, String, u8, u64 and bool locals",
         )),
     }
 }
@@ -79,6 +82,7 @@ struct Binding {
     ty: LocalType,
     mutable: bool,
     availability: Availability,
+    kind: Option<OwnerKind>,
 }
 
 #[derive(Clone, Default)]
@@ -140,10 +144,18 @@ impl Builder {
         }
     }
 
-    fn consume_name(&mut self, expr: &Expr, state: Availability) -> Result<Binding> {
+    fn consume_name(
+        &mut self,
+        expr: &Expr,
+        state: Availability,
+        kind: OwnerKind,
+    ) -> Result<Binding> {
         let binding = self.direct(expr)?;
-        if binding.ty != LocalType::Owner {
-            return Err(error(expr.span, "expected Vec<u8> owner"));
+        if binding.kind != Some(kind) {
+            return Err(error(
+                expr.span,
+                "owner type mismatch (Vec<u8> versus String)",
+            ));
         }
         let ExprKind::Var(name) = &expr.kind else {
             unreachable!("direct binding")
@@ -218,7 +230,7 @@ impl Builder {
         Ok(binding.id)
     }
 
-    fn owner(&self, expr: &Expr, mode: Option<bool>) -> Result<LocalId> {
+    fn owner(&self, expr: &Expr, mode: Option<bool>, kind: OwnerKind) -> Result<LocalId> {
         let target = match mode {
             None => expr,
             Some(expected) => {
@@ -236,8 +248,11 @@ impl Builder {
             }
         };
         let binding = self.direct(target)?;
-        if binding.ty != LocalType::Owner {
-            return Err(error(target.span, "expected Vec<u8> owner"));
+        if binding.kind != Some(kind) {
+            return Err(error(
+                target.span,
+                "owner type mismatch (Vec<u8> versus String)",
+            ));
         }
         if mode == Some(true) && !binding.mutable {
             return Err(error(target.span, "owner is immutable"));
@@ -307,25 +322,34 @@ impl Builder {
                     success: dest.id,
                 },
                 ("vec_try_reserve", [owner, capacity], LocalType::Bool) => Op::ReserveTo {
-                    owner: self.owner(owner, Some(true))?,
+                    owner: self.owner(owner, Some(true), OwnerKind::Bytes)?,
                     capacity: self.scalar(capacity, LocalType::U64)?,
                     success: dest.id,
                 },
                 ("vec_try_push", [owner, byte], LocalType::Bool) => Op::Push {
-                    owner: self.owner(owner, Some(true))?,
+                    owner: self.owner(owner, Some(true), OwnerKind::Bytes)?,
                     byte: self.scalar(byte, LocalType::U8)?,
                     success: dest.id,
                 },
                 ("vec_len", [owner], LocalType::U64) => Op::Len {
-                    owner: self.owner(owner, Some(false))?,
+                    owner: self.owner(owner, Some(false), OwnerKind::Bytes)?,
                     dest: dest.id,
                 },
                 ("vec_utf8_valid", [owner], LocalType::Bool) => Op::Utf8Valid {
-                    owner: self.owner(owner, Some(false))?,
+                    owner: self.owner(owner, Some(false), OwnerKind::Bytes)?,
+                    dest: dest.id,
+                },
+                ("string_byte_len", [owner], LocalType::U64) => Op::Len {
+                    owner: self.owner(owner, Some(false), OwnerKind::Text)?,
+                    dest: dest.id,
+                },
+                ("string_byte_at", [owner, index], LocalType::U8) => Op::At {
+                    owner: self.owner(owner, Some(false), OwnerKind::Text)?,
+                    index: self.scalar(index, LocalType::U64)?,
                     dest: dest.id,
                 },
                 ("vec_at", [owner, index], LocalType::U8) => Op::At {
-                    owner: self.owner(owner, Some(false))?,
+                    owner: self.owner(owner, Some(false), OwnerKind::Bytes)?,
                     index: self.scalar(index, LocalType::U64)?,
                     dest: dest.id,
                 },
@@ -395,6 +419,7 @@ impl Builder {
                 ty: LocalType::U64,
                 mutable: false,
                 availability: Availability::Available,
+                kind: None,
             },
         )]));
         self.loop_depth += 1;
@@ -470,16 +495,24 @@ impl Builder {
                 {
                     return Err(error(stmt.span, format!("duplicate local '{name}'")));
                 }
-                let ty = local_type(
-                    ty.as_ref()
-                        .ok_or_else(|| error(stmt.span, "explicit local type required"))?,
-                    stmt.span,
-                )?;
+                let source_ty = ty
+                    .as_ref()
+                    .ok_or_else(|| error(stmt.span, "explicit local type required"))?;
+                let ty = local_type(source_ty, stmt.span)?;
+                let kind = if ty == LocalType::Owner {
+                    Some(match source_ty {
+                        Type::Named(name, _) if name == "String" => OwnerKind::Text,
+                        _ => OwnerKind::Bytes,
+                    })
+                } else {
+                    None
+                };
                 let mut dest = Binding {
                     id: self.locals.len(),
                     ty,
                     mutable: *mutable,
                     availability: Availability::Available,
+                    kind,
                 };
                 if ty == LocalType::Owner {
                     if self.loop_depth != 0 {
@@ -492,14 +525,43 @@ impl Builder {
                         // This admission profile has one physical owner slot.
                         // A source move changes the only usable lexical name,
                         // not the allocation identity or the native slot.
-                        dest.id = self.consume_name(value, Availability::Moved)?.id;
+                        dest.id = self
+                            .consume_name(value, Availability::Moved, kind.expect("owner kind"))?
+                            .id;
                         self.scopes
                             .last_mut()
                             .expect("lexical scope")
                             .insert(name.clone(), dest);
                         return Ok(());
                     }
-                    if !mutable
+                    if let ExprKind::Call(call, args) = &value.kind {
+                        let conversion = match (call.as_str(), args.as_slice(), kind) {
+                            ("string_from_verified_utf8", [source], Some(OwnerKind::Text)) => {
+                                Some((source, OwnerKind::Bytes))
+                            }
+                            ("string_into_bytes", [source], Some(OwnerKind::Bytes)) => {
+                                Some((source, OwnerKind::Text))
+                            }
+                            _ => None,
+                        };
+                        if let Some((source, from)) = conversion {
+                            dest.id = self.consume_name(source, Availability::Moved, from)?.id;
+                            self.emit(
+                                match from {
+                                    OwnerKind::Bytes => Op::IntoText { owner: dest.id },
+                                    OwnerKind::Text => Op::IntoBytes { owner: dest.id },
+                                },
+                                stmt.span,
+                            );
+                            self.scopes
+                                .last_mut()
+                                .expect("lexical scope")
+                                .insert(name.clone(), dest);
+                            return Ok(());
+                        }
+                    }
+                    if kind != Some(OwnerKind::Bytes)
+                        || !mutable
                         || !matches!(&value.kind, ExprKind::GenericCall { name, type_args, args }
                             if name == "vec_empty" && type_args == &[Type::U8] && args.is_empty())
                     {
@@ -545,16 +607,23 @@ impl Builder {
                 let ExprKind::Call(name, args) = &expr.kind else {
                     return Err(error(
                         expr.span,
-                        "only vec_drop(owner) is supported as an expression statement",
+                        "only vec_drop(owner) or string_drop(owner) is supported as an expression statement",
                     ));
                 };
                 let (name, [arg]) = (name.as_str(), args.as_slice()) else {
                     return Err(error(expr.span, "expected vec_drop(owner)"));
                 };
-                if name != "vec_drop" {
-                    return Err(error(expr.span, "expected vec_drop(owner)"));
-                }
-                let owner = self.consume_name(arg, Availability::Dropped)?.id;
+                let kind = match name {
+                    "vec_drop" => OwnerKind::Bytes,
+                    "string_drop" => OwnerKind::Text,
+                    _ => {
+                        return Err(error(
+                            expr.span,
+                            "expected vec_drop(owner) or string_drop(owner)",
+                        ));
+                    }
+                };
+                let owner = self.consume_name(arg, Availability::Dropped, kind)?.id;
                 self.emit(Op::Drop { owner }, stmt.span);
             }
             StmtKind::Return(value) => {
@@ -728,6 +797,8 @@ fn lower(
             | Op::ReserveTo { .. }
             | Op::Push { .. }
             | Op::Len { .. }
+            | Op::IntoText { .. }
+            | Op::IntoBytes { .. }
             | Op::Utf8Valid { .. }
             | Op::At { .. }
             | Op::Drop { .. } => alloc = true,
