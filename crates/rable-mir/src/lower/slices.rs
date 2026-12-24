@@ -31,6 +31,9 @@ impl Builder<'_> {
             len,
         })
     }
+    pub(super) fn slice_access(&self, s: Slice, write: bool, span: Span) -> R<()> {
+        self.transient_access(s.target, write, span)
+    }
     pub(super) fn slice_element(&self, s: Slice) -> R<(Ty, usize)> {
         match &self.f.locals[s.target].ty {
             Ty::Array(t, n) => Ok(((**t).clone(), *n)),
@@ -164,6 +167,7 @@ impl Builder<'_> {
         span: Span,
         mode: Mode,
     ) -> R<Expr> {
+        self.slice_access(s, false, span)?;
         let (t, n) = self.slice_element(s)?;
         let base = self.local(s.target);
         if mode == Mode::Runtime {
@@ -197,6 +201,7 @@ impl Builder<'_> {
         if !s.exclusive {
             return Err(error(span, "cannot write through a shared slice"));
         }
+        self.slice_access(s, true, span)?;
         let (t, n) = self.slice_element(s)?;
         // Assignment follows ordinary indexing semantics: RHS first.
         let value = self.expr(value, Some(&t), Mode::Runtime)?;
