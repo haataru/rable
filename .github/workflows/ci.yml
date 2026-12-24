@@ -94,6 +94,8 @@ jobs:
         run: bash ../src/scripts/check-bounded-record-journal.sh target/debug/rable
       - name: Validate source library text functions
         run: bash ../src/scripts/check-stdlib-text.sh target/debug/rable
+      - name: Compare native buffer runtime and reference model
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Validate standalone Linux byte-buffer runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
       - name: Install pinned Lean theorem checker
