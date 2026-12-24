@@ -27,6 +27,13 @@ integer casts/arithmetic, arrays and record fields do not accept enums.
 The backend validates consistent nominal declarations in all MIR occurrences,
 including constructors and contracts in unreachable blocks.
 
+Concrete scalar generic record instances are monomorphized before reaching
+MIR. Their mangled canonical nominal names participate in the same exact type
+identity checks as ordinary concrete records; the native backend neither
+infers source type parameters nor shares incompatible nominal instances.
+After elaboration they use the existing record local storage, flattened
+parameter words and private aggregate result ABI without special machine code.
+
 Payload-bearing nominal sums use a fixed aggregate layout: one canonical
 tag word and all variants' scalar payload slots in declaration order. Inactive
 slots are explicitly initialized to zero, including on whole sum replacement.

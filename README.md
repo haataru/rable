@@ -159,7 +159,7 @@ The [cast fixtures](examples/casts) include signed widening, signed and unsigned
 
 ### Nominal scalar records
 
-Define non-generic record types with named, typed scalar fields. Records have nominal identity: two distinct struct names cannot be interchanged just because their fields have the same types.
+Define concrete record types with named, typed scalar fields. Records have nominal identity: two distinct struct names cannot be interchanged just because their fields have the same types.
 
 ```rust
 struct Point { x: i16, y: i16, active: bool }
@@ -181,7 +181,7 @@ fn main() -> i16 ensures { result == 12 } {
 }
 ```
 
-Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. Field access is read-only; a mutable record local can be replaced as a whole value. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 scalar fields and count against the existing 32-word argument limit; nested records, arrays of records, references in record fields, generic records and in-place field mutation are not supported. Verified total helpers may also return these flat records by value.
+Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. Field access is read-only; a mutable record local can be replaced as a whole value. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 scalar fields and count against the existing 32-word argument limit; nested records, arrays of records, references in record fields and in-place field mutation are not supported. Explicit scalar generic record templates are described below. Verified total helpers may also return these flat records by value.
 
 ```sh
 target/debug/rable validate examples/records/point.rb
@@ -285,6 +285,41 @@ target/debug/rable verify --json examples/sums/negative/false_payload_contract.r
 
 The [sum examples](examples/sums) exercise guarded payload reads, heterogeneous variants, returned values, independent copies, whole-value equality and the maximum private ABI size. Compatible programs can additionally receive independent linear certificates; guards whose queries are outside that checker’s fragment remain supported only by ordinary verification. A false payload contract can report a named input variant and active field, e.g. `m=Some, m.Some.0=7`.
 
+### Explicit generic records
+
+A scalar record template can declare 1–4 distinct type parameters, used as field types. Every instantiation supplies all concrete scalar arguments explicitly. For example:
+
+```rust
+struct Box<T> { value: T }
+struct Pair<A, B> { left: A, right: B }
+
+#[verified]
+#[total]
+fn extract(box: Box<i8>) -> i8
+    ensures { result == old(box).value }
+{
+    return box.value;
+}
+
+#[verified]
+fn main() -> i8 {
+    let box: Box<i8> = new Box<i8> { value: -7 };
+    return extract(box);
+}
+```
+
+Before ordinary MIR lowering, the compiler validates each template, including unused declarations, collects explicit uses, and instantiates flat concrete nominal record layouts. Used instances then go through the same checking, proof, calling and native-layout pipeline as ordinary records. No dynamic type information, boxing or allocator is required by this representation.
+
+Type arguments are fixed-width integers or bool, not arrays, nested generic records, references, enums or type expressions. There is no type-argument inference or generic function/enum support. Every explicit instance retains its full nominal identity: `Box<i8>` and `Box<u8>` are distinct even when their storage occupies the same number of words; even unused type parameters contribute to identity. Generic templates are bounded to 256 concrete instances per program. Compiler-internal nominal names use a reserved prefix that source identifiers may not use.
+
+```sh
+target/debug/rable validate examples/generics/boxes.rb
+target/debug/rable validate examples/generics/pair_copy.rb
+target/debug/rable validate examples/generics/mixed_instances.rb
+target/debug/rable build-linear examples/generics/linear_generic.rb -o out/generic
+```
+
+The [generic record examples](examples/generics) exercise different signed/unsigned Box instances, heterogeneous Pair instances, record returns, independent copies, direct projection and compatible linear certification. A refuted contract still reports the concrete source field path (e.g. `b.value=7`) rather than a mangled internal identifier.
 ## Compiler boundaries
 
 | Crate | Responsibility |
@@ -298,7 +333,7 @@ The [sum examples](examples/sums) exercise guarded payload reads, heterogeneous 
 
 The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
-See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, generic monomorphization and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit scalar record templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows are a narrower supported feature. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays do not stand in for an implemented allocator or dynamic slice ABI.
 
 ## What is trusted?
 

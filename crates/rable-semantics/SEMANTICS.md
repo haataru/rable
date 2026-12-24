@@ -77,7 +77,14 @@ captured immediately. There are no host pointers in this state.
 * Records contain 1–16 named scalar fields in declaration order. The concrete
   value retains the exact nominal type (name, field names, field types);
   independently annotated declarations must have one consistent layout for
-  each name. Imports validate names, field count and each exact value type,
+  each name. Explicit generic record templates have already been concretely
+  instantiated by MIR lowering when they reach this interpreter. An instance,
+  for example `__rable_mono_3_Box_i8`, is an ordinary nominal record with
+  substituted scalar field types; the interpreter neither instantiates types
+  nor coerces layouts. Different type-argument lists remain distinct nominal
+  values even if the corresponding template parameters are unused and every
+  field layout is otherwise identical. Imports validate exact instance names,
+  field count and each exact value type,
   and projections check both index and expected field type. Assignments
   copy whole records, so replacing a mutable local cannot change a distinct
   caller value or the old snapshot. Record results are likewise whole copied

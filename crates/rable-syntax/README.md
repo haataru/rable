@@ -52,7 +52,7 @@ atom          = nat | "true" | "false" | "result" | ident
               | "payload", "(", expr, ",", ident, "::", ident, ",", nat, ")"
               | "[", list(expr), "]" | ("old" | "len"), "(", expr, ")"
               | "cast", "::", "<", type, ">", "(", expr, ")"
-              | "new", ident, "{", list(record-field), "}"
+              | "new", ident, ["<", nonempty-list(type), ">"], "{", list(record-field), "}"
               | ("forall" | "exists"), ident, ":", type,
                 "in", expr, "..", expr, braced-expr ;
 record-field  = field-ident, ":", expr ;
@@ -62,7 +62,9 @@ list(X)          = [nonempty-list(X)] ;
 ~~~
 
 - Identifiers are case-sensitive ASCII: a letter or underscore, then letters,
-  decimal digits, or underscores. Grammar keywords are reserved; attribute
+  decimal digits, or underscores. The generated nominal identity prefix
+  `__rable_mono_` is reserved lexically on every source word, including names
+  inside unreachable branches and explicit paths. Grammar keywords are reserved; attribute
   names are contextual. Decimal integers are digits without suffix/separators;
   literal magnitudes must fit a positive signed 128-bit integer (or zero),
   and array lengths a host `usize`. Narrowing to a machine type is not parsing.
@@ -126,10 +128,19 @@ list(X)          = [nonempty-list(X)] ;
   and can follow `old(p)` in a contract. `len` remains reserved and only
   `p.len()` is syntactically a length operation. No arbitrary method-call
   syntax is introduced.
-- The current MIR supports non-generic nominal structs with scalar
-  fields and whole-value storage/copy semantics. Nested records, empty or
-  invalid records, unsupported field types, field assignment,
-  generic types and function-level decreases remain rejected downstream.
+- The current MIR supports nominal structs with scalar fields and
+  whole-value storage/copy semantics. Generic records use an explicit
+  template `struct Box<T> { value: T }`, concrete type `Box<i64>` and
+  explicit constructor `new Box<i64> { value: 42 }`. Type argument order is
+  preserved and no type arguments are inferred from initializer values.
+  A constructor without type arguments is parsed as an ordinary record
+  constructor; MIR rejects using it for a generic template.
+  Generic arguments are parsed with the ordinary type grammar, but MIR
+  accepts only concrete fixed-width integers and bool. Template fields may
+  be scalar types or bound type parameters, without nested aggregates.
+  Nested, empty or invalid records, unsupported field types, field assignment,
+  generic functions/enums, and function-level decreases remain rejected
+  downstream.
 - Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
   written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.
   Match arms use qualified variant names, an explicit `=>` and a block;

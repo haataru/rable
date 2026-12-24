@@ -74,9 +74,18 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
                 message: format!("unexpected character {ch:?}"),
             });
         };
+        let spelling = &s[start..i];
+        // Generated nominal identities must never be denotable by a source
+        // identifier, even in declarations or otherwise unreachable code.
+        if kind == Kind::Word && spelling.starts_with("__rable_mono_") {
+            return Err(Diagnostic {
+                span: Span { start, end: i },
+                message: "identifier prefix `__rable_mono_` is reserved for generated types".into(),
+            });
+        }
         out.push(Token {
             kind,
-            text: &s[start..i],
+            text: spelling,
             span: Span { start, end: i },
         });
     }

@@ -200,6 +200,15 @@ impl<'s> Parser<'s, '_> {
         }
         self.list(">", Self::ident)
     }
+    fn type_arguments(&mut self) -> P<Vec<Type>> {
+        if !self.eat("<") {
+            return Ok(vec![]);
+        }
+        if self.at(">") {
+            return Err(self.err("empty type argument list"));
+        }
+        self.list(">", Self::ty)
+    }
     fn ty(&mut self) -> P<Type> {
         self.nested(|p| {
             if p.eat("&") {
@@ -239,14 +248,7 @@ impl<'s> Parser<'s, '_> {
                 name.push_str("::");
                 name.push_str(&p.ident()?);
             }
-            let args = if p.eat("<") {
-                if p.at(">") {
-                    return Err(p.err("empty type argument list"));
-                }
-                p.list(">", Self::ty)?
-            } else {
-                vec![]
-            };
+            let args = p.type_arguments()?;
             Ok(Type::Named(name, args))
         })
     }
@@ -641,13 +643,18 @@ impl<'s> Parser<'s, '_> {
             }
         } else if self.eat("new") {
             let name = self.ident()?;
+            let type_args = self.type_arguments()?;
             self.need("{")?;
             let fields = self.list("}", |p| {
                 let name = p.field_ident()?;
                 p.need(":")?;
                 Ok((name, p.expr()?))
             })?;
-            ExprKind::Record { name, fields }
+            ExprKind::Record {
+                name,
+                type_args,
+                fields,
+            }
         } else if t.kind == Kind::Int {
             let n = t
                 .text

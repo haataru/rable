@@ -24,7 +24,7 @@ These properties are relative to the written specifications and the implementati
 - Checked 8/16/32/64-bit signed and unsigned integers, explicit range-checked integer conversions, booleans, fixed arrays, typed local storage, branches and loops.
 - Explicit requires/ensures/invariant/decreases, old/result, bounded quantified logical expressions.
 - Nonrecursive calls to verified explicitly total pure helpers, with immutable scalar, small fixed-array or nominal flat record arguments by value and scalar or flat aggregate results; callee-first admission, call-site checks and imported postconditions.
-- Flat immutable-field nominal structures, typed construction, value copying, field projections, and whole-value replacement. Nominal unit enums and flat payload sums have exact finite discriminants, typed equality and exhaustive match branches; payload access is partial and retains a native tag guard. Lexical shared/exclusive borrowing of supported nonescaping locals; no heap, general reference ABI or unrestricted aliasing.
+- Flat immutable-field nominal structures, explicitly monomorphized scalar generic records, typed construction, value copying, field projections, and whole-value replacement. Nominal unit enums and flat payload sums have exact finite discriminants, typed equality and exhaustive match branches; payload access is partial and retains a native tag guard. Lexical shared/exclusive borrowing of supported nonescaping locals; no heap, general reference ABI or unrestricted aliasing.
 - SMT proof admission for modeled arithmetic, fixed arrays and inductive loops. Solver unavailable, timeout or unknown results fail closed.
 - Independent concrete translation validation, not a universally quantified machine-level refinement theorem.
 

@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 driver="${1:-target/debug/rable}"
 test -x "$driver"
-for source in examples/*.rb examples/numeric/*.rb examples/casts/*.rb examples/records/*.rb examples/aggregate-results/*.rb examples/enums/*.rb examples/sums/*.rb; do
+for source in examples/*.rb examples/numeric/*.rb examples/casts/*.rb examples/records/*.rb examples/aggregate-results/*.rb examples/enums/*.rb examples/sums/*.rb examples/generics/*.rb; do
     printf '\n== %s ==\n' "$source"
     "$driver" verify "$source"
     "$driver" validate "$source"
 done
-for source in examples/negative/*.rb examples/numeric/negative/*.rb examples/casts/negative/*.rb examples/records/negative/*.rb examples/aggregate-results/negative/*.rb examples/enums/negative/*.rb examples/sums/negative/*.rb; do
+for source in examples/negative/*.rb examples/numeric/negative/*.rb examples/casts/negative/*.rb examples/records/negative/*.rb examples/aggregate-results/negative/*.rb examples/enums/negative/*.rb examples/sums/negative/*.rb examples/generics/negative/*.rb; do
     printf '\n== expected rejection: %s ==\n' "$source"
     if "$driver" verify "$source"; then
         printf 'unexpected verification success: %s\n' "$source" >&2

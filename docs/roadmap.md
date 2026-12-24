@@ -7,7 +7,7 @@ Rable is an original Rust implementation inspired by the public architectural co
 - Six-crate compiler, contract parser, typed explicit-local CFG, exact checked arithmetic and fixed arrays.
 - SMT admission with genuine replay-refuted witnesses, inductive invariant and termination obligations, auditable SMT-LIB query logs, fail-closed unknown results.
 - Native Cranelift ELF, independent reference and decoded x86 models, concrete validation on real Linux.
-- Modular verified acyclic total calls, immutable fixed arrays and flat nominal record arguments and aggregate value results, unit enums and payload sums with exhaustive matching, checked integer conversions, verified collection examples.
+- Modular verified acyclic total calls, immutable fixed arrays and flat nominal record arguments and aggregate value results (including explicitly monomorphized scalar generic records), unit enums and payload sums with exhaustive matching, checked integer conversions, verified collection examples.
 - Independent Lean 4 model and original theorem cross-checks (formal artifacts are separate from implementation proofs).
 - Explicit dependent Pi/Sigma/Nat/transport proof kernel and sequential named modules; independent linear arithmetic certificates on actual UNSAT scripts, with a stricter native build mode.
 
@@ -31,3 +31,17 @@ Rable is an original Rust implementation inspired by the public architectural co
 | Verification matrix | Source-to-MIR, proof-negative tests, property/differential tests, Lean correspondence, actual Linux native binaries, reproducible benchmarks and continuous integration. |
 
 For every milestone, freeze a tested commit, preserve earlier working features, verify failing contracts do not produce native output, record unsupported parts and the trusted computing base. A large numerical line target is never satisfied by vendoring dependencies, duplicating code, generated filler, or counting build artifacts.
+
+## General-purpose systems-language direction
+
+Rable's source remains a readable Rust-like language for humans and agents. Contracts and proof features are part of the language, not an agent-only syntax or an obligation to express ordinary programs as proof-term S-expressions. The explicit proof/module syntax is an independent research layer; its eventual integrated surface should use ordinary named, structured syntax.
+
+A long-term target is writing ordinary applications and freestanding system software, including an operating system, without depending on Linux or a garbage collector. This requires a separate target design rather than pretending the current Linux process-entry ABI suffices:
+
+1. Freestanding x86-64 object emission and explicit platform-independent ABI, with a no-runtime/no-libc profile; separate host and target entry conventions, actual native object/link tests and a bootable test environment before claiming bare-metal support.
+2. Typed memory model (allocation, initialization, alignment, provenance and lifetime), explicit references and controlled raw memory boundaries; precise ownership and aliasing checks, allocator interfaces and resource contracts. Hardware-facing operations such as volatile access have explicitly modeled preconditions and effects, not automatic universal proofs.
+3. Static data, layouts and explicit memory/address representation; structured unsafe/platform boundary with documented trusted assumptions and no unchecked admission through it.
+4. Atomics, concurrency, interrupts and memory-order semantics: extend the proof model before claiming guarantees for concurrent kernels. Native hardware behavior and interrupt/scheduler correctness require independent evidence, not merely a proof that a sequential program returns.
+5. A freestanding standard library (integer primitives, collections, checked slices, synchronization, memory utilities) and ordinary userspace APIs. Preserve a clear distinction between verified safe code and the target-specific trusted computing base.
+
+These are staged requirements, not implemented capabilities of the current Linux prototype. No operational claims about a kernel are made before the relevant code is built and validated in a real test environment.

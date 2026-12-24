@@ -2182,3 +2182,199 @@ fn sum_abi_counts_all_inactive_slots_and_hidden_result_word() {
         }
     }
 }
+
+// Concrete instances are ordinary exact nominal records after MIR
+// monomorphization. These independently authored direct MIR tests pin the
+// runtime identity/copy rules without relying on the source preprocessor.
+fn instance_record(name: &str, fields: Vec<(&str, Ty)>) -> Ty {
+    Ty::Record {
+        name: name.into(),
+        fields: fields.into_iter().map(|(n, t)| (n.into(), t)).collect(),
+    }
+}
+fn instance_field(ty: &Ty, base: E, i: usize) -> Expr {
+    let Ty::Record { fields, .. } = ty else {
+        unreachable!()
+    };
+    e(
+        fields[i].1.clone(),
+        E::Field(Box::new(e(ty.clone(), base)), i),
+    )
+}
+fn instance_value(name: &str, fields: Vec<Value>) -> Value {
+    Value::Record {
+        name: name.into(),
+        fields,
+    }
+}
+fn instance_identity(name: &str, ty: &Ty) -> Function {
+    let Ty::Record { fields, .. } = ty else {
+        unreachable!()
+    };
+    let mut f = fun(e(ty.clone(), E::Local(0)));
+    f.name = name.into();
+    f.total = true;
+    f.locals = vec![Local {
+        name: "input".into(),
+        ty: ty.clone(),
+        mutable: false,
+    }];
+    f.params = vec![0];
+    f.ensures = (0..fields.len())
+        .map(|i| {
+            op(
+                Ty::Bool,
+                BinOp::Eq,
+                instance_field(ty, E::Result, i),
+                instance_field(ty, E::Old(0), i),
+            )
+        })
+        .collect();
+    f
+}
+#[test]
+fn concrete_generic_record_instances_preserve_mangled_identity_and_exact_field_types() {
+    let i = "__rable_mono_3_Box_i8";
+    let u = "__rable_mono_3_Box_u8";
+    let signed = instance_record(i, vec![("value", Ty::I8)]);
+    let unsigned = instance_record(u, vec![("value", Ty::U8)]);
+    let pi = instance_identity("id_i8", &signed);
+    let pu = instance_identity("id_u8", &unsigned);
+    let p = Program {
+        functions: vec![pi, pu],
+    };
+    let vi = instance_value(i, vec![Value::I8(-128)]);
+    let vu = instance_value(u, vec![Value::U8(255)]);
+    assert_eq!(
+        execute(&p, "id_i8", std::slice::from_ref(&vi), 100),
+        Outcome::Returned(vi.clone())
+    );
+    assert_eq!(
+        execute(&p, "id_u8", std::slice::from_ref(&vu), 100),
+        Outcome::Returned(vu.clone())
+    );
+    trapped(
+        execute(&p, "id_i8", &[vu], 100),
+        "record argument type mismatch",
+    );
+    trapped(
+        execute(&p, "id_u8", &[vi], 100),
+        "record argument type mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "id_i8",
+            &[instance_value("Box", vec![Value::I8(-128)])],
+            100,
+        ),
+        "record argument type mismatch",
+    );
+    trapped(
+        execute(&p, "id_i8", &[instance_value(i, vec![Value::U8(128)])], 100),
+        "argument type mismatch",
+    );
+}
+
+#[test]
+fn same_template_phantom_parameters_remain_nominally_distinct_even_with_identical_layout() {
+    let i = "__rable_mono_7_Phantom_i8";
+    let u = "__rable_mono_7_Phantom_u8";
+    let signed = instance_record(i, vec![("flag", Ty::Bool)]);
+    let unsigned = instance_record(u, vec![("flag", Ty::Bool)]);
+    let p = Program {
+        functions: vec![
+            instance_identity("signed", &signed),
+            instance_identity("unsigned", &unsigned),
+        ],
+    };
+    let vi = instance_value(i, vec![Value::Bool(true)]);
+    let vu = instance_value(u, vec![Value::Bool(true)]);
+    assert_eq!(
+        execute(&p, "signed", std::slice::from_ref(&vi), 100),
+        Outcome::Returned(vi.clone())
+    );
+    trapped(
+        execute(&p, "signed", &[vu], 100),
+        "record argument type mismatch",
+    );
+    // A caller cannot pass a structurally identical but distinct nominal
+    // concrete instantiation straight to the wrong helper.
+    let mut caller = fun(b(true));
+    caller.locals = vec![local("result", signed.clone())];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "signed".into(),
+        args: vec![e(unsigned, E::Record(vec![b(true)]))],
+    }];
+    let mut bad = p;
+    bad.functions.push(caller);
+    trapped(
+        execute(&bad, "run", &[], 100),
+        "call argument type mismatch",
+    );
+}
+#[test]
+fn heterogeneous_generic_aggregate_results_and_snapshots_copy_independently() {
+    let ty = instance_record(
+        "__rable_mono_4_Pair_i16_bool",
+        vec![("left", Ty::I16), ("right", Ty::Bool)],
+    );
+    let ty2 = instance_record(
+        "__rable_mono_4_Pair_bool_i16",
+        vec![("left", Ty::Bool), ("right", Ty::I16)],
+    );
+    let pair = |n, flag| e(ty.clone(), E::Record(vec![e(Ty::I16, E::Int(n)), b(flag)]));
+    let swap = |flag, n| e(ty2.clone(), E::Record(vec![b(flag), e(Ty::I16, E::Int(n))]));
+    let helper = instance_identity("copy_pair", &ty);
+    let helper2 = instance_identity("copy_swapped", &ty2);
+    let mut caller = fun(op(
+        Ty::I16,
+        BinOp::Add,
+        instance_field(&ty, E::Local(0), 0),
+        instance_field(&ty2, E::Local(2), 1),
+    ));
+    caller.locals = vec![
+        local("original", ty.clone()),
+        local("copy", ty.clone()),
+        local("other", ty2.clone()),
+    ];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(0),
+            value: pair(-7, true),
+        },
+        Statement::Call {
+            dest: 1,
+            function: "copy_pair".into(),
+            args: vec![e(ty.clone(), E::Local(0))],
+        },
+        Statement::Assign {
+            place: Place::Local(1),
+            value: pair(100, false),
+        },
+        Statement::Call {
+            dest: 2,
+            function: "copy_swapped".into(),
+            args: vec![swap(false, 49)],
+        },
+    ];
+    let p = Program {
+        functions: vec![helper, helper2, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 1000),
+        Outcome::Returned(Value::I16(42))
+    );
+    let mut bad = p;
+    bad.functions[0].ensures[0] = op(
+        Ty::Bool,
+        BinOp::Eq,
+        instance_field(&ty, E::Result, 0),
+        e(Ty::I16, E::Int(123)),
+    );
+    trapped(
+        execute(&bad, "run", &[], 1000),
+        "call copy_pair at block 0 statement 1: postcondition false",
+    );
+}

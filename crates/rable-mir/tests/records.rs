@@ -112,7 +112,7 @@ fn invalid_declarations_and_initializers_fail_closed() {
     fail("struct A{x:i8} fn A(){}", "conflicting record name");
     fail("struct A{x:i8,x:u8}", "duplicate record field");
     fail("struct A{}", "scalar fields");
-    fail("struct A<T>{x:i8}", "generic records");
+    fail("struct A<T>{x:[i8;2]}", "generic record field");
     fail("struct A{x:&i8}", "record fields");
     fail("struct A{x:A}", "record fields");
     fail("struct A{x:[i8;1]}", "record fields");

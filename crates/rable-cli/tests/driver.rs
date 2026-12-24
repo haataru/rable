@@ -1160,3 +1160,86 @@ fn linear_certification_supports_simple_payload_sums() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
     assert_eq!(Command::new(out).status().unwrap().code(), Some(12));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn explicit_generic_record_instances_match_native_model() {
+    for (name, expected, bits) in [
+        ("boxes", 127, "0x000000000000007f"),
+        ("pair_copy", 19, "0x0000000000000013"),
+        ("mixed_instances", 249, "0xfffffffffffffff9"),
+        ("linear_generic", 42, "0x000000000000002a"),
+    ] {
+        let o = rable()
+            .arg("validate")
+            .arg(example(&format!("generics/{name}.rb")))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(bits), "{name}: {}", errors(&o));
+        assert!(errors(&o).contains(&format!("MIR and native exit agree: {expected}")));
+    }
+}
+
+#[test]
+fn invalid_generic_templates_instances_and_contracts_block_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("denied");
+    for entry in fs::read_dir(example("generics/negative")).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.extension().is_some_and(|ext| ext == "rb"));
+        let verify = rable()
+            .arg("verify")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(verify.status.code(), Some(1), "{}", path.display());
+        let json = String::from_utf8(verify.stdout).unwrap();
+        let name = path.file_stem().unwrap().to_string_lossy();
+        let wanted = if name == "false_generic_contract" {
+            "refuted"
+        } else {
+            "error"
+        };
+        assert!(
+            json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
+            "{name}: {json}"
+        );
+        if name == "false_generic_contract" {
+            assert!(
+                json.contains("{\"name\":\"b.value\",\"value\":\"7\"}"),
+                "{json}"
+            );
+        }
+        let build = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            !build.status.success(),
+            "{name}: invalid generic record program compiled"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn monomorphized_generic_records_can_build_linear() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("generic");
+    let o = rable()
+        .arg("build-linear")
+        .arg(example("generics/linear_generic.rb"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", errors(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("certified linear"));
+    assert_eq!(Command::new(out).status().unwrap().code(), Some(42));
+}

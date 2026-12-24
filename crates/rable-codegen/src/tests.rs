@@ -2121,3 +2121,181 @@ fn rejects_sum_abi_overflow_and_inconsistent_variant_layout_in_dead_branch() {
         "nominal layout conflict in dead branch"
     );
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_record_monomorphs_use_existing_exact_native_value_abi() {
+    let source = "
+        struct Box<T> { value:T }
+        struct Pair<A,B> { left:A, right:B }
+        #[total] fn pair(a:Box<i8>,b:Box<u64>)->Pair<i8,u64>
+          ensures {result.left==a.value && result.right==b.value}
+        {return new Pair<i8,u64> { right:b.value, left:a.value };}
+        #[total] fn copy(p:Pair<i8,u64>)->Pair<i8,u64>
+          ensures {result.left==old(p).left && result.right==old(p).right}
+        {return p;}
+        fn main()->u64 ensures{result==18446744073709551615} {
+          let mut a:Box<i8> = new Box<i8> {value:-128};
+          let b:Box<u64> = new Box<u64> {value:18446744073709551615};
+          let mut p:Pair<i8,u64> = pair(a,b);
+          let q:Pair<i8,u64> = copy(p);
+          a=new Box<i8> {value:1};
+          p=new Pair<i8,u64> {left:a.value,right:0};
+          if q.left==-128 && p.left==1 {return q.right;}
+          return 0;
+        }
+    ";
+    let ast = rable_syntax::parse(source).unwrap_or_else(|e| panic!("{e:?}"));
+    let p = rable_mir::lower(&ast).unwrap_or_else(|e| panic!("{e:?}"));
+    let names = p
+        .functions
+        .iter()
+        .flat_map(|f| f.locals.iter())
+        .filter_map(|l| match &l.ty {
+            Ty::Record { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names.len(), 3, "two Box instances and one Pair instance");
+    assert!(names.iter().all(|n| n.starts_with("__rable_mono_")));
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_direct_constructor_and_return_projections_remain_signed() {
+    for source in [
+        "
+        struct Box<T> { value:T }
+        fn main()->i8 ensures{result==-128} {return new Box<i8> {value:-128}.value;}
+        ",
+        "
+        struct Box<T> { value:T }
+        #[total] fn make(x:i8)->Box<i8> ensures{result.value==x} {return new Box<i8> {value:x};}
+        fn main()->i8 ensures{result==-128} {return make(-128).value;}
+        ",
+        "
+        struct Box<T> {value:T}
+        fn main()->bool ensures{result} {let o:Box<bool> = new Box<bool> {value:true}; return o.value;}
+        ",
+    ] {
+        let p=rable_mir::lower(&rable_syntax::parse(source).unwrap_or_else(|e|panic!("{source}: {e:?}"))).unwrap_or_else(|e|panic!("{source}: {e:?}"));
+        let report=rable_logic::verify(&p);
+        let sealed=report.verified.unwrap_or_else(||panic!("{source}: {:?}",report.findings));
+        let tmp=tempfile::tempdir().unwrap();
+        let file=tmp.path().join("main");
+        emit_elf(&sealed,&file).unwrap();
+        let model=rable_semantics::model_linux_elf(&fs::read(&file).unwrap(),100000).unwrap();
+        let expected=rable_semantics::execute(&p,"main",&[],100000);
+        rable_semantics::compare_model_return(&expected,&model).unwrap();
+        let want=if source.contains("->bool"){1}else{(-128i64) as u64};
+        assert_eq!(model.exit_arg,want);
+        rable_semantics::compare_linux_exit(&expected,Command::new(&file).status().unwrap().code().unwrap()).unwrap();
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn generic_records_cross_exact_hidden_result_32_word_boundary() {
+    let fields = (0..16)
+        .map(|i| format!("f{i}:T"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let wide = (0..16)
+        .rev()
+        .map(|i| format!("f{i}:-{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(",");
+    let array = (0..15)
+        .map(|i| {
+            if i == 14 {
+                u64::MAX.to_string()
+            } else {
+                i.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(
+        "
+        struct Wide<T>{{{fields}}}
+        struct Box<T>{{value:T}}
+        #[total] fn combine(a:Wide<i8>,b:[u64;15])->Box<u64>
+          requires{{a.f15==-16}} ensures{{result.value==b[14]}}
+        {{return new Box<u64>{{value:b[14]}};}}
+        fn main()->u64 ensures{{result==18446744073709551615}} {{
+          let a:Wide<i8> = new Wide<i8>{{{wide}}};
+          let b:[u64;15]=[{array}];
+          return combine(a,b).value;
+        }}
+    "
+    );
+    let p = rable_mir::lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+    let combine = p.functions.iter().find(|f| f.name == "combine").unwrap();
+    assert_eq!(signature_words(combine).unwrap(), 32);
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    assert_eq!(model.exit_arg, u64::MAX);
+    assert_eq!(Command::new(&file).status().unwrap().code(), Some(255));
+}
+
+#[test]
+fn nominal_generic_instances_with_identical_concrete_layout_do_not_coerce() {
+    // A type parameter may be unused in a template; even equal physical
+    // layouts represent distinct nominal instances. This direct malformed
+    // MIR witness tests the independent backend boundary, not the parser.
+    let a = record_ty("__rable_mono_7_Phantom_i8", &[("fixed", Ty::I64)]);
+    let b = record_ty("__rable_mono_7_Phantom_u8", &[("fixed", Ty::I64)]);
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(a.clone())];
+    f.blocks[0].statements = vec![assign(0, record(&b, vec![num(8)]))];
+    assert!(
+        object(&f, |_| false).is_err(),
+        "different nominal instance assignment"
+    );
+
+    let mut helper = main_return(num(42));
+    helper.name = "read".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "a".into(),
+        ty: a,
+        mutable: false,
+    }];
+    let mut f = main_return(local(0, Ty::I64));
+    f.locals = vec![decl(Ty::I64)];
+    f.blocks[0].statements = vec![Statement::Call {
+        dest: 0,
+        function: "read".into(),
+        args: vec![record(&b, vec![num(8)])],
+    }];
+    assert!(
+        graph(&Program {
+            functions: vec![f, helper]
+        })
+        .is_err(),
+        "different nominal instance parameter"
+    );
+}

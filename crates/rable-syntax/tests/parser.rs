@@ -665,10 +665,16 @@ fn record_construction_preserves_source_field_order_and_spans() {
     };
     assert_eq!(name, "Point");
     assert!(args.is_empty());
-    let ExprKind::Record { name, fields } = &value.kind else {
+    let ExprKind::Record {
+        name,
+        type_args,
+        fields,
+    } = &value.kind
+    else {
         panic!()
     };
     assert_eq!(name, "Point");
+    assert!(type_args.is_empty());
     assert_eq!(&fields[0].0, "y");
     assert_eq!(&fields[1].0, "x");
     assert!(matches!(
@@ -718,10 +724,16 @@ fn nested_record_projections_and_old_value_projections_parse() {
         panic!()
     };
     assert_eq!(p, "p");
-    let ExprKind::Record { name, fields } = &outer.kind else {
+    let ExprKind::Record {
+        name,
+        type_args,
+        fields,
+    } = &outer.kind
+    else {
         panic!()
     };
     assert_eq!(name, "Outer");
+    assert!(type_args.is_empty());
     assert_eq!(&fields[0].0, "p");
     assert!(matches!(&fields[0].1.kind,ExprKind::Record{name,..} if name=="Point"));
     assert_eq!(
@@ -1418,4 +1430,162 @@ fn sum_accessor_names_remain_contextual_record_fields_for_source_compatibility()
     ] {
         assert!(parse(source).is_err(), "{source}");
     }
+}
+
+#[test]
+fn explicit_generic_record_constructor_types_order_and_spans() {
+    let source = "struct Pair<A,B> { left:A, right:B } fn f(p:Pair<i8,bool>)->Pair<i8,bool> ensures {result.left==old(p).left} {return new Pair<i8,bool> {right:p.right,left:p.left};}";
+    let p = parse(source).unwrap();
+    let template = &p.structs[0];
+    assert_eq!(template.generics, ["A", "B"]);
+    assert_eq!(template.fields[0].ty, Type::Named("A".into(), vec![]));
+    assert_eq!(template.fields[1].ty, Type::Named("B".into(), vec![]));
+    let f = &p.functions[0];
+    let expected = Type::Named("Pair".into(), vec![Type::I8, Type::Bool]);
+    assert_eq!(f.params[0].ty, expected);
+    assert_eq!(f.ret, expected);
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Record {
+        name,
+        type_args,
+        fields,
+    } = &e.kind
+    else {
+        panic!()
+    };
+    assert_eq!(name, "Pair");
+    assert_eq!(type_args, &[Type::I8, Type::Bool]);
+    assert_eq!(
+        fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["right", "left"]
+    );
+    assert_eq!(
+        &source[e.span.start..e.span.end],
+        "new Pair<i8,bool> {right:p.right,left:p.left}"
+    );
+    assert_eq!(
+        &source[fields[0].1.span.start..fields[0].1.span.end],
+        "p.right"
+    );
+}
+
+#[test]
+fn generic_record_constructor_supports_every_scalar_type_and_preserves_ordinary_new() {
+    for (spelling, expected) in integer_type_tokens()
+        .into_iter()
+        .chain([("bool", Type::Bool)])
+    {
+        let e = ret(&format!("new Box<{spelling},>{{value:0}}.value"));
+        let ExprKind::Field(base, name) = e.kind else {
+            panic!()
+        };
+        assert_eq!(name, "value");
+        let ExprKind::Record {
+            name, type_args, ..
+        } = base.kind
+        else {
+            panic!()
+        };
+        assert_eq!(name, "Box");
+        assert_eq!(type_args, vec![expected]);
+    }
+    let e = ret("new Plain {x: 2}");
+    assert!(
+        matches!(e.kind,ExprKind::Record{name,type_args,..} if name=="Plain" && type_args.is_empty())
+    );
+}
+
+#[test]
+fn nested_constructor_type_args_parse_but_semantic_scalar_constraint_is_not_implied() {
+    let e = ret("new Box<Pair<i64,bool>> {value:0}");
+    let ExprKind::Record { type_args, .. } = e.kind else {
+        panic!()
+    };
+    assert_eq!(
+        type_args,
+        vec![Type::Named("Pair".into(), vec![Type::I64, Type::Bool])]
+    );
+    let e = ret("new Box<&[u8;2]> {value:0}");
+    let ExprKind::Record { type_args, .. } = e.kind else {
+        panic!()
+    };
+    assert_eq!(
+        type_args,
+        vec![Type::Ref {
+            mutable: false,
+            inner: Box::new(Type::Array(Box::new(Type::U8), 2))
+        }]
+    );
+    // Missing args on a generic template and args on a plain declaration are
+    // resolved/rejected by MIR, not silently inferred by the parser.
+    let p=parse("struct Box<T>{value:T} struct Plain{x:i64} fn f(){let x=new Box {value:1}; let y=new Plain<i64>{x:2};}").unwrap();
+    assert!(
+        matches!(&p.functions[0].body[0].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Record{type_args,..} if type_args.is_empty()))
+    );
+    assert!(
+        matches!(&p.functions[0].body[1].kind,StmtKind::Let{value,..} if matches!(&value.kind,ExprKind::Record{type_args,..} if type_args == &[Type::I64]))
+    );
+}
+
+#[test]
+fn malformed_generic_constructor_arguments_fail_at_precise_tokens() {
+    for (text, token, message) in [
+        ("new Box<> {value:0}", ">", "empty type argument list"),
+        ("new Box<,i8> {value:0}", ",", "expected an identifier"),
+        (
+            "new Pair<i8,,bool> {left:0,right:true}",
+            ",",
+            "expected an identifier",
+        ),
+        (
+            "new Pair<i8 bool> {left:0,right:true}",
+            "bool",
+            "expected `,`",
+        ),
+        ("new Box<i8 {value:0}", "{", "expected `,`"),
+        ("new Box<i8>> {value:0}", ">", "expected `{`"),
+        ("new Box<i8>(0)", "(", "expected `{`"),
+        ("new Box::<i8> {value:0}", "::", "expected `{`"),
+        ("new Box<1> {value:0}", "1", "expected an identifier"),
+    ] {
+        let source = format!("fn f() {{return {text};}}");
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], token, "{source}");
+        assert_eq!(err.message, message, "{source}");
+    }
+}
+
+#[test]
+fn generated_nominal_prefix_is_lexically_reserved_in_all_source_positions() {
+    let reserved = "__rable_mono_3_Box_i64";
+    for source in [
+        format!("fn {reserved}() {{}}"),
+        format!("fn f({reserved}:i64) {{}}"),
+        format!("struct {reserved} {{}}"),
+        format!("struct S {{{reserved}:i64}}"),
+        format!("struct S<{reserved}> {{x:i64}}"),
+        format!("enum E {{{reserved}}}"),
+        format!("fn f(x:{reserved}) {{}}"),
+        format!("fn f() {{let {reserved}=0;}}"),
+        format!("fn f() {{return new {reserved} {{}};}}"),
+        format!("fn f() {{return new S {{{reserved}:0}};}}"),
+        format!("fn f() {{return p.{reserved};}}"),
+        format!("fn f() {{return pkg::{reserved}(0);}}"),
+        format!("fn f(x:pkg::{reserved}) {{}}"),
+        format!("fn f() {{return new Box<{reserved}> {{value:0}};}}"),
+        format!("fn f() {{return cast::<{reserved}>(0);}}"),
+        format!("fn f() ensures {{true || {reserved}}} {{}}"),
+        format!("#[{reserved}] fn f() {{}}"),
+    ] {
+        let err = parse(&source).expect_err(&source).remove(0);
+        assert_eq!(&source[err.span.start..err.span.end], reserved, "{source}");
+        assert!(err.message.contains("reserved for generated types"));
+    }
+    assert!(parse("fn __rable_mono_() {}").is_err());
+    // Prefix restriction applies to source words, not skipped comments, and
+    // does not reserve unrelated names containing that substring.
+    assert!(parse("/* __rable_mono_X */ fn prefix__rable_mono_X() {} // __rable_mono_Y").is_ok());
+    assert!(parse("fn __rable_mono() {}").is_ok());
 }

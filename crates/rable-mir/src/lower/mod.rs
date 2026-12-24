@@ -9,6 +9,7 @@ mod calls;
 mod enums;
 mod expr;
 mod loans;
+mod mono;
 mod records;
 use loans::Binding;
 use records::Nominals;
@@ -24,6 +25,11 @@ fn error(span: Span, message: impl Into<String>) -> Diagnostic {
 }
 
 pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
+    let concrete = mono::preprocess(program).map_err(|e| vec![e])?;
+    lower_concrete(&concrete)
+}
+
+fn lower_concrete(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut functions = Vec::new();
     let mut declarations = BTreeMap::new();

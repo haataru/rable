@@ -135,7 +135,7 @@ A checked raw certificate establishes a contradiction of that query in the suppo
 
 ## Nominal record diagnostics and ABI
 
-A non-generic `struct` declares a nominal scalar record type with 1–16 fields. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested fields/generics and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
+A concrete `struct` declares a nominal scalar record type with 1–16 fields. Construct values with `new Name { field: expression, ... }`; use `value.field` for reads and `old(parameter).field` for entry snapshots in contracts. Every literal initializer is evaluated in source order, then stored in declaration order. Missing, duplicate, extra or wrongly typed fields, nominal mismatches, unsupported nested field shapes or generic instantiations and attempts to mutate individual fields are MIR errors. Whole replacement of a mutable record is by value.
 
 Record arguments must be immutable and no field may be passed as a shared record pointer in the native ABI. A record is flattened into one canonical 64-bit machine word per scalar field in declaration order, within the 32-word signature limit. Flat record results are supported for explicitly total non-entry helpers; aggregate results from the process entry are rejected.
 
@@ -194,3 +194,16 @@ rable build-linear examples/sums/linear_sum.rb -o out/sum
 ```
 
 A payload sum has up to 16 total variants and up to 15 scalar payload slots across all variants. The internal representation uses one tag word plus those slots, with all inactive slots canonicalized to zero/false. A helper argument copies the entire value; a helper return uses the hidden caller-owned result slot, counting its pointer against the 32-word signature bound. Process entry payload results and nested/recursive/aggregate payload fields are rejected. Raw tag values are not source-visible. Ordinary verification can check more payload contracts than independent linear certification, which rejects unsupported actual query shapes instead of falling back.
+
+
+## Explicit generic scalar record instances
+
+Use `struct Box<T> { value: T }` and explicitly instantiate `Box<i8>` in both types and constructors, e.g. `new Box<i8> { value: -7 }`. Templates support 1–4 distinct parameters, whose actual arguments must be scalar fixed-width integers or bool. Template validation also covers unused templates and concrete type references in dead branches. Flat scalar layout and exact nominal identity are retained through monomorphization; the CLI diagnostics may display generated internal type labels, but user counterexample paths retain the original binding and field names, e.g. `b.value`.
+
+Different arguments give different nominal types, even when a parameter is absent from the fields. Missing, excess or invalid type arguments, generic functions/enums, nested generic record fields, conflicting reserved-prefix identifiers and unknown or duplicate type parameters are rejected. Up to 256 concrete generic record instantiations are supported. Every instantiated record is verified through the ordinary MIR pipeline, and native ABI/result slots follow the existing record rules.
+
+```sh
+rable validate examples/generics/mixed_instances.rb
+rable verify --json examples/generics/negative/false_generic_contract.rb
+rable build-linear examples/generics/linear_generic.rb -o out/generic
+```

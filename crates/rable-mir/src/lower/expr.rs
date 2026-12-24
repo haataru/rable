@@ -416,7 +416,16 @@ impl Builder<'_> {
                 variant,
                 index,
             } => self.payload(value, enum_name, variant, *index, span, mode)?,
-            A::Record { name, fields } => self.record(name, fields, span, mode)?,
+            A::Record {
+                name,
+                type_args,
+                fields,
+            } => {
+                if !type_args.is_empty() {
+                    return Err(error(span, "unlowered record type arguments"));
+                }
+                self.record(name, fields, span, mode)?
+            }
             A::Field(base, name) => self.field(base, name, span, mode)?,
             A::Borrow { .. } => {
                 return Err(error(

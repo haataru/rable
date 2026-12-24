@@ -276,3 +276,18 @@ arg.Some.0. Inactive slots do not appear in reports. Simple scalar tag and
 payload formulas can be independently linearly certified; guarded/quantified
 obligations outside that fragment remain unsupported by the certificate path
 but may be proved by ordinary verification.
+
+### Scalar generic records
+
+Generic record templates are not a separate solver theory or an admission
+mechanism. The frontend monomorphizes each explicit type argument list to a
+distinct concrete nominal record with fully substituted scalar field types.
+The verifier receives those ordinary concrete MIR records and applies all
+the same nominal layout consistency, per-field type/width, constructor,
+projection, call ABI, result-contract, and snapshot checks. It does not
+assume a template theorem, trust the spelling of a mangled name as evidence
+of a field type, or reuse a proof from a different instantiation. The
+verification token still binds the exact concrete MIR; distinct instances
+remain nominally distinct, even if a template's unused parameter happens
+to yield identical structural layouts. Malformed occurrences that reuse a
+nominal identity with a different layout are rejected.

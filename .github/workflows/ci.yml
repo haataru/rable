@@ -46,3 +46,4 @@ jobs:
           bash formal/lean/check-aggregate-results.sh
           bash formal/lean/check-enums.sh
           bash formal/lean/check-sums.sh
+          bash formal/lean/check-generic-records.sh

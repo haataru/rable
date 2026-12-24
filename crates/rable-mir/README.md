@@ -69,7 +69,7 @@ allocates a second array nor needs backend pointer tracking. First-class refs,
 ref return/parameters, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
 `ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Unsized types, generics and recursion are
+lowerer. Unsized types, generic functions/enums, and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
@@ -117,7 +117,7 @@ integer widths; array indices still require i64 or u64.
 
 ## Nominal scalar records
 
-Non-generic structs declare one to sixteen distinct scalar integer or bool
+Concrete structs declare one to sixteen distinct scalar integer or bool
 fields, and at most 1024 nominal declarations (records and enums) per source program. Named
 layouts remain distinct even if their field names and types match.
 A constructor `new Name { field: value, ... }` must initialize each declared
@@ -197,3 +197,27 @@ copies, and sum-return helpers must be total and non-main. Their hidden
 result word contributes to the same 32-word ABI limit as fixed aggregate
 results. No heap, raw pointers, record fields/arrays of sums or reference
 borrowing of sums is admitted.
+
+## Explicit scalar generic records
+
+A template such as `struct Box<T> { value:T }` is validated independently
+even if never instantiated. It may have one to four distinct type parameters
+and one to sixteen flat fields, each either a builtin integer/bool or an
+exact bound parameter. All concrete uses provide explicit integer/bool type
+arguments, such as `Box<i8>` and `new Box<i8> { value:7 }`. No inference,
+recursive template expansion, generic function, generic enum, nested
+aggregate argument, or implicit type conversion exists.
+
+A deterministic preprocessing pass traverses every source type and term
+(including contracts, declarations and dead syntax), instantiates exact
+record specializations, and removes unused templates. It rewrites to
+ordinary nominal records with injective compiler-only names, e.g.
+`__rable_mono_3_Box_i8`: original name length, original name, and ordered
+concrete scalar type tokens. Source identifiers using the reserved
+`__rable_mono_` prefix are rejected, including when the public lowerer is
+given an AST directly. Identical uses reuse a specialization; different
+type arguments remain nominally distinct even if a parameter is unused
+by the layout. There are at most 256 instantiated specializations, with
+bounded preprocessing traversal depth/nodes and normal nominal layout
+limits. The existing typed MIR, proof and codegen stages see only these
+ordinary concrete records; there is no unchecked generic representation.

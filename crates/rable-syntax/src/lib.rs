@@ -71,6 +71,7 @@ pub enum ExprKind {
     },
     Record {
         name: String,
+        type_args: Vec<Type>,
         fields: Vec<(String, Expr)>,
     },
     Field(Box<Expr>, String),
