@@ -5,8 +5,6 @@ use super::*;
 use crate::owned_sequence as seq;
 use ast::{ExprKind as E, StmtKind as S, Type};
 
-const MAX_RETURNS: usize = 256;
-
 fn need(ok: bool, span: Span, message: &str) -> R<()> {
     if ok {
         Ok(())
@@ -51,6 +49,12 @@ fn signature(program: &ast::Program) -> R<&ast::Function> {
         f.span,
         "owned sequence requires #[verified] parameterless non-generic main, no totality, exactly effects [Alloc]",
     )?;
+    contract_shape(f)?;
+    reserved_declarations(program)?;
+    Ok(f)
+}
+
+fn contract_shape(f: &ast::Function) -> R<()> {
     need(
         matches!(
             f.requires.as_slice(),
@@ -61,7 +65,10 @@ fn signature(program: &ast::Program) -> R<&ast::Function> {
         ) && f.ensures.len() == 1,
         f.span,
         "owned sequence requires no precondition (or literal true) and one explicit ensures",
-    )?;
+    )
+}
+
+fn reserved_declarations(program: &ast::Program) -> R<()> {
     for item in &program.structs {
         need(
             !reserved(&item.name),
@@ -76,7 +83,7 @@ fn signature(program: &ast::Program) -> R<&ast::Function> {
             "reserved owned sequence constant name",
         )?;
     }
-    Ok(f)
+    Ok(())
 }
 fn copy_type(t: &Type, span: Span, nominals: &Nominals) -> R<Ty> {
     let ty = records::closed_owned_value_type(t, nominals).ok_or_else(|| {
@@ -216,30 +223,18 @@ fn checked_literal(ty: &Ty, e: &ast::Expr, nominals: &Nominals, work: &mut usize
         .map_err(|issue| error(e.span, format!("owned sequence literal shape: {issue:?}")))?;
     Ok(value)
 }
-fn allowed_returns(
-    f: &ast::Function,
-    result: Option<&Ty>,
-    nominals: &Nominals,
-    work: &mut usize,
-) -> R<Vec<Option<seq::Value>>> {
-    let clause = &f.ensures[0];
-    let Some(ty) = result else {
-        need(
-            clause.kind == E::Bool(true),
-            clause.span,
-            "unit owned sequence requires ensures {true}",
-        )?;
-        return Ok(vec![None]);
-    };
-    fn walk(
-        e: &ast::Expr,
-        ty: &Ty,
-        nominals: &Nominals,
-        work: &mut usize,
-        depth: usize,
-        out: &mut Vec<Option<seq::Value>>,
-    ) -> R<()> {
-        *work = work
+struct RelationWalker<'a> {
+    ty: &'a Ty,
+    nominals: &'a Nominals,
+    params: &'a BTreeMap<&'a str, (LocalId, &'a Ty)>,
+    work: &'a mut usize,
+    out: Vec<seq::ReturnAlternative>,
+}
+
+impl RelationWalker<'_> {
+    fn walk(&mut self, e: &ast::Expr, depth: usize) -> R<()> {
+        *self.work = self
+            .work
             .checked_sub(1)
             .ok_or_else(|| error(e.span, "owned sequence contract work limit"))?;
         need(
@@ -249,27 +244,87 @@ fn allowed_returns(
         )?;
         match &e.kind {
             E::Binary(BinOp::Or, a, b) => {
-                walk(a, ty, nominals, work, depth + 1, out)?;
-                walk(b, ty, nominals, work, depth + 1, out)
+                self.walk(a, depth + 1)?;
+                self.walk(b, depth + 1)
             }
             E::Binary(BinOp::Eq, l, r) if l.kind == E::Result => {
                 need(
-                    out.len() < MAX_RETURNS,
+                    self.out.len() < seq::MAX_RETURNS,
                     e.span,
                     "owned sequence allowed result limit",
                 )?;
-                out.push(Some(checked_literal(ty, r, nominals, work)?));
+                let alternative = if let E::Var(name) = &r.kind
+                    && let Some(&(id, ty)) = self.params.get(name.as_str())
+                {
+                    need(
+                        ty == self.ty,
+                        r.span,
+                        "result parameter must have exact result type",
+                    )?;
+                    seq::ReturnAlternative::Param(id)
+                } else {
+                    seq::ReturnAlternative::Literal(checked_literal(
+                        self.ty,
+                        r,
+                        self.nominals,
+                        self.work,
+                    )?)
+                };
+                self.out.push(alternative);
                 Ok(())
             }
             _ => Err(error(
                 e.span,
-                "owned sequence ensures requires result == complete literal, or a disjunction of those equalities",
+                "owned sequence ensures requires result == complete literal or immutable parameter, or a disjunction of those equalities",
             )),
         }
     }
-    let mut out = vec![];
-    walk(clause, ty, nominals, work, 0, &mut out)?;
-    Ok(out)
+}
+
+fn return_relation(
+    f: &ast::Function,
+    result: Option<&Ty>,
+    params: &BTreeMap<&str, (LocalId, &Ty)>,
+    nominals: &Nominals,
+    work: &mut usize,
+) -> R<Vec<seq::ReturnAlternative>> {
+    let clause = &f.ensures[0];
+    let Some(ty) = result else {
+        need(
+            clause.kind == E::Bool(true),
+            clause.span,
+            "unit owned sequence requires ensures {true}",
+        )?;
+        return Ok(vec![seq::ReturnAlternative::Unit]);
+    };
+    let mut walker = RelationWalker {
+        ty,
+        nominals,
+        params,
+        work,
+        out: vec![],
+    };
+    walker.walk(clause, 0)?;
+    Ok(walker.out)
+}
+
+fn allowed_returns(
+    f: &ast::Function,
+    result: Option<&Ty>,
+    nominals: &Nominals,
+    work: &mut usize,
+) -> R<Vec<Option<seq::Value>>> {
+    return_relation(f, result, &BTreeMap::new(), nominals, work)?
+        .into_iter()
+        .map(|alt| match alt {
+            seq::ReturnAlternative::Unit => Ok(None),
+            seq::ReturnAlternative::Literal(value) => Ok(Some(value)),
+            seq::ReturnAlternative::Param(_) => Err(error(
+                f.span,
+                "closed single function has no return parameter",
+            )),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -290,8 +345,16 @@ struct ScopedArm<'a> {
     body: &'a [ast::Stmt],
     binding: Option<(&'a str, LocalBinding)>,
 }
+#[derive(Clone, Debug)]
+struct CallSignature {
+    callee: seq::FunctionId,
+    params: Vec<seq::ShapeId>,
+    result: Option<seq::ShapeId>,
+}
+
 struct SourceBuilder<'a> {
     nominals: &'a Nominals,
+    calls: Option<&'a BTreeMap<&'a str, CallSignature>>,
     shapes: Vec<Ty>,
     locals: Vec<seq::LocalDecl>,
     scopes: Vec<BTreeMap<String, LocalBinding>>,
@@ -305,6 +368,7 @@ impl<'a> SourceBuilder<'a> {
     fn new(nominals: &'a Nominals) -> Self {
         Self {
             nominals,
+            calls: None,
             shapes: vec![],
             locals: vec![],
             scopes: vec![BTreeMap::new()],
@@ -456,6 +520,47 @@ impl<'a> SourceBuilder<'a> {
             Ok(seq::Operand::Literal { shape, value })
         }
     }
+    fn helper_call(
+        &mut self,
+        name: &str,
+        args: &[ast::Expr],
+        dest: Option<(LocalId, seq::ShapeId)>,
+        span: Span,
+    ) -> R<()> {
+        let sig = self
+            .calls
+            .and_then(|table| table.get(name))
+            .ok_or_else(|| error(span, "unknown or unsupported owned sequence helper"))?;
+        need(
+            name != "main",
+            span,
+            "cannot call the owned sequence entry function",
+        )?;
+        need(
+            args.len() == sig.params.len(),
+            span,
+            "helper argument count mismatch",
+        )?;
+        need(
+            dest.map(|(_, shape)| shape) == sig.result,
+            span,
+            "helper result must match exact copy destination or unit",
+        )?;
+        let callee = sig.callee;
+        let mut operands = Vec::with_capacity(args.len());
+        for (arg, shape) in args.iter().zip(&sig.params) {
+            operands.push(self.operand(arg, *shape)?);
+        }
+        self.emit(
+            seq::Op::Call {
+                callee,
+                args: operands,
+                dest: dest.map(|(local, _)| local),
+            },
+            span,
+        )
+    }
+
     fn copy_rhs(&mut self, dest: LocalId, shape: seq::ShapeId, e: &ast::Expr) -> R<()> {
         if let E::Call(name, args) = &e.kind {
             let op = match (name.as_str(), args.as_slice()) {
@@ -502,6 +607,9 @@ impl<'a> SourceBuilder<'a> {
                     }
                 }
                 _ => {
+                    if self.calls.is_some() && !reserved(name) {
+                        return self.helper_call(name, args, Some((dest, shape)), e.span);
+                    }
                     return Err(error(
                         e.span,
                         "unsupported owned sequence primitive or arity",
@@ -790,16 +898,20 @@ impl<'a> SourceBuilder<'a> {
                     let E::Call(name, args) = &e.kind else {
                         return Err(error(e.span, "expected explicit vec_drop statement"));
                     };
-                    let [owner] = args.as_slice() else {
-                        return Err(error(e.span, "vec_drop takes one owner"));
-                    };
-                    need(
-                        name == "vec_drop",
-                        e.span,
-                        "only explicit vec_drop is a statement operation",
-                    )?;
-                    let (id, _) = self.consume(owner)?;
-                    self.emit(seq::Op::Drop { owner: id }, e.span)?;
+                    if name == "vec_drop" {
+                        let [owner] = args.as_slice() else {
+                            return Err(error(e.span, "vec_drop takes one owner"));
+                        };
+                        let (id, _) = self.consume(owner)?;
+                        self.emit(seq::Op::Drop { owner: id }, e.span)?;
+                    } else if self.calls.is_some() && !reserved(name) {
+                        self.helper_call(name, args, None, e.span)?;
+                    } else {
+                        return Err(error(
+                            e.span,
+                            "only explicit vec_drop is a statement operation",
+                        ));
+                    }
                 }
                 S::If {
                     condition,
@@ -907,4 +1019,230 @@ fn lower_concrete_source(f: &ast::Function, nominals: &Nominals) -> R<SourceResu
 /// lowering only; the independent proof must check every ordinary outcome.
 pub fn lower_source(program: &ast::Program) -> Result<SourceResult, Vec<Diagnostic>> {
     lower(program)
+}
+
+fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
+    let span = program
+        .functions
+        .first()
+        .map_or(Span::default(), |f| f.span);
+    need(
+        !program.functions.is_empty()
+            && program.functions.len() <= seq::MAX_FUNCTIONS
+            && program.enums.is_empty(),
+        span,
+        "owned sequence module requires bounded function declarations and no enum declarations",
+    )?;
+    reserved_declarations(program)?;
+    let mut names = BTreeSet::new();
+    let mut entry = None;
+    for (id, f) in program.functions.iter().enumerate() {
+        need(
+            !reserved(&f.name) && names.insert(f.name.as_str()),
+            f.span,
+            "duplicate or reserved owned sequence function name",
+        )?;
+        need(
+            f.verified
+                && !f.total
+                && !f.is_generic()
+                && f.decreases.is_none()
+                && (f.effects.is_empty() || f.effects == [ast::Effect::Alloc]),
+            f.span,
+            "owned sequence module functions require #[verified], no generics/totality, and only abstract Alloc or no effects",
+        )?;
+        need(
+            f.params.len() <= seq::MAX_PARAMS,
+            f.span,
+            "owned sequence parameter limit",
+        )?;
+        let mut params = BTreeSet::new();
+        for p in &f.params {
+            need(
+                !p.mutable && params.insert(p.name.as_str()),
+                p.span,
+                "owned sequence module parameters must be distinct immutable copy bindings",
+            )?;
+        }
+        contract_shape(f)?;
+        if f.name == "main" {
+            need(
+                f.params.is_empty() && f.effects == [ast::Effect::Alloc],
+                f.span,
+                "owned sequence module main must be parameterless with effects [Alloc]",
+            )?;
+            entry = Some(id);
+        }
+    }
+    entry.ok_or_else(|| error(span, "missing owned sequence module main"))
+}
+
+type BlockSpans = (Vec<Span>, Span);
+
+fn lower_module_concrete(
+    program: &ast::Program,
+    entry: seq::FunctionId,
+    nominals: &Nominals,
+) -> R<seq::SequenceModule> {
+    // All signatures are interned against the same table, before lowering
+    // any call site. Extend that table monotonically as local types occur.
+    let mut catalog = SourceBuilder::new(nominals);
+    let mut signatures = BTreeMap::new();
+    for (callee, f) in program.functions.iter().enumerate() {
+        let params = f
+            .params
+            .iter()
+            .map(|p| catalog.copy_shape(&p.ty, p.span))
+            .collect::<R<Vec<_>>>()?;
+        let result = if f.ret == Type::Unit {
+            None
+        } else {
+            Some(catalog.copy_shape(&f.ret, f.span)?)
+        };
+        signatures.insert(
+            f.name.as_str(),
+            CallSignature {
+                callee,
+                params,
+                result,
+            },
+        );
+    }
+
+    let mut shapes = catalog.shapes;
+    let mut work = catalog.work;
+    let mut functions = Vec::with_capacity(program.functions.len());
+    let mut locations: Vec<Vec<BlockSpans>> = Vec::with_capacity(program.functions.len());
+    let mut local_count = 0usize;
+    let mut block_count = 0usize;
+    let mut op_count = 0usize;
+    for f in &program.functions {
+        let sig = &signatures[f.name.as_str()];
+        let mut b = SourceBuilder::new(nominals);
+        b.shapes = shapes;
+        b.work = work;
+        b.calls = Some(&signatures);
+        b.result = sig.result;
+
+        let mut params = Vec::with_capacity(f.params.len());
+        for (p, &shape) in f.params.iter().zip(&sig.params) {
+            let kind = seq::LocalKind::Value(shape);
+            let id = b.slot(kind, false, p.span)?;
+            params.push(id);
+            b.scopes[0].insert(
+                p.name.clone(),
+                LocalBinding {
+                    id,
+                    kind,
+                    mutable: false,
+                    available: true,
+                },
+            );
+        }
+        let returns = {
+            let param_types = f
+                .params
+                .iter()
+                .zip(params.iter().zip(&sig.params))
+                .map(|(p, (&id, &shape))| (p.name.as_str(), (id, &b.shapes[shape])))
+                .collect::<BTreeMap<_, _>>();
+            return_relation(
+                f,
+                b.result.map(|id| &b.shapes[id]),
+                &param_types,
+                nominals,
+                &mut b.work,
+            )?
+        };
+        b.body(&f.body)?;
+        need(
+            b.at.is_none(),
+            f.span,
+            "all ordinary owned sequence paths must return explicitly",
+        )?;
+        local_count += b.locals.len();
+        block_count += b.blocks.len();
+        op_count += b.ops;
+        need(
+            local_count <= seq::MAX_LOCALS
+                && block_count <= seq::MAX_BLOCKS
+                && op_count <= seq::MAX_OPS,
+            f.span,
+            "owned sequence module aggregate graph limit",
+        )?;
+        locations.push(
+            b.blocks
+                .iter()
+                .map(|block| {
+                    (
+                        block.spans.clone(),
+                        block.exit.as_ref().expect("terminated").1,
+                    )
+                })
+                .collect(),
+        );
+        functions.push(seq::SequenceFunction {
+            name: f.name.clone(),
+            params,
+            locals: b.locals,
+            entry: 0,
+            blocks: b
+                .blocks
+                .into_iter()
+                .map(|draft| seq::Block {
+                    ops: draft.ops,
+                    exit: draft.exit.expect("terminated").0,
+                })
+                .collect(),
+            result: b.result,
+            effects: f.effects.clone(),
+            returns,
+        });
+        shapes = b.shapes;
+        work = b.work;
+    }
+
+    let module = seq::SequenceModule {
+        shapes,
+        functions,
+        entry,
+    };
+    seq::check_module(&module).map_err(|d| {
+        let mut span = program.functions[entry].span;
+        if let Some(id) = d.function {
+            span = program.functions[id].span;
+            if let Some((ops, exit)) = d.block.and_then(|block| locations[id].get(block)) {
+                span = d.op.and_then(|i| ops.get(i)).copied().unwrap_or(*exit);
+            }
+        }
+        error(
+            span,
+            format!("owned sequence module structural check: {:?}", d.issue),
+        )
+    })?;
+    Ok(module)
+}
+
+/// Explicit source route for the closed copy-helper module. No source
+/// request is routed here implicitly; the legacy single-frame lowerer
+/// remains distinct. This is structural admission, not a proof of any
+/// dynamic helper postcondition or execution authority.
+pub fn lower_module(program: &ast::Program) -> Result<seq::SequenceModule, Vec<Diagnostic>> {
+    module_signature(program).map_err(|e| vec![e])?;
+    let concrete = mono::preprocess_sequence(program).map_err(|e| vec![e])?;
+    let entry = module_signature(&concrete.program).map_err(|e| vec![e])?;
+    let declarations = concrete
+        .program
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let nominals = resolve_nominal_catalog(
+        &concrete.program,
+        &declarations,
+        &concrete.record_arguments,
+        &concrete.sum_arguments,
+        &concrete.function_arguments,
+    )?;
+    lower_module_concrete(&concrete.program, entry, &nominals).map_err(|e| vec![e])
 }
