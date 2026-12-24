@@ -72,8 +72,24 @@ captured immediately. There are no host pointers in this state.
   false. Bindings are local to the quantifier. Arrays are fixed-length values.
   Nonescaping lexical loans are resolved statically by MIR lowering to
   direct accesses to their owner locations, so the interpreter needs no host
-  pointers or reference values for them. Remaining reference MIR nodes are
-  rejected, not represented by fabricated addresses.
+  pointers or reference values for them.
+* Immutable shared fixed-array helper parameters `&[T;N]` (scalar T,
+  N at most 256) are the sole materialized reference type. An immediate
+  call-argument borrow reads a live initialized owned array local of the
+  exact shape, and a forwarded parameter reuses its immutable denotation.
+  The interpreter represents this as a typed `SharedArray` snapshot, with
+  no host address. `Deref(Local(param))` produces an array value for
+  reading/indexing or explicit value copying; `Deref(Old(param))` in a
+  contract uses the original immutable entry snapshot. Call arguments and
+  reference values must match exact shape and element types. A helper with
+  reference parameters must be total, non-main, and obey the internal ABI
+  caps. Reference values cannot be stored, returned, assigned, compared,
+  indexed directly, cast, or nested in aggregates; only direct shared
+  borrows/parameter forwarding and parameter dereference are admitted.
+  The annotation scan enforces these use restrictions including dead
+  syntax. Sequential immutable calls cannot mutate an aliased source
+  owner, so snapshots model their visible denotation without claiming
+  that the native implementation copies referents.
 * Lexical slice borrows similarly have no reference value in runtime MIR.
   Their backing-array accesses are ordinary fixed-array indexes following
   explicit borrow-interval, relative-index, offset-addition and backing-array
@@ -139,7 +155,14 @@ captured immediately. There are no host pointers in this state.
 
 Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
-with scalar parameters. A nominal unit enum travels as one canonical 64-bit
+with scalar parameters. Each admitted shared array parameter takes exactly
+one internal pointer word, independent of its backing length. Native code
+passes a compiler-owned initialized stack slot's address (or forwards the
+same pointer) and performs guarded read-only loads; explicit by-value copies
+are separate storage. No reference is exposed to the external process
+entry. The decoded model follows actual initialized stack memory through
+nested calls; it does not establish a general pointer lifetime/provenance
+or hardware memory theorem. A nominal unit enum travels as one canonical 64-bit
 declaration-order tag, without exposing tags to source arithmetic. A payload
 sum travels as the tag followed by all variants' scalar slots in declaration
 order; inactive words are canonical zero/false, so equality of those ABI
