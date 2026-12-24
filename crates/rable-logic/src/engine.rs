@@ -64,7 +64,7 @@ fn cells(ty: &Ty, depth: usize) -> Option<usize> {
         Ty::Enum { .. } if depth == 0 => crate::calls::enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } if depth == 0 => crate::calls::sum_words(ty).map(|n| n + 1),
         Ty::Record { .. } if depth == 0 => crate::calls::record_fields(ty).map(|f| f.len() + 1),
-        Ty::Ref { .. } if depth == 0 => ty.shared_array().map(|(_, n)| n + 2),
+        Ty::Ref { .. } if depth == 0 => ty.borrowed_array().map(|(_, n, _)| n + 2),
         Ty::Array(t, n) if *n <= MAX_CELLS => cells(t, depth + 1)?.checked_mul(*n)?.checked_add(1),
         _ => None,
     }
@@ -173,13 +173,13 @@ impl Engine<'_, '_, '_> {
                 })
             }
             Ty::Ref { .. } => {
-                let (elem, n) = ty
-                    .shared_array()
-                    .ok_or("invalid shared array symbolic reference")?;
+                let (elem, n, _) = ty
+                    .borrowed_array()
+                    .ok_or("invalid borrowed array symbolic reference")?;
                 let backing = self.fresh(&Ty::Array(Box::new(elem.clone()), n), input)?;
                 Ok(Term {
                     ty: ty.clone(),
-                    repr: Repr::SharedArray(Box::new(backing)),
+                    repr: Repr::BorrowedArray(Box::new(backing)),
                 })
             }
             Ty::Array(elem, n) => {
@@ -472,11 +472,38 @@ impl Engine<'_, '_, '_> {
             self.prove(s, &predicate, &label)?;
             s.assumptions.push(predicate);
         }
-        // The helper has independently been admitted, including all of its
-        // termination, safety and ensures VCs. Its parameters cannot mutate.
-        // Therefore a real returned value satisfies all of these conditions.
-        // We may overapproximate that real value by any typed fresh result
-        // satisfying the complete contract (definedness AND truth).
+        // A verified, total callee may mutate only its disjoint exclusive
+        // referents. Preserve its entry slots for old(), and havoc precisely
+        // those referents in the post-state. The verified contract constrains
+        // the fresh current slots and result jointly; stale equalities refer
+        // only to prior immutable symbolic terms, not to the new contents.
+        let old_slots = slots.clone();
+        let mut writes = Vec::new();
+        for (arg, &pid) in args.iter().zip(&callee.params) {
+            if let Some((origin, true)) = crate::calls::reference_origin(arg) {
+                let fresh = self.fresh(&arg.ty, None)?;
+                let dest_value = match &arg.kind {
+                    ExprKind::Borrow { .. } => {
+                        let Repr::BorrowedArray(backing) = &fresh.repr else {
+                            return Err("invalid exclusive reference backing".into());
+                        };
+                        backing.as_ref().clone()
+                    }
+                    ExprKind::Local(_) => fresh.clone(),
+                    _ => return Err("invalid exclusive writeback origin".into()),
+                };
+                if self
+                    .f
+                    .locals
+                    .get(origin)
+                    .is_none_or(|l| l.ty != dest_value.ty)
+                {
+                    return Err("exclusive writeback type mismatch".into());
+                }
+                writes.push((origin, dest_value));
+                slots[pid] = Some(fresh);
+            }
+        }
         let result = self.fresh(&callee.ret, None)?;
         if self.f.locals.get(dest).is_none_or(|d| d.ty != result.ty) {
             return Err("call result type mismatch".into());
@@ -485,7 +512,7 @@ impl Engine<'_, '_, '_> {
             let ctx = Eval {
                 locals: &callee.locals,
                 current: &slots,
-                old: &slots,
+                old: &old_slots,
                 result: Some(&result),
             };
             let (r, guards) = ctx.value(post, Mode::Math)?;
@@ -494,6 +521,9 @@ impl Engine<'_, '_, '_> {
             }
             s.assumptions.extend(guards);
             s.assumptions.push(r.atom()?.to_owned());
+        }
+        for (origin, value) in writes {
+            s.env[origin] = Some(value);
         }
         s.env[dest] = Some(result);
         s.abstracted = true; // the fresh symbol may not denote the actual value
@@ -600,8 +630,28 @@ impl Engine<'_, '_, '_> {
                             }
                             s.env[*l] = Some(v);
                         }
-                        Place::DerefIndex { .. } => {
-                            return Err("exclusive stores not implemented".into());
+                        Place::DerefIndex { local, index } => {
+                            let reference = s
+                                .env
+                                .get(*local)
+                                .and_then(Option::as_ref)
+                                .ok_or("uninitialized exclusive reference destination")?;
+                            let (_, n, exclusive) = reference
+                                .ty
+                                .borrowed_array()
+                                .ok_or("invalid exclusive reference destination")?;
+                            let Repr::BorrowedArray(a) = &reference.repr else {
+                                return Err("invalid exclusive array backing".into());
+                            };
+                            if !exclusive || a.array()?.len() != n {
+                                return Err("invalid exclusive reference store shape".into());
+                            }
+                            let ix = self.eval(&s, index, Mode::Exec, None, &loc)?;
+                            self.prove(&s, &valid_index(&ix, n)?, &format!("{loc} store bounds"))?;
+                            s.env[*local] = Some(Term {
+                                ty: reference.ty.clone(),
+                                repr: Repr::BorrowedArray(Box::new(store(a, &ix, &v)?)),
+                            });
                         }
                         Place::Index { local, index } => {
                             let a = s
@@ -704,8 +754,13 @@ impl Engine<'_, '_, '_> {
                             | Place::DerefIndex { local: l, .. } => *l,
                         });
                     }
-                    Statement::Call { dest, .. } => {
+                    Statement::Call { dest, args, .. } => {
                         kill.insert(*dest);
+                        for arg in args {
+                            if let Some((owner, true)) = crate::calls::reference_origin(arg) {
+                                kill.insert(owner);
+                            }
+                        }
                     }
                     Statement::Check { .. } => {}
                 }

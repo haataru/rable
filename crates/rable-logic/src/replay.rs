@@ -60,12 +60,15 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                 .collect::<Option<_>>()?,
         },
         Ty::Ref { .. } => {
-            let (elem, n) = ty.shared_array()?;
-            Value::SharedArray(
-                (0..n)
-                    .map(|i| decode(elem, &format!("{name}[{i}]"), values))
-                    .collect::<Option<_>>()?,
-            )
+            let (elem, n, exclusive) = ty.borrowed_array()?;
+            let cells = (0..n)
+                .map(|i| decode(elem, &format!("{name}[{i}]"), values))
+                .collect::<Option<_>>()?;
+            if exclusive {
+                Value::ExclusiveArray(cells)
+            } else {
+                Value::SharedArray(cells)
+            }
         }
         Ty::Array(t, n) => Value::Array(
             (0..*n)
@@ -103,7 +106,7 @@ pub(super) fn display(f: &Function, model: &[(String, String)]) -> Option<Vec<(S
                 }
             }
             Ty::Ref { .. } => {
-                let (elem, n) = ty.shared_array()?;
+                let (elem, n, _) = ty.borrowed_array()?;
                 for i in 0..n {
                     show(elem, &format!("{name}[{i}]"), values, out)?;
                 }

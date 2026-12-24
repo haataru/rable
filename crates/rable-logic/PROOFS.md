@@ -90,8 +90,7 @@ explicit partial-trace reason rather than silently dropping a solver call.
 Call graph validation includes syntactic edges in dead blocks and checks name
 uniqueness, known callees, immutable scalar or fixed scalar-array parameters, exact arity/type,
 supported scalar or fixed scalar aggregate result, explicit totality, no use of main as callee, and absence of
-cycles. Call destinations are treated as assignments for loop havoc; callable
-parameters cannot be written even by manually constructed MIR. The proof
+cycles. Call destinations and exclusive-reference effect origins are assignments for loop havoc. Callable parameter bindings cannot be written even by manually constructed MIR; only the separately validated exclusive referent store/effect may update referent contents. The proof
 order is deterministic and callee-first.
 
 At each reachable call all argument expressions must be defined with their
@@ -101,8 +100,7 @@ truth. Returned values are abstracted by a fresh type-bounded result. Only a
 callee already admitted (including its termination proof) may contribute
 its postconditions and their definedness as assumptions. No proof arises
 from declarations alone; a weak or missing ensures may make callers
-inconclusive. Callees' immutable parameters make their entry and final
-parameter terms identical, including old(parameter). Calls are not allowed
+inconclusive. For by-value or shared-reference parameters the entry and final terms are identical. Exclusive reference referents instead have separate old and current terms (see below). Calls are not allowed
 in specification expressions.
 
 A modular post-state is an overapproximation: concrete replay now executes
@@ -370,8 +368,8 @@ current initialized owned array value; dereference unwraps the corresponding
 value, and an old dereference reads the parameter's entry snapshot. Call
 substitution passes the exact referent tuple, so aliasing the same owner
 twice correctly substitutes equal values, while independent parameters
-are verified over all typed input tuples. Pure callees cannot mutate
-referenced memory and do not havoc the caller's owner. Native zero-copy
+are verified over all typed input tuples. Shared references cannot mutate
+their referent and do not havoc the caller's owner. Native zero-copy
 reference forwarding is a distinct implementation obligation, not a
 claim that the logical snapshot carries physical addresses.
 
@@ -391,3 +389,40 @@ a typed SharedArray input value using source field labels such as r[0],
 never a host pointer. The native calling convention must guarantee a live,
 initialized backing array; source lexical loan checking enforces that
 boundary. This model does not prove arbitrary hardware memory behavior.
+
+
+### Internal exclusive array reference effects
+
+An exclusive parameter has the same typed, address-free referent
+representation as a shared parameter, but its binding remains immutable
+while an explicit dereferenced indexed assignment updates its current
+referent tuple. This independently proves exact element type and index
+bounds. Entry terms are never overwritten, so a postcondition may relate
+the updated referent to `old(*r)`. Both reference modes are restricted to
+internal explicitly total helpers, no escaping reference values, no
+reinterpretation of scalar or machine addresses. Even dead MIR is
+checked for mode, declaration, exact type, valid argument origin and
+alias conflicts. The owner of a direct exclusive borrow must be a mutable
+initialized owned array. Forwarding a reference parameter cannot create a
+different mutability/type. Distinct slots at the caller denote disjoint
+owned arrays or already validated reference origins; repeated shared
+origins are allowed, but every duplicate involving an exclusive origin is
+rejected.
+
+At a modular call, the preconditions use original actual argument
+snapshots. The postcondition substitution binds all exclusive parameters
+to fresh exact-typed referent tuples, retains the original tuples as old
+values, and binds the returned value to a fresh result. Only the already
+admitted callee's postconditions (including expression definedness) may
+constrain those fresh terms. The caller's affected owned array or
+forwarded parameter receives the corresponding updated referent; all
+other slots and old snapshots remain unchanged. No stale equality is
+assumed for changed memory. A weak postcondition cannot justify any
+unstated frame property even if a particular implementation happens to
+preserve it. Loop abstraction havocs both direct dereferenced stores and
+all exclusive call origins, including calls inside nested loops. The
+source frontend must enforce lexical and transient argument-evaluation
+loans; native code must implement the live/disjoint ABI. Counterexamples
+for exclusive parameters reconstruct typed ExclusiveArray values, not
+addresses, and require independent trace replay. The model establishes no
+claim about externally aliased, concurrent, or arbitrary hardware memory.

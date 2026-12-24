@@ -11,7 +11,7 @@ pub(super) enum Repr {
     Atom(String),
     Unit,
     Array(Vec<Term>),
-    SharedArray(Box<Term>),
+    BorrowedArray(Box<Term>),
     Record(Vec<Term>),
     Sum { tag: Box<Term>, slots: Vec<Term> },
 }
@@ -396,12 +396,14 @@ impl Eval<'_> {
                 Term::a(Ty::U64, a.array()?.len().to_string())
             }
             E::Borrow { mutable, local } => {
-                if mode != Mode::Exec || *mutable {
-                    return Err("shared borrow only allowed in executable call argument".into());
+                if mode != Mode::Exec {
+                    return Err("borrow only allowed in executable call argument".into());
                 }
-                let (elem, n) =
-                    e.ty.shared_array()
-                        .ok_or("invalid shared array borrow type")?;
+                let (elem, n, exclusive) =
+                    e.ty.borrowed_array().ok_or("invalid array borrow type")?;
+                if *mutable != exclusive {
+                    return Err("borrow mutability mismatch".into());
+                }
                 let array_ty = Ty::Array(Box::new(elem.clone()), n);
                 let owner = self
                     .current
@@ -411,25 +413,25 @@ impl Eval<'_> {
                     .clone()
                     .checked(&array_ty)?;
                 if owner.array()?.len() != n {
-                    return Err("shared borrow owner shape mismatch".into());
+                    return Err("borrowed owner shape mismatch".into());
                 }
                 Term {
                     ty: e.ty.clone(),
-                    repr: Repr::SharedArray(Box::new(owner)),
+                    repr: Repr::BorrowedArray(Box::new(owner)),
                 }
             }
             E::Deref(reference) => {
-                let (elem, n) = reference
+                let (elem, n, _) = reference
                     .ty
-                    .shared_array()
-                    .ok_or("dereference requires shared array reference")?;
+                    .borrowed_array()
+                    .ok_or("dereference requires borrowed array reference")?;
                 let x = sub(reference, g)?;
-                let Repr::SharedArray(owner) = x.repr else {
-                    return Err("reference has no shared array backing".into());
+                let Repr::BorrowedArray(owner) = x.repr else {
+                    return Err("reference has no array backing".into());
                 };
                 let array_ty = Ty::Array(Box::new(elem.clone()), n);
                 if e.ty != array_ty || owner.array()?.len() != n {
-                    return Err("shared dereference result shape mismatch".into());
+                    return Err("dereference result shape mismatch".into());
                 }
                 owner.checked(&array_ty)?
             }

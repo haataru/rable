@@ -108,8 +108,9 @@ pub(super) fn sum_field(ty: &Ty, variant: usize, field: usize) -> Option<(usize,
     Some((offset.checked_add(field)?, ty))
 }
 /// Internal value ABI: each scalar contributes one word, a fixed array
-/// contributes its element count (including zero). No pointer arguments,
-/// nested arrays or unit arguments are modeled.
+/// contributes its element count (including zero). A shared or exclusive
+/// array reference consumes one pointer word under the internal ABI.
+/// No raw pointers, nested arrays or unit arguments are modeled.
 pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
     if scalar(ty) {
         return Some(1);
@@ -119,7 +120,16 @@ pub(super) fn arg_words(ty: &Ty) -> Option<usize> {
         Ty::Record { .. } => record_fields(ty).map(|f| f.len()),
         Ty::Enum { .. } => enum_variants(ty).map(|_| 1),
         Ty::Sum { .. } => sum_words(ty),
-        Ty::Ref { .. } if ty.shared_array().is_some() => Some(1),
+        Ty::Ref { .. } if ty.borrowed_array().is_some() => Some(1),
+        _ => None,
+    }
+}
+/// Caller slots are disjoint owned places or immutable parameter bindings.
+pub(super) fn reference_origin(arg: &Expr) -> Option<(usize, bool)> {
+    let (_, _, exclusive) = arg.ty.borrowed_array()?;
+    match &arg.kind {
+        ExprKind::Borrow { local, mutable } if *mutable == exclusive => Some((*local, exclusive)),
+        ExprKind::Local(id) => Some((*id, exclusive)),
         _ => None,
     }
 }
@@ -273,14 +283,15 @@ impl<'a> Graph<'a> {
                 for s in &block.statements {
                     let dest = match s {
                         Statement::Assign {
-                            place:
-                                Place::Local(l)
-                                | Place::Index { local: l, .. }
-                                | Place::DerefIndex { local: l, .. },
+                            place: Place::Local(l) | Place::Index { local: l, .. },
                             ..
                         } => Some(*l),
                         Statement::Call { dest, .. } => Some(*dest),
-                        Statement::Check { .. } => None,
+                        Statement::Check { .. }
+                        | Statement::Assign {
+                            place: Place::DerefIndex { .. },
+                            ..
+                        } => None,
                     };
                     if dest.is_some_and(|id| f.params.contains(&id)) {
                         return Err(unknown(name, "callable helper writes its parameter"));
@@ -389,8 +400,10 @@ fn validate_nominals<'a>(
                 }
                 Ty::Array(inner, _) => self.ty(inner, true, depth + 1)?,
                 Ty::Ref { inner, .. } => {
-                    if nested || ty.shared_array().is_none() {
-                        return Err("only a flat shared fixed-array reference is supported".into());
+                    if nested || ty.borrowed_array().is_none() {
+                        return Err(
+                            "only a flat borrowed fixed-array reference is supported".into()
+                        );
                     }
                     self.ty(inner, true, depth + 1)?;
                 }
@@ -398,9 +411,9 @@ fn validate_nominals<'a>(
             }
             Ok(())
         }
-        /// A logical reference may occur only directly as a shared call
-        /// argument or the operand of a dereference. The latter is always
-        /// the immutable parameter (or its entry snapshot in a contract).
+        /// A logical reference may occur only directly as a call argument or
+        /// the operand of a dereference. The latter is always the
+        /// immutable parameter binding (or its entry snapshot in a contract).
         fn ref_operand(
             &mut self,
             f: &'a Function,
@@ -411,26 +424,26 @@ fn validate_nominals<'a>(
         ) -> Result<(), String> {
             self.tick(depth)?;
             self.ty(&e.ty, false, 0)?;
-            let (elem, n) =
-                e.ty.shared_array()
-                    .ok_or("invalid shared array reference operand")?;
+            let (elem, n, exclusive) =
+                e.ty.borrowed_array()
+                    .ok_or("invalid borrowed array reference operand")?;
             match &e.kind {
                 ExprKind::Local(id) | ExprKind::Old(id)
                     if matches!(e.kind, ExprKind::Local(_)) || allow_old =>
                 {
-                    let local = f.locals.get(*id).ok_or("invalid shared reference parameter")?;
+                    let local = f.locals.get(*id).ok_or("invalid reference parameter")?;
                     if !f.params.contains(id) || local.ty != e.ty || local.mutable {
-                        return Err("shared reference must be an immutable parameter".into());
+                        return Err("reference binding must be an immutable parameter".into());
                     }
                 }
-                ExprKind::Borrow { mutable: false, local } if allow_borrow => {
+                ExprKind::Borrow { mutable, local } if allow_borrow && *mutable == exclusive => {
                     let owner = f.locals.get(*local).ok_or("invalid borrowed array owner")?;
-                    if !matches!(&owner.ty, Ty::Array(t, len) if t.as_ref() == elem && *len == n) {
-                        return Err("shared borrow owner has wrong array type".into());
+                    if !matches!(&owner.ty, Ty::Array(t, len) if t.as_ref() == elem && *len == n) || (exclusive && !owner.mutable) {
+                        return Err("borrowed owner has wrong array type".into());
                     }
                 }
                 _ => return Err(
-                    "shared reference may only be forwarded, borrowed at call, or dereferenced from a parameter".into(),
+                    "reference may only be forwarded, borrowed at call, or dereferenced from a parameter".into(),
                 ),
             }
             Ok(())
@@ -446,7 +459,7 @@ fn validate_nominals<'a>(
             self.ty(&e.ty, false, 0)?;
             use ExprKind::*;
             if matches!(e.ty, Ty::Ref { .. }) {
-                return Err("reference value may not escape its shared call or dereference".into());
+                return Err("reference value may not escape its call or dereference".into());
             }
             if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
                 return Err("invalid expression of nominal enum type".into());
@@ -562,11 +575,11 @@ fn validate_nominals<'a>(
                     self.expr(f, b, depth + 1, math)?;
                 }
                 Deref(a) => {
-                    let (elem, n) =
-                        a.ty.shared_array()
-                            .ok_or("dereference requires shared array parameter")?;
+                    let (elem, n, _) =
+                        a.ty.borrowed_array()
+                            .ok_or("dereference requires borrowed array parameter")?;
                     if !matches!(&e.ty,Ty::Array(t,len) if t.as_ref()==elem && *len==n) {
-                        return Err("shared dereference result type mismatch".into());
+                        return Err("dereference result type mismatch".into());
                     }
                     self.ref_operand(f, a, depth + 1, math && self.allow_old_ref, false)?;
                 }
@@ -615,7 +628,7 @@ fn validate_nominals<'a>(
                     self.expr(f, body, depth + 1, math)?;
                 }
                 Borrow { .. } => {
-                    return Err("borrow only allowed as direct shared call argument".into());
+                    return Err("borrow only allowed as direct reference call argument".into());
                 }
                 Local(id) | Old(id) => {
                     if f.locals
@@ -652,9 +665,9 @@ fn validate_nominals<'a>(
             let mut has_ref = false;
             for (id, l) in f.locals.iter().enumerate() {
                 if matches!(l.ty, Ty::Ref { .. }) {
-                    if !f.params.contains(&id) || l.mutable || l.ty.shared_array().is_none() {
+                    if !f.params.contains(&id) || l.mutable || l.ty.borrowed_array().is_none() {
                         return Err(
-                            "references only permitted as immutable shared array parameters".into(),
+                            "references only permitted as immutable array reference parameter bindings".into(),
                         );
                     }
                     has_ref = true;
@@ -662,7 +675,7 @@ fn validate_nominals<'a>(
             }
             if has_ref && (f.name == "main" || !signature_valid(f)) {
                 return Err(
-                    "shared array parameter requires internal total immutable value ABI".into(),
+                    "array reference parameter requires internal total immutable value ABI".into(),
                 );
             }
             for &id in &f.params {
@@ -698,13 +711,29 @@ fn validate_nominals<'a>(
                                 | Place::Index { local: l, .. }
                                 | Place::DerefIndex { local: l, .. } => *l,
                             };
-                            if f.locals
-                                .get(local)
-                                .is_some_and(|l| matches!(l.ty, Ty::Ref { .. }))
-                            {
-                                return Err("shared reference cannot be assigned or written".into());
+                            let decl = f.locals.get(local).ok_or("invalid assignment local")?;
+                            let referent_write = matches!(place, Place::DerefIndex { .. });
+                            if referent_write {
+                                let (elem, _, exclusive) = decl
+                                    .ty
+                                    .borrowed_array()
+                                    .ok_or("referent store requires array reference")?;
+                                let Place::DerefIndex { index, .. } = place else {
+                                    unreachable!()
+                                };
+                                if !exclusive
+                                    || !f.params.contains(&local)
+                                    || decl.mutable
+                                    || elem != &value.ty
+                                    || !matches!(index.ty, Ty::I64 | Ty::U64)
+                                {
+                                    return Err("invalid exclusive referent store".into());
+                                }
+                            } else if matches!(decl.ty, Ty::Ref { .. }) {
+                                return Err("reference slot cannot be assigned or written".into());
                             }
-                            if f.params.contains(&local)
+                            if !referent_write
+                                && f.params.contains(&local)
                                 && (aggregate
                                     || f.locals.get(local).is_some_and(|l| {
                                         matches!(l.ty, Ty::Record { .. } | Ty::Sum { .. })
@@ -733,9 +762,19 @@ fn validate_nominals<'a>(
                                         .into(),
                                 );
                             }
+                            let mut origins = BTreeMap::new();
                             for x in args {
                                 if matches!(x.ty, Ty::Ref { .. }) {
                                     self.ref_operand(f, x, 0, false, true)?;
+                                    let (origin, exclusive) = reference_origin(x)
+                                        .ok_or("invalid reference call origin")?;
+                                    if let Some(prior) = origins.insert(origin, exclusive)
+                                        && (prior || exclusive)
+                                    {
+                                        return Err(
+                                            "call arguments alias an exclusive array".into()
+                                        );
+                                    }
                                 } else {
                                     self.expr(f, x, 0, false)?;
                                 }
