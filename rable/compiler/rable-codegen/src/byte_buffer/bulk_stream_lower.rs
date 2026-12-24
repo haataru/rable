@@ -112,7 +112,7 @@ fn bulk_object(plan: &BulkStreamPlan) -> Result<Vec<u8>, String> {
                     | Op::Len { .. }
                     | Op::Drop { .. }),
                 )) => {
-                    lower.op(op);
+                    lower.op(op)?;
                     if id == plan.cutpoint.exit
                         && let Op::Len { dest, .. } = op
                     {
@@ -181,7 +181,7 @@ fn bulk_object(plan: &BulkStreamPlan) -> Result<Vec<u8>, String> {
                     .ins()
                     .brif(condition, blocks[then_block], &[], blocks[else_block], &[]);
             }
-            Exit::TryIntoText { .. } => {
+            Exit::TryIntoText { .. } | Exit::TryOpenReadonly { .. } => {
                 return Err("owning Result outside checked stream-loop profile".into());
             }
             Exit::Return(value) => {

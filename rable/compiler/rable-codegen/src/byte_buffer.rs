@@ -18,11 +18,8 @@ fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
-        Exit::TryIntoText {
-            ok_block,
-            err_block,
-            ..
-        } => [Some(ok_block), Some(err_block)],
+        Exit::TryIntoText { ok_block, err_block, .. }
+        | Exit::TryOpenReadonly { ok_block, err_block, .. } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     };
     targets.into_iter().flatten()
@@ -103,11 +100,14 @@ fn runtime_function(id: usize) -> (&'static str, usize) {
     }
 }
 
-fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
+fn imports(f: &BufferFunction, order: &[usize]) -> Result<BTreeSet<usize>, String> {
     let mut set = BTreeSet::new();
     for &block in order {
         if matches!(f.blocks[block].exit, Exit::TryIntoText { .. }) {
             set.insert(UTF8);
+        }
+        if matches!(f.blocks[block].exit, Exit::TryOpenReadonly { .. }) {
+            return Err("File open outside admitted byte-buffer profile".into());
         }
         for op in &f.blocks[block].ops {
             set.extend(match op {
@@ -122,10 +122,11 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::ReadStdinByte { .. } => &[READ_STDIN],
                 Op::WriteStdoutByte { .. } => &[WRITE_STDOUT],
                 Op::Empty { .. } | Op::Assign { .. } | Op::Eq { .. } => &[],
+                Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => return Err("File operation outside admitted byte-buffer profile".into()),
             });
         }
     }
-    set
+    Ok(set)
 }
 
 struct Lower<'a, 'b> {
@@ -316,7 +317,7 @@ impl Lower<'_, '_> {
             },
         );
     }
-    fn op(&mut self, op: &Op) {
+    fn op(&mut self, op: &Op) -> Result<(), String> {
         match *op {
             Op::Assign { dest, value } => {
                 let v = self.value(value);
@@ -437,6 +438,7 @@ impl Lower<'_, '_> {
                 self.require(valid);
                 self.put(dest, result);
             }
+            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => return Err("File operation outside admitted byte-buffer profile".into()),
             Op::Drop { owner } => {
                 let token = self.get(owner);
                 let empty = self.eq(token, 0);
@@ -452,6 +454,7 @@ impl Lower<'_, '_> {
                 self.constant(owner, 0);
             }
         }
+        Ok(())
     }
 }
 
@@ -465,7 +468,7 @@ struct RuntimeNeeds {
 
 fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
     let order = order(f)?;
-    let needed = imports(f, &order);
+    let needed = imports(f, &order)?;
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(settings::builder()))
@@ -507,7 +510,7 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
     for block in order {
         lower.b.switch_to_block(blocks[&block]);
         for op in &f.blocks[block].ops {
-            lower.op(op);
+            lower.op(op)?;
         }
         match f.blocks[block].exit {
             Exit::Goto(next) => {
@@ -554,6 +557,7 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
                     .ins()
                     .brif(result, blocks[&ok_block], &[], blocks[&err_block], &[]);
             }
+            Exit::TryOpenReadonly { .. } => return Err("File open outside admitted byte-buffer profile".into()),
             Exit::Return(value) => {
                 let value = match value {
                     Some(v) => lower.value(v),

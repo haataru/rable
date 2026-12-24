@@ -67,7 +67,7 @@ fn stream_object(plan: &StreamLoopPlan) -> Result<Vec<u8>, String> {
                     | Op::Len { .. }
                     | Op::Drop { .. }),
                 ) => {
-                    lower.op(op);
+                    lower.op(op)?;
                     if let Op::Push { success, .. } = op {
                         // The header invariant plus successful reservation
                         // proves every push is possible. Keep a defensive
@@ -112,7 +112,7 @@ fn stream_object(plan: &StreamLoopPlan) -> Result<Vec<u8>, String> {
                     .ins()
                     .brif(condition, blocks[then_block], &[], blocks[else_block], &[]);
             }
-            Exit::TryIntoText { .. } => {
+            Exit::TryIntoText { .. } | Exit::TryOpenReadonly { .. } => {
                 return Err("owning Result outside checked stream-loop profile".into());
             }
             Exit::Return(value) => {

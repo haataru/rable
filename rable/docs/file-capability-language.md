@@ -1,6 +1,7 @@
 # Proposed typed read-only File capability
 
-Status: language design only. The private file object already has an opt-in
+Status: staged acyclic MIR/source foundation; not admitted to proof or native
+execution by this change. The private file object already has an opt-in
 native implementation; see [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md).
 Neither the safe Rust host prototype nor successful native ABI tests admit
 file operations to Rable. This proposal starts with one bounded read-only
@@ -15,8 +16,11 @@ capability in this profile. It is not a buffer kind, scalar, pointer,
 copyable handle, or a `File<u64>`. There is no source constructor except
 successful open; no integer conversion, cloning, fd extraction, generic
 drop, implicit close, passing/returning File, aggregates containing File,
-or other modes. The first implementation permits at most one distinct
-declared physical File slot in the whole closed main function. This bound
+or other modes. The first acyclic implementation permits exactly one distinct declared
+physical File slot and one static open site in the whole closed main function,
+at most one static positive file-read operation, and no mixing with stdio.
+Only request 1 will be admitted by its exact response proof; larger requests
+and unchecked dynamic counts are not yet executable. This bound
 is independent of the four physical byte-buffer owner slots and the
 private native table's sixteen simultaneously live file slots. These
 are different bounds; the language profile does not expose sixteen files.
@@ -88,7 +92,9 @@ A shared Text owner is not a writable destination (a transfer could
 end inside a code point). The caller must establish
 `0 < requested <= capacity(bytes)-len(bytes)`; no automatic reserve,
 overwrite of initialized bytes, implicit retry or zero-request EOF.
-The count output is written on every ordinary return. Both read outs
+The count output has an initialized mutable u64 local before call and
+is written on every ordinary return. Request cannot be that output local.
+Both read outs
 and the status variable must be correctly typed and distinct where
 aliasing is possible. Close is the unique explicit cleanup for File;
 it consumes on success and on the ordinary host error. No generic
@@ -139,7 +145,7 @@ unrelated scalar was initialized.
 | Open edge | File state | Error state | Path/peers |
 | --- | --- | --- | --- |
 | Ok | live fresh identity, read-only, offset initially 0 | absent | exact frame |
-| Err | vacant, no new identity allocated | code 1, 3 or 4 | exact frame |
+| Err | vacant, no new identity allocated | code 1 or 3 for the exact fresh one-slot profile | exact frame |
 
 Structural File flow is a separate linear resource map; a valid
 ordinary return has no live File or buffer owners and no outstanding
@@ -172,7 +178,7 @@ handled explicitly as the invalid path case.
 | Open, high bit set | Ok, publish a fresh File identity; offset 0 |
 | Open, 1 | Err(1), host failure or unsupported policy |
 | Open, 3 | Err(3), invalid pathname bytes (or empty sentinel) |
-| Open, 4 | Err(4), slot/token exhaustion |
+| Open, 4 | Native ABI quota/exhaustion; impossible under the fresh one-slot pilot, abnormal there |
 | Open, 2 or other untagged value | abnormal/invariant rejection, never ordinary Err |
 | Positive read, k in 1..requested | status 0, actual=k, append exactly Q of length k |
 | Positive read, 0 | status 1 (EOF), actual=0, prefix unchanged |
@@ -184,12 +190,13 @@ handled explicitly as the invalid path case.
 
 Open success is possible only for a valid raw pathname; invalid content
 deterministically produces code 3, not a host-denial or successful branch.
-Valid content permits success, host/policy denial or exhaustion under
-the native allocation/accounting limits. Neither ordinary Err nor a
-failed preflight allocates a logical file identity. For a one-slot source
-program, the independently modeled private table begins empty, so slot
-exhaustion cannot be invented if an exact model proves it impossible;
-conservative proof may cover an extra 4 edge, never omit a real failure.
+Valid content permits success or host/policy denial in this profile.
+Neither ordinary Err nor a failed preflight allocates a logical file
+identity. The private runtime begins with empty file slots and a fresh
+generation counter; exactly one static open in an acyclic program
+cannot exhaust either. Code 4 is thus not an ordinary event of the
+exact checked profile and must fail closed if unexpectedly observed.
+This exclusion does not change the larger native ABI.
 No undocumented host errno is a source-visible result.
 
 Abstract state is a pair of separately typed resource tables: buffers
@@ -339,5 +346,8 @@ termination, guaranteed close success or filesystem stability.
 | Unsupported raw loop, missing invariant, wrong variant or postcondition | Reject or Unknown, no native artifact |
 | Ordinary native ELF on trusted scratch files | Compare exact allowed transfer and cleanup observations; no content write or stdout, atime may change |
 
-No existing proof contract, source admission or codegen behavior changes
-with this RFC.
+The staged checking entry points are `byte_buffer::check_file` and
+`byte_buffer::lower_source_file`; legacy check/check_multi and source
+routes reject this profile. Passing the new structural gate does not
+establish any File proof obligation or native behavior. The cyclic
+validator remains design-only.

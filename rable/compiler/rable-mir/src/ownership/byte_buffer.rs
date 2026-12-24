@@ -9,10 +9,11 @@ use crate::{BlockId, Local, LocalId, Ty};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod source;
-pub use source::{lower_source, lower_source_multi};
+pub use source::{lower_source, lower_source_file, lower_source_multi};
 
 /// Maximum number of distinct declared physical owner locals in the staged profile.
 pub const MAX_OWNERS: usize = 4;
+pub const MAX_FILES: usize = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OwnerKind {
@@ -23,6 +24,8 @@ pub enum OwnerKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalType {
     Owner,
+    /// A separate linear read-only file capability, not a byte-buffer owner or scalar.
+    File,
     U8,
     U64,
     Bool,
@@ -108,6 +111,27 @@ pub enum Op {
         index: Operand,
         dest: LocalId,
     },
+    /// Shared application pathname policy: initialized bytes, strict UTF-8,
+    /// 1..=4095 bytes, no interior NUL. No host interaction.
+    PathValid {
+        path: LocalId,
+        dest: LocalId,
+    },
+    /// Exclusive read into Bytes spare capacity. Proof must establish request=1
+    /// in this acyclic pilot (positive and <= spare). Status 0/1/2 is Data/EOF/error;
+    /// actual is initialized on every ordinary edge, zero on EOF/error.
+    FileReadInto {
+        file: LocalId,
+        owner: LocalId,
+        requested: Operand,
+        actual: LocalId,
+        status: LocalId,
+    },
+    /// Consumes a live File on both ordinary success/error results.
+    FileClose {
+        file: LocalId,
+        success: LocalId,
+    },
     /// Consumes the live owner; a host release failure has no normal successor.
     Drop {
         owner: LocalId,
@@ -126,6 +150,15 @@ pub enum Exit {
     /// remains Bytes on Err, with identical initialized prefix and identity.
     TryIntoText {
         owner: LocalId,
+        ok_block: BlockId,
+        err_block: BlockId,
+    },
+    /// Borrows a live path buffer. Ok creates the sole fresh File; Err
+    /// initializes a separate u8 error payload. The path is never consumed.
+    TryOpenReadonly {
+        path: LocalId,
+        file: LocalId,
+        error: LocalId,
         ok_block: BlockId,
         err_block: BlockId,
     },
@@ -169,6 +202,16 @@ pub enum Issue {
     IoOperationCount,
     IoCycle,
     OwningResultCycle,
+    FileProfile,
+    FileCount,
+    FileOperationCount,
+    FileNotLive,
+    FileAlreadyLive,
+    FileJoin,
+    LiveFileAtReturn,
+    FileCycle,
+    FileErrorPayloadWrite,
+    InvalidFileRequest,
 }
 
 impl From<OwnershipIssue> for Issue {
@@ -205,7 +248,7 @@ impl BufferFunction {
             Operand::U64(_) => LocalType::U64,
             Operand::Bool(_) => LocalType::Bool,
         };
-        if ty == LocalType::Owner {
+        if matches!(ty, LocalType::Owner | LocalType::File) {
             return Err(Issue::OwnerOperand);
         }
         Ok(ty)
@@ -288,6 +331,28 @@ impl BufferFunction {
                 self.expect_operand(index, LocalType::U64)?;
                 self.expect_local(dest, LocalType::U8)
             }
+            Op::PathValid { path, dest } => {
+                self.expect_local(path, LocalType::Owner)?;
+                self.expect_local(dest, LocalType::Bool)
+            }
+            Op::FileReadInto { file, owner, requested, actual, status } => {
+                self.expect_local(file, LocalType::File)?;
+                self.expect_local(owner, LocalType::Owner)?;
+                self.expect_operand(requested, LocalType::U64)?;
+                self.expect_local(actual, LocalType::U64)?;
+                self.expect_local(status, LocalType::U8)?;
+                if requested == Operand::Local(actual) {
+                    return Err(Issue::AliasedReadOutputs);
+                }
+                if requested == Operand::U64(0) {
+                    return Err(Issue::InvalidFileRequest);
+                }
+                Ok(())
+            }
+            Op::FileClose { file, success } => {
+                self.expect_local(file, LocalType::File)?;
+                self.expect_local(success, LocalType::Bool)
+            }
         }
     }
 
@@ -300,6 +365,15 @@ impl BufferFunction {
                 err_block,
             } => {
                 self.expect_local(owner, LocalType::Owner)?;
+                if ok_block == err_block {
+                    return Err(Issue::AliasedSuccessors);
+                }
+                Ok(())
+            }
+            Exit::TryOpenReadonly { path, file, error, ok_block, err_block } => {
+                self.expect_local(path, LocalType::Owner)?;
+                self.expect_local(file, LocalType::File)?;
+                self.expect_local(error, LocalType::U8)?;
                 if ok_block == err_block {
                     return Err(Issue::AliasedSuccessors);
                 }
@@ -324,11 +398,8 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
-        Exit::TryIntoText {
-            ok_block,
-            err_block,
-            ..
-        } => [Some(ok_block), Some(err_block)],
+        Exit::TryIntoText { ok_block, err_block, .. }
+        | Exit::TryOpenReadonly { ok_block, err_block, .. } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -338,6 +409,8 @@ struct Flow<'a> {
     owner: FlowState<'a>,
     kinds: BTreeMap<LocalId, OwnerKind>,
     scalars: BTreeSet<LocalId>,
+    /// Independent resource domain. No file slot participates in buffer loans.
+    files: BTreeSet<LocalId>,
 }
 
 impl Flow<'_> {
@@ -447,6 +520,27 @@ impl Flow<'_> {
                 self.access(owner, Access::Shared)?;
                 self.scalars.insert(dest);
             }
+            Op::PathValid { path, dest } => {
+                self.access(path, Access::Shared)?;
+                self.scalars.insert(dest);
+            }
+            Op::FileReadInto { file, owner, requested, actual, status } => {
+                if !self.files.contains(&file) {
+                    return Err(Issue::FileNotLive);
+                }
+                self.read(requested)?;
+                self.read(Operand::Local(actual))?;
+                self.access(owner, Access::Exclusive)?;
+                self.require_kind(owner, OwnerKind::Bytes)?;
+                self.scalars.insert(actual);
+                self.scalars.insert(status);
+            }
+            Op::FileClose { file, success } => {
+                if !self.files.remove(&file) {
+                    return Err(Issue::FileNotLive);
+                }
+                self.scalars.insert(success);
+            }
             Op::Drop { owner } => {
                 self.owner.step(&Event::Drop(OwnedPlace::local(owner)))?;
                 self.owner.step(&Event::Close(owner))?;
@@ -461,6 +555,9 @@ impl Flow<'_> {
         if self.kinds != edge.kinds {
             return Err(Issue::DifferentOwnerKinds);
         }
+        if self.files != edge.files {
+            return Err(Issue::FileJoin);
+        }
         let before = self.scalars.len();
         self.scalars.retain(|id| edge.scalars.contains(id));
         Ok(owner_changed || before != self.scalars.len())
@@ -472,17 +569,35 @@ impl Flow<'_> {
 /// The IR is not executable based on this check: it has not proved At's
 /// bounds, a resource/host contract, or behavior of emitted machine code.
 pub fn check(function: &BufferFunction) -> CheckResult<()> {
-    check_with_limit(function, 1)
+    check_with_limit(function, 1, false)
 }
 
 /// Structural checker for up to four distinct owner locals. This staged API
 /// is not by itself native admission: all proof/model/backend consumers must
 /// support the same resource profile before accepting this result.
 pub fn check_multi(function: &BufferFunction) -> CheckResult<()> {
-    check_with_limit(function, MAX_OWNERS)
+    check_with_limit(function, MAX_OWNERS, false)
 }
 
-fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResult<()> {
+/// Separate staged acyclic File profile. This is structural checking, not proof
+/// of request/capacity, path contents, or host response semantics.
+pub fn check_file(function: &BufferFunction) -> CheckResult<()> {
+    check_with_limit(function, MAX_OWNERS, true)
+}
+
+fn writes_scalar(op: &Op, id: LocalId) -> bool {
+    match *op {
+        Op::Assign { dest, .. } | Op::Eq { dest, .. } | Op::Len { dest, .. }
+        | Op::At { dest, .. } | Op::Utf8Valid { dest, .. } | Op::PathValid { dest, .. } => dest == id,
+        Op::ReserveTo { success, .. } | Op::Push { success, .. } | Op::AppendOwner { success, .. }
+        | Op::WriteStdoutByte { success, .. } | Op::FileClose { success, .. } => success == id,
+        Op::ReadStdinByte { byte, status } => byte == id || status == id,
+        Op::FileReadInto { actual, status, .. } => actual == id || status == id,
+        Op::Empty { .. } | Op::IntoText { .. } | Op::IntoBytes { .. } | Op::Drop { .. } => false,
+    }
+}
+
+fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile: bool) -> CheckResult<()> {
     let n = function.blocks.len();
     let setup = |issue| diag(Location::Setup, issue);
     let tracked: BTreeSet<_> = function
@@ -494,7 +609,12 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
     if tracked.len() > owner_limit {
         return Err(setup(Issue::OwnerCount));
     }
-    if function.return_type == Some(LocalType::Owner) {
+    let files: BTreeSet<_> = function.locals.iter().enumerate()
+        .filter_map(|(id, ty)| (*ty == LocalType::File).then_some(id)).collect();
+    if (!file_profile && !files.is_empty()) || (file_profile && files.len() != MAX_FILES) {
+        return Err(setup(Issue::FileCount));
+    }
+    if matches!(function.return_type, Some(LocalType::Owner | LocalType::File)) {
         return Err(setup(Issue::InvalidReturn));
     }
     if function.entry >= n {
@@ -503,15 +623,29 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
 
     let mut params = BTreeSet::new();
     for &id in &function.params {
-        if id >= function.locals.len() || tracked.contains(&id) || !params.insert(id) {
+        if id >= function.locals.len() || tracked.contains(&id) || files.contains(&id) || !params.insert(id) {
             return Err(setup(Issue::InvalidParameter));
         }
     }
     let mut reads = 0;
     let mut writes = 0;
+    if file_profile && !function.params.is_empty() {
+        return Err(setup(Issue::InvalidParameter));
+    }
     let mut has_try = false;
+    let mut file_reads = 0;
+    let mut error_payload = None;
     for (block, b) in function.blocks.iter().enumerate() {
         for (index, op) in b.ops.iter().enumerate() {
+            if matches!(op, Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. }) && !file_profile {
+                return Err(diag(Location::Event { block, index }, Issue::FileProfile));
+            }
+            if matches!(op, Op::FileReadInto { .. }) {
+                file_reads += 1;
+                if file_reads > 1 {
+                    return Err(diag(Location::Event { block, index }, Issue::FileOperationCount));
+                }
+            }
             if matches!(op, Op::ReadStdinByte { .. }) {
                 reads += 1;
             }
@@ -529,6 +663,14 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
                 .map_err(|e| diag(Location::Event { block, index }, e))?;
         }
         has_try |= matches!(b.exit, Exit::TryIntoText { .. });
+        if let Exit::TryOpenReadonly { error, .. } = b.exit {
+            if !file_profile {
+                return Err(diag(Location::Terminator(block), Issue::FileProfile));
+            }
+            if error_payload.replace(error).is_some() {
+                return Err(diag(Location::Terminator(block), Issue::FileOperationCount));
+            }
+        }
         function
             .check_exit(&b.exit)
             .map_err(|e| diag(Location::Terminator(block), e))?;
@@ -542,7 +684,20 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
         }
     }
 
-    if reads + writes > 0 || has_try {
+    if file_profile {
+        let error = error_payload.ok_or_else(|| setup(Issue::FileOperationCount))?;
+        if reads + writes != 0 {
+            return Err(setup(Issue::FileProfile));
+        }
+        for (block, b) in function.blocks.iter().enumerate() {
+            for (index, op) in b.ops.iter().enumerate() {
+                if writes_scalar(op, error) {
+                    return Err(diag(Location::Event { block, index }, Issue::FileErrorPayloadWrite));
+                }
+            }
+        }
+    }
+    if reads + writes > 0 || has_try || file_profile {
         // The first stream profile is acyclic, not just one static I/O site:
         // a cyclic edge could execute a single read/write site repeatedly.
         // Check all structural edges (including unreachable ones).
@@ -564,7 +719,9 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
             }
         }
         if visited != n {
-            return Err(setup(if has_try {
+            return Err(setup(if file_profile {
+                Issue::FileCycle
+            } else if has_try {
                 Issue::OwningResultCycle
             } else {
                 Issue::IoCycle
@@ -582,7 +739,7 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
         .map(|(i, ty)| Local {
             name: format!("v{i}"),
             ty: match ty {
-                LocalType::Owner => Ty::Unit,
+                LocalType::Owner | LocalType::File => Ty::Unit,
                 LocalType::U8 => Ty::U8,
                 LocalType::U64 => Ty::U64,
                 LocalType::Bool => Ty::Bool,
@@ -596,6 +753,7 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
         owner: FlowState::empty(&frame),
         kinds: BTreeMap::new(),
         scalars: params,
+        files: BTreeSet::new(),
     });
     let mut queue = VecDeque::from([function.entry]);
     let mut queued = vec![false; n];
@@ -619,6 +777,9 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
                     state.read(value).map_err(|e| diag(at, e))?;
                 }
                 state.owner.finish().map_err(|e| diag(at, Issue::from(e)))?;
+                if !state.files.is_empty() {
+                    return Err(diag(at, Issue::LiveFileAtReturn));
+                }
             }
             Exit::TryIntoText { owner, .. } => {
                 state
@@ -627,6 +788,15 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
                 state
                     .require_kind(owner, OwnerKind::Bytes)
                     .map_err(|e| diag(at, e))?;
+            }
+            Exit::TryOpenReadonly { path, file, error, .. } => {
+                state.access(path, Access::Shared).map_err(|e| diag(at, e))?;
+                if state.files.contains(&file) {
+                    return Err(diag(at, Issue::FileAlreadyLive));
+                }
+                if state.scalars.contains(&error) {
+                    return Err(diag(at, Issue::FileErrorPayloadWrite));
+                }
             }
             Exit::Goto(_) => (),
         }
@@ -641,6 +811,13 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize) -> CheckResul
                 && to == ok_block
             {
                 edge.kinds.insert(owner, OwnerKind::Text);
+            }
+            if let Exit::TryOpenReadonly { file, error, ok_block, .. } = b.exit {
+                if to == ok_block {
+                    edge.files.insert(file);
+                } else {
+                    edge.scalars.insert(error);
+                }
             }
             let changed = match &mut incoming[to] {
                 Some(prev) => prev

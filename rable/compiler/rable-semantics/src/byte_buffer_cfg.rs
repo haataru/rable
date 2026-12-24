@@ -121,11 +121,8 @@ fn acyclic(f: &BufferFunction) -> bool {
                 else_block,
                 ..
             } => [Some(then_block), Some(else_block)],
-            Exit::TryIntoText {
-                ok_block,
-                err_block,
-                ..
-            } => [Some(ok_block), Some(err_block)],
+            Exit::TryIntoText { ok_block, err_block, .. }
+            | Exit::TryOpenReadonly { ok_block, err_block, .. } => [Some(ok_block), Some(err_block)],
             Exit::Return(_) => [None, None],
         }
     }
@@ -247,7 +244,8 @@ impl State {
             ),
             // Effect choices are expanded by the worklist, never invented as
             // a single deterministic fallback.
-            Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } => {
+            Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } | Op::PathValid { .. }
+            | Op::FileReadInto { .. } | Op::FileClose { .. } => {
                 return Err(Stop::Fault(Fault::ScalarType));
             }
             Op::Empty { owner } => {
@@ -546,6 +544,7 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                     }
                     Err(reason) => record(&mut result, &s, location, reason),
                 },
+                Exit::TryOpenReadonly { .. } => record(&mut result, &s, location, Stop::Fault(Fault::ScalarType)),
                 Exit::Return(operand) => {
                     let returned = s
                         .buffer

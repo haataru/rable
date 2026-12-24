@@ -1,6 +1,6 @@
 //! Strict source boundary for the first closed byte-buffer program.
 use super::{
-    Block, BufferFunction, Exit, LocalType, MAX_OWNERS, Op, Operand, OwnerKind, check, check_multi,
+    Block, BufferFunction, Exit, LocalType, MAX_OWNERS, Op, Operand, OwnerKind, check, check_file, check_multi,
 };
 use crate::ownership::cfg::Location;
 use crate::{BlockId, LocalId};
@@ -31,6 +31,7 @@ fn local_type(ty: &Type, span: Span) -> Result<LocalType> {
         Type::Bool => Ok(LocalType::Bool),
         Type::Named(name, args) if name == "Vec" && args == &[Type::U8] => Ok(LocalType::Owner),
         Type::Named(name, args) if name == "String" && args.is_empty() => Ok(LocalType::Owner),
+        Type::Named(name, args) if name == "File" && args.is_empty() => Ok(LocalType::File),
         _ => Err(error(
             span,
             "byte-buffer profile supports only Vec<u8>, String, u8, u64 and bool locals",
@@ -103,10 +104,11 @@ struct Builder {
     emitted: usize,
     loop_depth: usize,
     owner_limit: usize,
+    file_profile: bool,
 }
 
 impl Builder {
-    fn new(return_type: Option<LocalType>, owner_limit: usize) -> Self {
+    fn new(return_type: Option<LocalType>, owner_limit: usize, file_profile: bool) -> Self {
         Self {
             locals: vec![],
             scopes: vec![BTreeMap::new()],
@@ -117,6 +119,7 @@ impl Builder {
             emitted: 0,
             loop_depth: 0,
             owner_limit,
+            file_profile,
         }
     }
 
@@ -178,7 +181,7 @@ impl Builder {
     }
 
     fn scalar(&self, expr: &Expr, ty: LocalType) -> Result<Operand> {
-        if ty == LocalType::Owner {
+        if matches!(ty, LocalType::Owner | LocalType::File) {
             return Err(error(expr.span, "owners are not scalar operands"));
         }
         if let ExprKind::Var(name) = &expr.kind {
@@ -260,6 +263,60 @@ impl Builder {
         Ok(binding.id)
     }
 
+    fn file_operation(&self, span: Span) -> Result<()> {
+        if !self.file_profile || self.loop_depth != 0 {
+            return Err(error(span, "File operations require the separate acyclic File profile outside ranges"));
+        }
+        Ok(())
+    }
+
+    fn path(&self, expr: &Expr) -> Result<LocalId> {
+        self.file_operation(expr.span)?;
+        let ExprKind::Borrow { mutable: false, expr: target } = &expr.kind else {
+            return Err(error(expr.span, "expected shared borrow of a direct Vec<u8> or String path"));
+        };
+        let binding = self.direct(target)?;
+        if binding.ty != LocalType::Owner || binding.kind.is_none() {
+            return Err(error(target.span, "expected Vec<u8> or String path owner"));
+        }
+        Ok(binding.id)
+    }
+
+    fn borrowed_file(&self, expr: &Expr) -> Result<LocalId> {
+        self.file_operation(expr.span)?;
+        let ExprKind::Borrow { mutable: true, expr: target } = &expr.kind else {
+            return Err(error(expr.span, "expected &mut of a direct File owner"));
+        };
+        let binding = self.direct(target)?;
+        if binding.ty != LocalType::File || !binding.mutable {
+            return Err(error(target.span, "expected mutable File owner"));
+        }
+        Ok(binding.id)
+    }
+
+    fn actual_count(&self, expr: &Expr) -> Result<LocalId> {
+        let ExprKind::Borrow { mutable: true, expr: target } = &expr.kind else {
+            return Err(error(expr.span, "expected &mut of a direct u64 count local"));
+        };
+        let binding = self.direct(target)?;
+        if binding.ty != LocalType::U64 || !binding.mutable {
+            return Err(error(target.span, "expected mutable u64 count local"));
+        }
+        Ok(binding.id)
+    }
+
+    fn consume_file(&mut self, expr: &Expr, state: Availability) -> Result<LocalId> {
+        self.file_operation(expr.span)?;
+        let binding = self.direct(expr)?;
+        if binding.ty != LocalType::File {
+            return Err(error(expr.span, "expected direct File owner"));
+        }
+        let ExprKind::Var(name) = &expr.kind else { unreachable!("direct binding") };
+        self.scopes.iter_mut().rev().find_map(|s| s.get_mut(name))
+            .expect("resolved File binding").availability = state;
+        Ok(binding.id)
+    }
+
     fn charge(&mut self, span: Span) -> Result<()> {
         self.steps += 1;
         self.check_limits(span)
@@ -295,7 +352,7 @@ impl Builder {
     }
 
     fn rhs(&mut self, dest: Binding, expr: &Expr) -> Result<()> {
-        if dest.ty == LocalType::Owner {
+        if matches!(dest.ty, LocalType::Owner | LocalType::File) {
             return Err(error(
                 expr.span,
                 "owner must be created with a mutable Vec<u8> declaration",
@@ -313,6 +370,17 @@ impl Builder {
             }
         } else if let ExprKind::Call(name, args) = &expr.kind {
             match (name.as_str(), args.as_slice(), dest.ty) {
+                ("file_path_valid", [path], LocalType::Bool) => Op::PathValid { path: self.path(path)?, dest: dest.id },
+                ("file_read_into", [file, owner, requested, actual], LocalType::U8) => Op::FileReadInto {
+                    file: self.borrowed_file(file)?,
+                    owner: self.owner(owner, Some(true), OwnerKind::Bytes)?,
+                    requested: self.scalar(requested, LocalType::U64)?,
+                    actual: self.actual_count(actual)?,
+                    status: dest.id,
+                },
+                ("file_close", [file], LocalType::Bool) => Op::FileClose {
+                    file: self.consume_file(file, Availability::Dropped)?, success: dest.id,
+                },
                 ("io_read_byte", [byte], LocalType::U8) => Op::ReadStdinByte {
                     byte: self.mutable_byte(byte)?,
                     status: dest.id,
@@ -387,6 +455,30 @@ impl Builder {
         ]
     }
 
+    fn file_result_args(args: &[Type]) -> bool {
+        args == [Type::Named("File".into(), vec![]), Type::U8]
+    }
+
+    fn try_file(&mut self, expr: &Expr) -> Result<(LocalId, LocalId, LocalId)> {
+        self.file_operation(expr.span)?;
+        let ExprKind::Call(name, args) = &expr.kind else {
+            return Err(error(expr.span, "expected direct file_open_readonly(&path)"));
+        };
+        let [path] = args.as_slice() else { return Err(error(expr.span, "expected one path argument")); };
+        if name != "file_open_readonly" {
+            return Err(error(expr.span, "expected file_open_readonly(&path)"));
+        }
+        let path = self.path(path)?;
+        if self.locals.contains(&LocalType::File) {
+            return Err(error(expr.span, "File profile permits exactly one open site"));
+        }
+        let file = self.locals.len();
+        self.locals.push(LocalType::File);
+        let err = self.locals.len();
+        self.locals.push(LocalType::U8);
+        Ok((path, file, err))
+    }
+
     fn try_owner(&mut self, expr: &Expr) -> Result<LocalId> {
         let ExprKind::Call(name, args) = &expr.kind else {
             return Err(error(
@@ -411,19 +503,13 @@ impl Builder {
             .id)
     }
 
-    fn payload_body(&mut self, arm: &ast::MatchArm, owner: LocalId, kind: OwnerKind) -> Result<()> {
+    fn payload_body(&mut self, arm: &ast::MatchArm, binding: Binding) -> Result<()> {
         if self.scopes.len() >= MAX_SCOPE_DEPTH {
             return Err(error(arm.span, "byte-buffer scope limit exceeded"));
         }
         self.scopes.push(BTreeMap::from([(
             arm.bindings[0].clone(),
-            Binding {
-                id: owner,
-                ty: LocalType::Owner,
-                mutable: false,
-                availability: Availability::Available,
-                kind: Some(kind),
-            },
+            binding,
         )]));
         self.body(&arm.body)?;
         self.scopes.pop();
@@ -459,7 +545,7 @@ impl Builder {
         }
     }
 
-    fn owning_match(&mut self, owner: LocalId, arms: &[ast::MatchArm], span: Span) -> Result<()> {
+    fn match_arms(arms: &[ast::MatchArm], span: Span, file: bool) -> Result<(&ast::MatchArm, &ast::MatchArm)> {
         if arms.len() != 2 {
             return Err(error(
                 span,
@@ -470,12 +556,12 @@ impl Builder {
         let mut err = None;
         for arm in arms {
             if arm.enum_name != "Result"
-                || !Self::result_args(&arm.type_args)
+                || !(if file { Self::file_result_args(&arm.type_args) } else { Self::result_args(&arm.type_args) })
                 || arm.bindings.len() != 1
             {
                 return Err(error(
                     arm.span,
-                    "expected exact Result<String, Vec<u8>> variant with one payload binder",
+                    if file { "expected exact Result<File, u8> variant with one payload binder" } else { "expected exact Result<String, Vec<u8>> variant with one payload binder" },
                 ));
             }
             let target = match arm.variant.as_str() {
@@ -493,6 +579,11 @@ impl Builder {
                 "owning Result requires exhaustive Ok and Err arms",
             ));
         };
+        Ok((ok, err))
+    }
+
+    fn owning_match(&mut self, owner: LocalId, arms: &[ast::MatchArm], span: Span) -> Result<()> {
+        let (ok, err) = Self::match_arms(arms, span, false)?;
         let ok_block = self.block();
         let err_block = self.block();
         self.terminate(
@@ -505,11 +596,28 @@ impl Builder {
         );
         let incoming_scopes = self.scopes.clone();
         self.at = Some(ok_block);
-        self.payload_body(ok, owner, OwnerKind::Text)?;
+        self.payload_body(ok, Binding { id: owner, ty: LocalType::Owner, mutable: false, availability: Availability::Available, kind: Some(OwnerKind::Text) })?;
         let ok_end = self.at;
         let ok_scopes = std::mem::replace(&mut self.scopes, incoming_scopes);
         self.at = Some(err_block);
-        self.payload_body(err, owner, OwnerKind::Bytes)?;
+        self.payload_body(err, Binding { id: owner, ty: LocalType::Owner, mutable: false, availability: Availability::Available, kind: Some(OwnerKind::Bytes) })?;
+        let err_end = self.at;
+        self.join_arms(ok_end, ok_scopes, err_end, span);
+        Ok(())
+    }
+
+    fn file_match(&mut self, path: LocalId, file: LocalId, error: LocalId, arms: &[ast::MatchArm], span: Span) -> Result<()> {
+        let (ok, err) = Self::match_arms(arms, span, true)?;
+        let ok_block = self.block();
+        let err_block = self.block();
+        self.terminate(Exit::TryOpenReadonly { path, file, error, ok_block, err_block }, span);
+        let incoming_scopes = self.scopes.clone();
+        self.at = Some(ok_block);
+        self.payload_body(ok, Binding { id: file, ty: LocalType::File, mutable: false, availability: Availability::Available, kind: None })?;
+        let ok_end = self.at;
+        let ok_scopes = std::mem::replace(&mut self.scopes, incoming_scopes);
+        self.at = Some(err_block);
+        self.payload_body(err, Binding { id: error, ty: LocalType::U8, mutable: false, availability: Availability::Available, kind: None })?;
         let err_end = self.at;
         self.join_arms(ok_end, ok_scopes, err_end, span);
         Ok(())
@@ -533,10 +641,11 @@ impl Builder {
             } = &stmt.kind
                 && result == "Result"
             {
-                if *mutable || !Self::result_args(args) {
+                let file = Self::file_result_args(args);
+                if *mutable || !(Self::result_args(args) || (file && self.file_profile)) {
                     return Err(error(
                         stmt.span,
-                        "expected immutable Result<String, Vec<u8>> binding",
+                        "expected immutable Result binding with supported owning type arguments",
                     ));
                 }
                 if self.scopes.last().expect("scope").contains_key(name) {
@@ -560,21 +669,26 @@ impl Builder {
                         "match must consume the exact owning Result binding",
                     ));
                 }
-                let owner = self.try_owner(value)?;
+                let opened = if file { Some(self.try_file(value)?) } else { None };
+                let owner = match opened { Some((_, file, _)) => file, None => self.try_owner(value)? };
                 // The wrapper has no physical payload slot. Retain its consumed
                 // lexical name to reject reuse and prevent shadow resurrection.
                 self.scopes.last_mut().expect("scope").insert(
                     name.clone(),
                     Binding {
                         id: owner,
-                        ty: LocalType::Owner,
+                        ty: if file { LocalType::File } else { LocalType::Owner },
                         mutable: false,
                         availability: Availability::Moved,
                         kind: None,
                     },
                 );
                 self.charge(next.span)?;
-                self.owning_match(owner, arms, next.span)?;
+                if let Some((path, file, error)) = opened {
+                    self.file_match(path, file, error, arms, next.span)?;
+                } else {
+                    self.owning_match(owner, arms, next.span)?;
+                }
             } else {
                 self.statement(stmt)?;
             }
@@ -711,6 +825,11 @@ impl Builder {
                     availability: Availability::Available,
                     kind,
                 };
+                if ty == LocalType::File {
+                    dest.id = self.consume_file(value, Availability::Moved)?;
+                    self.scopes.last_mut().expect("scope").insert(name.clone(), dest);
+                    return Ok(());
+                }
                 if ty == LocalType::Owner {
                     if self.loop_depth != 0 {
                         return Err(error(
@@ -837,8 +956,13 @@ impl Builder {
                 self.terminate(Exit::Return(operand), stmt.span);
             }
             StmtKind::Match { scrutinee, arms } => {
-                let owner = self.try_owner(scrutinee)?;
-                self.owning_match(owner, arms, stmt.span)?;
+                if matches!(&scrutinee.kind, ExprKind::Call(name, _) if name == "file_open_readonly") {
+                    let (path, file, error) = self.try_file(scrutinee)?;
+                    self.file_match(path, file, error, arms, stmt.span)?;
+                } else {
+                    let owner = self.try_owner(scrutinee)?;
+                    self.owning_match(owner, arms, stmt.span)?;
+                }
             }
             StmtKind::ForRange { .. } => self.range(stmt)?,
             StmtKind::If {
@@ -881,6 +1005,7 @@ impl Builder {
 fn lower(
     program: &ast::Program,
     owner_limit: usize,
+    file_profile: bool,
 ) -> Result<(BufferFunction, Vec<Option<Operand>>)> {
     let span = program
         .functions
@@ -924,7 +1049,7 @@ fn lower(
         None
     } else {
         let ty = local_type(&f.ret, span)?;
-        if ty == LocalType::Owner {
+        if matches!(ty, LocalType::Owner | LocalType::File) {
             return Err(error(span, "owner return is unsupported"));
         }
         Some(ty)
@@ -944,7 +1069,7 @@ fn lower(
         return Err(error(ensures.span, "unit return requires ensures { true }"));
     }
 
-    let mut builder = Builder::new(return_type, owner_limit);
+    let mut builder = Builder::new(return_type, owner_limit, file_profile);
     builder.body(&f.body)?;
     if builder.at.is_some() {
         return Err(error(span, "every ordinary path needs an explicit return"));
@@ -970,7 +1095,7 @@ fn lower(
         blocks,
     };
     let mut alloc = false;
-    let mut io = false;
+    let mut io = function.blocks.iter().any(|b| matches!(b.exit, Exit::TryOpenReadonly { .. }));
     for op in function.blocks.iter().flat_map(|b| &b.ops) {
         match op {
             Op::Empty { .. }
@@ -981,9 +1106,11 @@ fn lower(
             | Op::IntoText { .. }
             | Op::IntoBytes { .. }
             | Op::Utf8Valid { .. }
+            | Op::PathValid { .. }
             | Op::At { .. }
             | Op::Drop { .. } => alloc = true,
-            Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } => io = true,
+            Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. }
+            | Op::FileReadInto { .. } | Op::FileClose { .. } => io = true,
             Op::Assign { .. } | Op::Eq { .. } => (),
         }
     }
@@ -995,7 +1122,9 @@ fn lower(
             "declared effects must exactly cover buffer and stdio operations",
         ));
     }
-    let structural = if owner_limit == 1 {
+    let structural = if file_profile {
+        check_file(&function)
+    } else if owner_limit == 1 {
         check(&function)
     } else {
         check_multi(&function)
@@ -1020,7 +1149,7 @@ fn lower(
 pub fn lower_source(
     program: &ast::Program,
 ) -> std::result::Result<(BufferFunction, Vec<Option<Operand>>), Vec<Diagnostic>> {
-    lower(program, 1).map_err(|d| vec![d])
+    lower(program, 1, false).map_err(|d| vec![d])
 }
 
 /// Staged source lowering for at most four distinct physical owner locals.
@@ -1028,5 +1157,11 @@ pub fn lower_source(
 pub fn lower_source_multi(
     program: &ast::Program,
 ) -> std::result::Result<(BufferFunction, Vec<Option<Operand>>), Vec<Diagnostic>> {
-    lower(program, MAX_OWNERS).map_err(|d| vec![d])
+    lower(program, MAX_OWNERS, false).map_err(|d| vec![d])
+}
+
+/// Separate staged File source route. No file proof or native admission follows
+/// from structural acceptance, and the original source routes remain unchanged.
+pub fn lower_source_file(program: &ast::Program) -> std::result::Result<(BufferFunction, Vec<Option<Operand>>), Vec<Diagnostic>> {
+    lower(program, MAX_OWNERS, true).map_err(|d| vec![d])
 }
