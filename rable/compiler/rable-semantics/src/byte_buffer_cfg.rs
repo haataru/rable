@@ -2,6 +2,12 @@
 //! No source lowering, VC generation, proof admission or machine execution.
 pub use crate::byte_vec::Value;
 use crate::byte_vec::{self, ByteFrame, ReleaseOutcome, ReserveOutcome, VecOp};
+use crate::file_cfg::{self, Frame};
+pub use crate::file_cfg::{
+    FileExploration, FileNormalObservation, FileOpenObservation, FileOpenOutcome,
+    FileReadObservation, FileReadOutcome, FileStopped,
+};
+use crate::file_reference::{self, CloseResponse, OpenResponse, ReadResponse};
 use crate::memory_model::Place;
 use rable_mir::byte_buffer::{self, BufferFunction, Diagnostic, Exit, LocalType, Op, Operand};
 use rable_mir::ownership::cfg::Location;
@@ -12,6 +18,7 @@ pub enum Rejected {
     OpenFunction,
     Cyclic,
     MemoryProfile(byte_vec::Stop),
+    FileProfile(file_reference::Stop),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +32,8 @@ pub enum Fault {
 pub enum Stop {
     Fault(Fault),
     Inconclusive(byte_vec::Inconclusive),
+    File(file_reference::Stop),
+    FileRequestOutsideProfile(u64),
 }
 
 impl From<byte_vec::Stop> for Stop {
@@ -80,6 +89,9 @@ pub struct Exploration {
     returns: Vec<Value>,
     observations: Vec<NormalObservation>,
     stopped: Vec<Stopped>,
+    file_observations: Vec<FileNormalObservation>,
+    file_stopped: Vec<FileStopped>,
+    file_bytes: usize,
     normal_paths: usize,
     visited: usize,
 }
@@ -163,7 +175,7 @@ struct State {
     index: usize,
     locals: Vec<Option<Value>>,
     owners: Vec<usize>,
-    buffer: ByteFrame,
+    buffer: Frame,
     read: Option<ReadOutcome>,
     write: Option<WriteObservation>,
 }
@@ -254,10 +266,13 @@ impl State {
             // a single deterministic fallback.
             Op::ReadStdinByte { .. }
             | Op::WriteStdoutByte { .. }
-            | Op::PathValid { .. }
             | Op::FileReadInto { .. }
             | Op::FileClose { .. } => {
                 return Err(Stop::Fault(Fault::ScalarType));
+            }
+            Op::PathValid { path, dest } => {
+                let p = self.owner_place(path)?;
+                (dest, Value::Bool(self.buffer.file()?.path_valid(p)?))
             }
             Op::Empty { owner } => {
                 let p = self.owner_place(owner)?;
@@ -325,6 +340,64 @@ impl State {
         self.set(dest, value)
     }
 
+    fn file_open(
+        &mut self,
+        file: usize,
+        path: usize,
+        response: OpenResponse,
+    ) -> Result<Option<u8>, Stop> {
+        let p = self.owner_place(path)?;
+        self.buffer.file()?.open(file, p, response)
+    }
+
+    fn file_read(
+        &mut self,
+        file: usize,
+        owner: usize,
+        requested: Operand,
+        actual: usize,
+        status: usize,
+        response: ReadResponse<'_>,
+    ) -> Result<(), Stop> {
+        let p = self.owner_place(owner)?;
+        let requested = self.u64(requested)?;
+        // Independently check the initialized count place before host effects.
+        self.u64(Operand::Local(actual))?;
+        let (n, code) = self
+            .buffer
+            .file()?
+            .read(file, owner, p, requested, response)?;
+        self.set(actual, Value::U64(n))?;
+        self.set(status, Value::U8(code))
+    }
+
+    fn file_close(
+        &mut self,
+        file: usize,
+        success: usize,
+        response: CloseResponse,
+    ) -> Result<(), Stop> {
+        let closed = self.buffer.file()?.close(file, response)?;
+        self.set(success, Value::Bool(closed))
+    }
+
+    fn open_target(
+        &mut self,
+        outcome: Option<u8>,
+        error: usize,
+        ok_block: usize,
+        err_block: usize,
+    ) -> Result<(), Stop> {
+        self.block = if let Some(code) = outcome {
+            self.set(error, Value::U8(code))?;
+            err_block
+        } else {
+            ok_block
+        };
+        self.index = 0;
+        Ok(())
+    }
+
     fn location(&self, f: &BufferFunction) -> Location {
         if self.index == f.blocks[self.block].ops.len() {
             Location::Terminator(self.block)
@@ -347,6 +420,15 @@ enum Work {
         byte: usize,
         status: usize,
     },
+    FileReadArm {
+        base: State,
+        next: u16,
+        file: usize,
+        owner: usize,
+        requested: Operand,
+        actual: usize,
+        status: usize,
+    },
 }
 
 fn record(result: &mut Exploration, state: &State, location: Location, reason: Stop) {
@@ -359,6 +441,18 @@ fn record(result: &mut Exploration, state: &State, location: Location, reason: S
     if !result.stopped.contains(&stop) {
         result.stopped.push(stop);
     }
+    if let Some(trace) = state.buffer.trace() {
+        let stop = FileStopped {
+            location,
+            reason,
+            open: trace.open.clone(),
+            read: trace.read.clone(),
+            close: trace.close,
+        };
+        if !result.file_stopped.contains(&stop) {
+            result.file_stopped.push(stop);
+        }
+    }
 }
 
 /// Enumerate all normally modeled host responses for a closed,
@@ -370,7 +464,7 @@ fn record(result: &mut Exploration, state: &State, location: Location, reason: S
 /// No search result is used to authorize native emission.
 pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
     byte_buffer::check(f).map_err(Rejected::Structural)?;
-    explore_checked(f, fuel)
+    explore_checked(f, fuel, None)
 }
 
 /// Separate staged multi-owner reference entry point. All other profile
@@ -378,10 +472,36 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
 /// The established single-owner entry point retains its structural gate.
 pub fn explore_closed_multi(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
     byte_buffer::check_multi(f).map_err(Rejected::Structural)?;
-    explore_checked(f, fuel)
+    explore_checked(f, fuel, None)
 }
 
-fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
+/// Independently explore the separately checked acyclic File CFG. It uses
+/// a fresh single-file table and exactly one-byte positive reads. No host
+/// filesystem access; other read sizes are explicitly inconclusive.
+pub fn explore_closed_file(f: &BufferFunction, fuel: usize) -> Result<FileExploration, Rejected> {
+    byte_buffer::check_file(f).map_err(Rejected::Structural)?;
+    let local =
+        f.locals
+            .iter()
+            .position(|t| *t == LocalType::File)
+            .ok_or(Rejected::FileProfile(file_reference::Stop::Fault(
+                file_reference::Fault::ModelMismatch,
+            )))?;
+    let result = explore_checked(f, fuel, Some(local))?;
+    Ok(FileExploration {
+        returns: result.returns,
+        observations: result.file_observations,
+        stopped: result.file_stopped,
+        normal_paths: result.normal_paths,
+        visited: result.visited,
+    })
+}
+
+fn explore_checked(
+    f: &BufferFunction,
+    fuel: usize,
+    file_local: Option<usize>,
+) -> Result<Exploration, Rejected> {
     if !f.params.is_empty() {
         return Err(Rejected::OpenFunction);
     }
@@ -392,6 +512,9 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
         returns: vec![],
         observations: vec![],
         stopped: vec![],
+        file_observations: vec![],
+        file_stopped: vec![],
+        file_bytes: 0,
         normal_paths: 0,
         visited: 0,
     };
@@ -407,7 +530,12 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
         )));
     }
     let places: Vec<_> = (0..owners.len()).map(|p| Place(p as u32)).collect();
-    let buffer = ByteFrame::new(&places).map_err(Rejected::MemoryProfile)?;
+    let buffer = match file_local {
+        Some(local) => Frame::File(Box::new(
+            file_cfg::State::new(&places, local).map_err(Rejected::FileProfile)?,
+        )),
+        None => Frame::Bytes(ByteFrame::new(&places).map_err(Rejected::MemoryProfile)?),
+    };
     let mut pending = vec![Work::Visit(State {
         block: f.entry,
         index: 0,
@@ -459,6 +587,52 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                 }
                 continue;
             }
+            Work::FileReadArm {
+                base,
+                next,
+                file,
+                owner,
+                requested,
+                actual,
+                status,
+            } => {
+                let location = base.location(f);
+                if result.visited == fuel {
+                    record(
+                        &mut result,
+                        &base,
+                        location,
+                        Stop::Inconclusive(byte_vec::Inconclusive::Fuel),
+                    );
+                    break;
+                }
+                let mut arm = base.clone();
+                if next < 257 {
+                    pending.push(Work::FileReadArm {
+                        base,
+                        next: next + 1,
+                        file,
+                        owner,
+                        requested,
+                        actual,
+                        status,
+                    });
+                }
+                let data = [next as u8];
+                let response = match next {
+                    0..=255 => ReadResponse::Data(&data),
+                    256 => ReadResponse::Eof,
+                    _ => ReadResponse::Error,
+                };
+                match arm.file_read(file, owner, requested, actual, status, response) {
+                    Ok(()) => {
+                        arm.index += 1;
+                        pending.push(Work::Visit(arm));
+                    }
+                    Err(reason) => record(&mut result, &arm, location, reason),
+                }
+                continue;
+            }
         };
         let location = s.location(f);
         if result.visited == fuel {
@@ -487,6 +661,53 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                     for outcome in [false, true] {
                         let mut arm = s.clone();
                         match arm.write_arm(byte, success, outcome) {
+                            Ok(()) => {
+                                arm.index += 1;
+                                pending.push(Work::Visit(arm));
+                            }
+                            Err(reason) => record(&mut result, &arm, location, reason),
+                        }
+                    }
+                    continue;
+                }
+                Op::FileReadInto {
+                    file,
+                    owner,
+                    requested,
+                    actual,
+                    status,
+                } => {
+                    // A probe never consumes a valid positive host response.
+                    match s.file_read(
+                        file,
+                        owner,
+                        requested,
+                        actual,
+                        status,
+                        ReadResponse::Unknown,
+                    ) {
+                        Err(Stop::File(file_reference::Stop::Inconclusive(
+                            file_reference::Inconclusive::ReadResponse,
+                        ))) => {
+                            pending.push(Work::FileReadArm {
+                                base: s,
+                                next: 0,
+                                file,
+                                owner,
+                                requested,
+                                actual,
+                                status,
+                            });
+                        }
+                        Err(reason) => record(&mut result, &s, location, reason),
+                        Ok(()) => record(&mut result, &s, location, Stop::Fault(Fault::ScalarType)),
+                    }
+                    continue;
+                }
+                Op::FileClose { file, success } => {
+                    for response in [CloseResponse::Closed, CloseResponse::Error] {
+                        let mut arm = s.clone();
+                        match arm.file_close(file, success, response) {
                             Ok(()) => {
                                 arm.index += 1;
                                 pending.push(Work::Visit(arm));
@@ -542,10 +763,7 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                     owner,
                     ok_block,
                     err_block,
-                } => match s
-                    .owner_place(owner)
-                    .and_then(|p| s.buffer.try_into_text(p).map_err(Stop::from))
-                {
+                } => match s.owner_place(owner).and_then(|p| s.buffer.try_into_text(p)) {
                     Ok(valid) => {
                         // This edge is determined by the actual prefix, not
                         // nondeterministic proof status or a host response.
@@ -555,17 +773,65 @@ fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejec
                     }
                     Err(reason) => record(&mut result, &s, location, reason),
                 },
-                Exit::TryOpenReadonly { .. } => {
-                    record(&mut result, &s, location, Stop::Fault(Fault::ScalarType))
-                }
+                Exit::TryOpenReadonly {
+                    file,
+                    path,
+                    error,
+                    ok_block,
+                    err_block,
+                } => match s.file_open(file, path, OpenResponse::Unknown) {
+                    Err(Stop::File(file_reference::Stop::Inconclusive(
+                        file_reference::Inconclusive::OpenResponse,
+                    ))) => {
+                        for response in [OpenResponse::Denied, OpenResponse::Opened] {
+                            let mut arm = s.clone();
+                            match arm.file_open(file, path, response).and_then(|outcome| {
+                                arm.open_target(outcome, error, ok_block, err_block)
+                            }) {
+                                Ok(()) => pending.push(Work::Visit(arm)),
+                                Err(reason) => record(&mut result, &arm, location, reason),
+                            }
+                        }
+                    }
+                    Ok(outcome) => match s.open_target(outcome, error, ok_block, err_block) {
+                        Ok(()) => pending.push(Work::Visit(s)),
+                        Err(reason) => record(&mut result, &s, location, reason),
+                    },
+                    Err(reason) => record(&mut result, &s, location, reason),
+                },
                 Exit::Return(operand) => {
                     let returned = s
                         .buffer
                         .finish()
-                        .map_err(Stop::from)
                         .and_then(|()| operand.map_or(Ok(Value::Unit), |op| s.operand(op)));
                     match returned {
                         Ok(value) => {
+                            // Bound cumulative exact trace storage separately
+                            // from fuel. Exhaustion cannot label a partial
+                            // search complete. A skipped duplicate is free.
+                            if let Some(trace) = s.buffer.trace() {
+                                const MAX_FILE_TRACE_BYTES: usize = 64 * 1024 * 1024;
+                                let obs = trace.normal(value);
+                                if !result.file_observations.contains(&obs) {
+                                    let Some(bytes) = result
+                                        .file_bytes
+                                        .checked_add(trace.observed_bytes())
+                                        .filter(|&b| b <= MAX_FILE_TRACE_BYTES)
+                                    else {
+                                        record(
+                                            &mut result,
+                                            &s,
+                                            location,
+                                            Stop::Inconclusive(
+                                                byte_vec::Inconclusive::MemoryBudget,
+                                            ),
+                                        );
+                                        break;
+                                    };
+                                    result.file_bytes = bytes;
+                                    result.file_observations.push(obs);
+                                }
+                            }
                             result.normal_paths += 1;
                             let obs = NormalObservation {
                                 return_value: value,

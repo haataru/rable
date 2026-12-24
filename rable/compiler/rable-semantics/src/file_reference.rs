@@ -196,6 +196,10 @@ impl FileFrame {
         Ok(self.buffers.step(op)?)
     }
 
+    pub(crate) fn try_into_text(&mut self, place: Place) -> Result<bool, Stop> {
+        Ok(self.buffers.try_into_text(place)?)
+    }
+
     pub fn observe_buffer(&self, place: Place) -> Option<Snapshot<'_>> {
         self.buffers.observe(place)
     }
