@@ -28,13 +28,6 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
-    if f.blocks
-        .iter()
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op, Op::IntoText { .. } | Op::IntoBytes { .. }))
-    {
-        return Err("unsupported staged text retag".into());
-    }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
     byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
@@ -104,9 +97,7 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::ReserveTo { .. } => &[NEW, GROW, CAP][..],
                 Op::Push { .. } => &[PUSH],
                 Op::Len { .. } => &[LEN],
-                Op::IntoText { .. } | Op::IntoBytes { .. } => {
-                    unreachable!("staged text retags rejected before emission")
-                }
+                Op::IntoText { .. } | Op::IntoBytes { .. } => &[],
                 Op::Utf8Valid { .. } => &[UTF8],
                 Op::At { .. } => &[READ],
                 Op::Drop { .. } => &[RELEASE],
@@ -332,9 +323,10 @@ impl Lower<'_, '_> {
                     },
                 );
             }
-            Op::IntoText { .. } | Op::IntoBytes { .. } => {
-                unreachable!("staged text retags rejected before emission")
-            }
+            // Admission proves the initialized-prefix invariant and exact
+            // source owner mode. Each consuming conversion retains the same
+            // physical LocalId and opaque native token; no runtime effect.
+            Op::IntoText { .. } | Op::IntoBytes { .. } => {}
             Op::Utf8Valid { owner, dest } => {
                 let token = self.get(owner);
                 let empty = self.eq(token, 0);
@@ -1122,6 +1114,50 @@ mod tests {
         assert!(order(&f).is_err());
         let allowed = [0, 1, 42].map(|v| Some(Operand::U8(v)));
         assert!(rable_logic::verify_byte_buffer_multi(&f, &allowed).is_err());
+    }
+    #[test]
+    fn verified_string_typestate_erases_to_identical_machine_object() {
+        let f = BufferFunction {
+            locals: vec![LocalType::Owner, LocalType::Bool, LocalType::U64],
+            params: vec![],
+            return_type: Some(LocalType::U64),
+            entry: 0,
+            blocks: vec![Block {
+                ops: vec![
+                    Op::Empty { owner: 0 },
+                    Op::ReserveTo {
+                        owner: 0,
+                        capacity: Operand::U64(1),
+                        success: 1,
+                    },
+                    Op::Push {
+                        owner: 0,
+                        byte: Operand::U8(65),
+                        success: 1,
+                    },
+                    Op::IntoText { owner: 0 },
+                    Op::Len { owner: 0, dest: 2 },
+                    Op::IntoBytes { owner: 0 },
+                    Op::Drop { owner: 0 },
+                ],
+                exit: Exit::Return(Some(Operand::Local(2))),
+            }],
+        };
+        let allowed = [0, 1].map(|v| Some(Operand::U64(v)));
+        let verified = rable_logic::verify_byte_buffer_multi(&f, &allowed).unwrap();
+        let actual = object(verified.function()).unwrap();
+
+        // Both admitted CFGs share all local IDs, scalar instructions,
+        // initialized bytes and ownership lifetime. Removing only the
+        // source-level text markers must yield identical object bytes
+        // and runtime configuration.
+        let mut erased = f.clone();
+        erased.blocks[0]
+            .ops
+            .retain(|op| !matches!(op, Op::IntoText { .. } | Op::IntoBytes { .. }));
+        let verified_erased = rable_logic::verify_byte_buffer_multi(&erased, &allowed).unwrap();
+        assert_eq!(actual, object(verified_erased.function()).unwrap());
+        assert!(!actual.3); // no native UTF-8 query selected
     }
     #[test]
     fn scalar_closed_cfg_does_not_link_runtime() {

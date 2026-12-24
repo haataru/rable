@@ -74,3 +74,37 @@ RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test in
 These native observations alone are not translation validation for the
 new scanner. Decoded machine validation requires independent support for the
 actual emitted runtime instructions and must reject unsupported execution.
+
+## Proof-erased String conversion
+
+The closed source profile can move a byte owner into String with
+`string_from_verified_utf8(v)` only when admission establishes scalar
+validity of the exact initialized prefix on every reachable incoming
+path. The inverse `string_into_bytes(s)` consumes the text binding
+and permits byte-buffer mutation again. String length and byte-indexed
+observations retain the same existing byte-buffer operations.
+
+Both conversions are typestate transitions for the same physical
+owner local. They preserve the token, capacity, initialized length and
+bytes, and emit no allocation, copy, retag symbol or extra machine
+instruction. They are erased only in the backend consuming the
+unforgeable closed-profile proof token; there is no public machine-level
+String constructor. A separate explicit `vec_utf8_valid` query, when
+used to guard a conversion, still invokes the opt-in UTF-8 ABI and
+branches on its checked Boolean result. When no such query is used,
+proved conversion requires no UTF-8 runtime export. Native lowering
+does not itself establish a String invariant; admission is responsible
+for validity and preventing mutation while the owner is text.
+
+The String native tests compare actual process observations for direct
+proof conversion, query-guarded conversion of stdin bytes, empty
+conversion after real allocation failure, reverse conversion followed
+by mutation, and rejection of an ill-formed initialized prefix before
+an executable is emitted. A private same-CFG comparison also checks
+that erasing the conversion operations does not change compiled object
+bytes or selected runtime imports.
+
+```sh
+cd rable
+RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-codegen --test string_native
+```
