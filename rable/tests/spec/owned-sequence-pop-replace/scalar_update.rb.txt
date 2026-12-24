@@ -1,0 +1,71 @@
+// Proposed proof-only typed pop/replace source; no physical allocation.
+#[verified]
+fn main() -> i16 effects [Alloc]
+    ensures { result == -1 || result == 32767 }
+{
+    let mut v:Vec<i16> = vec_empty::<i16>();
+    match vec_try_pop(&mut v) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+    match vec_try_replace(&mut v,18446744073709551615,7) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+
+    let ready:bool = vec_try_reserve(&mut v,2);
+    if ready {} else { vec_drop(v); return -1; }
+    match vec_try_pop(&mut v) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+    match vec_try_replace(&mut v,1,7) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+
+    let first:bool = vec_try_push(&mut v,-32768);
+    if first {} else { vec_drop(v); return 0; }
+    let second:bool = vec_try_push(&mut v,32767);
+    if second {} else { vec_drop(v); return 0; }
+    let full:bool = vec_try_push(&mut v,123);
+    if full { vec_drop(v); return 0; } else {}
+
+    let mut saved:i16 = 0;
+    match vec_try_replace(&mut v,1,-5) {
+        Option::<i16>::Some(previous) => { saved = previous; },
+        Option::<i16>::None => { vec_drop(v); return 0; },
+    }
+    match vec_try_replace(&mut v,2,7) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+    match vec_try_pop(&mut v) {
+        Option::<i16>::Some(removed) => {},
+        Option::<i16>::None => { vec_drop(v); return 0; },
+    }
+
+    // Index 1 is in reserved storage, but not the initialized prefix.
+    match vec_try_replace(&mut v,1,7) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+    // The old replaced value remains an ordinary independent scalar.
+    let reused:bool = vec_try_push(&mut v,saved);
+    if reused {} else { vec_drop(v); return 0; }
+    let mut result_value:i16 = 0;
+    match vec_try_pop(&mut v) {
+        Option::<i16>::Some(last) => { result_value = last; },
+        Option::<i16>::None => { vec_drop(v); return 0; },
+    }
+    match vec_try_pop(&mut v) {
+        Option::<i16>::Some(initial) => {},
+        Option::<i16>::None => { vec_drop(v); return 0; },
+    }
+    match vec_try_pop(&mut v) {
+        Option::<i16>::Some(unexpected) => { vec_drop(v); return 0; },
+        Option::<i16>::None => {},
+    }
+    vec_drop(v);
+    return result_value;
+}

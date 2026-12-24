@@ -1,0 +1,64 @@
+// Proposed proof-only complete generic record replacement/removal.
+struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
+
+#[verified]
+fn main() -> Sample<i16,const 2> effects [Alloc]
+ensures {
+    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]} ||
+    result == new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]}
+}
+{
+    let mut v:Vec<Sample<i16,const 2>> = vec_empty::<Sample<i16,const 2>>();
+    let ready:bool = vec_try_reserve(&mut v,1);
+    if ready {} else {
+        vec_drop(v);
+        return new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]};
+    }
+    let initial:Sample<i16,const 2> = new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]};
+    let changed:Sample<i16,const 2> = new Sample<i16,const 2>{tick:9,reading:32767,tags:[255,0]};
+    let inserted:bool = vec_try_push(&mut v,initial);
+    if inserted {} else { vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]}; }
+
+    // Full replacement returns the complete old record, not the new item.
+    match vec_try_replace(&mut v,0,changed) {
+        Option::<Sample<i16,const 2>>::Some(previous) => {
+            let saved:Sample<i16,const 2> = previous;
+            match vec_try_replace(&mut v,18446744073709551615,initial) {
+                Option::<Sample<i16,const 2>>::Some(unexpected) => {
+                    vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+                },
+                Option::<Sample<i16,const 2>>::None => {},
+            }
+            match vec_try_pop(&mut v) {
+                Option::<Sample<i16,const 2>>::Some(removed) => {},
+                Option::<Sample<i16,const 2>>::None => {
+                    vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+                },
+            }
+            // Reserved but empty: replacement is still None, unchanged.
+            match vec_try_replace(&mut v,0,changed) {
+                Option::<Sample<i16,const 2>>::Some(unexpected) => {
+                    vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+                },
+                Option::<Sample<i16,const 2>>::None => {},
+            }
+            // Reuse the freed slot with the independently copied old value.
+            let restored:bool = vec_try_push(&mut v,saved);
+            if restored {} else {
+                vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+            }
+            match vec_try_pop(&mut v) {
+                Option::<Sample<i16,const 2>>::Some(observed) => {
+                    vec_drop(v);
+                    return observed;
+                },
+                Option::<Sample<i16,const 2>>::None => {
+                    vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+                },
+            }
+        },
+        Option::<Sample<i16,const 2>>::None => {
+            vec_drop(v); return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+        },
+    }
+}

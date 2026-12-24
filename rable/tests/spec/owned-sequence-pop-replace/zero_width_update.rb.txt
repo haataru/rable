@@ -1,0 +1,43 @@
+// Proposed proof-only Some(empty array) is distinct from None.
+#[verified]
+fn main() -> bool effects [Alloc]
+    ensures { result == true }
+{
+    let mut v:Vec<[u8;0]> = vec_empty::<[u8;0]>();
+    let value:[u8;0] = [];
+    match vec_try_pop(&mut v) {
+        Option::<[u8;0]>::Some(unexpected) => { vec_drop(v); return false; },
+        Option::<[u8;0]>::None => {},
+    }
+    let ready:bool = vec_try_reserve(&mut v,1);
+    if ready {} else { vec_drop(v); return true; }
+    match vec_try_replace(&mut v,0,value) {
+        Option::<[u8;0]>::Some(unexpected) => { vec_drop(v); return false; },
+        Option::<[u8;0]>::None => {},
+    }
+    let inserted:bool = vec_try_push(&mut v,value);
+    if inserted {} else { vec_drop(v); return false; }
+
+    match vec_try_replace(&mut v,0,value) {
+        Option::<[u8;0]>::Some(previous) => {
+            let copied:[u8;0] = previous;
+            match vec_try_pop(&mut v) {
+                Option::<[u8;0]>::Some(removed) => {},
+                Option::<[u8;0]>::None => { vec_drop(v); return false; },
+            }
+            let restored:bool = vec_try_push(&mut v,copied);
+            if restored {} else { vec_drop(v); return false; }
+            match vec_try_pop(&mut v) {
+                Option::<[u8;0]>::Some(removed) => {},
+                Option::<[u8;0]>::None => { vec_drop(v); return false; },
+            }
+            match vec_try_pop(&mut v) {
+                Option::<[u8;0]>::Some(unexpected) => { vec_drop(v); return false; },
+                Option::<[u8;0]>::None => {},
+            }
+        },
+        Option::<[u8;0]>::None => { vec_drop(v); return false; },
+    }
+    vec_drop(v);
+    return true;
+}
