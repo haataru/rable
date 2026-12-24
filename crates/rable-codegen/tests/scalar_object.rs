@@ -384,3 +384,55 @@ fn scalar_object_rejects_denied_entries_and_preserves_old_closed_abi_and_output(
     assert!(build_scalar_object(&admitted, "selected", &out).is_err());
     assert_eq!(fs::read(&out).unwrap(), bytes);
 }
+
+#[test]
+fn actual_checked_external_scalar_signed_and_unsigned_shifts() {
+    // The checked wrapper validates the full transport representation,
+    // while the admitted body establishes a valid finite shift count by
+    // branching. A full-width u64 count may be large but never reaches the
+    // shift in the zero-result alternative.
+    let signed = parsed(
+        "
+      #[verified] #[total] fn selected(value:i16,count:u64)->i16 {
+        if count<16 {return value >> count;} return 0;
+      }
+    ",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    emit(&signed, dir.path());
+    c_host(
+        &signed,
+        dir.path(),
+        2,
+        &[
+            (vec![(-32768i64) as u64, 15], 0, u64::MAX),
+            (vec![(-1i64) as u64, 0], 0, u64::MAX),
+            (vec![32767, 15], 0, 0),
+            (vec![(-32768i64) as u64, 16], 0, 0),
+            (vec![(-32768i64) as u64, u64::MAX], 0, 0),
+            (vec![32768, 1], 1, 0),
+        ],
+    );
+    let unsigned = parsed(
+        "
+      #[verified] #[total] fn selected(value:u16,count:u64)->u16 {
+        if count<16 {return value << count;} return 0;
+      }
+    ",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    emit(&unsigned, dir.path());
+    c_host(
+        &unsigned,
+        dir.path(),
+        2,
+        &[
+            (vec![32769, 1], 0, 2),
+            (vec![65535, 15], 0, 32768),
+            (vec![65535, 0], 0, 65535),
+            (vec![1, 16], 0, 0),
+            (vec![1, u64::MAX], 0, 0),
+            (vec![65536, 1], 1, 0),
+        ],
+    );
+}

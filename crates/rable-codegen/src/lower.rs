@@ -1069,6 +1069,11 @@ impl State<'_, '_> {
                 let a = self.value(x)?;
                 Ok(self.b.ins().bxor_imm(a, 1))
             }
+            E::Unary(UnOp::BitNot, x) if e.ty == x.ty && x.ty.is_integer() => {
+                let input = self.value(x)?;
+                let word = self.b.ins().bnot(input);
+                self.canonical_bit_word(word, &e.ty)
+            }
             E::Unary(UnOp::Neg, x) if e.ty.is_signed_integer() && e.ty == x.ty => {
                 let a = self.value(x)?;
                 if !self.fits(e) {
@@ -1293,8 +1298,58 @@ impl State<'_, '_> {
         Ok(())
     }
 
+    /// Reinterpret a finite-word bit operation in the declared integer type.
+    /// Unlike ordinary checked arithmetic, high bits are intentionally
+    /// discarded by bit operations; sign-extension restores the canonical
+    /// 64-bit carrier for a narrow signed result.
+    fn canonical_bit_word(&mut self, word: Value, ty: &Ty) -> R<Value> {
+        let width = ty
+            .integer_width()
+            .ok_or("native bitwise result must be integer")?;
+        if width == 64 {
+            return Ok(word);
+        }
+        if ty.is_signed_integer() {
+            let count = i64::from(64 - width);
+            let low = self.b.ins().ishl_imm(word, count);
+            Ok(self.b.ins().sshr_imm(low, count))
+        } else {
+            let mask = ((1u64 << width) - 1) as i64;
+            Ok(self.b.ins().band_imm(word, mask))
+        }
+    }
+
+    fn shift_word(&mut self, e: &Expr, op: BinOp, x: &Expr, count: &Expr) -> R<Value> {
+        let width =
+            x.ty.integer_width()
+                .ok_or("native shift left operand must be integer")?;
+        if e.ty != x.ty || count.ty != Ty::U64 {
+            return Err("native shift requires exact result type and u64 count".into());
+        }
+        let left = self.value(x)?;
+        let right = self.value(count)?;
+        // The hardware masks shift counts. Independently validate the full
+        // count before ever issuing a shift, even when a matching proof is
+        // admitted. In particular 64 and larger must not act like zero.
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThan, right, i64::from(width));
+        self.b.ins().trapz(ok, TRAP);
+        let value = match op {
+            BinOp::Shl => self.b.ins().ishl(left, right),
+            BinOp::Shr if x.ty.is_signed_integer() => self.b.ins().sshr(left, right),
+            BinOp::Shr => self.b.ins().ushr(left, right),
+            _ => return Err("native shift operation expected".into()),
+        };
+        self.canonical_bit_word(value, &e.ty)
+    }
+
     fn binary(&mut self, e: &Expr, op: BinOp, x: &Expr, y: &Expr) -> R<Value> {
         use BinOp::*;
+        if matches!(op, Shl | Shr) {
+            return self.shift_word(e, op, x, y);
+        }
         if x.ty != y.ty {
             return Err("binary operand type mismatch".into());
         }
@@ -1327,6 +1382,14 @@ impl State<'_, '_> {
         let b = self.value(y)?;
         let signed = x.ty.is_signed_integer();
         match op {
+            BitAnd | BitOr | BitXor if e.ty == x.ty && x.ty.is_integer() => {
+                let word = match op {
+                    BitAnd => self.b.ins().band(a, b),
+                    BitOr => self.b.ins().bor(a, b),
+                    _ => self.b.ins().bxor(a, b),
+                };
+                self.canonical_bit_word(word, &e.ty)
+            }
             Add | Sub | Mul if e.ty == x.ty && numeric(&x.ty) => {
                 if self.fits(e) {
                     return Ok(match op {

@@ -441,6 +441,21 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                         }
                         roots.push(value);
                     }
+                    Statement::Check {
+                        kind: rable_mir::CheckKind::Shift,
+                        predicate,
+                        ..
+                    } => {
+                        if predicate.ty != Ty::Bool
+                            || !matches!(&predicate.kind,
+                            ExprKind::Binary(rable_mir::BinOp::Lt,count,width)
+                            if count.ty==Ty::U64 && width.ty==Ty::U64
+                                && matches!(width.kind,ExprKind::Int(8|16|32|64)))
+                        {
+                            return Err("invalid native shift check shape".into());
+                        }
+                        roots.push(predicate);
+                    }
                     Statement::Check { predicate, .. } => roots.push(predicate),
                 }
             }
@@ -552,6 +567,34 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 }
                 ExprKind::BorrowSlice { start, len, .. } => {
                     roots.extend([start.as_ref(), len.as_ref()])
+                }
+                ExprKind::Binary(
+                    rable_mir::BinOp::BitAnd | rable_mir::BinOp::BitOr | rable_mir::BinOp::BitXor,
+                    a,
+                    b,
+                ) => {
+                    if !a.ty.is_integer() || b.ty != a.ty || e.ty != a.ty {
+                        return Err(
+                            "native bitwise operands/result require exact same integer type".into(),
+                        );
+                    }
+                    roots.extend([a.as_ref(), b.as_ref()]);
+                }
+                ExprKind::Binary(rable_mir::BinOp::Shl | rable_mir::BinOp::Shr, a, b) => {
+                    if !a.ty.is_integer() || b.ty != Ty::U64 || e.ty != a.ty {
+                        return Err(
+                            "native shift requires integer left/result and u64 count".into()
+                        );
+                    }
+                    roots.extend([a.as_ref(), b.as_ref()]);
+                }
+                ExprKind::Unary(rable_mir::UnOp::BitNot, operand) => {
+                    if !operand.ty.is_integer() || e.ty != operand.ty {
+                        return Err(
+                            "native complement requires exact integer operand/result".into()
+                        );
+                    }
+                    roots.push(operand);
                 }
                 ExprKind::Binary(_, a, b)
                     if matches!(a.ty, Ty::Record { .. }) || matches!(b.ty, Ty::Record { .. }) =>
