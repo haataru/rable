@@ -60,3 +60,47 @@ bash formal/lean/check-bounded-stream-loop.sh
 The script checks exactly 28 theorem reports and rejects unfinished proofs
 and custom axioms. No source-loop compiler or runtime changes are made by
 this independent model.
+
+## Paired source and native observations
+
+The actual [bounded-stream fixture](../../examples/bounded-stream/main.rb)
+implements a closed verified allocation/input-effect program. Its source
+loop explicitly tracks `attempts`, proof_read_count, proof_read_ok_count,
+proof_len, exact capacity and proof_matches_successful_reads. Its
+proof_read_ended condition corresponds to the model's Running state.
+At the successful-read backedge, the count increment and append are
+exactly the abstract Byte-response transition. EOF or error increments
+the attempt count and breaks without appending anything, matching the
+model's terminal transitions. At N successes the source guard is false;
+this does not say EOF was seen. The source fixture separately performs
+initial reserve, handles denial without issuing a read, and explicitly
+drops the owner on every ordinary exit. These steps and the source-byte
+destination on error are outside the isolated Lean loop abstraction.
+
+A concrete source return counts accepted bytes. The paired harness derives
+N=0 and N=3 from the same N=64 invariant schema; it verifies each source,
+builds actual static Linux x86-64 ELF binaries, and checks that N=64
+contains one native read reference and a backward machine branch. It
+runs native observations over all single-byte values, multi-byte inputs,
+EOF, over-bound inputs, and a real wrong-direction input descriptor.
+File-position observations detect an extra byte consumed at the bound;
+they cannot count unsuccessful EOF/error requests. Those are separately
+checked in abstract proof/reference histories. The native harness reports
+whether its address-space scan observed reserve denial without
+consumption, rather than counting abnormal startup as denial. Eleven
+syntactically valid wrong-contract or structural mutants must reject
+verification and binary emission.
+
+Run the paired test on Linux x86-64 after compiling the pinned CLI:
+
+```sh
+bash formal/lean/check-bounded-stream-loop.sh --with-native "$(realpath target/debug/rable)"
+```
+
+This rechecks the 28 Lean theorem reports and then invokes the actual
+bounded-stream acceptance suite with decoded-machine validation enabled.
+It does not prove a refinement relation between the compiler and the
+Lean model or establish behavior over all native execution contexts.
+The actual source/IR proof, decoded target observations, and independent
+mathematical proof remain distinct evidence. CI runs the formal and
+native acceptance checks separately; the default script mode is Lean-only.

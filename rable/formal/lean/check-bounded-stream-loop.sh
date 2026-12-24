@@ -39,3 +39,26 @@ if ! printf '%s\n' "$lean_output" | awk '
 fi
 
 echo "Independent bounded stream-loop check passed: 28 Lean theorems."
+
+# Lean-only is the default used by CI. The optional paired run exercises
+# the actual bounded-stream source and its admission/native/decoded checks.
+case "${1:---lean-only}" in
+    --lean-only)
+        [[ $# -le 1 ]]
+        ;;
+    --with-native)
+        [[ $# -eq 2 || $# -eq 3 ]] || {
+            echo "Usage: $0 --with-native ABSOLUTE_DRIVER [RABLE_SOURCE_ROOT]" >&2
+            exit 64
+        }
+        driver="$(realpath "$2")"
+        root="$(realpath "${3:-$here/../..}")"
+        [[ -x "$driver" ]]
+        bash "$root/tests/integration/check-bounded-stream-source.sh" "$driver" validate
+        echo "Independent bounded stream-loop theorems and actual source acceptance passed."
+        ;;
+    *)
+        echo "Usage: $0 [--lean-only | --with-native ABSOLUTE_DRIVER [RABLE_SOURCE_ROOT]]" >&2
+        exit 64
+        ;;
+esac
