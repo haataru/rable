@@ -176,6 +176,7 @@ jobs:
           bash formal/lean/check-exclusive-owned-procedures.sh
           bash formal/lean/check-utf8-ownership.sh --lean-only
           bash formal/lean/check-owning-utf8-result.sh
+          bash formal/lean/check-readonly-file.sh
           bash formal/lean/check-owned-append.sh
           bash formal/lean/check-bounded-stream-loop.sh
           bash formal/lean/check-bulk-stream-loop.sh
