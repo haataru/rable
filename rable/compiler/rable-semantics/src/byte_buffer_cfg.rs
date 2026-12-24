@@ -10,7 +10,6 @@ use rable_mir::ownership::cfg::Location;
 pub enum Rejected {
     Structural(Diagnostic),
     OpenFunction,
-    UnsupportedOperation,
     Cyclic,
     MemoryProfile(byte_vec::Stop),
 }
@@ -276,8 +275,15 @@ impl State {
                 let p = self.owner_place(owner)?;
                 (dest, self.buffer.step(VecOp::Len(p))?)
             }
-            Op::IntoText { .. } | Op::IntoBytes { .. } => {
-                unreachable!("staged text retags rejected before exploration")
+            Op::IntoText { owner } => {
+                let p = self.owner_place(owner)?;
+                self.buffer.step(VecOp::IntoText(p))?;
+                return Ok(());
+            }
+            Op::IntoBytes { owner } => {
+                let p = self.owner_place(owner)?;
+                self.buffer.step(VecOp::IntoBytes(p))?;
+                return Ok(());
             }
             Op::Utf8Valid { owner, dest } => {
                 let p = self.owner_place(owner)?;
@@ -354,13 +360,6 @@ pub fn explore_closed_multi(f: &BufferFunction, fuel: usize) -> Result<Explorati
 }
 
 fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
-    if f.blocks
-        .iter()
-        .flat_map(|b| &b.ops)
-        .any(|op| matches!(op, Op::IntoText { .. } | Op::IntoBytes { .. }))
-    {
-        return Err(Rejected::UnsupportedOperation);
-    }
     if !f.params.is_empty() {
         return Err(Rejected::OpenFunction);
     }
