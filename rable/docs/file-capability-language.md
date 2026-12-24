@@ -14,7 +14,7 @@ drop, implicit close, passing/returning File, aggregates containing File,
 or other modes. The first acyclic implementation permits exactly one distinct declared
 physical File slot and one static open site in the whole closed main function,
 at most one static positive file-read operation, and no mixing with stdio.
-Only request 1 will be admitted by its exact response proof; larger requests
+Only request 1 is admitted by its exact response proof; larger requests
 and unchecked dynamic counts are not yet executable. This bound
 is independent of the four physical byte-buffer owner slots and the
 private native table's sixteen simultaneously live file slots. These
@@ -65,7 +65,7 @@ match r {
 }
 ~~~
 
-This illustrates proposed syntax and scope, not an accepted full program.
+This fragment illustrates supported syntax and scope; a complete program must satisfy all cleanup and contract obligations.
 The path remains live, unmodified and independently owned in both arms.
 The result wrapper is immutable and linear despite its scalar error
 variant. Adjacent declared wrapper and match, or direct matching of the
@@ -103,13 +103,13 @@ The first closed application thus declares exactly `[Alloc, Io]`,
 is `#[verified]`, and cannot be `#[total]` merely because transfer
 count is bounded; host calls may block or fail.
 
-## Typed MIR proposal
+## Typed MIR
 
-A staged typed extension can use `LocalType::File` and separate file
+The typed extension uses `LocalType::File` and separate file
 liveness/identity flow from byte-buffer kind flow. File is never accepted
 by scalar `Operand::Local`, ordinary `Assign`, owner-buffer operations,
-or the old value-copy aggregate lowerer. Proposed variants (names subject
-to integration approval):
+or the old value-copy aggregate lowerer. The following variants are used (names are not
+part of a public binary interface):
 
 ~~~
 Exit::TryOpenReadonly {
