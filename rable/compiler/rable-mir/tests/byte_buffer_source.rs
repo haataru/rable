@@ -76,10 +76,14 @@ fn explicit_status_paths_and_return_contract() {
 
 #[test]
 fn wrong_effects_and_unsupported_declarations() {
+    for effect in ["effects [Io]", "effects [Alloc, Io]"] {
+        rejects(
+            &PROGRAM.replace("effects [Alloc]", effect),
+            "declared effects must exactly cover",
+        );
+    }
     for s in [
         PROGRAM.replace("effects [Alloc]", ""),
-        PROGRAM.replace("effects [Alloc]", "effects [Io]"),
-        PROGRAM.replace("effects [Alloc]", "effects [Alloc, Io]"),
         PROGRAM.replace("#[verified]", "#[verified] #[total]"),
         PROGRAM.replace("main()", "main(n: u64)"),
         PROGRAM.replace("main()", "main<T>()"),
@@ -126,7 +130,7 @@ fn exact_normal_return_contract_never_ignored() {
         "exactly one",
     );
     let (f, allowed) =
-        lower("#[verified] fn main() effects [Alloc] ensures { true } { return; }").unwrap();
+        lower("#[verified] fn main() effects [Alloc] ensures { true } { let mut v: Vec<u8> = vec_empty::<u8>(); vec_drop(v); return; }").unwrap();
     assert_eq!(f.return_type, None);
     assert_eq!(allowed, vec![None]);
 }
