@@ -82,9 +82,9 @@ Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
 
 Named helper calls may target functions declared anywhere in the same
 source program. Parameters must be immutable and passed by value, either
-scalar fixed-width integer/bool/unit-enum, nominal scalar records, or one-dimensional
+scalar fixed-width integer/bool/unit-enum, bounded owned records, or one-dimensional
 arrays of those scalars (0 to 16 elements inclusive). The signature is capped at 32 flattened ABI words
-(one word per scalar, array element, or record field). Results may be scalar
+(one word per scalar, array element, or flattened scalar record leaf). Results may be scalar
 or a supported aggregate; an aggregate result counts one additional hidden
 ABI word. A called helper must explicitly declare `#[total]`; the verifier must
 actually prove termination and contracts before using those contracts.
@@ -120,11 +120,17 @@ partiality requires representability in the destination interval. No
 noninteger conversion is admitted. Explicit casts are the only way to change
 integer widths; array indices still require i64 or u64.
 
-## Nominal scalar records
+## Nominal owned records
 
-Concrete structs declare one to sixteen distinct scalar integer or bool
-fields, and at most 1024 nominal declarations (records and enums) per source program. Named
-layouts remain distinct even if their field names and types match.
+Concrete structs declare one to sixteen distinct fields, each a scalar
+integer/bool or a named owned record. The declaration graph is resolved
+before lowering, including unused definitions; cycles and unsupported
+fields are rejected. There are at most 1024 concrete nominal declarations,
+eight record nodes per nesting path and 32 flattened scalar words per
+record. Named layouts remain distinct even if their field names and types
+match. A non-generic record may contain an exact concrete specialization of a
+scalar generic record, while generic templates retain their scalar-field
+restriction.
 A constructor `new Name { field: value, ... }` must initialize each declared
 field exactly once. Field expressions get their declared type context;
 at runtime each is evaluated and materialized in source order. The typed
@@ -134,15 +140,19 @@ field index and exact type into MIR; contracts may project `old(param).field`.
 
 Record storage is by value, so a mutable whole-local replacement changes
 neither its previously copied locals nor helper parameters. No in-place
-field writes, record arrays, nested fields, record references, or
-whole-record equality are admitted. Helpers may receive
-immutable records, counted as one ABI word per field within the existing
-32-word limit. No implicit layout or type conversion exists.
+field writes, record arrays, contained sums/references, or whole-record
+equality are admitted. Nested read-only projections such as
+`old(param).inner.x` remain exact typed declaration-index projections.
+Helpers may receive immutable records, counted recursively as one ABI
+word per scalar leaf within the existing 32-word limit. No implicit layout
+or type conversion exists. The shared `Ty::record_layout()` descriptor
+reports checked immediate field offsets and widths, total word count and
+depth; offsets are in private ABI words, not bytes or host C layout.
 
 
 ## Aggregate helper results
 
-Explicitly total, non-entrypoint helpers may return a flat nominal record or
+Explicitly total, non-entrypoint helpers may return a bounded owned nominal record or
 a one-dimensional fixed scalar array (0..16 elements). The entire helper
 signature is validated at declaration even when the helper is uncalled; all
 parameters must be immutable and ABI-admitted. A result reserves one extra
