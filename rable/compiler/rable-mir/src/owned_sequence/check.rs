@@ -10,7 +10,38 @@ fn diag(block: Option<BlockId>, op: Option<usize>, issue: Issue) -> Diagnostic {
     Diagnostic { block, op, issue }
 }
 
-impl SequenceProgram {
+struct Frame<'a> {
+    shapes: &'a [Ty],
+    locals: &'a [LocalDecl],
+    entry: BlockId,
+    blocks: &'a [Block],
+    result: Option<ShapeId>,
+    params: &'a [LocalId],
+}
+
+impl<'a> Frame<'a> {
+    fn single(p: &'a SequenceProgram) -> Self {
+        Self {
+            shapes: &p.shapes,
+            locals: &p.locals,
+            entry: p.entry,
+            blocks: &p.blocks,
+            result: p.result,
+            params: &[],
+        }
+    }
+
+    fn function(shapes: &'a [Ty], f: &'a SequenceFunction) -> Self {
+        Self {
+            shapes,
+            locals: &f.locals,
+            entry: f.entry,
+            blocks: &f.blocks,
+            result: f.result,
+            params: &f.params,
+        }
+    }
+
     fn ty(&self, id: ShapeId) -> R<&Ty> {
         self.shapes.get(id).ok_or(Issue::InvalidShape)
     }
@@ -51,7 +82,12 @@ impl SequenceProgram {
     fn scalar_dest(&self, id: LocalId, ty: &Ty) -> R<()> {
         require(self.ty(self.copy_shape(id)?)? == ty, Issue::WrongType)
     }
-    fn check_op(&self, op: &Op, metadata: &mut usize) -> R<Option<LocalId>> {
+    fn check_op(
+        &self,
+        op: &Op,
+        metadata: &mut usize,
+        module: Option<&SequenceModule>,
+    ) -> R<Option<LocalId>> {
         let written = match op {
             Op::Copy { dest, value } => {
                 require(
@@ -110,6 +146,23 @@ impl SequenceProgram {
             Op::Drop { owner } => {
                 self.owner_shape(*owner, false)?;
                 None
+            }
+            Op::Call { callee, args, dest } => {
+                let module = module.ok_or(Issue::UnsupportedCall)?;
+                let target = module.functions.get(*callee).ok_or(Issue::InvalidFunction)?;
+                require(*callee != module.entry, Issue::InvalidFunction)?;
+                require(args.len() == target.params.len(), Issue::InvalidParameter)?;
+                shape::charge(metadata, args.len())?;
+                let formal = Frame::function(self.shapes, target);
+                for (arg, param) in args.iter().zip(&target.params) {
+                    require(
+                        self.operand_shape(arg, metadata)? == formal.copy_shape(*param)?,
+                        Issue::WrongType,
+                    )?;
+                }
+                let actual = dest.map(|id| self.copy_shape(id)).transpose()?;
+                require(actual == target.result, Issue::InvalidReturn)?;
+                *dest
             }
         };
         Ok(written)
@@ -198,10 +251,14 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
 /// Check the entire static graph, including unreachable instructions and
 /// cycles. Flow analysis below starts from the actual entry, following both
 /// edges of every branch, never discharging dynamic value conditions.
-fn preflight(p: &SequenceProgram, metadata: &mut usize) -> Checked<(Vec<BlockId>, usize)> {
+fn preflight(
+    p: &Frame<'_>,
+    metadata: &mut usize,
+    module: Option<&SequenceModule>,
+) -> Checked<(Vec<BlockId>, usize)> {
     let setup = |issue| diag(None, None, issue);
     require(p.entry < p.blocks.len(), Issue::InvalidEntry).map_err(setup)?;
-    for local in &p.locals {
+    for local in p.locals {
         let id = match local.kind {
             LocalKind::Value(id) | LocalKind::Owner(id) => id,
         };
@@ -212,6 +269,15 @@ fn preflight(p: &SequenceProgram, metadata: &mut usize) -> Checked<(Vec<BlockId>
     }
     let n = p.blocks.len();
     let mut defs = BTreeSet::new();
+    for &param in p.params {
+        let local = p.local(param).map_err(setup)?;
+        require(
+            !local.mutable && matches!(local.kind, LocalKind::Value(_)),
+            Issue::InvalidParameter,
+        )
+        .map_err(setup)?;
+        require(defs.insert(param), Issue::InvalidParameter).map_err(setup)?;
+    }
     let mut indegree = vec![0usize; n];
     let mut count = 0usize;
     for (block, b) in p.blocks.iter().enumerate() {
@@ -222,7 +288,7 @@ fn preflight(p: &SequenceProgram, metadata: &mut usize) -> Checked<(Vec<BlockId>
         for (index, op) in b.ops.iter().enumerate() {
             let at = |issue| diag(Some(block), Some(index), issue);
             shape::charge(metadata, 1).map_err(at)?;
-            if let Some(dest) = p.check_op(op, metadata).map_err(at)? {
+            if let Some(dest) = p.check_op(op, metadata, module).map_err(at)? {
                 let local = p.local(dest).map_err(at)?;
                 // A static owner declaration has precisely one producer;
                 // mutable copy slots may be assigned along ordinary paths.
@@ -332,19 +398,29 @@ impl Flow {
             Op::Drop { owner } => {
                 self.take(*owner)?;
             }
+            Op::Call { args, dest, .. } => {
+                // Capture all actuals before writing the ordinary result.
+                for arg in args {
+                    self.read(arg)?;
+                }
+                if let Some(dest) = dest {
+                    self.values.insert(*dest);
+                }
+            }
         }
         Ok(())
     }
     fn measure(
         &self,
-        p: &SequenceProgram,
+        p: &Frame<'_>,
         shapes: &[ElementShape],
         peak: &mut usize,
         cells: &mut usize,
+        extra: (usize, usize),
     ) -> R<()> {
-        let count = self.owners.len();
+        let count = self.owners.len().checked_add(extra.0).ok_or(Issue::Limit)?;
         require(count <= MAX_LIVE_OWNERS, Issue::ResourcePeak)?;
-        let total = self.owners.keys().try_fold(0usize, |sum, id| {
+        let total = self.owners.keys().try_fold(extra.1, |sum, id| {
             let shape = p.owner_shape(*id, false)?;
             let s = shapes.get(shape).ok_or(Issue::InvalidShape)?;
             let cost = s.cost.checked_mul(s.cap as usize).ok_or(Issue::Limit)?;
@@ -371,22 +447,42 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
         Issue::Limit,
     )
     .map_err(setup)?;
-    // Validate before comparing any recursive type trees. Keep the whole
-    // table's nominal definitions coherent and exact, not size-equivalent.
     let mut metadata = MAX_WORK;
-    let mut shapes = Vec::with_capacity(p.shapes.len());
+    let shapes = check_shapes(&p.shapes, &mut metadata).map_err(setup)?;
+    let frame = Frame::single(p);
+    let (order, work) = preflight(&frame, &mut metadata, None)?;
+    check_flow(&frame, &shapes, order, work, None)
+}
+
+// Validate before comparing any recursive type trees. Keep the whole
+// table's nominal definitions coherent and exact, not size-equivalent.
+fn check_shapes(types: &[Ty], metadata: &mut usize) -> R<Vec<ElementShape>> {
+    require(types.len() <= MAX_SHAPES, Issue::Limit)?;
+    let mut shapes = Vec::with_capacity(types.len());
     let mut nominals = BTreeMap::new();
-    for (i, ty) in p.shapes.iter().enumerate() {
-        let checked = shape(ty).map_err(setup)?;
-        shape::inspect_type(ty, &mut nominals, &mut metadata).map_err(setup)?;
-        require(!p.shapes[..i].contains(ty), Issue::DuplicateShape).map_err(setup)?;
+    for (i, ty) in types.iter().enumerate() {
+        let checked = shape(ty)?;
+        shape::inspect_type(ty, &mut nominals, metadata)?;
+        require(!types[..i].contains(ty), Issue::DuplicateShape)?;
         shapes.push(checked);
     }
-    let (order, work) = preflight(p, &mut metadata)?;
+    Ok(shapes)
+}
+
+fn check_flow(
+    p: &Frame<'_>,
+    shapes: &[ElementShape],
+    order: Vec<BlockId>,
+    work: usize,
+    callees: Option<&[Option<CheckedSequence>]>,
+) -> Checked<CheckedSequence> {
     let mut peak = 0usize;
     let mut cells = 0usize;
     let mut incoming = vec![None; p.blocks.len()];
-    incoming[p.entry] = Some(Flow::default());
+    incoming[p.entry] = Some(Flow {
+        owners: BTreeMap::new(),
+        values: p.params.iter().copied().collect(),
+    });
     for block in order {
         let Some(mut flow) = incoming[block].take() else {
             continue;
@@ -394,8 +490,18 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
         let b = &p.blocks[block];
         for (index, op) in b.ops.iter().enumerate() {
             let at = |issue| diag(Some(block), Some(index), issue);
+            // The caller's live owners survive the entire callee activation.
+            let extra = if let Op::Call { callee, .. } = op {
+                let summary = callees
+                    .and_then(|checked| checked.get(*callee))
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| at(Issue::UnsupportedCall))?;
+                (summary.peak_owners, summary.peak_cells)
+            } else {
+                (0, 0)
+            };
             flow.apply(op, Origin { block, op: index }).map_err(at)?;
-            flow.measure(p, &shapes, &mut peak, &mut cells)
+            flow.measure(p, shapes, &mut peak, &mut cells, extra)
                 .map_err(at)?;
         }
         let at = |issue| diag(Some(block), None, issue);
@@ -451,9 +557,192 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
         }
     }
     Ok(CheckedSequence {
-        shapes,
+        shapes: shapes.to_vec(),
         peak_owners: peak,
         peak_cells: cells,
         work,
     })
 }
+
+fn module_diag(function: Option<FunctionId>, d: Diagnostic) -> ModuleDiagnostic {
+    ModuleDiagnostic {
+        function,
+        block: d.block,
+        op: d.op,
+        issue: d.issue,
+    }
+}
+
+fn module_issue(function: Option<FunctionId>, issue: Issue) -> ModuleDiagnostic {
+    module_diag(function, diag(None, None, issue))
+}
+
+type ModuleChecked<T> = Result<T, ModuleDiagnostic>;
+
+fn check_relation(f: &SequenceFunction, p: &Frame<'_>, metadata: &mut usize) -> R<()> {
+    require(!f.returns.is_empty() && f.returns.len() <= MAX_RETURNS, Issue::InvalidRelation)?;
+    shape::charge(metadata, f.returns.len())?;
+    if let Some(result) = f.result {
+        let ty = p.ty(result)?;
+        for alt in &f.returns {
+            match alt {
+                ReturnAlternative::Literal(value) => {
+                    shape::validate_checked_value(ty, value, metadata)?;
+                }
+                ReturnAlternative::Param(param) => {
+                    require(
+                        p.params.contains(param) && p.copy_shape(*param)? == result,
+                        Issue::InvalidRelation,
+                    )?;
+                }
+                ReturnAlternative::Unit => return Err(Issue::InvalidRelation),
+            }
+        }
+    } else {
+        require(f.returns.as_slice() == [ReturnAlternative::Unit], Issue::InvalidRelation)?;
+    }
+    Ok(())
+}
+
+fn function_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+// Static calls in all blocks contribute to both the effect set and the
+// nonrecursive graph. Do not ignore a dead call's type or graph edge.
+fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<FunctionId>> {
+    let mut edges = BTreeSet::new();
+    let mut alloc = false;
+    for block in &f.blocks {
+        for op in &block.ops {
+            match op {
+                Op::Copy { .. } => {}
+                Op::Call { callee, .. } => {
+                    let target = module.functions.get(*callee).ok_or(Issue::InvalidFunction)?;
+                    alloc |= target.effects.as_slice() == [Effect::Alloc];
+                    edges.insert(*callee);
+                }
+                _ => alloc = true,
+            }
+        }
+        alloc |= matches!(block.exit, Exit::TryPop { .. } | Exit::TryReplace { .. });
+    }
+    let expected: &[Effect] = if alloc { &[Effect::Alloc] } else { &[] };
+    require(f.effects == expected, Issue::InvalidEffect)?;
+    Ok(edges)
+}
+
+pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceModule> {
+    let setup = |issue| module_issue(None, issue);
+    let count = module.functions.len();
+    require(count <= MAX_FUNCTIONS, Issue::Limit).map_err(setup)?;
+    require(module.entry < count, Issue::InvalidEntry).map_err(setup)?;
+
+    // Before visiting variable-size metadata, check aggregate static caps.
+    let mut locals = 0usize;
+    let mut blocks = 0usize;
+    let mut ops = 0usize;
+    for (id, f) in module.functions.iter().enumerate() {
+        let at = |issue| module_issue(Some(id), issue);
+        locals = locals.checked_add(f.locals.len()).ok_or_else(|| at(Issue::Limit))?;
+        blocks = blocks.checked_add(f.blocks.len()).ok_or_else(|| at(Issue::Limit))?;
+        require(
+            locals <= MAX_LOCALS && blocks <= MAX_BLOCKS && f.params.len() <= MAX_PARAMS,
+            Issue::Limit,
+        ).map_err(at)?;
+        for block in &f.blocks {
+            ops = ops.checked_add(block.ops.len()).ok_or_else(|| at(Issue::Limit))?;
+            require(ops <= MAX_OPS, Issue::Limit).map_err(at)?;
+        }
+    }
+
+    let mut metadata = MAX_WORK;
+    let shapes = check_shapes(&module.shapes, &mut metadata).map_err(setup)?;
+    let mut names = BTreeSet::new();
+    for (id, f) in module.functions.iter().enumerate() {
+        let at = |issue| module_issue(Some(id), issue);
+        require(
+            f.name.len() <= MAX_NAME_BYTES && function_name(&f.name) && names.insert(&f.name),
+            Issue::InvalidFunction,
+        ).map_err(at)?;
+        shape::charge(&mut metadata, f.name.len()).map_err(at)?;
+        shape::charge(&mut metadata, f.locals.len()).map_err(at)?;
+        shape::charge(&mut metadata, f.params.len()).map_err(at)?;
+        require(f.effects.is_empty() || f.effects == [Effect::Alloc], Issue::InvalidEffect)
+            .map_err(at)?;
+        let frame = Frame::function(&module.shapes, f);
+        // Prevalidate formal signatures used by all callers.
+        let mut params = BTreeSet::new();
+        for &param in &f.params {
+            let decl = frame.local(param).map_err(at)?;
+            require(
+                !decl.mutable && matches!(decl.kind, LocalKind::Value(_)) && params.insert(param),
+                Issue::InvalidParameter,
+            ).map_err(at)?;
+        }
+        check_relation(f, &frame, &mut metadata).map_err(at)?;
+    }
+
+    let entry = &module.functions[module.entry];
+    let entry_site = |issue| module_issue(Some(module.entry), issue);
+    require(entry.name == "main" && entry.params.is_empty(), Issue::InvalidEntry)
+        .map_err(entry_site)?;
+    require(entry.effects == [Effect::Alloc], Issue::InvalidEffect).map_err(entry_site)?;
+
+    let mut frames = Vec::with_capacity(count);
+    let mut edges = Vec::with_capacity(count);
+    let mut work = 0usize;
+    for (id, f) in module.functions.iter().enumerate() {
+        let frame = Frame::function(&module.shapes, f);
+        let (order, local_work) = preflight(&frame, &mut metadata, Some(module))
+            .map_err(|d| module_diag(Some(id), d))?;
+        work = work.checked_add(local_work).ok_or_else(|| setup(Issue::Limit))?;
+        require(work <= MAX_WORK, Issue::Limit).map_err(setup)?;
+        let calls = call_edges(module, f).map_err(|issue| module_issue(Some(id), issue))?;
+        edges.push(calls);
+        frames.push(Some((order, local_work)));
+    }
+
+    // Process leaves first, then callers. A bounded deterministic search
+    // also rejects a disconnected recursive component, even if main never
+    // invokes any of its functions.
+    let mut checked: Vec<Option<CheckedSequence>> = vec![None; count];
+    let mut depths = vec![0usize; count];
+    let mut stack_locals = vec![0usize; count];
+    for _ in 0..count {
+        let id = (0..count).find(|&id| {
+            checked[id].is_none() && edges[id].iter().all(|&callee| checked[callee].is_some())
+        }).ok_or_else(|| setup(Issue::CallCycle))?;
+        let at = |issue| module_issue(Some(id), issue);
+        let child_depth = edges[id].iter().map(|&callee| depths[callee]).max().unwrap_or(0);
+        depths[id] = child_depth.checked_add(1).ok_or_else(|| at(Issue::Limit))?;
+        require(depths[id] <= MAX_CALL_DEPTH, Issue::CallDepth).map_err(at)?;
+        let child_locals = edges[id].iter().map(|&callee| stack_locals[callee]).max().unwrap_or(0);
+        stack_locals[id] = module.functions[id].locals.len().checked_add(child_locals)
+            .ok_or_else(|| at(Issue::Limit))?;
+        require(stack_locals[id] <= MAX_LOCALS, Issue::Limit).map_err(at)?;
+
+        let frame = Frame::function(&module.shapes, &module.functions[id]);
+        let (order, local_work) = frames[id].take().ok_or_else(|| at(Issue::InvalidFunction))?;
+        let bounds = check_flow(&frame, &shapes, order, local_work, Some(&checked))
+            .map_err(|d| module_diag(Some(id), d))?;
+        checked[id] = Some(bounds);
+    }
+
+    let functions: Vec<CheckedSequence> = checked.into_iter().collect::<Option<_>>()
+        .ok_or_else(|| setup(Issue::InvalidFunction))?;
+    let peak_owners = functions.iter().map(|f| f.peak_owners).max().unwrap_or(0);
+    let peak_cells = functions.iter().map(|f| f.peak_cells).max().unwrap_or(0);
+    Ok(CheckedSequenceModule {
+        shapes,
+        functions,
+        peak_owners,
+        peak_cells,
+        peak_locals: stack_locals.into_iter().max().unwrap_or(0),
+        call_depth: depths.into_iter().max().unwrap_or(0),
+        work,
+    })
+}
+

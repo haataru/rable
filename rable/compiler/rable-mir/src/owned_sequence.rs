@@ -1,5 +1,5 @@
 //! Staged, ordinary abstract sequences of fully initialized closed values.
-//! This is a separate typed graph: no source, proof, execution or other
+//! A separate typed graph: structural checks alone grant no proof, execution or other
 //! admission follows from a structural check. Owner slots never occur
 //! in copy value operands.
 use crate::{BlockId, LocalId, Ty};
@@ -7,7 +7,8 @@ use crate::{BlockId, LocalId, Ty};
 mod check;
 mod shape;
 pub use crate::lower::sequence::lower_source;
-pub use check::check;
+pub use check::{check, check_module};
+pub use rable_syntax::Effect;
 pub use shape::{ElementShape, shape, validate_value};
 
 pub type ShapeId = usize;
@@ -22,6 +23,11 @@ pub const MAX_OPS: usize = 4096;
 pub const MAX_WORK: usize = 65_536;
 pub const MAX_VALUE_NODES: usize = 4096;
 pub const MAX_NAME_BYTES: usize = 1024;
+pub const MAX_FUNCTIONS: usize = 32;
+pub const MAX_PARAMS: usize = 8;
+pub const MAX_CALL_DEPTH: usize = 8;
+pub const MAX_RETURNS: usize = 256;
+pub type FunctionId = usize;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Value {
@@ -95,6 +101,12 @@ pub enum Op {
     Drop {
         owner: LocalId,
     },
+    /// A module-only direct copy-valued call, never a resource transfer.
+    Call {
+        callee: FunctionId,
+        args: Vec<Operand>,
+        dest: Option<LocalId>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -142,6 +154,35 @@ pub struct SequenceProgram {
     pub result: Option<ShapeId>,
 }
 
+/// Every normal result must equal one of the exact listed alternatives.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReturnAlternative {
+    Unit,
+    Literal(Value),
+    Param(LocalId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SequenceFunction {
+    pub name: String,
+    pub params: Vec<LocalId>,
+    pub locals: Vec<LocalDecl>,
+    pub entry: BlockId,
+    pub blocks: Vec<Block>,
+    pub result: Option<ShapeId>,
+    pub effects: Vec<Effect>,
+    pub returns: Vec<ReturnAlternative>,
+}
+
+/// Separate, closed module: all frames refer to one exact shape table.
+/// Static admission certifies neither dynamic bounds nor contracts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SequenceModule {
+    pub shapes: Vec<Ty>,
+    pub functions: Vec<SequenceFunction>,
+    pub entry: FunctionId,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Issue {
     Limit,
@@ -163,6 +204,13 @@ pub enum Issue {
     Alias,
     ResourcePeak,
     Cycle,
+    UnsupportedCall,
+    InvalidFunction,
+    InvalidParameter,
+    InvalidEffect,
+    InvalidRelation,
+    CallCycle,
+    CallDepth,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -182,3 +230,25 @@ pub struct CheckedSequence {
     pub peak_cells: usize,
     pub work: usize,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModuleDiagnostic {
+    pub function: Option<FunctionId>,
+    pub block: Option<BlockId>,
+    pub op: Option<usize>,
+    pub issue: Issue,
+}
+
+/// Function-local static work and transitive owner/cell peaks, indexed by
+/// FunctionId. The module maxima conservatively include all declared functions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckedSequenceModule {
+    pub shapes: Vec<ElementShape>,
+    pub functions: Vec<CheckedSequence>,
+    pub peak_owners: usize,
+    pub peak_cells: usize,
+    pub peak_locals: usize,
+    pub call_depth: usize,
+    pub work: usize,
+}
+

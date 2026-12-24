@@ -592,6 +592,7 @@ impl Model<'_> {
                     id,
                 })
             }
+            O::Call { .. } => Err(Completion::Incomplete(Incomplete::OutsideProfile)),
             O::Drop { owner } => {
                 let resource = self.owner(*owner)?;
                 let cost = resource.initialized.iter().try_fold(1u64, |sum, v| {
