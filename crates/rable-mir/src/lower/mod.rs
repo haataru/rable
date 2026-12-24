@@ -32,6 +32,12 @@ pub fn lower(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
 }
 
 fn lower_concrete(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
+    if program.structs.len().saturating_add(program.enums.len()) > 1024 {
+        return Err(vec![error(
+            Span::default(),
+            "concrete nominal declaration limit 1024 exceeded",
+        )]);
+    }
     let mut errors = Vec::new();
     let mut functions = Vec::new();
     let mut declarations = BTreeMap::new();
@@ -232,7 +238,7 @@ impl<'a> Builder<'a> {
             if calls::result_type(&src.ret, nominals).is_none() {
                 return Err(error(
                     src.span,
-                    "aggregate result must be a flat record or sum, or one-dimensional scalar array of length <= 16",
+                    "aggregate result must be a bounded owned record or scalar sum, or one-dimensional scalar array of length <= 16",
                 ));
             }
             // Validate the entire signature even when no source call site

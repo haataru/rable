@@ -1,0 +1,123 @@
+//! Shared bounded representation of recursively owned scalar records.
+//! Offsets and widths are in private ABI 64-bit words, not bytes or host
+//! object layout. No pointers, padding, dynamic arrays or sums are admitted.
+use crate::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_RECORD_DEPTH: usize = 8;
+pub const MAX_RECORD_WORDS: usize = 32;
+pub const MAX_RECORD_FIELDS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordFieldLayout {
+    pub offset: usize,
+    pub words: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordLayout {
+    /// Number of scalar words in declaration order.
+    pub words: usize,
+    /// Number of record nodes on the longest path (a flat record has depth 1).
+    pub depth: usize,
+    /// Immediate declaration-order fields, not flattened leaf indices.
+    pub fields: Vec<RecordFieldLayout>,
+}
+
+fn valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+impl Ty {
+    /// Compute an exact bounded layout for an owned record, failing closed
+    /// on invalid nominal trees. A scalar has one word only as a leaf;
+    /// calling this method on a non-record returns None.
+    ///
+    /// Each immediate field's offset is relative to this record. Consumers
+    /// selecting a nested record may recursively request that child's
+    /// descriptor. Distinct nominal identities are not interchangeable
+    /// merely because their layouts coincide.
+    pub fn record_layout(&self) -> Option<RecordLayout> {
+        let mut checker = Checker {
+            // Every admitted leaf has exactly one word. A record node is an
+            // ancestor of at least one such leaf, so this is a finite upper
+            // bound on all nodes in an admitted expanded tree.
+            remaining: MAX_RECORD_WORDS * (MAX_RECORD_DEPTH + 1),
+            active: BTreeSet::new(),
+            known: BTreeMap::new(),
+        };
+        checker.record(self, 1)
+    }
+}
+
+struct Checker<'a> {
+    remaining: usize,
+    active: BTreeSet<&'a str>,
+    known: BTreeMap<&'a str, &'a Ty>,
+}
+impl<'a> Checker<'a> {
+    fn visit(&mut self) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        Some(())
+    }
+    fn record(&mut self, t: &'a Ty, level: usize) -> Option<RecordLayout> {
+        self.visit()?;
+        if level > MAX_RECORD_DEPTH {
+            return None;
+        }
+        let Ty::Record { name, fields } = t else {
+            return None;
+        };
+        if !valid_name(name)
+            || !(1..=MAX_RECORD_FIELDS).contains(&fields.len())
+            || !self.active.insert(name.as_str())
+        {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        let mut words = 0usize;
+        let mut depth = 1usize;
+        let mut immediate = Vec::with_capacity(fields.len());
+        for (field, ty) in fields {
+            if !valid_name(field) || !names.insert(field.as_str()) {
+                return None;
+            }
+            let width = if ty.is_integer() || *ty == Ty::Bool {
+                self.visit()?;
+                1
+            } else {
+                let child = self.record(ty, level + 1)?;
+                depth = depth.max(child.depth.checked_add(1)?);
+                child.words
+            };
+            let next = words.checked_add(width)?;
+            if next > MAX_RECORD_WORDS || depth > MAX_RECORD_DEPTH {
+                return None;
+            }
+            immediate.push(RecordFieldLayout {
+                offset: words,
+                words: width,
+            });
+            words = next;
+        }
+        self.active.remove(name.as_str());
+        // Compare only trees already validated within the depth/word/node
+        // limits, so this equality cannot recurse into unbounded input.
+        if let Some(previous) = self.known.get(name.as_str()) {
+            if *previous != t {
+                return None;
+            }
+        } else {
+            self.known.insert(name.as_str(), t);
+        }
+        Some(RecordLayout {
+            words,
+            depth,
+            fields: immediate,
+        })
+    }
+}
