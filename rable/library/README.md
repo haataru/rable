@@ -75,3 +75,44 @@ substitution byte at each position of the maximum input, decimal powers,
 leading zeroes, malformed and oversize inputs, and deterministic random
 u64 values. The test linker and Python are observation tools, not runtime
 dependencies of the source library.
+
+## Unicode cursor and byte sequences
+
+`text::utf8::utf8_step(&[u8], i: u64) -> ScalarStep` reads exactly one
+Unicode scalar beginning at the offset. `Scalar(u32, u64)` contains the
+numeric scalar and next byte offset; `End` means the offset equals length,
+`OutOfBounds` means it exceeds length, and `Invalid` means a malformed or
+truncated scalar begins at an in-range offset. NUL is scalar zero, never a
+sentinel. The postconditions specify each canonical width and reconstruction
+formula, scalar range excluding surrogates, and strict forward progress on
+success. Use the returned next offset for ordinary iteration, as in
+[utf8_step_example.rb](utf8_step_example.rb). This decodes one scalar, not a
+whole-string normalization, grapheme or validity-equivalence theorem.
+
+Copy [bytes.rb](bytes.rb) alongside the other source modules and declare
+`mod bytes;` for the following operations:
+
+| Function | Contract |
+| --- | --- |
+| `equal(a, b) -> bool` | Exactly equal extents and every byte equal. |
+| `starts_with(bytes, prefix) -> bool` | Exactly the indexed prefix equality when the prefix fits; an empty prefix matches. |
+| `find_offset(bytes, value) -> u64` | Least matching offset, or slice length when absent. Scope: at most 16 bytes. |
+| `find_byte(bytes, value) -> ByteIndex` | `Some(index)` contains the least matching byte offset; `None` iff no byte matches. Scope: at most 8 bytes. |
+| `copy_from(dst: &mut [u8], src: &[u8]) -> bool` | Equal extents copy every source byte into destination; unequal extents return false without modification. Scope: both extents at most 8 bytes. |
+
+These are bounded source-level operations over the existing logical slice
+extent limit of 64 elements, with fixed backing owners. Equality, prefix matching,
+and the Unicode cursor use that full extent; the search and copy contracts above
+carry narrower explicit preconditions to keep verification within the current
+solver resource profile. `copy_from` requires
+the existing conservative distinct-owner borrowed view rule; overlapping moves,
+implicit resizes and escaping references are not supported. The
+[byte example](bytes_example.rb) demonstrates an exact copied subrange,
+unchanged outside cells and a rejected length mismatch.
+
+Run `bash rable/tests/integration/check-pure-text-bytes.sh` from the repository
+root (optionally with the driver path first). This verifies pure source
+contracts and downstream clients including independently generated Python
+strict UTF-8/byte cases and false scalar, first-index and frame claims plus a
+same-owner borrow rejection and explicit out-of-profile extent failures.
+No native object or source-program I/O is necessary for these proof tests.
