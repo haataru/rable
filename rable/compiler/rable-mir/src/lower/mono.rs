@@ -1302,6 +1302,64 @@ impl<'a> Mono<'a> {
                     body: body?,
                 }
             }
+            S::Match { scrutinee, arms }
+                if self.sequence_profile
+                    && matches!(&scrutinee.kind, E::Call(name, _) if matches!(name.as_str(), "vec_try_pop" | "vec_try_replace")) =>
+            {
+                let scrutinee = self.expr(scrutinee, d)?;
+                if arms.len() != 2 {
+                    return Err(error(
+                        span,
+                        "sequence outcome requires exactly Some and None arms",
+                    ));
+                }
+                let mut out = Vec::new();
+                for arm in arms {
+                    self.visit(d, arm.span)?;
+                    let [element] = arm.type_args.as_slice() else {
+                        return Err(error(
+                            arm.span,
+                            "sequence outcome pattern requires exact Option::<T>",
+                        ));
+                    };
+                    if arm.enum_name != "Option"
+                        || !matches!(
+                            (arm.variant.as_str(), arm.bindings.len()),
+                            ("Some", 1) | ("None", 0)
+                        )
+                    {
+                        return Err(error(
+                            arm.span,
+                            "sequence outcome requires Some(value) or None",
+                        ));
+                    }
+                    let concrete = self.ty(element, arm.span, d + 1)?;
+                    self.scopes.push(BTreeSet::new());
+                    for name in &arm.bindings {
+                        self.visit(d + 1, arm.span)?;
+                        user_name(name, arm.span)?;
+                        self.bind(name, arm.span)?;
+                    }
+                    let body = arm
+                        .body
+                        .iter()
+                        .map(|stmt| self.stmt(stmt, d + 1))
+                        .collect::<R<_>>();
+                    self.scopes.pop();
+                    out.push(ast::MatchArm {
+                        enum_name: "Option".into(),
+                        type_args: vec![concrete],
+                        variant: arm.variant.clone(),
+                        bindings: arm.bindings.clone(),
+                        body: body?,
+                        span: arm.span,
+                    });
+                }
+                S::Match {
+                    scrutinee,
+                    arms: out,
+                }
+            }
             S::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(scrutinee, d)?;
                 if self.validation_only {

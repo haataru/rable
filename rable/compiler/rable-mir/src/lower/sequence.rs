@@ -18,6 +18,9 @@ fn reserved(name: &str) -> bool {
     matches!(
         name,
         "Vec"
+            | "Option"
+            | "vec_try_pop"
+            | "vec_try_replace"
             | "vec_empty"
             | "vec_try_reserve"
             | "vec_try_push"
@@ -282,6 +285,11 @@ struct Draft {
     spans: Vec<Span>,
     exit: Option<(seq::Exit, Span)>,
 }
+struct ScopedArm<'a> {
+    block: BlockId,
+    body: &'a [ast::Stmt],
+    binding: Option<(&'a str, LocalBinding)>,
+}
 struct SourceBuilder<'a> {
     nominals: &'a Nominals,
     shapes: Vec<Ty>,
@@ -535,14 +543,20 @@ impl<'a> SourceBuilder<'a> {
             )),
         }
     }
-    fn scoped_body(&mut self, body: &[ast::Stmt], span: Span) -> R<()> {
+    fn scoped_body(&mut self, arm: ScopedArm<'_>, span: Span) -> R<()> {
         need(
             self.scopes.len() < 64,
             span,
             "owned sequence lexical scope limit",
         )?;
-        self.scopes.push(BTreeMap::new());
-        self.body(body)?;
+        self.at = Some(arm.block);
+        self.scopes.push(
+            arm.binding
+                .into_iter()
+                .map(|(name, binding)| (name.to_owned(), binding))
+                .collect(),
+        );
+        self.body(arm.body)?;
         let scope = self.scopes.pop().expect("scope");
         if self.at.is_some() {
             need(
@@ -574,13 +588,26 @@ impl<'a> SourceBuilder<'a> {
             },
             condition.span,
         );
+        self.join_arms(
+            ScopedArm {
+                block: then_block,
+                body: then_body,
+                binding: None,
+            },
+            ScopedArm {
+                block: else_block,
+                body: else_body,
+                binding: None,
+            },
+            span,
+        )
+    }
+    fn join_arms(&mut self, then_arm: ScopedArm<'_>, else_arm: ScopedArm<'_>, span: Span) -> R<()> {
         let incoming = self.scopes.clone();
-        self.at = Some(then_block);
-        self.scoped_body(then_body, span)?;
+        self.scoped_body(then_arm, span)?;
         let then_end = self.at;
         let left = std::mem::replace(&mut self.scopes, incoming);
-        self.at = Some(else_block);
-        self.scoped_body(else_body, span)?;
+        self.scoped_body(else_arm, span)?;
         let else_end = self.at;
         if else_end.is_none() {
             self.scopes = left;
@@ -600,6 +627,117 @@ impl<'a> SourceBuilder<'a> {
             self.at = Some(join);
         }
         Ok(())
+    }
+    fn conditional_match(
+        &mut self,
+        scrutinee: &ast::Expr,
+        arms: &[ast::MatchArm],
+        span: Span,
+    ) -> R<()> {
+        let E::Call(name, args) = &scrutinee.kind else {
+            return Err(error(
+                scrutinee.span,
+                "expected immediate vec_try_pop or vec_try_replace match",
+            ));
+        };
+        let (owner, element, replace) = match (name.as_str(), args.as_slice()) {
+            ("vec_try_pop", [owner]) => {
+                let (owner, element) = self.borrow_owner(owner, true)?;
+                (owner, element, None)
+            }
+            ("vec_try_replace", [owner, index, value]) => {
+                let (owner, element) = self.borrow_owner(owner, true)?;
+                let u64_shape = self.intern(Ty::U64, index.span)?;
+                let index = self.operand(index, u64_shape)?;
+                let value = self.operand(value, element)?;
+                (owner, element, Some((index, value)))
+            }
+            _ => {
+                return Err(error(
+                    scrutinee.span,
+                    "expected immediate vec_try_pop or vec_try_replace with exact arguments",
+                ));
+            }
+        };
+        need(
+            arms.len() == 2,
+            span,
+            "sequence outcome requires exactly Some and None arms",
+        )?;
+        let mut some = None;
+        let mut none = None;
+        for arm in arms {
+            self.charge(arm.span)?;
+            let [t] = arm.type_args.as_slice() else {
+                return Err(error(
+                    arm.span,
+                    "sequence outcome pattern requires exact Option::<T>",
+                ));
+            };
+            need(
+                arm.enum_name == "Option" && self.copy_shape(t, arm.span)? == element,
+                arm.span,
+                "sequence outcome pattern must match exact owner element type",
+            )?;
+            match (arm.variant.as_str(), arm.bindings.as_slice()) {
+                ("Some", [_]) => need(some.replace(arm).is_none(), arm.span, "duplicate Some arm")?,
+                ("None", []) => need(none.replace(arm).is_none(), arm.span, "duplicate None arm")?,
+                _ => {
+                    return Err(error(
+                        arm.span,
+                        "sequence outcome requires Some(value) or None",
+                    ));
+                }
+            }
+        }
+        let some = some.ok_or_else(|| error(span, "missing Some arm"))?;
+        let none = none.ok_or_else(|| error(span, "missing None arm"))?;
+        let [name] = some.bindings.as_slice() else {
+            unreachable!("checked Some arity")
+        };
+        // One immutable, newly introduced copy slot. Only the Some edge
+        // initializes it. The arm's lexical name never enters the None
+        // scope or continuation.
+        let kind = seq::LocalKind::Value(element);
+        let dest = self.slot(kind, false, some.span)?;
+        let binding = LocalBinding {
+            id: dest,
+            kind,
+            mutable: false,
+            available: true,
+        };
+        let some_block = self.block(some.span)?;
+        let none_block = self.block(none.span)?;
+        let exit = match replace {
+            None => seq::Exit::TryPop {
+                owner,
+                dest,
+                some_block,
+                none_block,
+            },
+            Some((index, value)) => seq::Exit::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                none_block,
+            },
+        };
+        self.finish(exit, scrutinee.span);
+        self.join_arms(
+            ScopedArm {
+                block: some_block,
+                body: &some.body,
+                binding: Some((name, binding)),
+            },
+            ScopedArm {
+                block: none_block,
+                body: &none.body,
+                binding: None,
+            },
+            span,
+        )
     }
     fn body(&mut self, body: &[ast::Stmt]) -> R<()> {
         for stmt in body {
@@ -668,6 +806,9 @@ impl<'a> SourceBuilder<'a> {
                     then_body,
                     else_body,
                 } => self.branches(condition, then_body, else_body, stmt.span)?,
+                S::Match { scrutinee, arms } => {
+                    self.conditional_match(scrutinee, arms, stmt.span)?
+                }
                 S::Return(value) => {
                     let result = match (self.result, value) {
                         (None, None) => None,

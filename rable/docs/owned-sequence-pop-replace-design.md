@@ -37,9 +37,9 @@ ensures {
     }
     let pushed:bool = vec_try_push(&mut v,new Sample{tick:9,reading:7});
     match vec_try_replace(&mut v,0,new Sample{tick:10,reading:8}) {
-        Option::<Sample>::Some(old) => {
+        Option::<Sample>::Some(previous) => {
             vec_drop(v);
-            return old;
+            return previous;
         },
         Option::<Sample>::None => {
             vec_drop(v);
