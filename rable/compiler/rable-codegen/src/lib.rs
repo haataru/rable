@@ -623,6 +623,9 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     }
                     roots.extend([base.as_ref(), start.as_ref(), len.as_ref(), index.as_ref()]);
                 }
+                ExprKind::BorrowExclusiveSubslice { .. } => {
+                    return Err("exclusive subslice native admission is not implemented".into());
+                }
                 ExprKind::BorrowSlice { start, len, .. }
                 | ExprKind::BorrowSharedSubslice { start, len, .. } => {
                     roots.extend([start.as_ref(), len.as_ref()])

@@ -34,7 +34,7 @@ identity of the lowered representation, **not** semantic equivalence of
 arbitrary source programs.
 
 The current binary framing starts with eight ASCII magic bytes
-`RABLEMIR`, followed by a little-endian u16 version (currently 2; v1 requires recompilation).
+`RABLEMIR`, followed by a little-endian u16 version (currently 3; v1 and v2 require recompilation).
 The MIR codec defines the remaining explicit tags, integer encodings,
 bounded collections and canonical ordering; unknown versions, malformed
 tags, trailing/truncated data and oversized lengths fail closed.

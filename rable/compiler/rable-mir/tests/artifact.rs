@@ -162,6 +162,14 @@ fn all_variants() -> Program {
                 len: boxed(15),
             },
         ),
+        expr(
+            types[16].clone(),
+            ExprKind::BorrowExclusiveSubslice {
+                parent: 37,
+                start: boxed(14),
+                len: boxed(15),
+            },
+        ),
         expr(Ty::I64, ExprKind::Deref(boxed(16))),
         expr(
             Ty::Bool,
@@ -245,7 +253,7 @@ fn all_variants() -> Program {
         .collect::<Vec<_>>();
     statements.push(Statement::Call {
         dest: 7,
-        function: "helper\0�".into(),
+        function: "helper\0?".into(),
         args: xs.clone(),
     });
     for (i, kind) in [
@@ -330,11 +338,11 @@ fn all_variants() -> Program {
 fn golden_header_and_minimal_program_byte_order() {
     let empty = roundtrip(&Program::default());
     let mut expected = b"RABLEMIR".to_vec();
-    expected.extend_from_slice(&2u16.to_le_bytes());
+    expected.extend_from_slice(&3u16.to_le_bytes());
     expected.extend_from_slice(&0u64.to_le_bytes());
     assert_eq!(empty, expected);
     let bytes = roundtrip(&minimal());
-    assert_eq!(&bytes[..10], b"RABLEMIR\x02\x00");
+    assert_eq!(&bytes[..10], b"RABLEMIR\x03\x00");
     assert_eq!(&bytes[10..18], &1u64.to_le_bytes());
     assert_eq!(&bytes[18..26], &1u64.to_le_bytes());
     assert_eq!(bytes[26], b'f');
@@ -428,15 +436,17 @@ fn malformed_header_tags_utf8_truncation_and_trailing_bytes_are_structured() {
             kind: EncodingErrorKind::UnsupportedVersion(1)
         }
     );
-    let mut bytes = orig.clone();
-    bytes[8] = 3;
-    assert_eq!(
-        decode_program(&bytes).unwrap_err(),
-        EncodingError {
-            offset: 8,
-            kind: EncodingErrorKind::UnsupportedVersion(3)
-        }
-    );
+    for version in [2, 4] {
+        let mut bytes = orig.clone();
+        bytes[8] = version;
+        assert_eq!(
+            decode_program(&bytes).unwrap_err(),
+            EncodingError {
+                offset: 8,
+                kind: EncodingErrorKind::UnsupportedVersion(u16::from(version))
+            }
+        );
+    }
     let mut bytes = orig.clone();
     bytes[26] = 0xff;
     assert_eq!(

@@ -488,6 +488,9 @@ fn validate_nominals<'a>(
                         return Err("borrowed owner has wrong array type or mode".into());
                     }
                 }
+                ExprKind::BorrowExclusiveSubslice { .. } => {
+                    return Err("exclusive subslice proof admission is not implemented".into());
+                }
                 ExprKind::BorrowSharedSubslice { parent, start, len } if allow_borrow => {
                     let owner = f.locals.get(*parent).ok_or("invalid shared subslice parent")?;
                     if e.ty.shared_slice().is_none() || owner.ty != e.ty
@@ -825,6 +828,9 @@ fn validate_nominals<'a>(
                     self.expr(f, lower, depth + 1, math)?;
                     self.expr(f, upper, depth + 1, math)?;
                     self.expr(f, body, depth + 1, math)?;
+                }
+                BorrowExclusiveSubslice { .. } => {
+                    return Err("exclusive subslice proof admission is not implemented".into());
                 }
                 Borrow { .. } | BorrowSlice { .. } | BorrowSharedSubslice { .. } => {
                     return Err("borrow only allowed as direct reference call argument".into());

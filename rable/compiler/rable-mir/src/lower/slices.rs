@@ -157,41 +157,37 @@ impl Builder<'_> {
         })
     }
 
-    /// Derive a nested read-only view from an incoming shared dynamic parameter.
-    /// The caller retains the original origin reservation; no new local owner
-    /// or descriptor-valued slot is introduced.
-    fn shared_subslice_argument(
-        &mut self,
-        range: &ast::Expr,
-        expected: &Ty,
-        mutable: bool,
-    ) -> R<Expr> {
+    /// Derive a call-only child from an incoming dynamic slice parameter.
+    /// A shared child requires a shared parent; an exclusive child reserves
+    /// the whole exclusive parent origin, even for an empty child.
+    fn subslice_argument(&mut self, range: &ast::Expr, expected: &Ty, mutable: bool) -> R<Expr> {
         let ast::ExprKind::RangeIndex { base, start, end } = &range.kind else {
             unreachable!("range argument already matched")
         };
         let ast::ExprKind::Deref(reference) = &base.kind else {
             unreachable!("subslice base already matched")
         };
-        if mutable || expected.shared_slice().is_none() {
+        let (_, expected_mode) = expected.borrowed_slice().expect("checked slice ABI");
+        if mutable != expected_mode {
             return Err(error(
                 range.span,
-                "only call-scoped shared subslice reborrows are supported",
+                "subslice borrow mode differs from callee reference",
             ));
         }
         let parent = self.reference_param(reference).ok_or_else(|| {
             error(
                 reference.span,
-                "subslice parent must be an exact shared dynamic slice parameter",
+                "subslice parent must be an exact dynamic slice parameter",
             )
         })?;
-        if self.f.locals[parent].ty.shared_slice().is_none() {
+        if self.f.locals[parent].ty.borrowed_slice().is_none() || self.f.locals[parent].mutable {
             return Err(error(
                 reference.span,
-                "subslice parent must be an exact shared dynamic slice parameter",
+                "subslice parent must be an immutable binding of a dynamic slice parameter",
             ));
         }
         needs(&self.f.locals[parent].ty, expected, range.span)?;
-        self.transient_access(parent, false, reference.span)?;
+        self.transient_access(parent, mutable, reference.span)?;
         let start = self.expr(start, Some(&Ty::U64), Mode::Runtime)?;
         let start_id = self.capture(start);
         let end = self.expr(end, Some(&Ty::U64), Mode::Runtime)?;
@@ -226,13 +222,15 @@ impl Builder<'_> {
             ),
             range.span,
         )?;
-        self.reserve_reference(parent, false, range.span)?;
+        self.reserve_reference(parent, mutable, range.span)?;
+        let start = Box::new(self.local(start_id));
+        let len = Box::new(len);
         Ok(Expr {
             ty: expected.clone(),
-            kind: ExprKind::BorrowSharedSubslice {
-                parent,
-                start: Box::new(self.local(start_id)),
-                len: Box::new(len),
+            kind: if mutable {
+                ExprKind::BorrowExclusiveSubslice { parent, start, len }
+            } else {
+                ExprKind::BorrowSharedSubslice { parent, start, len }
             },
         })
     }
@@ -255,7 +253,7 @@ impl Builder<'_> {
         } = &arg.kind
             && matches!(&expr.kind,ast::ExprKind::RangeIndex{base,..} if matches!(&base.kind,ast::ExprKind::Deref(_)))
         {
-            return self.shared_subslice_argument(expr, expected, *actual);
+            return self.subslice_argument(expr, expected, *actual);
         }
         let s = if let Some(s) = self.slice_of(arg) {
             s

@@ -179,6 +179,13 @@ pub enum ExprKind {
         start: Box<Expr>,
         len: Box<Expr>,
     },
+    /// Call-only exclusive child of an exact exclusive dynamic reference parameter.
+    /// The whole parent origin is reserved through the call.
+    BorrowExclusiveSubslice {
+        parent: LocalId,
+        start: Box<Expr>,
+        len: Box<Expr>,
+    },
     Deref(Box<Expr>),
     Quantifier {
         universal: bool,

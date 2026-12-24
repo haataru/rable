@@ -817,6 +817,9 @@ impl Frame<'_, '_> {
     fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
         self.tick()?;
         let data = match &e.kind {
+            E::BorrowExclusiveSubslice { .. } => {
+                return trap("exclusive subslice reference admission is not implemented");
+            }
             E::BorrowSharedSubslice { .. } => {
                 return trap("shared subslice outside executable direct call");
             }
@@ -1919,6 +1922,9 @@ enum RefContext {
 /// Only a direct immutable param expression, old(param) under a logical
 /// dereference, or a fresh call-only borrow may carry a reference type.
 fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefContext) -> Result<()> {
+    if matches!(e.kind, E::BorrowExclusiveSubslice { .. }) {
+        return trap("exclusive subslice reference admission is not implemented");
+    }
     if let E::BorrowSharedSubslice { parent, start, len } = &e.kind {
         if context != RefContext::CallArgument || mode != Mode::Machine {
             return trap("shared subslice outside executable direct call");
@@ -2253,6 +2259,9 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 };
                 work.push((a.as_ref(), mode, usage));
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
+            }
+            E::BorrowExclusiveSubslice { .. } => {
+                return trap("exclusive subslice reference admission is not implemented");
             }
             E::BorrowSharedSubslice { parent, start, len } => {
                 if context != RefContext::CallArgument || mode != Mode::Machine {

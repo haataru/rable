@@ -816,6 +816,9 @@ impl Eval<'_> {
                     repr: Repr::BorrowedArray(Box::new(owner)),
                 }
             }
+            E::BorrowExclusiveSubslice { .. } => {
+                return Err("exclusive subslice proof admission is not implemented".into());
+            }
             E::BorrowSharedSubslice { parent, start, len } => {
                 if mode != Mode::Exec {
                     return Err("shared subslice only allowed as executable call argument".into());
