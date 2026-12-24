@@ -1,3 +1,4 @@
 const N:u64=4;
-#[verified]
-fn main()->u64 ensures {result==N+1} {return N;}
+#[verified] #[total]
+fn wrong(x:u64)->u64 requires {x==N} ensures {result==N+1} {return x;}
+fn main()->u64 {return wrong(N);}
