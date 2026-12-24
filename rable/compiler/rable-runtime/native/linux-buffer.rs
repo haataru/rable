@@ -413,7 +413,14 @@ impl Buffer {
         // SAFETY: this live buffer owns a private mapping and all bytes in
         // 0..len are initialized; entries are serialized. No slack inspected.
         let bytes = unsafe { core::slice::from_raw_parts(self.data, self.len as usize) };
-        i64::from(!bytes.contains(&0) && valid_utf8(bytes))
+        // Spell out the scan: slice::contains may call core's out-of-line
+        // memchr, which is not part of this standalone object.
+        for &byte in bytes {
+            if byte == 0 {
+                return 0;
+            }
+        }
+        i64::from(valid_utf8(bytes))
     }
 }
 
