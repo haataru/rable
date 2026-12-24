@@ -115,7 +115,10 @@ pub(super) fn validate(p: &Program) -> Result<(), String> {
                                 }
                                 roots.push((index, Use::Value, false));
                             }
-                            Place::Index { local, .. } | Place::Local(local)
+                            Place::Index { local, .. }
+                            | Place::Field { local, .. }
+                            | Place::FieldIndex { local, .. }
+                            | Place::Local(local)
                                 if f.locals
                                     .get(*local)
                                     .is_some_and(|l| matches!(l.ty, Ty::Ref { .. })) =>
@@ -124,8 +127,10 @@ pub(super) fn validate(p: &Program) -> Result<(), String> {
                                     "native reference binding cannot be assigned or indexed".into(),
                                 );
                             }
-                            Place::Index { index, .. } => roots.push((index, Use::Value, false)),
-                            Place::Local(_) => {}
+                            Place::Index { index, .. } | Place::FieldIndex { index, .. } => {
+                                roots.push((index, Use::Value, false))
+                            }
+                            Place::Local(_) | Place::Field { .. } => {}
                         }
                         roots.push((value, Use::Value, false));
                     }
