@@ -1,4 +1,4 @@
-"""Independent data-only record/deque oracle and inactive proof clients."""
+"""Independent data-only record/deque oracle and proof clients."""
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -148,7 +148,7 @@ def positive_client(source, directory):
                   f"    ensures {{ result == {len(inputs)+len(different)} }}",
                   "{","    return " + " + ".join(f"{n}()" for n in names) +
                   " + leaf_cases();","}",""])
-    (directory/"record_deque_cases.rb.txt").write_text("\n".join(lines),encoding="utf-8")
+    (directory/"record_deque_cases.rb").write_text("\n".join(lines),encoding="utf-8")
     print(f"{len(inputs)} record descriptor cases, {4*len(inputs)} updates, "
           f"{len(different)} single-leaf inequalities")
 
@@ -195,14 +195,18 @@ def negatives(source,directory):
             "    let absent = peek::<Entry,const 1>(q,0);\n"
             "    let item:Entry = payload(absent,Option::<Entry>::Some,0);\n"
             "    assert(item.meta.flags[0]);"),
+        "direct_absent_payload": client(
+            "    let absent:Option<Entry> = Option::<Entry>::None;\n"
+            "    let item:Entry = payload(absent,Option::<Entry>::Some,0);\n"
+            "    assert(item.meta.flags[0]);"),
         "record_abi_overflow": client(
             f"    let q = empty::<Entry,const 4>([{value},{value},{value},{value}]);\n"
             f"    let next = push_back::<Entry,const 4>(q,{value});\n"
             "    assert(next.used == 1);"),
     }
     for name, text in variants.items():
-        (directory/f"negative-{name}.rb.txt").write_text(text,encoding="utf-8")
-    print(f"{len(variants)} inactive negative clients")
+        (directory/f"negative-{name}.rb").write_text(text,encoding="utf-8")
+    print(f"{len(variants)} negative clients")
 
 
 def main():

@@ -1,4 +1,4 @@
-// Inactive candidate for ghost structural record equality.
+// Proof-only record-valued deque with ghost structural equality.
 mod outcome;
 mod bounded_deque;
 use crate::outcome::Option;

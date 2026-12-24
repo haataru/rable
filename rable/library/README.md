@@ -226,3 +226,25 @@ negative clients require concrete refutations of invalid geometry,
 out-of-active-range optional
 access, false full-overwrite, order and clearing claims. No executable
 or host I/O is required by these tests.
+
+### Record-valued specialization (proof-only)
+
+The [record deque client](record_deque_example.rb) checks all the same
+operations with a six-word record containing a nested initialized bool
+array, signed value and initialized octet array. It uses specification-only
+structural equality of the exact nominal record, not runtime aggregate
+comparison. Ordinary scalar comparisons explicitly implement the leafwise
+comparator. The same generic deque contracts verify without changes.
+
+Run `bash rable/tests/integration/check-proof-record-deque.sh` (optional
+absolute driver path). It verifies the closed client and independently
+generated 21 record descriptors, 84 updates and six isolated field
+inequalities, including zero capacity and wrap. Invalid shape, false
+frame/payload, omitted leaf and absent payload clients are refused: three
+typed errors, four concrete refutations, and one
+modular absent-payload case reports Unknown rather than a concrete
+counterexample. See [the proof-only matrix](../tests/spec/record-deque/README.md)
+for the precise boundary. These tests do **not** build or execute the
+record-valued source; the native backend still rejects the ghost equality
+node. No resource ownership, aggregate runtime equality or general
+backend support is inferred from this verification.
