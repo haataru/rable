@@ -737,3 +737,20 @@ a digital signature, cryptographic trust claim, or substitute for the
 trusted VC generator. The ordinary verify/certify-linear paths remain
 separate. Replaying a portable proof also does not prove that the claimed
 source contract itself expresses the user's intended requirements.
+
+### Bounded owned record arrays
+
+Arrays of exact nominal records (including zero-length arrays) use recursive
+extensional symbolic terms. Array selection and replacement recurse through each
+record field, and through nested owned arrays/records, using the same index
+predicate for every leaf of the selected cell. The independent index obligation
+is relative to the array length, never the number of flattened words in its
+parent. All other cells and sibling fields retain their precise old terms;
+loop cutpoints conservatively havoc the entire modified owned root. Record-array
+entry and return terms use exact flattened ABI bounds; the element declaration
+is validated even at length zero. No whole-record or whole-record-array equality
+is supported. A false postcondition is reported as a concrete counterexample
+only after the independent MIR interpreter replays the full typed value tree
+(named fields and indexed cells). Linear certificates are available when the
+actual generated formulas fit the existing linear profile; dynamic selections
+may introduce formulas outside that fragment, which are refused there.

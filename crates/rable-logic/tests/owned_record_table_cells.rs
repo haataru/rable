@@ -157,3 +157,33 @@ fn zero_length_identity_and_whole_record_array_equality_not_erased() {
     });
     assert!(verify(&p).verified.is_none());
 }
+#[test]
+fn loop_havoc_requires_cell_and_sibling_frame_invariant() {
+    good(
+        "struct S{x:u8,flag:bool} #[total] fn f(n:u8)->u8 ensures{result==0}{let mut a:[S;2]=[new S{x:n,flag:false},new S{x:7,flag:true}];while a[0].x>0 invariant{a[1].x==7 && a[1].flag && !a[0].flag} decreases{a[0].x}{a[0]=new S{x:a[0].x-1,flag:false};}assert(a[1].x==7 && a[1].flag);return a[0].x;}",
+    );
+    let p = mir(
+        "struct S{x:u8} #[total] fn bad(n:u8)->u8 ensures{result==0}{let mut a:[S;2]=[new S{x:0},new S{x:0}];let mut k=n;while k>0 invariant{true} decreases{k}{a[1]=new S{x:1};k=k-1;}return a[1].x;}",
+    );
+    assert!(verify(&p).verified.is_none());
+}
+#[test]
+fn abi_counts_flattened_record_cells_and_hidden_result_slot() {
+    good(
+        "struct S{x:u16,flag:bool} #[total] fn read(a:[S;16])->u16 ensures{result==a[15].x}{return a[15].x;} fn f(a:[S;16])->u16 ensures{result==a[15].x}{return read(a);}",
+    );
+    let p = mir(
+        "struct S{x:u16,flag:bool} #[total] fn read(a:[S;16])->u16{return a[15].x;} fn f(a:[S;16])->u16{return read(a);}",
+    );
+    let mut bad = p.clone();
+    let f = &mut bad.functions[0];
+    let index = f.locals.len();
+    f.locals.push(Local {
+        name: "extra".into(),
+        ty: Ty::Bool,
+        mutable: false,
+    });
+    f.params.push(index);
+    // Even without fixing the call's arity, this cannot be admitted.
+    assert!(verify(&bad).verified.is_none());
+}

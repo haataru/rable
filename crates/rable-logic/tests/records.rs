@@ -126,7 +126,7 @@ fn malformed_nominal_shape_and_projection_fail_closed_even_in_dead_mir() {
                 name: "Other".into(),
                 fields: vec![("x".into(), Ty::U8)],
             }),
-            1,
+            33,
         ),
         Ty::Record {
             name: "NoFields".into(),
