@@ -333,3 +333,75 @@ impl Path {
             .ok_or(ByteBufferError::ResourceLimit)
     }
 }
+
+/// Differences in the ordinary modeled relation. An incomplete independent
+/// exploration is never agreement; matching result values alone is too weak.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileObservationMismatch {
+    Incomplete,
+    NormalPathCount { proved: usize, reference: usize },
+    Missing(Box<ProofFileNormalObservation>),
+    Unexpected(Box<ProofFileNormalObservation>),
+}
+
+fn reference_observation(
+    other: &rable_semantics::byte_buffer_cfg::FileNormalObservation,
+) -> ProofFileNormalObservation {
+    use rable_semantics::byte_buffer_cfg::{FileOpenOutcome, FileReadOutcome, Value};
+    ProofFileNormalObservation {
+        return_value: match other.return_value {
+            Value::Unit => ProofValue::Unit,
+            Value::U8(n) => ProofValue::U8(n),
+            Value::U64(n) => ProofValue::U64(n),
+            Value::Bool(b) => ProofValue::Bool(b),
+        },
+        open: other.open.as_ref().map(|o| ProofFileOpenObservation {
+            path: o.path.clone(),
+            outcome: match o.outcome {
+                FileOpenOutcome::Opened => ProofFileOpenOutcome::Opened,
+                FileOpenOutcome::Error(n) => ProofFileOpenOutcome::Error(n),
+            },
+        }),
+        read: other.read.as_ref().map(|r| ProofFileReadObservation {
+            destination: r.destination,
+            requested: r.requested,
+            outcome: match r.outcome {
+                FileReadOutcome::Data(n) => ProofFileReadOutcome::Data(n),
+                FileReadOutcome::Eof => ProofFileReadOutcome::Eof,
+                FileReadOutcome::Error => ProofFileReadOutcome::Error,
+            },
+            prefix_after: r.prefix_after.clone(),
+        }),
+        close: other.close,
+    }
+}
+
+impl VerifiedFileBuffer {
+    /// Compare a complete independent exploration of self.function().
+    /// Not an admission constructor, native execution or file snapshot theorem.
+    pub fn check_reference_observations(
+        &self,
+        reference: &rable_semantics::byte_buffer_cfg::FileExploration,
+    ) -> Result<(), FileObservationMismatch> {
+        let observations = reference
+            .complete_normal_observations()
+            .ok_or(FileObservationMismatch::Incomplete)?;
+        if reference.normal_paths() != self.normal_paths() {
+            return Err(FileObservationMismatch::NormalPathCount {
+                proved: self.normal_paths(),
+                reference: reference.normal_paths(),
+            });
+        }
+        let expected: BTreeSet<_> = self.observations.iter().cloned().collect();
+        let actual: BTreeSet<_> = observations.iter().map(reference_observation).collect();
+        if let Some(missing) = expected.difference(&actual).next() {
+            return Err(FileObservationMismatch::Missing(Box::new(missing.clone())));
+        }
+        if let Some(unexpected) = actual.difference(&expected).next() {
+            return Err(FileObservationMismatch::Unexpected(Box::new(
+                unexpected.clone(),
+            )));
+        }
+        Ok(())
+    }
+}

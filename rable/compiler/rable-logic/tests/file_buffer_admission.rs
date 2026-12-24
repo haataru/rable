@@ -336,3 +336,69 @@ fn large_prefix_snapshot_budget_is_inconclusive() {
         E::ResourceLimit
     );
 }
+
+#[test]
+fn exact_model_comparison_requires_prefix_and_close_correlation() {
+    use rable_logic::FileObservationMismatch as M;
+    use rable_semantics::byte_buffer_cfg::explore_closed_file;
+    let f = reader();
+    let proof = verify_byte_buffer_file(&f, &all()).unwrap();
+    let reference = explore_closed_file(&f, 65_536).unwrap();
+    assert_eq!(reference.normal_paths(), 520);
+    proof.check_reference_observations(&reference).unwrap();
+
+    let mut wrong = f.clone();
+    wrong.blocks[2].ops[0] = push(1, b'y');
+    let wrong = explore_closed_file(&wrong, 65_536).unwrap();
+    assert_eq!(wrong.normal_paths(), reference.normal_paths());
+    assert_eq!(
+        wrong.observed_returns().len(),
+        reference.observed_returns().len()
+    );
+    assert!(
+        wrong
+            .observed_returns()
+            .iter()
+            .all(|v| reference.observed_returns().contains(v))
+    );
+    assert!(matches!(
+        proof.check_reference_observations(&wrong),
+        Err(M::Missing(_))
+    ));
+
+    let mut wrong = f.clone();
+    wrong.blocks[3].exit = branch(3, 7, 5);
+    let wrong = explore_closed_file(&wrong, 65_536).unwrap();
+    assert_eq!(wrong.normal_paths(), reference.normal_paths());
+    assert_eq!(
+        wrong.observed_returns().len(),
+        reference.observed_returns().len()
+    );
+    assert!(
+        wrong
+            .observed_returns()
+            .iter()
+            .all(|v| reference.observed_returns().contains(v))
+    );
+    assert!(matches!(
+        proof.check_reference_observations(&wrong),
+        Err(M::Missing(_))
+    ));
+
+    let partial = explore_closed_file(&f, 8).unwrap();
+    assert_eq!(
+        proof.check_reference_observations(&partial),
+        Err(M::Incomplete)
+    );
+}
+
+#[test]
+fn source_and_reference_agree_on_all_ordinary_effect_outcomes() {
+    let source = include_str!("../../rable-mir/tests/fixtures/byte-buffer/file-read.rb");
+    let (f, allowed) =
+        rable_mir::byte_buffer::lower_source_file(&rable_syntax::parse(source).unwrap()).unwrap();
+    let proof = verify_byte_buffer_file(&f, &allowed).unwrap();
+    let reference = rable_semantics::byte_buffer_cfg::explore_closed_file(&f, 65_536).unwrap();
+    assert_eq!(reference.normal_paths(), 520);
+    proof.check_reference_observations(&reference).unwrap();
+}

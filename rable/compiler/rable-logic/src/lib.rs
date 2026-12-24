@@ -7,10 +7,11 @@ pub use bulk_stream_loop::{
 mod byte_buffer;
 mod byte_utf8;
 pub use byte_buffer::{
-    ByteBufferError, ObservationMismatch, ProofFileNormalObservation, ProofFileOpenObservation,
-    ProofFileOpenOutcome, ProofFileReadObservation, ProofFileReadOutcome, ProofNormalObservation,
-    ProofReadOutcome, ProofValue, ProofWriteObservation, VerifiedByteBuffer, VerifiedFileBuffer,
-    verify_byte_buffer, verify_byte_buffer_file, verify_byte_buffer_multi,
+    ByteBufferError, FileObservationMismatch, ObservationMismatch, ProofFileNormalObservation,
+    ProofFileOpenObservation, ProofFileOpenOutcome, ProofFileReadObservation, ProofFileReadOutcome,
+    ProofNormalObservation, ProofReadOutcome, ProofValue, ProofWriteObservation,
+    VerifiedByteBuffer, VerifiedFileBuffer, verify_byte_buffer, verify_byte_buffer_file,
+    verify_byte_buffer_multi,
 };
 mod calls;
 mod engine;

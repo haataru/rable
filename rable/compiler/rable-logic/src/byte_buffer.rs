@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[path = "file_buffer.rs"]
 mod file;
 pub use file::{
-    ProofFileNormalObservation, ProofFileOpenObservation, ProofFileOpenOutcome,
-    ProofFileReadObservation, ProofFileReadOutcome, VerifiedFileBuffer,
+    FileObservationMismatch, ProofFileNormalObservation, ProofFileOpenObservation,
+    ProofFileOpenOutcome, ProofFileReadObservation, ProofFileReadOutcome, VerifiedFileBuffer,
 };
 
 const MAX_BLOCKS: usize = 256;
