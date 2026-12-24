@@ -415,3 +415,23 @@ reference model is not a proof of admission, foreign calling conventions,
 external memory, hardware execution, or native rollback. Hosted C/assembly
 differential checks of the actual two-word return are separate from this
 model. No source or native pointer values enter this scalar transport.
+
+## Canonical typed MIR cross-check
+
+The `canonical_semantics` tests exercise ordinary source-lowered and direct
+typed MIR, require encode/decode equality of the complete Program, and
+compare exact typed values and diagnostic traps with the original reference
+execution. They cover nested owned record arrays and untouched fields,
+all signed eight-bit inputs with selected masks and counts, lexical slice
+mutation and shared aliases, direct mutable dynamic slice writeback,
+nested calls and old snapshots, module resolution with generic nominal
+records and payload sums, and fuel-limited loops. Source-span changes can
+alter canonical identity even when observed values are unchanged. Finite
+one-byte perturbations of ordinary canonical inputs either fail decoding
+or reconstruct a distinct Program whose encoding is exactly the new bytes;
+truncation and trailing bytes are rejected. A structurally decoded but
+ill-typed bitwise operand or owned field path must still trap under this
+independent reference semantics. Serialization is not semantic admission:
+neither decoding nor a matching reference result creates a proof token.
+These are finite cross-checks, not an exhaustive theorem of the format or
+of program behavior under all inputs.
