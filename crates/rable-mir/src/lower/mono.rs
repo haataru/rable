@@ -68,6 +68,7 @@ struct Mono<'a> {
     substitution: BTreeMap<String, Type>,
     validation_only: bool,
     in_spec: bool,
+    in_ensures: bool,
     scopes: Vec<BTreeSet<String>>,
 }
 impl<'a> Mono<'a> {
@@ -353,7 +354,12 @@ impl<'a> Mono<'a> {
         let kind = match &e.kind {
             E::Int(n) => E::Int(*n),
             E::Bool(v) => E::Bool(*v),
-            E::Result => E::Result,
+            E::Result => {
+                if self.validation_only && !self.in_ensures {
+                    return Err(error(span, "result is only valid in a postcondition"));
+                }
+                E::Result
+            }
             E::Var(n) => {
                 user_name(n, span)?;
                 if self.validation_only && !self.scopes.iter().rev().any(|scope| scope.contains(n))
@@ -365,7 +371,23 @@ impl<'a> Mono<'a> {
                 }
                 E::Var(n.clone())
             }
-            E::Old(x) => E::Old(Box::new(self.expr(x, d)?)),
+            E::Old(x) => {
+                if self.validation_only {
+                    if !self.in_ensures {
+                        return Err(error(span, "old is only valid in a postcondition"));
+                    }
+                    let E::Var(n) = &x.kind else {
+                        return Err(error(span, "old expects a function parameter name"));
+                    };
+                    if self.scopes.iter().rposition(|scope| scope.contains(n)) != Some(0) {
+                        return Err(error(
+                            span,
+                            "old expects a function parameter, not a local binder",
+                        ));
+                    }
+                }
+                E::Old(Box::new(self.expr(x, d)?))
+            }
             E::Unary(op, x) => E::Unary(*op, Box::new(self.expr(x, d)?)),
             E::Binary(op, l, r) => {
                 E::Binary(*op, Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?))
@@ -617,6 +639,30 @@ impl<'a> Mono<'a> {
             }
             S::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(scrutinee, d)?;
+                if self.validation_only {
+                    let first = arms
+                        .first()
+                        .ok_or_else(|| error(span, "empty match in generic template"))?;
+                    let en = self
+                        .enums
+                        .get(first.enum_name.as_str())
+                        .ok_or_else(|| error(span, "unknown enum in generic match"))?;
+                    let mut patterns = BTreeSet::new();
+                    for arm in arms {
+                        if arm.enum_name != first.enum_name
+                            || !patterns.insert(&arm.variant)
+                            || !en.variants.iter().any(|(n, _)| n == &arm.variant)
+                        {
+                            return Err(error(
+                                arm.span,
+                                "invalid or duplicate match variant in generic template",
+                            ));
+                        }
+                    }
+                    if patterns.len() != en.variants.len() {
+                        return Err(error(span, "nonexhaustive match in generic template"));
+                    }
+                }
                 let mut out = vec![];
                 for arm in arms {
                     self.visit(d, arm.span)?;
@@ -664,6 +710,12 @@ impl<'a> Mono<'a> {
     }
     fn function(&mut self, f: &ast::Function, name: String, args: &[Type]) -> R<ast::Function> {
         self.visit(0, f.span)?;
+        if self.validation_only && f.decreases.is_some() {
+            return Err(error(
+                f.span,
+                "function-level decreases is not supported; recursive calls are not supported",
+            ));
+        }
         self.substitution = f
             .generics
             .iter()
@@ -683,7 +735,9 @@ impl<'a> Mono<'a> {
         let ret = self.ty(&f.ret, f.span, 1)?;
         self.in_spec = true;
         let requires = self.exprs(&f.requires, 1)?;
+        self.in_ensures = true;
         let ensures = self.exprs(&f.ensures, 1)?;
+        self.in_ensures = false;
         let decreases = self.optional(&f.decreases, 1)?;
         self.in_spec = false;
         let body = self.body(&f.body, 1)?;
@@ -771,6 +825,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<ast::Program> {
         substitution: BTreeMap::new(),
         validation_only: false,
         in_spec: false,
+        in_ensures: false,
         scopes: vec![],
     };
     // Validate all source declarations, including unused templates, before

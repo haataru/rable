@@ -72,3 +72,137 @@ fn unused_templates_are_structurally_validated_not_universally_typechecked() {
     );
     fail("fn main<T>(){}", "generic main");
 }
+
+#[test]
+fn parsed_specializations_reuse_identity_across_widths_and_bool() {
+    let p=lower_src("#[total] fn identity<T>(x:T)->T ensures {result==old(x)} {return x;} fn f(x:i8)->i8{return identity::<i8>(x);} fn g(x:u8)->u8{return identity::<u8>(x);} fn h(x:bool)->bool{return identity::<bool>(x);} fn again(x:i8)->i8{return identity::<i8>(x);}").unwrap();
+    assert_eq!(p.functions.len(), 7);
+    for (tag, t) in [("i8", Ty::I8), ("u8", Ty::U8), ("bool", Ty::Bool)] {
+        let f = p
+            .functions
+            .iter()
+            .find(|f| f.name == format!("__rable_mono_fn_8_identity_{tag}"))
+            .unwrap();
+        assert_eq!(f.ret, t);
+    }
+}
+#[test]
+fn bound_args_substitute_in_records_casts_quantifiers_and_nested_calls() {
+    let src = "struct Pair<A,B>{a:A,b:B} #[total] fn id<T>(x:T)->T ensures{result==old(x)}{return x;} #[total] fn swap<A,B>(p:Pair<A,B>)->Pair<B,A> ensures{result.a==old(p).b&&result.b==old(p).a}{let q:Pair<B,A> =new Pair<B,A>{a:id::<B>(p.b),b:id::<A>(p.a)};return q;} #[total] fn casted<T>(x:T)->i64 ensures{forall n:T in 0..x {cast::<i64>(n)>=0}}{let y:T=cast::<T>(x);return cast::<i64>(y);} fn main()->bool{let p=new Pair<i8,u8>{a:-7,b:9};return swap::<i8,u8>(p).a==9&&casted::<u8>(1)==1;}";
+    let p = lower_src(src).unwrap();
+    let swap = p
+        .functions
+        .iter()
+        .find(|f| f.name == "__rable_mono_fn_4_swap_i8_u8")
+        .unwrap();
+    let Ty::Record { name, fields } = &swap.ret else {
+        panic!()
+    };
+    assert_eq!(name, "__rable_mono_4_Pair_u8_i8");
+    assert_eq!(
+        fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>(),
+        [Ty::U8, Ty::I8]
+    );
+    assert!(
+        p.functions
+            .iter()
+            .any(|f| f.name == "__rable_mono_fn_2_id_i8")
+    );
+    assert!(
+        p.functions
+            .iter()
+            .any(|f| f.name == "__rable_mono_fn_2_id_u8")
+    );
+    let casted = p
+        .functions
+        .iter()
+        .find(|f| f.name == "__rable_mono_fn_6_casted_u8")
+        .unwrap();
+    let ExprKind::Quantifier { local, lower, .. } = &casted.ensures[0].kind else {
+        panic!()
+    };
+    assert_eq!(casted.locals[*local].ty, Ty::U8);
+    assert_eq!(lower.ty, Ty::U8);
+}
+#[test]
+fn invalid_specialization_and_structural_uses_fail_closed() {
+    fail(
+        "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id(1);}",
+        "explicit type arguments",
+    );
+    fail(
+        "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<i8,u8>(1);}",
+        "requires 1 explicit",
+    );
+    fail(
+        "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<[i8;1]>(1);}",
+        "concrete scalar integer or bool",
+    );
+    fail(
+        "#[total] fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<i8>(true);}",
+        "expected I8",
+    );
+    fail(
+        "#[total] fn a(x:i8)->i8{return x;} fn main()->i8{return a::<i8>(1);}",
+        "non-generic function",
+    );
+    fail(
+        "fn id<T>(x:T)->T{return x;} fn main()->i8{return id::<i8>(1);}",
+        "explicitly #[total]",
+    );
+    fail(
+        "#[total] fn a<T>(x:T)->T{return x+1;} fn main()->bool{let n=a::<i8>(1);return a::<bool>(true);}",
+        "cannot compare or compute",
+    );
+    fail(
+        "#[total] fn id<T>(x:T)->T{return x;} fn f<T>(x:T)->T ensures {result==id::<T>(x)}{return x;}",
+        "pure specifications",
+    );
+    fail(
+        "#[total] fn id<T>(x:T)->T{return x;} fn f<T>(x:T)->T{return id::<Unknown>(x);}",
+        "concrete scalar",
+    );
+    fail("fn f<T>(x:T)->T{return result;}", "postcondition");
+    fail("fn f<T>(x:T)->T{return old(x);}", "postcondition");
+    fail(
+        "enum E{A,B} fn f<T>(x:T,s:E)->T{match s{E::A=>{return x;}}}",
+        "nonexhaustive match",
+    );
+    fail(
+        "struct B<T>{v:T} fn f<T>(x:T)->B<T>{return new B<T>{wrong:x};}",
+        "unknown or duplicate initializer",
+    );
+}
+#[test]
+fn recursive_instances_are_bounded_and_rejected_by_call_graph() {
+    fail(
+        "#[total] fn rec<T>(x:T)->T{return rec::<T>(x);} fn main()->i8{return rec::<i8>(1);}",
+        "recursive",
+    );
+    fail(
+        "#[total] fn a<T>(x:T)->T{return b::<T>(x);} #[total] fn b<T>(x:T)->T{return a::<T>(x);} fn main()->i8{return a::<i8>(1);}",
+        "recursive call cycle",
+    );
+    fail(
+        "#[total] fn rec<T>()->u8{return rec::<u8>();} fn main()->u8{return rec::<i8>();}",
+        "recursive",
+    );
+}
+#[test]
+fn function_instance_limit_and_generated_entry_boundary() {
+    let names = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool"];
+    let mut source = String::from("#[total] fn g<A,B,C>()->i64{return 1;}");
+    for i in 0..256 {
+        let (a, b, c) = (names[i / 81], names[(i / 9) % 9], names[i % 9]);
+        source.push_str(&format!("fn f{i}()->i64{{return g::<{a},{b},{c}>();}}"));
+    }
+    source.push_str("fn again()->i64{return g::<i8,i8,i8>();}");
+    let p = lower_src(&source).unwrap();
+    assert_eq!(p.functions.len(), 513);
+    source.push_str("fn excess()->i64{return g::<i64,u8,u8>();}");
+    fail(&source, "function monomorphization limit 256");
+    let p=lower_src("#[verified] #[total] fn g<T>()->i64{return 1;} #[verified] #[total] fn entry()->i64{return g::<i8>();}").unwrap();
+    assert!(freestanding_entry(&p, "entry").is_ok());
+    assert!(freestanding_entry(&p, "g").is_err());
+    assert!(freestanding_entry(&p, "__rable_mono_fn_1_g_i8").is_err());
+}
