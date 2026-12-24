@@ -659,7 +659,7 @@ fn flat_array_abi_word_limit_includes_scalar_words() {
             &[],
             1000,
         ),
-        "unsupported call parameter ABI",
+        "unsupported owned array element type",
     );
 }
 
@@ -1233,8 +1233,8 @@ fn malformed_record_layouts_and_record_result_abi_fail_closed() {
         trapped(run(f, &[], 100), "invalid record layout");
     }
     let mut f = fun(int(0));
-    f.locals = vec![local("bad", Ty::Array(Box::new(good.clone()), 1))];
-    trapped(run(f, &[], 100), "arrays of records unsupported");
+    f.locals = vec![local("bad", Ty::Array(Box::new(good.clone()), 32))];
+    trapped(run(f, &[], 100), "invalid owned record array layout");
     let mut f = fun(int(0));
     f.locals = vec![
         local("first", good.clone()),

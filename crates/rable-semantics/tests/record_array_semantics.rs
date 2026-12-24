@@ -522,7 +522,7 @@ fn field_array_layout_and_abi_count_exact_cells_including_zero_storage_fields() 
             "RecordArray",
             vec![(
                 "data",
-                array_ty(record_ty("Child", vec![("a", Ty::I64)]), 1),
+                array_ty(record_ty("Child", vec![("a", Ty::I64)]), 33),
             )],
         ),
         record_ty(

@@ -123,6 +123,13 @@ fn contains_record(ty: &Ty) -> bool {
         _ => false,
     }
 }
+/// A scalar array keeps its original extent policy. An owned record
+/// array additionally requires the bounded recursive layout, even when
+/// its length is zero. No array-valued elements or reference elements.
+fn valid_owned_array(ty: &Ty) -> bool {
+    matches!(ty, Ty::Array(elem, _) if aggregate_scalar(elem))
+        || ty.owned_record_array_layout().is_some()
+}
 fn enum_variants(ty: &Ty) -> Option<(&str, &[String])> {
     let Ty::Enum { name, variants } = ty else {
         return None;
@@ -297,12 +304,7 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
             })
         }
         (Data::Array(v), Ty::Array(t, n)) => {
-            !contains_record(t)
-                && !contains_enum(t)
-                && !contains_ref(t)
-                && !contains_slice(t)
-                && v.len() == *n
-                && v.iter().all(|i| check_sort(i, t, mode))
+            valid_owned_array(ty) && v.len() == *n && v.iter().all(|i| check_sort(i, t, mode))
         }
         _ => false,
     }
@@ -431,13 +433,7 @@ impl Data {
                         .collect::<Result<_>>()?,
                 }
             }
-            (Value::Array(a), Ty::Array(t, n))
-                if a.len() == *n
-                    && !contains_record(t)
-                    && !contains_enum(t)
-                    && !contains_ref(t)
-                    && !contains_slice(t) =>
-            {
+            (Value::Array(a), Ty::Array(t, n)) if a.len() == *n && valid_owned_array(ty) => {
                 Self::Array(
                     a.iter()
                         .map(|x| Self::import(x, t))
@@ -587,13 +583,7 @@ impl Data {
                         .collect::<Result<_>>()?,
                 }
             }
-            (Self::Array(a), Ty::Array(t, n))
-                if a.len() == *n
-                    && !contains_record(t)
-                    && !contains_enum(t)
-                    && !contains_ref(t)
-                    && !contains_slice(t) =>
-            {
+            (Self::Array(a), Ty::Array(t, n)) if a.len() == *n && valid_owned_array(ty) => {
                 Value::Array(a.into_iter().map(|x| x.export(t)).collect::<Result<_>>()?)
             }
             _ => return trap("result type mismatch"),
@@ -924,10 +914,7 @@ impl Frame<'_, '_> {
                 let Ty::Array(elem, n) = &e.ty else {
                     return trap("array expression type mismatch");
                 };
-                if contains_record(elem)
-                    || contains_enum(elem)
-                    || contains_ref(elem)
-                    || contains_slice(elem)
+                if !valid_owned_array(&e.ty)
                     || *n != xs.len()
                     || xs.iter().any(|x| &x.ty != elem.as_ref())
                 {
@@ -1311,6 +1298,10 @@ impl Frame<'_, '_> {
                     .ok_or_else(|| Stop::Trap(reason.into()))? = v;
             }
             Place::Index { local, index } => {
+                let owner_ty = self.local_ty(*local)?.clone();
+                if contains_record(&owner_ty) || contains_record(&value.ty) {
+                    validate_record_array_store(self.f, *local, &index.ty, &value.ty)?;
+                }
                 if !valid_index(&index.ty) {
                     return trap("index expression type mismatch");
                 }
@@ -1319,7 +1310,15 @@ impl Frame<'_, '_> {
                     Ty::Array(t, _) if **t == value.ty => {}
                     _ => return trap("index assignment type mismatch"),
                 }
-                let Some(Data::Array(arr)) = &mut self.slots[*local] else {
+                let slot = &mut self.slots[*local];
+                if contains_record(&owner_ty)
+                    && slot
+                        .as_ref()
+                        .is_some_and(|data| !check_sort(data, &owner_ty, Mode::Machine))
+                {
+                    return trap("record array owner value type mismatch");
+                }
+                let Some(Data::Array(arr)) = slot else {
                     return trap("uninitialized array");
                 };
                 *arr.get_mut(i)
@@ -1351,6 +1350,7 @@ fn argument_words(ty: &Ty) -> Option<usize> {
     }
     match ty {
         Ty::Array(elem, n) if aggregate_scalar(elem) && *n <= MAX_ARRAY_WORDS => Some(*n),
+        Ty::Array(..) => ty.owned_record_array_layout().map(|layout| layout.words),
         Ty::Record { .. } => ty.record_layout().map(|layout| layout.words),
         Ty::Sum { .. } => sum_layout(ty).map(|(_, _, words)| words),
         _ => None,
@@ -1378,6 +1378,30 @@ fn owned_field_terminal<'a>(f: &'a Function, local: usize, path: &[usize]) -> Re
     };
     Ok(terminal)
 }
+fn record_array_parameter(f: &Function, id: usize) -> bool {
+    f.params.contains(&id)
+        && f.locals.get(id).is_some_and(|local|
+            matches!(&local.ty, Ty::Array(elem, _) if matches!(elem.as_ref(), Ty::Record { .. })))
+}
+fn validate_record_array_store(f: &Function, local: usize, index: &Ty, value: &Ty) -> Result<()> {
+    let owner = f
+        .locals
+        .get(local)
+        .ok_or_else(|| Stop::Trap("record array assignment root out of range".into()))?;
+    let Ty::Array(element, _) = &owner.ty else {
+        return trap("record array assignment type mismatch");
+    };
+    if !owner.mutable || f.params.contains(&local) {
+        return trap("record array assignment root must be mutable owned non-parameter");
+    }
+    if owner.ty.owned_record_array_layout().is_none()
+        || element.as_ref() != value
+        || !valid_index(index)
+    {
+        return trap("record array assignment type mismatch");
+    }
+    Ok(())
+}
 fn validate_owned_field_store(
     f: &Function,
     local: usize,
@@ -1396,12 +1420,13 @@ fn validate_owned_field_index(
     index: &Ty,
     value: &Ty,
 ) -> Result<usize> {
-    let Ty::Array(element, extent) = owned_field_terminal(f, local, path)? else {
+    let terminal = owned_field_terminal(f, local, path)?;
+    let Ty::Array(element, extent) = terminal else {
         return trap("record array field index type mismatch");
     };
     if !valid_index(index)
         || element.as_ref() != value
-        || !aggregate_scalar(element)
+        || !valid_owned_array(terminal)
         || *extent > rable_mir::MAX_RECORD_ARRAY_ELEMENTS
     {
         return trap("record array field index type mismatch");
@@ -1742,6 +1767,12 @@ impl<'a> NominalRegistry<'a> {
                     .ok_or_else(|| Stop::Trap("invalid record layout".into()))?
                     .0
             }
+            Ty::Array(element, _) if matches!(element.as_ref(), Ty::Record { .. }) => {
+                if ty.owned_record_array_layout().is_none() {
+                    return trap("invalid owned record array layout");
+                }
+                return self.register(element);
+            }
             Ty::Enum { .. } => {
                 enum_variants(ty)
                     .ok_or_else(|| Stop::Trap("invalid enum layout".into()))?
@@ -1755,10 +1786,13 @@ impl<'a> NominalRegistry<'a> {
             _ if !matches!(ty, Ty::Ref { .. } | Ty::Slice(_)) && contains_slice(ty) => {
                 return trap("nested unsized slices unsupported");
             }
-            _ if contains_record(ty) => return trap("arrays of records unsupported"),
+            _ if contains_record(ty) => return trap("nested arrays of records unsupported"),
             _ if contains_enum(ty) => return trap("nested enums unsupported"),
             _ if !matches!(ty, Ty::Ref { .. }) && contains_ref(ty) => {
                 return trap("nested references unsupported");
+            }
+            Ty::Array(..) if !valid_owned_array(ty) => {
+                return trap("unsupported owned array element type");
             }
             _ => return Ok(()),
         };
@@ -1783,7 +1817,7 @@ impl<'a> NominalRegistry<'a> {
                 return trap("record declaration limit exceeded");
             }
             for (_, child) in fields {
-                if matches!(child, Ty::Record { .. }) {
+                if contains_record(child) {
                     self.register(child)?;
                 }
             }
@@ -1813,12 +1847,20 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
         );
         for s in &block.statements {
             match s {
-                Statement::Call { args, .. } => work.extend(
-                    args.iter()
-                        .map(|e| (e, Mode::Machine, RefContext::CallArgument)),
-                ),
+                Statement::Call { dest, args, .. } => {
+                    if record_array_parameter(f, *dest) {
+                        return trap("record array parameter cannot be assigned");
+                    }
+                    work.extend(
+                        args.iter()
+                            .map(|e| (e, Mode::Machine, RefContext::CallArgument)),
+                    );
+                }
                 Statement::Assign { place, value } => {
                     if let Place::Local(local) = place {
+                        if record_array_parameter(f, *local) {
+                            return trap("record array parameter cannot be assigned");
+                        }
                         let dest = f.locals.get(*local);
                         if (contains_record(&value.ty)
                             || dest.is_some_and(|l| contains_record(&l.ty)))
@@ -1826,6 +1868,12 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                         {
                             return trap("assignment type mismatch");
                         }
+                    }
+                    if let Place::Index { local, index } = place
+                        && (contains_record(&value.ty)
+                            || f.locals.get(*local).is_some_and(|l| contains_record(&l.ty)))
+                    {
+                        validate_record_array_store(f, *local, &index.ty, &value.ty)?;
                     }
                     if let Place::DerefIndex { local, index } = place {
                         validate_exclusive_store(f, *local, &index.ty, &value.ty)?;
@@ -2052,10 +2100,7 @@ fn scan_nominal_annotations<'a>(f: &'a Function, records: &mut NominalRegistry<'
                 let Ty::Array(elem, n) = &expr.ty else {
                     return trap("array expression type mismatch");
                 };
-                if contains_record(elem)
-                    || contains_enum(elem)
-                    || contains_ref(elem)
-                    || contains_slice(elem)
+                if !valid_owned_array(&expr.ty)
                     || *n != xs.len()
                     || xs.iter().any(|x| &x.ty != elem.as_ref())
                 {
@@ -2098,7 +2143,13 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
             return trap("unit parameter ABI is unsupported");
         }
         nominal_types.register(&f.ret)?;
-        for local in &f.locals {
+        for (id, local) in f.locals.iter().enumerate() {
+            if matches!(&local.ty, Ty::Array(elem, _) if matches!(elem.as_ref(), Ty::Record { .. }))
+                && f.params.contains(&id)
+                && local.mutable
+            {
+                return trap("record array parameter must be immutable");
+            }
             if matches!(local.ty, Ty::Slice(_)) {
                 return trap("unsized shared slice local unsupported");
             }

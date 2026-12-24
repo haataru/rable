@@ -186,7 +186,7 @@ captured immediately. There are no host pointers in this state.
   replacing a mutable local or modifying a distinct owner cannot affect
   an earlier child or entry snapshot. Logical projections from old/current
   and result follow the same immediate-field typing and deep-copy model.
-  Whole-record equality, arrays of records, nested arrays inside records,
+  Whole-record and record-array equality, arrays of arrays,
   owned references/slices, and nested sum types remain unsupported. Scalar
   array fields retain exact element types and extents; deep snapshots,
   projection, Len and relative Index use the ordinary typed array semantics. Independent
@@ -264,7 +264,7 @@ captured immediately. There are no host pointers in this state.
 ## Linux observable and x86 subset
 
 Internal helpers pass fixed array elements and recursively flattened owned
-record scalar leaves and scalar array-field cells as ABI words, in source parameter order and recursive
+record scalar leaves and recursively flattened owned array-field cells as ABI words, in source parameter order and recursive
 declared field order, together
 with scalar parameters. Each admitted fixed-array reference parameter takes
 exactly one internal pointer word, independent of its backing length; a
@@ -435,3 +435,24 @@ independent reference semantics. Serialization is not semantic admission:
 neither decoding nor a matching reference result creates a proof token.
 These are finite cross-checks, not an exhaustive theorem of the format or
 of program behavior under all inputs.
+
+## Owned record tables
+
+A one-dimensional owned array can contain exact bounded nominal records.
+The independent reference value remains a recursive tree: every
+`Value::Array` cell is imported/exported as its precise declared
+`Value::Record` (including nested record and array fields). No stride is
+used for interpreter addressing. The shared type layout validates
+nonzero element word width, total word product <=32, depth <=8, and
+nominal identity through every field and array, including zero-length
+arrays. Internal calls count flattened words including a hidden
+aggregate-result word, but pass owned values by exact copy. Indexed
+assignment accepts a complete record only, with the RHS evaluated before
+the relative index; all other elements and sibling fields remain
+unchanged. A static field path may identify a record array, but cannot
+descend through a dynamic array index to assign a subfield. References
+and slices of record elements, nested arrays, equality on record arrays,
+and implicit layout conversions remain unsupported. Independent tests
+compare a nested slot table with a hand-flattened scalar table and check
+exact old snapshots, empty/relative bounds, same-shape nominal mismatch,
+typed dead MIR, and actual argument-evaluation order.
