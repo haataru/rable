@@ -427,7 +427,7 @@ impl Cpu<'_> {
             M::Jo | M::Seto | M::Cmovo => get(f.of)?,
             M::Jno | M::Setno | M::Cmovno => !get(f.of)?,
             M::Sets if self.memory.is_some() => get(f.sf)?,
-            M::Jns if self.memory.is_some() => !get(f.sf)?,
+            M::Jns | M::Cmovns if self.memory.is_some() => !get(f.sf)?,
             _ => return err("unsupported condition"),
         })
     }
@@ -532,6 +532,22 @@ impl Cpu<'_> {
             | M::Sets => {
                 let v = u64::from(self.conditional(m)?);
                 self.write(i, 0, v)?;
+            }
+            // The bulk-read adapter selects the normalized result using SF.
+            // Admit only the observed 64-bit register form, not memory CMOV.
+            M::Cmovns
+                if self.memory.is_some()
+                    && i.op0_kind() == K::Register
+                    && i.op1_kind() == K::Register
+                    && Self::width(i, 0)? == 8
+                    && Self::width(i, 1)? == 8 =>
+            {
+                let src = self.read(i, 1)?;
+                if self.conditional(m)? {
+                    self.write(i, 0, src)?;
+                }
+                // A false condition leaves the entire destination unchanged.
+                // Neither outcome changes flags.
             }
             M::Cmove
             | M::Cmovne

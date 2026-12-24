@@ -676,6 +676,62 @@ fn byte_profile_jns_reads_only_known_sign_flag() {
 }
 
 #[test]
+fn byte_profile_cmovns_uses_sign_not_signed_order_and_preserves_flags() {
+    use rable_x86_model::model_linux_byte_buffer_elf;
+    fn trace(value: u64, cmp: bool) -> Vec<u8> {
+        let mut code = vec![0x48, 0xb9]; // mov rcx,value
+        code.extend(value.to_le_bytes());
+        if cmp {
+            code.extend([0x48, 0x83, 0xf9, 1]); // cmp rcx,1
+        } else {
+            code.extend([0x48, 0x85, 0xc9]); // test rcx,rcx
+        }
+        code.extend([
+            0x48, 0xb8, 0x11, 0, 0, 0, 0x99, 0, 0, 0, // mov rax,0x9900000011
+            0x48, 0xb9, 0x22, 0, 0, 0, 0x88, 0, 0, 0, // mov rcx,0x8800000022
+            0x48, 0x0f, 0x49, 0xc8, // cmovns rcx,rax
+            0x48, 0x89, 0xcf, // mov rdi,rcx
+            // A second conditional move must see the very same sign flag.
+            0x48, 0x0f, 0x49, 0xf8, // cmovns rdi,rax
+            0xb8, 60, 0, 0, 0, 0x0f, 0x05,
+        ]);
+        elf(&code)
+    }
+    for (value, cmp, expected) in [
+        (0, false, 0x9900000011),
+        (1, false, 0x9900000011),
+        (u64::MAX, false, 0x8800000022),
+        // MIN-1 wraps to MAX with SF=0 and OF=1. CMOVNS still takes.
+        (1 << 63, true, 0x9900000011),
+        (0, true, 0x8800000022),
+    ] {
+        let image = trace(value, cmp);
+        assert!(model_linux_elf(&image, 64).is_err());
+        assert_eq!(
+            model_linux_byte_buffer_elf(&image, 64, 0).unwrap().exit_arg,
+            expected
+        );
+    }
+
+    let unknown = elf(&[0x31, 0xc0, 0x0f, 0xa3, 0xc0, 0x48, 0x0f, 0x49, 0xc8]);
+    // BT defines CF but not SF. No branch/conditional move can guess SF.
+    assert!(
+        model_linux_byte_buffer_elf(&unknown, 64, 0)
+            .unwrap_err()
+            .contains("unspecified condition")
+    );
+    let narrow = elf(&[0x31, 0xc0, 0x0f, 0x49, 0xc8]);
+    let memory = elf(&[0x31, 0xc0, 0x48, 0x0f, 0x49, 0x0c, 0x24]);
+    for image in [narrow, memory] {
+        assert!(
+            model_linux_byte_buffer_elf(&image, 64, 0)
+                .unwrap_err()
+                .contains("unsupported")
+        );
+    }
+}
+
+#[test]
 fn byte_profile_bt_register_index_wraps_at_operand_width() {
     use rable_x86_model::model_linux_byte_buffer_elf;
     fn trace(index: u32) -> Vec<u8> {
