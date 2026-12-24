@@ -238,3 +238,6 @@ pub use lower::lower;
 
 mod entry;
 pub use entry::freestanding_entry;
+
+mod modules;
+pub use modules::{ModuleUnit, resolve_modules};

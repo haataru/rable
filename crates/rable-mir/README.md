@@ -351,3 +351,23 @@ only as an immediate call argument, and its whole owner is reserved
 against mutation until the call returns. No implicit whole-array
 coercion, mutable slice parameter, reborrow, unsized copy, pointer
 operation, external entry reference, or reference result is permitted.
+## Source module resolution
+
+`resolve_modules(&[ModuleUnit])` is a pure AST pass before generic
+specialization and typed lowering. Every unit has an explicit module path
+(root is empty), parsed module file and checked virtual byte offset. The
+resolver validates the declared tree, creates deterministic declaration
+catalogs and imports only actual declarations with correct visibility.
+Imports cannot overwrite declarations, child-module names or prior aliases.
+No implicit imports or alias re-exports exist. Qualified enum constructors
+use the local enum name or imported alias.
+
+Child declarations receive injective length-delimited internal names
+(`__rable_module_` is reserved for source identifiers); root names are
+unchanged. All types, generic arguments, constructors, helper calls,
+patterns and contracts are rewritten using the same scoped catalog.
+Local variables, fields, variant names and bound generic type parameters
+retain their original identity. All AST spans are shifted, including
+nested expression/statement/arm spans, with checked arithmetic.
+The resolver neither opens files nor bypasses the verifier; it retains all
+declarations for ordinary concrete lowering and verification.

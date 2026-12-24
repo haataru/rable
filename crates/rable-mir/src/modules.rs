@@ -1,0 +1,595 @@
+//! Pure deterministic source-module resolution. Files and offsets are
+//! provided by the project loader; no filesystem access occurs in this pass.
+use rable_syntax::{self as ast, Diagnostic, Span};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub struct ModuleUnit {
+    pub path: Vec<String>,
+    pub file: ast::ModuleFile,
+    pub offset: usize,
+}
+
+const PREFIX: &str = "__rable_module_";
+const MONO_PREFIX: &str = "__rable_mono_";
+const MAX_DEPTH: usize = 128;
+const MAX_NODES: usize = 200_000;
+const MAX_FILES: usize = 1024;
+
+type R<T> = Result<T, Diagnostic>;
+
+fn error(span: Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        span,
+        message: msg.into(),
+    }
+}
+
+fn origin(offset: usize) -> Span {
+    Span {
+        start: offset,
+        end: offset,
+    }
+}
+
+fn shift(span: Span, offset: usize) -> R<Span> {
+    if span.start > span.end {
+        return Err(error(origin(offset), "invalid source span"));
+    }
+    let add = |n: usize| {
+        n.checked_add(offset)
+            .ok_or_else(|| error(origin(offset), "source span offset overflow"))
+    };
+    Ok(Span {
+        start: add(span.start)?,
+        end: add(span.end)?,
+    })
+}
+
+fn user_name(name: &str, span: Span) -> R<()> {
+    let mut bytes = name.bytes();
+    if name.starts_with(PREFIX) || name.starts_with(MONO_PREFIX) {
+        return Err(error(
+            span,
+            format!("identifier '{name}' uses a reserved compiler prefix"),
+        ));
+    }
+    if !bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(error(span, format!("invalid source identifier '{name}'")));
+    }
+    Ok(())
+}
+
+fn symbol_name(path: &[String], name: &str) -> String {
+    if path.is_empty() {
+        return name.to_owned();
+    }
+    let mut out = PREFIX.to_owned();
+    for component in path.iter().map(String::as_str).chain(std::iter::once(name)) {
+        use std::fmt::Write;
+        write!(&mut out, "{}_{component}_", component.len()).expect("write to string");
+    }
+    out.pop(); // no trailing separator
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Function,
+    Struct,
+    Enum,
+}
+
+#[derive(Clone)]
+struct Symbol {
+    name: String,
+    kind: Kind,
+    public: bool,
+}
+type Namespace = BTreeMap<String, Symbol>;
+type Catalog = BTreeMap<Vec<String>, Namespace>;
+
+fn collect(unit: &ModuleUnit) -> R<(Namespace, BTreeSet<String>)> {
+    let mut local = Namespace::new();
+    let mut module_names = BTreeSet::new();
+    for module in &unit.file.modules {
+        let span = shift(module.span, unit.offset)?;
+        user_name(&module.name, span)?;
+        if !module_names.insert(module.name.clone()) {
+            return Err(error(
+                span,
+                format!("duplicate child module '{}'", module.name),
+            ));
+        }
+    }
+    let p = &unit.file.program;
+    let items = p
+        .functions
+        .iter()
+        .map(|f| (&f.name, f.span, Kind::Function))
+        .chain(p.structs.iter().map(|s| (&s.name, s.span, Kind::Struct)))
+        .chain(p.enums.iter().map(|e| (&e.name, e.span, Kind::Enum)));
+    for (name, span, kind) in items {
+        let span = shift(span, unit.offset)?;
+        user_name(name, span)?;
+        if module_names.contains(name) || local.contains_key(name) {
+            return Err(error(
+                span,
+                format!("duplicate or conflicting declaration '{name}'"),
+            ));
+        }
+        local.insert(
+            name.clone(),
+            Symbol {
+                name: symbol_name(&unit.path, name),
+                kind,
+                public: unit.file.public.contains(name),
+            },
+        );
+    }
+    for name in &unit.file.public {
+        user_name(name, origin(unit.offset))?;
+        if !local.contains_key(name) {
+            return Err(error(
+                origin(unit.offset),
+                format!("public declaration '{name}' does not exist"),
+            ));
+        }
+    }
+    Ok((local, module_names))
+}
+
+fn imports(
+    unit: &ModuleUnit,
+    mut scope: Namespace,
+    modules: &BTreeSet<String>,
+    catalog: &Catalog,
+) -> R<Namespace> {
+    for import in &unit.file.imports {
+        let span = shift(import.span, unit.offset)?;
+        let Some((last, components)) = import.path.split_last() else {
+            return Err(error(span, "empty import path"));
+        };
+        // Parser stores the path after its mandatory crate:: prefix.
+        let path = components;
+        for name in path.iter().chain(std::iter::once(last)) {
+            user_name(name, span)?;
+        }
+        let alias = import.alias.as_ref().unwrap_or(last);
+        user_name(alias, span)?;
+        if modules.contains(alias) || scope.contains_key(alias) {
+            return Err(error(
+                span,
+                format!("duplicate or conflicting import alias '{alias}'"),
+            ));
+        }
+        let symbol = catalog
+            .get(path)
+            .and_then(|ns| ns.get(last))
+            .ok_or_else(|| {
+                error(
+                    span,
+                    format!("unknown imported symbol '{}'", import.path.join("::")),
+                )
+            })?;
+        if path != unit.path && !symbol.public {
+            return Err(error(
+                span,
+                format!("imported symbol '{}' is private", import.path.join("::")),
+            ));
+        }
+        scope.insert(alias.clone(), symbol.clone());
+    }
+    Ok(scope)
+}
+
+/// Resolve a complete explicit module tree into the existing flat-source
+/// representation. Only declarations and their typed references are renamed;
+/// locals, binders, field and variant names have their original semantics.
+pub fn resolve_modules(units: &[ModuleUnit]) -> Result<ast::Program, Vec<Diagnostic>> {
+    resolve(units).map_err(|d| vec![d])
+}
+fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
+    if units.len() > MAX_FILES {
+        return Err(error(Span::default(), "module count limit exceeded"));
+    }
+    let mut by_path = BTreeMap::new();
+    let mut ordered = units.iter().collect::<Vec<_>>();
+    ordered.sort_by(|a, b| (&a.path, a.offset).cmp(&(&b.path, b.offset)));
+    for unit in ordered {
+        let span = origin(unit.offset);
+        if unit.path.len() > MAX_DEPTH {
+            return Err(error(span, "module depth limit exceeded"));
+        }
+        for component in &unit.path {
+            user_name(component, span)?;
+        }
+        if by_path.insert(unit.path.clone(), unit).is_some() {
+            return Err(error(
+                span,
+                format!("duplicate module '{}'", unit.path.join("::")),
+            ));
+        }
+    }
+    if !by_path.contains_key(&Vec::new()) {
+        return Err(error(Span::default(), "project has no root module"));
+    }
+    let mut catalog = Catalog::new();
+    let mut children = BTreeMap::new();
+    for (path, unit) in &by_path {
+        let (ns, modules) = collect(unit)?;
+        for decl in &unit.file.modules {
+            let mut child = path.clone();
+            child.push(decl.name.clone());
+            if !by_path.contains_key(&child) {
+                return Err(error(
+                    shift(decl.span, unit.offset)?,
+                    format!("missing child module '{}'", child.join("::")),
+                ));
+            }
+        }
+        catalog.insert(path.clone(), ns);
+        children.insert(path.clone(), modules);
+    }
+    for (path, unit) in &by_path {
+        if let Some((last, parent)) = path.split_last()
+            && !children
+                .get(parent)
+                .is_some_and(|names| names.contains(last))
+        {
+            return Err(error(
+                origin(unit.offset),
+                format!("undeclared child module '{}'", path.join("::")),
+            ));
+        }
+    }
+    let mut out = ast::Program::default();
+    let mut budget = MAX_NODES;
+    for (path, unit) in by_path {
+        let scope = imports(unit, catalog[&path].clone(), &children[&path], &catalog)?;
+        let mut rewrite = Rewrite {
+            scope,
+            offset: unit.offset,
+            bound: BTreeSet::new(),
+            budget: &mut budget,
+        };
+        for f in &unit.file.program.functions {
+            out.functions.push(rewrite.function(f)?);
+        }
+        for s in &unit.file.program.structs {
+            out.structs.push(rewrite.structure(s)?);
+        }
+        for e in &unit.file.program.enums {
+            out.enums.push(rewrite.enumeration(e)?);
+        }
+    }
+    Ok(out)
+}
+
+struct Rewrite<'a> {
+    scope: Namespace,
+    offset: usize,
+    bound: BTreeSet<String>,
+    budget: &'a mut usize,
+}
+impl Rewrite<'_> {
+    fn visit(&mut self, depth: usize, span: Span) -> R<()> {
+        if depth > MAX_DEPTH {
+            return Err(error(span, "module AST depth limit exceeded"));
+        }
+        *self.budget = self
+            .budget
+            .checked_sub(1)
+            .ok_or_else(|| error(span, "module AST node limit exceeded"))?;
+        Ok(())
+    }
+    fn span(&self, span: Span) -> R<Span> {
+        shift(span, self.offset)
+    }
+    fn name(&self, name: &str, span: Span) -> R<String> {
+        user_name(name, span)?;
+        Ok(name.to_owned())
+    }
+    fn lookup(&self, name: &str, kinds: &[Kind], span: Span) -> R<String> {
+        user_name(name, span)?;
+        let sym = self.scope.get(name).ok_or_else(|| {
+            error(
+                span,
+                format!(
+                    "unknown symbol '{name}' (declare it in this module or import it explicitly)"
+                ),
+            )
+        })?;
+        if !kinds.contains(&sym.kind) {
+            return Err(error(
+                span,
+                format!("symbol '{name}' has the wrong declaration kind"),
+            ));
+        }
+        Ok(sym.name.clone())
+    }
+    fn generic_names(&mut self, names: &[String], span: Span) -> R<Vec<String>> {
+        self.bound.clear();
+        for name in names {
+            user_name(name, span)?;
+            if !self.bound.insert(name.clone()) {
+                return Err(error(span, format!("duplicate type parameter '{name}'")));
+            }
+        }
+        Ok(names.to_vec())
+    }
+    fn typ(&mut self, t: &ast::Type, span: Span, depth: usize) -> R<ast::Type> {
+        self.visit(depth, span)?;
+        use ast::Type as T;
+        Ok(match t {
+            T::Array(elem, n) => T::Array(Box::new(self.typ(elem, span, depth + 1)?), *n),
+            T::Slice(elem) => T::Slice(Box::new(self.typ(elem, span, depth + 1)?)),
+            T::Ref { mutable, inner } => T::Ref {
+                mutable: *mutable,
+                inner: Box::new(self.typ(inner, span, depth + 1)?),
+            },
+            T::Named(n, args) => {
+                let name = if self.bound.contains(n) {
+                    self.name(n, span)?
+                } else {
+                    self.lookup(n, &[Kind::Struct, Kind::Enum], span)?
+                };
+                T::Named(name, self.types(args, span, depth + 1)?)
+            }
+            _ => t.clone(),
+        })
+    }
+    fn types(&mut self, ts: &[ast::Type], span: Span, depth: usize) -> R<Vec<ast::Type>> {
+        ts.iter().map(|t| self.typ(t, span, depth)).collect()
+    }
+    fn param(&mut self, p: &ast::Param) -> R<ast::Param> {
+        let span = self.span(p.span)?;
+        self.visit(0, span)?;
+        Ok(ast::Param {
+            name: self.name(&p.name, span)?,
+            ty: self.typ(&p.ty, span, 1)?,
+            mutable: p.mutable,
+            span,
+        })
+    }
+    fn function(&mut self, f: &ast::Function) -> R<ast::Function> {
+        let span = self.span(f.span)?;
+        self.visit(0, span)?;
+        let generics = self.generic_names(&f.generics, span)?;
+        Ok(ast::Function {
+            name: self.lookup(&f.name, &[Kind::Function], span)?,
+            generics,
+            params: f.params.iter().map(|p| self.param(p)).collect::<R<_>>()?,
+            ret: self.typ(&f.ret, span, 1)?,
+            total: f.total,
+            verified: f.verified,
+            requires: self.exprs(&f.requires, 1)?,
+            ensures: self.exprs(&f.ensures, 1)?,
+            decreases: f.decreases.as_ref().map(|e| self.expr(e, 1)).transpose()?,
+            body: self.stmts(&f.body, 1)?,
+            span,
+        })
+    }
+    fn structure(&mut self, s: &ast::StructDecl) -> R<ast::StructDecl> {
+        let span = self.span(s.span)?;
+        self.visit(0, span)?;
+        let generics = self.generic_names(&s.generics, span)?;
+        Ok(ast::StructDecl {
+            name: self.lookup(&s.name, &[Kind::Struct], span)?,
+            generics,
+            fields: s.fields.iter().map(|p| self.param(p)).collect::<R<_>>()?,
+            span,
+        })
+    }
+    fn enumeration(&mut self, e: &ast::EnumDecl) -> R<ast::EnumDecl> {
+        let span = self.span(e.span)?;
+        self.visit(0, span)?;
+        let generics = self.generic_names(&e.generics, span)?;
+        Ok(ast::EnumDecl {
+            name: self.lookup(&e.name, &[Kind::Enum], span)?,
+            generics,
+            variants: e
+                .variants
+                .iter()
+                .map(|(n, ts)| Ok((self.name(n, span)?, self.types(ts, span, 1)?)))
+                .collect::<R<_>>()?,
+            span,
+        })
+    }
+    fn exprs(&mut self, xs: &[ast::Expr], depth: usize) -> R<Vec<ast::Expr>> {
+        xs.iter().map(|x| self.expr(x, depth)).collect()
+    }
+    fn expr(&mut self, e: &ast::Expr, depth: usize) -> R<ast::Expr> {
+        use ast::ExprKind as E;
+        let span = self.span(e.span)?;
+        self.visit(depth, span)?;
+        let d = depth + 1;
+        let kind = match &e.kind {
+            E::Int(n) => E::Int(*n),
+            E::Bool(b) => E::Bool(*b),
+            E::Result => E::Result,
+            E::Var(name) => E::Var(self.name(name, span)?),
+            E::Old(x) => E::Old(Box::new(self.expr(x, d)?)),
+            E::Binary(op, l, r) => {
+                E::Binary(*op, Box::new(self.expr(l, d)?), Box::new(self.expr(r, d)?))
+            }
+            E::Unary(op, x) => E::Unary(*op, Box::new(self.expr(x, d)?)),
+            E::Index(base, index) => E::Index(
+                Box::new(self.expr(base, d)?),
+                Box::new(self.expr(index, d)?),
+            ),
+            E::RangeIndex { base, start, end } => E::RangeIndex {
+                base: Box::new(self.expr(base, d)?),
+                start: Box::new(self.expr(start, d)?),
+                end: Box::new(self.expr(end, d)?),
+            },
+            E::Len(x) => E::Len(Box::new(self.expr(x, d)?)),
+            E::Array(xs) => E::Array(self.exprs(xs, d)?),
+            E::Call(name, args) => {
+                let name = if let Some((head, variant)) = name.split_once("::") {
+                    format!(
+                        "{}::{}",
+                        self.lookup(head, &[Kind::Enum], span)?,
+                        self.name(variant, span)?
+                    )
+                } else {
+                    self.lookup(name, &[Kind::Function], span)?
+                };
+                E::Call(name, self.exprs(args, d)?)
+            }
+            E::GenericCall {
+                name,
+                type_args,
+                args,
+            } => E::GenericCall {
+                name: self.lookup(name, &[Kind::Function], span)?,
+                type_args: self.types(type_args, span, d)?,
+                args: self.exprs(args, d)?,
+            },
+            E::Cast { target, operand } => E::Cast {
+                target: self.typ(target, span, d)?,
+                operand: Box::new(self.expr(operand, d)?),
+            },
+            E::Record {
+                name,
+                type_args,
+                fields,
+            } => {
+                if self.bound.contains(name) {
+                    return Err(error(
+                        span,
+                        format!(
+                            "bound scalar type parameter '{name}' cannot name a record constructor"
+                        ),
+                    ));
+                }
+                E::Record {
+                    name: self.lookup(name, &[Kind::Struct], span)?,
+                    type_args: self.types(type_args, span, d)?,
+                    fields: fields
+                        .iter()
+                        .map(|(n, x)| Ok((self.name(n, span)?, self.expr(x, d)?)))
+                        .collect::<R<_>>()?,
+                }
+            }
+            E::Field(base, name) => E::Field(Box::new(self.expr(base, d)?), self.name(name, span)?),
+            E::EnumVariant { name, variant } => E::EnumVariant {
+                name: self.lookup(name, &[Kind::Enum], span)?,
+                variant: self.name(variant, span)?,
+            },
+            E::IsVariant {
+                value,
+                enum_name,
+                variant,
+            } => E::IsVariant {
+                value: Box::new(self.expr(value, d)?),
+                enum_name: self.lookup(enum_name, &[Kind::Enum], span)?,
+                variant: self.name(variant, span)?,
+            },
+            E::Payload {
+                value,
+                enum_name,
+                variant,
+                index,
+            } => E::Payload {
+                value: Box::new(self.expr(value, d)?),
+                enum_name: self.lookup(enum_name, &[Kind::Enum], span)?,
+                variant: self.name(variant, span)?,
+                index: *index,
+            },
+            E::Borrow { mutable, expr } => E::Borrow {
+                mutable: *mutable,
+                expr: Box::new(self.expr(expr, d)?),
+            },
+            E::Deref(x) => E::Deref(Box::new(self.expr(x, d)?)),
+            E::Quantifier {
+                universal,
+                name,
+                ty,
+                lower,
+                upper,
+                body,
+            } => E::Quantifier {
+                universal: *universal,
+                name: self.name(name, span)?,
+                ty: self.typ(ty, span, d)?,
+                lower: Box::new(self.expr(lower, d)?),
+                upper: Box::new(self.expr(upper, d)?),
+                body: Box::new(self.expr(body, d)?),
+            },
+        };
+        Ok(ast::Expr { kind, span })
+    }
+    fn stmts(&mut self, xs: &[ast::Stmt], depth: usize) -> R<Vec<ast::Stmt>> {
+        xs.iter().map(|s| self.stmt(s, depth)).collect()
+    }
+    fn stmt(&mut self, s: &ast::Stmt, depth: usize) -> R<ast::Stmt> {
+        use ast::StmtKind as S;
+        let span = self.span(s.span)?;
+        self.visit(depth, span)?;
+        let d = depth + 1;
+        let kind = match &s.kind {
+            S::Let {
+                name,
+                ty,
+                mutable,
+                value,
+            } => S::Let {
+                name: self.name(name, span)?,
+                ty: ty.as_ref().map(|t| self.typ(t, span, d)).transpose()?,
+                mutable: *mutable,
+                value: self.expr(value, d)?,
+            },
+            S::Assign { target, value } => S::Assign {
+                target: self.expr(target, d)?,
+                value: self.expr(value, d)?,
+            },
+            S::If {
+                condition,
+                then_body,
+                else_body,
+            } => S::If {
+                condition: self.expr(condition, d)?,
+                then_body: self.stmts(then_body, d)?,
+                else_body: self.stmts(else_body, d)?,
+            },
+            S::While {
+                condition,
+                invariants,
+                decreases,
+                body,
+            } => S::While {
+                condition: self.expr(condition, d)?,
+                invariants: self.exprs(invariants, d)?,
+                decreases: decreases.as_ref().map(|x| self.expr(x, d)).transpose()?,
+                body: self.stmts(body, d)?,
+            },
+            S::Match { scrutinee, arms } => S::Match {
+                scrutinee: self.expr(scrutinee, d)?,
+                arms: arms.iter().map(|a| self.arm(a, d)).collect::<R<_>>()?,
+            },
+            S::Return(x) => S::Return(x.as_ref().map(|x| self.expr(x, d)).transpose()?),
+            S::Assert(x) => S::Assert(self.expr(x, d)?),
+            S::Expr(x) => S::Expr(self.expr(x, d)?),
+        };
+        Ok(ast::Stmt { kind, span })
+    }
+    fn arm(&mut self, a: &ast::MatchArm, depth: usize) -> R<ast::MatchArm> {
+        let span = self.span(a.span)?;
+        self.visit(depth, span)?;
+        Ok(ast::MatchArm {
+            enum_name: self.lookup(&a.enum_name, &[Kind::Enum], span)?,
+            variant: self.name(&a.variant, span)?,
+            bindings: a
+                .bindings
+                .iter()
+                .map(|n| self.name(n, span))
+                .collect::<R<_>>()?,
+            body: self.stmts(&a.body, depth + 1)?,
+            span,
+        })
+    }
+}
