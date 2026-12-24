@@ -1,6 +1,7 @@
 //! Driver for the checked compiler pipeline. Only a proof-admitted module can
 //! reach native code generation; "unknown" is not a request to run unchecked.
 mod linear_file;
+mod project;
 mod report_json;
 use rable_logic::{Verdict, VerifiedProgram};
 use rable_semantics::{Outcome, Value};
@@ -191,11 +192,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
 }
 
 fn load_mir(path: &Path) -> Result<rable_mir::Program, report_json::FrontEndFailure> {
-    let source = fs::read_to_string(path)
-        .map_err(|e| report_json::FrontEndFailure::message("source", e.to_string()))?;
-    let ast = rable_syntax::parse(&source)
-        .map_err(|e| report_json::FrontEndFailure::diagnostics("syntax", &source, e))?;
-    rable_mir::lower(&ast).map_err(|e| report_json::FrontEndFailure::diagnostics("MIR", &source, e))
+    project::load(path)
 }
 
 fn checked(path: &Path) -> Result<VerifiedProgram, String> {

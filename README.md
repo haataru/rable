@@ -65,6 +65,22 @@ Both the selected entry and output path are mandatory. The object contains one e
 
 The output uses a private x86-64 System V integer calling convention and requires an external caller providing a valid, correctly aligned stack. It does not initialize memory, configure a boot environment, install interrupt handlers, or provide an allocator. This is a freestanding *computation object*, not a bootable kernel, an external arbitrary-input ABI, or proof of interrupt/concurrency safety. The Linux `run` and `validate` commands still apply to sources with the usual closed `main` and do not run this object file. See [freestanding target design](docs/freestanding-design.md) for the boundary and hosted harness verification.
 
+## Multi-file source projects
+
+A root .rb file may declare local modules and explicitly import public functions,
+records and enums. For example:
+
+```sh
+target/debug/rable verify examples/modules/demo/main.rb
+target/debug/rable validate examples/modules/demo/main.rb
+```
+
+The example imports a generic record and helper with a nested module, a
+payload enum, and two modules with same-named private helpers. All source
+commands share the bounded deterministic local loader; each file retains its
+own diagnostic coordinates. No wildcard imports or network/package lookup.
+See [CLI source projects](docs/cli.md#local-multi-file-source-projects).
+
 ## Verification diagnostics
 
 ```sh

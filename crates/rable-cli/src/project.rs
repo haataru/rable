@@ -1,0 +1,275 @@
+//! Deterministic local source loading. Filesystem containment is checked on
+//! canonical paths; this is not a sandbox for concurrent hostile directory edits.
+use crate::report_json::FrontEndFailure;
+use rable_mir::ModuleUnit;
+use rable_syntax::{Diagnostic, Span};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FILES: usize = 256;
+const MAX_DEPTH: usize = 32;
+const MAX_COMPONENT_BYTES: usize = 128;
+
+#[derive(Debug)]
+pub(crate) struct SourceFile {
+    pub path: PathBuf,
+    pub source: String,
+    pub offset: usize,
+}
+
+#[derive(Default)]
+struct Sources {
+    files: Vec<SourceFile>,
+    bytes: usize,
+    next_offset: usize,
+}
+
+struct Loader {
+    root: PathBuf,
+    display_root: PathBuf,
+    sources: Sources,
+    seen: BTreeSet<PathBuf>,
+    units: Vec<ModuleUnit>,
+}
+
+pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
+    let name = path.file_name().ok_or_else(|| {
+        FrontEndFailure::message_at("source", path, "expected a file path".into())
+    })?;
+    let display_root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let root = display_root.canonicalize().map_err(|e| {
+        FrontEndFailure::message_at("source", path, format!("project directory: {e}"))
+    })?;
+    let mut loader = Loader {
+        root: root.clone(),
+        display_root: display_root.to_owned(),
+        sources: Sources::default(),
+        seen: BTreeSet::new(),
+        units: Vec::new(),
+    };
+    loader.file(Vec::new(), &root.join(name), path, None)?;
+    let ast = rable_mir::resolve_modules(&loader.units)
+        .map_err(|e| FrontEndFailure::diagnostics("module", &loader.sources.files, e))?;
+    rable_mir::lower(&ast)
+        .map_err(|e| FrontEndFailure::diagnostics("MIR", &loader.sources.files, e))
+}
+
+impl Loader {
+    fn declaration_error(&self, span: Span, message: impl Into<String>) -> FrontEndFailure {
+        FrontEndFailure::diagnostics(
+            "source",
+            &self.sources.files,
+            vec![Diagnostic {
+                span,
+                message: message.into(),
+            }],
+        )
+    }
+
+    fn file(
+        &mut self,
+        module_path: Vec<String>,
+        path: &Path,
+        display: &Path,
+        declared: Option<Span>,
+    ) -> Result<(), FrontEndFailure> {
+        let error = |loader: &Self, message: String| match declared {
+            Some(span) => {
+                loader.declaration_error(span, format!("{}: {message}", display.display()))
+            }
+            None => FrontEndFailure::message_at("source", display, message),
+        };
+        if module_path.len() > MAX_DEPTH {
+            return Err(error(self, format!("module nesting exceeds {MAX_DEPTH}")));
+        }
+        if self.sources.files.len() >= MAX_FILES {
+            return Err(error(
+                self,
+                format!("project has more than {MAX_FILES} source files"),
+            ));
+        }
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| error(self, format!("cannot resolve source file: {e}")))?;
+        if !canonical.starts_with(&self.root) {
+            return Err(error(self, "source path escapes project root".into()));
+        }
+        if self.seen.contains(&canonical) {
+            return Err(error(
+                self,
+                "duplicate canonical source file (including cyclic module aliases)".into(),
+            ));
+        }
+        let metadata = fs::metadata(&canonical).map_err(|e| error(self, e.to_string()))?;
+        if !metadata.is_file() {
+            return Err(error(self, "source is not a regular file".into()));
+        }
+        let remaining = MAX_SOURCE_BYTES - self.sources.bytes;
+        if metadata.len() > remaining as u64 {
+            return Err(error(
+                self,
+                format!("project source exceeds {MAX_SOURCE_BYTES} bytes"),
+            ));
+        }
+        // The metadata check is only an optimization: never trust it for the
+        // actual allocation/read bound if a source changes while being loaded.
+        let mut bytes = Vec::new();
+        fs::File::open(&canonical)
+            .and_then(|file| file.take((remaining + 1) as u64).read_to_end(&mut bytes))
+            .map_err(|e| error(self, e.to_string()))?;
+        if bytes.len() > remaining {
+            return Err(error(
+                self,
+                format!("project source exceeds {MAX_SOURCE_BYTES} bytes"),
+            ));
+        }
+        let source = String::from_utf8(bytes)
+            .map_err(|e| error(self, format!("source is not UTF-8: {e}")))?;
+        let offset = self.sources.next_offset;
+        self.sources.bytes += source.len();
+        // One virtual separator distinguishes the previous file's EOF span
+        // from the next file's byte-zero span. The bound also covers separators.
+        self.sources.next_offset += source.len() + 1;
+        self.seen.insert(canonical);
+        self.sources.files.push(SourceFile {
+            path: display.to_owned(),
+            source,
+            offset,
+        });
+        let file = &self.sources.files[self.sources.files.len() - 1];
+        let parsed = rable_syntax::parse_module(&file.source).map_err(|mut diagnostics| {
+            for diagnostic in &mut diagnostics {
+                diagnostic.span.start += offset;
+                diagnostic.span.end += offset;
+            }
+            FrontEndFailure::diagnostics("syntax", &self.sources.files, diagnostics)
+        })?;
+        let mut children = Vec::new();
+        let mut child_names = BTreeSet::new();
+        for child in &parsed.modules {
+            let span = Span {
+                start: child.span.start + offset,
+                end: child.span.end + offset,
+            };
+            if !valid_component(&child.name) {
+                return Err(self.declaration_error(span, "invalid module file name"));
+            }
+            if !child_names.insert(&child.name) {
+                return Err(self.declaration_error(
+                    span,
+                    format!("duplicate module declaration '{}'", child.name),
+                ));
+            }
+            children.push((child.name.clone(), span));
+        }
+        self.units.push(ModuleUnit {
+            path: module_path.clone(),
+            file: parsed,
+            offset,
+        });
+        for (name, span) in children {
+            let mut child_path = module_path.clone();
+            child_path.push(name);
+            let relative = self.resolve_child(&child_path, span)?;
+            let child_display = self.display_root.join(&relative);
+            self.file(
+                child_path,
+                &self.root.join(&relative),
+                &child_display,
+                Some(span),
+            )?;
+        }
+        Ok(())
+    }
+
+    // foo::bar is always rooted at foo/bar.rb or foo/bar/mod.rb, independent
+    // of whether the declaring foo module lives in foo.rb or foo/mod.rb.
+    fn resolve_child(&self, parts: &[String], span: Span) -> Result<PathBuf, FrontEndFailure> {
+        let mut directory = PathBuf::new();
+        for part in &parts[..parts.len() - 1] {
+            directory.push(part);
+        }
+        let name = &parts[parts.len() - 1];
+        let flat = directory.join(format!("{name}.rb"));
+        let nested = directory.join(name).join("mod.rb");
+        match (self.candidate(&flat, span)?, self.candidate(&nested, span)?) {
+            (true, false) => Ok(flat),
+            (false, true) => Ok(nested),
+            (false, false) => Err(self.declaration_error(
+                span,
+                format!(
+                    "missing module file: expected '{}' or '{}'",
+                    flat.display(),
+                    nested.display()
+                ),
+            )),
+            (true, true) => Err(self.declaration_error(
+                span,
+                format!(
+                    "ambiguous module: both '{}' and '{}' exist",
+                    flat.display(),
+                    nested.display()
+                ),
+            )),
+        }
+    }
+
+    fn candidate(&self, relative: &Path, span: Span) -> Result<bool, FrontEndFailure> {
+        let requested = self.root.join(relative);
+        // Inspect ancestors one at a time; don't probe a potential child
+        // underneath a symlink already known to leave the project.
+        let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+        let mut prefix = self.root.clone();
+        let path_error = |e: io::Error| {
+            self.declaration_error(
+                span,
+                format!("cannot inspect '{}': {e}", relative.display()),
+            )
+        };
+        for part in parent.components() {
+            prefix.push(part.as_os_str());
+            match fs::symlink_metadata(&prefix) {
+                Ok(_) => {
+                    let canonical = prefix.canonicalize().map_err(path_error)?;
+                    if !canonical.starts_with(&self.root) {
+                        return Err(self.declaration_error(
+                            span,
+                            format!(
+                                "module directory escapes project root: '{}'",
+                                relative.display()
+                            ),
+                        ));
+                    }
+                    if !canonical.is_dir() {
+                        return Err(self.declaration_error(
+                            span,
+                            format!("module parent is not a directory: '{}'", relative.display()),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(path_error(e)),
+            }
+        }
+        match fs::symlink_metadata(requested) {
+            Ok(_) => Ok(true), // Even a dangling symlink is a declared candidate.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(path_error(e)),
+        }
+    }
+}
+
+fn valid_component(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= MAX_COMPONENT_BYTES
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}

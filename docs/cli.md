@@ -8,7 +8,7 @@ The schema is:
 - `file`: path as provided to the CLI, rendered as UTF-8 (non-UTF-8 path bytes are replaced).
 - `status`: `verified`, `refuted`, `unknown`, or `error`. `error` indicates a failed front-end stage; `refuted` takes precedence over `unknown` when both kinds of proof findings exist.
 - `admitted`: true only if the verifier returned a witness and all reported findings are proved.
-- `diagnostics`: front-end errors, each containing `stage`, `message`, and `location`. A location is null for errors without source coordinates; otherwise it contains half-open UTF-8 byte offsets `start_byte/end_byte` and 1-based `line/column` measured in Unicode scalar values.
+- `diagnostics`: front-end errors, each containing `stage`, `message`, and `location`. A source-local diagnostic also includes an additive `file` field giving the actual file; byte locations are relative to that file rather than the root input. A location is null for errors without source coordinates; otherwise it contains half-open UTF-8 byte offsets `start_byte/end_byte` and 1-based `line/column` measured in Unicode scalar values.
 - `findings`: proof findings in verifier report order, with 1-based integer `id`, `function`, `obligation`, `status` (`proved`, `refuted`, or `unknown`) and `counterexample`. A counterexample is an array of name/value string pairs, preserving exact integers rather than losing precision in JSON floating-point consumers.
 
 A report ID identifies a finding within one invocation, not a permanent source ID or proof hash. A successful function-wide summary is not a count of the underlying verification conditions. Findings use the verifier's own location information (e.g. MIR block/check IDs); no invented source span is attached. An empty counterexample does not imply correctness. Unknown findings, including insufficient inductive invariants, are not proof that a concrete input violates a specification. See the logic crate's proof documentation for the distinction between solver countermodels and replayed inputs.
@@ -291,3 +291,28 @@ A verified total internal procedure may declare `-> ()` or omit its return type;
 ```sh
 rable validate examples/exclusive-refs/unit_procedure.rb
 ```
+
+## Local multi-file source projects
+
+All source compilation commands take the entry `.rb` file. Explicit `mod name;`
+loads one of `name.rb` or `name/mod.rb` in the parent's logical module directory;
+both existing is an error. For example, `foo::bar` under the project root loads
+`foo/bar.rb` or `foo/bar/mod.rb`, regardless of how `foo` is represented. Each file
+can declare local private or `pub` functions, records and enums; explicit
+`use crate::path::symbol as alias;` imports only visible items. Root local names
+remain unqualified; child declarations do not supply native or freestanding
+root entries by accident.
+
+The loader follows source declaration order, rejects duplicate canonical files
+and cycles, and limits the whole project to 8 MiB UTF-8 source, 256 files, 32
+module levels, and 128-byte ASCII module identifiers. It checks canonical path
+containment including symlinked directories and files. Only regular source files
+inside the root entry's parent directory are accepted. This local source discovery
+is not a filesystem sandbox or protection against simultaneous hostile filesystem
+mutations. There are no package/network imports, arbitrary file paths, wildcard
+imports or reexports.
+
+The verifier still checks the entire resolved project, including unused private
+non-generic declarations. Proof traces use the compiler's internal, injective
+module symbol names; those are not source-coordinate fields. Source, syntax,
+module-resolution and MIR diagnostics use each real file with local byte ranges.

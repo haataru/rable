@@ -1,0 +1,226 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn rable() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rable"))
+}
+fn example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/modules/demo/main.rb")
+}
+fn verify(path: &Path) -> Output {
+    rable()
+        .arg("verify")
+        .arg(path)
+        .arg("--json")
+        .output()
+        .unwrap()
+}
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+fn write(dir: &Path, path: &str, data: &str) -> PathBuf {
+    let path = dir.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, data).unwrap();
+    path
+}
+fn expect_error(path: &Path, reason: &str) -> String {
+    let first = verify(path);
+    let output = text(&first);
+    assert_eq!(first.status.code(), Some(1), "{output}");
+    assert!(first.stderr.is_empty(), "{output}");
+    assert!(output.contains("\"status\":\"error\""), "{output}");
+    assert!(output.contains(reason), "{output}");
+    assert_eq!(
+        first.stdout,
+        verify(path).stdout,
+        "nondeterministic diagnostic"
+    );
+    output
+}
+
+#[test]
+fn real_project_verifies_and_report_is_deterministic() {
+    let first = verify(&example());
+    assert!(first.status.success(), "{}", text(&first));
+    assert_eq!(first.stdout, verify(&example()).stdout);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn real_project_build_run_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("demo");
+    let build = rable()
+        .arg("build")
+        .arg(example())
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    assert_eq!(&fs::read(&exe).unwrap()[..4], b"\x7fELF");
+    assert_eq!(Command::new(exe).status().unwrap().code(), Some(42));
+    let run = rable().arg("run").arg(example()).output().unwrap();
+    assert_eq!(run.status.code(), Some(42), "{}", text(&run));
+    let validation = rable().arg("validate").arg(example()).output().unwrap();
+    assert!(validation.status.success(), "{}", text(&validation));
+    assert!(text(&validation).contains("MIR and native exit agree: 42"));
+}
+
+#[test]
+fn missing_ambiguous_and_duplicate_module_layouts_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(
+        dir.path(),
+        "main.rb",
+        "mod item; fn main() -> i64 { return 0; }",
+    );
+    expect_error(&root, "missing module file");
+    write(
+        dir.path(),
+        "item.rb",
+        "fn private_item() -> i64 { return 0; }",
+    );
+    write(
+        dir.path(),
+        "item/mod.rb",
+        "fn unused_item() -> i64 { return 0; }",
+    );
+    expect_error(&root, "ambiguous module");
+    fs::remove_dir_all(dir.path().join("item")).unwrap();
+    fs::write(&root, "mod item; mod item; fn main() -> i64 { return 0; }").unwrap();
+    expect_error(&root, "duplicate module");
+}
+
+#[test]
+fn source_and_mir_errors_identify_actual_child_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(
+        dir.path(),
+        "main.rb",
+        "mod child; fn main() -> i64 { return 0; }",
+    );
+    let child = write(dir.path(), "child.rb", "// first line\n@");
+    let json = expect_error(&root, "\"stage\":\"syntax\"");
+    assert!(
+        json.contains(
+            "child.rb\",\"location\":{\"start_byte\":14,\"end_byte\":15,\"line\":2,\"column\":1}"
+        ),
+        "{json}"
+    );
+    let human = rable().arg("verify").arg(&root).output().unwrap();
+    assert!(
+        text(&human).contains("child.rb:2:1: syntax"),
+        "{}",
+        text(&human)
+    );
+    fs::write(&child, "// first line\nfn bad() -> i64 { return false; }").unwrap();
+    let json = expect_error(&root, "\"status\":\"error\"");
+    assert!(json.contains("child.rb\",\"location\":"), "{json}");
+    assert!(json.contains("\"line\":2"), "{json}");
+}
+
+#[test]
+fn module_privacy_unknown_import_and_invalid_unused_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(
+        dir.path(),
+        "main.rb",
+        "mod child; use crate::child::hidden; fn main() -> i64 { return 0; }",
+    );
+    write(dir.path(), "child.rb", "fn hidden() -> i64 { return 0; }");
+    expect_error(&root, "hidden");
+    fs::write(
+        &root,
+        "mod child; use crate::child::missing; fn main() -> i64 { return 0; }",
+    )
+    .unwrap();
+    expect_error(&root, "missing");
+    fs::write(&root, "mod child; fn main() -> i64 { return 0; }").unwrap();
+    write(
+        dir.path(),
+        "child.rb",
+        "fn bad() -> i64 ensures { result == 1 } { return 0; }",
+    );
+    let o = verify(&root);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("\"status\":\"refuted\""), "{}", text(&o));
+    let destination = dir.path().join("not-generated");
+    let build = rable()
+        .arg("build")
+        .arg(root)
+        .arg("-o")
+        .arg(&destination)
+        .output()
+        .unwrap();
+    assert_eq!(build.status.code(), Some(1));
+    assert!(!destination.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn canonical_aliases_and_symlink_escape_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let root = write(
+        dir.path(),
+        "main.rb",
+        "mod item; fn main() -> i64 { return 0; }",
+    );
+    let outside = write(external.path(), "outside.rb", "@");
+    let item = dir.path().join("item.rb");
+    symlink(outside, &item).unwrap();
+    let json = expect_error(&root, "escapes project root");
+    assert!(!json.contains("\"stage\":\"syntax\""), "{json}");
+    fs::remove_file(&item).unwrap();
+    symlink(&root, &item).unwrap();
+    expect_error(&root, "duplicate canonical source file");
+    fs::remove_file(&item).unwrap();
+    symlink(&item, &item).unwrap();
+    expect_error(&root, "cannot resolve source file");
+    fs::remove_file(&item).unwrap();
+    symlink(external.path(), dir.path().join("item")).unwrap();
+    expect_error(&root, "module directory escapes project root");
+}
+
+#[test]
+fn source_budget_is_project_wide() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(
+        dir.path(),
+        "main.rb",
+        "mod child; fn main() -> i64 { return 0; }",
+    );
+    // Sparse regular file: the project cap rejects it before parsing or allocation.
+    let child = fs::File::create(dir.path().join("child.rb")).unwrap();
+    child.set_len(8 * 1024 * 1024).unwrap();
+    expect_error(&root, "project source exceeds");
+}
+
+#[test]
+fn root_entry_cannot_be_supplied_by_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = write(dir.path(), "main.rb", "mod child;");
+    write(
+        dir.path(),
+        "child.rb",
+        "#[verified] #[total] pub fn main() -> i64 { return 42; }",
+    );
+    let out = dir.path().join("not-generated");
+    let build = rable()
+        .arg("build")
+        .arg(root)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!build.status.success(), "{}", text(&build));
+    assert!(!out.exists());
+}
