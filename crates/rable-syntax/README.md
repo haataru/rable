@@ -188,8 +188,8 @@ list(X)          = [nonempty-list(X)] ;
   `let s: &mut [i64] = &mut data[start..end];`. Explicit half-open endpoints
   are required: open ends, inclusive ranges and standalone range expressions
   are not part of the grammar. A range-index postfix is represented in the AST
-  even outside a borrow, but only the corresponding lexical slice declaration
-  is admitted by MIR. Slice annotations and the start/end/index types are
+  even outside a borrow; MIR admits lexical slice declarations and shared
+  range borrows as internal helper arguments. Slice annotations and the start/end/index types are
   checked downstream, along with interval bounds and borrow conflicts.
   Internal pure total helpers can also receive immutable shared fixed-array
   references such as `fn read(r: &[i64; 4]) -> i64 { return (*r)[0]; }`,
@@ -206,8 +206,13 @@ list(X)          = [nonempty-list(X)] ;
   by-value expressions snapshot their values, and an earlier exclusive
   reference argument reserves its owner against later accesses (including
   nested call arguments). These effects and conflicts are checked by MIR
-  and verification, not by parsing. Unsized reference parameters, reference
-  returns, source reborrows and direct borrows of individual array elements remain
+  and verification, not by parsing. Internal read-only scalar slice parameters
+  use the distinct unsized type `r: &[T]`, direct range borrow
+  `read(&data[lo..hi])`, an immutable lexical shared slice, or forwarding the
+  exact slice parameter. Relative index and length observations are written
+  `(*r)[i]` and `(*r).len()`; the checked logical length cap is 64. No implicit
+  fixed-array-to-slice conversion occurs. Mutable unsized reference parameters,
+  reference returns, source reborrows and direct borrows of individual array elements remain
   rejected downstream. MIR restricts `old(name)` and supported referent
   snapshots to function parameters in postconditions, `result` to
   postconditions, and bounded quantifiers

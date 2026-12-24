@@ -2080,3 +2080,59 @@ fn mutable_borrow_and_value_arguments_preserve_lexical_order_in_nested_calls() {
         matches!(d.kind,ExprKind::Call(_,ref args) if matches!(args[0].kind,ExprKind::Borrow{mutable:true,..}) && matches!(&args[1].kind,ExprKind::Call(name,inner) if name=="mutate" && matches!(inner[0].kind,ExprKind::Borrow{mutable:true,..})))
     );
 }
+
+#[test]
+fn shared_slice_parameter_uses_unsized_type_and_exact_contract_projection() {
+    let source = "fn read(r:&[i16],i:u64)->i16 requires {i<(*r).len()} ensures {result==old(*r)[i]} {return (*r)[i];}";
+    let f = parse(source).unwrap().functions.remove(0);
+    assert_eq!(
+        f.params[0].ty,
+        Type::Ref {
+            mutable: false,
+            inner: Box::new(Type::Slice(Box::new(Type::I16)))
+        }
+    );
+    let ExprKind::Binary(BinOp::Lt, _, len) = &f.requires[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&len.kind,ExprKind::Len(base) if matches!(base.kind,ExprKind::Deref(_))));
+    assert_eq!(&source[len.span.start..len.span.end], "(*r).len()");
+    let ExprKind::Binary(BinOp::Eq, _, old_index) = &f.ensures[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&old_index.kind,ExprKind::Index(base,_) if matches!(&base.kind,ExprKind::Old(operand) if matches!(operand.kind,ExprKind::Deref(_))))
+    );
+    assert_eq!(
+        &source[old_index.span.start..old_index.span.end],
+        "old(*r)[i]"
+    );
+}
+
+#[test]
+fn shared_range_argument_and_forwarding_preserve_argument_order() {
+    let source = "fn f(r:&[i64], data:[i64;4],lo:u64,hi:u64)->i64 {return use(r,&data[lo..hi],mutate(&mut data));}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let StmtKind::Return(Some(e)) = &f.body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Call(name, args) = &e.kind else {
+        panic!()
+    };
+    assert_eq!(name, "use");
+    assert_eq!(args[0].kind, ExprKind::Var("r".into()));
+    assert!(
+        matches!(&args[1].kind,ExprKind::Borrow{mutable:false,expr} if matches!(&expr.kind,ExprKind::RangeIndex{base,start,end} if base.kind==ExprKind::Var("data".into()) && start.kind==ExprKind::Var("lo".into()) && end.kind==ExprKind::Var("hi".into())))
+    );
+    assert_eq!(
+        &source[args[1].span.start..args[1].span.end],
+        "&data[lo..hi]"
+    );
+    assert!(
+        matches!(&args[2].kind,ExprKind::Call(name,inner) if name=="mutate" && matches!(inner[0].kind,ExprKind::Borrow{mutable:true,..}))
+    );
+    assert_eq!(
+        &source[args[2].span.start..args[2].span.end],
+        "mutate(&mut data)"
+    );
+}
