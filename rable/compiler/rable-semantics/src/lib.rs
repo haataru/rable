@@ -4,6 +4,7 @@ pub mod byte_buffer_cfg;
 pub mod byte_vec;
 mod file_cfg;
 pub mod file_reference;
+pub mod file_validator_reference;
 mod machine;
 pub mod memory_model;
 mod observation;
