@@ -29,6 +29,8 @@ jobs:
         run: bash scripts/check-examples.sh target/debug/rable
       - name: Validate independent linear certificates
         run: bash scripts/check-linear.sh target/debug/rable
+      - name: Validate freestanding relocatable target
+        run: bash scripts/check-freestanding.sh target/debug/rable
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -47,3 +49,4 @@ jobs:
           bash formal/lean/check-enums.sh
           bash formal/lean/check-sums.sh
           bash formal/lean/check-generic-records.sh
+          bash formal/lean/check-freestanding-model.sh

@@ -28,6 +28,10 @@ These properties are relative to the written specifications and the implementati
 - SMT proof admission for modeled arithmetic, fixed arrays and inductive loops. Solver unavailable, timeout or unknown results fail closed.
 - Independent concrete translation validation, not a universally quantified machine-level refinement theorem.
 
+## Freestanding object target
+
+The separate freestanding object mode selects an explicitly verified, total, parameterless scalar entry with no nontrivial preconditions. It emits a relocatable x86-64 ELF object, exports only `rable_entry` and includes its reachable internal helpers, without a Linux process wrapper or host runtime. The caller must provide suitable stack and platform state. Hosted test harnesses check object linking and return values; this is not yet a bootable kernel or a proof of interrupt, concurrency or hardware semantics.
+
 ## Independent dependent proof layer
 
 The explicit predicative term kernel checks `Pi`, `Sigma`, natural-number induction, equality and transport. Named modules elaborate transparent declarations to closed kernel terms and admit only previously checked definitions. This layer is separate from SMT admission and not yet a proof-certificate format for MIR. The independent Lean models cross-check concrete mathematical statements and compiler examples, not the implementation as a whole.
