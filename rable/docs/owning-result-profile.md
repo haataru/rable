@@ -1,10 +1,10 @@
-# Proposed consuming Result for UTF-8 conversion
+# Consuming Result for UTF-8 conversion
 
-Status: design only. This profile extends the verified `Vec<u8>` / `String` owner typestate with a fallible conversion. It is not generic owning sums, a reusable Result library for arbitrary payloads, or an unchecked conversion. The existing scalar/aggregate Result implementation has value-copy semantics; do not lower an owning result through that representation.
+Status: implemented for the closed, acyclic byte-buffer profile. This profile extends the verified `Vec<u8>` / `String` owner typestate with a fallible conversion. It is not generic owning sums, a reusable Result library for arbitrary payloads, or an unchecked conversion. The existing scalar/aggregate Result implementation has value-copy semantics; do not lower an owning result through that representation.
 
 ## Source and linear lifetime
 
-Proposed source:
+Example source:
 
 ~~~rb
 #[verified]
@@ -30,7 +30,7 @@ ensures { result == 0 || result == 1 }
 }
 ~~~
 
-The spaced nested closing brackets accommodate a lexer that recognizes shift tokens; ordinary `Result<String, Vec<u8>>` is the intended spelling. If contextual nested generic closers are not accepted yet, add a separate parser regression before admitting the unspaced form; do not weaken expression shift parsing. Exact generic argument lists on match arms use the existing typed variant-path grammar.
+Nested generic closers such as `Result<String, Vec<u8>>` use contextual parsing without changing shift-expression parsing. Exact generic argument lists on match arms use the existing typed variant-path grammar.
 
 `string_try_from_utf8(v)` consumes the live byte owner. The result has exactly one payload, containing the **same allocation identity and initialized sequence** on either outcome:
 
@@ -45,11 +45,11 @@ Reject result copying, re-matching, scalar extraction, `is_variant` / `payload` 
 
 ## Typed MIR: conditional ownership edge
 
-Prefer a dedicated terminator in the closed-effect byte-buffer CFG:
+The closed-effect byte-buffer CFG uses a dedicated terminator:
 
     Exit::TryIntoText { owner: LocalId, ok_block: BlockId, err_block: BlockId }
 
-This is a proposal, not a currently defined variant. The immediate source conversion+match pair lowers to exactly this operation. Fusion is valid because the source wrapper cannot escape and no effect, mutation or observation occurs between creation and match. The typed graph does not carry a separately addressable runtime sum tag or payload slot. The terminator reads the initialized prefix with exclusive access to the consumed owner, selects one ordinary successor, and changes only the logical owner kind on that edge. It has no scalar result that can detach from the owner. Its source-consumption information comes from the lowerer's lexical binding check, not a source-visible raw token.
+This dedicated terminator represents the admitted conditional ownership edge. The immediate source conversion+match pair lowers to exactly this operation. Fusion is valid because the source wrapper cannot escape and no effect, mutation or observation occurs between creation and match. The typed graph does not carry a separately addressable runtime sum tag or payload slot. The terminator reads the initialized prefix with exclusive access to the consumed owner, selects one ordinary successor, and changes only the logical owner kind on that edge. It has no scalar result that can detach from the owner. Its source-consumption information comes from the lowerer's lexical binding check, not a source-visible raw token.
 
 Structural preflight checks owner has exact Owner local type, both successor IDs exist and are distinct, and the graph is admitted by the same acyclic effect profile limits. The incoming state must contain one live Bytes owner. No outstanding incompatible loans; the operation consumes the original source capability. The checker must propagate **separate** edge states:
 
