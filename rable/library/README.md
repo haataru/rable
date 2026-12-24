@@ -33,6 +33,10 @@ checked scalar ABI. Python and the system C linker are test tools only.
 
 The [owned collection and file API proposal](../docs/stdlib-owned-api.md)
 describes planned behavior; it is not implemented by these borrowed APIs.
+The reusable [bounded vector module](../examples/bounded-vec/collection.rb)
+provides a separate pure inline collection with explicit type and const
+parameters. Copy the module alongside a client crate root as shown by its
+[examples](../examples/bounded-vec/README.md); it is not a heap allocator.
 
 
 

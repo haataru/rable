@@ -80,6 +80,46 @@ fn instance_name(kind: &str, name: &str, args: &[Type], span: Span) -> R<String>
     Ok(mangled)
 }
 
+/// A separate key family for bounded const-bearing functions. Exact owned
+/// type tokens are length framed and normalized capacities are tagged in
+/// declaration order. Type-only names keep the historical representation.
+fn function_instance_name(
+    name: &str,
+    types: &[Type],
+    capacities: &[usize],
+    span: Span,
+) -> R<String> {
+    if capacities.is_empty() {
+        return instance_name("fn", name, types, span);
+    }
+    if name.len() > MAX_AGGREGATE_NAME_BYTES {
+        return Err(error(
+            span,
+            "generic function instance name exceeds 4096 bytes",
+        ));
+    }
+    let mut mangled = format!(
+        "{PREFIX}fn_const_{}_{name}_{}_{}",
+        name.len(),
+        types.len(),
+        capacities.len()
+    );
+    for ty in types {
+        let token = owned_arg_token(ty, span)?;
+        mangled.push_str(&format!("_t{}_{}", token.len(), token));
+    }
+    for capacity in capacities {
+        mangled.push_str(&format!("_c{capacity}"));
+    }
+    if mangled.len() > MAX_AGGREGATE_NAME_BYTES {
+        return Err(error(
+            span,
+            "generic function instance name exceeds 4096 bytes",
+        ));
+    }
+    Ok(mangled)
+}
+
 /// Sidecar closed type checks for concrete specialization arguments, including
 /// phantom arguments that never appear in a payload. Not executable MIR.
 pub(super) struct Concrete {
@@ -131,6 +171,7 @@ struct FunctionInstance<'a> {
     template: &'a ast::Function,
     name: String,
     args: Vec<Type>,
+    const_args: Vec<usize>,
 }
 
 struct Mono<'a> {
@@ -148,6 +189,7 @@ struct Mono<'a> {
     fn_instances: BTreeSet<String>,
     pending: VecDeque<FunctionInstance<'a>>,
     substitution: BTreeMap<String, Type>,
+    const_substitution: BTreeMap<String, usize>,
     validation_only: bool,
     in_spec: bool,
     in_ensures: bool,
@@ -177,7 +219,34 @@ impl<'a> Mono<'a> {
         }
         Ok(())
     }
+    fn const_name(&self, n: &str, span: Span) -> R<()> {
+        let head = n.split("::").next().unwrap_or(n);
+        if self.const_substitution.contains_key(head) {
+            return Err(error(
+                span,
+                format!("const parameter '{head}' is not a callable or nominal"),
+            ));
+        }
+        Ok(())
+    }
+    fn const_place(&self, e: &ast::Expr) -> R<()> {
+        if let E::Var(name) = &e.kind
+            && self.const_substitution.contains_key(name)
+        {
+            return Err(error(
+                e.span,
+                format!("const parameter '{name}' is not an assignable or borrowable place"),
+            ));
+        }
+        Ok(())
+    }
     fn bind(&mut self, n: &str, span: Span) -> R<()> {
+        if self.const_substitution.contains_key(n) {
+            return Err(error(
+                span,
+                format!("value binder '{n}' shadows a const parameter"),
+            ));
+        }
         let inserted = self
             .scopes
             .last_mut()
@@ -189,6 +258,9 @@ impl<'a> Mono<'a> {
         Ok(())
     }
     fn array_capacity(&self, name: &str, span: Span) -> R<usize> {
+        if let Some(value) = self.const_substitution.get(name) {
+            return Ok(*value);
+        }
         array_capacity(&self.constants, name, span)
     }
 
@@ -287,7 +359,9 @@ impl<'a> Mono<'a> {
                 let n = if let Some(n) = capacities.get(name.as_str()) {
                     *n
                 } else {
-                    self.array_capacity(name, span)?
+                    // A record declaration resolves its own constants; do not
+                    // capture a similarly named binder of the caller function.
+                    array_capacity(&self.constants, name, span)?
                 };
                 Ok(Type::Array(
                     Box::new(self.record_template_leaf(elem, mapping, span, depth + 1)?),
@@ -354,6 +428,7 @@ impl<'a> Mono<'a> {
         depth: usize,
     ) -> R<String> {
         user_name(name, span)?;
+        self.const_name(name, span)?;
         if self.in_spec {
             return Err(error(
                 span,
@@ -365,18 +440,25 @@ impl<'a> Mono<'a> {
             .get(name)
             .copied()
             .ok_or_else(|| error(span, format!("unknown generic function '{name}'")))?;
-        if f.generics.is_empty() {
+        if !f.is_generic() {
             return Err(error(
                 span,
                 format!("non-generic function '{name}' does not accept type arguments"),
             ));
         }
-        if args.len() != f.generics.len() {
+        let type_count = f.generics.len();
+        let const_count = f.const_generics.len();
+        if args.len() != type_count + const_count {
+            // Keep existing type-only diagnostics stable.
+            let expected = if const_count == 0 {
+                format!("{type_count} explicit type arguments")
+            } else {
+                format!("{type_count} explicit type and {const_count} const arguments")
+            };
             return Err(error(
                 span,
                 format!(
-                    "generic function '{name}' requires {} explicit type arguments, found {}",
-                    f.generics.len(),
+                    "generic function '{name}' requires {expected}, found {}",
                     args.len()
                 ),
             ));
@@ -390,8 +472,8 @@ impl<'a> Mono<'a> {
                 ),
             ));
         }
-        let mut concrete = Vec::with_capacity(args.len());
-        for arg in args {
+        let mut concrete = Vec::with_capacity(type_count);
+        for arg in &args[..type_count] {
             let t = self.ty(arg, span, depth + 1)?;
             // This syntactic gate also applies during structural validation of
             // unused templates. Check nominal layouts once the catalog exists.
@@ -406,7 +488,11 @@ impl<'a> Mono<'a> {
             }
             concrete.push(t);
         }
-        let mangled = instance_name("fn", name, &concrete, span)?;
+        let const_args = args[type_count..]
+            .iter()
+            .map(|arg| self.bounded_const_arg(arg, span, depth + 1))
+            .collect::<R<Vec<_>>>()?;
+        let mangled = function_instance_name(name, &concrete, &const_args, span)?;
         if !self.validation_only && !self.fn_instances.contains(&mangled) {
             if self.fn_instances.len() >= MAX_INSTANCES {
                 return Err(error(
@@ -431,6 +517,7 @@ impl<'a> Mono<'a> {
                 template: f,
                 name: mangled.clone(),
                 args: concrete,
+                const_args,
             });
         }
         Ok(mangled)
@@ -456,6 +543,7 @@ impl<'a> Mono<'a> {
     fn enum_name(&mut self, name: &str, args: &[Type], span: Span, depth: usize) -> R<String> {
         self.visit(depth, span)?;
         user_name(name, span)?;
+        self.const_name(name, span)?;
         if self.substitution.contains_key(name) {
             return Err(error(
                 span,
@@ -561,6 +649,7 @@ impl<'a> Mono<'a> {
     ) -> R<String> {
         self.visit(depth, span)?;
         user_name(name, span)?;
+        self.const_name(name, span)?;
         if self.substitution.contains_key(name) {
             return Err(error(
                 span,
@@ -739,6 +828,7 @@ impl<'a> Mono<'a> {
         Ok(match t {
             Type::Named(n, args) => {
                 user_name(n, span)?;
+                self.const_name(n, span)?;
                 if let Some(t) = self.substitution.get(n) {
                     if !args.is_empty() {
                         return Err(error(
@@ -800,7 +890,14 @@ impl<'a> Mono<'a> {
             E::Var(n) => {
                 user_name(n, span)?;
                 let bound = self.scopes.iter().rev().any(|scope| scope.contains(n));
-                if !bound && let Some(v) = self.constants.get(n) {
+                if let Some(n) = self.const_substitution.get(n) {
+                    let value = ast::ConstScalar::Int(*n as i128);
+                    constants::validated(&Type::U64, value, span)?;
+                    E::ConstValue {
+                        ty: Type::U64,
+                        value,
+                    }
+                } else if !bound && let Some(v) = self.constants.get(n) {
                     E::ConstValue {
                         ty: v.ty.clone(),
                         value: v.value,
@@ -862,6 +959,7 @@ impl<'a> Mono<'a> {
             }
             E::Call(n, xs) => {
                 path(n, span)?;
+                self.const_name(n, span)?;
                 if let Some((en, v)) = n.split_once("::") {
                     self.enum_name(en, &[], span, d)?;
                     if self.validation_only {
@@ -876,7 +974,7 @@ impl<'a> Mono<'a> {
                         }
                     }
                 } else if let Some(f) = self.functions.get(n.as_str()) {
-                    if !f.generics.is_empty() {
+                    if f.is_generic() {
                         return Err(error(
                             span,
                             format!("generic function '{n}' requires explicit type arguments"),
@@ -1021,10 +1119,13 @@ impl<'a> Mono<'a> {
                     index: *index,
                 }
             }
-            E::Borrow { mutable, expr } => E::Borrow {
-                mutable: *mutable,
-                expr: Box::new(self.expr(expr, d)?),
-            },
+            E::Borrow { mutable, expr } => {
+                self.const_place(expr)?;
+                E::Borrow {
+                    mutable: *mutable,
+                    expr: Box::new(self.expr(expr, d)?),
+                }
+            }
             E::Deref(x) => E::Deref(Box::new(self.expr(x, d)?)),
             E::Quantifier {
                 universal,
@@ -1088,10 +1189,13 @@ impl<'a> Mono<'a> {
                     value,
                 }
             }
-            S::Assign { target, value } => S::Assign {
-                target: self.expr(target, d)?,
-                value: self.expr(value, d)?,
-            },
+            S::Assign { target, value } => {
+                self.const_place(target)?;
+                S::Assign {
+                    target: self.expr(target, d)?,
+                    value: self.expr(value, d)?,
+                }
+            }
             S::If {
                 condition,
                 then_body,
@@ -1270,8 +1374,17 @@ impl<'a> Mono<'a> {
         };
         Ok(ast::Stmt { kind, span })
     }
-    fn function(&mut self, f: &ast::Function, name: String, args: &[Type]) -> R<ast::Function> {
+    fn function(
+        &mut self,
+        f: &ast::Function,
+        name: String,
+        args: &[Type],
+        const_args: &[usize],
+    ) -> R<ast::Function> {
         self.visit(0, f.span)?;
+        if args.len() != f.generics.len() || const_args.len() != f.const_generics.len() {
+            return Err(error(f.span, "incomplete generic function substitution"));
+        }
         if self.validation_only && f.decreases.is_some() {
             return Err(error(
                 f.span,
@@ -1283,6 +1396,12 @@ impl<'a> Mono<'a> {
             .iter()
             .cloned()
             .zip(args.iter().cloned())
+            .collect();
+        self.const_substitution = f
+            .const_generics
+            .iter()
+            .cloned()
+            .zip(const_args.iter().copied())
             .collect();
         self.scopes = vec![BTreeSet::new()];
         let params = f
@@ -1304,10 +1423,12 @@ impl<'a> Mono<'a> {
         self.in_spec = false;
         let body = self.body(&f.body, 1)?;
         self.substitution.clear();
+        self.const_substitution.clear();
         self.scopes.clear();
         Ok(ast::Function {
             name,
             generics: vec![],
+            const_generics: vec![],
             params,
             ret,
             total: f.total,
@@ -1545,6 +1666,7 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         fn_instances: BTreeSet::new(),
         pending: VecDeque::new(),
         substitution: BTreeMap::new(),
+        const_substitution: BTreeMap::new(),
         validation_only: false,
         in_spec: false,
         in_ensures: false,
@@ -1560,18 +1682,22 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
         m.visit(0, f.span)?;
         user_name(&f.name, f.span)?;
         m.functions.insert(&f.name, f);
-        if !f.generics.is_empty() {
+        if f.is_generic() {
             if f.name == "main" {
                 return Err(error(f.span, "generic main is not supported"));
             }
-            if !(1..=4).contains(&f.generics.len()) {
+            if !(1..=4).contains(&f.generics.len().saturating_add(f.const_generics.len())) {
                 return Err(error(
                     f.span,
-                    "generic function requires 1..=4 type parameters",
+                    if f.const_generics.is_empty() {
+                        "generic function requires 1..=4 type parameters"
+                    } else {
+                        "generic function requires 1..=4 total type and const parameters"
+                    },
                 ));
             }
             let mut names = BTreeSet::new();
-            for p in &f.generics {
+            for p in f.generics.iter().chain(&f.const_generics) {
                 user_name(p, f.span)?;
                 if !names.insert(p) {
                     return Err(error(f.span, format!("duplicate generic parameter '{p}'")));
@@ -1656,19 +1782,28 @@ pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
     // typing and proof checking occur only on real concrete bodies below.
     m.validation_only = true;
     for f in &program.functions {
-        if !f.generics.is_empty() {
-            m.function(f, f.name.clone(), &vec![Type::I64; f.generics.len()])?;
+        if f.is_generic() {
+            m.function(
+                f,
+                f.name.clone(),
+                &vec![Type::I64; f.generics.len()],
+                &vec![0; f.const_generics.len()],
+            )?;
         }
     }
     m.validation_only = false;
     for f in &program.functions {
-        if f.generics.is_empty() {
-            out.functions.push(m.function(f, f.name.clone(), &[])?);
+        if !f.is_generic() {
+            out.functions.push(m.function(f, f.name.clone(), &[], &[])?);
         }
     }
     while let Some(instance) = m.pending.pop_front() {
-        out.functions
-            .push(m.function(instance.template, instance.name, &instance.args)?);
+        out.functions.push(m.function(
+            instance.template,
+            instance.name,
+            &instance.args,
+            &instance.const_args,
+        )?);
     }
     out.structs.extend(m.instances.into_values());
     out.enums.extend(m.enum_instances.into_values());

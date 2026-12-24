@@ -171,6 +171,8 @@ pub enum Effect {
 pub struct Function {
     pub name: String,
     pub generics: Vec<String>,
+    /// Explicit bounded u64 constant parameters, following type parameters.
+    pub const_generics: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Type,
     pub total: bool,
@@ -181,6 +183,11 @@ pub struct Function {
     pub decreases: Option<Expr>,
     pub body: Vec<Stmt>,
     pub span: Span,
+}
+impl Function {
+    pub fn is_generic(&self) -> bool {
+        !self.generics.is_empty() || !self.const_generics.is_empty()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stmt {

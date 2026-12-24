@@ -320,6 +320,25 @@ impl Rewrite<'_> {
         user_name(name, span)?;
         Ok(name.to_owned())
     }
+    fn value_binder(&self, name: &str, span: Span) -> R<String> {
+        if self.const_bound.contains_key(name) {
+            return Err(error(
+                span,
+                format!("value binder '{name}' shadows a const parameter"),
+            ));
+        }
+        self.name(name, span)
+    }
+    fn reject_const_callee(&self, name: &str, span: Span) -> R<()> {
+        let head = name.split("::").next().unwrap_or(name);
+        if self.const_bound.contains_key(head) {
+            return Err(error(
+                span,
+                format!("const parameter '{head}' is not a callable or nominal"),
+            ));
+        }
+        Ok(())
+    }
     fn lookup(&self, name: &str, kinds: &[Kind], span: Span) -> R<String> {
         user_name(name, span)?;
         let sym = self.scope.get(name).ok_or_else(|| {
@@ -382,6 +401,7 @@ impl Rewrite<'_> {
         }
     }
     fn nominal(&self, name: &str, kind: Kind, span: Span) -> R<String> {
+        self.reject_const_callee(name, span)?;
         if self.bound.contains_key(name) {
             return Err(error(
                 span,
@@ -410,6 +430,7 @@ impl Rewrite<'_> {
                 inner: Box::new(self.typ(inner, span, depth + 1)?),
             },
             T::Named(n, args) => {
+                self.reject_const_callee(n, span)?;
                 let name = if let Some(binder) = self.bound.get(n) {
                     binder.clone()
                 } else {
@@ -450,6 +471,7 @@ impl Rewrite<'_> {
         let span = self.span(f.span)?;
         self.visit(0, span)?;
         let generics = self.generic_names(&f.generics, span)?;
+        let const_generics = self.const_generic_names(&f.const_generics, span)?;
         self.values = vec![BTreeSet::new()];
         let params = f
             .params
@@ -457,11 +479,13 @@ impl Rewrite<'_> {
             .map(|p| self.param(p))
             .collect::<R<Vec<_>>>()?;
         for p in &params {
+            self.value_binder(&p.name, p.span)?;
             self.values[0].insert(p.name.clone());
         }
         let result = ast::Function {
             name: self.lookup(&f.name, &[Kind::Function], span)?,
             generics,
+            const_generics,
             params,
             ret: self.typ(&f.ret, span, 1)?,
             total: f.total,
@@ -524,10 +548,12 @@ impl Rewrite<'_> {
                 user_name(name, span)?;
                 let bound = self.values.iter().rev().any(|scope| scope.contains(name));
                 let resolved = if !bound {
-                    self.scope
-                        .get(name)
-                        .filter(|s| s.kind == Kind::Const)
-                        .map(|s| s.name.clone())
+                    self.const_bound.get(name).cloned().or_else(|| {
+                        self.scope
+                            .get(name)
+                            .filter(|s| s.kind == Kind::Const)
+                            .map(|s| s.name.clone())
+                    })
                 } else {
                     None
                 };
@@ -550,6 +576,7 @@ impl Rewrite<'_> {
             E::Len(x) => E::Len(Box::new(self.expr(x, d)?)),
             E::Array(xs) => E::Array(self.exprs(xs, d)?),
             E::Call(name, args) => {
+                self.reject_const_callee(name, span)?;
                 let name = if let Some((head, variant)) = name.split_once("::") {
                     format!(
                         "{}::{}",
@@ -565,11 +592,14 @@ impl Rewrite<'_> {
                 name,
                 type_args,
                 args,
-            } => E::GenericCall {
-                name: self.lookup(name, &[Kind::Function], span)?,
-                type_args: self.types(type_args, span, d)?,
-                args: self.exprs(args, d)?,
-            },
+            } => {
+                self.reject_const_callee(name, span)?;
+                E::GenericCall {
+                    name: self.lookup(name, &[Kind::Function], span)?,
+                    type_args: self.types(type_args, span, d)?,
+                    args: self.exprs(args, d)?,
+                }
+            }
             E::Cast { target, operand } => E::Cast {
                 target: self.typ(target, span, d)?,
                 operand: Box::new(self.expr(operand, d)?),
@@ -644,7 +674,7 @@ impl Rewrite<'_> {
                 upper,
                 body,
             } => {
-                let name = self.name(name, span)?;
+                let name = self.value_binder(name, span)?;
                 let ty = self.typ(ty, span, d)?;
                 let lower = Box::new(self.expr(lower, d)?);
                 let upper = Box::new(self.expr(upper, d)?);
@@ -684,7 +714,7 @@ impl Rewrite<'_> {
                 mutable,
                 value,
             } => {
-                let name = self.name(name, span)?;
+                let name = self.value_binder(name, span)?;
                 let ty = ty.as_ref().map(|t| self.typ(t, span, d)).transpose()?;
                 let value = self.expr(value, d)?;
                 self.values
@@ -730,7 +760,7 @@ impl Rewrite<'_> {
                 invariants,
                 body,
             } => {
-                let name = self.name(name, span)?;
+                let name = self.value_binder(name, span)?;
                 let ty = self.typ(ty, span, d)?;
                 let start = self.expr(start, d)?;
                 let end = self.expr(end, d)?;
@@ -767,7 +797,7 @@ impl Rewrite<'_> {
         let bindings = a
             .bindings
             .iter()
-            .map(|n| self.name(n, span))
+            .map(|n| self.value_binder(n, span))
             .collect::<R<Vec<_>>>()?;
         self.values.push(bindings.iter().cloned().collect());
         let body = self.stmts(&a.body, depth + 1);

@@ -1,1 +1,1 @@
-fn wrong<const N:u64>() {}
+fn wrong<const N:u32>() {}

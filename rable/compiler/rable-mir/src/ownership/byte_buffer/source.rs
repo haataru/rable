@@ -1144,7 +1144,7 @@ fn lower(
     if f.name != "main"
         || !f.verified
         || f.total
-        || !f.generics.is_empty()
+        || f.is_generic()
         || !f.params.is_empty()
         || f.effects.is_empty()
         || f.effects.len() > 2

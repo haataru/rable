@@ -472,6 +472,52 @@ target/debug/rable build-object examples/generic-functions/freestanding/entry.rb
 
 The [generic function examples](../examples/generic-functions) cover multiple scalar instances, explicit nested calls, generic record and aggregate results, independent linear certification, and a concrete freestanding wrapper. Up to 256 concrete generic function instances are supported separately from the generic record instance cap. Generic templates themselves cannot be native process or freestanding entries; a concrete closed wrapper must choose any needed specializations. Diagnostics and solver traces may include generated function identifiers. The source namespace reserved for generated names is not available to the user.
 
+#### Bounded const-generic functions
+
+A const parameter has the explicit declaration syntax `const N:u64` and
+accepts a literal or an exact-u64 compile-time constant in 0..=32.
+Type parameters precede const parameters, and a const-only function is
+allowed. Calls use the same explicit `const` marker as record instances:
+
+~~~rust
+#[verified]
+#[total]
+fn capacity<const N:u64>() -> u64
+    ensures { result == N }
+{ return N; }
+
+#[verified]
+fn main() -> u64 { return capacity::<const 4>(); }
+~~~
+
+Bound const names are immutable typed u64 values in expressions/contract
+bounds, array lengths and forwarded explicit const arguments. They may
+shadow declared constants, but ordinary local/parameter/pattern/quantifier
+binders cannot shadow them inside their function. No dynamic capacity,
+implicit argument inference, arbitrary const argument expressions,
+const-generic enums or effectful generic functions are admitted. A
+generic main remains unsupported. Equivalent literal and named
+capacities normalize to the same instance, while distinct capacities
+(including unused phantom capacities) retain distinct concrete MIR
+identities. Type-only specialization names are unchanged. Existing
+layout/ABI limits, source/reference restrictions, specialization budgets
+and independent verification of each concrete body still apply.
+
+The [bounded vector](../examples/bounded-vec/README.md) module demonstrates
+one reusable `BoundedVec<T,const N:u64>` implementation specialized to
+u16, i64 and bool at several capacities. Its checked operations use
+fully initialized inline storage and by-value snapshot semantics, not an
+allocator or heap-owning Vec. Full and zero-sized vectors reject push
+without changing contents; peek requires an active index, not just
+physical storage bounds.
+
+~~~sh
+target/debug/rable validate examples/bounded-vec/main.rb
+target/debug/rable validate examples/bounded-vec/widths.rb
+target/debug/rable validate examples/bounded-vec/zero.rb
+target/debug/rable validate examples/bounded-vec/scope.rb
+~~~
+
 ### Bounded lexical slices
 
 Borrow a range of an owned fixed scalar array using Rust-like half-open slice syntax. Unlike the earlier logical slice examples, these are zero-copy views into the original backing local, with lexical shared/exclusive permissions.

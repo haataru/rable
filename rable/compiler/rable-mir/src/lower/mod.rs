@@ -297,7 +297,7 @@ impl<'a> Builder<'a> {
         declarations: &'a BTreeMap<&'a str, &'a ast::Function>,
         nominals: &'a Nominals,
     ) -> R<Function> {
-        if !src.generics.is_empty() {
+        if src.is_generic() {
             return Err(error(
                 src.span,
                 "generic functions require monomorphization, which is not supported by this MIR",

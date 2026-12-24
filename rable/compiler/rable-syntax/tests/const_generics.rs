@@ -41,7 +41,8 @@ fn explicit_const_grammar_does_not_guess_names_or_extend_other_binders() {
         "struct C<const N:i64>{data:[u8;N]}",
         "struct C<const N:u64,T>{data:[T;N]}",
         "struct C<const N>{data:[u8;N]}",
-        "fn f<const N:u64>(){}",
+        "fn f<const N:u32>(){}",
+        "fn f<const N:u64,T>(){}",
         "enum E<const N:u64>{A}",
         "fn f(a:const 4){}",
         "fn f(a:C<const -1>){}",
@@ -56,4 +57,25 @@ fn explicit_const_grammar_does_not_guess_names_or_extend_other_binders() {
         p.functions[0].params[0].ty,
         Type::Named("C".into(), vec![Type::Named("CAP".into(), vec![])])
     );
+}
+
+#[test]
+fn function_const_binders_and_explicit_forwarding() {
+    let source = "fn cap<const N:u64>()->u64{return N;} fn relay<T,const M:u64>(x:[T;M])->u64{return cap::<const M>();} fn main()->u64{return relay::<u16,const 2>([1,2]);}";
+    let p = parse(source).unwrap();
+    assert!(p.functions[0].is_generic());
+    assert_eq!(p.functions[0].const_generics, ["N"]);
+    assert_eq!(p.functions[1].generics, ["T"]);
+    assert_eq!(p.functions[1].const_generics, ["M"]);
+    assert_eq!(
+        p.functions[1].params[0].ty,
+        Type::ArrayConst(Box::new(Type::Named("T".into(), vec![])), "M".into())
+    );
+    let StmtKind::Return(Some(e)) = &p.functions[1].body[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&e.kind, ExprKind::GenericCall{type_args,..} if type_args == &vec![Type::ConstArg(ConstArgument::Name("M".into()))])
+    );
+    assert!(!p.functions[2].is_generic());
 }

@@ -260,7 +260,7 @@ impl Builder<'_> {
                 format!("callee '{name}' must be explicitly #[total]"),
             ));
         }
-        if !f.generics.is_empty() {
+        if f.is_generic() {
             return Err(error(span, "generic calls are not supported"));
         }
         let owned_result = exclusive_owned_result(f, self.nominals)?;

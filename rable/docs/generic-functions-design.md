@@ -1,5 +1,10 @@
 # Explicit generic functions
 
+The explicit bounded const-function extension is described in the
+[const-generic function design](const-generic-functions-design.md) and
+[language guide](guide.md#bounded-const-generic-functions). The design
+below records the earlier type-only phases.
+
 The original scalar design below documents the first implementation. Stage 1
 also accepts explicitly selected closed owned values in the ordinary private
 function ABI: nominal records, enums/sums, scalar arrays of up to 16 elements

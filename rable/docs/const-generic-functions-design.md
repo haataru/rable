@@ -1,8 +1,10 @@
 # Proposed explicit bounded const-generic functions
 
-**Design only.** This is the next pure-language extension after the
-closed read-only file milestone. It does not admit a source construct or
-change current heap, borrow, effect, proof-token or native ABI rules.
+The pure explicit bounded const-function extension is implemented within
+this design. The [language guide](guide.md#bounded-const-generic-functions)
+and [BoundedVec pilot](../examples/bounded-vec/README.md) describe the
+admitted subset. The original engineering plan follows; no heap, borrow,
+effect, proof-token or native ABI rules are widened.
 
 ## Motivation and scope
 

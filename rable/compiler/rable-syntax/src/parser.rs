@@ -302,7 +302,7 @@ impl<'s> Parser<'s, '_> {
         }
         self.list(">", Self::ident)
     }
-    fn record_generics(&mut self) -> P<(Vec<String>, Vec<String>)> {
+    fn bounded_generics(&mut self) -> P<(Vec<String>, Vec<String>)> {
         if !self.eat("<") {
             return Ok((vec![], vec![]));
         }
@@ -437,7 +437,7 @@ impl<'s> Parser<'s, '_> {
     }
     fn structure(&mut self, start: usize) -> P<StructDecl> {
         let name = self.ident()?;
-        let (generics, const_generics) = self.record_generics()?;
+        let (generics, const_generics) = self.bounded_generics()?;
         self.need("{")?;
         let fields = self.list("}", |p| p.param(false))?;
         Ok(StructDecl {
@@ -475,7 +475,7 @@ impl<'s> Parser<'s, '_> {
     }
     fn func(&mut self, start: usize, total: bool, verified: bool) -> P<Function> {
         let name = self.ident()?;
-        let generics = self.generics()?;
+        let (generics, const_generics) = self.bounded_generics()?;
         self.need("(")?;
         let params = self.list(")", |p| p.param(true))?;
         let ret = if self.eat("->") {
@@ -527,6 +527,7 @@ impl<'s> Parser<'s, '_> {
         Ok(Function {
             name,
             generics,
+            const_generics,
             params,
             ret,
             total,
