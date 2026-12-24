@@ -175,8 +175,27 @@ explicit sole-owning-binding premise. It is not a proof of a global
 generational owner table, a borrow checker, arbitrary call execution
 or linear type system. The model establishes no physical
 representation, layout correspondence, allocator implementation or
-compiler translation theorem. Pop/replace rules remain future
-semantic design until admitted in the actual typed language.
+compiler translation theorem. The separate [closed sequence proof-only
+profile](owned-sequence-pop-replace-design.md) now checks typed conditional
+pop and replace outcomes; this independent list model does not admit a
+typed program or establish a compiler-to-model correspondence.
+
+The conditional-value relations refine the earlier partial replacement
+poststate relation: `replaceValue` returns the exact old indexed value
+when inside the initialized extent, and None with the entire sequence
+unchanged otherwise. Theorems prove both outcome conditions in both
+directions, exact capacity and length, unchanged disjoint reads, and
+validity. Pop's Some value is the exact previous last element; the removed
+index is no longer initialized, all surviving reads agree, and capacity
+is preserved. A valid sequence is restored by pushing its popped value
+back. Distinct in-range replacements commute and return each unaffected
+original value; replacing an element again returns the first written
+value, and restoring the original value restores the sequence exactly.
+Replacement in the surviving prefix commutes with removal of the final
+element, preserving both old values. Typed owner/peer wrappers show
+unconditional origin and peer frames, including a peer of a different
+element type, and exact whole-frame preservation on None. These are
+mathematical copy-valued observations without additional ownership.
 
 A future independent reference campaign should instantiate the same
 abstract sequence operations for scalars and nested closed value
@@ -198,4 +217,5 @@ Pinned pure check from `rable/`:
 bash formal/lean/check-generic-owned-sequence.sh
 ~~~
 
-Only standard Lean foundational axioms may appear in theorem reports.
+The check audits 64 unique theorem reports; only standard Lean foundational
+axioms may appear.

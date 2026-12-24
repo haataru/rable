@@ -31,9 +31,9 @@ if ! printf '%s\n' "$lean_output" | awk '
     }
     /does not depend on any axioms$/ { ++count; next }
     { bad=1 }
-    END { if (bad || count != 29) exit 1 }
+    END { if (bad || count != 64) exit 1 }
 '; then
     echo "Unexpected Lean axiom or missing theorem report." >&2
     exit 1
 fi
-echo "Independent generic owned sequence: 29 checked theorem reports."
+echo "Independent generic owned sequence: 64 checked theorem reports."

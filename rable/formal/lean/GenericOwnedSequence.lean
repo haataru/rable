@@ -255,6 +255,309 @@ theorem cap_for_bound (width n : Nat) (allowed : n ≤ capFor width) :
 
 theorem byte_capacity : capFor 1 = 64 := by decide
 
+-- Complete conditional outcomes of pop and replace.
+theorem sequence_eq {α : Type} (a b : Sequence α)
+    (prefixEq : a.initialized = b.initialized) (capEq : a.capacity = b.capacity) : a = b := by
+  cases a
+  cases b
+  simp_all
+
+theorem pop_snoc {α : Type} (xs : List α) (x : α) (cap : Nat) :
+    pop (⟨xs ++ [x], cap⟩ : Sequence α) = (some x, ⟨xs,cap⟩) := by
+  simp [pop, List.reverse_append]
+
+theorem pop_none_iff_empty {α : Type} (s : Sequence α) :
+    (pop s).1 = none ↔ s.initialized = [] := by
+  constructor
+  · intro h
+    exact (pop_none_frame s h).2
+  · intro h
+    rw [pop_empty s h]
+
+theorem pop_some_iff_snoc {α : Type} (s : Sequence α) (x : α) :
+    (pop s).1 = some x ↔ ∃ xs, s.initialized = xs ++ [x] := by
+  constructor
+  · intro h
+    exact ⟨(pop s).2.initialized, (pop_some_frame s x h).1⟩
+  · rintro ⟨xs, h⟩
+    cases s with
+    | mk data cap =>
+      change data = xs ++ [x] at h
+      rw [h, pop_snoc]
+
+theorem pop_some_iff_nonempty {α : Type} (s : Sequence α) :
+    (∃ x, (pop s).1 = some x) ↔ s.initialized ≠ [] := by
+  constructor
+  · rintro ⟨x, h⟩ emptyPrefix
+    rw [pop_empty s emptyPrefix] at h
+    contradiction
+  · intro nonempty
+    cases outcome : (pop s).1 with
+    | none => exact False.elim (nonempty ((pop_none_iff_empty s).mp outcome))
+    | some x => exact ⟨x, rfl⟩
+
+theorem pop_capacity {α : Type} (s : Sequence α) : (pop s).2.capacity = s.capacity := by
+  cases h : (pop s).1 with
+  | none => rw [(pop_none_frame s h).1]
+  | some x => exact (pop_some_frame s x h).2
+
+theorem pop_some_length {α : Type} (s : Sequence α) (x : α)
+    (h : (pop s).1 = some x) :
+    (pop s).2.initialized.length + 1 = s.initialized.length := by
+  have prefixEq := (pop_some_frame s x h).1
+  calc
+    (pop s).2.initialized.length + 1 = ((pop s).2.initialized ++ [x]).length := by simp
+    _ = s.initialized.length := congrArg List.length prefixEq.symm
+
+theorem pop_last_exact {α : Type} (s : Sequence α) (x : α)
+    (h : (pop s).1 = some x) :
+    read s (s.initialized.length - 1) = some x := by
+  have prefixEq := (pop_some_frame s x h).1
+  unfold read
+  rw [prefixEq]
+  simp only [List.length_append, List.length_cons, List.length_nil]
+  rw [List.getElem?_append_right (by omega)]
+  simp
+
+theorem pop_remaining_read_frame {α : Type} (s : Sequence α) (x : α)
+    (h : (pop s).1 = some x) (i : Nat)
+    (inside : i < (pop s).2.initialized.length) :
+    read (pop s).2 i = read s i := by
+  unfold read
+  calc
+    (pop s).2.initialized[i]? = ((pop s).2.initialized ++ [x])[i]? :=
+      (List.getElem?_append_left inside).symm
+    _ = s.initialized[i]? :=
+      congrArg (fun xs : List α => xs[i]?) (pop_some_frame s x h).1.symm
+
+theorem pop_removed_cell_absent {α : Type} (s : Sequence α) (x : α)
+    (h : (pop s).1 = some x) :
+    read (pop s).2 (s.initialized.length - 1) = none := by
+  apply (read_none_iff _ _).mpr
+  have len := pop_some_length s x h
+  omega
+
+theorem push_after_pop {α : Type} (s : Sequence α) (x : α)
+    (valid : Valid s) (h : (pop s).1 = some x) : push (pop s).2 x = (true,s) := by
+  obtain ⟨prefixEq, cap⟩ := pop_some_frame s x h
+  have len := pop_some_length s x h
+  unfold Valid at valid
+  have space : (pop s).2.initialized.length < (pop s).2.capacity := by omega
+  rw [push_success _ _ space]
+  congr 1
+  apply sequence_eq
+  · exact prefixEq.symm
+  · exact cap
+
+/-- TryReplace's ordinary observation returns a copy of the exact old
+    value, or None with the entire owner sequence unchanged. The earlier
+    replace function is a partial poststate relation; this total relation
+    records the actual conditional value as well. -/
+def replaceValue {α : Type} (s : Sequence α) (i : Nat) (x : α) :
+    Option α × Sequence α :=
+  match read s i with
+  | none => (none,s)
+  | some old => (some old, { s with initialized := s.initialized.set i x })
+
+theorem replace_value_old_exact {α : Type} (s : Sequence α) (i : Nat) (x : α) :
+    (replaceValue s i x).1 = read s i := by
+  unfold replaceValue
+  cases read s i <;> rfl
+
+theorem replace_value_none_iff {α : Type} (s : Sequence α) (i : Nat) (x : α) :
+    (replaceValue s i x).1 = none ↔ s.initialized.length ≤ i := by
+  rw [replace_value_old_exact]
+  exact read_none_iff s i
+
+theorem replace_value_none_frame {α : Type} (s : Sequence α) (i : Nat) (x : α)
+    (missing : s.initialized.length ≤ i) : replaceValue s i x = (none,s) := by
+  simp [replaceValue, (read_none_iff s i).mpr missing]
+
+theorem replace_value_some_iff {α : Type} (s : Sequence α) (i : Nat) (x old : α) :
+    (replaceValue s i x).1 = some old ↔ read s i = some old := by
+  rw [replace_value_old_exact]
+
+theorem replace_value_some_exact {α : Type} (s : Sequence α) (i : Nat) (x old : α)
+    (atOld : read s i = some old) :
+    replaceValue s i x = (some old, { s with initialized := s.initialized.set i x }) := by
+  simp [replaceValue, atOld]
+
+theorem replace_value_some_iff_inside {α : Type} (s : Sequence α) (i : Nat) (x : α) :
+    (∃ old, (replaceValue s i x).1 = some old) ↔ i < s.initialized.length := by
+  constructor
+  · rintro ⟨old, h⟩
+    by_cases inside : i < s.initialized.length
+    · exact inside
+    · rw [replace_value_none_frame s i x (Nat.le_of_not_gt inside)] at h
+      contradiction
+  · intro inside
+    cases h : read s i with
+    | none => exact False.elim (Nat.not_le.mpr inside ((read_none_iff s i).mp h))
+    | some old => exact ⟨old, (replace_value_some_iff s i x old).mpr h⟩
+
+theorem replace_value_geometry {α : Type} (s : Sequence α) (i : Nat) (x : α) :
+    (replaceValue s i x).2.capacity = s.capacity ∧
+    (replaceValue s i x).2.initialized.length = s.initialized.length := by
+  unfold replaceValue
+  cases read s i <;> simp [List.length_set]
+
+theorem replace_value_valid {α : Type} (s : Sequence α) (i : Nat) (x : α)
+    (valid : Valid s) : Valid (replaceValue s i x).2 := by
+  obtain ⟨cap, len⟩ := replace_value_geometry s i x
+  unfold Valid
+  rw [cap, len]
+  exact valid
+
+theorem replace_value_partial_corresponds {α : Type} (s : Sequence α) (i : Nat) (x : α) :
+    replace s i x =
+      match (replaceValue s i x).1 with
+      | none => none
+      | some _ => some (replaceValue s i x).2 := by
+  by_cases inside : i < s.initialized.length
+  · rw [replace_exact s i x inside]
+    obtain ⟨old, h⟩ := (replace_value_some_iff_inside s i x).mpr inside
+    rw [replace_value_some_exact s i x old ((replace_value_some_iff s i x old).mp h)]
+  · have missing := Nat.le_of_not_gt inside
+    rw [replace_refused s i x missing, replace_value_none_frame s i x missing]
+
+theorem replace_value_selected {α : Type} (s : Sequence α) (i : Nat) (x old : α)
+    (h : (replaceValue s i x).1 = some old) : read (replaceValue s i x).2 i = some x := by
+  have inside := (replace_value_some_iff_inside s i x).mp ⟨old,h⟩
+  rw [replace_value_some_exact s i x old ((replace_value_some_iff s i x old).mp h)]
+  simp [read, List.getElem?_set, inside]
+
+theorem replace_value_other {α : Type} (s : Sequence α) (i j : Nat) (x : α)
+    (different : j ≠ i) : read (replaceValue s i x).2 j = read s j := by
+  unfold replaceValue
+  cases read s i <;> simp [read, List.getElem?_set, different, Ne.symm different]
+
+theorem replace_value_twice_old_exact {α : Type} (s : Sequence α) (i : Nat) (x y old : α)
+    (h : (replaceValue s i x).1 = some old) :
+    (replaceValue (replaceValue s i x).2 i y).1 = some x := by
+  rw [replace_value_old_exact]
+  exact replace_value_selected s i x old h
+
+theorem replace_value_restore {α : Type} (s : Sequence α) (i : Nat) (x old : α)
+    (h : (replaceValue s i x).1 = some old) :
+    replaceValue (replaceValue s i x).2 i old = (some x,s) := by
+  apply Prod.ext
+  · exact replace_value_twice_old_exact s i x old old h
+  · apply sequence_eq
+    · apply List.ext_getElem?
+      intro j
+      change read (replaceValue (replaceValue s i x).2 i old).2 j = read s j
+      by_cases same : j = i
+      · subst j
+        rw [replace_value_selected _ _ _ x (replace_value_twice_old_exact _ _ _ _ old h)]
+        exact ((replace_value_some_iff _ _ _ _).mp h).symm
+      · rw [replace_value_other _ _ _ _ same, replace_value_other _ _ _ _ same]
+    · rw [(replace_value_geometry (replaceValue s i x).2 i old).1,
+          (replace_value_geometry s i x).1]
+
+-- Distinct element types can coexist as unrelated owners; immutable
+-- returned ordinary values never introduce a new owning identity.
+structure PeerFrame (α β : Type) where
+  focus : Owned α
+  peer : Owned β
+
+def popFocus {α β : Type} (state : PeerFrame α β) : Option α × PeerFrame α β :=
+  let step := pop state.focus.sequence
+  (step.1, { state with focus := withSequence state.focus step.2 })
+
+def replaceFocus {α β : Type} (state : PeerFrame α β) (i : Nat) (x : α) :
+    Option α × PeerFrame α β :=
+  let step := replaceValue state.focus.sequence i x
+  (step.1, { state with focus := withSequence state.focus step.2 })
+
+theorem pop_focus_frame {α β : Type} (s : PeerFrame α β) :
+    (popFocus s).2.focus.origin = s.focus.origin ∧
+    (popFocus s).2.focus.sequence.capacity = s.focus.sequence.capacity ∧
+    (popFocus s).2.peer = s.peer := by
+  exact ⟨rfl, pop_capacity s.focus.sequence, rfl⟩
+
+theorem replace_focus_frame {α β : Type} (s : PeerFrame α β) (i : Nat) (x : α) :
+    (replaceFocus s i x).2.focus.origin = s.focus.origin ∧
+    (replaceFocus s i x).2.focus.sequence.capacity = s.focus.sequence.capacity ∧
+    (replaceFocus s i x).2.focus.sequence.initialized.length = s.focus.sequence.initialized.length ∧
+    (replaceFocus s i x).2.peer = s.peer := by
+  exact ⟨rfl, (replace_value_geometry s.focus.sequence i x).1,
+    (replace_value_geometry s.focus.sequence i x).2, rfl⟩
+
+theorem pop_focus_none_exact {α β : Type} (s : PeerFrame α β)
+    (h : s.focus.sequence.initialized = []) : popFocus s = (none,s) := by
+  unfold popFocus
+  rw [pop_empty _ h]
+  cases s
+  simp [withSequence]
+
+theorem replace_focus_none_exact {α β : Type} (s : PeerFrame α β) (i : Nat) (x : α)
+    (h : s.focus.sequence.initialized.length ≤ i) : replaceFocus s i x = (none,s) := by
+  unfold replaceFocus
+  rw [replace_value_none_frame _ _ _ h]
+  cases s
+  simp [withSequence]
+
+theorem pop_focus_distinct_origin {α β : Type} (s : PeerFrame α β)
+    (different : s.focus.origin ≠ s.peer.origin) :
+    (popFocus s).2.focus.origin ≠ (popFocus s).2.peer.origin := different
+
+theorem replace_focus_distinct_origin {α β : Type} (s : PeerFrame α β) (i : Nat) (x : α)
+    (different : s.focus.origin ≠ s.peer.origin) :
+    (replaceFocus s i x).2.focus.origin ≠ (replaceFocus s i x).2.peer.origin := different
+
+theorem replace_value_inside_state {α : Type} (s : Sequence α) (i : Nat) (x : α)
+    (inside : i < s.initialized.length) :
+    (replaceValue s i x).2 = { s with initialized := s.initialized.set i x } := by
+  obtain ⟨old, h⟩ := (replace_value_some_iff_inside s i x).mpr inside
+  rw [replace_value_some_exact _ _ _ _ ((replace_value_some_iff _ _ _ _).mp h)]
+
+theorem replace_value_distinct_old {α : Type} (s : Sequence α) (i j : Nat) (x y : α)
+    (different : j ≠ i) :
+    (replaceValue (replaceValue s i x).2 j y).1 = (replaceValue s j y).1 := by
+  rw [replace_value_old_exact, replace_value_old_exact]
+  exact replace_value_other s i j x different
+
+theorem replace_value_distinct_commute {α : Type} (s : Sequence α) (i j : Nat) (x y : α)
+    (different : i ≠ j) (hi : i < s.initialized.length) (hj : j < s.initialized.length) :
+    (replaceValue (replaceValue s i x).2 j y).2 =
+    (replaceValue (replaceValue s j y).2 i x).2 := by
+  have hj' : j < (replaceValue s i x).2.initialized.length := by
+    rwa [(replace_value_geometry s i x).2]
+  have hi' : i < (replaceValue s j y).2.initialized.length := by
+    rwa [(replace_value_geometry s j y).2]
+  rw [replace_value_inside_state _ _ _ hj', replace_value_inside_state _ _ _ hi',
+      replace_value_inside_state _ _ _ hi, replace_value_inside_state _ _ _ hj]
+  apply sequence_eq
+  · exact List.set_comm x y different
+  · rfl
+
+theorem replace_pop_old_frame {α : Type} (s : Sequence α) (last x : α) (i : Nat)
+    (present : (pop s).1 = some last) (inside : i < (pop s).2.initialized.length) :
+    (replaceValue (pop s).2 i x).1 = (replaceValue s i x).1 := by
+  rw [replace_value_old_exact, replace_value_old_exact]
+  exact pop_remaining_read_frame s last present i inside
+
+theorem replace_pop_commute {α : Type} (s : Sequence α) (last x : α) (i : Nat)
+    (present : (pop s).1 = some last) (inside : i < (pop s).2.initialized.length) :
+    pop (replaceValue s i x).2 = (some last, (replaceValue (pop s).2 i x).2) := by
+  obtain ⟨prefixEq, cap⟩ := pop_some_frame s last present
+  have ilen : i < s.initialized.length := by
+    have len := pop_some_length s last present
+    omega
+  rw [replace_value_inside_state _ _ _ ilen,
+      replace_value_inside_state _ _ _ inside]
+  have h : s.initialized.set i x = (pop s).2.initialized.set i x ++ [last] := by
+    rw [prefixEq]
+    exact List.set_append_left i x inside
+  change pop ⟨s.initialized.set i x, s.capacity⟩ =
+    (some last, ⟨(pop s).2.initialized.set i x, (pop s).2.capacity⟩)
+  -- Avoid rewriting the original capacity inside the abstract pop.
+  rw [h, pop_snoc]
+  congr 1
+  apply sequence_eq
+  · rfl
+  · exact cap.symm
+
 #print axioms empty_valid
 #print axioms reserve_noop
 #print axioms reserve_available
@@ -284,5 +587,40 @@ theorem byte_capacity : capFor 1 = 64 := by decide
 #print axioms move_occupied_rejected
 #print axioms cap_for_bound
 #print axioms byte_capacity
+#print axioms sequence_eq
+#print axioms pop_snoc
+#print axioms pop_none_iff_empty
+#print axioms pop_some_iff_snoc
+#print axioms pop_some_iff_nonempty
+#print axioms pop_capacity
+#print axioms pop_some_length
+#print axioms pop_last_exact
+#print axioms pop_remaining_read_frame
+#print axioms pop_removed_cell_absent
+#print axioms push_after_pop
+#print axioms replace_value_old_exact
+#print axioms replace_value_none_iff
+#print axioms replace_value_none_frame
+#print axioms replace_value_some_iff
+#print axioms replace_value_some_exact
+#print axioms replace_value_some_iff_inside
+#print axioms replace_value_geometry
+#print axioms replace_value_valid
+#print axioms replace_value_partial_corresponds
+#print axioms replace_value_selected
+#print axioms replace_value_other
+#print axioms replace_value_twice_old_exact
+#print axioms replace_value_restore
+#print axioms pop_focus_frame
+#print axioms replace_focus_frame
+#print axioms pop_focus_none_exact
+#print axioms replace_focus_none_exact
+#print axioms pop_focus_distinct_origin
+#print axioms replace_focus_distinct_origin
+#print axioms replace_value_inside_state
+#print axioms replace_value_distinct_old
+#print axioms replace_value_distinct_commute
+#print axioms replace_pop_old_frame
+#print axioms replace_pop_commute
 
 end GenericOwnedSequence
