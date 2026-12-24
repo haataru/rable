@@ -335,7 +335,13 @@ impl BufferFunction {
                 self.expect_local(path, LocalType::Owner)?;
                 self.expect_local(dest, LocalType::Bool)
             }
-            Op::FileReadInto { file, owner, requested, actual, status } => {
+            Op::FileReadInto {
+                file,
+                owner,
+                requested,
+                actual,
+                status,
+            } => {
                 self.expect_local(file, LocalType::File)?;
                 self.expect_local(owner, LocalType::Owner)?;
                 self.expect_operand(requested, LocalType::U64)?;
@@ -370,7 +376,13 @@ impl BufferFunction {
                 }
                 Ok(())
             }
-            Exit::TryOpenReadonly { path, file, error, ok_block, err_block } => {
+            Exit::TryOpenReadonly {
+                path,
+                file,
+                error,
+                ok_block,
+                err_block,
+            } => {
                 self.expect_local(path, LocalType::Owner)?;
                 self.expect_local(file, LocalType::File)?;
                 self.expect_local(error, LocalType::U8)?;
@@ -398,8 +410,16 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
-        Exit::TryIntoText { ok_block, err_block, .. }
-        | Exit::TryOpenReadonly { ok_block, err_block, .. } => [Some(ok_block), Some(err_block)],
+        Exit::TryIntoText {
+            ok_block,
+            err_block,
+            ..
+        }
+        | Exit::TryOpenReadonly {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -524,7 +544,13 @@ impl Flow<'_> {
                 self.access(path, Access::Shared)?;
                 self.scalars.insert(dest);
             }
-            Op::FileReadInto { file, owner, requested, actual, status } => {
+            Op::FileReadInto {
+                file,
+                owner,
+                requested,
+                actual,
+                status,
+            } => {
                 if !self.files.contains(&file) {
                     return Err(Issue::FileNotLive);
                 }
@@ -587,17 +613,28 @@ pub fn check_file(function: &BufferFunction) -> CheckResult<()> {
 
 fn writes_scalar(op: &Op, id: LocalId) -> bool {
     match *op {
-        Op::Assign { dest, .. } | Op::Eq { dest, .. } | Op::Len { dest, .. }
-        | Op::At { dest, .. } | Op::Utf8Valid { dest, .. } | Op::PathValid { dest, .. } => dest == id,
-        Op::ReserveTo { success, .. } | Op::Push { success, .. } | Op::AppendOwner { success, .. }
-        | Op::WriteStdoutByte { success, .. } | Op::FileClose { success, .. } => success == id,
+        Op::Assign { dest, .. }
+        | Op::Eq { dest, .. }
+        | Op::Len { dest, .. }
+        | Op::At { dest, .. }
+        | Op::Utf8Valid { dest, .. }
+        | Op::PathValid { dest, .. } => dest == id,
+        Op::ReserveTo { success, .. }
+        | Op::Push { success, .. }
+        | Op::AppendOwner { success, .. }
+        | Op::WriteStdoutByte { success, .. }
+        | Op::FileClose { success, .. } => success == id,
         Op::ReadStdinByte { byte, status } => byte == id || status == id,
         Op::FileReadInto { actual, status, .. } => actual == id || status == id,
         Op::Empty { .. } | Op::IntoText { .. } | Op::IntoBytes { .. } | Op::Drop { .. } => false,
     }
 }
 
-fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile: bool) -> CheckResult<()> {
+fn check_with_limit(
+    function: &BufferFunction,
+    owner_limit: usize,
+    file_profile: bool,
+) -> CheckResult<()> {
     let n = function.blocks.len();
     let setup = |issue| diag(Location::Setup, issue);
     let tracked: BTreeSet<_> = function
@@ -609,12 +646,19 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile:
     if tracked.len() > owner_limit {
         return Err(setup(Issue::OwnerCount));
     }
-    let files: BTreeSet<_> = function.locals.iter().enumerate()
-        .filter_map(|(id, ty)| (*ty == LocalType::File).then_some(id)).collect();
+    let files: BTreeSet<_> = function
+        .locals
+        .iter()
+        .enumerate()
+        .filter_map(|(id, ty)| (*ty == LocalType::File).then_some(id))
+        .collect();
     if (!file_profile && !files.is_empty()) || (file_profile && files.len() != MAX_FILES) {
         return Err(setup(Issue::FileCount));
     }
-    if matches!(function.return_type, Some(LocalType::Owner | LocalType::File)) {
+    if matches!(
+        function.return_type,
+        Some(LocalType::Owner | LocalType::File)
+    ) {
         return Err(setup(Issue::InvalidReturn));
     }
     if function.entry >= n {
@@ -623,7 +667,11 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile:
 
     let mut params = BTreeSet::new();
     for &id in &function.params {
-        if id >= function.locals.len() || tracked.contains(&id) || files.contains(&id) || !params.insert(id) {
+        if id >= function.locals.len()
+            || tracked.contains(&id)
+            || files.contains(&id)
+            || !params.insert(id)
+        {
             return Err(setup(Issue::InvalidParameter));
         }
     }
@@ -637,13 +685,20 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile:
     let mut error_payload = None;
     for (block, b) in function.blocks.iter().enumerate() {
         for (index, op) in b.ops.iter().enumerate() {
-            if matches!(op, Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. }) && !file_profile {
+            if matches!(
+                op,
+                Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. }
+            ) && !file_profile
+            {
                 return Err(diag(Location::Event { block, index }, Issue::FileProfile));
             }
             if matches!(op, Op::FileReadInto { .. }) {
                 file_reads += 1;
                 if file_reads > 1 {
-                    return Err(diag(Location::Event { block, index }, Issue::FileOperationCount));
+                    return Err(diag(
+                        Location::Event { block, index },
+                        Issue::FileOperationCount,
+                    ));
                 }
             }
             if matches!(op, Op::ReadStdinByte { .. }) {
@@ -692,7 +747,10 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile:
         for (block, b) in function.blocks.iter().enumerate() {
             for (index, op) in b.ops.iter().enumerate() {
                 if writes_scalar(op, error) {
-                    return Err(diag(Location::Event { block, index }, Issue::FileErrorPayloadWrite));
+                    return Err(diag(
+                        Location::Event { block, index },
+                        Issue::FileErrorPayloadWrite,
+                    ));
                 }
             }
         }
@@ -789,8 +847,12 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile:
                     .require_kind(owner, OwnerKind::Bytes)
                     .map_err(|e| diag(at, e))?;
             }
-            Exit::TryOpenReadonly { path, file, error, .. } => {
-                state.access(path, Access::Shared).map_err(|e| diag(at, e))?;
+            Exit::TryOpenReadonly {
+                path, file, error, ..
+            } => {
+                state
+                    .access(path, Access::Shared)
+                    .map_err(|e| diag(at, e))?;
                 if state.files.contains(&file) {
                     return Err(diag(at, Issue::FileAlreadyLive));
                 }
@@ -812,7 +874,13 @@ fn check_with_limit(function: &BufferFunction, owner_limit: usize, file_profile:
             {
                 edge.kinds.insert(owner, OwnerKind::Text);
             }
-            if let Exit::TryOpenReadonly { file, error, ok_block, .. } = b.exit {
+            if let Exit::TryOpenReadonly {
+                file,
+                error,
+                ok_block,
+                ..
+            } = b.exit
+            {
                 if to == ok_block {
                     edge.files.insert(file);
                 } else {

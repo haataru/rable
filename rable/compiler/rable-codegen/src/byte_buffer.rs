@@ -18,8 +18,16 @@ fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
-        Exit::TryIntoText { ok_block, err_block, .. }
-        | Exit::TryOpenReadonly { ok_block, err_block, .. } => [Some(ok_block), Some(err_block)],
+        Exit::TryIntoText {
+            ok_block,
+            err_block,
+            ..
+        }
+        | Exit::TryOpenReadonly {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     };
     targets.into_iter().flatten()
@@ -122,7 +130,9 @@ fn imports(f: &BufferFunction, order: &[usize]) -> Result<BTreeSet<usize>, Strin
                 Op::ReadStdinByte { .. } => &[READ_STDIN],
                 Op::WriteStdoutByte { .. } => &[WRITE_STDOUT],
                 Op::Empty { .. } | Op::Assign { .. } | Op::Eq { .. } => &[],
-                Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => return Err("File operation outside admitted byte-buffer profile".into()),
+                Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => {
+                    return Err("File operation outside admitted byte-buffer profile".into());
+                }
             });
         }
     }
@@ -438,7 +448,9 @@ impl Lower<'_, '_> {
                 self.require(valid);
                 self.put(dest, result);
             }
-            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => return Err("File operation outside admitted byte-buffer profile".into()),
+            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => {
+                return Err("File operation outside admitted byte-buffer profile".into());
+            }
             Op::Drop { owner } => {
                 let token = self.get(owner);
                 let empty = self.eq(token, 0);
@@ -557,7 +569,9 @@ fn object(f: &BufferFunction) -> Result<(Vec<u8>, RuntimeNeeds), String> {
                     .ins()
                     .brif(result, blocks[&ok_block], &[], blocks[&err_block], &[]);
             }
-            Exit::TryOpenReadonly { .. } => return Err("File open outside admitted byte-buffer profile".into()),
+            Exit::TryOpenReadonly { .. } => {
+                return Err("File open outside admitted byte-buffer profile".into());
+            }
             Exit::Return(value) => {
                 let value = match value {
                     Some(v) => lower.value(v),

@@ -215,8 +215,16 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(then_block), Some(else_block)],
-        Exit::TryIntoText { ok_block, err_block, .. }
-        | Exit::TryOpenReadonly { ok_block, err_block, .. } => [Some(ok_block), Some(err_block)],
+        Exit::TryIntoText {
+            ok_block,
+            err_block,
+            ..
+        }
+        | Exit::TryOpenReadonly {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) => [None, None],
     }
 }
@@ -620,7 +628,9 @@ impl Path {
                 let x = b.bytes[i as usize];
                 self.write(dest, Operand::U8(x))?;
             }
-            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => return Err(self.invalid()),
+            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => {
+                return Err(self.invalid());
+            }
             Op::Drop { owner } => {
                 self.buffer(owner)?;
                 self.buffers.remove(&owner);
