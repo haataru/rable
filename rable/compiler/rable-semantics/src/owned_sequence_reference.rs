@@ -1,0 +1,697 @@
+//! Independent pure data execution of a checked generic initialized
+//! sequence graph. The mathematical Vec<Value> lists below are observations
+//! of complete values, not a storage implementation or allocator.
+//! No external operation or proof admission follows from execution.
+use crate::resource_reference::ReserveResponse;
+use rable_mir::owned_sequence as ir;
+use rable_mir::{LocalId, Ty};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Identity(u64);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedValue {
+    pub shape: ir::ShapeId,
+    pub value: ir::Value,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Snapshot {
+    pub id: Identity,
+    pub local: LocalId,
+    pub shape: ir::ShapeId,
+    pub capacity: u64,
+    pub initialized: Vec<ir::Value>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Event {
+    Copy {
+        dest: LocalId,
+        value: TypedValue,
+    },
+    Empty {
+        owner: LocalId,
+    },
+    Reserve {
+        owner: LocalId,
+        target: u64,
+        response: Option<ReserveResponse>,
+        success: bool,
+    },
+    Push {
+        owner: LocalId,
+        value: TypedValue,
+        success: bool,
+    },
+    At {
+        owner: LocalId,
+        index: u64,
+        dest: LocalId,
+        value: TypedValue,
+    },
+    Len {
+        owner: LocalId,
+        dest: LocalId,
+        length: u64,
+    },
+    Move {
+        source: LocalId,
+        dest: LocalId,
+        id: Identity,
+    },
+    Drop {
+        retired: Snapshot,
+    },
+    Return(Option<TypedValue>),
+}
+
+/// Full mathematical owner frame after each observed operation. Including
+/// all live owners catches changes to peers rather than comparing just
+/// scalar results or the selected owner's length.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Step {
+    pub block: usize,
+    pub op: Option<usize>,
+    pub event: Event,
+    pub live: Vec<Snapshot>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fault {
+    WrongRole,
+    WrongType,
+    Uninitialized,
+    Occupied,
+    IndexOutsidePrefix,
+    Cleanup,
+    Invariant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Incomplete {
+    Fuel,
+    MissingReserveResponse,
+    OutsideProfile,
+    IdentityBudget,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Completion {
+    Returned(Option<ir::Value>),
+    Fault(Fault),
+    Incomplete(Incomplete),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Rejected {
+    Structural(ir::Diagnostic),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Report {
+    pub completion: Completion,
+    pub steps: Vec<Step>,
+    pub live: Vec<Snapshot>,
+    pub reserves_consumed: usize,
+    pub peak_owners: usize,
+    pub peak_cells: u64,
+    pub fuel_used: u64,
+    pub executed_work: usize,
+}
+
+type Progress<T> = Result<T, Completion>;
+
+fn fault<T>(reason: Fault) -> Progress<T> {
+    Err(Completion::Fault(reason))
+}
+
+fn incomplete<T>(reason: Incomplete) -> Progress<T> {
+    Err(Completion::Incomplete(reason))
+}
+
+struct Owner {
+    id: Identity,
+    shape: ir::ShapeId,
+    capacity: u64,
+    initialized: Vec<ir::Value>,
+}
+
+enum Slot {
+    Vacant,
+    Value(ir::Value),
+    Owner(Owner),
+}
+
+struct Model<'a> {
+    program: &'a ir::SequenceProgram,
+    shapes: Vec<ir::ElementShape>,
+    locals: Vec<Slot>,
+    next_id: u64,
+    responses: &'a [ReserveResponse],
+    cursor: usize,
+    fuel: u64,
+    initial_fuel: u64,
+    steps: Vec<Step>,
+    peak_owners: usize,
+    peak_cells: u64,
+    owner_bound: usize,
+    cell_bound: usize,
+    work_bound: usize,
+    work: usize,
+}
+
+/// Count actual expanded value nodes, not just scalar leaves. Even an
+/// aggregate with no leaves must pay for its shape and snapshot traversal.
+fn nodes(v: &ir::Value) -> Progress<u64> {
+    let mut pending = vec![v];
+    let mut count = 0usize;
+    while let Some(value) = pending.pop() {
+        count += 1;
+        if count > ir::MAX_VALUE_NODES {
+            return incomplete(Incomplete::OutsideProfile);
+        }
+        match value {
+            ir::Value::Record { fields, .. } | ir::Value::Array(fields) => pending.extend(fields),
+            ir::Value::I8(_)
+            | ir::Value::I16(_)
+            | ir::Value::I32(_)
+            | ir::Value::I64(_)
+            | ir::Value::U8(_)
+            | ir::Value::U16(_)
+            | ir::Value::U32(_)
+            | ir::Value::U64(_)
+            | ir::Value::Bool(_) => {}
+        }
+    }
+    Ok(count as u64)
+}
+
+fn snapshot(local: LocalId, owner: &Owner) -> Snapshot {
+    Snapshot {
+        id: owner.id,
+        local,
+        shape: owner.shape,
+        capacity: owner.capacity,
+        initialized: owner.initialized.clone(),
+    }
+}
+
+fn scalar_u64(v: &TypedValue) -> Progress<u64> {
+    match v.value {
+        ir::Value::U64(n) => Ok(n),
+        _ => fault(Fault::WrongType),
+    }
+}
+
+fn scalar_bool(v: &TypedValue) -> Progress<bool> {
+    match v.value {
+        ir::Value::Bool(b) => Ok(b),
+        _ => fault(Fault::WrongType),
+    }
+}
+
+impl Model<'_> {
+    fn charge(&mut self, amount: u64) -> Progress<()> {
+        self.fuel = self
+            .fuel
+            .checked_sub(amount)
+            .ok_or(Completion::Incomplete(Incomplete::Fuel))?;
+        Ok(())
+    }
+
+    fn work(&mut self) -> Progress<()> {
+        self.charge(1)?;
+        self.work += 1;
+        if self.work > self.work_bound {
+            return fault(Fault::Invariant);
+        }
+        Ok(())
+    }
+
+    fn local_decl(&self, local: LocalId) -> Progress<&ir::LocalDecl> {
+        self.program
+            .locals
+            .get(local)
+            .ok_or(Completion::Fault(Fault::WrongRole))
+    }
+
+    fn local_kind(&self, local: LocalId) -> Progress<ir::LocalKind> {
+        Ok(self.local_decl(local)?.kind)
+    }
+
+    fn slot(&self, local: LocalId) -> Progress<&Slot> {
+        self.locals
+            .get(local)
+            .ok_or(Completion::Fault(Fault::WrongRole))
+    }
+
+    fn owner_shape(&self, local: LocalId) -> Progress<ir::ShapeId> {
+        match self.local_kind(local)? {
+            ir::LocalKind::Owner(shape) => Ok(shape),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
+    fn value_shape(&self, local: LocalId) -> Progress<ir::ShapeId> {
+        match self.local_kind(local)? {
+            ir::LocalKind::Value(shape) => Ok(shape),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
+    fn owner(&self, local: LocalId) -> Progress<&Owner> {
+        match self.slot(local)? {
+            Slot::Owner(owner) if owner.shape == self.owner_shape(local)? => Ok(owner),
+            Slot::Vacant => fault(Fault::Uninitialized),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
+    fn owner_mut(&mut self, local: LocalId) -> Progress<&mut Owner> {
+        let shape = self.owner_shape(local)?;
+        match self.locals.get_mut(local) {
+            Some(Slot::Owner(owner)) if owner.shape == shape => Ok(owner),
+            Some(Slot::Vacant) => fault(Fault::Uninitialized),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
+    fn vacant(&self, local: LocalId) -> Progress<()> {
+        if matches!(self.slot(local)?, Slot::Vacant) {
+            Ok(())
+        } else {
+            fault(Fault::Occupied)
+        }
+    }
+
+    fn ty(&self, shape: ir::ShapeId) -> Progress<&Ty> {
+        self.program
+            .shapes
+            .get(shape)
+            .ok_or(Completion::Fault(Fault::WrongType))
+    }
+
+    fn shape(&self, shape: ir::ShapeId) -> Progress<&ir::ElementShape> {
+        self.shapes
+            .get(shape)
+            .ok_or(Completion::Fault(Fault::WrongType))
+    }
+
+    fn check_value(&self, shape: ir::ShapeId, value: &ir::Value) -> Progress<()> {
+        ir::validate_value(self.ty(shape)?, value).map_err(|_| Completion::Fault(Fault::WrongType))
+    }
+
+    fn borrow_operand<'a>(
+        &'a self,
+        operand: &'a ir::Operand,
+    ) -> Progress<(ir::ShapeId, &'a ir::Value)> {
+        match operand {
+            ir::Operand::Local(local) => {
+                let shape = self.value_shape(*local)?;
+                match self.slot(*local)? {
+                    Slot::Value(v) => Ok((shape, v)),
+                    Slot::Vacant => fault(Fault::Uninitialized),
+                    _ => fault(Fault::WrongRole),
+                }
+            }
+            ir::Operand::Literal { shape, value } => Ok((*shape, value)),
+        }
+    }
+
+    fn operand(&mut self, operand: &ir::Operand) -> Progress<TypedValue> {
+        let (shape, value) = self.borrow_operand(operand)?;
+        let cost = nodes(value)?;
+        self.charge(cost)?;
+        let (_, value) = self.borrow_operand(operand)?;
+        self.check_value(shape, value)?;
+        Ok(TypedValue {
+            shape,
+            value: value.clone(),
+        })
+    }
+
+    fn assign(&mut self, local: LocalId, typed: &TypedValue) -> Progress<()> {
+        // Shape identity is checked even for a zero-length array or empty
+        // record with no distinguishing scalar contents.
+        if self.value_shape(local)? != typed.shape {
+            return fault(Fault::WrongType);
+        }
+        if !self.local_decl(local)?.mutable && !matches!(self.slot(local)?, Slot::Vacant) {
+            return fault(Fault::Occupied);
+        }
+        self.charge(nodes(&typed.value)?)?;
+        self.check_value(typed.shape, &typed.value)?;
+        self.locals[local] = Slot::Value(typed.value.clone());
+        Ok(())
+    }
+
+    fn scalar(&mut self, local: LocalId, value: ir::Value) -> Progress<()> {
+        self.assign(
+            local,
+            &TypedValue {
+                shape: self.value_shape(local)?,
+                value,
+            },
+        )
+    }
+
+    fn state_cost(&self) -> Progress<u64> {
+        let mut cost = 1u64;
+        for slot in &self.locals {
+            if let Slot::Owner(owner) = slot {
+                cost += 1;
+                for v in &owner.initialized {
+                    cost = cost
+                        .checked_add(nodes(v)?)
+                        .ok_or(Completion::Incomplete(Incomplete::Fuel))?;
+                }
+            }
+        }
+        Ok(cost)
+    }
+
+    fn live(&self) -> Vec<Snapshot> {
+        self.locals
+            .iter()
+            .enumerate()
+            .filter_map(|(local, slot)| match slot {
+                Slot::Owner(owner) => Some(snapshot(local, owner)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn check_state(&mut self) -> Progress<()> {
+        let mut owners = 0usize;
+        let mut cells = 0u64;
+        // The entire initialized frame is checked independently of the
+        // selected primitive. Spare capacity is only a number.
+        let mut ids = Vec::new();
+        for (local, slot) in self.locals.iter().enumerate() {
+            if let Slot::Owner(owner) = slot {
+                let shape = self.shape(owner.shape)?;
+                if self.owner_shape(local)? != owner.shape
+                    || owner.initialized.len() as u64 > owner.capacity
+                    || owner.capacity > shape.cap
+                    || ids.contains(&owner.id)
+                    || owner.id.0 >= self.next_id
+                {
+                    return fault(Fault::Invariant);
+                }
+                ids.push(owner.id);
+                owners += 1;
+                cells = cells
+                    .checked_add(owner.capacity * shape.cost as u64)
+                    .ok_or(Completion::Fault(Fault::Invariant))?;
+            }
+        }
+        if owners > self.owner_bound
+            || cells > self.cell_bound as u64
+            || owners > ir::MAX_LIVE_OWNERS
+            || cells > ir::MAX_LIVE_CELLS as u64
+        {
+            return fault(Fault::Invariant);
+        }
+        self.peak_owners = self.peak_owners.max(owners);
+        self.peak_cells = self.peak_cells.max(cells);
+        Ok(())
+    }
+
+    fn observe(&mut self, block: usize, op: Option<usize>, event: Event) -> Progress<()> {
+        self.check_state()?;
+        let cost = self.state_cost()?;
+        self.charge(cost)?;
+        self.steps.push(Step {
+            block,
+            op,
+            event,
+            live: self.live(),
+        });
+        Ok(())
+    }
+
+    fn transition(&mut self, op: &ir::Op) -> Progress<Event> {
+        use ir::Op as O;
+        match op {
+            O::Copy { dest, value } => {
+                let v = self.operand(value)?;
+                self.assign(*dest, &v)?;
+                Ok(Event::Copy {
+                    dest: *dest,
+                    value: v,
+                })
+            }
+            O::Empty { owner } => {
+                let shape = self.owner_shape(*owner)?;
+                self.vacant(*owner)?;
+                if self
+                    .locals
+                    .iter()
+                    .filter(|s| matches!(s, Slot::Owner(_)))
+                    .count()
+                    >= ir::MAX_LIVE_OWNERS
+                {
+                    return incomplete(Incomplete::OutsideProfile);
+                }
+                let id = Identity(self.next_id);
+                self.next_id = self
+                    .next_id
+                    .checked_add(1)
+                    .ok_or(Completion::Incomplete(Incomplete::IdentityBudget))?;
+                self.locals[*owner] = Slot::Owner(Owner {
+                    id,
+                    shape,
+                    capacity: 0,
+                    initialized: vec![],
+                });
+                Ok(Event::Empty { owner: *owner })
+            }
+            O::ReserveTo {
+                owner,
+                target,
+                success,
+            } => {
+                if !self.local_decl(*owner)?.mutable {
+                    return fault(Fault::WrongRole);
+                }
+                let typed = self.operand(target)?;
+                let target = scalar_u64(&typed)?;
+                let shape = self.owner(*owner)?.shape;
+                if target > self.shape(shape)?.cap {
+                    return incomplete(Incomplete::OutsideProfile);
+                }
+                let current = self.owner(*owner)?.capacity;
+                // No-op growth does not consume any supplied response.
+                let response = if target > current {
+                    let response = self
+                        .responses
+                        .get(self.cursor)
+                        .copied()
+                        .ok_or(Completion::Incomplete(Incomplete::MissingReserveResponse))?;
+                    self.cursor += 1;
+                    Some(response)
+                } else {
+                    None
+                };
+                let accepted = response != Some(ReserveResponse::Denied);
+                if response == Some(ReserveResponse::Available) {
+                    self.owner_mut(*owner)?.capacity = target;
+                }
+                self.scalar(*success, ir::Value::Bool(accepted))?;
+                Ok(Event::Reserve {
+                    owner: *owner,
+                    target,
+                    response,
+                    success: accepted,
+                })
+            }
+            O::Push {
+                owner,
+                value,
+                success,
+            } => {
+                if !self.local_decl(*owner)?.mutable {
+                    return fault(Fault::WrongRole);
+                }
+                let typed = self.operand(value)?;
+                let resource = self.owner(*owner)?;
+                if resource.shape != typed.shape {
+                    return fault(Fault::WrongType);
+                }
+                let accepted = resource.initialized.len() < resource.capacity as usize;
+                if accepted {
+                    self.charge(nodes(&typed.value)?)?;
+                    self.owner_mut(*owner)?
+                        .initialized
+                        .push(typed.value.clone());
+                }
+                self.scalar(*success, ir::Value::Bool(accepted))?;
+                Ok(Event::Push {
+                    owner: *owner,
+                    value: typed,
+                    success: accepted,
+                })
+            }
+            O::At { owner, index, dest } => {
+                let index = scalar_u64(&self.operand(index)?)?;
+                let resource = self.owner(*owner)?;
+                let shape = resource.shape;
+                let index_usize = usize::try_from(index)
+                    .map_err(|_| Completion::Fault(Fault::IndexOutsidePrefix))?;
+                let v = resource
+                    .initialized
+                    .get(index_usize)
+                    .ok_or(Completion::Fault(Fault::IndexOutsidePrefix))?;
+                let cost = nodes(v)?;
+                self.charge(cost)?;
+                let typed = TypedValue {
+                    shape,
+                    value: self.owner(*owner)?.initialized[index_usize].clone(),
+                };
+                self.assign(*dest, &typed)?;
+                Ok(Event::At {
+                    owner: *owner,
+                    index,
+                    dest: *dest,
+                    value: typed,
+                })
+            }
+            O::Len { owner, dest } => {
+                let length = self.owner(*owner)?.initialized.len() as u64;
+                self.scalar(*dest, ir::Value::U64(length))?;
+                Ok(Event::Len {
+                    owner: *owner,
+                    dest: *dest,
+                    length,
+                })
+            }
+            O::Move { source, dest } => {
+                self.vacant(*dest)?;
+                let resource = self.owner(*source)?;
+                if resource.shape != self.owner_shape(*dest)? {
+                    return fault(Fault::WrongType);
+                }
+                let id = resource.id;
+                self.locals[*dest] = std::mem::replace(&mut self.locals[*source], Slot::Vacant);
+                Ok(Event::Move {
+                    source: *source,
+                    dest: *dest,
+                    id,
+                })
+            }
+            O::Drop { owner } => {
+                let resource = self.owner(*owner)?;
+                let cost = resource.initialized.iter().try_fold(1u64, |sum, v| {
+                    sum.checked_add(nodes(v)?)
+                        .ok_or(Completion::Incomplete(Incomplete::Fuel))
+                })?;
+                self.charge(cost)?;
+                let retired = snapshot(*owner, self.owner(*owner)?);
+                self.locals[*owner] = Slot::Vacant;
+                Ok(Event::Drop { retired })
+            }
+        }
+    }
+
+    fn execute(&mut self) -> Progress<Option<ir::Value>> {
+        let program = self.program;
+        let mut block = program.entry;
+        loop {
+            self.work()?;
+            let current = program
+                .blocks
+                .get(block)
+                .ok_or(Completion::Fault(Fault::WrongRole))?;
+            for (index, op) in current.ops.iter().enumerate() {
+                self.work()?;
+                let event = self.transition(op)?;
+                self.observe(block, Some(index), event)?;
+            }
+            match &current.exit {
+                ir::Exit::Goto(next) => block = *next,
+                ir::Exit::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    block = if scalar_bool(&self.operand(condition)?)? {
+                        *then_block
+                    } else {
+                        *else_block
+                    }
+                }
+                ir::Exit::Return(value) => {
+                    let typed = value
+                        .as_ref()
+                        .map(|operand| self.operand(operand))
+                        .transpose()?;
+                    if typed.as_ref().map(|v| v.shape) != program.result {
+                        return fault(Fault::WrongType);
+                    }
+                    if self
+                        .locals
+                        .iter()
+                        .any(|slot| matches!(slot, Slot::Owner(_)))
+                    {
+                        return fault(Fault::Cleanup);
+                    }
+                    let result = if let Some(v) = &typed {
+                        self.charge(nodes(&v.value)?)?;
+                        Some(v.value.clone())
+                    } else {
+                        None
+                    };
+                    self.observe(block, None, Event::Return(typed))?;
+                    return Ok(result);
+                }
+            }
+        }
+    }
+}
+
+/// Run the actual closed typed graph for one finite abstract schedule.
+/// Returned observations are not proof tokens. Reject invalid structural
+/// graphs before any transition; dynamic typed/initialized errors and
+/// missing responses are separate from ordinary returned outcomes.
+pub fn run(
+    program: &ir::SequenceProgram,
+    responses: &[ReserveResponse],
+    fuel: u64,
+) -> Result<Report, Rejected> {
+    let checked = ir::check(program).map_err(Rejected::Structural)?;
+    let fuel = fuel.min(ir::MAX_WORK as u64);
+    let mut model = Model {
+        program,
+        shapes: checked.shapes,
+        locals: std::iter::repeat_with(|| Slot::Vacant)
+            .take(program.locals.len())
+            .collect(),
+        next_id: 0,
+        responses,
+        cursor: 0,
+        fuel,
+        initial_fuel: fuel,
+        steps: vec![],
+        peak_owners: 0,
+        peak_cells: 0,
+        owner_bound: checked.peak_owners,
+        cell_bound: checked.peak_cells,
+        work_bound: checked.work,
+        work: 0,
+    };
+    let completion = match model.execute() {
+        Ok(value) => Completion::Returned(value),
+        Err(stop) => stop,
+    };
+    Ok(Report {
+        completion,
+        live: model.live(),
+        steps: model.steps,
+        reserves_consumed: model.cursor,
+        peak_owners: model.peak_owners,
+        peak_cells: model.peak_cells,
+        fuel_used: model.initial_fuel - model.fuel,
+        executed_work: model.work,
+    })
+}

@@ -8,6 +8,7 @@ pub mod file_validator_reference;
 mod machine;
 pub mod memory_model;
 mod observation;
+pub mod owned_sequence_reference;
 pub mod resource_descriptors;
 pub mod resource_plan_reference;
 pub mod resource_reference;
