@@ -416,6 +416,24 @@ impl Cpu<'_> {
             M::Nop => {}
             // No indirect branches or CET state in this profile.
             M::Endbr64 if self.memory.is_some() => {}
+            M::Mov
+                if self.memory.is_some()
+                    && i.op0_kind() == K::Register
+                    && i.op1_kind() == K::Register =>
+            {
+                // Copy bit knowledge, not an invented concrete value. This
+                // occurs when Cranelift copies a register after SETcc and
+                // subsequently observes only its known low byte.
+                let (src, sw) = gpr(i.op1_register())?;
+                let (dst, dw) = gpr(i.op0_register())?;
+                if sw != dw {
+                    return err("mismatched register move width");
+                }
+                let m = mask(dw)?;
+                let v = self.r[src];
+                self.setreg(i.op0_register(), v.value & v.known & m)?;
+                self.r[dst].known = (self.r[dst].known & !m) | (v.known & m);
+            }
             M::Mov | M::Movzx | M::Movsx | M::Movsxd => {
                 let mut v = self.read(i, 1)?;
                 if matches!(m, M::Movsx | M::Movsxd) {
@@ -436,7 +454,23 @@ impl Cpu<'_> {
                 self.write(i, 0, v)?;
             }
             M::Call => {
-                let dest = Self::target(i)?;
+                let dest = if self.memory.is_some()
+                    && i.op0_kind() == K::Register
+                    && i.op0_register().size() == 8
+                {
+                    // Generated static runtime imports use a known absolute
+                    // executable address in a register. Decode the mapped
+                    // target before changing the stack; no host call occurs.
+                    let target = self.reg(i.op0_register())?;
+                    self.image.instr(target)?;
+                    Self::stack_range(
+                        self.reg(R::RSP)?.checked_sub(8).ok_or("stack overflow")?,
+                        8,
+                    )?;
+                    target
+                } else {
+                    Self::target(i)?
+                };
                 self.push(self.ip)?;
                 self.ip = dest;
             }
