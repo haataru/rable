@@ -1,9 +1,9 @@
 //! Exhaustive bounded concrete exploration of the staged byte-buffer CFG.
 //! No source lowering, VC generation, proof admission or machine execution.
 pub use crate::byte_vec::Value;
-use crate::byte_vec::{self, ByteVec, ReleaseOutcome, ReserveOutcome, VecOp};
+use crate::byte_vec::{self, ByteFrame, ReleaseOutcome, ReserveOutcome, VecOp};
 use crate::memory_model::Place;
-use rable_mir::byte_buffer::{self, BufferFunction, Diagnostic, Exit, Op, Operand};
+use rable_mir::byte_buffer::{self, BufferFunction, Diagnostic, Exit, LocalType, Op, Operand};
 use rable_mir::ownership::cfg::Location;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +11,7 @@ pub enum Rejected {
     Structural(Diagnostic),
     OpenFunction,
     Cyclic,
+    MemoryProfile(byte_vec::Stop),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,21 +145,27 @@ fn acyclic(f: &BufferFunction) -> bool {
     removed == f.blocks.len()
 }
 
-// The structural layer allows only one declared owner; this logical slot is
-// independent of its numeric scalar-local index.
-const OWNER: Place = Place(0);
-
+// Owner locals are mapped to distinct dense logical places in State. No
+// integer local value itself can identify or grant access to an allocation.
 #[derive(Clone)]
 struct State {
     block: usize,
     index: usize,
     locals: Vec<Option<Value>>,
-    buffer: ByteVec,
+    owners: Vec<usize>,
+    buffer: ByteFrame,
     read: Option<ReadOutcome>,
     write: Option<WriteObservation>,
 }
 
 impl State {
+    fn owner_place(&self, local: usize) -> Result<Place, Stop> {
+        self.owners
+            .iter()
+            .position(|&id| id == local)
+            .map(|p| Place(p as u32))
+            .ok_or(Stop::Fault(Fault::Memory(byte_vec::Fault::WrongPlace)))
+    }
     fn read_arm(&mut self, byte: usize, status: usize, choice: ReadOutcome) -> Result<(), Stop> {
         // Static checking requires a previously initialized distinct U8 slot;
         // independently check concrete initializedness/type before overwriting.
@@ -238,31 +245,44 @@ impl State {
             Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } => {
                 return Err(Stop::Fault(Fault::ScalarType));
             }
-            Op::Empty { .. } => {
-                self.buffer.step(VecOp::Empty(OWNER))?;
+            Op::Empty { owner } => {
+                let p = self.owner_place(owner)?;
+                self.buffer.step(VecOp::Empty(p))?;
                 return Ok(());
             }
             Op::ReserveTo {
-                capacity, success, ..
+                owner,
+                capacity,
+                success,
             } => {
+                let p = self.owner_place(owner)?;
                 let cap = self.u64(capacity)?;
                 (
                     success,
-                    self.buffer.step(VecOp::ReserveTo(OWNER, cap, reserve))?,
+                    self.buffer.step(VecOp::ReserveTo(p, cap, reserve))?,
                 )
             }
-            Op::Push { byte, success, .. } => {
+            Op::Push {
+                owner,
+                byte,
+                success,
+            } => {
+                let p = self.owner_place(owner)?;
                 let byte = self.u8(byte)?;
-                (success, self.buffer.step(VecOp::Push(OWNER, byte))?)
+                (success, self.buffer.step(VecOp::Push(p, byte))?)
             }
-            Op::Len { dest, .. } => (dest, self.buffer.step(VecOp::Len(OWNER))?),
-            Op::At { index, dest, .. } => {
+            Op::Len { owner, dest } => {
+                let p = self.owner_place(owner)?;
+                (dest, self.buffer.step(VecOp::Len(p))?)
+            }
+            Op::At { owner, index, dest } => {
+                let p = self.owner_place(owner)?;
                 let i = self.u64(index)?;
-                (dest, self.buffer.step(VecOp::At(OWNER, i))?)
+                (dest, self.buffer.step(VecOp::At(p, i))?)
             }
-            Op::Drop { .. } => {
-                self.buffer
-                    .step(VecOp::Drop(OWNER, ReleaseOutcome::Released))?;
+            Op::Drop { owner } => {
+                let p = self.owner_place(owner)?;
+                self.buffer.step(VecOp::Drop(p, ReleaseOutcome::Released))?;
                 return Ok(());
             }
         };
@@ -314,6 +334,18 @@ fn record(result: &mut Exploration, state: &State, location: Location, reason: S
 /// No search result is used to authorize native emission.
 pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
     byte_buffer::check(f).map_err(Rejected::Structural)?;
+    explore_checked(f, fuel)
+}
+
+/// Separate staged multi-owner reference entry point. All other profile
+/// restrictions, fuel and ordinary-host response semantics are unchanged.
+/// The established single-owner entry point retains its structural gate.
+pub fn explore_closed_multi(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
+    byte_buffer::check_multi(f).map_err(Rejected::Structural)?;
+    explore_checked(f, fuel)
+}
+
+fn explore_checked(f: &BufferFunction, fuel: usize) -> Result<Exploration, Rejected> {
     if !f.params.is_empty() {
         return Err(Rejected::OpenFunction);
     }
@@ -327,11 +359,25 @@ pub fn explore_closed(f: &BufferFunction, fuel: usize) -> Result<Exploration, Re
         normal_paths: 0,
         visited: 0,
     };
+    let owners: Vec<_> = f
+        .locals
+        .iter()
+        .enumerate()
+        .filter_map(|(id, ty)| (*ty == LocalType::Owner).then_some(id))
+        .collect();
+    if owners.len() > byte_vec::OWNER_LIMIT {
+        return Err(Rejected::MemoryProfile(byte_vec::Stop::Fault(
+            byte_vec::Fault::OwnerLimit,
+        )));
+    }
+    let places: Vec<_> = (0..owners.len()).map(|p| Place(p as u32)).collect();
+    let buffer = ByteFrame::new(&places).map_err(Rejected::MemoryProfile)?;
     let mut pending = vec![Work::Visit(State {
         block: f.entry,
         index: 0,
         locals: vec![None; f.locals.len()],
-        buffer: ByteVec::new(OWNER),
+        owners,
+        buffer,
         read: None,
         write: None,
     })];
