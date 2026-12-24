@@ -301,6 +301,7 @@ pub(super) struct Eval<'a> {
     pub current: &'a [Option<Term>],
     pub old: &'a [Option<Term>],
     pub result: Option<&'a Term>,
+    pub finite_slice_quantifiers: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -310,7 +311,10 @@ pub(super) enum Mode {
 impl Eval<'_> {
     pub fn value(&self, expr: &Expr, mode: Mode) -> Res<(Term, Vec<String>)> {
         let mut guards = vec![];
-        let value = self.visit(expr, mode, &mut guards, &mut vec![], 0)?;
+        // A shared visit budget bounds exact expansion as well as ordinary
+        // recursive expression translation. Exhaustion is inconclusive.
+        let budget = std::cell::Cell::new(200_000usize);
+        let value = self.visit(expr, mode, &mut guards, &mut vec![], 0, &budget)?;
         Ok((value, guards))
     }
     fn visit(
@@ -320,11 +324,19 @@ impl Eval<'_> {
         g: &mut Vec<String>,
         bindings: &mut Vec<(usize, Term)>,
         depth: usize,
+        budget: &std::cell::Cell<usize>,
     ) -> Res<Term> {
+        budget.set(
+            budget
+                .get()
+                .checked_sub(1)
+                .ok_or("expression translation work limit")?,
+        );
         if depth > 64 {
             return Err("expression nesting limit".into());
         }
-        let mut sub = |e: &Expr, g: &mut Vec<String>| self.visit(e, mode, g, bindings, depth + 1);
+        let mut sub =
+            |e: &Expr, g: &mut Vec<String>| self.visit(e, mode, g, bindings, depth + 1, budget);
         let t = match &e.kind {
             E::Int(i) if integer(&e.ty) => {
                 let (lo, hi) = e.ty.integer_bounds().ok_or("noninteger literal")?;
@@ -637,7 +649,7 @@ impl Eval<'_> {
                 if mode != Mode::Math || !integer(ty) || !integer(&value.ty) {
                     return Err("invalid use of Fits".into());
                 }
-                let v = self.visit(value, Mode::Math, g, bindings, depth + 1)?;
+                let v = self.visit(value, Mode::Math, g, bindings, depth + 1, budget)?;
                 Term::a(Ty::Bool, range(ty, v.atom()?)?)
             }
             E::Unary(op, x) => {
@@ -764,13 +776,83 @@ impl Eval<'_> {
                 if !integer(ty) || lo.ty != *ty || hi.ty != *ty {
                     return Err("quantifier bound type mismatch".into());
                 }
+                // A direct dynamic-slice Len has a precisely bounded
+                // domain by the shared ABI invariant, not merely its u64
+                // annotation. When the lower endpoint is an exact
+                // nonnegative literal, the quantified interval is equal
+                // to a finite guarded disjunction/conjunction. Keep an
+                // explicit extent VC to independently establish the fact
+                // used by this translation before adopting its result.
+                if self.finite_slice_quantifiers
+                    && matches!(&upper.kind,E::Len(view) if matches!(view.ty,Ty::Slice(_)))
+                    && let Ok(lower_value) = lo.atom()?.parse::<u128>()
+                {
+                    let h = hi.atom()?;
+                    g.push(format!("(and (<= 0 {h}) (<= {h} {MAX_SHARED_SLICE_LEN}))"));
+                    let first = lower_value.min(MAX_SHARED_SLICE_LEN as u128) as usize;
+                    let mut truth = Vec::with_capacity(MAX_SHARED_SLICE_LEN - first);
+                    // Build suffix definedness in reverse: if candidate k
+                    // is inactive every later one is inactive, because
+                    // the interval is [literal,hi). If active, prove the
+                    // body's guards, then visit the suffix only while the
+                    // universal body is true / existential body is false.
+                    // This is the same ascending short-circuit semantics
+                    // as the unbounded quantified translation below.
+                    let mut defined = String::from("true");
+                    for k in (first..MAX_SHARED_SLICE_LEN).rev() {
+                        let active = format!("(< {k} {h})");
+                        bindings.push((*local, Term::a(ty.clone(), k.to_string())));
+                        let mut gb = vec![];
+                        let b = self
+                            .visit(body, mode, &mut gb, bindings, depth + 1, budget)?
+                            .checked(&Ty::Bool)?;
+                        bindings.pop();
+                        let b = b.atom()?;
+                        truth.push(if *universal {
+                            format!("(=> {active} {b})")
+                        } else {
+                            format!("(and {active} {b})")
+                        });
+                        if !gb.is_empty() || defined != "true" {
+                            let suffix = if defined == "true" {
+                                String::from("true")
+                            } else {
+                                let continues = if *universal {
+                                    b.to_owned()
+                                } else {
+                                    format!("(not {b})")
+                                };
+                                format!("(=> {continues} {defined})")
+                            };
+                            let body_defined = conjunction(&gb);
+                            defined = format!("(=> {active} (and {body_defined} {suffix}))");
+                            if defined.len() > MAX_TERM {
+                                return Err("finite quantifier definedness size limit".into());
+                            }
+                        }
+                    }
+                    if defined != "true" {
+                        g.push(defined);
+                    }
+                    truth.reverse();
+                    let value = if *universal {
+                        conjunction(&truth)
+                    } else {
+                        match truth.as_slice() {
+                            [] => "false".into(),
+                            [one] => one.clone(),
+                            many => format!("(or {})", many.join(" ")),
+                        }
+                    };
+                    return Term::a(Ty::Bool, value).checked(&e.ty);
+                }
                 let name = format!("q{depth}");
                 let interval =
                     format!("(and (<= {} {name}) (< {name} {}))", lo.atom()?, hi.atom()?);
                 bindings.push((*local, Term::a(ty.clone(), &name)));
                 let mut gb = vec![];
                 let b = self
-                    .visit(body, mode, &mut gb, bindings, depth + 1)?
+                    .visit(body, mode, &mut gb, bindings, depth + 1, budget)?
                     .checked(&Ty::Bool)?;
                 bindings.pop();
                 if !gb.is_empty() {
