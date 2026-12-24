@@ -72,6 +72,12 @@ pub enum Op {
         owner: LocalId,
         dest: LocalId,
     },
+    /// Test UTF-8 validity of exactly the initialized byte prefix (empty is valid).
+    /// A shared access; never modifies length, capacity or bytes.
+    Utf8Valid {
+        owner: LocalId,
+        dest: LocalId,
+    },
     /// Requires a separate proof of index < initialized length.
     At {
         owner: LocalId,
@@ -225,6 +231,10 @@ impl BufferFunction {
                 self.expect_local(owner, LocalType::Owner)?;
                 self.expect_local(dest, LocalType::U64)
             }
+            Op::Utf8Valid { owner, dest } => {
+                self.expect_local(owner, LocalType::Owner)?;
+                self.expect_local(dest, LocalType::Bool)
+            }
             Op::At { owner, index, dest } => {
                 self.expect_local(owner, LocalType::Owner)?;
                 self.expect_operand(index, LocalType::U64)?;
@@ -329,6 +339,10 @@ impl Flow<'_> {
                 self.scalars.insert(success);
             }
             Op::Len { owner, dest } => {
+                self.access(owner, Access::Shared)?;
+                self.scalars.insert(dest);
+            }
+            Op::Utf8Valid { owner, dest } => {
                 self.access(owner, Access::Shared)?;
                 self.scalars.insert(dest);
             }

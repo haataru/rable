@@ -320,6 +320,10 @@ impl Builder {
                     owner: self.owner(owner, Some(false))?,
                     dest: dest.id,
                 },
+                ("vec_utf8_valid", [owner], LocalType::Bool) => Op::Utf8Valid {
+                    owner: self.owner(owner, Some(false))?,
+                    dest: dest.id,
+                },
                 ("vec_at", [owner, index], LocalType::U8) => Op::At {
                     owner: self.owner(owner, Some(false))?,
                     index: self.scalar(index, LocalType::U64)?,
@@ -724,6 +728,7 @@ fn lower(
             | Op::ReserveTo { .. }
             | Op::Push { .. }
             | Op::Len { .. }
+            | Op::Utf8Valid { .. }
             | Op::At { .. }
             | Op::Drop { .. } => alloc = true,
             Op::ReadStdinByte { .. } | Op::WriteStdoutByte { .. } => io = true,

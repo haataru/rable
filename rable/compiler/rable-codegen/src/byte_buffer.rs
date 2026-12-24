@@ -28,6 +28,13 @@ fn order(f: &BufferFunction) -> Result<Vec<usize>, String> {
     {
         return Err("unsupported closed byte-buffer CFG profile".into());
     }
+    if f.blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|op| matches!(op, Op::Utf8Valid { .. }))
+    {
+        return Err("unsupported staged UTF-8 operation".into());
+    }
     // The admission token gates this backend. The old source verifier still
     // uses the separate single-owner check; no CLI routing is changed here.
     byte_buffer::check_multi(f).map_err(|e| format!("invalid byte-buffer CFG: {e:?}"))?;
@@ -94,6 +101,9 @@ fn imports(f: &BufferFunction, order: &[usize]) -> BTreeSet<usize> {
                 Op::ReserveTo { .. } => &[NEW, GROW, CAP][..],
                 Op::Push { .. } => &[PUSH],
                 Op::Len { .. } => &[LEN],
+                Op::Utf8Valid { .. } => {
+                    unreachable!("staged UTF-8 operation rejected before emission")
+                }
                 Op::At { .. } => &[READ],
                 Op::Drop { .. } => &[RELEASE],
                 Op::ReadStdinByte { .. } => &[READ_STDIN],
@@ -318,6 +328,7 @@ impl Lower<'_, '_> {
                     },
                 );
             }
+            Op::Utf8Valid { .. } => unreachable!("staged UTF-8 operation rejected before emission"),
             Op::At { owner, index, dest } => {
                 let token = self.get(owner);
                 let index = self.value(index);

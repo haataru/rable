@@ -17,6 +17,10 @@ const EXTRA_READ_OUTCOMES: usize = 257;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ByteBufferError {
     UnsupportedParameters,
+    UnsupportedOperation {
+        block: BlockId,
+        op: usize,
+    },
     InvalidAllowedReturns,
     Structural(byte_buffer::Diagnostic),
     /// Applies to the whole graph, even if a cycle is not reachable.
@@ -442,6 +446,13 @@ impl Path {
             Op::Len { owner, dest } => {
                 self.write(dest, Operand::U64(self.buffer(owner)?.bytes.len() as u64))?
             }
+            // Staging guard: no proof token before a UTF-8 transfer rule exists.
+            Op::Utf8Valid { .. } => {
+                return Err(ByteBufferError::UnsupportedOperation {
+                    block: self.block,
+                    op: self.op,
+                });
+            }
             Op::At { owner, index, dest } => {
                 let i = self.u64(index)?;
                 let b = self.buffer(owner)?;
@@ -513,12 +524,19 @@ fn verify_profile(
         return Err(ResourceLimit);
     }
     let mut operations = 0usize;
-    for block in &function.blocks {
+    for (id, block) in function.blocks.iter().enumerate() {
         operations = operations
             .checked_add(block.ops.len())
             .ok_or(ResourceLimit)?;
         if operations > MAX_OPS {
             return Err(ResourceLimit);
+        }
+        if let Some(op) = block
+            .ops
+            .iter()
+            .position(|op| matches!(op, Op::Utf8Valid { .. }))
+        {
+            return Err(UnsupportedOperation { block: id, op });
         }
     }
     if allowed_returns.is_empty()
