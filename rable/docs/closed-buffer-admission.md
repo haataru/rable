@@ -28,6 +28,20 @@ is space. Read is rejected unless its exact index is in the initialized
 prefix; reserved capacity alone is not sufficient. Drop consumes the
 owner. Each scalar conditional is evaluated in the exact path state.
 
+The optional first stdio profile extends this finite exploration with typed
+scalar equality and explicit byte effects. A stdin read forks 258 distinct
+ordinary outcomes: every byte in 0..255 at status 0, plus EOF at status 1
+and read error at status 2 (both with the by-reference byte set to zero).
+The original byte place must already be initialized and must differ from
+the status destination. A stdout write forks success and failure for the
+exact byte operand. Neither effect changes the live buffer. The caps are
+one read operation and one write operation in the whole CFG, including
+dead code. The evaluator also caps requests per feasible path, including
+failed requests. Excess operations reject as resource exhaustion rather
+than assuming any status. These outcomes compose with all allocation outcomes.
+The verifier checks only the ordinary-return contract, bounds and owner
+cleanup, not stdout contents or host termination.
+
 Every ordinary return must release the owner and produce a member of its
 allowed set. At least one normal return is required. A concrete bad index
 or result is a refutation; resource exhaustion is an inconclusive
@@ -49,5 +63,5 @@ and source-to-IR correspondence are separate trust boundaries.
 From `rable/` run:
 
 ```sh
-cargo test --locked -p rable-logic --test byte_buffer_admission
+cargo test --locked -p rable-logic --test byte_buffer_admission --test stdio_admission
 ```
