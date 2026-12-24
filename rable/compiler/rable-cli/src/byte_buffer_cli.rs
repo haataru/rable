@@ -39,7 +39,9 @@ impl Failure {
     fn status(&self) -> &'static str {
         match self {
             Self::Proof(
-                ByteBufferError::OutOfBounds { .. } | ByteBufferError::UnexpectedReturn { .. },
+                ByteBufferError::OutOfBounds { .. }
+                | ByteBufferError::UnexpectedReturn { .. }
+                | ByteBufferError::InvalidUtf8 { .. },
             ) => "refuted",
             Self::Proof(ByteBufferError::ResourceLimit) | Self::Observation(_) => "unknown",
             _ => "error",
@@ -100,6 +102,11 @@ fn verify_json(path: &Path, result: &Result<VerifiedByteBuffer, Failure>) -> Str
             ("operation", op.to_string()),
             ("index", index.to_string()),
             ("initialized", initialized.to_string()),
+        ],
+        Err(Failure::Proof(ByteBufferError::InvalidUtf8 { owner, block, op })) => vec![
+            ("owner", owner.to_string()),
+            ("block", block.to_string()),
+            ("operation", op.to_string()),
         ],
         Err(Failure::Proof(ByteBufferError::UnexpectedReturn { block, actual })) => vec![
             ("block", block.to_string()),

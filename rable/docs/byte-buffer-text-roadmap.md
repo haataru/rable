@@ -39,26 +39,11 @@ scalars, incomplete tails, and rejected access to a consumed owner.
 This operation enables validating an owned bounded
 byte sequence without exporting a raw pointer or claiming a String type.
 
-## First typed text owner
+## Implemented: consuming typed text owner
 
-After the observation and its semantic correspondence work, add a typed
-String owner, still backed by the same private token. A consuming
-from-UTF-8 conversion needs two proof-visible outcomes: on success the
-byte owner is invalidated and a String owner inherits its exact initialized
-prefix; on failure the original byte owner and invalid offset are returned.
-The current closed CFG has one unconditional owner type and no
-conditional Result owner payloads. Implement conditional ownership
-transfer, typed cleanup on every branch, and precise provenance rather than
-rebranding Vec<u8> or exposing a mutable byte alias through String.
+The [owned String example](../examples/owned-string/) demonstrates the restricted `String` type in the closed effect profile. `string_from_verified_utf8(v)` consumes the byte owner and establishes exact UTF-8 of its initialized sequence on every reachable path. Invalid conversion is a proof refutation, not an unchecked cast or a runtime success flag. A prior query may guide control flow but never substitutes for the conversion proof. `string_into_bytes(s)` consumes the text and restores the original byte owner; no physical allocation, copy, or native retag is emitted. Byte reads, length and cleanup preserve the text invariant. Raw byte mutation of Text is structurally rejected. Tests compare emitted code with and without the proven marker operations and exercise real allocation denial.
 
-For first append operations, require bounded validated text, reserve
-before copying, preserve all old contents and logical capacity on
-allocation failure, and prevent borrow aliasing or escape across growth.
-Appending arbitrary bytes to String is not allowed. Source syntax and IR
-must express the invariant, logical length, checked UTF-8 boundaries and
-all failure transitions; private native guard success is not a proof.
-The existing fixed-slice width functions may be reused once borrowed
-views over owned initialized heap prefixes are supported.
+The next extension is fallible concatenation of distinct valid Text owners, with checked capacity and exact preservation on denial. A general owning Result type for conditional conversion, heap slices, character indexing and general lifetime inference are still unimplemented in this profile. These require explicit type and ownership transitions rather than rebranding Vec or exposing mutable bytes through String.
 
 ## Generalization blocker
 
