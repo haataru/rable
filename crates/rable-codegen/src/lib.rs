@@ -4,6 +4,7 @@
 //! selected closed function. See the crate README for both ABI boundaries.
 mod freestanding;
 mod lower;
+mod scalar_entry;
 mod shared_ref;
 
 use cranelift_codegen::{ir, isa, settings};
@@ -396,10 +397,14 @@ struct Graph {
 }
 
 fn graph(p: &Program) -> Result<Graph, String> {
-    graph_for_entry(p, entry(p)?)
+    graph_for_entry(p, entry(p)?, false)
 }
 
-fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
+fn graph_for_entry(
+    p: &Program,
+    selected: &Function,
+    entry_is_private: bool,
+) -> Result<Graph, String> {
     let names: BTreeMap<_, _> = p
         .functions
         .iter()
@@ -436,7 +441,7 @@ fn graph_for_entry(p: &Program, selected: &Function) -> Result<Graph, String> {
                     .get(function.as_str())
                     .ok_or("unknown native callee")?;
                 let callee = &p.functions[j];
-                if j == entry
+                if (j == entry && !entry_is_private)
                     || callee.name == "main"
                     || !callee.total
                     || aggregate_result_words(&callee.ret).is_err()
@@ -528,18 +533,20 @@ fn object(f: &Function, proved: impl Fn(u32) -> bool) -> Result<Vec<u8>, String>
 enum NativeTarget {
     Linux,
     Freestanding,
+    ScalarFreestanding,
 }
 impl NativeTarget {
     fn triple(&self) -> &'static str {
         match self {
             Self::Linux => "x86_64-unknown-linux-gnu",
-            Self::Freestanding => "x86_64-unknown-none-elf",
+            Self::Freestanding | Self::ScalarFreestanding => "x86_64-unknown-none-elf",
         }
     }
     fn entry_symbol(&self) -> &'static str {
         match self {
             Self::Linux => "rable_main",
             Self::Freestanding => "rable_entry",
+            Self::ScalarFreestanding => "rable_entry_scalar",
         }
     }
 }
@@ -555,6 +562,15 @@ fn object_for_graph(
     proved: impl Fn(&str, u32) -> bool,
 ) -> Result<Vec<u8>, String> {
     let flags = settings::Flags::new(settings::builder());
+    let scalar_wrapper = matches!(target, NativeTarget::ScalarFreestanding);
+    if scalar_wrapper
+        && (flags.enable_multi_ret_implicit_sret() || flags.enable_llvm_abi_extensions())
+    {
+        return Err(
+            "unsupported external scalar ABI: implicit return pointer or LLVM extensions enabled"
+                .into(),
+        );
+    }
     let isa = isa::lookup_by_name(target.triple())
         .map_err(|e| e.to_string())?
         .finish(flags)
@@ -570,7 +586,7 @@ fn object_for_graph(
             sig.params.push(ir::AbiParam::new(ir::types::I64));
         }
         sig.returns.push(ir::AbiParam::new(ir::types::I64));
-        let (symbol, linkage) = if i == graph.entry {
+        let (symbol, linkage) = if i == graph.entry && !scalar_wrapper {
             (target.entry_symbol().to_owned(), Linkage::Export)
         } else {
             (format!("rable_fn_{i}"), Linkage::Local)
@@ -627,6 +643,22 @@ fn object_for_graph(
             .and_then(|n| n.checked_add(child))
             .filter(|n| *n <= 2 * 1024 * 1024)
             .ok_or("native call chain exceeds backend stack budget (2 MiB)")?;
+    }
+    if scalar_wrapper {
+        // Keep the verified body local and admit external words only through
+        // a distinct, independently typed two-register wrapper.
+        let (body, _) = &functions[&graph.entry];
+        let wrapper_frame = scalar_entry::emit(
+            &mut module,
+            *body,
+            &p.functions[graph.entry],
+            target.entry_symbol(),
+        )?;
+        wrapper_frame
+            .checked_add(256)
+            .and_then(|n| n.checked_add(stack_budget[graph.entry]))
+            .filter(|n| *n <= 2 * 1024 * 1024)
+            .ok_or("native scalar entry call chain exceeds backend stack budget (2 MiB)")?;
     }
     module
         .finish()
@@ -696,10 +728,32 @@ pub fn emit_freestanding_object(
     let selected = rable_mir::freestanding_entry(p, entry)?;
     let bytes = object_for_graph(
         p,
-        graph_for_entry(p, selected)?,
+        graph_for_entry(p, selected, false)?,
         NativeTarget::Freestanding,
         |name, id| program.check_proved(name, id),
     )?;
     freestanding::validate(&bytes)?;
+    freestanding::publish(&bytes, output)
+}
+
+/// Emit the separate checked external scalar System V ABI as a freestanding
+/// ELF64 relocatable object. Only full-width scalar transport is exposed.
+/// On success the two return words are status 0 and the canonical result;
+/// invalid input returns status 1 and zero without entering the verified body.
+/// No process wrapper, external pointers, linker or runtime are introduced.
+pub fn build_scalar_object(
+    program: &VerifiedProgram,
+    entry: &str,
+    output: &Path,
+) -> Result<(), String> {
+    let p = program.program();
+    let selected = rable_mir::freestanding_scalar_entry(p, entry)?;
+    let bytes = object_for_graph(
+        p,
+        graph_for_entry(p, selected, true)?,
+        NativeTarget::ScalarFreestanding,
+        |name, id| program.check_proved(name, id),
+    )?;
+    freestanding::validate_scalar(&bytes)?;
     freestanding::publish(&bytes, output)
 }

@@ -11,6 +11,12 @@ use std::path::Path;
 /// The source ABI exposes only one closed entry; even an otherwise valid
 /// Cranelift object is not admitted when its serialized metadata disagrees.
 pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
+    validate_expected(bytes, b"rable_entry")
+}
+pub(super) fn validate_scalar(bytes: &[u8]) -> Result<(), String> {
+    validate_expected(bytes, b"rable_entry_scalar")
+}
+fn validate_expected(bytes: &[u8], expected: &[u8]) -> Result<(), String> {
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid freestanding ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
@@ -58,10 +64,7 @@ pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
             return Err("weak freestanding symbols are not supported".into());
         }
         if symbol.is_global() {
-            if name != b"rable_entry"
-                || !symbol.is_definition()
-                || symbol.kind() != SymbolKind::Text
-            {
+            if name != expected || !symbol.is_definition() || symbol.kind() != SymbolKind::Text {
                 return Err(format!(
                     "unexpected freestanding export: {}",
                     String::from_utf8_lossy(name)
@@ -82,7 +85,10 @@ pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
         }
     }
     if entries != 1 {
-        return Err("freestanding object must export exactly one rable_entry function".into());
+        return Err(format!(
+            "freestanding object must export exactly one {} function",
+            String::from_utf8_lossy(expected)
+        ));
     }
     Ok(())
 }
