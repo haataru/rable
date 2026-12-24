@@ -79,8 +79,15 @@ pub(super) fn validate_object(
 }
 
 pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
+    compile_support_object(RUNTIME_SOURCE, &FUNCTIONS.map(|(name, _)| name).into())
+}
+
+pub(super) fn compile_support_object(
+    source: &str,
+    exports: &BTreeSet<&str>,
+) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;
+    fs::write(tmp.path().join("runtime.rs"), source).map_err(|e| e.to_string())?;
     run(Command::new("rustc").current_dir(tmp.path()).args([
         "--edition",
         "2024",
@@ -102,11 +109,7 @@ pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
         "runtime.o",
     ]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
-    validate_object(
-        &bytes,
-        &BTreeSet::new(),
-        &FUNCTIONS.map(|(name, _)| name).into(),
-    )?;
+    validate_object(&bytes, &BTreeSet::new(), exports)?;
     Ok(bytes)
 }
 
@@ -226,7 +229,7 @@ fn link_fixture(denied: bool, output: &Path) -> Result<(), String> {
         &["rable_main"].into(),
     )?;
     let runtime = compile_runtime()?;
-    link_parts(&object, Some(&runtime), output)
+    link_parts(&object, Some(&runtime), None, output)
 }
 
 #[test]

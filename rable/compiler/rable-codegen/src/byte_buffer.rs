@@ -401,7 +401,7 @@ pub(super) fn emit(
     let (caller, needs_runtime) = object(verified.function())?;
     if needs_runtime {
         let runtime = buffer_link::compile_runtime()?;
-        link_parts(&caller, Some(&runtime), output)
+        link_parts(&caller, Some(&runtime), None, output)
     } else {
         link(&caller, output)
     }
