@@ -68,9 +68,12 @@ fn nested_aliases_generic_records_functions_sums_and_contracts() {
     );
     let flat = resolve_modules(&[inner, root, outer]).unwrap();
     let record = flat.structs.first().unwrap();
-    assert_eq!(record.generics, ["T"]);
+    assert_eq!(record.generics, ["__rable_module_binder_0_T"]);
     assert_eq!(record.fields[0].name, "value");
-    assert_eq!(record.fields[0].ty, Type::Named("T".into(), vec![]));
+    assert_eq!(
+        record.fields[0].ty,
+        Type::Named(record.generics[0].clone(), vec![])
+    );
     let main = &flat.functions[0];
     let StmtKind::Let {
         name,
@@ -113,7 +116,7 @@ fn generic_parameter_shadows_imported_type_but_value_names_are_never_rewritten()
     assert_eq!(flat.functions[0].params[0].name, "f");
     assert_eq!(
         flat.functions[0].params[0].ty,
-        Type::Named("T".into(), vec![])
+        Type::Named(flat.functions[0].generics[0].clone(), vec![])
     );
     assert!(
         matches!(&flat.functions[0].body[0].kind,StmtKind::Return(Some(e)) if e.kind==ExprKind::Var("f".into()))
@@ -268,4 +271,66 @@ fn direct_ast_api_rejects_reserved_names_even_unreachable() {
     let mut u = unit(&[], "", 0);
     u.file.public.insert("absent".into());
     fail(&[u], "does not exist");
+}
+
+#[test]
+fn root_nominal_aliases_cannot_be_captured_by_flattened_type_binders() {
+    let root = unit(
+        &[],
+        "mod child; pub struct T{value:i64} pub enum E{Ready} use crate::child::select; fn main()->i64{let r:T=new T{value:1};return select::<i64,bool>(r,E::Ready,42,true);}",
+        0,
+    );
+    let child = unit(
+        &["child"],
+        "use crate::T as Alias; use crate::E as Choice; #[total] pub fn select<T,E>(x:Alias,c:Choice,y:T,b:E)->T ensures{is_variant(c,Choice::Ready)}{return y;}",
+        500,
+    );
+    let flat = resolve_modules(&[root, child]).unwrap();
+    let f = &flat.functions[1];
+    assert_eq!(
+        f.generics,
+        ["__rable_module_binder_0_T", "__rable_module_binder_1_E"]
+    );
+    assert_eq!(f.params[0].ty, Type::Named("T".into(), vec![]));
+    assert_eq!(f.params[1].ty, Type::Named("E".into(), vec![]));
+    assert_eq!(f.params[2].ty, Type::Named(f.generics[0].clone(), vec![]));
+    assert_eq!(f.params[3].ty, Type::Named(f.generics[1].clone(), vec![]));
+    lower(&flat).unwrap();
+}
+
+#[test]
+fn bound_scalar_names_shadow_enum_and_record_constructor_paths() {
+    let child = || {
+        unit(
+            &["child"],
+            "pub enum State{Ready,Some(i64)} pub struct Record{value:i64}",
+            500,
+        )
+    };
+    for expr in [
+        "let x= T::Ready;",
+        "let x= T::Some(1);",
+        "let x= is_variant(v,T::Ready);",
+        "let x= payload(v,T::Some,0);",
+        "match v {T::Ready=>{}}",
+    ] {
+        let source = format!(
+            "mod child; use crate::child::State as T; #[total] fn f<T>(v:T){{{expr} return;}}"
+        );
+        fail(
+            &[unit(&[], &source, 0), child()],
+            "bound scalar type parameter 'T'",
+        );
+    }
+    fail(
+        &[
+            unit(
+                &[],
+                "mod child; use crate::child::Record as T; #[total] fn f<T>(){let x=new T{value:1};return;}",
+                0,
+            ),
+            child(),
+        ],
+        "bound scalar type parameter 'T'",
+    );
 }
