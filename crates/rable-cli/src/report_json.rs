@@ -1,9 +1,10 @@
 //! Versioned, fixed-shape JSON. Diagnostic strings are untrusted source data;
 //! all strings pass through the same encoder (including controls and paths).
+use crate::project::SourceFile;
 use rable_logic::{Report, Verdict};
 use rable_syntax::Diagnostic;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct FrontEndFailure {
@@ -13,6 +14,7 @@ pub struct FrontEndFailure {
 #[derive(Debug)]
 struct Entry {
     message: String,
+    file: Option<PathBuf>,
     location: Option<Location>,
 }
 #[derive(Debug)]
@@ -29,11 +31,26 @@ impl FrontEndFailure {
             stage,
             entries: vec![Entry {
                 message,
+                file: None,
                 location: None,
             }],
         }
     }
-    pub fn diagnostics(stage: &'static str, source: &str, errors: Vec<Diagnostic>) -> Self {
+    pub fn message_at(stage: &'static str, path: &Path, message: String) -> Self {
+        Self {
+            stage,
+            entries: vec![Entry {
+                message,
+                file: Some(path.to_owned()),
+                location: None,
+            }],
+        }
+    }
+    pub fn diagnostics(
+        stage: &'static str,
+        sources: &[SourceFile],
+        errors: Vec<Diagnostic>,
+    ) -> Self {
         if errors.is_empty() {
             return Self::message(stage, "no diagnostic provided".into());
         }
@@ -42,16 +59,35 @@ impl FrontEndFailure {
             entries: errors
                 .into_iter()
                 .map(|d| {
-                    let mut start = d.span.start.min(source.len());
-                    while !source.is_char_boundary(start) {
-                        start -= 1;
+                    let Some(file) = sources
+                        .iter()
+                        .find(|f| (f.offset..=f.offset + f.source.len()).contains(&d.span.start))
+                    else {
+                        return Entry {
+                            message: d.message,
+                            file: None,
+                            location: None,
+                        };
+                    };
+                    let source = &file.source;
+                    let start = d.span.start - file.offset;
+                    let end = d
+                        .span
+                        .end
+                        .saturating_sub(file.offset)
+                        .min(source.len())
+                        .max(start);
+                    let mut boundary = start;
+                    while !source.is_char_boundary(boundary) {
+                        boundary -= 1;
                     }
-                    let prefix = &source[..start];
+                    let prefix = &source[..boundary];
                     Entry {
                         message: d.message,
+                        file: Some(file.path.clone()),
                         location: Some(Location {
-                            start: d.span.start,
-                            end: d.span.end,
+                            start,
+                            end,
                             line: prefix.bytes().filter(|b| *b == b'\n').count() + 1,
                             column: prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1,
                         }),
@@ -63,6 +99,7 @@ impl FrontEndFailure {
     pub fn human(&self, path: &Path) -> String {
         let mut out = String::new();
         for e in &self.entries {
+            let path = e.file.as_deref().unwrap_or(path);
             match &e.location {
                 Some(l) => {
                     let _ = writeln!(
@@ -133,6 +170,10 @@ pub fn document(path: &Path, result: &Result<Report, FrontEndFailure>) -> String
             quoted(&mut out, f.stage);
             out.push_str(",\"message\":");
             quoted(&mut out, &d.message);
+            if let Some(file) = &d.file {
+                out.push_str(",\"file\":");
+                quoted(&mut out, &file.to_string_lossy());
+            }
             out.push_str(",\"location\":");
             match &d.location {
                 None => out.push_str("null"),
