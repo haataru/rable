@@ -8,7 +8,7 @@ const BAD_WINDOW: u32 = 65537;
 #[total]
 fn read_be16(r: &[u8]) -> u16
     requires { (*r).len() == 2 }
-    ensures { result == old(*r)[0] * 256 + old(*r)[1] }
+    ensures { result == cast::<u16>(old(*r)[0]) * 256 + cast::<u16>(old(*r)[1]) }
 {
     return cast::<u16>((*r)[0]) * 256 + cast::<u16>((*r)[1]);
 }
@@ -18,7 +18,7 @@ fn read_be16(r: &[u8]) -> u16
 fn read_at(r: &[u8], offset: u64) -> u32
     ensures { (result == TRUNCATED) == (offset + 2 > old(*r).len()) }
     ensures { offset + 2 > old(*r).len() ||
-              result == old(*r)[offset] * 256 + old(*r)[offset + 1] }
+              result == cast::<u32>(old(*r)[offset]) * 256 + cast::<u32>(old(*r)[offset + 1]) }
 {
     let size: u64 = (*r).len();
     // Check subtraction before using it, and reject even an offset
@@ -37,7 +37,7 @@ fn read_window(r: &[u8], lo: u64, hi: u64, offset: u64) -> u32
     ensures { (result == TRUNCATED) ==
               (lo <= hi && hi <= old(*r).len() && offset + 2 > hi - lo) }
     ensures { lo > hi || hi > old(*r).len() || offset + 2 > hi - lo ||
-              result == old(*r)[lo + offset] * 256 + old(*r)[lo + offset + 1] }
+              result == cast::<u32>(old(*r)[lo + offset]) * 256 + cast::<u32>(old(*r)[lo + offset + 1]) }
 {
     // Offset is relative to the selected window, not the backing array.
     if lo > hi || hi > (*r).len() { return BAD_WINDOW; }
@@ -48,8 +48,8 @@ fn read_window(r: &[u8], lo: u64, hi: u64, offset: u64) -> u32
 #[total]
 fn read_and_parent(r: &[u8], offset: u64) -> u32
     requires { offset + 2 <= (*r).len() }
-    ensures { result == old(*r)[offset] * 256 + old(*r)[offset + 1] +
-                        old(*r)[offset] }
+    ensures { result == cast::<u32>(old(*r)[offset]) * 256 + cast::<u32>(old(*r)[offset + 1]) +
+                        cast::<u32>(old(*r)[offset]) }
 {
     let field: u32 = read_at(r, offset);
     // The parent's immutable view is still live after the child returns.
@@ -77,8 +77,8 @@ fn window_size(r: &[u8], lo: u64, hi: u64) -> u64
 #[total]
 fn two_fields(a: &[u8], b: &[u8]) -> u32
     requires { (*a).len() == 2 && (*b).len() == 2 }
-    ensures { result == old(*a)[0] * 256 + old(*a)[1] +
-                        old(*b)[0] * 256 + old(*b)[1] }
+    ensures { result == cast::<u32>(old(*a)[0]) * 256 + cast::<u32>(old(*a)[1]) +
+                        cast::<u32>(old(*b)[0]) * 256 + cast::<u32>(old(*b)[1]) }
 {
     return cast::<u32>(read_be16(a)) + cast::<u32>(read_be16(b));
 }
@@ -87,8 +87,8 @@ fn two_fields(a: &[u8], b: &[u8]) -> u32
 #[total]
 fn overlapping_fields(r: &[u8], lo: u64) -> u32
     requires { lo + 3 <= (*r).len() }
-    ensures { result == old(*r)[lo] * 256 + old(*r)[lo + 1] +
-                        old(*r)[lo + 1] * 256 + old(*r)[lo + 2] }
+    ensures { result == cast::<u32>(old(*r)[lo]) * 256 + cast::<u32>(old(*r)[lo + 1]) +
+                        cast::<u32>(old(*r)[lo + 1]) * 256 + cast::<u32>(old(*r)[lo + 2]) }
 {
     // Both child views overlap at the middle byte and are shared.
     let middle: u64 = lo + 1;

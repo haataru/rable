@@ -12,7 +12,8 @@ host or arbitrary-pointer effects in this fixture.
 
 A big-endian field contains exactly two octets. The pure inner decoder
 receives a shared two-byte view and returns a u16. Its exact mathematical
-contract is high byte times 256 plus low byte, with no overflow or
+contract is high byte times 256 plus low byte, with explicit widening
+casts in both source arithmetic and typed specifications. No overflow or
 implicit reinterpretation of host memory.
 
 The fallible `read_at` helper receives a dynamically sized shared
@@ -62,8 +63,10 @@ mathematical/application expectation check, not an interpreter, proof,
 compiler run or native equivalence result.
 
 `variants.py` derives sixteen isolated near misses as inactive .rb.txt
-files. Once the source profile is admitted, the same source forms must
-parse normally and fail at the appropriate typed/proof stage:
+files. The typed-source audit confirms all sixteen parse normally; five
+unsupported child/storage/coordinate shapes reject during MIR lowering.
+Eleven legal typed shapes retain proof obligations and must later refute.
+Once the full profile is integrated, all must refuse executable admission:
 
 - false byte order or relative-index contract, and false extent;
 - out-of-child index, dropped offset/remaining guard, wrong start/end,

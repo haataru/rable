@@ -15,8 +15,8 @@ def main():
     window = "return read_at(&(*r)[lo..hi], offset);"
     variants = {
         "false-byte-order": replace_once(source,
-            "ensures { result == old(*r)[0] * 256 + old(*r)[1] }",
-            "ensures { result == old(*r)[1] * 256 + old(*r)[0] }"),
+            "ensures { result == cast::<u16>(old(*r)[0]) * 256 + cast::<u16>(old(*r)[1]) }",
+            "ensures { result == cast::<u16>(old(*r)[1]) * 256 + cast::<u16>(old(*r)[0]) }"),
         "child-index-out-of-range": replace_once(source,
             "cast::<u16>((*r)[0]) * 256 + cast::<u16>((*r)[1])",
             "cast::<u16>((*r)[0]) * 256 + cast::<u16>((*r)[2])"),
@@ -47,8 +47,8 @@ def main():
         "overlapping-child-outside-parent": replace_once(source,
             "let last_end: u64 = lo + 3;", "let last_end: u64 = lo + 4;"),
         "wrong-relative-contract": replace_once(source,
-            "result == old(*r)[lo + offset] * 256 + old(*r)[lo + offset + 1]",
-            "result == old(*r)[offset] * 256 + old(*r)[offset + 1]"),
+            "result == cast::<u32>(old(*r)[lo + offset]) * 256 + cast::<u32>(old(*r)[lo + offset + 1])",
+            "result == cast::<u32>(old(*r)[offset]) * 256 + cast::<u32>(old(*r)[offset + 1])"),
         "escape-child": replace_once(source, child, "return &(*r)[offset..end];"),
     }
     for name, result in variants.items():
