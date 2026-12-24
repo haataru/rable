@@ -485,3 +485,20 @@ remain unsupported. Tests cover exact recursive nominal imports,
 zero-sized payloads, inactive layout conflicts, all active variants
 and hidden-result limits, active payload copy and independent old
 snapshots, tag guards, malformed dead nodes and canonical MIR identity.
+
+## Generic owned sum cross-check
+
+Generic sum templates specialize to ordinary concrete nominal sum MIR.
+The independent interpreter does not infer a type argument or erase
+nominal identity to use a matching-width layout. The
+`generic_owned_sum_semantics` tests compare explicit `Option<Record>`,
+`Result<[u8;N],bool>` and `Result<[Record;N],bool>` specializations against
+manually written concrete sums and their exact canonical MIR roundtrips.
+They exercise active payload projections and copy updates, fixed-width
+values, old/result contracts and false-contract replay, multiple import
+aliases resolving one concrete identity, and distinct same-shape nominal
+arguments including zero-width record arrays. A bounded direct MIR audit
+also distinguishes the wrong-variant trap from an active empty-array
+relative bounds trap; neither can observe an adjacent inactive slot.
+No new runtime representation or equality for owned aggregate sums is
+introduced by specialization.
