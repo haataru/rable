@@ -6,6 +6,13 @@ use rable_mir::byte_buffer::{self, BufferFunction, Exit, LocalType, Op, Operand}
 use rable_mir::{BlockId, LocalId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[path = "file_buffer.rs"]
+mod file;
+pub use file::{
+    ProofFileNormalObservation, ProofFileOpenObservation, ProofFileOpenOutcome,
+    ProofFileReadObservation, ProofFileReadOutcome, VerifiedFileBuffer,
+};
+
 const MAX_BLOCKS: usize = 256;
 const MAX_LOCALS: usize = 256;
 const MAX_OPS: usize = 4096;
@@ -44,6 +51,21 @@ pub enum ByteBufferError {
     },
     LiveOwnerAtReturn {
         block: BlockId,
+    },
+    LiveFileAtReturn {
+        block: BlockId,
+    },
+    FileReadRange {
+        block: BlockId,
+        op: usize,
+        requested: u64,
+        spare: u64,
+    },
+    /// A valid bulk request needs a different proof profile.
+    UnsupportedFileReadCount {
+        block: BlockId,
+        op: usize,
+        requested: u64,
     },
     NoNormalReturn,
 }
@@ -284,6 +306,7 @@ struct Path {
     owner_limit: usize,
     read: Option<ProofReadOutcome>,
     written: Option<ProofWriteObservation>,
+    file: file::FileState,
 }
 
 impl Path {
@@ -392,7 +415,28 @@ impl Path {
                         }
                     }
                 }
+                if !source.bytes.is_empty()
+                    && total <= MAX_CAPACITY as usize
+                    && total as u64 > destination.capacity
+                {
+                    cost = cost
+                        .checked_add(self.file_trace_work()?)
+                        .ok_or(ByteBufferError::ResourceLimit)?;
+                }
                 Ok(cost)
+            }
+            Op::PathValid { path, .. } => self.file_path_work(path),
+            Op::FileReadInto { owner, .. } => self.file_read_work(owner),
+            Op::FileClose { .. } => self.file_close_work(),
+            Op::ReserveTo {
+                owner, capacity, ..
+            } => {
+                let target = self.u64(capacity)?;
+                if target > self.buffer(owner)?.capacity && target <= MAX_CAPACITY {
+                    self.file_trace_work()
+                } else {
+                    Ok(0)
+                }
             }
             _ => Ok(0),
         }
@@ -628,9 +672,15 @@ impl Path {
                 let x = b.bytes[i as usize];
                 self.write(dest, Operand::U8(x))?;
             }
-            Op::PathValid { .. } | Op::FileReadInto { .. } | Op::FileClose { .. } => {
-                return Err(self.invalid());
-            }
+            Op::PathValid { path, dest } => self.file_path_valid(path, dest)?,
+            Op::FileReadInto {
+                file,
+                owner,
+                requested,
+                actual,
+                status,
+            } => return self.file_read(file, owner, requested, actual, status, extra_budget),
+            Op::FileClose { file, success } => return self.file_close(file, success, extra_budget),
             Op::Drop { owner } => {
                 self.buffer(owner)?;
                 self.buffers.remove(&owner);
@@ -657,7 +707,7 @@ pub fn verify_byte_buffer(
     function: &BufferFunction,
     allowed_returns: &[Option<Operand>],
 ) -> Result<VerifiedByteBuffer, ByteBufferError> {
-    verify_profile(function, allowed_returns, 1)
+    verify_profile(function, allowed_returns, 1, false).map(|(proof, _)| proof)
 }
 
 /// Explicit opt-in admission for up to MAX_OWNERS distinct typed owner
@@ -667,14 +717,34 @@ pub fn verify_byte_buffer_multi(
     function: &BufferFunction,
     allowed_returns: &[Option<Operand>],
 ) -> Result<VerifiedByteBuffer, ByteBufferError> {
-    verify_profile(function, allowed_returns, byte_buffer::MAX_OWNERS)
+    verify_profile(function, allowed_returns, byte_buffer::MAX_OWNERS, false)
+        .map(|(proof, _)| proof)
+}
+
+/// Exact closed acyclic file profile, not a bulk-read or general filesystem
+/// admission. Every legal one-byte read response, ordinary open denial,
+/// allocator denial and both consuming close statuses are considered.
+/// A fresh one-open process cannot exhaust the private file table or serial;
+/// unexpected runtime statuses and host abandonment are outside ordinary
+/// returns. No stable file contents, wall-clock totality or native theorem.
+pub fn verify_byte_buffer_file(
+    function: &BufferFunction,
+    allowed_returns: &[Option<Operand>],
+) -> Result<VerifiedFileBuffer, ByteBufferError> {
+    let (proof, observations) =
+        verify_profile(function, allowed_returns, byte_buffer::MAX_OWNERS, true)?;
+    Ok(VerifiedFileBuffer {
+        proof,
+        observations,
+    })
 }
 
 fn verify_profile(
     function: &BufferFunction,
     allowed_returns: &[Option<Operand>],
     owner_limit: usize,
-) -> Result<VerifiedByteBuffer, ByteBufferError> {
+    file_profile: bool,
+) -> Result<(VerifiedByteBuffer, Vec<ProofFileNormalObservation>), ByteBufferError> {
     use ByteBufferError::*;
     if !function.params.is_empty() {
         return Err(UnsupportedParameters);
@@ -703,14 +773,16 @@ fn verify_profile(
     {
         return Err(InvalidAllowedReturns);
     }
-    let structure = if owner_limit == 1 {
+    let structure = if file_profile {
+        byte_buffer::check_file(function)
+    } else if owner_limit == 1 {
         byte_buffer::check(function)
     } else {
         byte_buffer::check_multi(function)
     };
     structure.map_err(|diagnostic| match diagnostic.issue {
         byte_buffer::Issue::IoOperationCount => ResourceLimit,
-        byte_buffer::Issue::IoCycle => Cycle,
+        byte_buffer::Issue::IoCycle | byte_buffer::Issue::FileCycle => Cycle,
         _ => Structural(diagnostic),
     })?;
     if !acyclic(function) {
@@ -726,11 +798,13 @@ fn verify_profile(
         owner_limit,
         read: None,
         written: None,
+        file: file::FileState::default(),
     }];
     let mut states = 1usize;
     let mut steps = 0usize;
     let mut observed = Vec::new();
     let mut observations = BTreeSet::new();
+    let mut file_observations = BTreeSet::new();
     let mut normal_paths = 0usize;
     while let Some(mut path) = pending.pop() {
         loop {
@@ -792,10 +866,41 @@ fn verify_profile(
                         err_block
                     }
                 }
-                Exit::TryOpenReadonly { .. } => return Err(path.invalid()),
+                Exit::TryOpenReadonly {
+                    path: owner,
+                    file,
+                    error,
+                    ok_block,
+                    err_block,
+                } => {
+                    if !file_profile {
+                        return Err(path.invalid());
+                    }
+                    steps = steps
+                        .checked_add(path.file_open_work(owner)?)
+                        .ok_or(ResourceLimit)?;
+                    if steps > MAX_PATH_STEPS {
+                        return Err(ResourceLimit);
+                    }
+                    let (next, denied) = path.file_open(
+                        owner,
+                        file,
+                        error,
+                        [ok_block, err_block],
+                        MAX_STATES - states,
+                    )?;
+                    if let Some(other) = denied {
+                        states += 1;
+                        pending.push(other);
+                    }
+                    next
+                }
                 Exit::Return(ret) => {
                     if !path.buffers.is_empty() {
                         return Err(LiveOwnerAtReturn { block: path.block });
+                    }
+                    if path.file.live() {
+                        return Err(LiveFileAtReturn { block: path.block });
                     }
                     let actual = ret.map(|op| path.value(op)).transpose()?;
                     if !allowed_returns.contains(&actual) {
@@ -807,11 +912,15 @@ fn verify_profile(
                     let return_value =
                         ProofValue::from_return(actual).ok_or_else(|| path.invalid())?;
                     normal_paths += 1;
-                    observations.insert(ProofNormalObservation {
-                        return_value,
-                        read: path.read,
-                        write: path.written,
-                    });
+                    if file_profile {
+                        file_observations.insert(path.file.observation(return_value));
+                    } else {
+                        observations.insert(ProofNormalObservation {
+                            return_value,
+                            read: path.read,
+                            write: path.written,
+                        });
+                    }
                     if !observed.contains(&actual) {
                         observed.push(actual);
                     }
@@ -824,11 +933,14 @@ fn verify_profile(
     if observed.is_empty() {
         return Err(NoNormalReturn);
     }
-    Ok(VerifiedByteBuffer {
-        function: function.clone(),
-        allowed_returns: allowed_returns.to_vec(),
-        observed_returns: observed,
-        observations: observations.into_iter().collect(),
-        normal_paths,
-    })
+    Ok((
+        VerifiedByteBuffer {
+            function: function.clone(),
+            allowed_returns: allowed_returns.to_vec(),
+            observed_returns: observed,
+            observations: observations.into_iter().collect(),
+            normal_paths,
+        },
+        file_observations.into_iter().collect(),
+    ))
 }
