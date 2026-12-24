@@ -2142,3 +2142,71 @@ fn shared_range_argument_and_forwarding_preserve_argument_order() {
         "mutate(&mut data)"
     );
 }
+
+#[test]
+fn exclusive_slice_parameter_uses_immutable_binding_and_relative_write_ast() {
+    let source = "fn update(r:&mut [u16],i:u64,v:u16) requires {i<(*r).len()} ensures {(*r).len()==old(*r).len()} ensures {(*r)[i]==v} ensures {forall j:u64 in 0..(*r).len() {j==i || (*r)[j]==old(*r)[j]}} {(*r)[i]=v; return;}";
+    let f = parse(source).unwrap().functions.remove(0);
+    assert!(!f.params[0].mutable);
+    assert_eq!(
+        f.params[0].ty,
+        Type::Ref {
+            mutable: true,
+            inner: Box::new(Type::Slice(Box::new(Type::U16)))
+        }
+    );
+    let StmtKind::Assign { target, value } = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&target.kind,ExprKind::Index(base,index) if matches!(base.kind,ExprKind::Deref(_)) && index.kind==ExprKind::Var("i".into()))
+    );
+    assert_eq!(value.kind, ExprKind::Var("v".into()));
+    assert_eq!(&source[target.span.start..target.span.end], "(*r)[i]");
+    let ExprKind::Binary(BinOp::Eq, current, old) = &f.ensures[0].kind else {
+        panic!()
+    };
+    assert!(matches!(&current.kind,ExprKind::Len(base) if matches!(base.kind,ExprKind::Deref(_))));
+    assert!(
+        matches!(&old.kind,ExprKind::Len(base) if matches!(&base.kind,ExprKind::Old(operand) if matches!(operand.kind,ExprKind::Deref(_))))
+    );
+    assert_eq!(&source[old.span.start..old.span.end], "old(*r).len()");
+    let ExprKind::Quantifier { upper, body, .. } = &f.ensures[2].kind else {
+        panic!()
+    };
+    assert!(matches!(upper.kind, ExprKind::Len(_)));
+    assert!(
+        matches!(&body.kind,ExprKind::Binary(BinOp::Or,_,right) if matches!(&right.kind,ExprKind::Binary(BinOp::Eq,_,old_index) if matches!(&old_index.kind,ExprKind::Index(base,_) if matches!(&base.kind,ExprKind::Old(operand) if matches!(operand.kind,ExprKind::Deref(_))))))
+    );
+}
+
+#[test]
+fn exclusive_slice_argument_and_forwarding_preserve_mutable_mode_and_order() {
+    let source = "fn relay(r:&mut [i64], data:[i64;4],lo:u64,hi:u64) {mutate(r); mutate(&mut data[lo..hi]); consume(data[0],&mut data[lo..hi]);}";
+    let f = parse(source).unwrap().functions.remove(0);
+    let StmtKind::Expr(e) = &f.body[0].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&e.kind,ExprKind::Call(name,args) if name=="mutate" && args[0].kind==ExprKind::Var("r".into()))
+    );
+    let StmtKind::Expr(e) = &f.body[1].kind else {
+        panic!()
+    };
+    let ExprKind::Call(_, args) = &e.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&args[0].kind,ExprKind::Borrow{mutable:true,expr} if matches!(&expr.kind,ExprKind::RangeIndex{base,start,end} if base.kind==ExprKind::Var("data".into()) && start.kind==ExprKind::Var("lo".into()) && end.kind==ExprKind::Var("hi".into())))
+    );
+    assert_eq!(
+        &source[args[0].span.start..args[0].span.end],
+        "&mut data[lo..hi]"
+    );
+    let StmtKind::Expr(e) = &f.body[2].kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&e.kind,ExprKind::Call(_,args) if matches!(args[0].kind,ExprKind::Index(_,_)) && matches!(args[1].kind,ExprKind::Borrow{mutable:true,..}))
+    );
+}
