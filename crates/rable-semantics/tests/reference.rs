@@ -3830,7 +3830,7 @@ fn shared_slice_ty(element: Ty) -> Ty {
 }
 fn dynamic_at(reference: &Ty, base: E, index: Expr) -> Expr {
     e(
-        reference.shared_slice().unwrap().clone(),
+        reference.borrowed_slice().unwrap().0.clone(),
         E::Index(Box::new(shared_deref(reference, base)), Box::new(index)),
     )
 }
@@ -4224,7 +4224,7 @@ fn malformed_shared_slice_types_escapes_and_abi_shape_reject_before_execution() 
     let mut f = dynamic_reader(&r);
     f.locals[0].ty = Ty::Ref {
         mutable: true,
-        inner: Box::new(slice),
+        inner: Box::new(Ty::Slice(Box::new(Ty::Unit))),
     };
     trapped(
         execute(&Program { functions: vec![f] }, "read_slice", &[], 100),
@@ -4283,5 +4283,531 @@ fn malformed_shared_slice_types_escapes_and_abi_shape_reject_before_execution() 
     trapped(
         execute(&p, "run", &[], 100),
         "shared slice borrow owner type mismatch",
+    );
+}
+
+fn exclusive_slice_ty(element: Ty) -> Ty {
+    Ty::Ref {
+        mutable: true,
+        inner: Box::new(Ty::Slice(Box::new(element))),
+    }
+}
+fn slice_store(local: usize, index: Expr, value: Expr) -> Statement {
+    Statement::Assign {
+        place: Place::DerefIndex { local, index },
+        value,
+    }
+}
+fn dynamic_writer(reference: &Ty, value: Expr) -> Function {
+    let mut f = fun(e(Ty::Unit, E::Unit));
+    f.name = "set_first".into();
+    f.total = true;
+    f.locals = vec![immutable("r", reference.clone())];
+    f.params = vec![0];
+    f.requires = vec![op(
+        Ty::Bool,
+        BinOp::Gt,
+        dynamic_len(reference, E::Local(0)),
+        uint(0),
+    )];
+    f.blocks[0].statements = vec![slice_store(0, uint(0), value.clone())];
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_len(reference, E::Local(0)),
+            dynamic_len(reference, E::Old(0)),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_at(reference, E::Local(0), uint(0)),
+            value,
+        ),
+    ];
+    f
+}
+#[test]
+fn exclusive_slice_writeback_captures_exact_coordinates_before_nested_mutation() {
+    // The start and length expressions read the very cells which the
+    // callee will overwrite. Writeback must not re-read those coordinates.
+    let r = exclusive_slice_ty(Ty::U64);
+    let array = Ty::Array(Box::new(Ty::U64), 4);
+    let mut inner = dynamic_writer(&r, uint(42));
+    inner.requires = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_len(&r, E::Local(0)),
+        uint(2),
+    )];
+    inner.blocks[0]
+        .statements
+        .push(slice_store(0, uint(1), uint(43)));
+    inner.ensures.push(op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_at(&r, E::Local(0), uint(1)),
+        uint(43),
+    ));
+    let mut relay = fun(e(Ty::Unit, E::Local(1)));
+    relay.name = "relay".into();
+    relay.total = true;
+    relay.locals = vec![immutable("r", r.clone()), local("done", Ty::Unit)];
+    relay.params = vec![0];
+    relay.requires = inner.requires.clone();
+    relay.ensures = inner.ensures.clone();
+    relay.ensures.push(op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_at(&r, E::Old(0), uint(0)),
+        uint(2),
+    ));
+    // This postcondition only holds for the caller's known entry values.
+    relay.requires.push(op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_at(&r, E::Local(0), uint(0)),
+        uint(2),
+    ));
+    relay.blocks[0].statements.push(Statement::Call {
+        dest: 1,
+        function: "set_first".into(),
+        args: vec![e(r.clone(), E::Local(0))],
+    });
+    let mut caller = fun(e(array.clone(), E::Local(0)));
+    caller.total = true;
+    caller.locals = vec![local("owner", array.clone()), local("done", Ty::Unit)];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(0),
+            value: e(
+                array.clone(),
+                E::Array(vec![uint(99), uint(2), uint(1), uint(77)]),
+            ),
+        },
+        Statement::Call {
+            dest: 1,
+            function: "relay".into(),
+            args: vec![slice_borrow(
+                &r,
+                0,
+                array_at(array.clone(), 0, 2),
+                array_at(array.clone(), 0, 1),
+            )],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![inner, relay, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 2000),
+        Outcome::Returned(Value::Array(
+            [99, 42, 43, 77].into_iter().map(Value::U64).collect()
+        ))
+    );
+    p.functions[1].ensures[1] = op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_at(&r, E::Local(0), uint(0)),
+        dynamic_at(&r, E::Old(0), uint(0)),
+    );
+    assert_trap_chain(&p, "call relay at block 0 statement 1: postcondition false");
+}
+fn assert_trap_chain(p: &Program, message: &str) {
+    trapped(execute(p, "run", &[], 3000), message);
+}
+
+#[test]
+fn exclusive_slice_loop_writes_only_active_interval_and_preserves_old_length() {
+    let r = exclusive_slice_ty(Ty::I16);
+    let val = e(Ty::I16, E::Int(-301));
+    let array = Ty::Array(Box::new(Ty::I16), 6);
+    let mut fill = fun(e(Ty::Unit, E::Unit));
+    fill.total = true;
+    fill.name = "fill".into();
+    fill.locals = vec![immutable("r", r.clone()), local("i", Ty::U64)];
+    fill.params = vec![0];
+    let i = e(Ty::U64, E::Local(1));
+    fill.blocks = vec![
+        block(Terminator::Goto(1)),
+        block(Terminator::Branch {
+            condition: op(Ty::Bool, BinOp::Lt, i.clone(), dynamic_len(&r, E::Local(0))),
+            then_block: 2,
+            else_block: 3,
+        }),
+        block(Terminator::Goto(1)),
+        block(Terminator::Return(e(Ty::Unit, E::Unit))),
+    ];
+    fill.blocks[0].statements.push(Statement::Assign {
+        place: Place::Local(1),
+        value: uint(0),
+    });
+    fill.blocks[1].invariants = vec![
+        op(Ty::Bool, BinOp::Le, i.clone(), dynamic_len(&r, E::Local(0))),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_len(&r, E::Local(0)),
+            dynamic_len(&r, E::Old(0)),
+        ),
+    ];
+    fill.blocks[2].statements = vec![
+        slice_store(0, i.clone(), val),
+        Statement::Assign {
+            place: Place::Local(1),
+            value: op(Ty::U64, BinOp::Add, i, uint(1)),
+        },
+    ];
+    fill.ensures = vec![op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_len(&r, E::Local(0)),
+        dynamic_len(&r, E::Old(0)),
+    )];
+    let mut caller = fun(e(array.clone(), E::Local(2)));
+    caller.total = true;
+    caller.locals = vec![
+        immutable("start", Ty::U64),
+        immutable("len", Ty::U64),
+        local("owner", array.clone()),
+        local("done", Ty::Unit),
+    ];
+    caller.params = vec![0, 1];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(2),
+            value: e(
+                array,
+                E::Array((0..6).map(|v| e(Ty::I16, E::Int(v))).collect()),
+            ),
+        },
+        Statement::Call {
+            dest: 3,
+            function: "fill".into(),
+            args: vec![slice_borrow(
+                &r,
+                2,
+                e(Ty::U64, E::Local(0)),
+                e(Ty::U64, E::Local(1)),
+            )],
+        },
+    ];
+    let p = Program {
+        functions: vec![fill, caller],
+    };
+    for start in 0..=6 {
+        for len in 0..=6 - start {
+            let expected = (0..6)
+                .map(|i| {
+                    Value::I16(if i >= start && i < start + len {
+                        -301
+                    } else {
+                        i as i16
+                    })
+                })
+                .collect();
+            assert_eq!(
+                execute(&p, "run", &[Value::U64(start), Value::U64(len)], 3000),
+                Outcome::Returned(Value::Array(expected))
+            );
+        }
+    }
+    let input = Value::ExclusiveSlice(vec![Value::I16(1); 64]);
+    assert_eq!(
+        execute(&p, "fill", &[input], 10000),
+        Outcome::Returned(Value::Unit)
+    );
+    assert_eq!(
+        execute(&p, "fill", &[Value::ExclusiveSlice(vec![])], 10000),
+        Outcome::Returned(Value::Unit)
+    );
+}
+#[test]
+fn exclusive_slice_relative_bounds_cap_and_exact_value_mode() {
+    let r = exclusive_slice_ty(Ty::U8);
+    let mut f = dynamic_writer(&r, e(Ty::U8, E::Int(42)));
+    f.requires.clear();
+    let a = Ty::Array(Box::new(Ty::U8), 256);
+    let mut caller = fun(e(
+        Ty::U8,
+        E::Index(
+            Box::new(e(a.clone(), E::Local(2))),
+            Box::new(e(Ty::U64, E::Local(0))),
+        ),
+    ));
+    caller.locals = vec![
+        local("start", Ty::U64),
+        local("len", Ty::U64),
+        local("owner", a.clone()),
+        local("done", Ty::Unit),
+    ];
+    caller.params = vec![0, 1];
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(2),
+            value: e(
+                a,
+                E::Array((0..256).map(|v| e(Ty::U8, E::Int(v))).collect()),
+            ),
+        },
+        Statement::Call {
+            dest: 3,
+            function: "set_first".into(),
+            args: vec![slice_borrow(
+                &r,
+                2,
+                e(Ty::U64, E::Local(0)),
+                e(Ty::U64, E::Local(1)),
+            )],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![f, caller],
+    };
+    for (start, len) in [(0, 64), (150, 64), (255, 1)] {
+        assert_eq!(
+            execute(&p, "run", &[Value::U64(start), Value::U64(len)], 3000),
+            Outcome::Returned(Value::U8(42))
+        );
+    }
+    for (start, len) in [(256, 1), (255, 2), (u64::MAX, 1), (1, u64::MAX)] {
+        trapped(
+            execute(&p, "run", &[Value::U64(start), Value::U64(len)], 3000),
+            "exclusive slice borrow extent out of bounds",
+        );
+    }
+    trapped(
+        execute(&p, "run", &[Value::U64(0), Value::U64(65)], 3000),
+        "exclusive slice length exceeds cap",
+    );
+    // A one-element view into a much larger valid backing cannot write its
+    // second logical cell, nor any cell of an empty endpoint view.
+    p.functions[0].blocks[0].statements[0] = slice_store(0, uint(1), e(Ty::U8, E::Int(42)));
+    trapped(
+        execute(&p, "run", &[Value::U64(20), Value::U64(1)], 3000),
+        "exclusive slice index out of bounds",
+    );
+    trapped(
+        execute(&p, "run", &[Value::U64(256), Value::U64(0)], 3000),
+        "exclusive slice index out of bounds",
+    );
+    trapped(
+        execute(
+            &p,
+            "set_first",
+            &[Value::SharedSlice(vec![Value::U8(1), Value::U8(2)])],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "set_first",
+            &[Value::ExclusiveSlice(vec![Value::I8(1)])],
+            1000,
+        ),
+        "argument type mismatch",
+    );
+    trapped(
+        execute(
+            &p,
+            "set_first",
+            &[Value::ExclusiveSlice(vec![Value::U8(1); 65])],
+            1000,
+        ),
+        "exclusive slice length exceeds cap",
+    );
+}
+#[test]
+fn disjoint_exclusive_slice_effects_and_shared_view_remain_exact() {
+    let r = exclusive_slice_ty(Ty::Bool);
+    let shared = shared_slice_ty(Ty::Bool);
+    let a = Ty::Array(Box::new(Ty::Bool), 3);
+    let mut f = fun(dynamic_at(&shared, E::Local(2), uint(0)));
+    f.total = true;
+    f.name = "both".into();
+    f.locals = vec![
+        immutable("left", r.clone()),
+        immutable("right", r.clone()),
+        immutable("observer", shared.clone()),
+    ];
+    f.params = vec![0, 1, 2];
+    f.blocks[0].statements = vec![
+        slice_store(0, uint(0), b(true)),
+        slice_store(1, uint(0), b(false)),
+    ];
+    f.ensures = vec![
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_at(&r, E::Local(0), uint(0)),
+            b(true),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_at(&r, E::Local(1), uint(0)),
+            b(false),
+        ),
+        op(
+            Ty::Bool,
+            BinOp::Eq,
+            dynamic_at(&shared, E::Local(2), uint(0)),
+            dynamic_at(&shared, E::Old(2), uint(0)),
+        ),
+    ];
+    let out = Ty::Array(Box::new(Ty::Bool), 7);
+    let fields = vec![
+        array_at(a.clone(), 0, 0),
+        array_at(a.clone(), 0, 1),
+        array_at(a.clone(), 0, 2),
+        array_at(a.clone(), 1, 0),
+        array_at(a.clone(), 1, 1),
+        array_at(a.clone(), 1, 2),
+        e(Ty::Bool, E::Local(3)),
+    ];
+    let mut caller = fun(e(out, E::Array(fields)));
+    caller.total = true;
+    caller.locals = vec![
+        local("a", a.clone()),
+        local("b", a.clone()),
+        local("observer", a.clone()),
+        local("out", Ty::Bool),
+    ];
+    let arr = |args: [bool; 3]| e(a.clone(), E::Array(args.into_iter().map(b).collect()));
+    caller.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(0),
+            value: arr([false, false, true]),
+        },
+        Statement::Assign {
+            place: Place::Local(1),
+            value: arr([true, true, true]),
+        },
+        Statement::Assign {
+            place: Place::Local(2),
+            value: arr([true, false, false]),
+        },
+        Statement::Call {
+            dest: 3,
+            function: "both".into(),
+            args: vec![
+                slice_borrow(&r, 0, uint(1), uint(1)),
+                slice_borrow(&r, 1, uint(2), uint(1)),
+                slice_borrow(&shared, 2, uint(0), uint(1)),
+            ],
+        },
+    ];
+    let mut p = Program {
+        functions: vec![f, caller],
+    };
+    assert_eq!(
+        execute(&p, "run", &[], 3000),
+        Outcome::Returned(Value::Array(
+            [false, true, true, true, true, false, true]
+                .into_iter()
+                .map(Value::Bool)
+                .collect()
+        ))
+    );
+    // Conservative whole-owner exclusivity rejects even disjoint intervals.
+    if let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[3] {
+        args[1] = slice_borrow(&r, 0, uint(2), uint(1));
+    }
+    assert_trap_chain(&p, "exclusive reference call argument aliases");
+    if let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[3] {
+        args[1] = slice_borrow(&r, 1, uint(2), uint(1));
+        args[2] = slice_borrow(&shared, 0, uint(0), uint(1));
+    }
+    p.functions[1].entry = 1;
+    p.functions[1]
+        .blocks
+        .push(block(Terminator::Return(b(false))));
+    assert_trap_chain(&p, "exclusive reference call argument aliases");
+}
+#[test]
+fn malformed_exclusive_slice_modes_and_dead_store_shapes_fail_closed() {
+    let r = exclusive_slice_ty(Ty::I64);
+    let shared = shared_slice_ty(Ty::I64);
+    let mut f = dynamic_writer(&r, int(42));
+    f.blocks
+        .push(block(Terminator::Return(e(Ty::Unit, E::Unit))));
+    f.blocks[1].statements.push(slice_store(0, int(0), int(42)));
+    trapped(
+        execute(&Program { functions: vec![f] }, "set_first", &[], 1000),
+        "exclusive reference store type mismatch",
+    );
+    let f = dynamic_writer(&shared, int(42));
+    trapped(
+        execute(&Program { functions: vec![f] }, "set_first", &[], 1000),
+        "exclusive reference store type mismatch",
+    );
+    let a = Ty::Array(Box::new(Ty::I64), 2);
+    let mut caller = fun(int(0));
+    caller.locals = vec![immutable("owner", a.clone()), local("done", Ty::Unit)];
+    caller.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "set_first".into(),
+        args: vec![slice_borrow(&r, 0, uint(0), uint(1))],
+    }];
+    let mut p = Program {
+        functions: vec![dynamic_writer(&r, int(42)), caller],
+    };
+    assert_trap_chain(&p, "exclusive slice borrow owner type mismatch");
+    p.functions[1].locals[0].mutable = true;
+    assert_trap_chain(&p, "uninitialized exclusive slice owner");
+    let mut f = dynamic_writer(&r, int(42));
+    f.ensures.push(op(
+        Ty::Bool,
+        BinOp::Eq,
+        dynamic_len(&r, E::Local(0)),
+        uint(0),
+    ));
+    trapped(
+        execute(
+            &Program { functions: vec![f] },
+            "set_first",
+            &[Value::ExclusiveSlice(vec![Value::I64(1)])],
+            1000,
+        ),
+        "postcondition false",
+    );
+}
+
+#[test]
+fn forwarded_exclusive_slice_origin_cannot_be_duplicated_or_retyped() {
+    let r = exclusive_slice_ty(Ty::I64);
+    let mut two = dynamic_writer(&r, int(42));
+    two.locals.push(immutable("second", r.clone()));
+    two.params.push(1);
+    let mut relay = fun(e(Ty::Unit, E::Unit));
+    relay.name = "relay".into();
+    relay.total = true;
+    relay.locals = vec![immutable("r", r.clone()), local("done", Ty::Unit)];
+    relay.params = vec![0];
+    relay.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "set_first".into(),
+        args: vec![e(r.clone(), E::Local(0)), e(r.clone(), E::Local(0))],
+    }];
+    let mut p = Program {
+        functions: vec![two, relay],
+    };
+    let input = Value::ExclusiveSlice(vec![Value::I64(5)]);
+    trapped(
+        execute(&p, "relay", std::slice::from_ref(&input), 1000),
+        "exclusive reference call argument aliases",
+    );
+    // A forged shared type around the same mutable origin cannot weaken
+    // exclusivity or fabricate a new pointer identity.
+    let shared = shared_slice_ty(Ty::I64);
+    p.functions[0].locals[1].ty = shared.clone();
+    if let Statement::Call { args, .. } = &mut p.functions[1].blocks[0].statements[0] {
+        args[1] = e(shared, E::Local(0));
+    }
+    trapped(
+        execute(&p, "relay", &[input], 1000),
+        "invalid shared reference parameter",
     );
 }

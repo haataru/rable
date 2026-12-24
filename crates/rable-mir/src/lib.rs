@@ -238,7 +238,7 @@ mod lower;
 pub use lower::lower;
 
 mod entry;
-pub use entry::freestanding_entry;
+pub use entry::{freestanding_entry, freestanding_scalar_entry};
 
 mod modules;
 pub use modules::{ModuleUnit, resolve_modules};

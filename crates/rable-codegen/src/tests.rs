@@ -3997,7 +3997,7 @@ fn borrow_slice(ty: &Ty, owner: usize, start: i128, len: i128) -> Expr {
     )
 }
 fn deref_slice(reference: Expr) -> Expr {
-    let element = reference.ty.shared_slice().unwrap().clone();
+    let element = reference.ty.borrowed_slice().unwrap().0.clone();
     expr(
         Ty::Slice(Box::new(element)),
         ExprKind::Deref(Box::new(reference)),
@@ -4148,12 +4148,12 @@ fn dynamic_slice_native_shape_alias_and_word_limit_are_strict() {
     let p = direct_slice_program(7, 3, Some(2));
     assert!(graph(&p).is_ok());
     let reference = slice_ty(Ty::I16);
-    let mut mutable = reference.clone();
-    if let Ty::Ref { mutable: flag, .. } = &mut mutable {
-        *flag = true;
-    }
+    let malformed = Ty::Ref {
+        mutable: true,
+        inner: Box::new(Ty::Slice(Box::new(Ty::Array(Box::new(Ty::I16), 1)))),
+    };
     for bad in [
-        mutable,
+        malformed,
         Ty::Slice(Box::new(Ty::I16)),
         slice_ty(Ty::Array(Box::new(Ty::I16), 1)),
     ] {
@@ -4319,4 +4319,366 @@ _start:
         Command::new(&host).status().unwrap().code().unwrap(),
     )
     .unwrap();
+}
+
+fn exclusive_slice_ty(element: Ty) -> Ty {
+    Ty::Ref {
+        mutable: true,
+        inner: Box::new(Ty::Slice(Box::new(element))),
+    }
+}
+
+fn direct_exclusive_slice_program(
+    initial: Vec<Expr>,
+    start: i128,
+    len: i128,
+    write: Option<(i128, Expr)>,
+    observe: usize,
+) -> Program {
+    let n = initial.len();
+    let element = initial[0].ty.clone();
+    let reference = exclusive_slice_ty(element.clone());
+    let owner = Ty::Array(Box::new(element.clone()), n);
+    let mut helper = main_return(expr(Ty::Unit, ExprKind::Unit));
+    helper.name = "set".into();
+    helper.total = true;
+    helper.params = vec![0];
+    helper.locals = vec![Local {
+        name: "s".into(),
+        ty: reference.clone(),
+        mutable: false,
+    }];
+    if let Some((index, value)) = write {
+        helper.blocks[0].statements.push(Statement::Assign {
+            place: Place::DerefIndex {
+                local: 0,
+                index: integer(&Ty::U64, index),
+            },
+            value,
+        });
+    }
+    let mut relay = helper.clone();
+    relay.name = "relay".into();
+    relay.locals.push(decl(Ty::Unit));
+    relay.blocks[0].statements = vec![Statement::Call {
+        dest: 1,
+        function: "set".into(),
+        args: vec![local(0, reference.clone())],
+    }];
+    let mut main = main_return(expr(
+        element,
+        ExprKind::Index(
+            Box::new(local(0, owner.clone())),
+            Box::new(integer(&Ty::U64, observe as i128)),
+        ),
+    ));
+    main.locals = vec![decl(owner.clone()), decl(Ty::Unit)];
+    main.blocks[0].statements = vec![
+        assign(0, expr(owner, ExprKind::Array(initial))),
+        Statement::Call {
+            dest: 1,
+            function: "relay".into(),
+            args: vec![borrow_slice(&reference, 0, start, len)],
+        },
+    ];
+    Program {
+        functions: vec![main, relay, helper],
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn direct_exclusive_dynamic_slice_stores_update_only_the_selected_range() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signed = (0..80).map(|i| integer(&Ty::I16, i)).collect::<Vec<_>>();
+    let unsigned = (0..80).map(|i| integer(&Ty::U64, i)).collect::<Vec<_>>();
+    let flags = (0..80).map(|_| pred(false)).collect::<Vec<_>>();
+    let cases = [
+        (
+            "signed",
+            direct_exclusive_slice_program(
+                signed.clone(),
+                16,
+                64,
+                Some((63, integer(&Ty::I16, -1001))),
+                79,
+            ),
+            (-1001i64) as u64,
+        ),
+        (
+            "signed_frame",
+            direct_exclusive_slice_program(
+                signed.clone(),
+                16,
+                64,
+                Some((63, integer(&Ty::I16, -1001))),
+                15,
+            ),
+            15,
+        ),
+        (
+            "unsigned",
+            direct_exclusive_slice_program(
+                unsigned.clone(),
+                2,
+                4,
+                Some((1, integer(&Ty::U64, u64::MAX as i128))),
+                3,
+            ),
+            u64::MAX,
+        ),
+        (
+            "left_frame",
+            direct_exclusive_slice_program(
+                unsigned.clone(),
+                2,
+                4,
+                Some((0, integer(&Ty::U64, u64::MAX as i128))),
+                1,
+            ),
+            1,
+        ),
+        (
+            "right_frame",
+            direct_exclusive_slice_program(
+                unsigned.clone(),
+                2,
+                4,
+                Some((3, integer(&Ty::U64, u64::MAX as i128))),
+                6,
+            ),
+            6,
+        ),
+        (
+            "bool",
+            direct_exclusive_slice_program(flags.clone(), 5, 1, Some((0, pred(true))), 5),
+            1,
+        ),
+        (
+            "bool_frame",
+            direct_exclusive_slice_program(flags, 5, 1, Some((0, pred(true))), 6),
+            0,
+        ),
+        (
+            "empty",
+            direct_exclusive_slice_program(unsigned.clone(), 80, 0, None, 79),
+            79,
+        ),
+    ];
+    for (name, p, want) in cases {
+        assert_eq!(signature_words(&p.functions[1]).unwrap(), 2);
+        let file = tmp.path().join(name);
+        link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        assert_eq!(model.exit_arg, want, "{name}");
+        assert_eq!(
+            Command::new(&file).status().unwrap().code(),
+            Some(want as u8 as i32),
+            "{name}"
+        );
+    }
+    for (name, start, len, index) in [
+        ("relative_oob", 5, 2, 2),
+        ("empty_write", 7, 0, 0),
+        ("bad_start", 81, 0, 0),
+        ("over_extent", 79, 2, 0),
+        ("over_cap", 0, 65, 0),
+    ] {
+        let p = direct_exclusive_slice_program(
+            signed.clone(),
+            start,
+            len,
+            Some((index, integer(&Ty::I16, 9))),
+            0,
+        );
+        let file = tmp.path().join(name);
+        link(&object_program(&p, |_, _| false).unwrap(), &file).unwrap();
+        assert!(
+            Command::new(&file).status().unwrap().code().is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn exclusive_slice_store_proof_gate_matches_relative_bound_and_invalidates_facts() {
+    let mut f = direct_exclusive_slice_program(
+        vec![integer(&Ty::I16, 0); 4],
+        1,
+        2,
+        Some((0, integer(&Ty::I16, -17))),
+        0,
+    )
+    .functions
+    .pop()
+    .unwrap();
+    let base = deref_slice(local(0, f.locals[0].ty.clone()));
+    let index = integer(&Ty::U64, 0);
+    let length = expr(Ty::U64, ExprKind::Len(Box::new(base)));
+    let proof = bin(BinOp::Lt, index.clone(), length, Ty::Bool);
+    let store = f.blocks[0].statements[0].clone();
+    let lower = |f: &Function, allow: bool| -> Result<String, String> {
+        let mut func = ir::Function::new();
+        func.signature.params.extend([
+            ir::AbiParam::new(ir::types::I64),
+            ir::AbiParam::new(ir::types::I64),
+        ]);
+        func.signature
+            .returns
+            .push(ir::AbiParam::new(ir::types::I64));
+        let mut ctx = FunctionBuilderContext::new();
+        lower::function(
+            FunctionBuilder::new(&mut func, &mut ctx),
+            f,
+            |id| allow && id == 5,
+            &std::collections::BTreeMap::new(),
+        )?;
+        Ok(func.display().to_string())
+    };
+    assert!(lower(&f, false).unwrap().contains("trapz"));
+    f.blocks[0].statements = vec![chk(5, CheckKind::Bounds, proof), store.clone()];
+    assert!(lower(&f, false).is_err());
+    let text = lower(&f, true).unwrap();
+    assert!(text.contains("store") && !text.contains("trapz"), "{text}");
+    f.blocks[0].statements.push(store.clone());
+    assert_eq!(lower(&f, true).unwrap().matches("trapz").count(), 1);
+    f.blocks[0].statements = vec![
+        chk(
+            5,
+            CheckKind::Bounds,
+            bin(BinOp::Lt, index, integer(&Ty::U64, 4), Ty::Bool),
+        ),
+        store,
+    ];
+    assert!(lower(&f, true).unwrap().contains("trapz"));
+}
+
+#[test]
+fn exclusive_slice_native_rejects_malformed_mode_alias_and_escape_shapes() {
+    let p = direct_exclusive_slice_program(
+        vec![integer(&Ty::I16, 1); 4],
+        1,
+        2,
+        Some((0, integer(&Ty::I16, 9))),
+        0,
+    );
+    assert!(graph(&p).is_ok());
+    let exclusive = exclusive_slice_ty(Ty::I16);
+    let shared = slice_ty(Ty::I16);
+    assert_eq!(argument_words(&exclusive).unwrap(), 2);
+    assert!(aggregate_result_words(&exclusive).is_err());
+    let owner = &p.functions[0];
+    let a = borrow_slice(&exclusive, 0, 0, 1);
+    let b = borrow_slice(&shared, 0, 3, 1);
+    assert!(
+        shared_ref::validate_aliases(owner, &[a.clone(), b]).is_err(),
+        "whole-origin exclusivity even for disjoint ranges"
+    );
+    assert!(
+        shared_ref::validate_aliases(owner, &[a.clone(), borrow_slice(&exclusive, 0, 3, 1)])
+            .is_err()
+    );
+    assert!(
+        shared_ref::validate_aliases(owner, &[a, shared_borrow(&shared_array_ty(Ty::I16, 4), 0)])
+            .is_err()
+    );
+    let r = local(0, exclusive.clone());
+    assert!(shared_ref::validate_aliases(&p.functions[1], &[r.clone(), r]).is_err());
+    let mut bad = p.clone();
+    bad.functions[0].locals[0].mutable = false;
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[2].locals[0].ty = shared.clone();
+    // Independently validate a shared relative write even in dead MIR.
+    assert!(shared_ref::validate(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[1].locals[0].mutable = true;
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[0].locals.push(decl(exclusive.clone()));
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    if let Statement::Assign {
+        place: Place::DerefIndex { index, .. },
+        ..
+    } = &mut bad.functions[2].blocks[0].statements[0]
+    {
+        *index = integer(&Ty::I64, 0);
+    }
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    bad.functions[2].ret = exclusive.clone();
+    bad.functions[2].blocks[0].terminator = Terminator::Return(local(0, exclusive));
+    assert!(graph(&bad).is_err());
+    let mut bad = p.clone();
+    if let Statement::Call { args, .. } = &mut bad.functions[1].blocks[0].statements[0] {
+        args[0] = local(0, shared);
+    }
+    assert!(
+        graph(&bad).is_err(),
+        "exclusive-to-shared forwarding not admitted"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn verified_exclusive_dynamic_slice_forwarding_preserves_logical_and_owner_frame() {
+    let source="
+      #[total] fn set(r:&mut [i64])
+        requires{(*r).len()==2}
+        ensures{(*r).len()==old(*r).len() && (*r)[0]==-1001 && (*r)[1]==old(*r)[1]}
+      {(*r)[0]=-1001;}
+      #[total] fn relay(r:&mut [i64], s:&[i64])->i64
+        requires{(*r).len()==2 && (*s).len()==1}
+        ensures{(*r).len()==old(*r).len() && (*r)[0]==-1001 && (*r)[1]==old(*r)[1] && result==old(*s)[0]}
+      {set(r); return (*s)[0];}
+      fn main()->i64 ensures{result==-1001} {
+        let mut a:[i64;4]=[1,2,3,4]; let b:[i64;1]=[7];
+        if true {
+          let r=&mut a[1..3]; let s=&b[0..1];
+          let value:i64=relay(r,s);
+          assert(value==7);
+        }
+        assert(a[0]==1 && a[2]==3 && a[3]==4);
+        return a[1];
+      }
+    ";
+    let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+    let report = rable_logic::verify(&p);
+    let sealed = report
+        .verified
+        .unwrap_or_else(|| panic!("{:?}", report.findings));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("main");
+    emit_elf(&sealed, &file).unwrap();
+    let expected = rable_semantics::execute(&p, "main", &[], 100000);
+    let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+    rable_semantics::compare_model_return(&expected, &model).unwrap();
+    assert_eq!(model.exit_arg, (-1001i64) as u64);
+    rable_semantics::compare_linux_exit(
+        &expected,
+        Command::new(&file).status().unwrap().code().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn exclusive_dynamic_slice_verifier_rejects_bad_effects_and_relative_write() {
+    let sources = [
+        "#[total] fn set(r:&mut [i64]) requires{(*r).len()==1} {(*r)[1]=42;}",
+        "#[total] fn set(r:&mut [i64]) requires{(*r).len()==1} ensures{(*r)[0]==old(*r)[0]} {(*r)[0]=42;}",
+    ];
+    for source in sources {
+        let p = rable_mir::lower(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = rable_logic::verify(&p);
+        assert!(report.verified.is_none());
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.verdict == rable_logic::Verdict::Refuted),
+            "{:?}",
+            report.findings
+        );
+    }
 }

@@ -192,7 +192,7 @@ fn contains_slice(ty: &Ty) -> bool {
     }
 }
 fn valid_ref(ty: &Ty) -> bool {
-    ty.borrowed_array().is_some() || ty.shared_slice().is_some()
+    ty.borrowed_array().is_some() || ty.borrowed_slice().is_some()
 }
 /// Exact referent type of an ABI-admissible reference, never a host pointer.
 fn borrowed_inner(ty: &Ty) -> Option<&Ty> {
@@ -234,8 +234,8 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
             },
             Ty::Ref { .. },
         ) if stored == ty => ty
-            .shared_slice()
-            .is_some_and(|element| valid_slice_elements(elements, element)),
+            .borrowed_slice()
+            .is_some_and(|(element, _)| valid_slice_elements(elements, element)),
         (Data::Slice(elements), Ty::Slice(element)) => valid_slice_elements(elements, element),
         (Data::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == ty => {
             enum_variants(ty).is_some_and(|(_, variants)| *tag < variants.len())
@@ -304,12 +304,13 @@ impl Data {
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
-            (Value::SharedSlice(a), Ty::Ref { mutable: false, .. }) => {
-                let Some(element) = ty.shared_slice() else {
+            (Value::SharedSlice(a), Ty::Ref { mutable: false, .. })
+            | (Value::ExclusiveSlice(a), Ty::Ref { mutable: true, .. }) => {
+                let Some((element, mutable)) = ty.borrowed_slice() else {
                     return trap("shared slice argument type mismatch");
                 };
                 if a.len() > MAX_SHARED_SLICE_LEN {
-                    return trap("shared slice length exceeds cap");
+                    return trap(slice_cap_error(mutable));
                 }
                 Self::SliceReference {
                     ty: ty.clone(),
@@ -482,18 +483,21 @@ impl Data {
                 },
                 Ty::Ref { .. },
             ) if stored == *ty => {
-                let Some(element) = ty.shared_slice() else {
+                let Some((element, mutable)) = ty.borrowed_slice() else {
                     return trap("shared slice argument type mismatch");
                 };
                 if elements.len() > MAX_SHARED_SLICE_LEN {
-                    return trap("shared slice length exceeds cap");
+                    return trap(slice_cap_error(mutable));
                 }
-                Value::SharedSlice(
-                    elements
-                        .into_iter()
-                        .map(|v| v.export(element))
-                        .collect::<Result<_>>()?,
-                )
+                let values = elements
+                    .into_iter()
+                    .map(|v| v.export(element))
+                    .collect::<Result<_>>()?;
+                if mutable {
+                    Value::ExclusiveSlice(values)
+                } else {
+                    Value::SharedSlice(values)
+                }
             }
             (Self::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == *ty => {
                 let Some((name, variants)) = enum_variants(ty) else {
@@ -583,6 +587,164 @@ impl Frame<'_, '_> {
             .map(|l| &l.ty)
             .ok_or_else(|| Stop::Trap("unknown local".into()))
     }
+    /// Compute the slice interval and snapshot together. Call effects keep
+    /// these exact captured coordinates; never reevaluate a coordinate
+    /// expression after the callee has changed the owner.
+    fn borrow_slice(
+        &mut self,
+        ty: &Ty,
+        local: usize,
+        start: &Expr,
+        len: &Expr,
+    ) -> Result<(Data, usize, usize)> {
+        let n = validate_slice_borrow(self.f, ty, local, start, len)?;
+        let (_, mutable) = ty
+            .borrowed_slice()
+            .ok_or_else(|| Stop::Trap("shared slice borrow type mismatch".into()))?;
+        let start = self.eval(start, Mode::Machine)?.int()?;
+        let len = self.eval(len, Mode::Machine)?.int()?;
+        let zero = BigInt::zero();
+        let extent = slice_extent_error(mutable);
+        if start < zero || len < zero || &start + &len > BigInt::from(n) {
+            return trap(extent);
+        }
+        if len > BigInt::from(MAX_SHARED_SLICE_LEN) {
+            return trap(slice_cap_error(mutable));
+        }
+        let s = start.to_usize().ok_or_else(|| Stop::Trap(extent.into()))?;
+        let l = len.to_usize().ok_or_else(|| Stop::Trap(extent.into()))?;
+        let end = s.checked_add(l).ok_or_else(|| Stop::Trap(extent.into()))?;
+        let Some(Data::Array(elements)) = self.slots.get(local).and_then(Option::as_ref) else {
+            return trap(if mutable {
+                "uninitialized exclusive slice owner"
+            } else {
+                "uninitialized shared slice owner"
+            });
+        };
+        let elements = elements
+            .get(s..end)
+            .ok_or_else(|| Stop::Trap(extent.into()))?
+            .to_vec();
+        let data = Data::SliceReference {
+            ty: ty.clone(),
+            elements,
+        };
+        if !check_sort(&data, ty, Mode::Machine) {
+            return trap("slice borrow element type mismatch");
+        }
+        Ok((data, s, l))
+    }
+    fn eval_call_arg(&mut self, arg: &Expr) -> Result<(Value, Option<CallWriteback>)> {
+        // BorrowSlice is evaluated exactly once, including its endpoint
+        // expressions, and the same fuel tick as normal expression eval.
+        if let E::BorrowSlice { local, start, len } = &arg.kind {
+            self.tick()?;
+            let (data, s, l) = self.borrow_slice(&arg.ty, *local, start, len)?;
+            let plan = is_exclusive(&arg.ty).then_some(CallWriteback::OwnerSlice {
+                local: *local,
+                start: s,
+                len: l,
+            });
+            return Ok((data.export(&arg.ty)?, plan));
+        }
+        let plan = if is_exclusive(&arg.ty) {
+            Some(match arg.kind {
+                E::Borrow {
+                    mutable: true,
+                    local,
+                } => CallWriteback::OwnerArray(local),
+                E::Local(local) => CallWriteback::Forwarded(local),
+                _ => return trap("invalid exclusive call effect destination"),
+            })
+        } else {
+            None
+        };
+        Ok((self.eval(arg, Mode::Machine)?.export(&arg.ty)?, plan))
+    }
+    fn apply_writeback(
+        &mut self,
+        writeback: CallWriteback,
+        expected: &Ty,
+        post: Value,
+    ) -> Result<()> {
+        if !is_exclusive(expected) {
+            return trap("invalid exclusive call effect");
+        }
+        let data = Data::import(&post, expected)?;
+        match (writeback, data) {
+            (CallWriteback::OwnerArray(local), Data::ArrayReference { ty, elements }) => {
+                if !self
+                    .f
+                    .locals
+                    .get(local)
+                    .is_some_and(|l| l.mutable && Some(&l.ty) == borrowed_inner(&ty))
+                {
+                    return trap("exclusive call owner type mismatch");
+                }
+                let Some(Data::Array(old)) = self.slots.get_mut(local).and_then(Option::as_mut)
+                else {
+                    return trap("uninitialized exclusive array owner");
+                };
+                if old.len() != elements.len() {
+                    return trap("exclusive array effect length mismatch");
+                }
+                *old = elements;
+            }
+            (
+                CallWriteback::OwnerSlice { local, start, len },
+                Data::SliceReference { ty, elements },
+            ) => {
+                let Some((element, true)) = ty.borrowed_slice() else {
+                    return trap("invalid exclusive slice effect");
+                };
+                if !self.f.locals.get(local).is_some_and(|l| {
+                    l.mutable && matches!(&l.ty, Ty::Array(t,n) if t.as_ref()==element && *n<=256)
+                }) {
+                    return trap("exclusive slice effect owner type mismatch");
+                }
+                if elements.len() != len {
+                    return trap("exclusive slice effect length mismatch");
+                }
+                let end = start
+                    .checked_add(len)
+                    .ok_or_else(|| Stop::Trap("exclusive slice effect extent mismatch".into()))?;
+                let Some(Data::Array(owner)) = self.slots.get_mut(local).and_then(Option::as_mut)
+                else {
+                    return trap("uninitialized exclusive slice owner");
+                };
+                let segment = owner
+                    .get_mut(start..end)
+                    .ok_or_else(|| Stop::Trap("exclusive slice effect extent mismatch".into()))?;
+                // Only the exact captured interval is updated, not the
+                // entire owned backing array, including an empty view.
+                segment.clone_from_slice(&elements);
+            }
+            (CallWriteback::Forwarded(local), data) => {
+                if self.local_ty(local)? != expected {
+                    return trap("exclusive parameter effect type mismatch");
+                }
+                let slot = self
+                    .slots
+                    .get_mut(local)
+                    .and_then(Option::as_mut)
+                    .ok_or_else(|| Stop::Trap("missing forwarded exclusive parameter".into()))?;
+                match (&*slot, &data) {
+                    (
+                        Data::ArrayReference { ty: a, elements: x },
+                        Data::ArrayReference { ty: b, elements: y },
+                    )
+                    | (
+                        Data::SliceReference { ty: a, elements: x },
+                        Data::SliceReference { ty: b, elements: y },
+                    ) if a == b && x.len() == y.len() => {}
+                    _ => return trap("exclusive forwarded effect shape mismatch"),
+                }
+                *slot = data;
+            }
+            _ => return trap("invalid exclusive call effect"),
+        }
+        Ok(())
+    }
     fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
         self.tick()?;
         let data = match &e.kind {
@@ -590,36 +752,7 @@ impl Frame<'_, '_> {
                 if mode != Mode::Machine {
                     return trap("shared slice borrow outside executable call");
                 }
-                let n = validate_slice_borrow(self.f, &e.ty, *local, start, len)?;
-                let start = self.eval(start, mode)?.int()?;
-                let len = self.eval(len, mode)?.int()?;
-                let zero = BigInt::zero();
-                if start < zero || len < zero || &start + &len > BigInt::from(n) {
-                    return trap("shared slice borrow extent out of bounds");
-                }
-                if len > BigInt::from(MAX_SHARED_SLICE_LEN) {
-                    return trap("shared slice length exceeds cap");
-                }
-                let (s, l) = (
-                    start.to_usize().ok_or_else(|| {
-                        Stop::Trap("shared slice borrow extent out of bounds".into())
-                    })?,
-                    len.to_usize().ok_or_else(|| {
-                        Stop::Trap("shared slice borrow extent out of bounds".into())
-                    })?,
-                );
-                let Some(Data::Array(elements)) = self.slots.get(*local).and_then(Option::as_ref)
-                else {
-                    return trap("uninitialized shared slice owner");
-                };
-                let elements = elements
-                    .get(s..s + l)
-                    .ok_or_else(|| Stop::Trap("shared slice borrow extent out of bounds".into()))?
-                    .to_vec();
-                Data::SliceReference {
-                    ty: e.ty.clone(),
-                    elements,
-                }
+                self.borrow_slice(&e.ty, *local, start, len)?.0
             }
             E::Int(i) => {
                 let n = BigInt::from(*i);
@@ -832,10 +965,17 @@ impl Frame<'_, '_> {
                     let Data::Slice(xs) = v else {
                         return trap("shared slice index type mismatch");
                     };
+                    let E::Deref(reference) = &a.kind else {
+                        return trap("shared slice index type mismatch");
+                    };
+                    let (_, mutable) = reference
+                        .ty
+                        .borrowed_slice()
+                        .ok_or_else(|| Stop::Trap("shared slice index type mismatch".into()))?;
                     let ix = i
                         .to_usize()
                         .filter(|n| *n < xs.len())
-                        .ok_or_else(|| Stop::Trap("shared slice index out of bounds".into()))?;
+                        .ok_or_else(|| Stop::Trap(slice_index_error(mutable).into()))?;
                     xs[ix].clone()
                 } else {
                     let ix = i
@@ -1024,17 +1164,38 @@ impl Frame<'_, '_> {
             }
             Place::DerefIndex { local, index } => {
                 self.validate_exclusive_store(*local, &index.ty, &value.ty)?;
-                let i = self.eval(index, Mode::Machine)?.index()?;
                 let expected = self.local_ty(*local)?.clone();
-                let Some(Data::ArrayReference { ty, elements }) = &mut self.slots[*local] else {
-                    return trap("uninitialized exclusive array reference");
+                let dynamic = expected.borrowed_slice().is_some();
+                let reason = if dynamic {
+                    slice_index_error(true)
+                } else {
+                    "index out of bounds"
+                };
+                let i = self
+                    .eval(index, Mode::Machine)?
+                    .int()?
+                    .to_usize()
+                    .ok_or_else(|| {
+                        Stop::Trap(
+                            if dynamic {
+                                reason
+                            } else {
+                                "index out of range"
+                            }
+                            .into(),
+                        )
+                    })?;
+                let (ty, elements) = match &mut self.slots[*local] {
+                    Some(Data::ArrayReference { ty, elements }) if !dynamic => (ty, elements),
+                    Some(Data::SliceReference { ty, elements }) if dynamic => (ty, elements),
+                    _ => return trap("uninitialized exclusive reference"),
                 };
                 if *ty != expected {
                     return trap("exclusive reference store type mismatch");
                 }
                 *elements
                     .get_mut(i)
-                    .ok_or_else(|| Stop::Trap("index out of bounds".into()))? = v;
+                    .ok_or_else(|| Stop::Trap(reason.into()))? = v;
             }
             Place::Index { local, index } => {
                 if !valid_index(&index.ty) {
@@ -1069,7 +1230,7 @@ fn call_scalar(t: &Ty) -> bool {
 }
 
 fn argument_words(ty: &Ty) -> Option<usize> {
-    if ty.shared_slice().is_some() {
+    if ty.borrowed_slice().is_some() {
         return Some(2);
     }
     if call_scalar(ty) || ty.borrowed_array().is_some() {
@@ -1089,6 +1250,41 @@ fn aggregate_result(ty: &Ty) -> bool {
 fn called_result(ty: &Ty) -> bool {
     *ty == Ty::Unit || call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
 }
+fn is_exclusive(ty: &Ty) -> bool {
+    ty.borrowed_array().is_some_and(|(_, _, mutable)| mutable)
+        || ty.borrowed_slice().is_some_and(|(_, mutable)| mutable)
+}
+fn slice_extent_error(mutable: bool) -> &'static str {
+    if mutable {
+        "exclusive slice borrow extent out of bounds"
+    } else {
+        "shared slice borrow extent out of bounds"
+    }
+}
+fn slice_cap_error(mutable: bool) -> &'static str {
+    if mutable {
+        "exclusive slice length exceeds cap"
+    } else {
+        "shared slice length exceeds cap"
+    }
+}
+fn slice_index_error(mutable: bool) -> &'static str {
+    if mutable {
+        "exclusive slice index out of bounds"
+    } else {
+        "shared slice index out of bounds"
+    }
+}
+#[derive(Clone, Copy)]
+enum CallWriteback {
+    OwnerArray(usize),
+    OwnerSlice {
+        local: usize,
+        start: usize,
+        len: usize,
+    },
+    Forwarded(usize),
+}
 fn validate_slice_borrow(
     f: &Function,
     reference: &Ty,
@@ -1096,17 +1292,27 @@ fn validate_slice_borrow(
     start: &Expr,
     len: &Expr,
 ) -> Result<usize> {
-    let Some(element) = reference.shared_slice() else {
+    let Some((element, mutable)) = reference.borrowed_slice() else {
         return trap("shared slice borrow type mismatch");
     };
     let Some(owner) = f.locals.get(local) else {
         return trap("unknown local");
     };
-    let Ty::Array(t, n) = &owner.ty else {
-        return trap("shared slice borrow owner type mismatch");
+    let owner_error = if mutable {
+        "exclusive slice borrow owner type mismatch"
+    } else {
+        "shared slice borrow owner type mismatch"
     };
-    if t.as_ref() != element || *n > 256 || start.ty != Ty::U64 || len.ty != Ty::U64 {
-        return trap("shared slice borrow owner type mismatch");
+    let Ty::Array(t, n) = &owner.ty else {
+        return trap(owner_error);
+    };
+    if t.as_ref() != element
+        || *n > 256
+        || start.ty != Ty::U64
+        || len.ty != Ty::U64
+        || (mutable && !owner.mutable)
+    {
+        return trap(owner_error);
     }
     Ok(*n)
 }
@@ -1123,14 +1329,14 @@ fn validate_exclusive_store(f: &Function, local: usize, index: &Ty, value: &Ty) 
     let Some(param) = f.locals.get(local) else {
         return trap("unknown local");
     };
-    if !f.params.contains(&local)
-        || param.mutable
-        || !valid_index(index)
-        || param
-            .ty
-            .borrowed_array()
-            .is_none_or(|(element, _, mutable)| !mutable || element != value)
-    {
+    let valid = if let Some((element, _, mutable)) = param.ty.borrowed_array() {
+        mutable && element == value && valid_index(index)
+    } else if let Some((element, mutable)) = param.ty.borrowed_slice() {
+        mutable && element == value && *index == Ty::U64
+    } else {
+        false
+    };
+    if !f.params.contains(&local) || param.mutable || !valid {
         return trap("exclusive reference store type mismatch");
     }
     Ok(())
@@ -1142,8 +1348,8 @@ fn validate_call_aliases(args: &[Expr]) -> Result<()> {
     for arg in args {
         let mutable = if let Some((_, _, mutable)) = arg.ty.borrowed_array() {
             mutable
-        } else if arg.ty.shared_slice().is_some() {
-            false
+        } else if let Some((_, mutable)) = arg.ty.borrowed_slice() {
+            mutable
         } else {
             continue;
         };
@@ -1153,7 +1359,7 @@ fn validate_call_aliases(args: &[Expr]) -> Result<()> {
             {
                 local
             }
-            E::BorrowSlice { local, .. } if arg.ty.shared_slice().is_some() => local,
+            E::BorrowSlice { local, .. } if arg.ty.borrowed_slice().is_some() => local,
             E::Local(local) => local,
             _ => return trap("invalid reference call provenance"),
         };
@@ -1729,8 +1935,11 @@ fn invoke(
                         return trap("unknown callee");
                     };
                     let mut values = Vec::with_capacity(args.len());
+                    let mut plans = Vec::with_capacity(args.len());
                     for arg in args {
-                        values.push(frame.eval(arg, Mode::Machine)?.export(&arg.ty)?);
+                        let (value, plan) = frame.eval_call_arg(arg)?;
+                        values.push(value);
+                        plans.push(plan);
                     }
                     let value =
                         invoke(names, callee, &values, frame.fuel, depth + 1).map_err(|error| {
@@ -1746,28 +1955,13 @@ fn invoke(
                     // into the original owners or forwarded parameter slots.
                     for (arg_index, post) in value.exclusive {
                         let arg = &args[arg_index];
-                        let Data::ArrayReference { ty, elements } = Data::import(&post, &arg.ty)?
-                        else {
-                            return trap("invalid exclusive call effect");
-                        };
-                        match arg.kind {
-                            E::Borrow {
-                                mutable: true,
-                                local,
-                            } => {
-                                if Some(frame.local_ty(local)?) != borrowed_inner(&ty) {
-                                    return trap("exclusive call owner type mismatch");
-                                }
-                                frame.slots[local] = Some(Data::Array(elements));
-                            }
-                            E::Local(local) => {
-                                if frame.local_ty(local)? != &ty {
-                                    return trap("exclusive parameter effect type mismatch");
-                                }
-                                frame.slots[local] = Some(Data::ArrayReference { ty, elements });
-                            }
-                            _ => return trap("invalid exclusive call effect destination"),
-                        }
+                        let plan = plans[arg_index].take().ok_or_else(|| {
+                            Stop::Trap("invalid exclusive call effect destination".into())
+                        })?;
+                        frame.apply_writeback(plan, &arg.ty, post)?;
+                    }
+                    if plans.iter().any(Option::is_some) {
+                        return trap("missing exclusive call effect");
                     }
                     frame.slots[*dest] = Some(Data::import(&value.value, &callee.ret)?);
                 }
@@ -1815,10 +2009,28 @@ fn invoke(
                 let mut exclusive = Vec::new();
                 for (arg_index, &id) in f.params.iter().enumerate() {
                     let ty = &f.locals[id].ty;
-                    if ty.borrowed_array().is_some_and(|(_, _, mutable)| mutable) {
+                    if is_exclusive(ty) {
                         let post = frame.slots[id].clone().ok_or_else(|| {
                             Stop::Trap("missing exclusive parameter state".into())
                         })?;
+                        if ty.borrowed_slice().is_some() {
+                            let (
+                                Some(Data::SliceReference {
+                                    ty: old_ty,
+                                    elements: old,
+                                }),
+                                Data::SliceReference {
+                                    ty: post_ty,
+                                    elements: new,
+                                },
+                            ) = (&frame.entry[id], &post)
+                            else {
+                                return trap("invalid exclusive slice effect");
+                            };
+                            if old_ty != post_ty || old.len() != new.len() {
+                                return trap("exclusive slice effect length mismatch");
+                            }
+                        }
                         exclusive.push((arg_index, post.export(ty)?));
                     }
                 }
