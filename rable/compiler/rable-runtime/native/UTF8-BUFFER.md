@@ -1,0 +1,58 @@
+# Experimental initialized-prefix UTF-8 observation
+
+The optional `rable_buffer_utf8_valid(token: u64) -> i64` function observes a
+live byte buffer without allocation or mutation. It returns 1 for a
+well-formed UTF-8 sequence of Unicode scalar values, 0 for ill-formed
+bytes, or -1 for an invalid token. Distinct from the older general buffer
+status convention, -1 here means invalid token, including zero and stale
+tokens. A native live token obtained with `new(0)` or with any zero-length
+initialized prefix is valid empty text (returns 1). The source-level empty
+owner sentinel is not a native live token; a future admitted lowering must
+handle that sentinel before calling this observation.
+
+The observed bytes are exactly `[0, len)`, not `[0, capacity)`. Length,
+capacity, source bytes, token and all other buffer state remain unchanged
+for either valid or invalid text. A truncated prefix is invalid even if
+spare capacity exists. Embedded NUL is ordinary ASCII; no C-string
+terminator convention is involved. No Unicode normalization, grapheme,
+case folding, text indexing, or allocation is performed.
+
+The checker directly implements UTF-8's scalar encoding rules: ASCII;
+two-byte leads C2–DF; three-byte leads E0–EF with the E0 lower and ED upper
+second-byte limits; four-byte leads F0–F4 with the F0 lower and F4 upper
+second-byte limits. Invalid lead/continuation bytes, overlong encodings,
+surrogate encodings, sequences above U+10FFFF and short sequences are
+rejected. It runs in time linear in initialized length with constant
+auxiliary storage, bounded by the current byte-buffer profile. A nonempty
+prefix is borrowed as a slice only under the existing runtime's private
+mapping, initializedness and serialized-entry invariants; no pointer
+escapes the native boundary.
+
+This observation is **not admitted by the compiler or exposed in Rable
+source**. It is included only by the explicit standalone Rust build
+option `--cfg rable_buffer_utf8`; the ordinary runtime retains exactly
+the previous eight exports. The bulk-operation opt-in is separate.
+
+## Real native differential test
+
+```sh
+RUSTUP_TOOLCHAIN=1.100.1 bash rable/compiler/rable-runtime/native/check-linux-buffer-utf8.sh
+```
+
+With pinned Rust, Linux x86-64, GNU as/ld/binutils, C compiler for the
+freestanding test harness and Python 3, the check compares the native
+implementation with Python's strict decoder. The generated deterministic
+corpus covers every single-byte and two-byte sequence, all Unicode scalar
+encodings and all encoded surrogate code points, representative malformed
+three-/four-byte boundaries, and tens of thousands of seeded random,
+mutated and truncated strings. All corpus cases use additional reserved
+but uninitialized capacity. Each observation checks returned validity,
+unchanged capacity, unchanged initialized length and every initialized
+byte, with the next byte rejected as uninitialized.
+
+A separate native boundary trace checks empty and stale tokens, partial
+four-byte sequences including truncation after growth, exact completion,
+and invalid appended continuation bytes. The base and opt-in static
+runtime objects must have precisely their respective export sets and
+no undefined symbols. Native tests exercise the implementation, not a
+general proof of its equivalence or source admission.

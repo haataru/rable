@@ -335,3 +335,66 @@ pub unsafe extern "C" fn rable_buffer_append_from(
 ) -> i64 {
     unsafe { with_state(|s| s.append_from(dst, src, start, count)) }
 }
+
+// Explicitly opt-in, separate from the admitted eight-export object and
+// from the experimental bulk operation profile.
+#[cfg(rable_buffer_utf8)]
+fn valid_utf8(mut bytes: &[u8]) -> bool {
+    while let Some((&lead, tail)) = bytes.split_first() {
+        // Canonical Unicode scalar encoding. In addition to continuation
+        // syntax, restrict the second byte at the four scalar boundaries.
+        let (count, first_low, first_high) = match lead {
+            0x00..=0x7f => {
+                bytes = tail;
+                continue;
+            }
+            0xc2..=0xdf => (1, 0x80, 0xbf),
+            0xe0 => (2, 0xa0, 0xbf),
+            0xe1..=0xec | 0xee..=0xef => (2, 0x80, 0xbf),
+            0xed => (2, 0x80, 0x9f),
+            0xf0 => (3, 0x90, 0xbf),
+            0xf1..=0xf3 => (3, 0x80, 0xbf),
+            0xf4 => (3, 0x80, 0x8f),
+            _ => return false,
+        };
+        let Some((continuations, rest)) = tail.split_at_checked(count) else {
+            return false;
+        };
+        let Some((&first, remaining)) = continuations.split_first() else {
+            return false;
+        };
+        if !(first_low..=first_high).contains(&first)
+            || !remaining.iter().all(|b| (0x80..=0xbf).contains(b))
+        {
+            return false;
+        }
+        bytes = rest;
+    }
+    true
+}
+
+#[cfg(rable_buffer_utf8)]
+impl Buffer {
+    fn utf8_valid(&self) -> i64 {
+        // A live empty buffer is valid, including capacity zero where
+        // there is no non-null pointer suitable for constructing a slice.
+        if self.len == 0 {
+            return 1;
+        }
+        // SAFETY: this live buffer owns a private mapping, len <= capacity
+        // <= CAPACITY_MAX, all prefix bytes initialized, no concurrent or
+        // reentrant accesses. Spare capacity is outside the returned slice.
+        let bytes = unsafe { core::slice::from_raw_parts(self.data, self.len as usize) };
+        i64::from(valid_utf8(bytes))
+    }
+}
+
+/// # Safety
+/// Caller must serialize all runtime entries and preserve runtime mappings.
+/// This ABI returns -1 for any invalid token, including zero, rather than
+/// conflating that error with invalid UTF-8 bytes.
+#[cfg(rable_buffer_utf8)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rable_buffer_utf8_valid(handle: u64) -> i64 {
+    unsafe { with_state(|s| s.find(handle).map_or(-1, |b| b.utf8_valid())) }
+}
