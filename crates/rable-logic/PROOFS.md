@@ -473,3 +473,29 @@ not assert hardware pointer provenance or guarantee unrestricted slice
 size. The 64-cell limit is a current proof profile; dynamic selections
 often fall outside the independent linear certificate grammar, while
 length-only contracts and some constant selections remain certifiable.
+
+### Typed owned record field updates
+
+A field assignment uses a nonempty bounded path of declaration field
+indices, not flattened memory offsets. The independently validated root
+must be an initialized mutable owned record local (never a parameter or
+reference). The shared structural layout helper determines the exact
+terminal type, including nominal identity for a whole subrecord. The
+verifier checks mutability, exact path/type and nonparameter status even
+in syntactically present dead blocks, and checks initialization before an
+actual reachable update. Constructor/field shapes and all nominal
+identities remain independently validated.
+
+The RHS is evaluated first, with its normal safety/definedness
+obligations, then the update recursively rebuilds the exact record value
+tree along one path. At each ancestor only the selected immediate child
+is replaced; every sibling term is preserved, and all prior copies or
+entry snapshots retain their earlier values. A source RHS call can
+mutate a disjoint owner before the final field assignment without changing
+that evaluation order. Record parameters and references are not mutable
+record roots; field updates create no new alias or pointer semantics.
+Loop abstraction conservatively havocs the whole changed record root,
+so any preserved sibling properties needed across a loop must be made
+explicit in its invariant. Whole-record equality remains unsupported.
+False field-frame contracts are refuted only by typed independent replay
+of their actual nested input leaves, not by an abstract SAT model alone.

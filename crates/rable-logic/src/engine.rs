@@ -652,6 +652,24 @@ impl Engine<'_, '_, '_> {
                             }
                             s.env[*l] = Some(v);
                         }
+                        Place::Field { local, path } => {
+                            let decl = f.locals.get(*local).ok_or("invalid record field owner")?;
+                            if !decl.mutable || f.params.contains(local) {
+                                return Err(
+                                    "record field update requires mutable owned nonparameter root"
+                                        .into(),
+                                );
+                            }
+                            let root = s
+                                .env
+                                .get(*local)
+                                .and_then(Option::as_ref)
+                                .ok_or("uninitialized record field owner")?;
+                            if root.ty != decl.ty {
+                                return Err("record field owner type mismatch".into());
+                            }
+                            s.env[*local] = Some(replace_record_field(root, path, &v)?);
+                        }
                         Place::DerefIndex { local, index } => {
                             let reference = s
                                 .env
@@ -773,7 +791,8 @@ impl Engine<'_, '_, '_> {
                         kill.insert(match place {
                             Place::Local(l)
                             | Place::Index { local: l, .. }
-                            | Place::DerefIndex { local: l, .. } => *l,
+                            | Place::DerefIndex { local: l, .. }
+                            | Place::Field { local: l, .. } => *l,
                         });
                     }
                     Statement::Call { dest, args, .. } => {
