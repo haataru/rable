@@ -689,11 +689,28 @@ impl<'s> Parser<'s, '_> {
             }
         } else if t.kind == Kind::Word && !reserved(t.text) {
             let mut components = vec![self.ident()?];
+            let mut type_args = None;
             while self.eat("::") {
+                if self.at("<") {
+                    if components.len() != 1 {
+                        return Err(self.err("generic call requires a direct function name"));
+                    }
+                    type_args = Some(self.type_arguments()?);
+                    break;
+                }
                 components.push(self.ident()?);
                 self.check_consumed_budget()?;
             }
-            if self.eat("(") {
+            if let Some(type_args) = type_args {
+                let name = components.remove(0);
+                self.need("(")?;
+                let args = self.list(")", Self::expr)?;
+                ExprKind::GenericCall {
+                    name,
+                    type_args,
+                    args,
+                }
+            } else if self.eat("(") {
                 ExprKind::Call(components.join("::"), self.list(")", Self::expr)?)
             } else if components.len() == 2 {
                 let variant = components
