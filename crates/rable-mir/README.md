@@ -60,16 +60,16 @@ and allow direct reads, but no writes to the original. An exclusive loan bars
 both direct reads and writes. `*r` accesses the target; `*r = v` and
 `(*r)[i] = v` require an exclusive loan. All loans end at the end of their
 lexical scope, not at their last use. Shadowing the loan's name does not release
-it early. No heap, destructors, raw addresses, aliasable value fields, or
-cross-function references exist in this subset.
+it early. No heap, destructors, raw addresses or aliasable value fields exist;
+internal shared fixed-array parameter borrowing is described separately below.
 
 The checker substitutes the exact original local ID for each admitted
 dereference. This erases the static loan *after* checking its uses; it neither
-allocates a second array nor needs backend pointer tracking. First-class refs,
-ref return/parameters, assignment of a ref value, borrows of array elements
+allocates a second array nor needs backend pointer tracking for local loans.
+First-class refs, ref returns, assignment of a ref value, borrows of array elements
 or temporaries, and reborrows are rejected. The exported `Ty::Ref` and
-`ExprKind::Borrow/Deref` variants are reserved and never emitted by this
-lowerer. Unsized types, generic enums, and recursion are
+`ExprKind::Borrow/Deref` variants are emitted only at checked internal
+shared fixed-array boundaries. Unsized types, generic enums, and recursion are
 also unsupported, not ignored.
 
 Run `cargo test -p rable-mir` for parser-to-MIR regression tests.
@@ -87,8 +87,9 @@ actually prove termination and contracts before using those contracts.
 Function names occupy a separate namespace from locals. The call graph is a
 DAG: direct and indirect recursion are rejected even in unreachable branches.
 The process entrypoint `main`, unknown/external functions, and calls inside
-specifications are not supported. No references, nested arrays, or unit
-parameters may cross a call boundary; no reference or unit results.
+specifications are not supported. Only immutable shared fixed-array references
+may cross a call boundary; nested arrays and unit parameters are unsupported.
+No reference or unit results.
 An array parameter cannot be mutated or borrowed exclusively. A local array
 copy may be mutated independently, leaving the entry parameter unchanged.
 
@@ -273,3 +274,24 @@ the partial `SliceIndex` expression references that same owner and the
 captured offset/length. The proof and reference semantics must independently
 check the view extent and dynamic index; native code never executes this
 specification-only node. Empty slices at valid endpoints are permitted.
+
+## Internal shared fixed-array references
+
+A total, internal helper may declare an immutable parameter `r: &[T; N]`
+for a one-dimensional scalar array of length 0..256. Such a helper has a
+normal callable signature within the flattened 32-word cap; its reference
+uses one ABI word. The caller may pass a direct shared borrow of a live
+owned local, a live shared whole-array lexical loan, or forward an existing
+shared reference parameter. Shared ownership conflict checks remain
+conservative over the whole owner. No dynamic slice argument, mutable loan,
+temporary address, reborrow, reference-valued result or external entry
+parameter is admitted.
+
+The MIR call argument is exactly a typed `Borrow` of the owned local or
+the forwarded reference parameter local. No reference-valued temporaries
+are created. Reading `(*r)[i]` or `(*r).len()` uses the typed array
+`Deref` expression; `old(*r)` in a postcondition dereferences the immutable
+entry snapshot. Explicit copying `*r` is an ordinary array value copy,
+subject to existing value ABI limits. The private native ABI and independent
+reference model must preserve the read-only lifetime invariant; this
+lowerer does not support shared-reference mutation or first-class pointers.

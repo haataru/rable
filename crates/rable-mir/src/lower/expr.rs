@@ -8,10 +8,7 @@ impl Builder<'_> {
         match &x.kind {
             A::Int(_) => None,
             A::Var(n) => self.lookup(n).map(|id| self.f.locals[id].ty.clone()),
-            A::Deref(e) => self
-                .loan_target(e, false)
-                .ok()
-                .map(|id| self.f.locals[id].ty.clone()),
+            A::Deref(e) => self.deref_hint(e),
             A::Result => Some(self.f.ret.clone()),
             A::Record { name, .. } | A::EnumVariant { name, .. } => {
                 self.nominals.get(name).cloned()
@@ -150,10 +147,16 @@ impl Builder<'_> {
             A::Bool(b) => boolean(*b),
             A::Var(n) => {
                 let id = self.lookup_at(n, span)?;
+                if self.f.locals[id].ty.shared_array().is_some() {
+                    return Err(error(
+                        span,
+                        "shared reference parameters are not first-class; dereference or forward to a shared helper parameter",
+                    ));
+                }
                 self.direct_access(id, false, span)?;
                 self.local(id)
             }
-            A::Deref(e) => self.local(self.loan_target(e, false)?),
+            A::Deref(e) => self.read_deref(e)?,
             A::Result if mode == Mode::Ensures => Expr {
                 ty: self.f.ret.clone(),
                 kind: ExprKind::Result,
@@ -163,19 +166,26 @@ impl Builder<'_> {
                 if mode != Mode::Ensures {
                     return Err(error(span, "old is only valid in a postcondition"));
                 }
-                let A::Var(name) = &inner.kind else {
-                    return Err(error(span, "old expects a function parameter name"));
-                };
-                let id = self.lookup_at(name, inner.span)?;
-                if !self.f.params.contains(&id) {
-                    return Err(error(
-                        inner.span,
-                        "old expects a function parameter, not a local binder",
-                    ));
-                }
-                Expr {
-                    ty: self.f.locals[id].ty.clone(),
-                    kind: ExprKind::Old(id),
+                if let A::Deref(r) = &inner.kind {
+                    self.old_shared_deref(r, span)?
+                } else {
+                    let A::Var(name) = &inner.kind else {
+                        return Err(error(span, "old expects a function parameter name"));
+                    };
+                    let id = self.lookup_at(name, inner.span)?;
+                    if self.f.locals[id].ty.shared_array().is_some() {
+                        return Err(error(span, "old of a shared reference must use old(*r)"));
+                    }
+                    if !self.f.params.contains(&id) {
+                        return Err(error(
+                            inner.span,
+                            "old expects a function parameter, not a local binder",
+                        ));
+                    }
+                    Expr {
+                        ty: self.f.locals[id].ty.clone(),
+                        kind: ExprKind::Old(id),
+                    }
                 }
             }
             A::Unary(UnOp::Not, x) => {

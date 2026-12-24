@@ -20,8 +20,32 @@ pub(super) fn scalar(ty: &ast::Type) -> Option<Ty> {
 const MAX_ARRAY_ELEMENTS: usize = 16;
 const MAX_ABI_WORDS: usize = 32;
 
+/// Only internal immutable scalar-array references enter the typed ABI.
+pub(super) fn shared_reference(t: &ast::Type) -> Option<Ty> {
+    let ast::Type::Ref {
+        mutable: false,
+        inner,
+    } = t
+    else {
+        return None;
+    };
+    let ast::Type::Array(elem, n) = inner.as_ref() else {
+        return None;
+    };
+    let inner = Ty::Array(Box::new(scalar(elem)?), *n);
+    let r = Ty::Ref {
+        mutable: false,
+        inner: Box::new(inner),
+    };
+    r.shared_array()?;
+    Some(r)
+}
+
 /// Returns the admitted parameter type and its exact flattened ABI width.
 fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
+    if let Some(t) = shared_reference(ty) {
+        return Some((t, 1));
+    }
     if let Some(t) = scalar(ty) {
         return Some((t, 1));
     }
@@ -57,7 +81,9 @@ fn parameter_type(ty: &ast::Type, nominals: &Nominals) -> Option<(Ty, usize)> {
 /// arguments. An aggregate result pointer is a private backend convention;
 /// no pointer is present in the returned MIR type or local.
 pub(super) fn result_type(t: &ast::Type, nominals: &Nominals) -> Option<Ty> {
-    parameter_type(t, nominals).map(|(ty, _)| ty)
+    parameter_type(t, nominals)
+        .map(|(ty, _)| ty)
+        .filter(|ty| !matches!(ty, Ty::Ref { .. }))
 }
 
 pub(super) fn parameters(
@@ -73,7 +99,7 @@ pub(super) fn parameters(
     f.params.iter().map(|p|{
         if p.mutable{return Err(error(span,format!("callee parameter '{}' must be immutable",p.name)));}
         let (t,width)=parameter_type(&p.ty,nominals).ok_or_else(||error(span,format!(
-            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, or a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}",
+            "callee parameter '{}' must be scalar integer, bool or enum, a nominal scalar record or sum, a one-dimensional array of such elements with length <= {MAX_ARRAY_ELEMENTS}, or an immutable shared scalar-array reference of length <= 256",
             p.name
         )))?;
         words+=width;
@@ -138,8 +164,12 @@ impl Builder<'_> {
         // next argument. Scalars, records and arrays are value copies; no caller
         // state aliases the callee, even when dereferenced through a loan.
         for (arg, t) in args.iter().zip(params) {
-            let v = self.expr(arg, Some(&t), mode)?;
-            values.push(self.materialize(v));
+            if t.shared_array().is_some() {
+                values.push(self.shared_argument(arg, &t)?);
+            } else {
+                let v = self.expr(arg, Some(&t), mode)?;
+                values.push(self.materialize(v));
+            }
         }
         let dest = self.reserve(format!("$call{}", self.f.locals.len()), ret, false);
         self.emit(Statement::Call {
