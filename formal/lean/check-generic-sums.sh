@@ -60,6 +60,7 @@ positive() {
     printf '%s\n' "$output"
     grep -Fxq "MIR and native exit agree: $expected" <<< "$output"
     grep -Fq "MIR and decoded ELF model agree on full return (exit $expected," <<< "$output"
+    if [[ -n "${3:-}" ]]; then grep -Fq "bits $3" <<< "$output"; fi
 }
 negative() {
     local file="$base/$1.rb" output
@@ -75,10 +76,16 @@ negative() {
 
 positive option_result 42
 positive api/main 42
+positive audit_full_width 255 0xffffffffffffffff
+positive audit_modules/main 42
+positive audit_lazy_guard 42
 negative nominal_mismatch 'type|nominal|mismatch'
 negative wrong_accessor 'expected enum.*found'
 negative nonexhaustive 'exhaustive|missing'
 negative false_payload 'refuted' 'ensures' 'counterexample'
 negative wrong_arity 'arity|argument'
 negative invalid_unused 'missing|unknown|unsupported|scalar'
-echo "Independent generic sum check passed: 39 Lean theorems, two validated fixtures and six rejections."
+negative audit_undefined_guard 'refuted' 'definedness' 'counterexample: x=Err, x.Err.0=false'
+negative audit_unused_match 'same nominal enum specialization'
+negative audit_bound_name 'bound scalar type parameter'
+echo "Independent generic sum check passed: 39 Lean theorems, five validated fixtures and nine rejections."
