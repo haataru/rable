@@ -32,11 +32,11 @@ fn main() -> u8 effects [Alloc, Io]
             let mut actual: u64 = 0;
             let status: u8 = file_read_into(&mut reader, &mut bytes, 1, &mut actual);
             let data: bool = status == 0;
-            let len: u64 = vec_len(&bytes);
+            let length: u64 = vec_len(&bytes);
             let mut outcome: u8 = 99;
             if data {
                 let actual_ok: bool = actual == 1;
-                let len_ok: bool = len == 1;
+                let len_ok: bool = length == 1;
                 let first: u8 = vec_at(&bytes, 0);
                 if actual_ok {
                     if len_ok {
@@ -49,7 +49,7 @@ fn main() -> u8 effects [Alloc, Io]
                 }
             } else {
                 let actual_ok: bool = actual == 0;
-                let len_ok: bool = len == 0;
+                let len_ok: bool = length == 0;
                 if actual_ok {
                     if len_ok { outcome = status; }
                 }
