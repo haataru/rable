@@ -99,6 +99,51 @@ pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFa
     )
 }
 
+/// The loop-capable effect profile is deliberately separate from the acyclic
+/// one. Select it from the parsed AST, not from a source substring or a
+/// successful attempt at lowering. Unsupported effectful loops fail closed.
+fn contains_while(body: &[rable_syntax::Stmt]) -> bool {
+    use rable_syntax::StmtKind;
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::While { .. } => true,
+        StmtKind::If {
+            then_body,
+            else_body,
+            ..
+        } => contains_while(then_body) || contains_while(else_body),
+        StmtKind::ForRange { body, .. } => contains_while(body),
+        StmtKind::Match { arms, .. } => arms.iter().any(|arm| contains_while(&arm.body)),
+        _ => false,
+    })
+}
+
+pub(crate) fn load_stream(
+    path: &Path,
+) -> Option<Result<rable_mir::stream_loop::StreamLoopPlan, FrontEndFailure>> {
+    let loader = load_sources(path).ok()?;
+    let root = loader.units.first()?;
+    if !root
+        .file
+        .program
+        .functions
+        .iter()
+        .any(|f| !f.effects.is_empty() && contains_while(&f.body))
+    {
+        return None;
+    }
+    if loader.units.len() != 1
+        || !root.file.modules.is_empty()
+        || !root.file.imports.is_empty()
+        || !root.file.public.is_empty()
+    {
+        return Some(Err(FrontEndFailure::message_at("bounded-stream", path, "bounded stream profile requires a closed standalone source file without modules, imports or visibility markers".into())));
+    }
+    Some(
+        rable_mir::stream_loop::lower_source(&root.file.program)
+            .map_err(|e| FrontEndFailure::diagnostics("bounded-stream", &loader.sources.files, e)),
+    )
+}
+
 impl Loader {
     fn declaration_error(&self, span: Span, message: impl Into<String>) -> FrontEndFailure {
         FrontEndFailure::diagnostics(

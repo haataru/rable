@@ -8,8 +8,9 @@ pub mod stream_loop_reference;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
 pub use rable_x86_model::{
-    ElfObservation, ElfStdioObservation, Stdin, StdioPolicy, Stdout, model_linux_byte_buffer_elf,
-    model_linux_elf, model_linux_stdio_elf,
+    ElfObservation, ElfStdioObservation, ElfStreamObservation, Stdin, StdioPolicy, Stdout,
+    StreamPolicy, model_linux_byte_buffer_elf, model_linux_elf, model_linux_stdio_elf,
+    model_linux_stream_elf,
 };
 pub use transport::{ScalarObservation, execute_scalar_entry};
 

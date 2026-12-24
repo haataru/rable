@@ -135,6 +135,8 @@ jobs:
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_utf8_reference -- --ignored --nocapture
       - name: Validate opt-in Linux UTF-8 runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-utf8.sh
+      - name: Verify and validate the bounded symbolic stream loop profile
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-bounded-stream-source.sh target/debug/rable validate
       - name: Validate opt-in Linux bounded buffer stream runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-stream.sh
       - name: Validate opt-in Linux bulk byte-buffer runtime

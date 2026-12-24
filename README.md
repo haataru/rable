@@ -41,6 +41,8 @@ The compiler translates each function into typed control-flow blocks (MIR). It c
 
 - **[One-byte stream](rable/examples/stdio-byte/).** A closed I/O-effect program distinguishes a read byte, end of input and read/write failure. It can echo any byte in a static ELF; its return contract is checked over modeled I/O outcomes, not arbitrary host behavior.
 
+- **[Bounded stream](rable/examples/bounded-stream/).** A canonical invariant-checked loop reads arbitrary bytes into reserved storage and returns the successful byte count. Its symbolic proof checks the initialized prefix and dynamic request bound without enumerating input streams. Native code contains a real backedge; validation compares deterministic modeled and native read/exit observations.
+
 - **[Binary search](rable/examples/binary_search.rb).** For any four sorted integers, including repeats, the result partitions the array around a search key. The postcondition describes both sides of that partition; the loop's measure proves termination.
 - **[Proof terms](tessera/).** Tessera checks explicit terms for dependent functions and pairs, induction on natural numbers, and equality transport. Its kernel is separate from the compiler: a theorem checked by Tessera cannot by itself authorize an executable.
 - **[Translation checks](x86-model/).** `rable validate` compares the MIR interpreter with a separately decoded execution of a generated binary and the real Linux process. These are observations of that program, not a proof of the backend for every program.

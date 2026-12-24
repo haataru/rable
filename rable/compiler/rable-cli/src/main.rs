@@ -6,6 +6,7 @@ mod mir_file;
 mod portable_commands;
 mod project;
 mod report_json;
+mod stream_loop_cli;
 use rable_logic::{Verdict, VerifiedProgram};
 use rable_semantics::{Outcome, Value};
 use std::env;
@@ -573,6 +574,9 @@ fn build_object(
 }
 
 fn dispatch(i: Invocation) -> Result<u8, String> {
+    if let Some(result) = stream_loop_cli::dispatch(&i) {
+        return result;
+    }
     if let Some(result) = byte_buffer_cli::dispatch(&i) {
         return result;
     }

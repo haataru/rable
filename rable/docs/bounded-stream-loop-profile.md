@@ -1,12 +1,12 @@
 # Proposed first invariant-checked stream loop
 
-Status: design only. Companion to [effect-loops-rfc.md](effect-loops-rfc.md). This is a deliberately small, independently admitted cyclic profile, not a change to the already verified acyclic closed-effect CFG. The objective is a concrete stdin-to-owned-byte-buffer program with arbitrary input bytes, checked cleanup, and a loop theorem that does not enumerate every possible input stream.
+Status: first canonical profile implemented. Companion to [effect-loops-rfc.md](effect-loops-rfc.md). This is a deliberately small, independently admitted cyclic profile, not a change to the already verified acyclic closed-effect CFG. The objective is a concrete stdin-to-owned-byte-buffer program with arbitrary input bytes, checked cleanup, and a loop theorem that does not enumerate every possible input stream.
 
 ## Pilot and source contract
 
 One parameterless verified main, one `Vec<u8>` owner, exactly `effects [Alloc, Io]`, one data-dependent while loop, at most one read site and no writes. The literal request bound N is in 0..64 inclusive. This is a semantic limit on dynamic requests, not a static unroll limit; N=64 deliberately exceeds the existing literal-range limit. A successful pre-reservation makes subsequent append-by-one operations infallible under the proved invariant. The input need not be UTF-8. File descriptors, nested loops, recursion, calls to unrelated functions, owner creation/retag/move inside the loop, stored loans, unchecked arithmetic, and `#[total]` remain unsupported in this initial profile.
 
-The following is proposed source syntax, using existing while/invariant/decreases clause grammar. The proof-only queries and the new loop admission route are not implemented. Constants are shown explicitly to avoid adding a new compile-time constant or argument mechanism.
+The following source syntax is admitted by the implemented separate bounded stream profile, using existing while/invariant/decreases clause grammar. Proof-only queries are recognized in the exact typed clause schema. Constants are shown explicitly to avoid adding a new compile-time constant or argument mechanism.
 
 ~~~rb
 #[verified]
@@ -75,7 +75,7 @@ To keep the first implementation narrow, the lowerer accepts only typed comparis
 
 ## IR and admission boundary
 
-Introduce a separate loop-capable effect IR and admission token; leave `BufferFunction`, `verify_byte_buffer(_multi)`, current acyclic native route and their tests unchanged. The new function has exact local IDs, one owner ID, explicit block IDs and a typed return. It reuses the supported buffer operations Empty, ReserveTo, Push, Len, Drop, Assign, Eq and ReadStdinByte behind an allowlist; new typed scalar operations are:
+The implemented separate loop-capable effect IR and admission token leave `BufferFunction`, `verify_byte_buffer(_multi)`, current acyclic native route and their tests unchanged. The new function has exact local IDs, one owner ID, explicit block IDs and a typed return. It reuses the supported buffer operations Empty, ReserveTo, Push, Len, Drop, Assign, Eq and ReadStdinByte behind an allowlist; new typed scalar operations are:
 
 - `LtU64 { dest: BoolLocal, left: U64Operand, right: U64Operand }`.
 - `CheckedIncU64 { dest: U64Local, value: U64Operand }`, writing value+1 only under a proved nonoverflow obligation. This suffices for the pilot; no implicit wrapping.
@@ -130,3 +130,6 @@ The decreases measure N-a proves strictly decreasing loop progress on each back 
 | Insufficient reference schedule/fuel or exhausted proof budget | Inconclusive, not EOF, not verified. |
 
 Implementation order: first independent checked rule and concrete reference pilot; then separate typed loop CFG/strict source lowerer and exact shape validation; then proof token/CLI gate; finally native back-edge lowering and cross-checks under controlled input. Require the previous acyclic profile to stay green throughout. Only after these steps may this pilot be documented as implemented. General file capabilities, dynamic String mutation, arbitrary loops, and richer results remain later milestones.
+
+
+The [bounded stream example](../examples/bounded-stream/) now exercises the strict AST lowerer, independent checked induction rule, concrete reference, actual native backedge, and decoded stream model. This is a restricted canonical profile with one owner, one read per iteration, no writes, and a literal maximum 64. It is not general effect-loop verification or a theorem about the Rust toolchain.
