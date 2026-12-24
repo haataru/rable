@@ -79,7 +79,7 @@ fn shared_subslice_actual_relative_bounds_and_captured_extent() {
             .all(|(id, l)| id == *parent || !matches!(l.ty, Ty::Ref { .. } | Ty::Slice(..)))
     );
     let bytes = encode_program(&p).unwrap();
-    assert_eq!(&bytes[..10], b"RABLEMIR\x03\x00");
+    assert_eq!(&bytes[..10], b"RABLEMIR\x04\x00");
     assert_eq!(decode_program(&bytes).unwrap(), p);
 }
 #[test]

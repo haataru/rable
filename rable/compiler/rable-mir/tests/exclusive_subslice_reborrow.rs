@@ -76,7 +76,7 @@ fn exclusive_subslice_captures_relative_coordinates_and_preserves_parent_binding
             .all(|(id, l)| id == *parent || !matches!(l.ty, Ty::Ref { .. } | Ty::Slice(..)))
     );
     let bytes = encode_program(&p).unwrap();
-    assert_eq!(&bytes[..10], b"RABLEMIR\x03\x00");
+    assert_eq!(&bytes[..10], b"RABLEMIR\x04\x00");
     assert_eq!(decode_program(&bytes).unwrap(), p);
 }
 #[test]
