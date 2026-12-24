@@ -1,7 +1,7 @@
 # Reusable bounded vector
 
 `collection.rb` is one ordinary Rable source module, shared by
-four independent clients with explicit type and const specializations.
+seven independent clients with explicit type and const specializations.
 Copy it alongside a crate root and import `BoundedVec`, `try_push`,
 `peek` and `drop_last`. The forwarding helper `append_one`
 also demonstrates explicit forwarding of both argument kinds.
@@ -41,15 +41,32 @@ The clients in this directory validate:
 - `zero.rb`: zero-capacity push and drop are no-ops.
 - `scope.rb`: bound const values and nested forwarding in a module,
   with the ordinary runtime and declared-constant names separate.
+- `integer_extremes.rb`: the remaining fixed-width integer types,
+  including their signed minima and unsigned maxima; confirms full
+  u64 return with the low Linux exit byte independently checked.
+- `abi_boundary.rb`: capacity 29 with scalar item and hidden result
+  exactly filling the 32-word private argument budget. The capacity-30
+  negative exceeds that budget.
+- `slice_read.rb`: a fully initialized backing snapshot read through
+  one generic shared-slice helper with explicit const relative index;
+  u16/i64 dispatch and a zero-length bool extent. Does not borrow a
+  field directly or derive a subslice of an incoming view.
 
-Each returns 42 on actual Linux x86-64 native execution and independent
-MIR/decoded validation. The CLI integration suite checks all four,
-including build and ELF magic, and rejects structural/type/ABI and
-false-contract fixtures without emitting any executable.
+Six clients return 42 on actual Linux x86-64 execution and independent
+MIR/decoded validation; the integer-extremes client returns all 64 bits
+set (Linux exit 255). The CLI integration suite checks all seven,
+including build and ELF magic, and rejects eleven structural/type/ABI
+and false-contract cases without emitting any executable. Relative
+slice bounds are checked even when an index would fit the larger backing
+array; a wrong element type or reference/slice generic argument is
+also rejected.
 
 ~~~sh
 cargo test --locked -p rable-cli --test bounded_vec
 ~~~
 
 The [const-function design](../../docs/const-generic-functions-design.md)
-explains the bounded specialization and verification boundary.
+explains the bounded specialization and verification boundary; the
+[slice composition audit](../../docs/const-generic-slice-composition.md)
+distinguishes current source access from proposed shared subslice
+reborrowing.

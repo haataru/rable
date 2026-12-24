@@ -505,7 +505,7 @@ and independent verification of each concrete body still apply.
 
 The [bounded vector](../examples/bounded-vec/README.md) module demonstrates
 one reusable `BoundedVec<T,const N:u64>` implementation specialized to
-u16, i64 and bool at several capacities. Its checked operations use
+all eight fixed-width integer types and bool at several capacities. Its checked operations use
 fully initialized inline storage and by-value snapshot semantics, not an
 allocator or heap-owning Vec. Full and zero-sized vectors reject push
 without changing contents; peek requires an active index, not just
@@ -516,6 +516,9 @@ target/debug/rable validate examples/bounded-vec/main.rb
 target/debug/rable validate examples/bounded-vec/widths.rb
 target/debug/rable validate examples/bounded-vec/zero.rb
 target/debug/rable validate examples/bounded-vec/scope.rb
+target/debug/rable validate examples/bounded-vec/integer_extremes.rb
+target/debug/rable validate examples/bounded-vec/abi_boundary.rb
+target/debug/rable validate examples/bounded-vec/slice_read.rb
 ~~~
 
 ### Bounded lexical slices

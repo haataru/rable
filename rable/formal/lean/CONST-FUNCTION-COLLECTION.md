@@ -57,7 +57,8 @@ cargo test --locked -p rable-cli --test bounded_vec
 ~~~
 
 The Lean script rejects every warning or unexpected axiom. The CLI
-suite verifies and runs four separate source clients as Linux x86-64 ELF
-with independent decoded/MIR validation, and ensures eight negative
+suite verifies and runs seven separate source clients as Linux x86-64 ELF
+with independent decoded/MIR validation, including all scalar widths,
+exact ABI boundary and shared-slice formal specialization. Eleven negative
 cases cannot produce an executable. Both are part of the ordinary
 verification pipeline.
