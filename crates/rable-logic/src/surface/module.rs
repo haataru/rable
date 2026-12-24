@@ -93,7 +93,16 @@ fn count(term: &Term, depth: usize, work: &mut Budget, cap: usize) -> KResult<us
         Ok(())
     };
     match term {
-        Term::Var(_) | Term::Sort(_) | Term::Nat | Term::Zero => {}
+        Term::Var(_)
+        | Term::Sort(_)
+        | Term::Nat
+        | Term::Zero
+        | Term::Bool
+        | Term::False
+        | Term::True
+        | Term::Unit
+        | Term::Star
+        | Term::Empty => {}
         Term::Pi(a, b) | Term::Lam(a, b) | Term::App(a, b) | Term::Sigma(a, b) => {
             child(a)?;
             child(b)?;
@@ -117,6 +126,30 @@ fn count(term: &Term, depth: usize, work: &mut Budget, cap: usize) -> KResult<us
             child(motive)?;
             child(base)?;
             child(step)?;
+            child(scrutinee)?;
+        }
+        Term::BoolElim {
+            motive,
+            false_case,
+            true_case,
+            scrutinee,
+        } => {
+            child(motive)?;
+            child(false_case)?;
+            child(true_case)?;
+            child(scrutinee)?;
+        }
+        Term::UnitElim {
+            motive,
+            star_case,
+            scrutinee,
+        } => {
+            child(motive)?;
+            child(star_case)?;
+            child(scrutinee)?;
+        }
+        Term::EmptyElim { motive, scrutinee } => {
+            child(motive)?;
             child(scrutinee)?;
         }
         Term::Eq { ty, lhs, rhs } => {

@@ -116,9 +116,15 @@ impl<'a> Parser<'a> {
         match token {
             Token::Atom("nat") => Ok(Term::Nat),
             Token::Atom("zero") => Ok(Term::Zero),
+            Token::Atom("bool") => Ok(Term::Bool),
+            Token::Atom("false") => Ok(Term::False),
+            Token::Atom("true") => Ok(Term::True),
+            Token::Atom("unit") => Ok(Term::Unit),
+            Token::Atom("star") => Ok(Term::Star),
+            Token::Atom("empty") => Ok(Term::Empty),
             Token::Atom(_) => invalid(
                 pos,
-                "unknown atom; expected nat, zero or explicit constructor",
+                "unknown atom; expected primitive type, value or explicit constructor",
             ),
             Token::Close => invalid(pos, "expected term before ')'"),
             Token::Open => {
@@ -149,6 +155,21 @@ impl<'a> Parser<'a> {
                         motive: child(self)?,
                         base: child(self)?,
                         step: child(self)?,
+                        scrutinee: child(self)?,
+                    },
+                    "bool-elim" => Term::BoolElim {
+                        motive: child(self)?,
+                        false_case: child(self)?,
+                        true_case: child(self)?,
+                        scrutinee: child(self)?,
+                    },
+                    "unit-elim" => Term::UnitElim {
+                        motive: child(self)?,
+                        star_case: child(self)?,
+                        scrutinee: child(self)?,
+                    },
+                    "empty-elim" => Term::EmptyElim {
+                        motive: child(self)?,
                         scrutinee: child(self)?,
                     },
                     "eq" => Term::Eq {

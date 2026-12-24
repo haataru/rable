@@ -76,7 +76,7 @@ impl<'n> Elaborator<'_, 'n> {
             Sort(i) if *i > max_universe => {
                 return Err(exhausted(at, "universe level"));
             }
-            Var(_) | Sort(_) | Nat | Zero => {}
+            Var(_) | Sort(_) | Nat | Zero | Bool | False | True | Unit | Star | Empty => {}
             Pi(a, b) | Lam(a, b) | Sigma(a, b) => {
                 child(a)?;
                 self.preflight(
@@ -111,6 +111,30 @@ impl<'n> Elaborator<'_, 'n> {
                 child(motive)?;
                 child(base)?;
                 child(step)?;
+                child(scrutinee)?;
+            }
+            BoolElim {
+                motive,
+                false_case,
+                true_case,
+                scrutinee,
+            } => {
+                child(motive)?;
+                child(false_case)?;
+                child(true_case)?;
+                child(scrutinee)?;
+            }
+            UnitElim {
+                motive,
+                star_case,
+                scrutinee,
+            } => {
+                child(motive)?;
+                child(star_case)?;
+                child(scrutinee)?;
+            }
+            EmptyElim { motive, scrutinee } => {
+                child(motive)?;
                 child(scrutinee)?;
             }
             Eq { ty, lhs, rhs } => {
@@ -151,6 +175,18 @@ impl<'n> Elaborator<'_, 'n> {
                 "zero" => {
                     self.account(depth, node.offset)?;
                     return Ok(Zero);
+                }
+                "bool" | "false" | "true" | "unit" | "star" | "empty" => {
+                    self.account(depth, node.offset)?;
+                    return Ok(match s.as_str() {
+                        "bool" => Bool,
+                        "false" => False,
+                        "true" => True,
+                        "unit" => Unit,
+                        "star" => Star,
+                        "empty" => Empty,
+                        _ => unreachable!(),
+                    });
                 }
                 _ => {}
             }
@@ -247,6 +283,30 @@ impl<'n> Elaborator<'_, 'n> {
                             base: go(&a[1])?,
                             step: go(&a[2])?,
                             scrutinee: go(&a[3])?,
+                        }
+                    }
+                    "bool-elim" => {
+                        let a = arity(head, args, 4)?;
+                        BoolElim {
+                            motive: go(&a[0])?,
+                            false_case: go(&a[1])?,
+                            true_case: go(&a[2])?,
+                            scrutinee: go(&a[3])?,
+                        }
+                    }
+                    "unit-elim" => {
+                        let a = arity(head, args, 3)?;
+                        UnitElim {
+                            motive: go(&a[0])?,
+                            star_case: go(&a[1])?,
+                            scrutinee: go(&a[2])?,
+                        }
+                    }
+                    "empty-elim" => {
+                        let a = arity(head, args, 2)?;
+                        EmptyElim {
+                            motive: go(&a[0])?,
+                            scrutinee: go(&a[1])?,
                         }
                     }
                     "eq" => {
