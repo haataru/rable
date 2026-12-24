@@ -397,7 +397,7 @@ fn main() -> i64 ensures { result == 42 } {
 
 A slice stores the checked offset and length in compiler-generated local temporaries; both endpoints are evaluated once, left to right, using `u64`. It must prove `start <= end <= array_length`. Empty slices at valid endpoints are allowed. Each index must be `u64` and independently satisfy `index < captured_len`; the computed backing index is then checked as well. A valid backing index alone is not enough. `.len()` returns the captured `u64` length, even if the original endpoint variables are subsequently changed.
 
-Shared slices permit other shared borrows and owner reads, but no writes to the borrowed owner. Exclusive slices permit writes through the view, while conservatively blocking direct owner access and all other borrows of that owner until lexical scope exit. This is a whole-owner conflict policy even for disjoint ranges. Whole-slice dereference, reborrowing, escaping/returning/passing a slice, permanent storage and reassignment of a slice binding are unsupported. No heap, raw-pointer arithmetic or dynamic slice ABI is introduced. Slice accesses in invariants are guarded by the same view-bound definedness rules.
+Shared slices permit other shared borrows and owner reads, but no writes to the borrowed owner. Exclusive slices permit writes through the view, while conservatively blocking direct owner access and all other borrows of that owner until lexical scope exit. This is a whole-owner conflict policy even for disjoint ranges. Whole-slice dereference, reborrowing, escaping/returning/passing a slice, permanent storage and reassignment of a slice binding are unsupported. No heap or raw-pointer arithmetic is introduced by lexical slice construction. Slice accesses in invariants are guarded by the same view-bound definedness rules.
 
 ```sh
 target/debug/rable validate examples/slices/shared_views.rb
@@ -488,6 +488,42 @@ target/debug/rable verify --json examples/exclusive-refs/negative/unproved_calle
 
 The [exclusive reference examples](examples/exclusive-refs) test mutation, old/new contracts, distinct owner forwarding, preserved argument-order snapshots, invariant progress, and independently checked pointer stores in the native model. These fixed-array references remain internal and bounded; no raw pointers, concurrency, general effect inference or external reference ABI are claimed.
 
+### Dynamically sized shared slice helper parameters
+
+An internal verified total helper can receive a read-only slice `&[T]` with a dynamic length. A caller supplies an explicit range borrow of an owned fixed scalar array, or forwards an existing shared slice. This is a separate internal ABI from a fixed-array reference: two canonical words carry the backing pointer and captured logical length. The backing array is not copied by native code.
+
+```rust
+#[verified]
+#[total]
+fn read(r: &[i64], i: u64) -> i64
+    requires { i < (*r).len() }
+    ensures { result == old(*r)[i] }
+{
+    return (*r)[i];
+}
+
+#[verified]
+fn main() -> i64 {
+    let data: [i64; 4] = [10, 20, 30, 40];
+    let s = &data[1..3];
+    return read(s, 1);
+}
+```
+
+Use a shared lexical range view or an explicit direct range argument, e.g. `read(&data[1..3], 1)`. Whole-array-to-slice coercion is not implicit; use `&data[0..data.len()]`. The verifier checks the source extent, captured logical length, and relative index independently of the physical backing bound. The proof-resource profile currently permits backing arrays of length 0–256 and logical slice lengths 0–64, even if the backing is larger. Empty slices at valid endpoints remain allowed.
+
+A helper can forward a matching shared slice but cannot write through it, copy the unsized slice by value, expose its address, reborrow, escape or return it. Multiple shared arguments may alias, while existing reservations prevent a later argument from mutating the active shared owner. This is an internal zero-copy read-only abstraction, not a mutable dynamic reference ABI or general lifetime system. The native pointer/length representation is independently exercised by the machine model; the verifier uses a bounded logical view of the selected contents.
+
+```sh
+target/debug/rable validate examples/shared-slices/read.rb
+target/debug/rable validate examples/shared-slices/dynamic_loop.rb
+target/debug/rable validate examples/shared-slices/large_backing.rb
+target/debug/rable validate examples/shared-slices/exact_cap.rb
+target/debug/rable build-object examples/shared-slices/freestanding/entry.rb --entry boot_value -o out/shared-slice.o
+```
+
+The [shared-slice examples](examples/shared-slices) include forwarded same-owner aliases, captured endpoints, an invariant over dynamic length, independent fixed aggregate results, zero-length slices, and the 64-element cap. Counterexamples include exact slice length and active cell values, for example `r.len=2, r[0]=7, i=2` for a relative bounds violation. No independent linear certificate claim is made for unsupported dynamic-slice queries.
+
 ## Compiler boundaries
 
 | Crate | Responsibility |
@@ -501,7 +537,7 @@ The [exclusive reference examples](examples/exclusive-refs) test mutation, old/n
 
 The intended prototype subset is finite-width scalar arithmetic, fixed arrays, nominal scalar records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
-See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit scalar-parameter record and function templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows, bounded lexical slices and internal shared/exclusive fixed-array reference parameters are narrower supported features. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, shared/exclusive fixed-array reference, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum, unit, or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments outside the internal fixed-array ABI are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays, lexical slice views and shared/exclusive fixed-array references do not stand in for an implemented allocator or dynamic slice ABI.
+See [examples](examples) for the programs, [negative examples](examples/negative) for deliberately false claims, and [the architectural contract](docs/architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit scalar-parameter record and function templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows, bounded lexical slices and internal shared/exclusive fixed-array reference and shared dynamic-slice parameters are narrower supported features. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, shared/exclusive fixed-array reference, shared dynamic slice, scalar-record or payload-sum arguments and a scalar integer/bool/unit-enum, unit, or supported flat aggregate result. Array arguments contain at most 16 scalar elements and are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments outside the supported internal fixed-array and shared-slice ABI are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays, lexical slices, and these internal reference parameters do not stand in for an implemented allocator, general external pointer ABI or full Rust lifetime system.
 
 ## What is trusted?
 
