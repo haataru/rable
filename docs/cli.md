@@ -331,3 +331,41 @@ The verifier still checks the entire resolved project, including unused private
 non-generic declarations. Proof traces use the compiler's internal, injective
 module symbol names; those are not source-coordinate fields. Source, syntax,
 module-resolution and MIR diagnostics use each real file with local byte ranges.
+
+## Generic Option/Result library examples
+
+`examples/result-library/stdlib` provides ordinary source modules:
+
+- `option.rb`: `pub enum Option<T> { None, Some(T) }` plus proved generic
+  constructors `some` / `none` and `unwrap_or`.
+- `result.rb`: `pub enum Result<T, E> { Ok(T), Err(E) }` plus proved generic
+  `is_ok`.
+
+The generic nominal types have no privileged compiler treatment. Explicit
+specializations use `Result::<i8, bool>::Ok(v)`,
+`Result::<i8, bool>::Err(e)`, and corresponding match patterns or
+`is_variant` / `payload` contract operands. A unit constructor omits the
+parentheses, e.g. `Option::<i64>::None`. Generic function bodies may qualify
+paths using their scalar type parameters. Explicit aliases imported across
+modules resolve to the original nominal declaration.
+
+`arithmetic.rb` checks signed i8 and unsigned u16 addition without overflowing
+the native operation; the mathematical postconditions identify precisely when
+the result is successful and what error variant means. `lookup.rb` returns the
+indexed entry if within the logical borrowed slice and `None` otherwise;
+`consumer.rb` uses exhaustive matching and the library contract to safely
+translate these results. The main example exercises signed extrema, overflow
+and underflow, unsigned maximum, an interior slice, absent index and empty
+slice. The wide example exercises a full-width unsigned value and Bool.
+
+```sh
+rable validate examples/result-library/main.rb
+rable validate examples/result-library/wide.rb
+rable build-object examples/result-library/main.rb --entry main -o out/result-library.o
+rable verify --json examples/result-library/negative/wrong_guard.rb
+```
+
+The Linux observer exposes only a process exit's low 8 bits, while strict
+validation compares the full modeled return. No universal generic theorem,
+arbitrary aggregate payload layout, complete standard library, or independent
+linear certificate for every Result query is implied.
