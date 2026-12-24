@@ -37,7 +37,7 @@ struct State {
     path: Vec<BlockId>,
     anchors: Vec<(BlockId, Option<Term>)>,
 }
-struct Engine<'a, 'g, 't> {
+struct Engine<'a, 'g, 't, 'p> {
     program: &'a Program,
     graph: &'g crate::calls::Graph<'a>,
     admitted: &'g BTreeSet<&'a str>,
@@ -51,6 +51,7 @@ struct Engine<'a, 'g, 't> {
     steps: usize,
     queries: usize,
     trace: Option<&'t mut Trace>,
+    portable: Option<&'t mut crate::portable::Oracle<'p>>,
 }
 const MAX_VISITS: usize = 2048;
 const MAX_QUERY: usize = 2 * 1024 * 1024;
@@ -80,6 +81,7 @@ pub(super) fn function<'a>(
     graph: &crate::calls::Graph<'a>,
     admitted: &BTreeSet<&'a str>,
     trace: Option<&mut Trace>,
+    portable: Option<&mut crate::portable::Oracle<'_>>,
 ) -> (Vec<Finding>, BTreeSet<CheckId>) {
     let mut e = Engine {
         program,
@@ -95,6 +97,7 @@ pub(super) fn function<'a>(
         steps: 0,
         queries: 0,
         trace,
+        portable,
     };
     match e.run() {
         Ok(()) => e.record(
@@ -106,7 +109,7 @@ pub(super) fn function<'a>(
     }
     (e.findings, e.seen_checks)
 }
-impl Engine<'_, '_, '_> {
+impl Engine<'_, '_, '_, '_> {
     fn record(&mut self, reason: &str, verdict: Verdict, counterexample: Vec<(String, String)>) {
         if !self.findings.iter().any(|x| {
             x.obligation == reason && x.verdict == verdict && x.counterexample == counterexample
@@ -325,6 +328,17 @@ impl Engine<'_, '_, '_> {
             vec![]
         };
         let prefix = if model { "prove: " } else { "feasible: " };
+        // Portable replay consumes only the exact base script and complete
+        // declared-variable evidence. Ordinary verification below keeps
+        // its existing solver trace and optional input-model retrieval.
+        if let Some(oracle) = self.portable.as_deref_mut() {
+            let declared = self
+                .decls
+                .iter()
+                .map(|(v, _)| v.clone())
+                .collect::<Vec<_>>();
+            return Ok(oracle.query(&self.f.name, &format!("{prefix}{why}"), &smt, &declared));
+        }
         let charge = smt
             .len()
             .saturating_add(prefix.len())

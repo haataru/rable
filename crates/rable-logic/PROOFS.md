@@ -689,3 +689,51 @@ value. All operand/count definedness guards remain mandatory. This exact
 representation avoids unnecessary mixed-theory solver work in chained
 mask updates and nibble inversion; it does not increase solver budgets,
 guess bit identities, or guarantee every mixed integer/bitvector theorem.
+
+### Portable independent linear proof replay
+
+The portable proof API produces data, not an admission capability. It
+binds the complete source-derived typed Program by the canonical
+versioned MIR byte encoding, including spans and ordered semantic
+components. Each query record has a consecutive global zero-based ID,
+exact function/obligation label, the exact base SMT-LIB query (no
+follow-up model command), and one piece of independently checkable
+evidence. Generation runs the ordinary bounded VC traversal with a
+candidate-producing Z3 oracle. For every UNSAT response the existing
+independent linear contradiction checker validates the actual script and
+all branch certificates; for every SAT response an independent linear
+formula/model checker validates a complete assignment to every declared
+integer/Boolean symbol, including auxiliary modular results and havoced
+locals, and not only observable input parameters. Assignments are
+strictly ordered by variable name and retain canonical integer/Boolean
+values. Generation fails if any query, evidence, profile or the original
+program verification fails; an ordinary solver SAT answer alone is not
+a satisfying-assignment certificate.
+
+Checking takes a freshly lowered Program and the untrusted proof data.
+It checks canonical bytes, regenerates every actual obligation through
+the same ordinary VC traversal, and requires one-to-one exact ordered
+query identity. The replay oracle validates each supplied contradiction
+or satisfying assignment against the actual regenerated query and never
+calls Z3. SAT path feasibility and nonvacuous entry preconditions are
+therefore independently checked, not assumed; a verified satisfying
+assignment for a negated proof obligation still means the proof fails.
+Only after the traversal has fully admitted the program, with no missing,
+extra, reordered or invalid evidence, can the newly constructed private
+VerifiedProgram be returned. No serialized VerifiedProgram is accepted.
+A unit test forbids every solver call (panic on attempted call) during
+successful and unsuccessful replay.
+
+Both generation and checking bound query count, aggregate byte storage,
+the number of multipliers, individual branches/rows and complete model
+width; checking preflights these limits before replay. The actual solver
+query and normalizer budgets are unchanged. Any unsupported query form,
+invalid evidence, or exhausted resource fails closed; the portable
+profile also excludes finite-word operations syntactically, even when
+their safety guards alone are linear. This does not claim independent
+proof of unrestricted bitvector or nonlinear semantics. The canonical
+identity is exact raw bytes and deterministic query recomputation, not
+a digital signature, cryptographic trust claim, or substitute for the
+trusted VC generator. The ordinary verify/certify-linear paths remain
+separate. Replaying a portable proof also does not prove that the claimed
+source contract itself expresses the user's intended requirements.

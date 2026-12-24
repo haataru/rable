@@ -1,10 +1,11 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
 mod calls;
 mod engine;
+pub mod portable;
 mod replay;
 mod solver;
 mod term;
-pub mod portable;
+pub use portable::{check_portable, generate_portable};
 use rable_mir::{CheckId, Program};
 use std::collections::BTreeSet;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +86,7 @@ impl Trace {
 
 /// Verify without retaining solver queries.
 pub fn verify(program: &Program) -> Report {
-    verify_impl(program, None)
+    verify_impl(program, None, None)
 }
 
 /// Verify and retain the actual SMT-LIB queries, in order. If recording would
@@ -93,11 +94,15 @@ pub fn verify(program: &Program) -> Report {
 /// with Unknown, and the partial trace records all completed queries.
 pub fn verify_with_trace(program: &Program) -> (Report, Vec<QueryRecord>) {
     let mut trace = Trace::default();
-    let report = verify_impl(program, Some(&mut trace));
+    let report = verify_impl(program, Some(&mut trace), None);
     (report, trace.records)
 }
 
-fn verify_impl(program: &Program, mut trace: Option<&mut Trace>) -> Report {
+fn verify_impl(
+    program: &Program,
+    mut trace: Option<&mut Trace>,
+    mut portable: Option<&mut portable::Oracle<'_>>,
+) -> Report {
     let mut findings = vec![];
     let mut checks = vec![];
     let graph = match calls::Graph::build(program) {
@@ -109,6 +114,22 @@ fn verify_impl(program: &Program, mut trace: Option<&mut Trace>) -> Report {
             };
         }
     };
+    if graph.uses_finite_words
+        && let Some(oracle) = portable.as_deref_mut()
+    {
+        let reason = "finite-word operations are outside the portable linear certificate profile"
+            .to_string();
+        oracle.fail(linear::LinearError::Unsupported(reason.clone()));
+        return Report {
+            verified: None,
+            findings: vec![Finding {
+                function: String::new(),
+                obligation: reason,
+                verdict: Verdict::Unknown,
+                counterexample: vec![],
+            }],
+        };
+    }
     let mut admitted = BTreeSet::new();
     for f in &graph.order {
         if let Some(dep) = graph
@@ -124,7 +145,14 @@ fn verify_impl(program: &Program, mut trace: Option<&mut Trace>) -> Report {
             });
             continue;
         }
-        let (fs, ids) = engine::function(program, f, &graph, &admitted, trace.as_deref_mut());
+        let (fs, ids) = engine::function(
+            program,
+            f,
+            &graph,
+            &admitted,
+            trace.as_deref_mut(),
+            portable.as_deref_mut(),
+        );
         if fs.iter().all(|finding| finding.verdict == Verdict::Proved) {
             admitted.insert(f.name.as_str());
             checks.extend(ids.into_iter().map(|id| (f.name.clone(), id)));
@@ -152,7 +180,7 @@ mod tests {
             used: TRACE_LIMIT,
             records: vec![],
         };
-        let r = verify_impl(&p, Some(&mut trace));
+        let r = verify_impl(&p, Some(&mut trace), None);
         assert!(r.verified.is_none());
         assert_eq!(r.findings[0].verdict, Verdict::Unknown);
         assert!(r.findings[0].obligation.contains("partial"));

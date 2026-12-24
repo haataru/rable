@@ -160,7 +160,28 @@ fn model(text: &str) -> Option<BTreeMap<String, String>> {
     t.next().is_none().then_some(out)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SOLVER_FORBIDDEN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+/// Test-only capability suppression: any attempted solver call during
+/// independent replay is a test failure, not a permissive mock answer.
+#[cfg(test)]
+pub(crate) fn without_solver<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SOLVER_FORBIDDEN.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = SOLVER_FORBIDDEN.with(|flag| flag.replace(true));
+    let _restore = Restore(previous);
+    f()
+}
 pub(crate) fn solve(script: &str, names: &[String], mut model_command: impl FnMut(&str)) -> Answer {
+    #[cfg(test)]
+    SOLVER_FORBIDDEN.with(|flag| assert!(!flag.get(), "solver called in independent replay"));
+
     #[cfg(target_os = "linux")]
     {
         let mut run = || -> Result<Answer, String> {
