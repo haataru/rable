@@ -22,6 +22,8 @@ pub enum Type {
     Bool,
     Unit,
     Array(Box<Type>, usize),
+    /// Fixed length selected by an exact u64 compile-time constant.
+    ArrayConst(Box<Type>, String),
     Slice(Box<Type>),
     Ref { mutable: bool, inner: Box<Type> },
     Named(String, Vec<Type>),
@@ -58,10 +60,17 @@ pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstScalar {
+    Int(i128),
+    Bool(bool),
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i128),
     Bool(bool),
+    /// Compiler-generated typed literal after constant resolution.
+    ConstValue { ty: Type, value: ConstScalar },
     Var(String),
     Result,
     Old(Box<Expr>),
@@ -210,11 +219,19 @@ pub struct EnumDecl {
     pub variants: Vec<(String, Vec<Type>)>,
     pub span: Span,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstDecl {
+    pub name: String,
+    pub ty: Type,
+    pub value: Expr,
+    pub span: Span,
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     pub functions: Vec<Function>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub constants: Vec<ConstDecl>,
 }
 /// One source file, still unlinked with imports and module declarations intact.
 /// All spans are relative to its own bytes; visibility is validated by the resolver.
