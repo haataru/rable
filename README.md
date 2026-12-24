@@ -41,6 +41,8 @@ target/debug/rable verify --json examples/negative/off_by_one.rb
 
 ## Freestanding object target
 
+For explicitly checked external scalar calls from C/assembly, see [the separate scalar transport ABI](docs/scalar-external-abi.md). The existing parameterless object convention is unchanged.
+
 `build-object` emits a verified static x86-64 ELF relocatable object (`ET_REL`) for embedding in an independently supplied application or freestanding runtime. Unlike ordinary Linux ELF build, it has no Linux `_start` wrapper, process exit syscall, libc startup or linker invocation. A source module need not declare `main`.
 
 ```rust

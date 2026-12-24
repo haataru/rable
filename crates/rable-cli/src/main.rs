@@ -19,6 +19,8 @@ Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
        rable build FILE.rb [-o OUTPUT]
        rable build-object FILE.rb --entry NAME -o OUTPUT.o
        rable build-linear-object FILE.rb --entry NAME -o OUTPUT.o
+       rable build-scalar-object FILE.rb --entry NAME -o OUTPUT.o
+       rable build-linear-scalar-object FILE.rb --entry NAME -o OUTPUT.o
        rable run FILE.rb
        rable validate FILE.rb
        rable prove FILE.rproof
@@ -33,6 +35,8 @@ build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
         Never overwrites an existing output.
 build-object  Emit verified freestanding x86-64 ELF relocatable object.
 build-linear-object  Emit object only after independent linear certification.
+build-scalar-object  Emit the checked external scalar transport ABI.
+build-linear-scalar-object  Same scalar ABI with independent linear source admission.
         Object entry and output path must be explicit; no Linux startup wrapper.
 run     Compare MIR and native process exit values for main() on Linux x86-64.
         On agreement, return the program's exit status (low eight bits).
@@ -48,6 +52,27 @@ check-linear-query  Independently check an exact query and supplied certificate.
 const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+enum ObjectAbi {
+    Closed,
+    Scalar,
+}
+impl ObjectAbi {
+    fn emit(self, program: &VerifiedProgram, entry: &str, output: &Path) -> Result<(), String> {
+        match self {
+            Self::Closed => rable_codegen::emit_freestanding_object(program, entry, output),
+            Self::Scalar => rable_codegen::build_scalar_object(program, entry, output),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Closed => "freestanding object",
+            Self::Scalar => "freestanding scalar object",
+        }
+    }
+}
+
 enum Action {
     Verify {
         json: bool,
@@ -58,6 +83,7 @@ enum Action {
         entry: String,
         output: PathBuf,
         linear: bool,
+        abi: ObjectAbi,
     },
     Run,
     Validate,
@@ -110,7 +136,15 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         }));
     }
     let input = PathBuf::from(args.next().ok_or(HELP)?);
-    let action = if cmd == "build-object" || cmd == "build-linear-object" {
+    let action = if matches!(
+        cmd.to_str(),
+        Some(
+            "build-object"
+                | "build-linear-object"
+                | "build-scalar-object"
+                | "build-linear-scalar-object"
+        )
+    ) {
         let mut entry = None;
         let mut output = None;
         while let Some(arg) = args.next() {
@@ -144,7 +178,12 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         Action::BuildObject {
             entry: entry.ok_or("object build requires --entry NAME")?,
             output: output.ok_or("object build requires -o OUTPUT.o")?,
-            linear: cmd == "build-linear-object",
+            linear: cmd == "build-linear-object" || cmd == "build-linear-scalar-object",
+            abi: if cmd == "build-scalar-object" || cmd == "build-linear-scalar-object" {
+                ObjectAbi::Scalar
+            } else {
+                ObjectAbi::Closed
+            },
         }
     } else if cmd == "certify-linear" {
         let certificates = match args.next() {
@@ -454,25 +493,33 @@ fn certify_program(path: &Path, artifact: Option<&Path>, out: Option<&Path>) -> 
     Ok(0)
 }
 
-fn build_object(path: &Path, entry: &str, output: &Path, linear: bool) -> Result<u8, String> {
+fn build_object(
+    path: &Path,
+    entry: &str,
+    output: &Path,
+    linear: bool,
+    abi: ObjectAbi,
+) -> Result<u8, String> {
     if linear {
         let mir = load_mir(path).map_err(|e| e.human(path))?;
         let cert =
             rable_logic::certify_linear(&mir).map_err(|e| format!("{}: {e}", path.display()))?;
-        rable_codegen::emit_freestanding_object(cert.verified(), entry, output)
+        abi.emit(cert.verified(), entry, output)
             .map_err(|e| format!("codegen: {e}"))?;
         println!(
-            "built certified linear freestanding object {} (entry {}, {} UNSAT certificates)",
+            "built certified linear {} {} (entry {}, {} UNSAT certificates)",
+            abi.label(),
             output.display(),
             entry,
             cert.certificates().len()
         );
     } else {
         let verified = checked(path)?;
-        rable_codegen::emit_freestanding_object(&verified, entry, output)
+        abi.emit(&verified, entry, output)
             .map_err(|e| format!("codegen: {e}"))?;
         println!(
-            "built freestanding object {} (entry {})",
+            "built {} {} (entry {})",
+            abi.label(),
             output.display(),
             entry
         );
@@ -502,7 +549,8 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
             entry,
             output,
             linear,
-        } => build_object(path, &entry, &output, linear),
+            abi,
+        } => build_object(path, &entry, &output, linear, abi),
         Action::Run => run(&checked(path)?, false),
         Action::Validate => run(&checked(path)?, true),
     }
