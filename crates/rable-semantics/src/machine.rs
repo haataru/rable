@@ -2,8 +2,8 @@ use crate::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use rable_mir::{
-    BinOp as B, CheckKind, Expr, ExprKind as E, Function, Place, Program, Statement, Terminator,
-    Ty, UnOp,
+    BinOp as B, CheckKind, Expr, ExprKind as E, Function, MAX_SHARED_SLICE_LEN, Place, Program,
+    Statement, Terminator, Ty, UnOp,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -29,6 +29,13 @@ enum Data {
         ty: Ty,
         elements: Vec<Data>,
     },
+    SliceReference {
+        ty: Ty,
+        elements: Vec<Data>,
+    },
+    // An unsized view is only a transient result of dereference for
+    // Index or Len; never a source local, value argument or result.
+    Slice(Vec<Data>),
     Record {
         ty: Ty,
         fields: Vec<Data>,
@@ -165,7 +172,7 @@ fn slice_backing_length(
 fn contains_ref(ty: &Ty) -> bool {
     match ty {
         Ty::Ref { .. } => true,
-        Ty::Array(elem, _) => contains_ref(elem),
+        Ty::Array(elem, _) | Ty::Slice(elem) => contains_ref(elem),
         Ty::Record { fields, .. } => fields.iter().any(|(_, field)| contains_ref(field)),
         Ty::Sum { variants, .. } => variants
             .iter()
@@ -173,13 +180,36 @@ fn contains_ref(ty: &Ty) -> bool {
         _ => false,
     }
 }
-/// Return the exact array inner type only for an ABI-admissible reference. No pointer-shaped host value is ever constructed.
+fn contains_slice(ty: &Ty) -> bool {
+    match ty {
+        Ty::Slice(_) => true,
+        Ty::Array(elem, _) | Ty::Ref { inner: elem, .. } => contains_slice(elem),
+        Ty::Record { fields, .. } => fields.iter().any(|(_, field)| contains_slice(field)),
+        Ty::Sum { variants, .. } => variants
+            .iter()
+            .any(|(_, fields)| fields.iter().any(contains_slice)),
+        _ => false,
+    }
+}
+fn valid_ref(ty: &Ty) -> bool {
+    ty.borrowed_array().is_some() || ty.shared_slice().is_some()
+}
+/// Exact referent type of an ABI-admissible reference, never a host pointer.
 fn borrowed_inner(ty: &Ty) -> Option<&Ty> {
-    ty.borrowed_array()?;
+    if !valid_ref(ty) {
+        return None;
+    }
     match ty {
         Ty::Ref { inner, .. } => Some(inner),
         _ => None,
     }
+}
+fn valid_slice_elements(elements: &[Data], element: &Ty) -> bool {
+    aggregate_scalar(element)
+        && elements.len() <= MAX_SHARED_SLICE_LEN
+        && elements
+            .iter()
+            .all(|v| check_sort(v, element, Mode::Machine))
 }
 fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
     match (d, ty) {
@@ -197,6 +227,16 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
                     .iter()
                     .all(|v| check_sort(v, element, Mode::Machine))
         }),
+        (
+            Data::SliceReference {
+                ty: stored,
+                elements,
+            },
+            Ty::Ref { .. },
+        ) if stored == ty => ty
+            .shared_slice()
+            .is_some_and(|element| valid_slice_elements(elements, element)),
+        (Data::Slice(elements), Ty::Slice(element)) => valid_slice_elements(elements, element),
         (Data::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == ty => {
             enum_variants(ty).is_some_and(|(_, variants)| *tag < variants.len())
         }
@@ -227,6 +267,7 @@ fn check_sort(d: &Data, ty: &Ty, mode: Mode) -> bool {
             !contains_record(t)
                 && !contains_enum(t)
                 && !contains_ref(t)
+                && !contains_slice(t)
                 && v.len() == *n
                 && v.iter().all(|i| check_sort(i, t, mode))
         }
@@ -263,6 +304,21 @@ impl Data {
             (Value::U64(x), Ty::U64) => Self::Int((*x).into()),
             (Value::Bool(x), Ty::Bool) => Self::Bool(*x),
             (Value::Unit, Ty::Unit) => Self::Unit,
+            (Value::SharedSlice(a), Ty::Ref { mutable: false, .. }) => {
+                let Some(element) = ty.shared_slice() else {
+                    return trap("shared slice argument type mismatch");
+                };
+                if a.len() > MAX_SHARED_SLICE_LEN {
+                    return trap("shared slice length exceeds cap");
+                }
+                Self::SliceReference {
+                    ty: ty.clone(),
+                    elements: a
+                        .iter()
+                        .map(|x| Self::import(x, element))
+                        .collect::<Result<_>>()?,
+                }
+            }
             (Value::SharedArray(a), Ty::Ref { mutable: false, .. })
             | (Value::ExclusiveArray(a), Ty::Ref { mutable: true, .. }) => {
                 let Some((element, n, _)) = ty.borrowed_array() else {
@@ -345,7 +401,8 @@ impl Data {
                 if a.len() == *n
                     && !contains_record(t)
                     && !contains_enum(t)
-                    && !contains_ref(t) =>
+                    && !contains_ref(t)
+                    && !contains_slice(t) =>
             {
                 Self::Array(
                     a.iter()
@@ -418,6 +475,26 @@ impl Data {
                     Value::SharedArray(values)
                 }
             }
+            (
+                Self::SliceReference {
+                    ty: stored,
+                    elements,
+                },
+                Ty::Ref { .. },
+            ) if stored == *ty => {
+                let Some(element) = ty.shared_slice() else {
+                    return trap("shared slice argument type mismatch");
+                };
+                if elements.len() > MAX_SHARED_SLICE_LEN {
+                    return trap("shared slice length exceeds cap");
+                }
+                Value::SharedSlice(
+                    elements
+                        .into_iter()
+                        .map(|v| v.export(element))
+                        .collect::<Result<_>>()?,
+                )
+            }
             (Self::Enum { ty: stored, tag }, Ty::Enum { .. }) if stored == *ty => {
                 let Some((name, variants)) = enum_variants(ty) else {
                     return trap("invalid enum layout");
@@ -477,7 +554,8 @@ impl Data {
                 if a.len() == *n
                     && !contains_record(t)
                     && !contains_enum(t)
-                    && !contains_ref(t) =>
+                    && !contains_ref(t)
+                    && !contains_slice(t) =>
             {
                 Value::Array(a.into_iter().map(|x| x.export(t)).collect::<Result<_>>()?)
             }
@@ -508,7 +586,41 @@ impl Frame<'_, '_> {
     fn eval(&mut self, e: &Expr, mode: Mode) -> Result<Data> {
         self.tick()?;
         let data = match &e.kind {
-            E::BorrowSlice { .. } => return trap("shared slice not implemented"),
+            E::BorrowSlice { local, start, len } => {
+                if mode != Mode::Machine {
+                    return trap("shared slice borrow outside executable call");
+                }
+                let n = validate_slice_borrow(self.f, &e.ty, *local, start, len)?;
+                let start = self.eval(start, mode)?.int()?;
+                let len = self.eval(len, mode)?.int()?;
+                let zero = BigInt::zero();
+                if start < zero || len < zero || &start + &len > BigInt::from(n) {
+                    return trap("shared slice borrow extent out of bounds");
+                }
+                if len > BigInt::from(MAX_SHARED_SLICE_LEN) {
+                    return trap("shared slice length exceeds cap");
+                }
+                let (s, l) = (
+                    start.to_usize().ok_or_else(|| {
+                        Stop::Trap("shared slice borrow extent out of bounds".into())
+                    })?,
+                    len.to_usize().ok_or_else(|| {
+                        Stop::Trap("shared slice borrow extent out of bounds".into())
+                    })?,
+                );
+                let Some(Data::Array(elements)) = self.slots.get(*local).and_then(Option::as_ref)
+                else {
+                    return trap("uninitialized shared slice owner");
+                };
+                let elements = elements
+                    .get(s..s + l)
+                    .ok_or_else(|| Stop::Trap("shared slice borrow extent out of bounds".into()))?
+                    .to_vec();
+                Data::SliceReference {
+                    ty: e.ty.clone(),
+                    elements,
+                }
+            }
             E::Int(i) => {
                 let n = BigInt::from(*i);
                 if !fits(&n, &e.ty) {
@@ -649,6 +761,7 @@ impl Frame<'_, '_> {
                 if contains_record(elem)
                     || contains_enum(elem)
                     || contains_ref(elem)
+                    || contains_slice(elem)
                     || *n != xs.len()
                     || xs.iter().any(|x| &x.ty != elem.as_ref())
                 {
@@ -661,7 +774,7 @@ impl Frame<'_, '_> {
                 )
             }
             E::Len(a) => match self.eval(a, mode)? {
-                Data::Array(xs) if e.ty == Ty::U64 => Data::Int(xs.len().into()),
+                Data::Array(xs) | Data::Slice(xs) if e.ty == Ty::U64 => Data::Int(xs.len().into()),
                 _ => return trap("length of non-array"),
             },
             E::SliceIndex {
@@ -705,18 +818,35 @@ impl Frame<'_, '_> {
                     .ok_or_else(|| Stop::Trap("slice index out of bounds".into()))?
             }
             E::Index(a, i) => {
-                if !valid_index(&i.ty) || !matches!(&a.ty,Ty::Array(elem,_) if elem.as_ref()==&e.ty)
+                let dynamic = matches!(&a.ty, Ty::Slice(_));
+                if dynamic {
+                    validate_slice_index(&e.ty, a, i)?;
+                } else if !valid_index(&i.ty)
+                    || !matches!(&a.ty,Ty::Array(elem,_) if elem.as_ref()==&e.ty)
                 {
                     return trap("index expression type mismatch");
                 }
                 let v = self.eval(a, mode)?;
-                let i = self.eval(i, mode)?.index()?;
-                match v {
-                    Data::Array(xs) => xs
-                        .get(i)
+                let i = self.eval(i, mode)?.int()?;
+                if dynamic {
+                    let Data::Slice(xs) = v else {
+                        return trap("shared slice index type mismatch");
+                    };
+                    let ix = i
+                        .to_usize()
+                        .filter(|n| *n < xs.len())
+                        .ok_or_else(|| Stop::Trap("shared slice index out of bounds".into()))?;
+                    xs[ix].clone()
+                } else {
+                    let ix = i
+                        .to_usize()
+                        .ok_or_else(|| Stop::Trap("index out of range".into()))?;
+                    let Data::Array(xs) = v else {
+                        return trap("index of non-array");
+                    };
+                    xs.get(ix)
                         .cloned()
-                        .ok_or_else(|| Stop::Trap("index out of bounds".into()))?,
-                    _ => return trap("index of non-array"),
+                        .ok_or_else(|| Stop::Trap("index out of bounds".into()))?
                 }
             }
             E::Borrow { mutable, local } => {
@@ -740,13 +870,19 @@ impl Frame<'_, '_> {
                 if borrowed_inner(&base.ty) != Some(&e.ty) {
                     return trap("shared array dereference type mismatch");
                 }
-                let Data::ArrayReference { ty, elements } = self.eval(base, mode)? else {
-                    return trap("invalid shared array dereference");
-                };
-                if ty != base.ty {
-                    return trap("shared array dereference type mismatch");
+                match self.eval(base, mode)? {
+                    Data::ArrayReference { ty, elements }
+                        if ty == base.ty && matches!(e.ty, Ty::Array(..)) =>
+                    {
+                        Data::Array(elements)
+                    }
+                    Data::SliceReference { ty, elements }
+                        if ty == base.ty && matches!(e.ty, Ty::Slice(_)) =>
+                    {
+                        Data::Slice(elements)
+                    }
+                    _ => return trap("invalid shared array dereference"),
                 }
-                Data::Array(elements)
             }
             E::Cast(operand) => {
                 if !numeric(&operand.ty) || !numeric(&e.ty) {
@@ -878,7 +1014,10 @@ impl Frame<'_, '_> {
         let v = self.eval(value, Mode::Machine)?;
         match place {
             Place::Local(id) => {
-                if contains_ref(&value.ty) || self.local_ty(*id)? != &value.ty {
+                if contains_ref(&value.ty)
+                    || contains_slice(&value.ty)
+                    || self.local_ty(*id)? != &value.ty
+                {
                     return trap("assignment type mismatch");
                 }
                 self.slots[*id] = Some(v);
@@ -930,6 +1069,9 @@ fn call_scalar(t: &Ty) -> bool {
 }
 
 fn argument_words(ty: &Ty) -> Option<usize> {
+    if ty.shared_slice().is_some() {
+        return Some(2);
+    }
     if call_scalar(ty) || ty.borrowed_array().is_some() {
         return Some(1);
     }
@@ -946,6 +1088,36 @@ fn aggregate_result(ty: &Ty) -> bool {
 }
 fn called_result(ty: &Ty) -> bool {
     *ty == Ty::Unit || call_scalar(ty) || (aggregate_result(ty) && argument_words(ty).is_some())
+}
+fn validate_slice_borrow(
+    f: &Function,
+    reference: &Ty,
+    local: usize,
+    start: &Expr,
+    len: &Expr,
+) -> Result<usize> {
+    let Some(element) = reference.shared_slice() else {
+        return trap("shared slice borrow type mismatch");
+    };
+    let Some(owner) = f.locals.get(local) else {
+        return trap("unknown local");
+    };
+    let Ty::Array(t, n) = &owner.ty else {
+        return trap("shared slice borrow owner type mismatch");
+    };
+    if t.as_ref() != element || *n > 256 || start.ty != Ty::U64 || len.ty != Ty::U64 {
+        return trap("shared slice borrow owner type mismatch");
+    }
+    Ok(*n)
+}
+fn validate_slice_index(result: &Ty, base: &Expr, index: &Expr) -> Result<()> {
+    if !matches!(&base.ty, Ty::Slice(elem) if elem.as_ref() == result && aggregate_scalar(elem))
+        || index.ty != Ty::U64
+        || !matches!(base.kind, E::Deref(_))
+    {
+        return trap("shared slice index type mismatch");
+    }
+    Ok(())
 }
 fn validate_exclusive_store(f: &Function, local: usize, index: &Ty, value: &Ty) -> Result<()> {
     let Some(param) = f.locals.get(local) else {
@@ -968,11 +1140,20 @@ fn validate_exclusive_store(f: &Function, local: usize, index: &Ty, value: &Ty) 
 fn validate_call_aliases(args: &[Expr]) -> Result<()> {
     let mut origins = BTreeMap::<usize, bool>::new();
     for arg in args {
-        let Some((_, _, mutable)) = arg.ty.borrowed_array() else {
+        let mutable = if let Some((_, _, mutable)) = arg.ty.borrowed_array() {
+            mutable
+        } else if arg.ty.shared_slice().is_some() {
+            false
+        } else {
             continue;
         };
         let local = match arg.kind {
-            E::Borrow { mutable: m, local } if m == mutable => local,
+            E::Borrow { mutable: m, local }
+                if m == mutable && arg.ty.borrowed_array().is_some() =>
+            {
+                local
+            }
+            E::BorrowSlice { local, .. } if arg.ty.shared_slice().is_some() => local,
             E::Local(local) => local,
             _ => return trap("invalid reference call provenance"),
         };
@@ -1053,7 +1234,7 @@ fn validate_reference_parameters(f: &Function) -> Result<()> {
     for (id, local) in f.locals.iter().enumerate() {
         if matches!(&local.ty, Ty::Ref { .. }) {
             has_ref = true;
-            if local.ty.borrowed_array().is_none() {
+            if !valid_ref(&local.ty) {
                 return trap("unsupported shared reference shape");
             }
             if !f.params.contains(&id) || local.mutable {
@@ -1093,18 +1274,27 @@ enum RefContext {
     Ordinary,
     CallArgument,
     DerefOperand,
+    SliceBase,
 }
 /// Only a direct immutable param expression, old(param) under a logical
 /// dereference, or a fresh call-only borrow may carry a reference type.
 fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefContext) -> Result<()> {
+    if matches!(&e.ty, Ty::Slice(_)) {
+        if context != RefContext::SliceBase || !matches!(e.kind, E::Deref(_)) {
+            return trap("unsized shared slice value escapes index or length");
+        }
+        return Ok(());
+    }
     if !matches!(&e.ty, Ty::Ref { .. }) {
         return Ok(());
     }
-    if e.ty.borrowed_array().is_none() {
+    if !valid_ref(&e.ty) {
         return trap("unsupported shared reference shape");
     }
     match (&e.kind, context, mode) {
-        (E::Borrow { .. }, RefContext::CallArgument, Mode::Machine) => Ok(()),
+        (E::Borrow { .. } | E::BorrowSlice { .. }, RefContext::CallArgument, Mode::Machine) => {
+            Ok(())
+        }
         (E::Local(id), RefContext::CallArgument, Mode::Machine)
         | (E::Local(id), RefContext::DerefOperand, _)
         | (E::Old(id), RefContext::DerefOperand, Mode::Spec) => {
@@ -1135,6 +1325,9 @@ fn register_nominal_type<'a>(ty: &'a Ty, nominals: &mut BTreeMap<&'a str, &'a Ty
             sum_layout(ty)
                 .ok_or_else(|| Stop::Trap("invalid sum layout".into()))?
                 .0
+        }
+        _ if !matches!(ty, Ty::Ref { .. } | Ty::Slice(_)) && contains_slice(ty) => {
+            return trap("nested unsized slices unsupported");
         }
         _ if contains_record(ty) => return trap("arrays of records unsupported"),
         _ if contains_enum(ty) => return trap("nested enums unsupported"),
@@ -1268,9 +1461,27 @@ fn scan_nominal_annotations<'a>(
                         .map(|e| (e, mode, RefContext::Ordinary)),
                 );
             }
-            E::Binary(_, a, b) | E::Index(a, b) => {
+            E::Binary(_, a, b) => {
                 work.push((a.as_ref(), mode, RefContext::Ordinary));
                 work.push((b.as_ref(), mode, RefContext::Ordinary));
+            }
+            E::Index(a, b) => {
+                let usage = if matches!(a.ty, Ty::Slice(_)) {
+                    validate_slice_index(&expr.ty, a, b)?;
+                    RefContext::SliceBase
+                } else {
+                    RefContext::Ordinary
+                };
+                work.push((a.as_ref(), mode, usage));
+                work.push((b.as_ref(), mode, RefContext::Ordinary));
+            }
+            E::BorrowSlice { local, start, len } => {
+                if context != RefContext::CallArgument || mode != Mode::Machine {
+                    return trap("shared slice borrow outside executable call");
+                }
+                validate_slice_borrow(f, &expr.ty, *local, start, len)?;
+                work.push((start.as_ref(), mode, RefContext::Ordinary));
+                work.push((len.as_ref(), mode, RefContext::Ordinary));
             }
             E::Borrow { mutable, local } => {
                 if context != RefContext::CallArgument
@@ -1292,7 +1503,18 @@ fn scan_nominal_annotations<'a>(
                 }
                 work.push((base.as_ref(), mode, RefContext::DerefOperand));
             }
-            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) | E::Len(a) => {
+            E::Len(a) => {
+                let usage = if matches!(a.ty, Ty::Slice(_)) {
+                    if expr.ty != Ty::U64 {
+                        return trap("shared slice length type mismatch");
+                    }
+                    RefContext::SliceBase
+                } else {
+                    RefContext::Ordinary
+                };
+                work.push((a.as_ref(), mode, usage));
+            }
+            E::Unary(_, a) | E::Cast(a) | E::Field(a, _) => {
                 work.push((a.as_ref(), mode, RefContext::Ordinary))
             }
             E::Array(xs) | E::Record(xs) => {
@@ -1306,6 +1528,9 @@ fn scan_nominal_annotations<'a>(
                 work.push((body.as_ref(), mode, RefContext::Ordinary));
             }
             E::Fits { ty, value } => {
+                if contains_slice(ty) {
+                    return trap("unsized shared slice value escapes index or length");
+                }
                 register_nominal_type(ty, records)?;
                 work.push((value.as_ref(), mode, RefContext::Ordinary));
             }
@@ -1331,6 +1556,9 @@ fn call_graph(program: &Program) -> Result<Functions<'_>> {
         }
         register_nominal_type(&f.ret, &mut nominal_types)?;
         for local in &f.locals {
+            if matches!(local.ty, Ty::Slice(_)) {
+                return trap("unsized shared slice local unsupported");
+            }
             register_nominal_type(&local.ty, &mut nominal_types)?;
         }
         validate_reference_parameters(f)?;

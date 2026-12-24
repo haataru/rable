@@ -77,7 +77,8 @@ captured immediately. There are no host pointers in this state.
   direct accesses to their owner locations, so the interpreter needs no host
   pointers or reference values for them.
 * Fixed-array helper parameters `&[T;N]` and `&mut [T;N]` (scalar T,
-  N at most 256) are the sole materialized reference types. An immediate
+  N at most 256) and immutable dynamic shared slices (below) are the
+  supported materialized reference types. An immediate
   call-argument borrow reads a live initialized owned array local of the
   exact shape; exclusive borrowing also requires a mutable owner. A
   forwarded parameter preserves its mode and exact declared type. The
@@ -111,6 +112,26 @@ captured immediately. There are no host pointers in this state.
   successful observed result, not a rollback guarantee for native memory.
   A direct replay invocation uses independent input snapshots and reports
   the scalar/aggregate result only, not a host-side mutation API.
+* Read-only dynamic slice parameters `&[T]` accept the exact active
+  sequence of scalar values, at most 64 cells under the current proof
+  resource profile. A call-only `BorrowSlice(owner,start,len)` requires an
+  initialized, exact typed, one-dimensional owned backing array (at most
+  256 elements), with u64 start/length. The abstract interpreter checks
+  `0 <= start,len && start+len <= N && len <= 64` over mathematical integers
+  before selecting the contiguous subrange, and represents its content and
+  length with `SharedSlice(Vec<Value>)` at the replay boundary. There is no
+  padding, host pointer, or inactive-cell visibility. Empty views at the
+  backing endpoint are valid. A shared-only alias may select different
+  ranges of the same owner; any concurrent exclusive call loan on that
+  owner is rejected even when its range is disjoint. Forwarding a slice
+  parameter preserves the exact view. Its unsized `Deref(param)` result is
+  transient: only an Index or Len base, never a storable value. The index
+  must be u64 and satisfy `0 <= index < len` in both modes; a valid
+  physical backing address outside the logical view is insufficient.
+  `Deref(Old(param))` follows the same rules in contracts and reads the
+  immutable entry snapshot. Reference annotations are checked even on
+  dead control-flow paths. No mutable dynamic slice parameter, reborrow,
+  nested slice shape, slice-valued ordinary local or return is admitted.
 * Lexical slice borrows similarly have no reference value in runtime MIR.
   Their backing-array accesses are ordinary fixed-array indexes following
   explicit borrow-interval, relative-index, offset-addition and backing-array
@@ -176,10 +197,15 @@ captured immediately. There are no host pointers in this state.
 
 Internal helpers pass fixed array elements and flat record fields as scalar
 ABI words, in source parameter order and declared field order, together
-with scalar parameters. Each admitted array reference parameter takes exactly
-one internal pointer word, independent of its backing length. Native code
+with scalar parameters. Each admitted fixed-array reference parameter takes
+exactly one internal pointer word, independent of its backing length; a
+shared slice takes two words (pointer to the first element, active length).
+Both count toward the fixed 32-word call bound including empty views and
+a hidden aggregate result pointer. Native code
 passes a compiler-owned initialized stack slot's address (or forwards the
-same pointer) and performs guarded loads. Exclusive references additionally
+same pointer) and performs guarded loads. For a slice, native pointer
+formation uses its checked backing offset, and the relative bound is
+checked independently of the physical backing extent. Exclusive references additionally
 allow checked stores; shared references remain read-only. Explicit by-value
 copies are separate storage. No reference is exposed to the external process
 entry. The decoded model follows actual initialized stack memory through
