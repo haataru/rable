@@ -170,7 +170,7 @@ fn argument_words(t: &Ty) -> Result<usize, String> {
         Ty::Record { .. } => Ok(record_fields(t)?.len()),
         Ty::Sum { .. } => sum_words(t),
         t if t.borrowed_array().is_some() => Ok(1),
-        t if t.shared_slice().is_some() => Ok(2),
+        t if t.borrowed_slice().is_some() => Ok(2),
         _ => Err("unsupported native argument type or array length (maximum 16 by value)".into()),
     }
 }
@@ -244,7 +244,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 return Ok(());
             }
             Ty::Ref { .. } => {
-                if ty.borrowed_array().is_none() && ty.shared_slice().is_none() {
+                if ty.borrowed_array().is_none() && ty.borrowed_slice().is_none() {
                     return Err("unsupported native reference shape".into());
                 }
                 return Ok(());

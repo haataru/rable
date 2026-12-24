@@ -137,7 +137,7 @@ its guard; an unrelated relative bound cannot. The partial logical
 `SliceIndex` expression is shape-checked but never executable natively.
 
 Shared and exclusive whole-array parameters (fixed scalar arrays of 0–256
-elements) and bounded read-only slices are the source-level reference shapes admitted across internal
+elements) and bounded shared and exclusive slices are the source-level reference shapes admitted across internal
 helpers. A private argument occupies one canonical pointer word obtained only
 from an initialized compiler-owned stack slot or a forwarded reference parameter of the same type and mode. An exclusive
 borrow requires a mutable owner; any repeated call origin involving an exclusive
@@ -155,19 +155,25 @@ operand use and no escape even in dead MIR. External entries still have no
 parameters. Reference liveness, source loan rules and proof admission are
 independently required; this is not a universal hardware memory proof.
 
-Dynamically sized shared slices use two private ABI words in pointer/length
+Dynamically sized shared and exclusive slices use two private ABI words in pointer/length
 order. A borrow points only into an initialized compiler-owned fixed scalar
 array (maximum 256 cells); a forwarded parameter preserves its already
 checked pointer and extent. The backend independently checks unsigned
 start <= backing length, length <= backing length - start, and length <= 64
 before forming the address. Empty slices may start one-past the array.
 Slice parameters have no independently storable value and may only be
-dereferenced for a direct cell read or length query. A read loads one cell
-and retains the dynamic relative bound guard unless the exact numbered
+dereferenced for a direct cell read, length query, or (for exclusive mode)
+indexed store. An exclusive slice must name a mutable owner; forwarding
+preserves the exact source access mode and immutable extent. A store writes
+one caller-owned cell in place, never rebuilding or changing the view. A read loads one cell
+or store retains the dynamic relative bound guard unless the exact numbered
 predicate for the same index and slice length was admitted in the current
 block. A physical backing bound cannot substitute for this predicate.
 Shared views of one owner may alias each other but cannot coexist with an
-exclusive argument of that owner during the same internal call. Both words
+exclusive argument of that owner during the same internal call. Even
+disjoint extents of the same owner are conservatively exclusive. All proof
+facts are discarded after a store or call; a runtime proof of a physical
+backing bound cannot authorize a relative slice write. Both words
 count toward the same 32-word private ABI cap (including result pointer).
 External Linux and freestanding entries remain closed and parameterless.
 
