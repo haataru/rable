@@ -96,7 +96,7 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
 fi
 tmp="$(mktemp -d)"
 trap 'rm -f -- "$tmp/boot.o" "$tmp/boot.elf"; rmdir -- "$tmp"' EXIT
-"$rable_bin" build-object "$base/module/main.rb" --entry boot -o "$tmp/boot.o"
+"$rable_bin" build-object "$base/module/main.rb" --entry object_entry -o "$tmp/boot.o"
 header="$(readelf -h "$tmp/boot.o")"
 grep -Eq 'Class:[[:space:]]+ELF64' <<< "$header"
 grep -Eq 'Type:[[:space:]]+REL' <<< "$header"

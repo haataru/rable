@@ -21,3 +21,7 @@ fn boot()->i64 ensures {result == 53} {
 
 #[verified]
 fn main()->i64 ensures {result == 53} { return boot(); }
+
+// A closed external entry is not itself an internal source call target.
+#[verified] #[total]
+fn object_entry()->i64 ensures {result == 53} { return boot(); }
