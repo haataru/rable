@@ -54,10 +54,11 @@ fn fixture(expect_open_error: bool) -> Result<Vec<u8>, String> {
             .map_err(|e| e.to_string())?,
     );
     let mut funcs = Vec::new();
-    for (name, nargs) in IMPORTS
-        .into_iter()
-        .take(if expect_open_error { OPEN + 1 } else { IMPORTS.len() })
-    {
+    for (name, nargs) in IMPORTS.into_iter().take(if expect_open_error {
+        OPEN + 1
+    } else {
+        IMPORTS.len()
+    }) {
         let mut signature = ir::Signature::new(isa::CallConv::SystemV);
         signature.params = vec![ir::AbiParam::new(ir::types::I64); nargs];
         signature.returns.push(ir::AbiParam::new(ir::types::I64));
