@@ -1,6 +1,27 @@
 use rable_logic::{ByteBufferError as E, verify_byte_buffer};
 use rable_mir::byte_buffer::{Block, BufferFunction, Exit, LocalType as T, Op, Operand as V};
 
+fn independent_reference(f: &BufferFunction, allowed: &[Option<V>], normal_paths: usize) {
+    use rable_semantics::byte_buffer_cfg::{Value, explore_closed};
+    let proof = verify_byte_buffer(f, allowed).unwrap();
+    let reference = explore_closed(f, 65_536).unwrap();
+    assert_eq!(reference.normal_paths(), normal_paths);
+    let results = reference.complete_normal_returns().unwrap();
+    let values: Vec<_> = proof
+        .observed_returns()
+        .iter()
+        .map(|ret| match ret {
+            None => Value::Unit,
+            Some(V::U8(n)) => Value::U8(*n),
+            Some(V::U64(n)) => Value::U64(*n),
+            Some(V::Bool(b)) => Value::Bool(*b),
+            _ => panic!("a proof return is a constant"),
+        })
+        .collect();
+    assert_eq!(results.len(), values.len());
+    assert!(values.iter().all(|v| results.contains(v)));
+}
+
 fn ret(n: u8) -> Exit {
     Exit::Return(Some(V::U8(n)))
 }
@@ -29,6 +50,7 @@ fn all_256_read_values_are_explored_including_rare_byte() {
     let mut allowed: Vec<_> = (0..=u8::MAX).map(|n| Some(V::U8(n))).collect();
     let proof = verify_byte_buffer(&f, &allowed).unwrap();
     assert_eq!(proof.observed_returns().len(), 256);
+    independent_reference(&f, &allowed, 258);
     for ret in &allowed {
         assert!(proof.observed_returns().contains(ret));
     }
@@ -105,6 +127,7 @@ fn write_denial_never_passes_success_only_contract() {
     f.return_type = Some(T::Bool);
     f.blocks[0].exit = Exit::Return(Some(V::Local(2)));
     let all = [Some(V::Bool(true)), Some(V::Bool(false))];
+    independent_reference(&f, &all, 258 * 2);
     assert_eq!(
         verify_byte_buffer(&f, &all)
             .unwrap()
@@ -176,6 +199,7 @@ fn io_branches_preserve_allocator_failure_and_buffer_contents() {
         },
     ]);
     let allowed = [Some(V::U8(0)), Some(V::U8(1)), Some(V::U8(2))];
+    independent_reference(&f, &allowed, 258 * 3);
     assert_eq!(
         verify_byte_buffer(&f, &allowed)
             .unwrap()
