@@ -58,6 +58,14 @@ pub(super) struct Environment {
 // negative result to one ordinary I/O error status.
 const EBADF: u64 = (-9i64) as u64;
 
+fn read_response(outcome: Stdin) -> (u64, Option<u8>) {
+    match outcome {
+        Stdin::Byte(byte) => (1, Some(byte)),
+        Stdin::Eof => (0, None),
+        Stdin::Error => (EBADF, None),
+    }
+}
+
 impl Environment {
     pub(super) fn new(policy: StdioPolicy) -> Self {
         Self {
@@ -73,11 +81,7 @@ impl Environment {
         }
         let outcome = self.policy.stdin;
         self.read = Some(outcome);
-        Ok(match outcome {
-            Stdin::Byte(byte) => (1, Some(byte)),
-            Stdin::Eof => (0, None),
-            Stdin::Error => (EBADF, None),
-        })
+        Ok(read_response(outcome))
     }
 
     pub(super) fn write(&mut self, byte: u8) -> Result<u64, String> {
@@ -90,5 +94,53 @@ impl Environment {
             Stdout::Success => 1,
             Stdout::Error => EBADF,
         })
+    }
+}
+
+pub const MAX_STREAM_READS: u64 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamPolicy<'a> {
+    /// Responses are borrowed and consumed only when a read is modeled.
+    /// Additional responses beyond a program's normal exit are unused.
+    pub reads: &'a [Stdin],
+    pub max_reads: u64,
+    pub allow_mmap_at_most: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElfStreamObservation {
+    pub elf: ElfObservation,
+    /// Exact sequence of modeled completed read requests, including EOF
+    /// and error; never padded with synthetic EOF at schedule exhaustion.
+    pub reads: Vec<Stdin>,
+}
+
+pub(super) struct StreamEnvironment<'a> {
+    policy: StreamPolicy<'a>,
+    pub(super) reads: Vec<Stdin>,
+}
+impl<'a> StreamEnvironment<'a> {
+    pub(super) fn new(policy: StreamPolicy<'a>) -> Result<Self, String> {
+        if policy.max_reads > MAX_STREAM_READS {
+            return Err("stream read policy outside bounded profile".into());
+        }
+        Ok(Self {
+            policy,
+            reads: Vec::new(),
+        })
+    }
+    pub(super) fn read(&mut self) -> Result<(u64, Option<u8>), String> {
+        let n = self.reads.len();
+        if n as u64 >= self.policy.max_reads {
+            return Err("stream read bound exhausted (inconclusive)".into());
+        }
+        let outcome = *self
+            .policy
+            .reads
+            .get(n)
+            .ok_or("stream read schedule exhausted (inconclusive)")?;
+        self.reads.push(outcome);
+        Ok(read_response(outcome))
     }
 }

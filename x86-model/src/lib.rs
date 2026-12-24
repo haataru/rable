@@ -6,7 +6,10 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K,
 use std::collections::BTreeMap;
 mod byte_memory;
 mod byte_stdio;
-pub use byte_stdio::{ElfStdioObservation, Stdin, StdioPolicy, Stdout, WriteObservation};
+pub use byte_stdio::{
+    ElfStdioObservation, ElfStreamObservation, MAX_STREAM_READS, Stdin, StdioPolicy, Stdout,
+    StreamPolicy, WriteObservation,
+};
 
 /// Result of reaching the modeled Linux exit syscall.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,6 +190,7 @@ struct Cpu<'a> {
     stack: BTreeMap<u64, u8>,
     memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
+    stream: Option<byte_stdio::StreamEnvironment<'a>>,
     xmm: [Option<[u8; 16]>; 16],
     flags: Flags,
     ip: u64,
@@ -772,7 +776,10 @@ impl Cpu<'_> {
                     return err("unsupported Linux syscall");
                 }
                 let value = match number {
-                    0 | 1 if self.stdio.is_some() => {
+                    0 | 1 if self.stdio.is_some() || self.stream.is_some() => {
+                        if number == 1 && self.stream.is_some() {
+                            return err("stdout unsupported in stream loop profile");
+                        }
                         let (fd, addr, len) =
                             (self.reg(R::RDI)?, self.reg(R::RSI)?, self.reg(R::RDX)?);
                         // The pinned private runtime's asm uses one initialized
@@ -790,7 +797,11 @@ impl Cpu<'_> {
                             .get(&addr)
                             .ok_or("stdio scratch byte is unspecified")?;
                         if number == 0 {
-                            let (value, stored) = self.stdio.as_mut().unwrap().read()?;
+                            let (value, stored) = if let Some(stream) = self.stream.as_mut() {
+                                stream.read()?
+                            } else {
+                                self.stdio.as_mut().unwrap().read()?
+                            };
                             if let Some(byte) = stored {
                                 self.stack.insert(addr, byte);
                             }
@@ -844,7 +855,7 @@ impl Cpu<'_> {
 /// Decode and execute actual file-backed ELF instructions, without invoking
 /// the host kernel. This is a bounded concrete experiment for one initial state.
 pub fn model_linux_elf(bytes: &[u8], fuel: u64) -> Result<ElfObservation, String> {
-    model(bytes, fuel, None, None).map(|(elf, _)| elf)
+    model(bytes, fuel, None, None, None).map(|(elf, _, _)| elf)
 }
 
 /// Opt-in interpreter for ordinary single-threaded byte-buffer runtime
@@ -864,8 +875,9 @@ pub fn model_linux_byte_buffer_elf(
         fuel,
         Some(byte_memory::Memory::new(allow_mmap_at_most)?),
         None,
+        None,
     )
-    .map(|(elf, _)| elf)
+    .map(|(elf, _, _)| elf)
 }
 
 /// Opt-in one-byte stdio model, with the same finite ELF/fuel bounds as the
@@ -879,19 +891,46 @@ pub fn model_linux_stdio_elf(
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("stdio model budget exceeded (inconclusive)");
     }
-    let (elf, environment) = model(
+    let (elf, environment, _) = model(
         bytes,
         fuel,
         Some(byte_memory::Memory::new(
             policy.allow_mmap_at_most.unwrap_or(0),
         )?),
         Some(byte_stdio::Environment::new(policy)),
+        None,
     )?;
     let environment = environment.ok_or("missing stdio observation")?;
     Ok(ElfStdioObservation {
         elf,
         stdin: environment.read,
         stdout: environment.write,
+    })
+}
+
+/// Opt-in finite scheduled stream-read profile (no writes). The decoded
+/// executable must use the existing private one-byte scratch ABI. Missing
+/// responses or requests beyond the specified bound are inconclusive; the
+/// model never supplies implicit EOF or calls a host descriptor.
+pub fn model_linux_stream_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: StreamPolicy<'_>,
+) -> Result<ElfStreamObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("stream model budget exceeded (inconclusive)");
+    }
+    let (elf, _, stream) = model(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        Some(byte_stdio::StreamEnvironment::new(policy)?),
+    )?;
+    let stream = stream.ok_or("missing stream observation")?;
+    Ok(ElfStreamObservation {
+        elf,
+        reads: stream.reads,
     })
 }
 
@@ -903,18 +942,26 @@ fn xmm_index(r: R) -> Result<usize, String> {
     }
 }
 
-fn model(
-    bytes: &[u8],
+type ModelRun<'a> = (
+    ElfObservation,
+    Option<byte_stdio::Environment>,
+    Option<byte_stdio::StreamEnvironment<'a>>,
+);
+
+fn model<'a>(
+    bytes: &'a [u8],
     fuel: u64,
     mut memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
-) -> Result<(ElfObservation, Option<byte_stdio::Environment>), String> {
+    stream: Option<byte_stdio::StreamEnvironment<'a>>,
+) -> Result<ModelRun<'a>, String> {
     let image = Image::new(bytes, memory.as_mut())?;
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
         memory,
         stdio,
+        stream,
         xmm: [None; 16],
         flags: Flags::default(),
         ip: image.entry,
@@ -938,6 +985,7 @@ fn model(
                     instructions: steps + 1,
                 },
                 cpu.stdio,
+                cpu.stream,
             ));
         }
     }

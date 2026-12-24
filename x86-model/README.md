@@ -150,3 +150,24 @@ exit arguments and output bytes. It does not execute the ELF. On the pinned
 Linux x86-64 build the separate native fixture observations agreed for all
 516 representative byte/EOF/closed-descriptor policies. That is finite
 comparison evidence, not an end-to-end equivalence theorem.
+
+## Experimental bounded stream schedule profile
+
+`model_linux_stream_elf(bytes, fuel, StreamPolicy { reads, max_reads,
+allow_mmap_at_most })` observes a deterministic finite sequence of stdin
+responses with the existing byte-buffer allocation policy. The borrowed
+`reads` sequence consists of `Stdin::Byte`, `Stdin::Eof` or `Stdin::Error`.
+A completed read consumes exactly one response and records it in
+`ElfStreamObservation.reads`. The response is independently modeled by the
+same single-byte syscall semantics as above: actual fd0/count1 and known
+initialized stack scratch at RSP-1 are required. No stdout operation or
+other I/O request is supported by this stream profile. It never consults a
+host descriptor or executes input machine code on the host.
+
+`max_reads` must be at most 64; reaching it before another requested read or
+exhausting a shorter supplied schedule is inconclusive, never implicit EOF
+or a successful exit. Unused responses after actual exit are not consumed.
+The ordinary ELF observation retains the full 64-bit exit argument and
+instruction count. Existing one-byte stdio, byte-buffer and scalar APIs are
+unchanged. This is a bounded concrete observation policy, not a proof of
+arbitrary stream processing or of conditional termination under real I/O.

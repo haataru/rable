@@ -727,3 +727,202 @@ fn byte_profile_accepts_cs_prefixed_alignment_nop_only() {
             .contains("unsupported instruction or prefix")
     );
 }
+
+// A small trusted back-edge fixture: while successful-read count < N, read
+// one byte into the stack scratch slot, break on non-data, return count.
+fn stream_loop_elf(n: u8) -> Vec<u8> {
+    fn branch(code: &mut Vec<u8>, opcode: u8) -> usize {
+        code.extend([opcode, 0]);
+        code.len() - 1
+    }
+    fn patch(code: &mut [u8], at: usize, target: usize) {
+        let offset = i8::try_from(target as isize - (at + 1) as isize).unwrap();
+        code[at] = offset as u8;
+    }
+    let mut code = vec![0x31, 0xdb]; // xor ebx,ebx
+    let header = code.len();
+    code.extend([0x83, 0xfb, n]); // cmp ebx,N
+    let done = branch(&mut code, 0x73); // jae exit
+    code.extend(stdio_scratch());
+    code.extend(read_byte());
+    code.extend([0x83, 0xf8, 1]); // cmp eax,1
+    let nondata = branch(&mut code, 0x75); // jne exit
+    code.extend([0xff, 0xc3]); // inc ebx
+    let back = branch(&mut code, 0xeb); // jmp header
+    let exit = code.len();
+    code.extend([0x89, 0xd8]); // mov eax,ebx
+    code.extend(exit_rax());
+    patch(&mut code, done, exit);
+    patch(&mut code, nondata, exit);
+    patch(&mut code, back, header);
+    elf(&code)
+}
+
+#[test]
+fn decoded_stream_policy_observes_loop_count_and_exact_read_sequence() {
+    use rable_x86_model::{
+        Stdin, StdioPolicy, Stdout, StreamPolicy, model_linux_stdio_elf, model_linux_stream_elf,
+    };
+    let mut reads: Vec<_> = (0..64).map(|i| Stdin::Byte((i * 3) as u8)).collect();
+    reads.push(Stdin::Eof);
+    let image = stream_loop_elf(64);
+    let obs = model_linux_stream_elf(
+        &image,
+        10_000,
+        StreamPolicy {
+            reads: &reads,
+            max_reads: 64,
+            allow_mmap_at_most: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(obs.elf.exit_arg, 64);
+    assert_eq!(obs.reads, &reads[..64]);
+    // Existing one-byte profile does not accept a stream loop.
+    assert!(
+        model_linux_stdio_elf(
+            &image,
+            10_000,
+            StdioPolicy {
+                stdin: Stdin::Byte(7),
+                stdout: Stdout::Success,
+                allow_mmap_at_most: None
+            }
+        )
+        .unwrap_err()
+        .contains("repeated stdin")
+    );
+    assert!(
+        model_linux_stream_elf(
+            &image,
+            obs.elf.instructions - 1,
+            StreamPolicy {
+                reads: &reads,
+                max_reads: 64,
+                allow_mmap_at_most: 0
+            }
+        )
+        .unwrap_err()
+        .contains("budget exhausted")
+    );
+    let zero = model_linux_stream_elf(
+        &stream_loop_elf(0),
+        64,
+        StreamPolicy {
+            reads: &reads,
+            max_reads: 0,
+            allow_mmap_at_most: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(zero.elf.exit_arg, 0);
+    assert!(zero.reads.is_empty());
+}
+
+#[test]
+fn decoded_stream_does_not_invent_response_on_missing_schedule_or_exceed_bound() {
+    use rable_x86_model::{Stdin, StreamPolicy, model_linux_stream_elf};
+    let image = stream_loop_elf(3);
+    for response in [Stdin::Eof, Stdin::Error] {
+        let reads = [Stdin::Byte(255), response, Stdin::Byte(0)];
+        let obs = model_linux_stream_elf(
+            &image,
+            1000,
+            StreamPolicy {
+                reads: &reads,
+                max_reads: 3,
+                allow_mmap_at_most: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(obs.elf.exit_arg, 1);
+        assert_eq!(obs.reads, &reads[..2]);
+    }
+    let reads = [Stdin::Byte(0)];
+    assert!(
+        model_linux_stream_elf(
+            &image,
+            1000,
+            StreamPolicy {
+                reads: &reads,
+                max_reads: 3,
+                allow_mmap_at_most: 0
+            }
+        )
+        .unwrap_err()
+        .contains("schedule exhausted")
+    );
+    let reads = [Stdin::Byte(0), Stdin::Byte(255), Stdin::Eof];
+    assert!(
+        model_linux_stream_elf(
+            &image,
+            1000,
+            StreamPolicy {
+                reads: &reads,
+                max_reads: 1,
+                allow_mmap_at_most: 0
+            }
+        )
+        .unwrap_err()
+        .contains("read bound exhausted")
+    );
+    assert!(
+        model_linux_stream_elf(
+            &image,
+            1000,
+            StreamPolicy {
+                reads: &reads,
+                max_reads: 65,
+                allow_mmap_at_most: 0
+            }
+        )
+        .unwrap_err()
+        .contains("outside bounded profile")
+    );
+}
+
+#[test]
+fn decoded_stream_policy_rejects_nonprofile_syscalls_and_scratch_addresses() {
+    use rable_x86_model::{Stdin, StreamPolicy, model_linux_stream_elf};
+    let policy = StreamPolicy {
+        reads: &[Stdin::Byte(42)],
+        max_reads: 1,
+        allow_mmap_at_most: 0,
+    };
+    let mut output = stdio_scratch();
+    output.extend(write_byte());
+    output.extend(exit_rax());
+    assert!(
+        model_linux_stream_elf(&elf(&output), 64, policy)
+            .unwrap_err()
+            .contains("stdout unsupported")
+    );
+    let mut bad_addr = stdio_scratch();
+    bad_addr[9] = 0xfe;
+    bad_addr.extend(read_byte());
+    let mut bad_count = stdio_scratch();
+    bad_count[11] = 2;
+    bad_count.extend(read_byte());
+    let mut unspecified = stdio_scratch();
+    unspecified.drain(..5);
+    unspecified.extend(read_byte());
+    let mut bad_fd = stdio_scratch();
+    bad_fd.extend([0x31, 0xc0, 0xbf, 2, 0, 0, 0, 0x0f, 0x05]);
+    for trace in [bad_addr, bad_count, bad_fd] {
+        assert!(
+            model_linux_stream_elf(&elf(&trace), 64, policy)
+                .unwrap_err()
+                .contains("unsupported one-byte")
+        );
+    }
+    assert!(
+        model_linux_stream_elf(&elf(&unspecified), 64, policy)
+            .unwrap_err()
+            .contains("unspecified")
+    );
+    assert!(
+        model_linux_stream_elf(&elf(&[0xb8, 39, 0, 0, 0, 0x0f, 0x05]), 64, policy)
+            .unwrap_err()
+            .contains("unsupported Linux syscall")
+    );
+}
