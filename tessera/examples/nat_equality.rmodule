@@ -1,0 +1,20 @@
+(module natEquality
+  (theorem reverse
+    (pi x nat (pi y nat (pi e (eq nat x y) (eq nat y x))))
+    (lam x nat (lam y nat (lam e (eq nat x y)
+      (transport nat x y (lam j nat (eq nat j x)) e (refl nat x))))))
+
+  (theorem chain
+    (pi x nat (pi y nat (pi z nat
+      (pi p (eq nat x y) (pi q (eq nat y z) (eq nat x z))))))
+    (lam x nat (lam y nat (lam z nat
+      (lam p (eq nat x y) (lam q (eq nat y z)
+        (transport nat y z (lam j nat (eq nat x j)) q p)))))))
+
+  (theorem commonTarget
+    (pi x nat (pi y nat (pi z nat
+      (pi p (eq nat x z) (pi q (eq nat y z) (eq nat x y))))))
+    (lam x nat (lam y nat (lam z nat
+      (lam p (eq nat x z) (lam q (eq nat y z)
+        (app (app (app (app (app chain x) z) y) p)
+          (app (app (app reverse y) z) q)))))))))

@@ -52,3 +52,23 @@ same checker; Tessera itself has no dependency on Rable.
 universal statement, its induction hypothesis and the concrete equality
 that fails in an incorrect induction step. Both examples run with the
 standalone checker.
+
+## Compose equality proofs
+
+The [natural-number equality example](examples/nat_equality.rmodule)
+derives symmetry (`reverse`) and transitivity (`chain`) from transport.
+In `chain`, the property of `j` is `x = j`. The proof starts at
+`x = y` and moves the right endpoint along `y = z` to obtain `x = z`.
+If `p : x = z` and `q : y = z`, their common target lets us prove
+`x = y`: reverse `q` to get `z = y`, then chain it with `p`. The
+declaration `commonTarget` calls both earlier theorems; none of the
+three numbers is fixed.
+
+```sh
+cargo run --locked -- check examples/nat_equality.rmodule
+cargo run --locked -- check examples/wrong_endpoint.rmodule
+```
+
+Only the first command should succeed. The second module claims the same
+conclusion but uses only the reversed proof of `y = z`. That proves
+`z = y`, not `x = y`: having `p` in scope does not apply it.
