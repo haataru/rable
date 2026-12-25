@@ -38,6 +38,8 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@v4
+      - name: Check deterministic binary packaging
+        run: python3 tests/integration/test-research-package.py
       - name: Install host dependencies
         run: |
           sudo apt-get update

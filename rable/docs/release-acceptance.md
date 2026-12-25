@@ -88,6 +88,41 @@ verified statistics. A richer stdin application remains an open gate.
   and the owner's release decision. A research release does not certify
   the full [systems-language MVP](mvp-acceptance.md).
 
+### Package and compare the candidate
+
+On x86-64 Linux, use Python 3.11+ and Git in a checkout containing the
+candidate commit. The [local package tool](../tools/research-package.py)
+takes **already-built** binaries. It neither compiles nor downloads anything.
+For example, after building the same candidate in two independent environments:
+
+```sh
+candidate=$(git rev-parse HEAD)
+tool=rable/tools/research-package.py
+python3 "$tool" create /tmp/rable-candidate.tar --candidate-sha "$candidate" \
+  --rable /path/to/build-A/rable --tessera /path/to/build-A/tessera
+python3 "$tool" check /tmp/rable-candidate.tar --candidate-sha "$candidate" \
+  --rable /path/to/build-B/rable --tessera /path/to/build-B/tessera
+```
+
+The uncompressed tar contains `bin/{rable,tessera}`, the license, notice,
+security limitations, both Cargo lockfiles, four smoke fixtures, and a
+JSON manifest under `rable-linux-x86_64/`. Candidate text and package
+versions come from the specified Git commit, not local file changes.
+The manifest records the byte count and SHA-256 of every payload member.
+Names, timestamps, order, owner and file modes are normalized. Creation
+does not overwrite existing output; the output filesystem must support
+hard links. The check regenerates the expected archive digest in memory
+as a stream and compares all bytes via SHA-256, including tar metadata
+and padding, without unpacking or executing the archive. A mismatch exits 1.
+
+Checking against build A tests packaging only. To establish independent
+build reproducibility, record how build B was produced and pass its actual
+binaries to the check. Neither the manifest nor its checksum authenticates
+the publisher, derives the target or source revision from the binaries,
+or shows that they work. Run the separate smoke below against the unpacked
+`bin/` files from the locally created archive. The packaging regression
+checks use inert input bytes: `python3 rable/tests/integration/test-research-package.py`.
+
 ### Runnable artifact smoke
 
 From a clean checkout of the candidate, use Python 3.11+ on x86-64 Linux
