@@ -60,6 +60,10 @@ A long-term target is writing ordinary applications and freestanding system soft
 
 These are staged requirements, not implemented capabilities of the current Linux prototype. No operational claims about a kernel are made before the relevant code is built and validated in a real test environment.
 
+## First research release
+
+The [release-readiness inventory](research-release.md) distinguishes current executable programs, abstract proof-only profiles and the remaining work before a scoped research version. It does not replace the functional MVP acceptance gate.
+
 ## Final MVP hardening
 
 After the functional MVP stabilizes, switch to the [dedicated hardening gate](mvp-hardening-plan.md): six parallel critical-subsystem workstreams, bounded chaos and seeded generated tests, exact regressions, independent review and fresh integration CI before release. Ordinary modules retain the standard suite.
