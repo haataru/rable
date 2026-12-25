@@ -117,14 +117,99 @@ pub(crate) fn load_sequence(path: &Path) -> Result<SequenceSource, FrontEndFailu
         .map_err(|e| FrontEndFailure::diagnostics("sequence", &loader.sources.files, e))
 }
 
+/// Source spans for human-facing return diagnostics. They belong to the
+/// original parsed declaration, not a claimed source map for every MIR
+/// operation or proof step.
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceSourceLocation {
+    pub file: PathBuf,
+    pub line: usize,
+    pub column: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceSourceClause {
+    pub location: SequenceSourceLocation,
+    pub expression: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceSourceDeclaration {
+    pub name: String,
+    pub parameters: Vec<String>,
+    pub location: SequenceSourceLocation,
+    pub ensures: Vec<SequenceSourceClause>,
+}
+
+pub(crate) struct LoadedSequenceModule {
+    pub module: rable_mir::owned_sequence::SequenceModule,
+    pub declarations: Vec<SequenceSourceDeclaration>,
+}
+
+fn source_slice(file: &SourceFile, span: Span) -> Option<(&str, SequenceSourceLocation)> {
+    let start = span.start.checked_sub(file.offset)?;
+    let end = span.end.checked_sub(file.offset)?;
+    let text = file.source.get(start..end)?;
+    let prefix = file.source.get(..start)?;
+    Some((
+        text,
+        SequenceSourceLocation {
+            file: file.path.clone(),
+            line: prefix.bytes().filter(|b| *b == b'\n').count() + 1,
+            column: prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1,
+            start,
+            end,
+        },
+    ))
+}
+
 /// Explicit closed-main module profile. Never used as fallback by other
-/// proof or executable commands.
-pub(crate) fn load_sequence_module(
-    path: &Path,
-) -> Result<rable_mir::owned_sequence::SequenceModule, FrontEndFailure> {
+/// proof or executable commands. Source excerpts are diagnostic-only;
+/// they never enter the proof or change its result.
+pub(crate) fn load_sequence_module(path: &Path) -> Result<LoadedSequenceModule, FrontEndFailure> {
     let loader = sequence_sources(path, "sequence-module")?;
-    rable_mir::owned_sequence::lower_module(&loader.units[0].file.program)
-        .map_err(|e| FrontEndFailure::diagnostics("sequence-module", &loader.sources.files, e))
+    let program = &loader.units[0].file.program;
+    let module = rable_mir::owned_sequence::lower_module(program)
+        .map_err(|e| FrontEndFailure::diagnostics("sequence-module", &loader.sources.files, e))?;
+    let declarations = program
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let file = loader
+                .sources
+                .files
+                .iter()
+                .find(|file| source_slice(file, function.span).is_some())?;
+            let (_, location) = source_slice(file, function.span)?;
+            let ensures = function
+                .ensures
+                .iter()
+                .map(|clause| {
+                    let (expression, location) = source_slice(file, clause.span)?;
+                    Some(SequenceSourceClause {
+                        location,
+                        expression: expression.to_owned(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(SequenceSourceDeclaration {
+                name: function.name.clone(),
+                parameters: function
+                    .params
+                    .iter()
+                    .map(|param| param.name.clone())
+                    .collect(),
+                location,
+                ensures,
+            })
+        })
+        .collect();
+    Ok(LoadedSequenceModule {
+        module,
+        declarations,
+    })
 }
 
 /// Select the closed experimental allocation profile from the exact parsed

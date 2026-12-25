@@ -7,6 +7,7 @@ use rable_logic::{
     SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot, VerifiedSequenceModule,
     verify_sequence_module,
 };
+use rable_mir::Ty;
 use rable_mir::owned_sequence::{FunctionResult, LocalKind, SequenceModule, ShapeId, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -18,10 +19,17 @@ struct ProofFailure {
     function: Option<String>,
     modeled_owner_return: Option<String>,
     owner_profile: bool,
+    declaration: Option<project::SequenceSourceDeclaration>,
+    call_chain: Vec<String>,
+    readable_refutation: Option<String>,
 }
 
 impl ProofFailure {
-    fn new(error: SequenceModuleProofError, module: &SequenceModule) -> Self {
+    fn new(
+        error: SequenceModuleProofError,
+        module: &SequenceModule,
+        declarations: &[project::SequenceSourceDeclaration],
+    ) -> Self {
         let function = match &error {
             SequenceModuleProofError::Structural(diagnostic) => diagnostic.function,
             SequenceModuleProofError::Transition { site, .. }
@@ -33,11 +41,21 @@ impl ProofFailure {
         .and_then(|id| module.functions.get(id))
         .map(|function| function.name.clone());
         let modeled_owner_return = owner_return_snapshot(&error, module);
+        let declaration = function
+            .as_deref()
+            .and_then(|name| declarations.iter().find(|d| d.name == name))
+            .cloned();
+        let call_chain = named_call_chain(&error, module);
+        let readable_refutation =
+            readable_return_failure(&error, module, declaration.as_ref(), &call_chain);
         Self {
             error,
             function,
             modeled_owner_return,
             owner_profile: owner_profile(module),
+            declaration,
+            call_chain,
+            readable_refutation,
         }
     }
 
@@ -71,6 +89,12 @@ impl ProofFailure {
     }
 
     fn describe(&self) -> String {
+        self.readable_refutation
+            .clone()
+            .unwrap_or_else(|| self.detail())
+    }
+
+    fn detail(&self) -> String {
         match &self.function {
             Some(name) => format!("sequence module proof in {name}: {:?}", self.error),
             None => format!("sequence module proof: {:?}", self.error),
@@ -104,9 +128,248 @@ fn owner_profile(module: &SequenceModule) -> bool {
 }
 
 fn checked(path: &Path) -> Verification {
-    let module = project::load_sequence_module(path).map_err(Failure::Source)?;
-    verify_sequence_module(&module)
-        .map_err(|error| Failure::Proof(Box::new(ProofFailure::new(error, &module))))
+    let loaded = project::load_sequence_module(path).map_err(Failure::Source)?;
+    verify_sequence_module(&loaded.module).map_err(|error| {
+        Failure::Proof(Box::new(ProofFailure::new(
+            error,
+            &loaded.module,
+            &loaded.declarations,
+        )))
+    })
+}
+
+fn named_call_chain(error: &SequenceModuleProofError, module: &SequenceModule) -> Vec<String> {
+    let (site, callers) = match error {
+        SequenceModuleProofError::UnexpectedReturn { site, callers, .. }
+        | SequenceModuleProofError::UnexpectedOwnerReturn { site, callers, .. } => (site, callers),
+        _ => return vec![],
+    };
+    callers
+        .iter()
+        .chain(std::iter::once(site))
+        .map(|site| {
+            module
+                .functions
+                .get(site.function)
+                .map(|function| function.name.clone())
+                .unwrap_or_else(|| format!("function #{}", site.function))
+        })
+        .collect()
+}
+
+// The source declaration keeps the original nominal spelling in its
+// contract. Format records using their actual declared field names, not
+// fabricated names derived from the specialization's internal identifier.
+fn display_value(ty: Option<&Ty>, value: &Value) -> String {
+    match (ty, value) {
+        (Some(Ty::Record { fields, .. }), Value::Record { fields: values, .. })
+            if fields.len() == values.len() =>
+        {
+            let names = fields
+                .iter()
+                .zip(values)
+                .map(|((name, ty), value)| format!("{name}: {}", display_value(Some(ty), value)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{{names}}}")
+        }
+        (Some(Ty::Array(element, n)), Value::Array(values)) if *n == values.len() => {
+            let values = values
+                .iter()
+                .map(|value| display_value(Some(element), value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("[{values}]")
+        }
+        (_, Value::I8(v)) => v.to_string(),
+        (_, Value::I16(v)) => v.to_string(),
+        (_, Value::I32(v)) => v.to_string(),
+        (_, Value::I64(v)) => v.to_string(),
+        (_, Value::U8(v)) => v.to_string(),
+        (_, Value::U16(v)) => v.to_string(),
+        (_, Value::U32(v)) => v.to_string(),
+        (_, Value::U64(v)) => v.to_string(),
+        (_, Value::Bool(v)) => v.to_string(),
+        _ => format!("{value:?}"),
+    }
+}
+
+fn display_owner(module: &SequenceModule, owner: &SequenceOwnerSnapshot) -> String {
+    let ty = module.shapes.get(owner.shape);
+    let prefix = owner
+        .prefix
+        .iter()
+        .map(|value| display_value(ty, value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "logical owner #{} (capacity {}, length {}, initialized prefix [{}])",
+        owner.identity,
+        owner.capacity,
+        owner.prefix.len(),
+        prefix
+    )
+}
+
+fn readable_return_failure(
+    error: &SequenceModuleProofError,
+    module: &SequenceModule,
+    declaration: Option<&project::SequenceSourceDeclaration>,
+    call_chain: &[String],
+) -> Option<String> {
+    let (site, arguments, result) = match error {
+        SequenceModuleProofError::UnexpectedReturn {
+            site,
+            arguments,
+            actual,
+            ..
+        } => {
+            let function = module.functions.get(site.function)?;
+            let arguments = function
+                .params
+                .iter()
+                .zip(arguments)
+                .map(|(id, value)| {
+                    let ty = match function.locals.get(*id)?.kind {
+                        LocalKind::Value(shape) => module.shapes.get(shape),
+                        _ => None,
+                    };
+                    Some(display_value(ty, value))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let ty = function
+                .result
+                .copy_result()
+                .flatten()
+                .and_then(|shape| module.shapes.get(shape));
+            let result = actual
+                .as_deref()
+                .map(|value| display_value(ty, value))
+                .unwrap_or_else(|| "()".into());
+            (site, arguments, result)
+        }
+        SequenceModuleProofError::UnexpectedOwnerReturn {
+            site,
+            arguments,
+            actual,
+            ..
+        } => {
+            let arguments = arguments
+                .iter()
+                .map(|arg| match arg {
+                    SequenceModuleArgument::Copy { shape, value } => {
+                        display_value(module.shapes.get(*shape), value)
+                    }
+                    SequenceModuleArgument::Take(owner) => display_owner(module, owner),
+                })
+                .collect();
+            let result = match actual.as_ref() {
+                SequenceModuleResult::Unit => "()".into(),
+                SequenceModuleResult::Copy { shape, value } => {
+                    display_value(module.shapes.get(*shape), value)
+                }
+                SequenceModuleResult::Owner(owner) => display_owner(module, owner),
+            };
+            (site, arguments, result)
+        }
+        _ => return None,
+    };
+    let function = module.functions.get(site.function)?;
+    let mut out = format!(
+        "return contract of {} is false for this modeled call",
+        function.name
+    );
+    if let Some(declaration) = declaration {
+        let loc = &declaration.location;
+        let _ = write!(
+            out,
+            " (declaration {}:{}:{})",
+            loc.file.display(),
+            loc.line,
+            loc.column
+        );
+        for clause in &declaration.ensures {
+            // Preserve exact clause text in JSON; compact whitespace for
+            // the human diagnostic while retaining the source location.
+            let text = clause
+                .expression
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = write!(
+                out,
+                "\n  ensures {{{text}}} (line {})",
+                clause.location.line
+            );
+        }
+    }
+    if !call_chain.is_empty() {
+        let _ = write!(
+            out,
+            "\n  call path: {} (activation {})",
+            call_chain.join(" -> "),
+            site.activation
+        );
+    }
+    if !arguments.is_empty() {
+        let arguments = arguments
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let name = declaration
+                    .and_then(|d| d.parameters.get(index))
+                    .cloned()
+                    .unwrap_or_else(|| format!("argument {}", index + 1));
+                format!("{name} = {value}")
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let _ = write!(out, "\n  actual arguments: {arguments}");
+    }
+    let _ = write!(out, "\n  actual result: {result}");
+    Some(out)
+}
+
+fn source_location_json(out: &mut String, loc: &project::SequenceSourceLocation) {
+    out.push_str("{\"file\":");
+    report_json::quoted(out, &loc.file.to_string_lossy());
+    let _ = write!(
+        out,
+        ",\"line\":{},\"column\":{},\"start_byte\":{},\"end_byte\":{}}}",
+        loc.line, loc.column, loc.start, loc.end
+    );
+}
+
+fn string_array(out: &mut String, values: &[String]) {
+    out.push('[');
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        report_json::quoted(out, value);
+    }
+    out.push(']');
+}
+
+fn declaration_json(out: &mut String, declaration: &project::SequenceSourceDeclaration) {
+    out.push_str("{\"name\":");
+    report_json::quoted(out, &declaration.name);
+    out.push_str(",\"location\":");
+    source_location_json(out, &declaration.location);
+    out.push_str(",\"parameters\":");
+    string_array(out, &declaration.parameters);
+    out.push_str(",\"ensures\":[");
+    for (i, clause) in declaration.ensures.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"location\":");
+        source_location_json(out, &clause.location);
+        out.push_str(",\"expression\":");
+        report_json::quoted(out, &clause.expression);
+        out.push('}');
+    }
+    out.push_str("]}");
 }
 
 /// Count actual reachable completed functions from the proof observation
@@ -388,6 +651,21 @@ fn json_report(path: &Path, result: &Verification) -> String {
             Some(site) => location(&mut out, site),
             None => out.push_str("null"),
         }
+        out.push_str(",\"source_declaration\":");
+        match failure.and_then(|f| f.declaration.as_ref()) {
+            Some(declaration) => declaration_json(&mut out, declaration),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"call_chain\":");
+        string_array(
+            &mut out,
+            failure.map_or(&[] as &[String], |f| f.call_chain.as_slice()),
+        );
+        out.push_str(",\"proof_detail\":");
+        match failure {
+            Some(failure) => report_json::quoted(&mut out, &failure.detail()),
+            None => out.push_str("null"),
+        }
         out.push_str(",\"modeled_owner_return\":");
         out.push_str(
             failure
@@ -550,7 +828,7 @@ mod tests {
     fn typed_owner_refutation_has_exact_site_old_snapshot_and_actual_return() {
         let module = transfer(true);
         let error = verify_sequence_module(&module).unwrap_err();
-        let failure = ProofFailure::new(error, &module);
+        let failure = ProofFailure::new(error, &module, &[]);
         assert_eq!(failure.status(), "refuted");
         assert_eq!(failure.function.as_deref(), Some("transfer"));
         let report = json_report(

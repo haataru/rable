@@ -928,6 +928,17 @@ are typed decimal strings to preserve exact full-width values in JSON.
 These are abstract proof observations, not a complete reserve-response
 counterexample schedule.
 
+For a false return relation the diagnostic also identifies the original
+source declaration and its exact `ensures` expressions, names the captured
+parameters and the actual modeled call chain, and displays the actual
+complete result with record field names and initialized owner contents.
+The JSON finding contains `source_declaration` (file, byte span, line and
+column, original parameter names and clause text), `call_chain`, and the
+separate `proof_detail` with the exact typed proof error. The source span
+locates the declaration or clause, not the precise dynamic return instruction;
+the MIR site remains available separately. No source location is fabricated
+if the diagnostic cannot be associated with an original declaration.
+
 Neither proof-only command changes ordinary verification, build, run or other
 execution routes. See the [copy-helper design](owned-sequence-copy-helpers-design.md)
 and [owner-transfer design and complete source example](owned-sequence-owner-transfer-design.md).
