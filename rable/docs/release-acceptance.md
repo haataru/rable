@@ -88,6 +88,10 @@ verified statistics. A richer stdin application remains an open gate.
   and the owner's release decision. A research release does not certify
   the full [systems-language MVP](mvp-acceptance.md).
 
+See the [local clean-build reproducibility runbook](local-release-reproduction.md)
+for the capped workstation procedure that produces and compares two clean
+local compilations without claiming independent-host evidence.
+
 ### Package and compare the candidate
 
 On x86-64 Linux, use Python 3.11+ and Git in a checkout containing the
