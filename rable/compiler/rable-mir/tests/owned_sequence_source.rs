@@ -193,7 +193,7 @@ fn owner_cleanup_and_source_scope_fail_closed() {
     );
     rejects(
         &SAMPLE.replace("vec_at(&w,0)", "vec_at(&w,0).tick"),
-        "complete owned sequence literal",
+        "expected direct local",
     );
 }
 #[test]
