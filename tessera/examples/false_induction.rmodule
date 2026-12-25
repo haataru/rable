@@ -1,0 +1,8 @@
+(module falseInduction
+  (theorem allZero
+    (pi n nat (eq nat n zero))
+    (lam n nat
+      (nat-elim (lam k nat (eq nat k zero))
+        (refl nat zero)
+        (lam k nat (lam ih (eq nat k zero) ih))
+        n))))

@@ -45,3 +45,10 @@ as inconclusive, never as acceptance. A checked proof establishes a judgment
 in this calculus: it does not certify a Rable program, an SMT answer or a
 native executable. The Rable commands `prove` and `prove-module` use this
 same checker; Tessera itself has no dependency on Rable.
+
+## Try induction
+
+[Prove that zero is a left identity for addition](nat-induction.md) walks through a
+universal statement, its induction hypothesis and the concrete equality
+that fails in an incorrect induction step. Both examples run with the
+standalone checker.

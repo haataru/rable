@@ -1,0 +1,31 @@
+(module addition
+  (def add
+    (pi a nat (pi b nat nat))
+    (lam a nat (lam b nat
+      (nat-elim (lam k nat nat) a
+        (lam k nat (lam acc nat (succ acc)))
+        b))))
+
+  (theorem succCong
+    (pi x nat (pi y nat (pi e (eq nat x y)
+      (eq nat (succ x) (succ y)))))
+    (lam x nat (lam y nat (lam e (eq nat x y)
+      (transport nat x y (lam j nat (eq nat (succ x) (succ j)))
+        e (refl nat (succ x)))))))
+
+  (def ZeroPlus
+    (pi k nat (sort 0))
+    (lam k nat (eq nat (app (app add zero) k) k)))
+
+  (theorem leftIdentity
+    (pi n nat (app ZeroPlus n))
+    (lam n nat
+      (nat-elim ZeroPlus
+        (refl nat zero)
+        (lam k nat (lam ih (app ZeroPlus k)
+          (app (app (app succCong (app (app add zero) k)) k) ih)))
+        n)))
+
+  (theorem zeroPlusTwo
+    (eq nat (app (app add zero) (succ (succ zero))) (succ (succ zero)))
+    (app leftIdentity (succ (succ zero)))))

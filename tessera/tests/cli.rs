@@ -47,3 +47,25 @@ fn invalid_paths_and_arguments_return_failure_without_accepting_anything() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn induction_lesson_checks_the_theorem_and_rejects_the_false_step() {
+    let ok = check("left_identity.rmodule");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains(": addition (5 declarations)"));
+
+    let invalid = check("false_induction.rmodule");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    let error = String::from_utf8(invalid.stderr).unwrap();
+    assert!(error.contains("invalid proof term"), "{error}");
+    assert!(
+        error.contains("declaration allZero (kernel check)"),
+        "{error}"
+    );
+}
