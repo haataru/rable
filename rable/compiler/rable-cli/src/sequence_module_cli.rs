@@ -1,12 +1,13 @@
-//! Opt-in finite proof for closed copy-call sequence modules. This
+//! Opt-in finite proof for closed sequence modules. This
 //! validates reachable calls from main, not arbitrary helper inputs.
 //! No backend consumes the module proof token.
 use super::{project, report_json};
 use rable_logic::{
-    OwnedSequenceProofError, SequenceModuleEvent, SequenceModuleProofError, SequenceModuleSite,
-    VerifiedSequenceModule, verify_sequence_module,
+    OwnedSequenceProofError, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleProofError,
+    SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot, VerifiedSequenceModule,
+    verify_sequence_module,
 };
-use rable_mir::owned_sequence::SequenceModule;
+use rable_mir::owned_sequence::{FunctionResult, LocalKind, SequenceModule, ShapeId, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -15,6 +16,8 @@ use std::path::Path;
 struct ProofFailure {
     error: SequenceModuleProofError,
     function: Option<String>,
+    modeled_owner_return: Option<String>,
+    owner_profile: bool,
 }
 
 impl ProofFailure {
@@ -23,18 +26,26 @@ impl ProofFailure {
             SequenceModuleProofError::Structural(diagnostic) => diagnostic.function,
             SequenceModuleProofError::Transition { site, .. }
             | SequenceModuleProofError::UnexpectedReturn { site, .. }
+            | SequenceModuleProofError::UnexpectedOwnerReturn { site, .. }
             | SequenceModuleProofError::InvalidState(site) => Some(site.function),
             _ => None,
         }
         .and_then(|id| module.functions.get(id))
         .map(|function| function.name.clone());
-        Self { error, function }
+        let modeled_owner_return = owner_return_snapshot(&error, module);
+        Self {
+            error,
+            function,
+            modeled_owner_return,
+            owner_profile: owner_profile(module),
+        }
     }
 
     fn site(&self) -> Option<SequenceModuleSite> {
         match &self.error {
             SequenceModuleProofError::Transition { site, .. }
             | SequenceModuleProofError::UnexpectedReturn { site, .. }
+            | SequenceModuleProofError::UnexpectedOwnerReturn { site, .. }
             | SequenceModuleProofError::InvalidState(site) => Some(*site),
             _ => None,
         }
@@ -43,6 +54,7 @@ impl ProofFailure {
     fn status(&self) -> &'static str {
         match self.error {
             SequenceModuleProofError::UnexpectedReturn { .. }
+            | SequenceModuleProofError::UnexpectedOwnerReturn { .. }
             | SequenceModuleProofError::Transition {
                 error: OwnedSequenceProofError::OutOfBounds { .. },
                 ..
@@ -75,6 +87,21 @@ enum Failure {
 type Verification = Result<VerifiedSequenceModule, Failure>;
 
 const DESCRIPTION: &str = "Every modeled ordinary path from closed main meets the actual reachable helper and main return relations, with initialized typed ownership and cleanup. Uncalled declarations have static checks only. Helper contracts are not proved for arbitrary inputs. Executable admission is not implemented.";
+
+const COPY_PROFILE: &str = "closed-copy-call-sequence-proof-only";
+const OWNER_PROFILE: &str = "closed-owner-transfer-sequence-proof-only";
+
+fn owner_profile(module: &SequenceModule) -> bool {
+    module.functions.iter().any(|function| {
+        matches!(function.result, FunctionResult::Owner(_))
+            || function.params.iter().any(|id| {
+                function
+                    .locals
+                    .get(*id)
+                    .is_some_and(|local| matches!(local.kind, LocalKind::Owner(_)))
+            })
+    })
+}
 
 fn checked(path: &Path) -> Verification {
     let module = project::load_sequence_module(path).map_err(Failure::Source)?;
@@ -125,6 +152,153 @@ fn location(out: &mut String, site: SequenceModuleSite) {
     out.push('}');
 }
 
+// Integers are decimal strings, so full-width u64/i64 remain exact even
+// in JSON consumers that store numbers as binary64.
+fn integer(out: &mut String, kind: &str, value: impl std::fmt::Display) {
+    out.push_str("{\"kind\":");
+    report_json::quoted(out, kind);
+    out.push_str(",\"value\":");
+    report_json::quoted(out, &value.to_string());
+    out.push('}');
+}
+
+fn value_json(out: &mut String, value: &Value) {
+    match value {
+        Value::I8(v) => integer(out, "i8", v),
+        Value::I16(v) => integer(out, "i16", v),
+        Value::I32(v) => integer(out, "i32", v),
+        Value::I64(v) => integer(out, "i64", v),
+        Value::U8(v) => integer(out, "u8", v),
+        Value::U16(v) => integer(out, "u16", v),
+        Value::U32(v) => integer(out, "u32", v),
+        Value::U64(v) => integer(out, "u64", v),
+        Value::Bool(v) => {
+            let _ = write!(out, "{{\"kind\":\"bool\",\"value\":{v}}}");
+        }
+        Value::Record { name, fields } => {
+            out.push_str("{\"kind\":\"record\",\"name\":");
+            report_json::quoted(out, name);
+            out.push_str(",\"fields\":");
+            values_json(out, fields);
+            out.push('}');
+        }
+        Value::Array(values) => {
+            out.push_str("{\"kind\":\"array\",\"elements\":");
+            values_json(out, values);
+            out.push('}');
+        }
+    }
+}
+
+fn values_json(out: &mut String, values: &[Value]) {
+    out.push('[');
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        value_json(out, value);
+    }
+    out.push(']');
+}
+
+fn shape_json(out: &mut String, module: &SequenceModule, shape: ShapeId) {
+    let _ = write!(out, "\"shape_id\":{shape},\"shape\":");
+    match module.shapes.get(shape) {
+        Some(ty) => report_json::quoted(out, &format!("{ty:?}")),
+        None => out.push_str("null"),
+    }
+}
+
+fn owner_json(out: &mut String, module: &SequenceModule, owner: &SequenceOwnerSnapshot) {
+    let _ = write!(out, "{{\"identity\":{},", owner.identity);
+    shape_json(out, module, owner.shape);
+    let _ = write!(
+        out,
+        ",\"capacity\":{},\"initialized_length\":{},\"initialized_prefix\":",
+        owner.capacity,
+        owner.prefix.len()
+    );
+    values_json(out, &owner.prefix);
+    out.push('}');
+}
+
+fn copy_json(out: &mut String, module: &SequenceModule, shape: ShapeId, value: &Value) {
+    out.push_str("{\"mode\":\"copy\",");
+    shape_json(out, module, shape);
+    out.push_str(",\"value\":");
+    value_json(out, value);
+    out.push('}');
+}
+
+/// Structured old/actual snapshots from the concrete abstract proof
+/// failure, not a purported native observation or replay schedule.
+fn owner_return_snapshot(
+    error: &SequenceModuleProofError,
+    module: &SequenceModule,
+) -> Option<String> {
+    let SequenceModuleProofError::UnexpectedOwnerReturn {
+        callers,
+        arguments,
+        actual,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    let mut out = String::from("{\"callers\":[");
+    for (i, caller) in callers.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        location(&mut out, *caller);
+    }
+    out.push_str("],\"arguments\":[");
+    for (i, argument) in arguments.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        match argument {
+            SequenceModuleArgument::Copy { shape, value } => {
+                copy_json(&mut out, module, *shape, value)
+            }
+            SequenceModuleArgument::Take(snapshot) => {
+                out.push_str("{\"mode\":\"take\",\"owner\":");
+                owner_json(&mut out, module, snapshot);
+                out.push('}');
+            }
+        }
+    }
+    out.push_str("],\"actual\":");
+    match actual.as_ref() {
+        SequenceModuleResult::Unit => out.push_str("{\"mode\":\"unit\"}"),
+        SequenceModuleResult::Copy { shape, value } => copy_json(&mut out, module, *shape, value),
+        SequenceModuleResult::Owner(snapshot) => {
+            out.push_str("{\"mode\":\"owner\",\"owner\":");
+            owner_json(&mut out, module, snapshot);
+            out.push('}');
+        }
+    }
+    out.push('}');
+    Some(out)
+}
+
+/// Counts are trace events summed over complete modeled main paths,
+/// not unique static sites or real allocations.
+fn owner_event_counts(proof: &VerifiedSequenceModule) -> (usize, usize) {
+    proof
+        .observations()
+        .iter()
+        .flat_map(|row| &row.events)
+        .fold((0, 0), |(calls, returns), event| match event {
+            SequenceModuleEvent::OwnerCall { .. } => (calls + 1, returns),
+            SequenceModuleEvent::Return {
+                return_value: SequenceModuleResult::Owner(_),
+                ..
+            } => (calls, returns + 1),
+            _ => (calls, returns),
+        })
+}
+
 fn json_report(path: &Path, result: &Verification) -> String {
     let verified = result.is_ok();
     let status = match result {
@@ -132,9 +306,23 @@ fn json_report(path: &Path, result: &Verification) -> String {
         Err(Failure::Source(_)) => "error",
         Err(Failure::Proof(failure)) => failure.status(),
     };
-    let mut out = String::from(
-        "{\"schema_version\":1,\"profile\":\"closed-copy-call-sequence-proof-only\",\"proof_scope\":\"closed-main-reachable-calls\",\"file\":",
+    let typed_owner_profile = match result {
+        Ok(proof) => owner_profile(proof.module()),
+        Err(Failure::Proof(failure)) => failure.owner_profile,
+        // Front-end failure produced no typed module. Keep the existing
+        // command-family label for backwards compatible error reports.
+        Err(Failure::Source(_)) => false,
+    };
+    let mut out = String::from("{\"schema_version\":1,\"profile\":");
+    report_json::quoted(
+        &mut out,
+        if typed_owner_profile {
+            OWNER_PROFILE
+        } else {
+            COPY_PROFILE
+        },
     );
+    out.push_str(",\"proof_scope\":\"closed-main-reachable-calls\",\"file\":");
     report_json::quoted(&mut out, &path.to_string_lossy());
     out.push_str(",\"status\":");
     report_json::quoted(&mut out, status);
@@ -146,9 +334,10 @@ fn json_report(path: &Path, result: &Verification) -> String {
         Ok(proof) => {
             let reached = reached(proof);
             let unreachable = unreachable_names(proof, &reached);
+            let (owner_calls, owner_returns) = owner_event_counts(proof);
             let _ = write!(
                 out,
-                ",\"normal_paths\":{},\"observed_return_count\":{},\"proof_work\":{},\"declaration_count\":{},\"reachable_function_count\":{},\"unreached_function_count\":{},\"peak_owners\":{},\"peak_cells\":{},\"peak_locals\":{},\"call_depth\":{},\"unreached_functions\":[",
+                ",\"normal_paths\":{},\"observed_return_count\":{},\"proof_work\":{},\"declaration_count\":{},\"reachable_function_count\":{},\"unreached_function_count\":{},\"modeled_owner_call_events\":{owner_calls},\"modeled_owner_return_events\":{owner_returns},\"peak_owners\":{},\"peak_cells\":{},\"peak_locals\":{},\"call_depth\":{},\"unreached_functions\":[",
                 proof.normal_paths(),
                 proof.observed_returns().len(),
                 proof.proof_work(),
@@ -166,7 +355,7 @@ fn json_report(path: &Path, result: &Verification) -> String {
             }
             out.push(']');
         }
-        Err(_) => out.push_str(",\"normal_paths\":null,\"observed_return_count\":null,\"proof_work\":null,\"declaration_count\":null,\"reachable_function_count\":null,\"unreached_function_count\":null,\"peak_owners\":null,\"peak_cells\":null,\"peak_locals\":null,\"call_depth\":null,\"unreached_functions\":null"),
+        Err(_) => out.push_str(",\"normal_paths\":null,\"observed_return_count\":null,\"proof_work\":null,\"declaration_count\":null,\"reachable_function_count\":null,\"unreached_function_count\":null,\"modeled_owner_call_events\":null,\"modeled_owner_return_events\":null,\"peak_owners\":null,\"peak_cells\":null,\"peak_locals\":null,\"call_depth\":null,\"unreached_functions\":null"),
     }
     let source_failure = match result {
         Err(Failure::Source(error)) => Some(error),
@@ -199,6 +388,12 @@ fn json_report(path: &Path, result: &Verification) -> String {
             Some(site) => location(&mut out, site),
             None => out.push_str("null"),
         }
+        out.push_str(",\"modeled_owner_return\":");
+        out.push_str(
+            failure
+                .and_then(|failure| failure.modeled_owner_return.as_deref())
+                .unwrap_or("null"),
+        );
         // Diagnostic includes actual typed arguments/result and locations
         // where available, not an independently replayable full schedule.
         out.push_str(",\"counterexample\":[]}");
@@ -216,6 +411,7 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
     match result {
         Ok(proof) => {
             let reached = reached(&proof);
+            let (owner_calls, owner_returns) = owner_event_counts(&proof);
             println!("{}: verified: {DESCRIPTION}", path.display());
             println!(
                 "{} complete modeled normal paths, {} distinct main returns; {}/{} declarations reached; relative peak {} owners / {} logical cells. No executable emitted.",
@@ -226,6 +422,11 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
                 proof.bounds().peak_owners,
                 proof.bounds().peak_cells
             );
+            if owner_profile(proof.module()) {
+                println!(
+                    "{owner_calls} modeled owner-bearing call events and {owner_returns} owner-valued return events across complete main paths."
+                );
+            }
             let unreachable = unreachable_names(&proof, &reached);
             if !unreachable.is_empty() {
                 println!("Static checks only: {}", unreachable.join(", "));
@@ -239,5 +440,168 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
             failure.status(),
             failure.describe()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rable_mir::Ty;
+    use rable_mir::owned_sequence::{
+        Block, CallArg, CallDest, CapacityTerm, Effect, Exit, LocalDecl, Op, Operand, OwnerOrigin,
+        OwnerRelation, OwnerState, PrefixTerm, ReturnRelation, SequenceFunction,
+    };
+
+    // Exercise the real typed proof result before the owner source grammar
+    // is enabled. No artificial source admission or fabricated diagnostic.
+    fn transfer(wrong: bool) -> SequenceModule {
+        let own = LocalDecl {
+            kind: LocalKind::Owner(0),
+            mutable: true,
+        };
+        let immutable = LocalDecl {
+            kind: LocalKind::Owner(0),
+            mutable: false,
+        };
+        let literal = |value| Operand::Literal {
+            shape: 0,
+            value: Value::U64(value),
+        };
+        let relation = if wrong {
+            OwnerState {
+                capacity: CapacityTerm::Literal(0),
+                prefix: PrefixTerm::Literal(vec![]),
+            }
+        } else {
+            OwnerState {
+                capacity: CapacityTerm::OldCapacity(0),
+                prefix: PrefixTerm::OldPrefix(0),
+            }
+        };
+        SequenceModule {
+            shapes: vec![Ty::U64, Ty::Bool],
+            entry: 0,
+            functions: vec![
+                SequenceFunction {
+                    name: "main".into(),
+                    params: vec![],
+                    entry: 0,
+                    locals: vec![
+                        own,
+                        LocalDecl {
+                            kind: LocalKind::Value(1),
+                            mutable: true,
+                        },
+                        immutable,
+                    ],
+                    blocks: vec![Block {
+                        ops: vec![
+                            Op::Empty { owner: 0 },
+                            Op::ReserveTo {
+                                owner: 0,
+                                target: literal(1),
+                                success: 1,
+                            },
+                            Op::Push {
+                                owner: 0,
+                                value: literal(u64::MAX),
+                                success: 1,
+                            },
+                            Op::Call {
+                                callee: 1,
+                                args: vec![CallArg::Take(0), CallArg::Copy(literal(u64::MAX - 1))],
+                                dest: CallDest::Owner(2),
+                            },
+                            Op::Drop { owner: 2 },
+                        ],
+                        exit: Exit::Return(None),
+                    }],
+                    result: FunctionResult::Unit,
+                    effects: vec![Effect::Alloc],
+                    returns: ReturnRelation::Unit,
+                },
+                SequenceFunction {
+                    name: "transfer".into(),
+                    params: vec![0, 1],
+                    entry: 0,
+                    locals: vec![
+                        immutable,
+                        LocalDecl {
+                            kind: LocalKind::Value(0),
+                            mutable: false,
+                        },
+                    ],
+                    blocks: vec![Block {
+                        ops: vec![],
+                        exit: Exit::ReturnOwner(0),
+                    }],
+                    result: FunctionResult::Owner(0),
+                    effects: vec![Effect::Alloc],
+                    returns: ReturnRelation::Owner(OwnerRelation {
+                        origin: OwnerOrigin::TransferParam(0),
+                        states: vec![relation],
+                    }),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn typed_owner_refutation_has_exact_site_old_snapshot_and_actual_return() {
+        let module = transfer(true);
+        let error = verify_sequence_module(&module).unwrap_err();
+        let failure = ProofFailure::new(error, &module);
+        assert_eq!(failure.status(), "refuted");
+        assert_eq!(failure.function.as_deref(), Some("transfer"));
+        let report = json_report(
+            Path::new("typed.rb"),
+            &Err(Failure::Proof(Box::new(failure))),
+        );
+        assert!(report.contains(OWNER_PROFILE), "{report}");
+        assert!(report.contains("\"status\":\"refuted\",\"admitted\":false,\"proof_verified\":false,\"execution_supported\":false"), "{report}");
+        assert!(
+            report.contains("\"function\":\"transfer\"")
+                && report.contains("\"site\":{\"function_id\":1,\"activation\":1"),
+            "{report}"
+        );
+        assert!(
+            report.contains(
+                "\"modeled_owner_return\":{\"callers\":[{\"function_id\":0,\"activation\":0"
+            ),
+            "{report}"
+        );
+        assert!(report.contains("\"arguments\":[{\"mode\":\"take\",\"owner\":{\"identity\":0,\"shape_id\":0,\"shape\":\"U64\",\"capacity\":1,\"initialized_length\":1,\"initialized_prefix\":[{\"kind\":\"u64\",\"value\":\"18446744073709551615\"}]}"), "{report}");
+        assert!(report.contains("\"mode\":\"copy\",\"shape_id\":0,\"shape\":\"U64\",\"value\":{\"kind\":\"u64\",\"value\":\"18446744073709551614\"}"), "{report}");
+        assert!(report.contains("\"actual\":{\"mode\":\"owner\",\"owner\":{\"identity\":0,\"shape_id\":0,\"shape\":\"U64\",\"capacity\":1,\"initialized_length\":1"), "{report}");
+        assert!(
+            report.contains("\"normal_paths\":null")
+                && report.contains("\"modeled_owner_call_events\":null"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn owner_trace_counts_and_reached_function_counts_include_owner_returns() {
+        let proof = verify_sequence_module(&transfer(false)).unwrap();
+        assert_eq!(owner_event_counts(&proof), (2, 2));
+        assert_eq!(reached(&proof), BTreeSet::from([0, 1]));
+        let report = json_report(Path::new("typed.rb"), &Ok(proof));
+        assert!(report.contains(OWNER_PROFILE), "{report}");
+        assert!(
+            report.contains("\"normal_paths\":2,\"observed_return_count\":1"),
+            "{report}"
+        );
+        assert!(report.contains("\"declaration_count\":2,\"reachable_function_count\":2,\"unreached_function_count\":0"), "{report}");
+        assert!(
+            report.contains("\"modeled_owner_call_events\":2,\"modeled_owner_return_events\":2"),
+            "{report}"
+        );
+        assert!(report.contains("\"modeled_owner_return\":null"), "{report}");
+        assert!(
+            report.contains(
+                "\"admitted\":false,\"proof_verified\":true,\"execution_supported\":false"
+            ),
+            "{report}"
+        );
     }
 }

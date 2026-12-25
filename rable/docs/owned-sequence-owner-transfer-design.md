@@ -1,9 +1,9 @@
 # Owner transfer through typed sequence helper calls
 
-Status: design proposal. [The copy-helper module](owned-sequence-copy-helpers-design.md)
-now gives a closed, bounded proof-only multi-function profile. Passing
-a Vec<T> by value and returning it (or a new one) is the smallest coherent
-next step toward ordinary reusable owners. This proposal preserves the
+Status: implemented in the explicit `rable verify-sequence-module` proof-only
+profile, with independent typed reference replay. [The copy-helper module](owned-sequence-copy-helpers-design.md)
+remains the foundation. Passing a Vec<T> by value and returning it (or a
+new one) extends that closed, bounded multi-function profile. This extension preserves the
 existing logical initialized sequence, exact nominal shape, static
 call/CFG restrictions and finite replay. It does not extend source
 references, host effects, physical storage or executable admission.
@@ -23,8 +23,7 @@ No implicit drops, escaping borrowed references, owner-valued tuples,
 conditional owner payloads or recursion.
 
 Source uses existing by-value function parameters and an explicit
-`let` for the owner result. For example (proposed proof-only source,
-not yet admitted):
+`let` for the owner result. For example (supported proof-only source):
 
 ~~~rb
 struct Sample { tick:u64, reading:i32 }
@@ -324,5 +323,4 @@ mismatch at a join, missing owner state clause, malformed ghost term,
 wrong complete prefix/capacity despite correct identity, false helper
 contract despite correct entry result, and true local per-function
 peaks but exceeded global peak/depth/work. Keep the existing copy-only
-regressions unchanged. This design creates neither executable code nor
-a generalized owner reference model.
+regressions unchanged. This profile creates neither executable code nor a generalized owner reference model.
