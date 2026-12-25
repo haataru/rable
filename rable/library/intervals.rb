@@ -38,3 +38,24 @@ pub fn partition(domain: Interval, window: Interval) -> Partition
     let last = clip(domain.start, domain.stop, window.stop);
     return new Partition { before: first - domain.start, inside: last - first, after: domain.stop - last };
 }
+
+impl Interval {
+    #[verified]
+    #[total]
+    pub fn partition(self: Interval, window: Interval) -> Partition
+        requires { self.start <= self.stop && window.start <= window.stop }
+        ensures { result.before + result.inside + result.after == old(self).stop - old(self).start }
+        ensures { old(window).start > old(self).start || result.before == 0 }
+        ensures { old(window).start < old(self).stop || result.before == old(self).stop - old(self).start }
+        ensures { old(window).start <= old(self).start || old(window).start >= old(self).stop ||
+                  result.before == old(window).start - old(self).start }
+        ensures { old(window).stop < old(self).stop || result.after == 0 }
+        ensures { old(window).stop > old(self).start || result.after == old(self).stop - old(self).start }
+        ensures { old(window).stop <= old(self).start || old(window).stop >= old(self).stop ||
+                  result.after == old(self).stop - old(window).stop }
+        ensures { (result.inside > 0) == (old(self).start < old(self).stop && old(window).start < old(window).stop &&
+                  old(self).start < old(window).stop && old(window).start < old(self).stop) }
+    {
+        return partition(self, window);
+    }
+}

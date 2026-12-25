@@ -1,6 +1,5 @@
 use crate::counter::ticks_since;
 use crate::intervals::Interval;
-use crate::intervals::partition;
 
 // An observation period and the ticks spent in one known active window.
 pub struct Activity { elapsed:u64, active:u64, idle:u64 }
@@ -18,6 +17,7 @@ pub fn account(previous:u64, current:u64, last:u64, start:u64, stop:u64) -> Acti
     ensures { start >= result.elapsed || stop <= result.elapsed || result.active == result.elapsed - start }
 {
     let elapsed = ticks_since(previous,current,last);
-    let p = partition(new Interval { start:0, stop:elapsed },new Interval { start:start, stop:stop });
+    let domain:Interval = new Interval { start:0, stop:elapsed };
+    let p = domain.partition(new Interval { start:start, stop:stop });
     return new Activity { elapsed:elapsed, active:p.inside, idle:elapsed-p.inside };
 }

@@ -389,7 +389,11 @@ tick, which would require a wider exclusive endpoint.
 observation near the unsigned limit. Run `bash tests/integration/check-intervals.sh`
 from `rable/` after building the CLI to verify the contracts, compare the modeled
 and native example, and check full-width native results against an independent
-endpoint-segment oracle.
+endpoint-segment oracle. For a typed `Interval` local, `domain.partition(window)`
+is the equivalent copy-value method. The method retains the free function's
+ordered-endpoint and exact partition contracts and delegates to that function.
+The native oracle adapter checks both interfaces against each other; the
+active-time accounting library uses the imported method directly.
 
 ## Cyclic counters
 

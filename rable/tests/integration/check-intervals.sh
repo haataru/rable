@@ -20,12 +20,13 @@ cp library/intervals.rb library/tests/interval_probe.rb "$tmp/"
 cc -shared -Wl,-z,noexecstack "$tmp/probe.o" -o "$tmp/probe.so"
 python3 library/tests/interval_cases.py "$tmp/probe.so"
 
-for bad in touching reversed; do
+for bad in touching reversed reversed_method; do
     if [[ $bad == touching ]]; then
-        start=7; stop=10; expected=1
+        start=7; stop=10; expected=1; call="partition(a, b)"
     else
-        start=10; stop=7; expected=0
+        start=10; stop=7; expected=0; call="partition(a, b)"
     fi
+    if [[ $bad == reversed_method ]]; then call="a.partition(b)"; fi
     cat > "$tmp/$bad.rb" <<EOF
 mod intervals;
 use crate::intervals::partition;
@@ -33,9 +34,9 @@ use crate::intervals::Interval;
 #[verified]
 #[total]
 fn main() -> u64 ensures { result == $expected } {
-    let a = new Interval { start: 3, stop: 7 };
-    let b = new Interval { start: $start, stop: $stop };
-    let p = partition(a, b);
+    let a:Interval = new Interval { start: 3, stop: 7 };
+    let b:Interval = new Interval { start: $start, stop: $stop };
+    let p = $call;
     return p.inside;
 }
 EOF
