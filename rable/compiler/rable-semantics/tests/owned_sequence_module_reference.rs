@@ -6,8 +6,8 @@ use rable_mir::owned_sequence::{
     SequenceFunction, SequenceModule, Value,
 };
 use rable_semantics::owned_sequence_reference::{
-    Event, Fault, Incomplete, ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport,
-    run_module,
+    Event, Fault, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleRejected,
+    ModuleReport, ModuleResult, run_module,
 };
 use rable_semantics::resource_reference::ReserveResponse as R;
 
@@ -18,6 +18,21 @@ const ECHO: usize = 2;
 const UNIT: usize = 3;
 
 const OWNER: usize = 0;
+
+fn copied_arg(arg: &ModuleArgument) -> Value {
+    match arg {
+        ModuleArgument::Copy(value) => value.value.clone(),
+        ModuleArgument::Take(_) => panic!("unexpected owner actual in copy-only fixture"),
+    }
+}
+
+fn copied_result(result: &ModuleResult) -> Option<Value> {
+    match result {
+        ModuleResult::Unit => None,
+        ModuleResult::Copy(value) => Some(value.value.clone()),
+        ModuleResult::Owner(_) => panic!("unexpected owner result in copy-only fixture"),
+    }
+}
 
 fn local(kind: LocalKind, mutable: bool) -> LocalDecl {
     LocalDecl { kind, mutable }
@@ -283,10 +298,7 @@ fn replay(report: &ModuleReport, input: &Value, fallback: &Value, schedule: &[R;
                     a,
                     f,
                     caller.map(|s| (s.activation, s.function, s.block, s.op)),
-                    arguments
-                        .iter()
-                        .map(|t| t.value.clone())
-                        .collect::<Vec<_>>(),
+                    arguments.iter().map(copied_arg).collect::<Vec<_>>(),
                 ));
             }
             ModuleEvent::Return {
@@ -300,11 +312,8 @@ fn replay(report: &ModuleReport, input: &Value, fallback: &Value, schedule: &[R;
                     a,
                     f,
                     caller.map(|s| (s.activation, s.function, s.block, s.op)),
-                    arguments
-                        .iter()
-                        .map(|t| t.value.clone())
-                        .collect::<Vec<_>>(),
-                    value.as_ref().map(|t| t.value.clone()),
+                    arguments.iter().map(copied_arg).collect::<Vec<_>>(),
+                    copied_result(value),
                 ));
             }
             ModuleEvent::Operation(Event::Reserve {
@@ -327,8 +336,8 @@ fn replay(report: &ModuleReport, input: &Value, fallback: &Value, schedule: &[R;
             } => resumes.push((
                 a,
                 *callee_activation,
-                *dest,
-                value.as_ref().map(|v| v.value.clone()),
+                dest.copy_dest().expect("copy-only result destination"),
+                copied_result(value),
             )),
             _ => (),
         }
@@ -475,8 +484,8 @@ fn helper_postcondition_is_checked_before_caller_activation_resumes() {
         panic!()
     };
     assert!(!relation_holds);
-    assert_eq!(arguments[0].value, Value::U8(42));
-    assert_eq!(value.as_ref().unwrap().value, Value::U8(9));
+    assert_eq!(copied_arg(&arguments[0]), Value::U8(42));
+    assert_eq!(copied_result(value), Some(Value::U8(9)));
     // Callee has performed its own normal cleanup; suspended root remains.
     assert_eq!(r.live.len(), 1);
     assert_eq!(r.live[0].activation, ROOT);

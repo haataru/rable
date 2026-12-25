@@ -8,12 +8,20 @@ use rable_mir::{LocalId, Ty};
 
 mod module;
 pub use module::{
-    ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport, ModuleSite, ModuleSnapshot,
-    ModuleStep, run_module,
+    ModuleArgument, ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport, ModuleResult,
+    ModuleSite, ModuleSnapshot, ModuleStep, run_module,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Identity(u64);
+
+impl Identity {
+    /// Monotonic ordinal in one logical reference history. This is
+    /// observation data, not a source-level handle or owner authority.
+    pub fn generation(self) -> u64 {
+        self.0
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TypedValue {
@@ -779,7 +787,7 @@ impl Model<'_> {
                     }),
                 )
             }
-            E::ReturnOwner(_) => return Err(Completion::Incomplete(Incomplete::OutsideProfile)),
+            E::ReturnOwner(_) => return incomplete(Incomplete::OutsideProfile),
             E::Return(value) => {
                 let typed = value
                     .as_ref()
