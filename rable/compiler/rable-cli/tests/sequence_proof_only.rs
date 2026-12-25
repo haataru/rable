@@ -227,3 +227,47 @@ ensures {
     let report = json(&path, &incorrect_pattern, "error", false);
     assert!(report.contains("exact owner element type"), "{report}");
 }
+
+#[test]
+fn initialized_generic_record_read_can_return_a_direct_field() {
+    let source = r#"
+struct Sample<T,const N:u64>{reading:T,tags:[u8;N]}
+#[verified] fn main()->i16 effects [Alloc]
+ensures{result==-32768||result==0}
+{
+ let mut v:Vec<Sample<i16,const 2>>=vec_empty::<Sample<i16,const 2>>();
+ let ready:bool=vec_try_reserve(&mut v,1);
+ if ready {
+  let added:bool=vec_try_push(&mut v,new Sample<i16,const 2>{reading:-32768,tags:[3,255]});
+  let item:Sample<i16,const 2>=vec_at(&v,0);
+  vec_drop(v);
+  return item.reading;
+ } else {vec_drop(v);return 0;}
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("record-field.rb");
+    let report = json(&path, source, "verified", true);
+    assert!(
+        report.contains("\"normal_paths\":2,\"observed_return_count\":2"),
+        "{report}"
+    );
+    let wrong = source.replace(
+        "ensures{result==-32768||result==0}",
+        "ensures{result==-32767||result==0}",
+    );
+    let report = json(&path, &wrong, "refuted", false);
+    assert!(
+        report.contains("UnexpectedReturn") && report.contains("I16(-32768)"),
+        "{report}"
+    );
+    // Only direct reads of initialized copy locals are supported. A
+    // projection from a temporary primitive call is not a new expression
+    // or a way to bypass the initialized-prefix check.
+    let temporary = source.replace(
+        "vec_drop(v);\n  return item.reading;",
+        "let result_value:i16=vec_at(&v,0).reading;\n  vec_drop(v);return result_value;",
+    );
+    let report = json(&path, &temporary, "error", false);
+    assert!(report.contains("expected direct local"), "{report}");
+}

@@ -852,6 +852,26 @@ Option here is only the immediate match marker: no stored wrapper, general
 sum declaration, deferred payload, returned Option, implicit allocation or
 default value on failure. See the [conditional outcome design](owned-sequence-pop-replace-design.md).
 
+Direct `local.field` is supported on initialized copy records, including
+concrete generic record elements read from a Vec or obtained as a Some
+payload. For example, after a successful reservation and push:
+
+~~~rb
+let item:Sample<i16> = vec_at(&values,0);
+vec_drop(values);
+return item.reading;
+~~~
+
+The record is a complete independent copy. Its direct field may be used in a
+matching typed assignment, return, ordinary supported primitive operand or
+bool guard. Under `verify-sequence-module`, a direct field can also be a
+copy argument, such as `echo(previous.reading)`. A nested field requires
+an intermediate explicitly typed local. Chained projections, field
+assignment, array indexing, temporary bases like
+`vec_at(&values,0).reading`, and field expressions in ghost contracts
+remain unsupported. The exact nominal type and initialized value are checked;
+a projection creates no extra owner or allocation response.
+
 A valid proof exits 0. A source/structural error, a modeled counterexample
 (return outside the allowed relation or access beyond initialized length), or
 an inconclusive proof exits 1; CLI usage errors exit 2. A capacity request

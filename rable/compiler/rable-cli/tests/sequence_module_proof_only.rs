@@ -427,3 +427,78 @@ fn owner_source_wrong_old_prefix_has_actual_typed_snapshot_and_false_provenance_
         "{report}"
     );
 }
+
+#[test]
+fn projected_some_field_captured_by_helper_and_false_contract_located() {
+    let source = r#"
+struct Sample<T,const N:u64>{reading:T,tags:[u8;N]}
+#[verified] fn echo(v:i16)->i16 effects [] ensures{result==v}
+{ return v; }
+#[verified] fn main()->i16 effects [Alloc]
+ensures{result==-32768||result==0}
+{
+ let mut v:Vec<Sample<i16,const 2>>=vec_empty::<Sample<i16,const 2>>();
+ let ready:bool=vec_try_reserve(&mut v,1);
+ if ready {
+  let added:bool=vec_try_push(&mut v,new Sample<i16,const 2>{reading:-32768,tags:[3,255]});
+  match vec_try_pop(&mut v) {
+   Option::<Sample<i16,const 2>>::Some(previous)=>{
+    let observed:i16=echo(previous.reading);
+    vec_drop(v);return observed;
+   },
+   Option::<Sample<i16,const 2>>::None=>{vec_drop(v);return 0;},
+  }
+ } else {vec_drop(v);return 0;}
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project-helper.rb");
+    let report = json(&path, source, "verified", true);
+    assert!(
+        report.contains("\"normal_paths\":2,\"observed_return_count\":2"),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "\"declaration_count\":2,\"reachable_function_count\":2,\"unreached_function_count\":0"
+        ),
+        "{report}"
+    );
+    // The projected value passed to echo is the exact initialized
+    // element field, not a fabricated zero or the record's other field.
+    let wrong = source.replace("ensures{result==v}", "ensures{result==-32767}");
+    let report = json(&path, &wrong, "refuted", false);
+    assert!(
+        report.contains("\"function\":\"echo\"")
+            && report.contains("UnexpectedReturn")
+            && report.contains("I16(-32768)"),
+        "{report}"
+    );
+    assert!(
+        report.contains("\"source_declaration\":{\"name\":\"echo\"")
+            && report.contains("\"expression\":\"result==-32767\""),
+        "{report}"
+    );
+    assert!(
+        report.contains("\"call_chain\":[\"main\",\"echo\"]"),
+        "{report}"
+    );
+    let failed = command("verify-sequence-module", &path, &[]);
+    assert_eq!(failed.status.code(), Some(1));
+    let human = String::from_utf8(failed.stderr).unwrap();
+    assert!(
+        human.contains("return contract of echo is false"),
+        "{human}"
+    );
+    assert!(
+        human.contains("actual arguments: v = -32768") && human.contains("actual result: -32768"),
+        "{human}"
+    );
+    // Some payload remains lexical and cannot be projected in None.
+    let misplaced = source.replace(
+        "::None=>{vec_drop(v);return 0;}",
+        "::None=>{vec_drop(v);return previous.reading;}",
+    );
+    let report = json(&path, &misplaced, "error", false);
+    assert!(report.contains("unknown owned sequence local"), "{report}");
+}

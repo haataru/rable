@@ -110,8 +110,9 @@ Support these typed source forms:
   `vec_len(&v)` -> u64,
   `vec_at(&v, index)` -> T.
   Mutation requires mutable owning binding; borrow must be a direct
-  exact whole-owner actual, no stored lexical loan. Every other
-  operand is a complete supported literal or typed copy local.
+  exact whole-owner actual, no stored lexical loan. Other operands are
+  complete supported literals, typed copy locals, or the direct field
+  projection described below.
 * Immediate exhaustive matches on `vec_try_pop(&mut v)` or
   `vec_try_replace(&mut v, index, complete_value)` with exactly
   `Option::<T>::Some(previous) => { ... }` and
@@ -120,25 +121,37 @@ Support these typed source forms:
   copy of the complete old value, only within its arm. No stored outcome
   wrapper or fabricated default on None. See the [conditional outcome
   design](owned-sequence-pop-replace-design.md) for precise semantics.
+* Direct ordinary `local.field` reads of initialized copy records are
+  supported, including records obtained by `vec_at` or the Some payload
+  of pop/replace. A projection copies exactly one declaration-order field
+  into a fresh typed value; it is not an alias or borrow. It can initialize
+  or assign a matching copy local, serve as a supported primitive operand,
+  bool guard, or return value. The module profile also accepts it as a
+  copy-helper argument. A field may itself be a complete nested record or
+  fixed array, including a zero-length array. Use another explicitly typed
+  local for a subsequent projection; `local.inner.field` and temporary
+  bases such as `vec_at(&v,0).field` remain unsupported.
 * `vec_drop(v);` consumes that exact live owner. Explicit owner cleanup
   on every ordinary exit, including early-return branches.
-* `if` condition bool literal or bool copy local only (no executable
-  operators in the current sequence graph). Ordinary branch/fallthrough
+* `if` condition bool literal, bool copy local, or direct bool field
+  projection only (no executable operators in the current sequence graph). Ordinary branch/fallthrough
   scopes and explicit return; merge owner survivor identities and
   definite copy initialization through the typed checker. A branch-local
   owned Vec cannot survive scope exit except by explicit consumed
   transfer under the admitted rules. Standalone resource blocks and
   loops remain rejected until their own typed scope/flow rules exist.
 
-Since the abstract graph does not yet support ordinary arithmetic,
-projection/indexing of copied aggregates, mixed dynamic record
-construction, general user calls, nested primitive calls, Bool
-operators, owning results or borrowed formals, reject those forms
-rather than translating only part of an expression. In particular
-`vec_at(&v, i).field` and `new Sample {field: local}` are not in the
-first literal/copy subset. The client can retrieve or return
-the entire typed value. Those other useful operations belong in
-subsequent explicit typed instructions and independent consumers.
+The abstract one-frame profile does not support ordinary arithmetic,
+array indexing or chained/temporary projections, field writes, mixed dynamic
+record construction, general user calls, nested primitive calls, Bool
+operators, owning results or borrowed formals. In particular
+`vec_at(&v, i).field` and `new Sample {field: local}` are not accepted;
+first bind a complete initialized record to a local, then read one field.
+The separate module profile admits direct copy-helper calls and explicit
+owner transfer under its own checked rules; see [owner transfer](owned-sequence-owner-transfer-design.md).
+Direct fields are ordinary body operands, not new ghost expressions in
+contracts: the declared return relation still uses its existing literal or
+module parameter alternatives, not arbitrary `result == param.field`.
 
 ## Shared specialization and literal construction
 
