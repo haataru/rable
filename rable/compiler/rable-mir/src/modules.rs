@@ -104,6 +104,7 @@ enum Kind {
     Struct,
     Enum,
     Const,
+    Trait,
 }
 
 #[derive(Clone)]
@@ -115,7 +116,7 @@ struct Symbol {
 type Namespace = BTreeMap<String, Symbol>;
 type Catalog = BTreeMap<Vec<String>, Namespace>;
 
-fn collect(unit: &ModuleUnit) -> R<(Namespace, BTreeSet<String>)> {
+fn collect(unit: &ModuleUnit, traits: &[ast::TraitDecl]) -> R<(Namespace, BTreeSet<String>)> {
     let mut local = Namespace::new();
     let mut module_names = BTreeSet::new();
     for module in &unit.file.modules {
@@ -135,7 +136,8 @@ fn collect(unit: &ModuleUnit) -> R<(Namespace, BTreeSet<String>)> {
         .map(|f| (&f.name, f.span, Kind::Function))
         .chain(p.structs.iter().map(|s| (&s.name, s.span, Kind::Struct)))
         .chain(p.enums.iter().map(|e| (&e.name, e.span, Kind::Enum)))
-        .chain(p.constants.iter().map(|c| (&c.name, c.span, Kind::Const)));
+        .chain(p.constants.iter().map(|c| (&c.name, c.span, Kind::Const)))
+        .chain(traits.iter().map(|t| (&t.name, t.span, Kind::Trait)));
     for (name, span, kind) in items {
         let span = shift(span, unit.offset)?;
         user_name(name, span)?;
@@ -216,6 +218,7 @@ fn imports(
 
 struct PendingMethods {
     declarations: Vec<ast::ProjectMethod>,
+    traits: ast::ProjectTraits,
     identifiers: BTreeMap<String, Span>,
 }
 
@@ -230,11 +233,15 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
         .into_iter()
         .map(|unit| {
             let parts = unit.file.into_parts();
-            if parts.method_calls || !parts.methods.is_empty() {
+            if parts.method_calls
+                || !parts.methods.is_empty()
+                || parts.traits.pending_span().is_some()
+            {
                 pending.insert(
                     unit.path.clone(),
                     PendingMethods {
                         declarations: parts.methods,
+                        traits: parts.traits,
                         identifiers: parts.identifiers,
                     },
                 );
@@ -299,7 +306,10 @@ fn resolve(
     let mut catalog = Catalog::new();
     let mut children = BTreeMap::new();
     for (path, unit) in &by_path {
-        let (ns, modules) = collect(unit)?;
+        let traits = pending
+            .and_then(|table| table.get(path))
+            .map_or(&[][..], |p| p.traits.declarations.as_slice());
+        let (ns, modules) = collect(unit, traits)?;
         for decl in &unit.file.modules {
             let mut child = path.clone();
             child.push(decl.name.clone());
@@ -328,6 +338,8 @@ fn resolve(
     let mut out = ast::Program::default();
     let mut budget = MAX_NODES;
     let mut methods = Vec::new();
+    let mut traits = Vec::new();
+    let mut trait_impls = Vec::new();
     let mut origins = BTreeMap::new();
     let methods_enabled = pending.is_some_and(|table| !table.is_empty());
     for (path, unit) in by_path {
@@ -363,6 +375,86 @@ fn resolve(
                     shift(f.span, unit.offset)?,
                     "value methods require an effect-free source file",
                 ));
+            }
+            for decl in &local.traits.declarations {
+                let span = rewrite.span(decl.span)?;
+                rewrite.visit(0, span)?;
+                let name = rewrite.lookup(&decl.name, &[Kind::Trait], span)?;
+                let mut signatures = Vec::new();
+                for m in &decl.methods {
+                    let span = rewrite.span(m.span)?;
+                    rewrite.visit(1, span)?;
+                    let mut params = Vec::new();
+                    for p in &m.params {
+                        let span = rewrite.span(p.span)?;
+                        rewrite.visit(2, span)?;
+                        rewrite.visit(3, span)?;
+                        // Signature Self is a placeholder, not a module lookup.
+                        params.push(ast::Param {
+                            name: rewrite.name(&p.name, span)?,
+                            ty: p.ty.clone(),
+                            mutable: p.mutable,
+                            span,
+                        });
+                    }
+                    rewrite.visit(2, span)?;
+                    signatures.push(ast::TraitSignature {
+                        name: rewrite.name(&m.name, span)?,
+                        params,
+                        ret: m.ret.clone(),
+                        span,
+                    });
+                }
+                traits.push(ast::TraitDecl {
+                    name,
+                    methods: signatures,
+                    span,
+                });
+            }
+            for imp in &local.traits.impls {
+                let span = rewrite.span(imp.span)?;
+                rewrite.visit(0, span)?;
+                let Some(interface) = catalog[&path]
+                    .get(&imp.interface)
+                    .filter(|s| s.kind == Kind::Trait)
+                else {
+                    return Err(error(span, "impl requires a trait declared in this module"));
+                };
+                rewrite.bound.clear();
+                rewrite.const_bound.clear();
+                let implementer = rewrite.trait_implementer(&imp.implementer, span, 1)?;
+                let token =
+                    ast::implementer_token(&implementer).expect("checked trait implementer");
+                let mut functions = Vec::new();
+                for function in &imp.functions {
+                    let fspan = rewrite.span(function.span)?;
+                    let name = &function.name;
+                    let local_symbol = format!(
+                        "__rable_trait_method_{}_{}_{}_{}_{}_{}",
+                        interface.name.len(),
+                        interface.name,
+                        token.len(),
+                        token,
+                        name.len(),
+                        name
+                    );
+                    if let Some(collision) = local.identifiers.get(&local_symbol) {
+                        return Err(error(
+                            shift(*collision, unit.offset)?,
+                            "source identifier collides with generated trait method symbol",
+                        ));
+                    }
+                    let f = rewrite.function_named(function, Some(name))?;
+                    rewrite.visit(1, fspan)?;
+                    functions.push((f, symbol_name(&path, &local_symbol)));
+                }
+                trait_impls.push(ast::ResolvedTraitImpl {
+                    interface: interface.name.clone(),
+                    implementer,
+                    functions,
+                    owner: path.clone(),
+                    span,
+                });
             }
             for method in &local.declarations {
                 let span = shift(method.function.span, unit.offset)?;
@@ -404,7 +496,7 @@ fn resolve(
         }
     }
     if methods_enabled {
-        ast::elaborate_resolved_methods(out, methods, origins)
+        ast::elaborate_resolved_methods(out, methods, origins, traits, trait_impls)
     } else {
         Ok(out)
     }
@@ -528,6 +620,24 @@ impl Rewrite<'_> {
             ));
         }
         self.lookup(name, &[kind], span)
+    }
+    fn trait_implementer(&mut self, t: &ast::Type, span: Span, depth: usize) -> R<ast::Type> {
+        self.visit(depth, span)?;
+        match t {
+            ast::Type::Named(name, args) if args.is_empty() => Ok(ast::Type::Named(
+                self.nominal(name, Kind::Struct, span)?,
+                vec![],
+            )),
+            ast::Type::Named(..) => Err(error(
+                span,
+                "trait implementer requires scalar or nongeneric record",
+            )),
+            _ if ast::implementer_token(t).is_some() => Ok(t.clone()),
+            _ => Err(error(
+                span,
+                "trait implementer requires scalar or nongeneric record",
+            )),
+        }
     }
     fn typ(&mut self, t: &ast::Type, span: Span, depth: usize) -> R<ast::Type> {
         self.visit(depth, span)?;
@@ -739,6 +849,29 @@ impl Rewrite<'_> {
                     .map(|(n, x)| Ok((self.name(n, span)?, self.expr(x, d)?)))
                     .collect::<R<_>>()?,
             },
+            E::TraitCall {
+                implementer,
+                interface,
+                name,
+                name_span,
+                args,
+            } => {
+                if !self.preserve_methods {
+                    return Err(error(span, "unelaborated trait call"));
+                }
+                let name_span = self.span(*name_span)?;
+                self.reject_const_callee(interface, span)?;
+                if self.bound.contains_key(interface) {
+                    return Err(error(span, "type parameter cannot name a trait"));
+                }
+                E::TraitCall {
+                    implementer: self.trait_implementer(implementer, span, d)?,
+                    interface: self.lookup(interface, &[Kind::Trait], span)?,
+                    name: self.name(name, name_span)?,
+                    name_span,
+                    args: self.exprs(args, d)?,
+                }
+            }
             E::MethodCall {
                 receiver,
                 name,

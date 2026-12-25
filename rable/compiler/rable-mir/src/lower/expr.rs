@@ -633,7 +633,9 @@ impl Builder<'_> {
                 }
                 self.record(name, fields, span, mode)?
             }
-            A::MethodCall { .. } => return Err(error(span, "unelaborated method call")),
+            A::MethodCall { .. } | A::TraitCall { .. } => {
+                return Err(error(span, "unelaborated method call"));
+            }
             A::Field(base, name) => self.field(base, name, span, mode)?,
             A::Borrow { .. } => {
                 return Err(error(

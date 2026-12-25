@@ -75,8 +75,10 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
         expr_start: None,
         pending_eq: false,
         saw_method_call: false,
+        trait_call: None,
     };
     let mut methods = Vec::new();
+    let mut traits = ProjectTraits::default();
     let mut file = ModuleFile::default();
     while p.peek().kind != Kind::End {
         let start = p.start();
@@ -89,9 +91,35 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
             name
         } else if total || verified {
             return Err(p.err("function attribute must precede fn"));
+        } else if p.eat("trait") {
+            let item = p.trait_decl(start)?;
+            let name = public.then(|| item.name.clone());
+            traits.declarations.push(item);
+            name
         } else if !public && p.eat("impl") {
             let (types, constants) = p.bounded_generics()?;
             let receiver = p.ident()?;
+            if p.eat("for") {
+                if !types.is_empty() || !constants.is_empty() {
+                    return Err(p.err("trait impl must be nongeneric"));
+                }
+                let implementer = p.ty()?;
+                p.need("{")?;
+                let mut functions = Vec::new();
+                while !p.eat("}") {
+                    let start = p.start();
+                    let (total, verified) = p.attributes()?;
+                    p.need("fn")?;
+                    functions.push(p.func(start, total, verified)?);
+                }
+                traits.impls.push(TraitImpl {
+                    interface: receiver,
+                    implementer,
+                    functions,
+                    span: p.span(start),
+                });
+                continue;
+            }
             if types.len() + constants.len() > 4 {
                 return Err(p.err("impl supports at most four generic parameters"));
             }
@@ -166,9 +194,11 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
             file.public.insert(name);
         }
     }
+    traits.call_span = p.trait_call;
     Ok(RawProjectModule::new(
         file,
         methods,
+        traits,
         p.saw_method_call,
         tokens,
     ))
@@ -181,6 +211,7 @@ struct Parser<'s, 't> {
     expr_start: Option<usize>,
     pending_eq: bool,
     saw_method_call: bool,
+    trait_call: Option<Span>,
 }
 
 impl<'s> Parser<'s, '_> {
@@ -519,6 +550,48 @@ impl<'s> Parser<'s, '_> {
         }
         Ok((total, verified))
     }
+    fn trait_decl(&mut self, start: usize) -> P<TraitDecl> {
+        let name = self.ident()?;
+        self.need("{")?;
+        let mut methods = Vec::new();
+        while !self.eat("}") {
+            let start = self.start();
+            self.need("fn")?;
+            let name = self.ident()?;
+            self.need("(")?;
+            let params = self.list(")", |p| p.param(false))?;
+            let ret = if self.eat("->") {
+                self.ty()?
+            } else {
+                Type::Unit
+            };
+            // The raw signature grammar admits only leaf value types.
+            // Check before module resolution, which treats Self specially.
+            if params.iter().any(|p| !traits::signature_value(&p.ty))
+                || !(ret == Type::Unit || traits::signature_value(&ret))
+            {
+                return Err(Diagnostic {
+                    span: self.span(start),
+                    message: "trait signature requires scalar or Self value types".into(),
+                });
+            }
+            if !self.eat(";") {
+                return Err(self.err("trait signature requires ';' (abstract contracts and bodies are not supported)"));
+            }
+            methods.push(TraitSignature {
+                name,
+                params,
+                ret,
+                span: self.span(start),
+            });
+        }
+        Ok(TraitDecl {
+            name,
+            methods,
+            span: self.span(start),
+        })
+    }
+
     fn func(&mut self, start: usize, total: bool, verified: bool) -> P<Function> {
         let name = self.ident()?;
         let (generics, const_generics) = self.bounded_generics()?;
@@ -993,6 +1066,33 @@ impl<'s> Parser<'s, '_> {
                 name,
                 type_args,
                 fields,
+            }
+        // Require the explicit qualifier prefix before consuming '<'.
+        // A stray or separated shift angle retains its old error location.
+        } else if self.at("<")
+            && self
+                .tokens
+                .get(self.i + 1)
+                .is_some_and(|t| t.kind == Kind::Word)
+            && self.tokens.get(self.i + 2).is_some_and(|t| t.text == "as")
+        {
+            self.need("<")?;
+            let implementer = self.ty()?;
+            self.need("as")?;
+            let interface = self.ident()?;
+            self.need(">")?;
+            self.need("::")?;
+            let name = self.ident()?;
+            let name_span = self.tokens[self.i - 1].span;
+            self.need("(")?;
+            let args = self.list(")", Self::expr)?;
+            self.trait_call.get_or_insert(name_span);
+            ExprKind::TraitCall {
+                implementer,
+                interface,
+                name,
+                name_span,
+                args,
             }
         } else if t.kind == Kind::Int {
             let n = t

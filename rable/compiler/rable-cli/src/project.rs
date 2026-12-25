@@ -302,6 +302,7 @@ fn file_hint_expr(e: &rable_syntax::Expr) -> bool {
         ExprKind::MethodCall { receiver, args, .. } => {
             file_hint_expr(receiver) || args.iter().any(file_hint_expr)
         }
+        ExprKind::TraitCall { args, .. } => args.iter().any(file_hint_expr),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => file_hint_expr(a) || file_hint_expr(b),
         ExprKind::RangeIndex { base, start, end } => {
             file_hint_expr(base) || file_hint_expr(start) || file_hint_expr(end)

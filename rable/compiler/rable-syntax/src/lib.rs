@@ -106,6 +106,14 @@ pub enum ExprKind {
         name_span: Span,
         args: Vec<Expr>,
     },
+    /// Pending explicitly qualified trait call, erased before ordinary MIR.
+    TraitCall {
+        implementer: Type,
+        interface: String,
+        name: String,
+        name_span: Span,
+        args: Vec<Expr>,
+    },
     GenericCall {
         name: String,
         type_args: Vec<Type>,
@@ -312,6 +320,7 @@ pub struct ModuleFile {
 pub struct RawProjectModule {
     file: ModuleFile,
     methods: Vec<ProjectMethod>,
+    traits: ProjectTraits,
     method_calls: bool,
     identifiers: std::collections::BTreeMap<String, Span>,
 }
@@ -320,12 +329,13 @@ impl RawProjectModule {
     pub(crate) fn new(
         file: ModuleFile,
         methods: Vec<ProjectMethod>,
+        traits: ProjectTraits,
         method_calls: bool,
         tokens: &[lexer::Token<'_>],
     ) -> Self {
         // Ordinary files do not pay for a source-identifier inventory.
         let mut identifiers = std::collections::BTreeMap::new();
-        if method_calls || !methods.is_empty() {
+        if method_calls || !methods.is_empty() || traits.pending_span().is_some() {
             for token in tokens {
                 if token.kind == lexer::Kind::Word {
                     identifiers
@@ -337,6 +347,7 @@ impl RawProjectModule {
         Self {
             file,
             methods,
+            traits,
             method_calls,
             identifiers,
         }
@@ -367,6 +378,7 @@ impl RawProjectModule {
             imports: self.file.imports,
             public: self.file.public,
             methods: self.methods,
+            traits: self.traits,
             method_calls: self.method_calls,
             identifiers: self.identifiers,
         }
@@ -376,6 +388,12 @@ impl RawProjectModule {
     /// module-visible method resolution has not been enabled by raw parsing.
     /// No ordinary Program can be extracted from a failed transition.
     pub fn elaborate_local(mut self) -> Result<ModuleFile, Vec<Diagnostic>> {
+        if let Some(span) = self.traits.pending_span() {
+            return Err(vec![Diagnostic {
+                span,
+                message: "traits require ordinary project resolution".into(),
+            }]);
+        }
         if self.has_pending_methods() {
             methods::elaborate(&mut self.file, self.methods, &self.identifiers)
                 .map_err(|d| vec![d])?;
@@ -395,6 +413,7 @@ pub struct RawProjectParts {
     pub imports: Vec<ImportDecl>,
     pub public: std::collections::BTreeSet<String>,
     pub methods: Vec<ProjectMethod>,
+    pub traits: ProjectTraits,
     pub method_calls: bool,
     pub identifiers: std::collections::BTreeMap<String, Span>,
 }
@@ -415,7 +434,11 @@ pub struct ImportDecl {
 mod lexer;
 mod methods;
 mod parser;
+mod traits;
 pub use methods::{ProjectMethod, ResolvedMethod, elaborate_resolved_methods};
+pub use traits::{
+    ProjectTraits, ResolvedTraitImpl, TraitDecl, TraitImpl, TraitSignature, implementer_token,
+};
 
 /// Parse an entire standalone source file. Module directives require
 /// `parse_module`; visibility markers on standalone items have no effect.

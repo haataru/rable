@@ -626,3 +626,64 @@ fn parametric_method_calls_enforce_concrete_receiver_and_contracts() {
         assert!(!denied.status.success() && !out.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn static_traits_validate_concrete_scalar_and_copy_record_calls() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/modules/static_traits/main.rb");
+    let result = rable().arg("validate").arg(&source).output().unwrap();
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(
+        text(&result).contains("0x000000000000012a"),
+        "{}",
+        text(&result)
+    );
+    assert!(
+        text(&result).contains("MIR and native exit agree: 42"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[test]
+fn static_traits_use_only_actual_implementation_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let interface = "trait T{fn f(self:Self)->u64;} impl T for u64{#[total] fn f(self:u64)->u64 ensures{result==old(self)}{return self;}}";
+    let good = format!("{interface} fn main()->u64{{return <u64 as T>::f(42);}}");
+    let path = write(dir.path(), "main.rb", &good);
+    assert!(verify(&path).status.success());
+    let out = dir.path().join("not-admitted");
+    let case1 = good.replace("result==old(self)", "result==0");
+    let case2 = good.replace(
+        "ensures{result==old(self)}",
+        "requires{self<10} ensures{result==old(self)}",
+    );
+    let case3 = format!(
+        "{interface} impl T for u8{{#[total] fn f(self:u8)->u64 ensures{{result==0}}{{return 1;}}}} fn main()->u64{{return <u64 as T>::f(42);}}"
+    );
+    for (source, reason) in [
+        (case1, "ensures[1] at bb0"),
+        (case2, "requires[1]"),
+        (case3, "ensures[1] at bb0"),
+    ] {
+        fs::write(&path, source).unwrap();
+        let report = text(&verify(&path));
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("{reason}\",\"status\":\"refuted\"")),
+            "{report}"
+        );
+        let denied = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+}

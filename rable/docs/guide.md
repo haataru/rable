@@ -476,9 +476,34 @@ non-method generic function argument domain is unchanged.
 See the [generic method example](../examples/modules/generic_methods/main.rb).
 
 Scalar extensions, untyped or temporary receivers, method-local generics,
-method calls inside contracts, reference receivers and trait lookup are not
-supported. See the [local example with contracts](../examples/records/methods.rb)
+method calls inside contracts and reference receivers are not supported.
+See the separate static trait interface profile below. See the [local example with contracts](../examples/records/methods.rb)
 and the [multi-module native example](../examples/modules/value_methods/main.rb).
+
+### Explicit static trait interfaces
+
+```rust
+trait Magnitude { fn magnitude(self:Self) -> u64; }
+impl Magnitude for u64 {
+    #[total]
+    fn magnitude(self:u64) -> u64
+        ensures { result == old(self) }
+    {
+        return self;
+    }
+}
+fn main() -> u64 { return <u64 as Magnitude>::magnitude(42); }
+```
+
+A trait is a signature-only interface, not a proof or a runtime object.
+The compiler resolves explicit qualification to a concrete ordinary call.
+Each implementation states its own contracts; every selected call checks
+those concrete preconditions and uses the verified concrete postconditions.
+No abstract contracts, dynamic dispatch, generic trait bounds or inference.
+Only scalar and nongeneric copied records are supported as implementers.
+Implementations belong in the trait's defining module, and a public trait
+can be imported by name. See the [static trait example](../examples/modules/static_traits/main.rb)
+and [profile details](static-copy-traits-design.md).
 
 ### Explicit const-generic record capacities
 

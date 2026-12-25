@@ -1,6 +1,6 @@
 # Explicit static traits on copy values
 
-Status: design only (ordinary compiler at a996dec). A trait in the first
+Status: first closed signature-only profile implemented for ordinary projects. A trait in the first
 profile is a named **signature interface**, not an abstract proof or a
 run-time object. Its implementation always resolves to a concrete ordinary
 function before MIR lowering. No new calling convention or proof rule.
@@ -44,8 +44,7 @@ fn main() -> u64
 }
 ```
 
-These declarations and calls are not currently accepted. This first coherent
-profile admits fixed-width integers, bool and existing nongeneric owned
+This profile admits fixed-width integers, bool and existing nongeneric owned
 record types as implementers. A signature has an immutable first parameter
 `self:Self`; other parameters are scalar or `Self` and the result is
 scalar, `Self` or unit. Here `Self` is a distinguished signature placeholder,

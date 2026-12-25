@@ -168,7 +168,14 @@ pub(crate) fn elaborate(
             public: false,
         });
     }
-    file.program = elaborate_methods(std::mem::take(&mut file.program), resolved, origins, false)?;
+    file.program = elaborate_methods(
+        std::mem::take(&mut file.program),
+        resolved,
+        origins,
+        false,
+        vec![],
+        vec![],
+    )?;
     Ok(())
 }
 
@@ -180,8 +187,10 @@ pub fn elaborate_resolved_methods(
     program: Program,
     methods: Vec<ResolvedMethod>,
     origins: BTreeMap<String, Vec<String>>,
+    traits: Vec<TraitDecl>,
+    impls: Vec<ResolvedTraitImpl>,
 ) -> P<Program> {
-    elaborate_methods(program, methods, origins, true)
+    elaborate_methods(program, methods, origins, true, traits, impls)
 }
 
 fn elaborate_methods(
@@ -189,7 +198,10 @@ fn elaborate_methods(
     methods: Vec<ResolvedMethod>,
     mut origins: BTreeMap<String, Vec<String>>,
     project: bool,
+    traits: Vec<TraitDecl>,
+    impls: Vec<ResolvedTraitImpl>,
 ) -> P<Program> {
+    let trait_catalog = traits::register(&mut program, traits, impls, &mut origins)?;
     let records = program
         .structs
         .iter()
@@ -286,6 +298,8 @@ fn elaborate_methods(
     }
     let mut pass = Elaborator {
         catalog: &catalog,
+        trait_catalog: &trait_catalog,
+        trait_enabled: false,
         scopes: Vec::new(),
         enabled: false,
         origin: &[],
@@ -305,6 +319,7 @@ fn elaborate_methods(
                 .iter()
                 .all(|p| copy_value_type(&p.ty, &records, pass.type_binders))
             && (f.ret == Type::Unit || copy_value_type(&f.ret, &records, pass.type_binders));
+        pass.trait_enabled = project && pass.enabled && !f.is_generic();
         pass.scopes.clear();
         pass.scopes.push(
             f.params
@@ -332,6 +347,8 @@ fn elaborate_methods(
 
 struct Elaborator<'a> {
     catalog: &'a Catalog,
+    trait_catalog: &'a traits::TraitCatalog,
+    trait_enabled: bool,
     scopes: Vec<BTreeMap<String, Option<Type>>>,
     enabled: bool,
     origin: &'a [String],
@@ -436,6 +453,35 @@ impl Elaborator<'_> {
     fn expr(&mut self, e: &mut Expr, runtime: bool) -> P<()> {
         use ExprKind::*;
         match &mut e.kind {
+            TraitCall {
+                implementer,
+                interface,
+                name,
+                name_span,
+                args,
+            } => {
+                if !runtime || !self.trait_enabled {
+                    return Err(error(
+                        *name_span,
+                        "qualified trait calls require ordinary nongeneric effect-free copy-value runtime code",
+                    ));
+                }
+                let token = implementer_token(implementer).ok_or_else(|| {
+                    error(
+                        *name_span,
+                        "trait implementer requires scalar or nongeneric record",
+                    )
+                })?;
+                let symbol = self
+                    .trait_catalog
+                    .get(&(interface.clone(), token, name.clone()))
+                    .ok_or_else(|| error(*name_span, "no matching concrete trait method"))?
+                    .clone();
+                for arg in args.iter_mut() {
+                    self.expr(arg, true)?;
+                }
+                e.kind = Call(symbol, std::mem::take(args));
+            }
             MethodCall {
                 receiver,
                 name,
