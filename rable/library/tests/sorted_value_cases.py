@@ -218,6 +218,17 @@ def main():
             "    let pos:u64 = lower_bound::<i16,const 9>(q,0);",
         ],
     }
+    malformed.update({
+        "negative_sorted_method_order": [
+            f"    let q:SortedValues<i16,const 3> = {constructor('i16',3,[2,1,0],2)};",
+            "    let matched = q.count_matches(1);",
+        ],
+        "negative_sorted_method_count": [
+            f"    let q:SortedValues<i16,const 3> = {constructor('i16',3,[1,1,1],2)};",
+            "    let matched = q.count_matches(1);",
+            "    assert(matched.count == 3);",
+        ],
+    })
     for name,body in malformed.items():
         negative(directory/f"{name}.rb",body)
     removes = sum(case[-1] is not None for case in [*small,*edges])

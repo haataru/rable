@@ -196,6 +196,28 @@ pub fn count_matches<T,const N:u64>(q:SortedValues<T,const N>, needle:T) -> Coun
                               count:range.past - range.first };
 }
 
+impl<T,const N:u64> SortedValues<T,const N> {
+    #[verified]
+    #[total]
+    pub fn count_matches(self:SortedValues<T,const N>, needle:T) -> CountedRange
+        requires { N <= 8 && self.used <= N }
+        requires { forall i:u64 in 0..N { forall j:u64 in 0..N {
+            i > j || j >= self.used || self.cells[i] <= self.cells[j]
+        } } }
+        ensures { result.first <= result.past && result.past <= old(self).used }
+        ensures { result.count == result.past - result.first }
+        ensures { forall k:u64 in 0..N { k >= result.first || old(self).cells[k] < needle } }
+        ensures { forall k:u64 in 0..N {
+            k < result.first || k >= result.past || old(self).cells[k] == needle
+        } }
+        ensures { forall k:u64 in 0..N {
+            k < result.past || k >= old(self).used || needle < old(self).cells[k]
+        } }
+    {
+        return count_matches::<T,const N>(self, needle);
+    }
+}
+
 // Remove an active index, not a physical backing index. An invalid index
 // (including u64::MAX) does not perform arithmetic or touch any cell.
 // The returned flag is the discriminant; `absent` is a caller-provided

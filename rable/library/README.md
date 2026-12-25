@@ -268,11 +268,16 @@ capacity is added.
 | `lower_bound(q, needle)` | First active position not less than needle, or used. Every earlier value is smaller; every later active value is at least needle. |
 | `upper_bound(q, needle)` | First active position greater than needle, or used. Earlier values are at most needle; later active values are greater. |
 | `equal_range(q, needle)` | `first..past` is exactly the active range of equal values. Its length is the duplicate count; an empty range means absent. |
-| `count_matches(q, needle)` | Return the same exact partition witnesses and `count = past - first`. The count excludes inactive backing cells. |
+| `count_matches(q, needle)` | Return the same exact partition witnesses and `count = past - first`. The count excludes inactive backing cells. Also available as `q.count_matches(needle)` for explicitly typed concrete integral receivers. |
 | `try_insert(q, value)` | Return the lower-bound insertion position and accepted status. If space exists, insert before existing equal values, shift exactly the active suffix, extend used by one, preserve ordering and all cells outside the shifted interval. Full returns every initialized backing cell and used unchanged. |
 | `into_values(insertion)` | Compatibility projection of `insertion.state`, preserving exact cells, used count and ordering. |
 | `try_remove(q, index, absent)` | Return success flag and previous value. An active index removes precisely that item, shifts the later active suffix left, decreases used by one, and preserves ordering. An invalid index leaves every cell and used unchanged and returns `absent`. |
 | `after_remove(removal)` | Compatibility projection of `removal.state`, preserving exact cells, used count and ordering. |
+
+For an ordinary nongeneric caller, the inherent method uses the same
+contracts and delegates to the existing generic free function. The
+[measurement report](measurement_report.rb) calls it on a typed i16
+receiver. The free function remains available to generic callers.
 
 Search uses checked binary search on the active prefix. Insertion uses
 one backwards checked shift over the original by-value input, with an

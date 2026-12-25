@@ -51,5 +51,18 @@ print(sys.argv[1]+":", report["status"])
 PY
     count=$((count + 1))
 done
-[[ "$count" == 12 ]]
+[[ "$count" == 14 ]]
+# The new method is checked on concrete native calls, retaining the free API.
+cp library/tests/sorted_methods_probe.rb "$tmp/"
+"$driver" build-scalar-object "$tmp/sorted_methods_probe.rb" --entry select_field -o "$tmp/probe.o"
+cc -shared -Wl,-z,noexecstack "$tmp/probe.o" -o "$tmp/probe.so"
+python3 library/tests/sorted_methods_cases.py "$tmp/probe.so"
+
+for file in "$tmp"/negative_sorted_method_*.rb; do
+    if "$driver" build "$file" -o "$tmp/unadmitted" > "$tmp/build_error" 2>&1; then
+        echo "built invalid method client: $file" >&2
+        exit 1
+    fi
+    [[ ! -e "$tmp/unadmitted" ]]
+done
 echo "PASS pure sorted collection contracts and independent bisect cases."

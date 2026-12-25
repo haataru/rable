@@ -4,7 +4,6 @@ use crate::sorted_values::empty;
 use crate::sorted_values::try_insert;
 use crate::sorted_values::try_remove;
 use crate::sorted_values::equal_range;
-use crate::sorted_values::count_matches;
 
 // A small batch report for signed fixed-unit measurements. The median
 // is the lower central observation, not an arithmetic average.
@@ -52,7 +51,7 @@ fn summarize(q:SortedValues<i16,const 4>, needle:i16, absent:i16) -> Report
         k < result.match_past || k >= old(q).used || needle < old(q).cells[k]
     } }
 {
-    let counted = count_matches::<i16,const 4>(q,needle);
+    let counted = q.count_matches(needle);
     if q.used == 0 {
         return new Report { available:false, samples:0, minimum:absent,
             median:absent, median_index:0, maximum:absent, match_first:counted.first,
