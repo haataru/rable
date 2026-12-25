@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -28,7 +29,7 @@ fn help_describes_both_input_forms_without_claiming_to_check_a_proof() {
         assert_eq!(out.status.code(), Some(0));
         assert!(out.stderr.is_empty());
         let help = String::from_utf8(out.stdout).unwrap();
-        assert!(help.starts_with("Usage: tessera check FILE.rproof|FILE.rmodule\n"));
+        assert!(help.starts_with("Usage: tessera check FILE.rproof|FILE.rmodule [--json]\n"));
         assert!(help.contains("Exit status:"));
         assert!(help.contains("resource exhaustion"));
         if let Some(previous) = &previous {
@@ -57,6 +58,91 @@ fn composable_equality_requires_matching_endpoints() {
         error.contains("declaration wrongEndpoint (kernel check)"),
         "{error}"
     );
+}
+
+fn json_check(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tessera"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples"))
+        .arg("check")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn json_reports_success_for_both_document_kinds() {
+    for (file, expected) in [
+        (
+            "identity.rproof",
+            r#"{"kind":"theorem","path":"identity.rproof","status":"proved","name":"identity_nat","declarations":1,"diagnostic":null}"#,
+        ),
+        (
+            "nat_equality.rmodule",
+            r#"{"kind":"module","path":"nat_equality.rmodule","status":"proved","name":"natEquality","declarations":3,"diagnostic":null}"#,
+        ),
+    ] {
+        for args in [[file, "--json"], ["--json", file]] {
+            let out = json_check(&args);
+            assert_eq!(out.status.code(), Some(0));
+            assert!(out.stderr.is_empty());
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), expected);
+        }
+    }
+}
+
+#[test]
+fn json_reports_unproved_documents_without_partial_counts() {
+    for (file, status, diagnostic) in [
+        ("wrong_refl.rproof", "invalid", "invalid proof term"),
+        (
+            "wrong_endpoint.rmodule",
+            "invalid",
+            "declaration wrongEndpoint (kernel check)",
+        ),
+        ("does-not-exist.rmodule", "io_error", "diagnostic"),
+    ] {
+        let out = json_check(&[file, "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stderr.is_empty());
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains(&format!("\"status\":\"{status}\"")), "{text}");
+        assert!(
+            text.contains("\"name\":null,\"declarations\":null"),
+            "{text}"
+        );
+        assert!(text.contains(diagnostic), "{text}");
+    }
+
+    // Exceed the normal parser depth budget without making a large file.
+    let temp =
+        std::env::temp_dir().join(format!("tessera-json-depth-{}.rproof", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .unwrap();
+    write!(
+        file,
+        "(theorem deep nat {}zero{})",
+        "(succ ".repeat(300),
+        ")".repeat(300)
+    )
+    .unwrap();
+    drop(file);
+    let out = Command::new(env!("CARGO_BIN_EXE_tessera"))
+        .arg("check")
+        .arg("--json")
+        .arg(&temp)
+        .output()
+        .unwrap();
+    std::fs::remove_file(temp).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\"status\":\"inconclusive\""), "{text}");
+    assert!(text.contains("\"declarations\":null"), "{text}");
+    assert!(text.contains("byte "), "{text}");
 }
 
 #[test]
@@ -91,6 +177,9 @@ fn invalid_paths_and_arguments_return_failure_without_accepting_anything() {
         vec!["check", "a.rproof", "b.rproof"],
         vec!["--help", "a.rproof"],
         vec!["check", "--help", "a.rproof"],
+        vec!["check", "--json"],
+        vec!["check", "--json", "--json"],
+        vec!["check", "--json", "a.rproof", "b.rproof"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_tessera"))
             .args(args)

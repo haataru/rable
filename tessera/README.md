@@ -31,6 +31,26 @@ For scripts, distinguish exit status 1 (the input could not be checked
 successfully) from 2 (invalid command line). Status 0 means the check
 succeeded, except when explicitly requesting help with `--help` or `-h`.
 
+### Machine-readable reports
+
+```sh
+cargo run --locked -- check examples/identity.rproof --json
+```
+
+```json
+{"kind":"theorem","path":"examples/identity.rproof","status":"proved","name":"identity_nat","declarations":1,"diagnostic":null}
+```
+
+With `--json`, a document check emits one JSON object on stdout, including
+failures (exit 1). The status is `proved`, `invalid`, `inconclusive` or
+`io_error`. The declaration count includes definitions and theorems in a
+successfully checked module (one for a standalone theorem). On failure both
+`name` and `declarations` are null; `diagnostic` contains the checker's
+original message, including any byte offset or declaration context it provides.
+The path is a Unicode display string, not an encoded filesystem identifier.
+Malformed command lines still exit 2 with a diagnostic on stderr and produce
+no JSON report. These reports are not proof certificates.
+
 ## Two forms, one kernel
 
 | Input | Meaning |

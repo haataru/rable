@@ -1,10 +1,14 @@
-use std::{env, path::Path, process::ExitCode};
-use tessera::document::{Kind, check_file};
+mod report;
 
-const USAGE: &str = "Usage: tessera check FILE.rproof|FILE.rmodule";
+use std::{env, path::Path, process::ExitCode};
+use tessera::document::{Kind, check_file_detailed};
+
+const USAGE: &str = "Usage: tessera check FILE.rproof|FILE.rmodule [--json]";
 const HELP: &str = "\
 Check an explicit theorem (.rproof) or all declarations in a named module
 (.rmodule). The input must be UTF-8.
+
+Use --json for a single structured document check result on stdout.
 
 Exit status:
   0  Checking succeeded, or help was displayed
@@ -23,12 +27,21 @@ fn main() -> ExitCode {
         println!("{USAGE}\n\n{HELP}");
         return ExitCode::SUCCESS;
     }
-    if command != "check" || args.len() != 1 {
+    if command != "check" || !(1..=2).contains(&args.len()) {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let file = args.next().expect("checked argument count");
-    if file == "--help" || file == "-h" {
+    let first = args.next().expect("checked argument count");
+    let (file, json) = match args.next() {
+        Some(second) if first == "--json" => (second, true),
+        Some(second) if second == "--json" => (first, true),
+        Some(_) => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        None => (first, false),
+    };
+    if !json && (file == "--help" || file == "-h") {
         println!("{USAGE}\n\n{HELP}");
         return ExitCode::SUCCESS;
     }
@@ -41,13 +54,22 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match check_file(path, kind) {
+    let checked = check_file_detailed(path, kind);
+    if json {
+        println!("{}", report::json(path, kind, &checked));
+        return if checked.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    match checked {
         Ok(summary) => {
             println!("{}", summary.describe(path));
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{}: {error}", path.display());
+            eprintln!("{}: {}", path.display(), error.diagnostic);
             ExitCode::FAILURE
         }
     }
