@@ -54,6 +54,22 @@ possible target. Its oracle is runnable; its future source sketch is not
 an executable acceptance result. If another application meets this gate,
 link its source, independent oracle and CI invocation instead.
 
+
+Current executable input profiles do not yet close this gate. The
+[one-byte example](../examples/stdio-byte/README.md) uses at most one read
+and one write along each path (including failed requests), as enforced in
+the [effect verifier](../compiler/rable-logic/src/byte_buffer.rs). The
+[bounded byte loop](../examples/bounded-stream/main.rb) and [bulk loop](../examples/bulk-stream/main.rb)
+read up to a fixed bound; their source admission requires exact canonical
+read/count/push or read/count bodies, checked by the
+[byte-loop](../compiler/rable-mir/src/stream_loop/source.rs) and
+[bulk-loop](../compiler/rable-mir/src/bulk_stream_loop/source.rs) recognizers.
+Those bodies do not admit an arbitrary per-item numerical aggregation or
+reusable collection call. The [active-time report](../library/active_time_report.rb)
+composes three ordinary verified modules, but works from a fixed simulated
+trace, not stdin. These are complementary positive baselines, not a
+combined executable with independent user-supplied measurements and
+verified statistics. A richer stdin application remains an open gate.
 ## 3. Can someone reproduce what is being released?
 
 - [ ] Record the candidate SHA, clean source checkout, target triple,
