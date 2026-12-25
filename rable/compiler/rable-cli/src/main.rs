@@ -496,6 +496,20 @@ fn write_artifact(path: &Path, content: impl AsRef<[u8]>) -> Result<(), String> 
     Ok(())
 }
 
+// These are counts of recorded findings, not counts of functions or solver
+// queries. In particular, a failed proof may prevent dependent checks.
+fn finding_summary(report: &rable_logic::Report) -> String {
+    let (mut proved, mut refuted, mut unknown) = (0usize, 0usize, 0usize);
+    for finding in &report.findings {
+        match finding.verdict {
+            Verdict::Proved => proved += 1,
+            Verdict::Refuted => refuted += 1,
+            Verdict::Unknown => unknown += 1,
+        }
+    }
+    format!("Verification findings: {proved} proved, {refuted} refuted, {unknown} unknown.")
+}
+
 fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
     let mut trace = vec![];
     let result = load_mir(path).map(|p| {
@@ -522,12 +536,17 @@ fn verify(path: &Path, json: bool, vcs: Option<&Path>) -> Result<u8, String> {
         });
     }
     export?;
-    let p = checked_report(path, result.map_err(|e| e.human(path))?)?;
+    let report = result.map_err(|e| e.human(path))?;
+    let summary = finding_summary(&report);
+    let p = checked_report(path, report).map_err(|error| {
+        format!("{error}\n{summary}\nModule not admitted. Unknown means not proved, not necessarily false.")
+    })?;
     println!(
         "verified {}: {} function(s)",
         path.display(),
         p.program().functions.len()
     );
+    println!("{summary}\nModule admitted for checked compilation; no executable emitted.");
     Ok(0)
 }
 

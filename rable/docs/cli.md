@@ -13,6 +13,15 @@ The schema is:
 
 A report ID identifies a finding within one invocation, not a permanent source ID or proof hash. A successful function-wide summary is not a count of the underlying verification conditions. Findings use the verifier's own location information (e.g. MIR block/check IDs); no invented source span is attached. An empty counterexample does not imply correctness. Unknown findings, including insufficient inductive invariants, are not proof that a concrete input violates a specification. See the logic crate's proof documentation for the distinction between solver countermodels and replayed inputs.
 
+Human-readable `rable verify source.rb` reports the number of recorded proved,
+refuted and unknown findings alongside the module's admission status. The
+counts describe findings in this verification report, not all mathematical
+obligations or solver queries; a failed check may prevent dependent checks.
+The summary does not imply a runnable native entry point or that an executable
+was emitted. Unknown means not proved, not necessarily false. A source-read,
+parse or type-check error is reported without a proof summary. The JSON
+format and exit codes are unchanged.
+
 ## Canonical typed MIR identity (not verification)
 
 ```sh
