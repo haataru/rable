@@ -35,6 +35,16 @@ The intersection exercised includes:
 - empty record arrays and equal-layout phantom const specializations.
   Matching representation or leaf count does not erase the type identity.
 
+The nested const-template extension is separately exercised by
+`compiler/rable-semantics/tests/nested_const_record_values.rs`. Its
+common concrete catalog includes const-bearing child records and arrays
+of those records, repeated capacities zero, one and two, alias and
+literal specializations, and a declaration's global constant that must
+not be captured by a caller's same-named const parameter. Complete
+record values, child types, initialized empty arrays, projections and
+retained collection copies agree in the pure and finite sequence
+observations.
+
 Wrong-width values, nominal mismatches, missing/duplicate fields, wrong
 array extents and incompatible empty-array types reject on both sides.
 
