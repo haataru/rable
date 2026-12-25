@@ -18,10 +18,8 @@ impl Builder<'_> {
             A::Record { name, .. } | A::EnumVariant { name, .. } => {
                 self.nominals.get(name).cloned()
             }
-            A::Field(base, name) => match self.hint(base)? {
-                Ty::Record { fields, .. } => Some(fields.into_iter().find(|(n, _)| n == name)?.1),
-                _ => None,
-            },
+            A::Field(base, name) => records::record_field(&self.hint(base)?, name)
+                .map(|(_, ty)| ty.clone()),
             A::Cast { target, .. } => calls::scalar(target).filter(Ty::is_integer),
             A::Call(name, _) => {
                 if let Some((n, _)) = name.split_once("::") {

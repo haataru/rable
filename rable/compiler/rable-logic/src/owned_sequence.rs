@@ -586,7 +586,7 @@ impl Context<'_> {
                 state.slots[*source] = Some(Slot::Spent);
                 state.slots[*dest] = Some(Slot::Owner(id));
             }
-            Op::Call { .. } => return Err(OwnedSequenceProofError::InvalidState(site)),
+            Op::Call { .. } | Op::Project { .. } => return Err(OwnedSequenceProofError::InvalidState(site)),
             Op::Drop { owner } => {
                 let id = self.owner(state, *owner, false, site)?;
                 state.slots[*owner] = Some(Slot::Spent);
@@ -717,6 +717,7 @@ pub fn verify_owned_sequence(
     allowed_returns: &[Option<Value>],
 ) -> Result<VerifiedOwnedSequence> {
     let checked = ir::check(program).map_err(OwnedSequenceProofError::Structural)?;
+    ir::reject_projection(&program.blocks).map_err(OwnedSequenceProofError::Structural)?;
     if allowed_returns.is_empty() || allowed_returns.len() > MAX_ALLOWED_RETURNS {
         return Err(OwnedSequenceProofError::InvalidAllowedReturns);
     }

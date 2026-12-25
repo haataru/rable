@@ -552,6 +552,7 @@ impl Replay<'_> {
 /// work never yields a token; uncalled helpers have static checks only.
 pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenceModule> {
     let checked = ir::check_module(module).map_err(SequenceModuleProofError::Structural)?;
+    ir::reject_module_projection(module).map_err(SequenceModuleProofError::Structural)?;
     let mut replay = Replay {
         module,
         bounds: &checked,

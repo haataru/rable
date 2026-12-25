@@ -250,6 +250,15 @@ pub(super) fn closed_owned_value_type(t: &ast::Type, nominals: &Nominals) -> Opt
     }
 }
 
+/// Declaration-order field identity and its exact resolved type.
+/// Does not authorize a read/write or apply an ABI/layout policy.
+pub(super) fn record_field<'a>(ty: &'a Ty, name: &str) -> Option<(usize, &'a Ty)> {
+    let Ty::Record { fields, .. } = ty else { return None };
+    fields.iter().enumerate()
+        .find(|(_, (field, _))| field == name)
+        .map(|(index, (_, ty))| (index, ty))
+}
+
 /// Validate all named initializers against the exact concrete record.
 /// The returned slots preserve source order so callers retain their
 /// own evaluation order and choose the declaration-order representation.
@@ -264,11 +273,7 @@ pub(super) fn record_initializers<'a>(
     let mut seen = BTreeSet::new();
     let mut selected = Vec::new();
     for (field_name, expr) in given {
-        let (index, (_, field_ty)) = fields
-            .iter()
-            .enumerate()
-            .find(|(_, (n, _))| n == field_name)
-            .ok_or_else(|| {
+        let (index, field_ty) = record_field(ty, field_name).ok_or_else(|| {
                 error(
                     expr.span,
                     format!("unknown field '{field_name}' in record '{name}'"),
@@ -382,13 +387,10 @@ impl Builder<'_> {
 }
 
 fn project(value: Expr, name: &str, span: Span) -> R<Expr> {
-    let Ty::Record { fields, .. } = &value.ty else {
+    if !matches!(&value.ty, Ty::Record { .. }) {
         return Err(error(span, "field projection requires a record"));
-    };
-    let (index, (_, ty)) = fields
-        .iter()
-        .enumerate()
-        .find(|(_, (n, _))| n == name)
+    }
+    let (index, ty) = record_field(&value.ty, name)
         .ok_or_else(|| error(span, format!("unknown field '{name}'")))?;
     Ok(Expr {
         ty: ty.clone(),

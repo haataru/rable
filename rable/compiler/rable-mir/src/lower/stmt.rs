@@ -95,16 +95,10 @@ impl Builder<'_> {
         let mut current = root_ty;
         let mut path = Vec::with_capacity(names.len());
         for name in names.into_iter().rev() {
-            let Ty::Record { fields, .. } = current else {
-                return Err(error(
-                    span,
-                    "field assignment path extends through a non-record value",
-                ));
-            };
-            let (index, (_, field_ty)) = fields
-                .iter()
-                .enumerate()
-                .find(|(_, (n, _))| n == name)
+            if !matches!(current, Ty::Record { .. }) {
+                return Err(error(span, "field assignment path extends through a non-record value"));
+            }
+            let (index, field_ty) = records::record_field(current, name)
                 .ok_or_else(|| error(span, format!("unknown field '{name}' in assignment path")))?;
             path.push(index);
             current = field_ty;

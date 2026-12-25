@@ -634,7 +634,7 @@ impl Model<'_> {
                     id,
                 })
             }
-            O::Call { .. } => Err(Completion::Incomplete(Incomplete::OutsideProfile)),
+            O::Call { .. } | O::Project { .. } => Err(Completion::Incomplete(Incomplete::OutsideProfile)),
             O::Drop { owner } => {
                 let resource = self.owner(*owner)?;
                 let cost = resource.initialized.iter().try_fold(1u64, |sum, v| {
@@ -849,6 +849,7 @@ pub fn run(
     fuel: u64,
 ) -> Result<Report, Rejected> {
     let checked = ir::check(program).map_err(Rejected::Structural)?;
+    ir::reject_projection(&program.blocks).map_err(Rejected::Structural)?;
     let fuel = fuel.min(ir::MAX_WORK as u64);
     let mut model = Model {
         program: program.into(),

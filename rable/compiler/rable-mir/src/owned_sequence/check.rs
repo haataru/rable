@@ -102,6 +102,14 @@ impl<'a> Frame<'a> {
                 )?;
                 Some(*dest)
             }
+            Op::Project { source, field, dest } => {
+                let Ty::Record { fields, .. } = self.ty(self.copy_shape(*source)?)? else {
+                    return Err(Issue::WrongType);
+                };
+                let (_, expected) = fields.get(*field).ok_or(Issue::InvalidField)?;
+                require(self.ty(self.copy_shape(*dest)?)? == expected, Issue::WrongType)?;
+                Some(*dest)
+            }
             Op::Empty { owner } => {
                 self.owner_shape(*owner, false)?;
                 Some(*owner)
@@ -398,6 +406,10 @@ impl Flow {
         match op {
             Op::Copy { dest, value } => {
                 self.read(value)?;
+                self.values.insert(*dest);
+            }
+            Op::Project { source, dest, .. } => {
+                self.read(&Operand::Local(*source))?;
                 self.values.insert(*dest);
             }
             Op::Empty { owner } => self.put(*owner, origin)?,
@@ -826,7 +838,7 @@ fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<Funct
     for block in &f.blocks {
         for op in &block.ops {
             match op {
-                Op::Copy { .. } => {}
+                Op::Copy { .. } | Op::Project { .. } => {}
                 Op::Call { callee, .. } => {
                     let target = module
                         .functions
@@ -1018,4 +1030,25 @@ pub fn check_copy_module(module: &SequenceModule) -> ModuleChecked<CheckedSequen
         }
     }
     Ok(checked)
+}
+
+/** Staging guard for proof/reference consumers until they implement
+ * Project. Scan statically, including unreachable sites.
+ */
+pub fn reject_projection(blocks: &[Block]) -> Checked<()> {
+    for (block, b) in blocks.iter().enumerate() {
+        for (index, op) in b.ops.iter().enumerate() {
+            if matches!(op, Op::Project { .. }) {
+                return Err(diag(Some(block), Some(index), Issue::UnsupportedProjection));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn reject_module_projection(module: &SequenceModule) -> ModuleChecked<()> {
+    for (id, f) in module.functions.iter().enumerate() {
+        reject_projection(&f.blocks).map_err(|d| module_diag(Some(id), d))?;
+    }
+    Ok(())
 }

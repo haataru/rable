@@ -7,7 +7,7 @@ use crate::{BlockId, LocalId, Ty};
 mod check;
 mod shape;
 pub use crate::lower::sequence::{lower_module, lower_source};
-pub use check::{check, check_copy_module, check_module};
+pub use check::{check, check_copy_module, check_module, reject_projection, reject_module_projection};
 pub use rable_syntax::Effect;
 pub use shape::{ElementShape, shape, validate_value};
 
@@ -99,6 +99,12 @@ pub enum Op {
     Copy {
         dest: LocalId,
         value: Operand,
+    },
+    /// Copy the exact declaration-order field of a fully initialized record.
+    Project {
+        source: LocalId,
+        field: usize,
+        dest: LocalId,
     },
     Empty {
         owner: LocalId,
@@ -319,6 +325,8 @@ pub enum Issue {
     CallDepth,
     InvalidOrigin,
     UnsupportedOwnerTransfer,
+    UnsupportedProjection,
+    InvalidField,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
