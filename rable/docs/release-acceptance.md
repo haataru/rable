@@ -1,0 +1,78 @@
+# Research release acceptance checklist
+
+Use this sheet for **one immutable candidate commit**, not a moving branch.
+The gates below are ordered: if a required behavior is absent, record the
+gap before packaging. A checked box refers to evidence for that commit,
+not to the existence of a test script.
+
+## 1. Can a new user verify and run ordinary source?
+
+From the repository root, enter `rable/` on x86-64 Linux with the toolchain
+and host dependencies from [CI](../../.github/workflows/ci.yml). These are
+the user-facing smoke checks, not a substitute for the full CI jobs:
+
+```sh
+cargo build --locked -p rable-cli
+target/debug/rable verify --json examples/verified_calls.rb
+bash tests/integration/check-measurement-report.sh target/debug/rable
+bash tests/integration/check-bulk-stream-source.sh target/debug/rable validate
+```
+
+| Gate | What is already exercised | Accept this candidate only when |
+| --- | --- | --- |
+| [ ] Contract checking | [Verified calls](../examples/verified_calls.rb) and [the measurement harness](../tests/integration/check-measurement-report.sh) | The valid program is admitted. Each of the harness's three wrong assertions is **refuted in the intended function**, not merely rejected by parsing. Attempting to build each into a fresh output path leaves it absent. |
+| [ ] Modules, collections and native output | [Measurement source](../library/measurement_report.rb) imports the sorted collection. Its independent oracle also covers absent and repeated values. | From a fresh checkout, the ELF exits with **7** and the MIR and decoded model both return **0xffff8000800a0207**. Retain the native and modeled results separately: Linux exit status exposes only the low byte. |
+| [ ] Real input | [Bulk stream harness](../tests/integration/check-bulk-stream-source.sh) builds a distinct, restricted input program. | Run its native and decoded checks using the `validate` argument above; record the tested bounds and observed I/O. This is not evidence that the measurement program accepts external input. |
+
+The full [CLI contract](cli.md) matters: an unknown obligation is neither a
+counterexample nor a successful proof. Abstract typed-sequence commands can
+succeed without executable admission. Do not list these programs as examples
+that a user can build.
+
+## 2. Can one program combine the pieces?
+
+**Open functional gate.** The two executables above do not establish that
+external input, ordinary reusable modules, a checked collection and typed
+failure handling work *together*. Require one ordinary `.rb` entry point,
+a build command and an independent oracle. Do not hand-specialize the
+compiler for the application's name or substitute a host implementation
+for a missing language feature.
+
+- [ ] Specify the input format, resource bound, observable outputs and
+  failure outcomes before comparing implementations.
+- [ ] Build **one** native artifact for each stated configuration. Feed it
+  different inputs without changing or recompiling its source. Cover empty,
+  typical, exactly-full and over-limit inputs plus a typed failure case.
+  Compare exact output and status, including preservation of input where
+  the contract promises it.
+- [ ] Compare the reference/decoded observations on the same fixtures.
+  Distinguish outcomes induced on Linux from outcomes exercised only in
+  the model. Record any path not yet supported; do not silently skip it.
+
+The [staged file validator](../tests/spec/file-validator/README.md) is one
+possible target. Its oracle is runnable; its future source sketch is not
+an executable acceptance result. If another application meets this gate,
+link its source, independent oracle and CI invocation instead.
+
+## 3. Can someone reproduce what is being released?
+
+- [ ] Record the candidate SHA, clean source checkout, target triple,
+  tool versions and lockfiles. Link the completed CI run **for that SHA**,
+  including the compiler, standalone Tessera and standalone x86-model jobs.
+  A passing parent commit is not evidence for the candidate.
+- [ ] Build the documented artifact twice from clean inputs in separate
+  environments. Record exact commands and SHA-256 digests. If the outputs
+  differ, investigate and describe the difference; don't claim
+  byte-for-byte reproducibility based on successful builds alone.
+- [ ] Test installation and the smoke workflow using the packaged artifact,
+  outside the developer checkout. Specify which tools/libraries are needed
+  by the compiler and which are needed by its output. Include the
+  [license](../../LICENSE), [notice](../../NOTICE) and [limitations](../../SECURITY.md).
+- [ ] Record open correctness issues, unsupported profiles, skipped checks
+  and the owner's release decision. A research release does not certify
+  the full [systems-language MVP](mvp-acceptance.md).
+
+For each candidate, keep one short evidence record: **commit and platform;
+tool versions; commands and exit statuses; native vs. modeled observations;
+artifact name and digest; CI run; unresolved gates**. Leave unsupported or
+untested entries explicitly marked; do not infer them from test counts.

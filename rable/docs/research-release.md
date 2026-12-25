@@ -58,6 +58,9 @@ does not establish that a given revision passed CI.
 
 ## Before publishing a research version
 
+Use the [candidate acceptance checklist](release-acceptance.md) to record
+user-facing results and reproducibility evidence for one exact revision.
+
 1. **Freeze the supported subset.** List the exact executable versus
    proof-only entry points, resource ceilings and unsupported forms in the
    language guide, CLI help and release notes. Keep the existing research
