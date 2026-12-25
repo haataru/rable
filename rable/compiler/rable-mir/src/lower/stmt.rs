@@ -96,7 +96,10 @@ impl Builder<'_> {
         let mut path = Vec::with_capacity(names.len());
         for name in names.into_iter().rev() {
             if !matches!(current, Ty::Record { .. }) {
-                return Err(error(span, "field assignment path extends through a non-record value"));
+                return Err(error(
+                    span,
+                    "field assignment path extends through a non-record value",
+                ));
             }
             let (index, field_ty) = records::record_field(current, name)
                 .ok_or_else(|| error(span, format!("unknown field '{name}' in assignment path")))?;

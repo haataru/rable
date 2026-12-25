@@ -253,8 +253,12 @@ pub(super) fn closed_owned_value_type(t: &ast::Type, nominals: &Nominals) -> Opt
 /// Declaration-order field identity and its exact resolved type.
 /// Does not authorize a read/write or apply an ABI/layout policy.
 pub(super) fn record_field<'a>(ty: &'a Ty, name: &str) -> Option<(usize, &'a Ty)> {
-    let Ty::Record { fields, .. } = ty else { return None };
-    fields.iter().enumerate()
+    let Ty::Record { fields, .. } = ty else {
+        return None;
+    };
+    fields
+        .iter()
+        .enumerate()
         .find(|(_, (field, _))| field == name)
         .map(|(index, (_, ty))| (index, ty))
 }
@@ -274,11 +278,11 @@ pub(super) fn record_initializers<'a>(
     let mut selected = Vec::new();
     for (field_name, expr) in given {
         let (index, field_ty) = record_field(ty, field_name).ok_or_else(|| {
-                error(
-                    expr.span,
-                    format!("unknown field '{field_name}' in record '{name}'"),
-                )
-            })?;
+            error(
+                expr.span,
+                format!("unknown field '{field_name}' in record '{name}'"),
+            )
+        })?;
         if !seen.insert(index) {
             return Err(error(
                 expr.span,

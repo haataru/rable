@@ -102,12 +102,19 @@ impl<'a> Frame<'a> {
                 )?;
                 Some(*dest)
             }
-            Op::Project { source, field, dest } => {
+            Op::Project {
+                source,
+                field,
+                dest,
+            } => {
                 let Ty::Record { fields, .. } = self.ty(self.copy_shape(*source)?)? else {
                     return Err(Issue::WrongType);
                 };
                 let (_, expected) = fields.get(*field).ok_or(Issue::InvalidField)?;
-                require(self.ty(self.copy_shape(*dest)?)? == expected, Issue::WrongType)?;
+                require(
+                    self.ty(self.copy_shape(*dest)?)? == expected,
+                    Issue::WrongType,
+                )?;
                 Some(*dest)
             }
             Op::Empty { owner } => {

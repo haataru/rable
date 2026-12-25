@@ -7,7 +7,9 @@ use crate::{BlockId, LocalId, Ty};
 mod check;
 mod shape;
 pub use crate::lower::sequence::{lower_module, lower_source};
-pub use check::{check, check_copy_module, check_module, reject_projection, reject_module_projection};
+pub use check::{
+    check, check_copy_module, check_module, reject_module_projection, reject_projection,
+};
 pub use rable_syntax::Effect;
 pub use shape::{ElementShape, shape, validate_value};
 

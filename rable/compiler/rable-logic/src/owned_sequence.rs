@@ -586,7 +586,9 @@ impl Context<'_> {
                 state.slots[*source] = Some(Slot::Spent);
                 state.slots[*dest] = Some(Slot::Owner(id));
             }
-            Op::Call { .. } | Op::Project { .. } => return Err(OwnedSequenceProofError::InvalidState(site)),
+            Op::Call { .. } | Op::Project { .. } => {
+                return Err(OwnedSequenceProofError::InvalidState(site));
+            }
             Op::Drop { owner } => {
                 let id = self.owner(state, *owner, false, site)?;
                 state.slots[*owner] = Some(Slot::Spent);
