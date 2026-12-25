@@ -88,6 +88,47 @@ verified statistics. A richer stdin application remains an open gate.
   and the owner's release decision. A research release does not certify
   the full [systems-language MVP](mvp-acceptance.md).
 
+### Runnable artifact smoke
+
+From a clean checkout of the candidate, use Python 3.11+ on x86-64 Linux
+(including WSL2). Supply the already-built, unpacked executables and the
+candidate's full Git SHA and versions; the script never invokes Cargo,
+downloads dependencies, installs tools or publishes anything:
+
+```sh
+python3 rable/tests/integration/research-release-smoke.py \
+  --candidate-sha "$(git rev-parse HEAD)" \
+  --rable-version 0.1.0 --tessera-version 0.1.0 \
+  --rable /path/to/unpacked/rable --tessera /path/to/unpacked/tessera \
+  > smoke.json
+```
+
+Replace the example versions with those of the candidate. The temporary
+directory (honoring `TMPDIR`) must be outside the checkout. The smoke copies
+only the two binaries and four versioned fixtures into that directory and
+runs the copies from there; it does not rely on an installed CLI or the
+current directory of the caller. The compiler still needs its documented
+Linux tools and solver library. No additional compiler is needed to run the
+resulting ELF.
+
+The JSON evidence (schema version 1) contains hashes and ELF header
+observations for both executable tools, hashes of the fixtures, the observed
+generated ELF hash, host information, commands, actual and expected process
+exit codes, output and pass/fail for each check. It requires the standalone
+answer process to return **42**, and `validate` to report both the same
+native exit and the full modeled 64-bit return. A false Rable contract and
+an invalid Tessera proof must be rejected, not merely fail to open a file.
+The script exits 0 only when all checks pass; any missing artifact,
+unsupported host or failed check produces failure evidence and exit 1.
+
+The SHA, version and target triple are packager assertions, not extracted
+from executable version metadata. The ELF header checks only establish the
+recorded ISA, class and byte order; binary hashes identify the supplied
+artifacts, not their correspondence to source. This is a package smoke,
+not the twice-built reproducibility test, dependency inventory, complete
+CI, application composition gate or release approval. Record those
+separately for the same immutable candidate.
+
 For each candidate, keep one short evidence record: **commit and platform;
 tool versions; commands and exit statuses; native vs. modeled observations;
 artifact name and digest; CI run; unresolved gates**. Leave unsupported or
