@@ -51,5 +51,5 @@ print(sys.argv[1]+":", report["status"])
 PY
     count=$((count + 1))
 done
-[[ "$count" == 7 ]]
+[[ "$count" == 12 ]]
 echo "PASS pure sorted collection contracts and independent bisect cases."

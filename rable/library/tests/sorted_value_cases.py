@@ -11,7 +11,9 @@ PRELUDE = [
     "mod sorted_values;", "use crate::sorted_values::SortedValues;",
     "use crate::sorted_values::lower_bound;", "use crate::sorted_values::upper_bound;",
     "use crate::sorted_values::equal_range;", "use crate::sorted_values::try_insert;",
-    "use crate::sorted_values::into_values;", "",
+    "use crate::sorted_values::into_values;",
+    "use crate::sorted_values::try_remove;", "use crate::sorted_values::after_remove;",
+    "use crate::sorted_values::count_matches;", "",
 ]
 
 
@@ -23,7 +25,7 @@ def constructor(ty,n,physical,used):
     return f"new SortedValues<{ty},const {n}> {{ cells:{array(physical)}, used:{used} }}"
 
 
-def emit(index,ty,physical,used,needle):
+def emit(index,ty,physical,used,needle,remove_index):
     n = len(physical)
     active = physical[:used]
     assert active == sorted(active) and used <= n
@@ -48,6 +50,9 @@ def emit(index,ty,physical,used,needle):
         f"    assert(upper_bound{specialize}({q},{needle}) == {upper});",
         f"    let {match} = equal_range{specialize}({q},{needle});",
         f"    assert({match}.first == {lower} && {match}.past == {upper});",
+        f"    let counted{index} = count_matches{specialize}({q},{needle});",
+        f"    assert(counted{index}.first == {lower} && counted{index}.past == {upper} && "
+        f"counted{index}.count == {active.count(needle)});",
         f"    let {result} = try_insert{specialize}({q},{needle});",
         f"    assert({result}.accepted == {str(used<n).lower()});",
         f"    assert({result}.position == {lower} && {result}.used == {new_used});",
@@ -56,6 +61,26 @@ def emit(index,ty,physical,used,needle):
     ]
     for pos,value in enumerate(updated):
         lines.append(f"    assert({result}.cells[{pos}] == {value});")
+    if remove_index is not None:
+        # Python list pop determines the logical new prefix and returned value;
+        # concatenate the old physical suffix starting at the new logical end.
+        # This includes the old last active cell (not zeroed on removal).
+        remaining = active.copy()
+        success = remove_index < used
+        previous = remaining.pop(remove_index) if success else needle
+        after = [*remaining,*physical[len(remaining):]]
+        assert len(after) == n
+        lines.extend([
+            f"    let removed{index} = try_remove{specialize}({q},{remove_index},{needle});",
+            f"    assert(removed{index}.removed == {str(success).lower()} && "
+            f"removed{index}.previous == {previous});",
+            f"    assert(removed{index}.used == {len(remaining)});",
+            f"    let next{index} = after_remove{specialize}(removed{index});",
+            f"    assert(next{index}.used == {len(remaining)});",
+        ])
+        for pos,value in enumerate(after):
+            lines.append(f"    assert(removed{index}.cells[{pos}] == {value} && "
+                         f"next{index}.cells[{pos}] == {value});")
     # Earlier by-value snapshots remain exact, including inactive cells.
     for pos,value in enumerate(physical):
         lines.append(f"    assert({q}.cells[{pos}] == {value});")
@@ -70,25 +95,28 @@ def cases():
         for used in range(n+1):
             for active in combinations_with_replacement((-1,0,1),used):
                 physical = [*active,*(-80+7*i for i in range(used,n))]
-                for needle in (-2,-1,0,1,2):
-                    result.append(("i16",physical,used,needle))
+                for pos,needle in enumerate((-2,-1,0,1,2)):
+                    # Cover each active index, index == used, and u64::MAX
+                    # once per descriptor without a second Cartesian product.
+                    remove_index = U64_MAX if pos == 4 else pos if pos <= used else None
+                    result.append(("i16",physical,used,needle,remove_index))
     return result
 
 
 def extrema():
     return [
-        ("i64",[I64_MIN,0,I64_MAX,-7],2,I64_MAX),
-        ("i64",[I64_MIN,0,I64_MAX,-7],2,I64_MIN),
-        ("i64",[I64_MIN,0,I64_MAX,I64_MAX],4,I64_MAX),
-        ("i64",[I64_MIN,0,I64_MAX,I64_MAX],4,I64_MIN),
-        ("i64",[],0,I64_MIN),
-        ("u64",[0,U64_MAX,0,7],1,U64_MAX),
-        ("u64",[0,U64_MAX,0,7],2,U64_MAX),
-        ("u64",[0,0,U64_MAX,U64_MAX],4,U64_MAX),
-        ("u16",[0,17,17,65535,0,2,1,0],4,17),
-        ("u16",[0,17,17,65535,0,2,1,0],4,65535),
-        ("u16",[0,0,1,1,3,3,65535,65535],8,1),
-        ("u16",[0,0,1,1,3,3,65535,65535],8,65535),
+        ("i64",[I64_MIN,0,I64_MAX,-7],2,I64_MAX,0),
+        ("i64",[I64_MIN,0,I64_MAX,-7],2,I64_MIN,1),
+        ("i64",[I64_MIN,0,I64_MAX,I64_MAX],4,I64_MAX,2),
+        ("i64",[I64_MIN,0,I64_MAX,I64_MAX],4,I64_MIN,U64_MAX),
+        ("i64",[],0,I64_MIN,0),
+        ("u64",[0,U64_MAX,0,7],1,U64_MAX,1),
+        ("u64",[0,U64_MAX,0,7],2,U64_MAX,1),
+        ("u64",[0,0,U64_MAX,U64_MAX],4,U64_MAX,0),
+        ("u16",[0,17,17,65535,0,2,1,0],4,17,1),
+        ("u16",[0,17,17,65535,0,2,1,0],4,65535,4),
+        ("u16",[0,0,1,1,3,3,65535,65535],8,1,3),
+        ("u16",[0,0,1,1,3,3,65535,65535],8,65535,7),
     ]
 
 
@@ -159,6 +187,31 @@ def main():
             "    let outcome = try_insert::<i16,const 4>(q,2);",
             "    assert(outcome.cells[2] == 77);",
         ],
+        "negative_sorted_count_matches": [
+            f"    let q = {constructor('i16',3,[1,1,1],2)};",
+            "    let counted = count_matches::<i16,const 3>(q,1);",
+            "    assert(counted.count == 3);",
+        ],
+        "negative_sorted_remove_previous": [
+            f"    let q = {constructor('i16',3,[-5,7,9],3)};",
+            "    let outcome = try_remove::<i16,const 3>(q,1,0);",
+            "    assert(outcome.previous == 9);",
+        ],
+        "negative_sorted_remove_absent": [
+            f"    let q = {constructor('i16',2,[1,2],1)};",
+            f"    let outcome = try_remove::<i16,const 2>(q,{U64_MAX},-1);",
+            "    assert(outcome.removed);",
+        ],
+        "negative_sorted_remove_shift": [
+            f"    let q = {constructor('i16',4,[-1,2,3,77],3)};",
+            "    let outcome = try_remove::<i16,const 4>(q,0,0);",
+            "    assert(outcome.cells[0] == -1);",
+        ],
+        "negative_sorted_remove_frame": [
+            f"    let q = {constructor('i16',3,[-1,2,77],2)};",
+            "    let outcome = try_remove::<i16,const 3>(q,1,0);",
+            "    assert(outcome.cells[1] == 0);",
+        ],
         "negative_sorted_capacity": [
             f"    let q = {constructor('i16',9,[0]*9,0)};",
             "    let pos:u64 = lower_bound::<i16,const 9>(q,0);",
@@ -166,8 +219,9 @@ def main():
     }
     for name,body in malformed.items():
         negative(directory/f"{name}.rb",body)
-    print(f"Generated {len(small)} small descriptor/search/insert cases and {len(edges)} extrema/bound cases, "
-          f"{len(malformed)} negative clients")
+    removes = sum(case[-1] is not None for case in [*small,*edges])
+    print(f"Generated {len(small)} small descriptor/search/insert/count cases and {len(edges)} extrema/bound cases, "
+          f"{removes} removal cases within the same corpus, {len(malformed)} negative clients")
 
 
 if __name__ == "__main__":

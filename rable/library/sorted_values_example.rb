@@ -5,6 +5,9 @@ use crate::sorted_values::upper_bound;
 use crate::sorted_values::equal_range;
 use crate::sorted_values::try_insert;
 use crate::sorted_values::into_values;
+use crate::sorted_values::try_remove;
+use crate::sorted_values::after_remove;
+use crate::sorted_values::count_matches;
 
 // Keep four sorted signed measurements, including a duplicate and the
 // signed minimum. Count the occurrences of a value without scanning
@@ -47,5 +50,27 @@ fn main() -> u64
     assert(lower_bound::<i64,const 4>(full_values,9223372036854775807) == 4);
     assert(upper_bound::<i64,const 4>(full_values,-9223372036854775808) == 1);
     assert(start.used == 0 && start.cells[0] == 77 && a.cells[1] == 88);
+    let counted = count_matches::<i64,const 4>(full_values,5);
+    assert(counted.first == 2 && counted.past == 4 && counted.count == 2);
+
+    // Remove one duplicate, preserving the other and every initialized
+    // cell outside the shifted interval.
+    let removed = try_remove::<i64,const 4>(full_values,2,0);
+    assert(removed.removed && removed.previous == 5);
+    assert(removed.used == 3 && removed.cells[2] == 5 && removed.cells[3] == 5);
+    let next = after_remove::<i64,const 4>(removed);
+    let remain = count_matches::<i64,const 4>(next,5);
+    assert(remain.first == 2 && remain.past == 3 && remain.count == 1);
+
+    // A non-active backing index is None even though the cell is initialized.
+    let invalid = try_remove::<i64,const 4>(next,3,111);
+    assert(!invalid.removed && invalid.previous == 111);
+    assert(invalid.used == 3 && invalid.cells[3] == 5);
+    // Removing the first shifts the rest but does not erase the old tail.
+    let trimmed = try_remove::<i64,const 4>(next,0,0);
+    assert(trimmed.removed && trimmed.previous == -9223372036854775808);
+    assert(trimmed.used == 2 && trimmed.cells[0] == -2 &&
+           trimmed.cells[1] == 5 && trimmed.cells[2] == 5 && trimmed.cells[3] == 5);
+    assert(full_values.used == 4 && next.used == 3);
     return 40 + count;
 }

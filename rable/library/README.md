@@ -268,34 +268,48 @@ capacity is added.
 | `lower_bound(q, needle)` | First active position not less than needle, or used. Every earlier value is smaller; every later active value is at least needle. |
 | `upper_bound(q, needle)` | First active position greater than needle, or used. Earlier values are at most needle; later active values are greater. |
 | `equal_range(q, needle)` | `first..past` is exactly the active range of equal values. Its length is the duplicate count; an empty range means absent. |
+| `count_matches(q, needle)` | Return the same exact partition witnesses and `count = past - first`. The count excludes inactive backing cells. |
 | `try_insert(q, value)` | Return the lower-bound insertion position and accepted status. If space exists, insert before existing equal values, shift exactly the active suffix, extend used by one, preserve ordering and all cells outside the shifted interval. Full returns every initialized backing cell and used unchanged. |
 | `into_values(insertion)` | Copy the exact cells and used count of a valid sorted insertion result into the next collection snapshot, preserving ordering. |
+| `try_remove(q, index, absent)` | Return success flag and previous value. An active index removes precisely that item, shifts the later active suffix left, decreases used by one, and preserves ordering. An invalid index leaves every cell and used unchanged and returns `absent`. |
+| `after_remove(removal)` | Copy a valid removal result's full cells and used into the next sorted snapshot, preserving ordering. |
 
 Search uses checked binary search on the active prefix. Insertion uses
 one backwards checked shift over the original by-value input, with an
 exact frame for every initialized cell. The flat `Insertion<T,const N>`
 result contains cells, used, position and accepted, with `into_values`
 providing the next ordinary collection value without requiring nested
-const-generic record templates. Earlier snapshots remain independent.
+const-generic record templates. Removal uses a forward shift reading the
+original snapshot; it preserves every physical cell outside the shifted
+interval, including the old last active cell, now inactive. It does not
+zero backing storage. The flat `Removal<T,const N>` uses a `removed`
+flag plus `previous:T` because the current const-generic record layout
+cannot contain a generic sum field. `absent` is a caller-provided
+initialized value, returned exactly on failure; it is not a sentinel and
+is never interpreted as success. Earlier snapshots remain independent.
 The profile bound is deliberately narrower than the general aggregate
 layout limit; it bounds the finite ordering and frame obligations, not
 physical memory.
 
 The [example](sorted_values_example.rb) keeps four signed measurements,
 including a duplicate and the signed minimum. It checks full refusal,
-unchanged inactive cells, first/last positions, duplicate counts and
-independent snapshots; its result contract is 42.
+unchanged inactive cells, first/last positions, duplicate counts, removal
+of one duplicate and the signed minimum, failure at an inactive index,
+and independent snapshots; its result contract is 42.
 
 Run `bash rable/tests/integration/check-pure-sorted-values.sh` (optional
 absolute driver path). The 175 small descriptor/probe and 12 extrema
-proof cases use Python bisect
-as an independent oracle for sorted small prefixes, duplicates, empty
-and full states, ignored initialized inactive values, signed/unsigned
-extrema and capacity bounds. They verify the exact returned positions,
-logical range, accepted status, every initialized backing cell, and old
-snapshots. Six negative clients require concrete refutations of ordering,
-geometry, false duplicate range, full mutation and exact shift/frame
-claims. The out-of-profile capacity-nine specialization has a
+proof cases use Python bisect, list count and list pop as independent
+oracles for sorted small prefixes, duplicates, empty and full states,
+ignored initialized inactive values, signed/unsigned extrema and capacity
+bounds. The same corpus covers 145 removals: every active index, index
+`used` and `u64::MAX` for every small descriptor, plus chosen extrema at
+larger capacities. It verifies exact positions, logical range/cardinality,
+insertion flags, removal flags and previous values, complete backing
+cells after updates/conversion, and old snapshots. Eleven negative clients
+require concrete refutations of ordering, geometry, false duplicate
+range/count, full insertion, false removal status/previous and exact
+shift/frame claims. The out-of-profile capacity-nine specialization has a
 contradictory entry bound and reports fail-closed Unknown (not a
 concrete refutation).
 No host I/O or native artifact is needed by these tests.
