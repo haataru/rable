@@ -1,0 +1,64 @@
+# Common closed value observations
+
+This note records the ordinary data-only comparison of the pure MIR and
+closed sequence profiles at checkpoint `da78cf3`. Both use the same
+source parser, concrete specialization and nominal catalog, but their
+executable logical representations and expression evaluators are distinct.
+The comparison is not an equivalence theorem or native code validation.
+
+## Shared observations
+
+The fixture `compiler/rable-semantics/tests/common_closed_value_semantics.rs`
+lowers the same exact closed type and complete literal in each profile.
+It compares the complete type, including concrete nominal identity and
+declaration-order fields, and complete initialized value returned by the
+pure reference evaluator. The pure side uses an ordinary named
+`#[total]` function, not the process entrypoint: pure `main` cannot
+return an aggregate, and ordinary aggregate-returning functions must
+declare totality. The separate proof-only sequence profile permits
+aggregate closed results without using the process ABI.
+The sequence reference executes both modeled
+reserve responses; successful reserve stores and reads a copy of the value,
+denial returns an independently retained copy. Both sequence histories
+retire their owner explicitly. Copying a value and then replacing the
+source local does not mutate the retained logical value.
+
+The intersection exercised includes:
+
+- all fixed-width integer variants and bool, exact signed/unsigned bounds,
+  and typed module constants;
+- fixed scalar arrays and arrays of concrete records, including empty
+  arrays with distinct element types;
+- nested nominal records and record-array fields, field initializers
+  written out of declaration order, and concrete type/const specializations
+  with constant aliases;
+- empty record arrays and equal-layout phantom const specializations.
+  Matching representation or leaf count does not erase the type identity.
+
+Wrong-width values, nominal mismatches, missing/duplicate fields, wrong
+array extents and incompatible empty-array types reject on both sides.
+
+## Profile boundaries
+
+The shared complete-literal and whole-copy semantics do **not** make
+closed sequence expressions a superset of ordinary pure MIR expressions.
+At this checkpoint the sequence source route accepts complete typed
+literals or direct initialized copy locals as operands, and its own
+sequence primitives and direct call/conditional forms. Arbitrary ordinary
+value expressions are not implicitly imported into it. In particular,
+computed arithmetic, a record field projection, array construction from
+computed or local elements, and a field assignment are tested as legal
+pure expressions but unsupported sequence source at this checkpoint.
+A later explicit extension can change that boundary; the current rejection
+is not a reason to reinterpret a pure expression as a different literal.
+
+Sequence collection elements have independent finite shape and resource
+limits (up to 32 scalar leaves per element, cost at least one), including
+zero-width values which still occupy logical positions. The copy-value
+comparison does not imply support for generalized borrows, references,
+stored sums, owner-valued elements, host I/O, or the pure profile's wider
+control and expression forms.
+
+The tests execute typed graphs and concrete response histories; they do
+not instantiate a proof token, establish universal source equivalence, or
+make a claim about a generated binary.
