@@ -10,6 +10,7 @@ From this directory, with a Rust toolchain supporting edition 2024:
 
 ```sh
 cargo build --locked
+cargo run --locked -- check --help
 cargo run --locked -- check examples/identity.rproof
 cargo run --locked -- check examples/identity.rmodule
 cargo test --locked
@@ -25,6 +26,10 @@ cargo run --locked -- check examples/wrong_refl.rproof
 
 The theorem claims that zero equals its successor. Reflexivity at zero proves
 that zero equals **zero**, so checking fails.
+
+For scripts, distinguish exit status 1 (the input could not be checked
+successfully) from 2 (invalid command line). Status 0 means the check
+succeeded, except when explicitly requesting help with `--help` or `-h`.
 
 ## Two forms, one kernel
 

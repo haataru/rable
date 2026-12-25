@@ -13,6 +13,32 @@ fn check(example: &str) -> Output {
 }
 
 #[test]
+fn help_describes_both_input_forms_without_claiming_to_check_a_proof() {
+    let mut previous = None;
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["check", "--help"],
+        vec!["check", "-h"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tessera"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(help.starts_with("Usage: tessera check FILE.rproof|FILE.rmodule\n"));
+        assert!(help.contains("Exit status:"));
+        assert!(help.contains("resource exhaustion"));
+        if let Some(previous) = &previous {
+            assert_eq!(previous, &help);
+        }
+        previous = Some(help);
+    }
+}
+
+#[test]
 fn composable_equality_requires_matching_endpoints() {
     let ok = check("nat_equality.rmodule");
     assert!(
@@ -59,7 +85,13 @@ fn invalid_paths_and_arguments_return_failure_without_accepting_anything() {
     let unknown = check("identity.rb");
     assert_eq!(unknown.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("expected a .rproof or .rmodule"));
-    for args in [vec![], vec!["check"], vec!["check", "a.rproof", "b.rproof"]] {
+    for args in [
+        vec![],
+        vec!["check"],
+        vec!["check", "a.rproof", "b.rproof"],
+        vec!["--help", "a.rproof"],
+        vec!["check", "--help", "a.rproof"],
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_tessera"))
             .args(args)
             .output()
