@@ -212,6 +212,21 @@ target/debug/rable verify --json examples/numeric/negative/overflow_i8.rb
 
 The first example returns signed -128. Validation compares the full canonical sign-extended representation `0xffffffffffffff80` in the decoded machine model with the reference semantics, and the OS-visible exit code 128 with the actual Linux process. Narrow unsigned values are zero-extended. The second example produces the concrete boundary counterexample `x=127` for `x+1` in an `i8` body. [Numeric examples](../examples/numeric) exercise every narrow width, array argument passing, multiplication, division and remainder; the [negative suite](../examples/numeric/negative) includes overflow, signed division/remainder edge cases and type mismatches.
 
+### Integer literal notation
+
+Unsuffixed integers can be written in decimal (`1_000`), hexadecimal
+(`0xff`), binary (`0b1010_0101`) or octal (`0o755`). Hexadecimal digits
+are case-insensitive; prefixes are lowercase. A single underscore may
+appear between digits, never immediately after a prefix or at either end.
+The spelling denotes the same mathematical integer as its decimal form;
+negative numbers still use the ordinary unary minus operator. A literal
+does not select a fixed-width type or reinterpret signed bits: `0xff`
+fits `u8` but not `i8`. Existing contextual typing, overflow checks and
+bounds for array extents, explicit const arguments and payload indices are
+unchanged.
+
+See the [native radix example](../examples/numeric/radix_literals.rb).
+
 ### Explicit checked conversions
 
 Convert integer types with `cast::<TARGET>(expression)`. A cast preserves the mathematical value and must prove that the target type can represent it; there is no truncation, wrapping, saturation or signed-bit reinterpretation. The compiler checks executable operand arithmetic **before** the conversion, so `cast::<i64>(x + 1)` still overflows for `x: u8` equal to 255. Widening the operand first is the correct implementation when the intended result is 256.

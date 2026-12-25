@@ -345,9 +345,8 @@ impl<'s> Parser<'s, '_> {
         let t = self.peek();
         let value = if t.kind == Kind::Int {
             let n = t
-                .text
-                .parse::<u64>()
-                .map_err(|_| self.err("const argument must fit u64"))?;
+                .integer::<u64>()
+                .ok_or_else(|| self.err("const argument must fit u64"))?;
             self.i += 1;
             ConstArgument::Literal(n)
         } else {
@@ -379,9 +378,8 @@ impl<'s> Parser<'s, '_> {
                     let ty = match t.kind {
                         Kind::Int => {
                             let n = t
-                                .text
-                                .parse::<usize>()
-                                .map_err(|_| p.err("array length too large"))?;
+                .integer::<usize>()
+                .ok_or_else(|| p.err("array length too large"))?;
                             p.i += 1;
                             Type::Array(inner, n)
                         }
@@ -939,9 +937,8 @@ impl<'s> Parser<'s, '_> {
                 return Err(self.err("payload index must be a nonnegative integer literal"));
             }
             let index = token
-                .text
-                .parse::<usize>()
-                .map_err(|_| self.err("payload index too large"))?;
+                .integer::<usize>()
+                .ok_or_else(|| self.err("payload index too large"))?;
             self.i += 1;
             self.need(")")?;
             ExprKind::Payload {
@@ -977,9 +974,8 @@ impl<'s> Parser<'s, '_> {
             }
         } else if t.kind == Kind::Int {
             let n = t
-                .text
-                .parse::<i128>()
-                .map_err(|_| self.err("integer literal too large"))?;
+                .integer::<i128>()
+                .ok_or_else(|| self.err("integer literal too large"))?;
             self.i += 1;
             ExprKind::Int(n)
         } else if self.eat("(") {

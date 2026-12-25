@@ -15,6 +15,53 @@ pub(crate) struct Token<'a> {
     pub span: Span,
 }
 
+/// Split a nonnegative literal into its radix and digit spelling.
+fn integer_parts(text: &str) -> (u32, &str) {
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(digits) = text.strip_prefix(prefix) {
+            return (radix, digits);
+        }
+    }
+    (10, text)
+}
+
+fn digit(byte: u8, radix: u32) -> Option<u32> {
+    (byte as char).to_digit(radix)
+}
+
+fn valid_integer(text: &str) -> bool {
+    let (radix, digits) = integer_parts(text);
+    // A separator must have a digit on either side. Requiring a final
+    // digit also rejects empty prefixed literals.
+    let mut previous_digit = false;
+    for byte in digits.bytes() {
+        if digit(byte, radix).is_some() {
+            previous_digit = true;
+        } else if byte == b'_' && previous_digit {
+            previous_digit = false;
+        } else {
+            return false;
+        }
+    }
+    previous_digit
+}
+
+impl Token<'_> {
+    /// The lexer checks digit syntax; here the caller selects the existing
+    /// context-specific range (i128 expression, u64 const, usize extent).
+    pub(crate) fn integer<T: TryFrom<u128>>(self) -> Option<T> {
+        debug_assert!(self.kind == Kind::Int);
+        let (radix, digits) = integer_parts(self.text);
+        let mut value = 0u128;
+        for byte in digits.bytes().filter(|&b| b != b'_') {
+            value = value
+                .checked_mul(u128::from(radix))?
+                .checked_add(u128::from(digit(byte, radix)?))?;
+        }
+        T::try_from(value).ok()
+    }
+}
+
 pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
     let bytes = s.as_bytes();
     let mut out = Vec::new();
@@ -50,9 +97,20 @@ pub(crate) fn lex(s: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
             }
             Kind::Word
         } else if c.is_ascii_digit() {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
+            let prefixed = c == b'0' && matches!(bytes.get(i + 1), Some(b'x' | b'o' | b'b'));
+            i += if prefixed { 2 } else { 1 };
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit()
+                    || bytes[i] == b'_'
+                    || prefixed && bytes[i].is_ascii_alphabetic())
+            {
                 i += 1;
+            }
+            if !valid_integer(&s[start..i]) {
+                return Err(Diagnostic {
+                    span: Span { start, end: i },
+                    message: "invalid integer literal or digit separator".into(),
+                });
             }
             Kind::Int
         } else if ["->", "=>", "::", "..", "==", "!=", "<=", ">=", "&&", "||"]

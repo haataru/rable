@@ -507,6 +507,7 @@ fn narrow_integer_examples_match_full_model_and_real_process() {
         ("signed_array", 251),
         ("remainder", 254),
         ("multiply", 252),
+        ("radix_literals", 175),
     ] {
         let o = rable()
             .arg("validate")
@@ -520,6 +521,7 @@ fn narrow_integer_examples_match_full_model_and_real_process() {
             "signed8" => Some("0xffffffffffffff80"),
             "signed16" => Some("0xffffffffffffd556"),
             "unsigned32" => Some("0x00000000ffffffff"),
+            "radix_literals" => Some("0xf00000000003e8af"),
             _ => None,
         };
         if let Some(bits) = bits {
@@ -547,7 +549,7 @@ fn narrow_invalid_arithmetic_and_types_block_emission() {
         let name = path.file_stem().unwrap().to_string_lossy();
         let wanted = if matches!(
             name.as_ref(),
-            "literal_out_of_range" | "mixed_types" | "narrow_index"
+            "literal_out_of_range" | "radix_out_of_range" | "mixed_types" | "narrow_index"
         ) {
             "error"
         } else {
