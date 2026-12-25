@@ -616,6 +616,7 @@ impl Rewrite<'_> {
                     .map(|(n, x)| Ok((self.name(n, span)?, self.expr(x, d)?)))
                     .collect::<R<_>>()?,
             },
+            E::MethodCall { .. } => return Err(error(span, "unelaborated method call")),
             E::Field(base, name) => E::Field(Box::new(self.expr(base, d)?), self.name(name, span)?),
             E::EnumVariant {
                 name,

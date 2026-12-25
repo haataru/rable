@@ -98,6 +98,14 @@ pub enum ExprKind {
     Len(Box<Expr>),
     Array(Vec<Expr>),
     Call(String, Vec<Expr>),
+    /// Transient frontend node. Method elaboration replaces it before a
+    /// parsed program reaches the ordinary lowering pipeline.
+    MethodCall {
+        receiver: Box<Expr>,
+        name: String,
+        name_span: Span,
+        args: Vec<Expr>,
+    },
     GenericCall {
         name: String,
         type_args: Vec<Type>,
@@ -303,6 +311,7 @@ pub struct ImportDecl {
     pub span: Span,
 }
 mod lexer;
+mod methods;
 mod parser;
 
 /// Parse an entire standalone source file. Module directives require

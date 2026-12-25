@@ -823,7 +823,6 @@ fn malformed_record_and_projection_syntax_is_rejected_at_offending_token() {
         ("p..x", "..", "expected `;`"),
         ("p.len", ";", "expected `(`"),
         ("p.len(1)", "1", "expected `)`"),
-        ("p.x()", "(", "expected `;`"),
     ] {
         let source = format!("fn f() {{return {text};}}");
         let err = parse(&source).expect_err(&source).remove(0);

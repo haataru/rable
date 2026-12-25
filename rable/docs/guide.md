@@ -410,6 +410,37 @@ target/debug/rable build-linear examples/generics/linear_generic.rb -o out/gener
 
 The [generic record examples](../examples/generics) exercise different signed/unsigned Box instances, heterogeneous Pair instances, record returns, independent copies, direct projection and compatible linear certification. A refuted contract still reports the concrete source field path (e.g. `b.value=7`) rather than a mangled internal identifier.
 
+### Local copy-value record methods
+
+A concrete record defined in the same source file can declare private,
+nongeneric effect-free `#[total]` methods. The first parameter must be
+explicitly typed `self: Record` and immutable. Select a method on a local
+with an explicit record type (including a parameter), not on an untyped
+literal or temporary. The method is lowered to an ordinary call with the
+copied receiver as the first argument; it keeps the same contract and ABI
+checks as a free function.
+
+```rust
+struct Point { x:i16, y:i16 }
+
+impl Point {
+    #[total]
+    fn get_x(self:Point) -> i16 {
+        return self.x;
+    }
+}
+
+fn main() -> i16 {
+    let p:Point = new Point { x:12, y:0 };
+    return p.get_x();
+}
+```
+
+This first profile is file-local: no `mod`/`use` in a file using methods,
+public methods, scalar extensions, generic receivers, method calls in
+contracts, reference receivers, or trait lookup. See the [native example
+with contracts](../examples/records/methods.rb).
+
 ### Explicit const-generic record capacities
 
 ```rust

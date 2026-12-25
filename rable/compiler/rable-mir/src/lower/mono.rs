@@ -1097,6 +1097,7 @@ impl<'a> Mono<'a> {
                     fields: out,
                 }
             }
+            E::MethodCall { .. } => return Err(error(span, "unelaborated method call")),
             E::Field(base, n) => {
                 user_name(n, span)?;
                 E::Field(Box::new(self.expr(base, d)?), n.clone())

@@ -257,6 +257,11 @@ fn file_hint_expr(e: &rable_syntax::Expr) -> bool {
                 "file_open_readonly" | "file_path_valid" | "file_read_into" | "file_close"
             ) || args.iter().any(file_hint_expr)
         }
+        // Parsed methods have already been elaborated. Keep traversal
+        // complete for this transient AST variant.
+        ExprKind::MethodCall { receiver, args, .. } => {
+            file_hint_expr(receiver) || args.iter().any(file_hint_expr)
+        }
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => file_hint_expr(a) || file_hint_expr(b),
         ExprKind::RangeIndex { base, start, end } => {
             file_hint_expr(base) || file_hint_expr(start) || file_hint_expr(end)

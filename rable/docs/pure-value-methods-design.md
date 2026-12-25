@@ -1,14 +1,17 @@
 # Pure value methods (design proposal)
 
-This is a proposed frontend extension, not a feature of the current
-compiler. Methods should be ordinary statically resolved functions whose
+The first file-local record profile is implemented (see the [guide](guide.md#local-copy-value-record-methods)).
+This document describes the broader proposal; scalar extensions, module-aware method
+lookup and typed expression receivers remain future work. The initial implementation
+elaborates typed local receivers before module resolution, using collision-checked ordinary
+private symbols. It does not expose a generated function to source code in the same file. Methods should be ordinary statically resolved functions whose
 first argument is a copied value. The proposal does not add ownership
 rules, references, lifetimes, traits, dispatch tables, effects, unsafe code,
 or new proof assumptions.
 
 ## The first profile
 
-Illustrative source (not accepted yet):
+Illustrative source for the initial local profile:
 
 ```rust
 struct Point { x: i16, y: i16 }
@@ -35,7 +38,7 @@ impl Point {
 
 #[verified]
 fn main() -> i16 ensures { result == 12 } {
-    let point = new Point { x: 5, y: 7 };
+    let point: Point = new Point { x: 5, y: 7 };
     return point.sum();
 }
 ```

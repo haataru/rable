@@ -74,23 +74,13 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
         depth: 0,
         expr_start: None,
         pending_eq: false,
+        saw_method_call: false,
     };
+    let mut methods = Vec::new();
     let mut file = ModuleFile::default();
     while p.peek().kind != Kind::End {
         let start = p.start();
-        let mut total = false;
-        let mut verified = false;
-        while p.eat("#") {
-            p.need("[")?;
-            let a = p.peek();
-            match a.text {
-                "total" if !total => total = true,
-                "verified" if !verified => verified = true,
-                _ => return Err(p.err("unknown or repeated function attribute")),
-            }
-            p.i += 1;
-            p.need("]")?;
-        }
+        let (total, verified) = p.attributes()?;
         let public = p.eat("pub");
         let name = if p.eat("fn") {
             let item = p.func(start, total, verified)?;
@@ -99,6 +89,23 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
             name
         } else if total || verified {
             return Err(p.err("function attribute must precede fn"));
+        } else if !public && p.eat("impl") {
+            let receiver = p.ident()?;
+            p.need("{")?;
+            if p.at("}") {
+                return Err(p.err("impl requires at least one method"));
+            }
+            while !p.eat("}") {
+                let start = p.start();
+                let (total, verified) = p.attributes()?;
+                p.need("fn")?;
+                let function = p.func(start, total, verified)?;
+                methods.push(crate::methods::Method {
+                    receiver: receiver.clone(),
+                    function,
+                });
+            }
+            None
         } else if p.eat("struct") {
             let item = p.structure(start)?;
             let name = public.then(|| item.name.clone());
@@ -139,6 +146,9 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
             file.public.insert(name);
         }
     }
+    if !methods.is_empty() || p.saw_method_call {
+        crate::methods::elaborate(&mut file, methods, tokens)?;
+    }
     Ok(file)
 }
 
@@ -148,6 +158,7 @@ struct Parser<'s, 't> {
     depth: usize,
     expr_start: Option<usize>,
     pending_eq: bool,
+    saw_method_call: bool,
 }
 
 impl<'s> Parser<'s, '_> {
@@ -472,6 +483,21 @@ impl<'s> Parser<'s, '_> {
             variants,
             span: self.span(start),
         })
+    }
+    fn attributes(&mut self) -> P<(bool, bool)> {
+        let (mut total, mut verified) = (false, false);
+        while self.eat("#") {
+            self.need("[")?;
+            let a = self.peek();
+            match a.text {
+                "total" if !total => total = true,
+                "verified" if !verified => verified = true,
+                _ => return Err(self.err("unknown or repeated function attribute")),
+            }
+            self.i += 1;
+            self.need("]")?;
+        }
+        Ok((total, verified))
     }
     fn func(&mut self, start: usize, total: bool, verified: bool) -> P<Function> {
         let name = self.ident()?;
@@ -833,8 +859,19 @@ impl<'s> Parser<'s, '_> {
                         self.need(")")?;
                         ExprKind::Len(Box::new(e))
                     } else {
-                        let field = self.field_ident()?;
-                        ExprKind::Field(Box::new(e), field)
+                        let name_span = self.peek().span;
+                        let name = self.field_ident()?;
+                        if self.eat("(") {
+                            self.saw_method_call = true;
+                            ExprKind::MethodCall {
+                                receiver: Box::new(e),
+                                name,
+                                name_span,
+                                args: self.list(")", Self::expr)?,
+                            }
+                        } else {
+                            ExprKind::Field(Box::new(e), name)
+                        }
                     };
                     e = Expr {
                         kind,
