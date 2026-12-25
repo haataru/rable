@@ -919,9 +919,19 @@ impl<'s> Parser<'s, '_> {
             let type_args = self.type_arguments()?;
             self.need("{")?;
             let fields = self.list("}", |p| {
+                let span = p.peek().span;
                 let name = p.field_ident()?;
-                p.need(":")?;
-                Ok((name, p.expr()?))
+                let value = if !reserved(&name) && (p.at(",") || p.at("}")) {
+                    p.check_consumed_budget()?;
+                    Expr {
+                        kind: ExprKind::Var(name.clone()),
+                        span,
+                    }
+                } else {
+                    p.need(":")?;
+                    p.expr()?
+                };
+                Ok((name, value))
             })?;
             ExprKind::Record {
                 name,

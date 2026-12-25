@@ -23,8 +23,10 @@ fn sum(p: Point) -> i16
 fn main() -> i16
     ensures { result == 12 }
 {
-    // Literal order differs from declaration order.
-    let initial: Point = new Point { active: true, y: 7, x: 5 };
+    let x: i16 = 5;
+    let y: i16 = 7;
+    // Initializer order differs from declaration order.
+    let initial: Point = new Point { active: true, y, x };
     let mut copy: Point = initial;
     copy = new Point { y: 5, x: 100, active: false };
     let original_sum: i16 = sum(initial);

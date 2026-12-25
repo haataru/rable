@@ -101,3 +101,23 @@ fn paired_nested_record_sources_parse_before_semantic_admission() {
         .join("../../formal/lean/fixtures/compositional-records");
     assert_eq!(check(&root), 18);
 }
+
+#[test]
+fn mixed_field_shorthand_keeps_identifier_span_and_reserved_fields_explicit() {
+    let source = "fn f(x:u8)->A{return new A{payload:0,x,};}";
+    let file = parse_module(source).unwrap();
+    let StmtKind::Return(Some(e)) = &file.program.functions[0].body[0].kind else {
+        panic!()
+    };
+    let ExprKind::Record { fields, .. } = &e.kind else {
+        panic!()
+    };
+    assert_eq!(fields[0].0, "payload");
+    let (field, value) = &fields[1];
+    assert_eq!(field, "x");
+    assert_eq!(value.kind, ExprKind::Var("x".into()));
+    assert_eq!(&source[value.span.start..value.span.end], "x");
+    for invalid in ["payload", "is_variant", "x:"] {
+        assert!(parse_module(&format!("fn f()->A{{return new A{{{invalid}}};}}")).is_err());
+    }
+}

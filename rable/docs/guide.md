@@ -258,12 +258,16 @@ fn sum(p: Point) -> i16
 
 #[verified]
 fn main() -> i16 ensures { result == 12 } {
-    let point: Point = new Point { active: true, y: 7, x: 5 };
+    let x: i16 = 5;
+    let y: i16 = 7;
+    let point: Point = new Point { active: true, y, x };
     return sum(point);
 }
 ```
 
-Record construction supplies every field exactly once, in any literal order. Each initializer is evaluated in source order, then materialized into the declared layout. A mutable owned record local permits exact statically typed field-path or whole-value replacement; immutable locals, parameters and indirect references cannot be mutated this way. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 declared fields, with scalar leaves, bounded scalar-array fields, bounded arrays of owned records or nested owned records; total flattened width is at most 32 words and record depth at most eight. References or sums in record fields and arrays of arrays within the owned aggregate ABI are not supported. Whole record-array cells can be replaced; partial assignment through a dynamic element path is not yet admitted. Explicit generic record templates are described below. Verified total helpers may also return these records by value.
+Record construction supplies every field exactly once, in any literal order. When a field and its value have the same identifier, `new Point { x, y, active: true }` is short for `new Point { x: x, y: y, active: true }`. Shorthand uses ordinary name lookup and never supplies a default. Field names reserved in expressions (such as `payload`) still require an explicit initializer.
+
+Each initializer is evaluated in source order, then materialized into the declared layout. A mutable owned record local permits exact statically typed field-path or whole-value replacement; immutable locals, parameters and indirect references cannot be mutated this way. Calls receive immutable copies, flattened to canonical scalar ABI words in declaration order. Records contain 1–16 declared fields, with scalar leaves, bounded scalar-array fields, bounded arrays of owned records or nested owned records; total flattened width is at most 32 words and record depth at most eight. References or sums in record fields and arrays of arrays within the owned aggregate ABI are not supported. Whole record-array cells can be replaced; partial assignment through a dynamic element path is not yet admitted. Explicit generic record templates are described below. Verified total helpers may also return these records by value.
 
 ```sh
 target/debug/rable validate examples/records/point.rb

@@ -185,3 +185,24 @@ fn helper_flattened_word_bound_and_contract_old_field() {
         "1..=16 fields",
     );
 }
+
+#[test]
+fn record_field_shorthand_lowers_like_explicit_initializers() {
+    let source =
+        "struct Pair<T>{a:T,b:T} fn f(a:u8,b:u8)->u8{let p=new Pair<u8>{b,a,};return p.a;}";
+    let explicit = source.replace("{b,a,}", "{b:b,a:a,}");
+    assert_eq!(lower_src(source).unwrap(), lower_src(&explicit).unwrap());
+
+    fail(
+        "struct A{x:i8} fn f(){let a=new A{x};}",
+        "unknown local 'x'",
+    );
+    fail(
+        "struct A{x:i8} fn f(x:bool){let a=new A{x};}",
+        "expected I8",
+    );
+    fail(
+        "struct A{x:i8} fn f(x:i8){let a=new A{x:0,x};}",
+        "duplicate initializer",
+    );
+}
