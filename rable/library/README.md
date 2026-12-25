@@ -390,3 +390,17 @@ observation near the unsigned limit. Run `bash tests/integration/check-intervals
 from `rable/` after building the CLI to verify the contracts, compare the modeled
 and native example, and check full-width native results against an independent
 endpoint-segment oracle.
+
+## Cyclic counters
+
+[`counter::ticks_since(previous, current, last)`](counter.rb) returns the
+shortest forward tick distance between readings of a counter that increments
+from `0` to `last` and wraps. Both readings must be within that inclusive
+range. The result is exact elapsed ticks only if the counter did not reset
+and fewer than one full revolution elapsed between samples. Equal readings
+give zero; two samples alone cannot reveal an entire missed revolution.
+
+The inclusive maximum can be `u64::MAX`: no intermediate needs a wider
+integer. The [example](counter_example.rb) measures two consecutive intervals
+on opposite sides of a wrap. Run `bash tests/integration/check-counter.sh`
+from `rable/` to compare with the x86 model and a full-width native oracle.

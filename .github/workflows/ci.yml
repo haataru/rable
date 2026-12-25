@@ -129,6 +129,8 @@ jobs:
         run: bash tests/integration/check-pure-sorted-values.sh target/debug/rable
       - name: Verify half-open interval partitions and full-width native results
         run: bash tests/integration/check-intervals.sh target/debug/rable
+      - name: Verify cyclic counter distances and native rollover behavior
+        run: bash tests/integration/check-counter.sh target/debug/rable
       - name: Verify and execute the ordinary measurement report
         run: bash tests/integration/check-measurement-report.sh target/debug/rable
       - name: Verify proof-only record-valued deque contracts
