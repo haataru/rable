@@ -206,6 +206,71 @@ fn exact_value(ty: &Ty, value: &Value, work: &mut usize) -> Result<bool> {
     Ok(true)
 }
 
+// Compare exact closed types independently of layout cost. In particular
+// equal-width nominal records and zero-length arrays of different element
+// types are not interchangeable. Charge actual metadata traversal.
+fn exact_copy_type(left: &Ty, right: &Ty, work: &mut usize) -> Result<bool> {
+    let mut pending = vec![(left, right)];
+    while let Some((left, right)) = pending.pop() {
+        charge(work, 1)?;
+        match (left, right) {
+            (Ty::I8, Ty::I8)
+            | (Ty::I16, Ty::I16)
+            | (Ty::I32, Ty::I32)
+            | (Ty::I64, Ty::I64)
+            | (Ty::U8, Ty::U8)
+            | (Ty::U16, Ty::U16)
+            | (Ty::U32, Ty::U32)
+            | (Ty::U64, Ty::U64)
+            | (Ty::Bool, Ty::Bool) => {}
+            (Ty::Array(a, n), Ty::Array(b, m)) if n == m => {
+                pending.push((a.as_ref(), b.as_ref()));
+            }
+            (
+                Ty::Record {
+                    name: a,
+                    fields: af,
+                },
+                Ty::Record {
+                    name: b,
+                    fields: bf,
+                },
+            ) => {
+                charge(
+                    work,
+                    a.len()
+                        .checked_add(b.len())
+                        .ok_or(OwnedSequenceProofError::ResourceLimit)?,
+                )?;
+                if a != b || af.len() != bf.len() {
+                    return Ok(false);
+                }
+                if pending
+                    .len()
+                    .checked_add(af.len())
+                    .is_none_or(|n| n > *work)
+                {
+                    return Err(OwnedSequenceProofError::ResourceLimit);
+                }
+                for ((an, at), (bn, bt)) in af.iter().zip(bf) {
+                    charge(
+                        work,
+                        an.len()
+                            .checked_add(bn.len())
+                            .ok_or(OwnedSequenceProofError::ResourceLimit)?,
+                    )?;
+                    if an != bn {
+                        return Ok(false);
+                    }
+                    pending.push((at, bt));
+                }
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TypedValue {
     shape: ShapeId,
@@ -544,6 +609,56 @@ impl Context<'_> {
         Ok(true)
     }
 
+    /// Read and validate the entire initialized nominal source in its
+    /// prestate, then copy exactly one declaration-order field. The
+    /// source value and all owners remain unchanged.
+    fn project(
+        &mut self,
+        state: &mut State,
+        source: LocalId,
+        field: usize,
+        dest: LocalId,
+        site: SequenceSite,
+    ) -> Result<()> {
+        let Some(Slot::Value(source_value)) = state.slots.get(source).and_then(Option::as_ref)
+        else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        if self
+            .locals
+            .get(source)
+            .is_none_or(|d| d.kind != LocalKind::Value(source_value.shape))
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        self.validate_value(source_value.shape, &source_value.value, site)?;
+        let Some(LocalKind::Value(shape)) = self.locals.get(dest).map(|d| d.kind) else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        let Some(Ty::Record { fields, .. }) = self.shapes.get(source_value.shape) else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        let Value::Record { fields: values, .. } = &source_value.value else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        let (_, expected) = fields
+            .get(field)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        let declared = self
+            .shapes
+            .get(shape)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        if !exact_copy_type(expected, declared, &mut self.work)? {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        let selected = values
+            .get(field)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        value_work(selected, &mut self.work)?;
+        let value = selected.clone();
+        self.write(state, dest, TypedValue { shape, value }, site)
+    }
+
     fn apply(&mut self, state: &mut State, op: &Op, site: SequenceSite) -> Result<Option<State>> {
         match op {
             Op::Copy { dest, value } => {
@@ -586,7 +701,14 @@ impl Context<'_> {
                 state.slots[*source] = Some(Slot::Spent);
                 state.slots[*dest] = Some(Slot::Owner(id));
             }
-            Op::Call { .. } | Op::Project { .. } => {
+            Op::Project {
+                source,
+                field,
+                dest,
+            } => {
+                self.project(state, *source, *field, *dest, site)?;
+            }
+            Op::Call { .. } => {
                 return Err(OwnedSequenceProofError::InvalidState(site));
             }
             Op::Drop { owner } => {
@@ -719,7 +841,6 @@ pub fn verify_owned_sequence(
     allowed_returns: &[Option<Value>],
 ) -> Result<VerifiedOwnedSequence> {
     let checked = ir::check(program).map_err(OwnedSequenceProofError::Structural)?;
-    ir::reject_projection(&program.blocks).map_err(OwnedSequenceProofError::Structural)?;
     if allowed_returns.is_empty() || allowed_returns.len() > MAX_ALLOWED_RETURNS {
         return Err(OwnedSequenceProofError::InvalidAllowedReturns);
     }
