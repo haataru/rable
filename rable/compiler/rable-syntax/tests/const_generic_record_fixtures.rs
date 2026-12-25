@@ -30,7 +30,9 @@ fn const_generic_record_fixtures_are_syntactically_complete() {
         include_str!(
             "../../../formal/lean/fixtures/const-generic-records/negative/zero_type_mismatch.rb"
         ),
-        include_str!("../../../formal/lean/fixtures/const-generic-records/nested_const_template.rb"),
+        include_str!(
+            "../../../formal/lean/fixtures/const-generic-records/nested_const_template.rb"
+        ),
         include_str!("../../../formal/lean/fixtures/const-generic-records/owned_response.rb"),
         include_str!("../../../formal/lean/fixtures/const-generic-records/queue/geometry.rb"),
         include_str!("../../../formal/lean/fixtures/const-generic-records/queue/main.rb"),
