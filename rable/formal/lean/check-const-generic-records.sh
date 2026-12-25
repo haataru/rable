@@ -78,6 +78,7 @@ positive queue/main 42
 positive owned_response 0 0x8000000000000000
 positive zero_phantom 42
 positive abi_boundary 42
+positive nested_const_template 42 0x000000000000002a
 negative negative/phantom_mismatch 'expected Record'
 negative negative/zero_type_mismatch 'expected Record'
 negative negative/phantom_cap 'const generic capacity exceeds 32'
@@ -88,7 +89,8 @@ negative negative/unknown "unknown symbol 'Missing'"
 negative negative/signed 'exact u64'
 negative negative/wrong_marker "symbol 'N' has the wrong declaration kind"
 negative negative/unused_invalid_leaf 'owned record leaf'
-negative negative/nested_const_template 'nested const-generic'
+negative negative/recursive_nested_const_template 'recursive nested const-generic'
+negative negative/nested_const_capacity 'capacity exceeds 32'
 negative negative/bounds 'refuted' 'bounds'
 negative negative/false_frame 'refuted' 'ensures' 'counterexample'
-echo "Independent const generic record check passed: 36 Lean theorems, four validated fixtures and thirteen rejections."
+echo "Independent const generic record check passed: 36 Lean theorems, five validated fixtures and fourteen rejections."

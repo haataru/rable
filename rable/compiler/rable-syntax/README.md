@@ -231,12 +231,15 @@ list(X)          = [nonempty-list(X)] ;
   `Buffer<u16, const 4>` or `Buffer<u16, const CAP>` (an exact u64 constant).
   Bare `CAP` parses as a type name, never an inferred const argument.
   Const argument expressions, negative/overflowing numeric values, const
-  binders on functions/enums, and standalone const arguments in type positions
-  are unsupported. MIR validates parameter kind/arity, duplicate binders,
-  concrete layout and capacity bounds; no runtime const slot is created.
+  binders on enums, and standalone const arguments in type positions are
+  unsupported. Const binders on supported generic functions are explicit.
+  MIR validates parameter kind/arity, duplicate binders, concrete layout
+  and capacity bounds; no runtime const slot is created.
   Const-bearing records allow bounded owned array fields, including scalar
-  and supported concrete-record elements; nested const template applications
-  in their field declarations, references and recursive layouts remain rejected.
+  and supported concrete-record elements. Their fields may instantiate a
+  nonrecursive const-bearing record template with explicit literal, bound
+  const parameter or exact u64 constant arguments. References and recursive
+  layouts remain rejected, including zero-length recursive arrays.
   All supported concrete owned field assignment uses normal checked MIR rules.
 - Unit enumerations use `enum State { Idle, Ready, Done }`, with variants
   written `State::Ready`, and statement-level `match state { State::Idle => { ... }, ... }`.

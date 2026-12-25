@@ -47,23 +47,24 @@ cargo build --locked -p rable-cli
 LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-const-generic-records.sh
 ~~~
 
-Both stages pass on the shared stage34 integration `58164b3`; all 19
-source fixture files parse. The Lean runner requires every theorem's
-axiom report and only permits standard Lean axioms or none. Four source
+The corpus covers 21 source fixture files. The Lean runner requires every
+theorem's axiom report and only permits standard Lean axioms or none. Five source
 programs verify and agree among native ELF, decoded ELF and MIR:
 a multi-module queue using equal constant aliases, an explicitly
 shadowing local value, and scalar-generic helper (42); an owned nested
 record array transported in a concrete generic response sum, preserving
 the earlier snapshot and full result `0x8000000000000000`; distinct
 zero/phantom record instances (42); the exact 32-word input and 31-word
-input plus hidden result (42). The queue's wraparound contract uses
-conditional subtraction, within the language's supported specification
+input plus hidden result (42); and a nested const-bearing child array with
+exact outer capacity 2, inner capacity 1, preserved child values and result 42.
+The queue's wraparound contract uses conditional subtraction, within the language's supported specification
 arithmetic fragment.
 
-Thirteen negative source cases reject equal runtime shape but different
+Fourteen negative source cases reject equal runtime shape but different
 phantom nominal identity, zero-length different scalar element types,
 oversized phantom capacity, aggregate layout/ABI cap, empty root,
 unknown/signed/wrong-marker capacities, invalid unused template leaf,
-unsupported nested const-template declaration, relative out-of-bounds
+a recursive nested const-template declaration even at zero extent,
+an oversized nested const argument, relative out-of-bounds
 index and a false frame contract. Both proof refutations have a concrete
 reported counterexample.

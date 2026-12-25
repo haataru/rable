@@ -10,7 +10,10 @@ fn const_generic_record_fixtures_are_syntactically_complete() {
         include_str!("../../../formal/lean/fixtures/const-generic-records/negative/false_frame.rb"),
         include_str!("../../../formal/lean/fixtures/const-generic-records/negative/layout_cap.rb"),
         include_str!(
-            "../../../formal/lean/fixtures/const-generic-records/negative/nested_const_template.rb"
+            "../../../formal/lean/fixtures/const-generic-records/negative/nested_const_capacity.rb"
+        ),
+        include_str!(
+            "../../../formal/lean/fixtures/const-generic-records/negative/recursive_nested_const_template.rb"
         ),
         include_str!("../../../formal/lean/fixtures/const-generic-records/negative/phantom_cap.rb"),
         include_str!(
@@ -27,6 +30,7 @@ fn const_generic_record_fixtures_are_syntactically_complete() {
         include_str!(
             "../../../formal/lean/fixtures/const-generic-records/negative/zero_type_mismatch.rb"
         ),
+        include_str!("../../../formal/lean/fixtures/const-generic-records/nested_const_template.rb"),
         include_str!("../../../formal/lean/fixtures/const-generic-records/owned_response.rb"),
         include_str!("../../../formal/lean/fixtures/const-generic-records/queue/geometry.rb"),
         include_str!("../../../formal/lean/fixtures/const-generic-records/queue/main.rb"),
