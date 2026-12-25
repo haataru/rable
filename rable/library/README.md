@@ -374,3 +374,19 @@ return. Three incorrect claims about full insertion, even-batch median
 and empty initialized backing must be refuted and must not build.
 This tests a real deterministic application, not an interactive or
 general-purpose reporting service.
+
+## Half-open intervals
+
+`intervals::partition(domain, window)` counts the positions of `domain` that
+are before, inside, and after `window`. Both intervals are `[start, stop)`
+with ordered `u64` endpoints. Adjacent intervals do not overlap. An empty
+window at `t` splits the domain at `t` without consuming a tick. The three
+lengths sum exactly to the domain length; `u64::MAX` is a valid exclusive
+endpoint. This is not a representation for an interval containing that final
+tick, which would require a wider exclusive endpoint.
+
+[`intervals_example.rb`](intervals_example.rb) classifies a 100-tick
+observation near the unsigned limit. Run `bash tests/integration/check-intervals.sh`
+from `rable/` after building the CLI to verify the contracts, compare the modeled
+and native example, and check full-width native results against an independent
+endpoint-segment oracle.
