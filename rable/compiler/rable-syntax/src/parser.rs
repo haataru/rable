@@ -98,11 +98,13 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
             while !p.eat("}") {
                 let start = p.start();
                 let (total, verified) = p.attributes()?;
+                let public = p.eat("pub");
                 p.need("fn")?;
                 let function = p.func(start, total, verified)?;
-                methods.push(crate::methods::Method {
+                methods.push(ProjectMethod {
                     receiver: receiver.clone(),
                     function,
+                    public,
                 });
             }
             None

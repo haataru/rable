@@ -6,13 +6,44 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
-pub(crate) struct Method {
+pub struct ProjectMethod {
     pub receiver: String,
     pub function: Function,
+    pub public: bool,
+}
+
+impl ProjectMethod {
+    /// Local synthetic spelling. The module resolver frames this with the
+    /// defining module identity, preserving existing local method symbols.
+    pub fn local_symbol(&self) -> String {
+        let receiver = &self.receiver;
+        let name = &self.function.name;
+        format!(
+            "__rable_value_method_{}_{receiver}_{}_{name}",
+            receiver.len(),
+            name.len()
+        )
+    }
+}
+
+/// A method whose nominal receiver, signature, body and source location
+/// have already been rewritten by ordinary module resolution.
+pub struct ResolvedMethod {
+    pub receiver: String,
+    pub function: Function,
+    pub symbol: String,
+    pub owner: Vec<String>,
+    pub public: bool,
 }
 
 type P<T> = Result<T, Diagnostic>;
-type Catalog = BTreeMap<(String, String), String>;
+
+struct Entry {
+    symbol: String,
+    owner: Vec<String>,
+    public: bool,
+}
+type Catalog = BTreeMap<(String, String), Entry>;
 
 fn error(span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
@@ -39,11 +70,12 @@ fn copy_value_type(ty: &Type, records: &BTreeSet<String>) -> bool {
 
 pub(crate) fn elaborate(
     file: &mut ModuleFile,
-    methods: Vec<Method>,
+    methods: Vec<ProjectMethod>,
     identifiers: &BTreeMap<String, Span>,
 ) -> P<()> {
-    // Module-aware receiver identity and visibility are deferred. Do not
-    // resolve an imported alias using a source-local record spelling.
+    // Standalone and specialized source entry points retain the old closed,
+    // file-local method profile. Only the ordinary project resolver can
+    // canonicalize imports and public visibility.
     if let Some(span) = file
         .modules
         .first()
@@ -66,17 +98,70 @@ pub(crate) fn elaborate(
             "value methods require an effect-free source file",
         ));
     }
-    let records = file
+    let origins = file
         .program
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), vec![]))
+        .collect();
+    let mut resolved = Vec::new();
+    for method in methods {
+        if method.public {
+            return Err(error(
+                method.function.span,
+                "public methods require ordinary project resolution",
+            ));
+        }
+        let symbol = method.local_symbol();
+        if let Some(span) = identifiers.get(symbol.as_str()) {
+            return Err(error(
+                *span,
+                "source identifier collides with generated method symbol",
+            ));
+        }
+        resolved.push(ResolvedMethod {
+            receiver: method.receiver,
+            function: method.function,
+            symbol,
+            owner: vec![],
+            public: false,
+        });
+    }
+    file.program =
+        elaborate_resolved_methods(std::mem::take(&mut file.program), resolved, origins)?;
+    Ok(())
+}
+
+/// Consume the canonicalized source declarations and method catalog. This
+/// is elaboration only: generated functions and calls still undergo the
+/// ordinary MIR type, call and verification checks. On failure no partial
+/// Program is returned.
+pub fn elaborate_resolved_methods(
+    mut program: Program,
+    methods: Vec<ResolvedMethod>,
+    mut origins: BTreeMap<String, Vec<String>>,
+) -> P<Program> {
+    let records = program
         .structs
         .iter()
         .filter(|s| s.generics.is_empty() && s.const_generics.is_empty())
         .map(|s| s.name.clone())
         .collect::<BTreeSet<_>>();
+    let mut names = program
+        .functions
+        .iter()
+        .map(|f| f.name.clone())
+        .chain(program.structs.iter().map(|s| s.name.clone()))
+        .chain(program.enums.iter().map(|e| e.name.clone()))
+        .chain(program.constants.iter().map(|c| c.name.clone()))
+        .collect::<BTreeSet<_>>();
     let mut catalog = Catalog::new();
-    for Method {
+    for ResolvedMethod {
         receiver,
         mut function,
+        symbol,
+        owner,
+        public,
     } in methods
     {
         let span = function.span;
@@ -115,38 +200,41 @@ pub(crate) fn elaborate(
         if matches!(name.as_str(), "main" | "len" | "payload" | "is_variant") {
             return Err(error(span, "reserved method name"));
         }
-        // Length framing makes distinct (record, method) pairs injective.
-        // Generated names are ordinary identifiers, but may not appear in
-        // source in this file. They are never public or importable.
-        let symbol = format!(
-            "__rable_value_method_{}_{receiver}_{}_{name}",
-            receiver.len(),
-            name.len()
-        );
-        if let Some(span) = identifiers.get(symbol.as_str()) {
-            return Err(error(
-                *span,
-                "source identifier collides with generated method symbol",
-            ));
-        }
         if catalog
-            .insert((receiver.clone(), name.clone()), symbol.clone())
+            .insert(
+                (receiver.clone(), name.clone()),
+                Entry {
+                    symbol: symbol.clone(),
+                    owner: owner.clone(),
+                    public,
+                },
+            )
             .is_some()
         {
             return Err(error(span, format!("duplicate method '{receiver}.{name}'")));
         }
+        if !names.insert(symbol.clone()) || origins.insert(symbol.clone(), owner).is_some() {
+            return Err(error(
+                span,
+                "source identifier collides with generated method symbol",
+            ));
+        }
         function.name = symbol;
-        file.program.functions.push(function);
+        program.functions.push(function);
     }
     let mut pass = Elaborator {
         catalog: &catalog,
         scopes: Vec::new(),
         enabled: false,
+        origin: &[],
     };
-    for constant in &mut file.program.constants {
+    for constant in &mut program.constants {
         pass.expr(&mut constant.value, false)?;
     }
-    for f in &mut file.program.functions {
+    for f in &mut program.functions {
+        pass.origin = origins
+            .get(&f.name)
+            .ok_or_else(|| error(f.span, "missing method resolution origin"))?;
         pass.enabled = !f.is_generic()
             && f.effects.is_empty()
             && f.params.iter().all(|p| copy_value_type(&p.ty, &records))
@@ -168,13 +256,19 @@ pub(crate) fn elaborate(
         }
         pass.block(&mut f.body, std::iter::empty())?;
     }
-    Ok(())
+    // Preserve the module resolver's declaration order, with a module's
+    // methods following its ordinary functions as in local elaboration.
+    program
+        .functions
+        .sort_by(|a, b| origins[&a.name].cmp(&origins[&b.name]));
+    Ok(program)
 }
 
 struct Elaborator<'a> {
     catalog: &'a Catalog,
     scopes: Vec<BTreeMap<String, Option<Type>>>,
     enabled: bool,
+    origin: &'a [String],
 }
 
 impl Elaborator<'_> {
@@ -311,13 +405,19 @@ impl Elaborator<'_> {
                         "generic record method receivers are not supported",
                     ));
                 }
-                let Some(symbol) = self.catalog.get(&(record.clone(), name.clone())).cloned()
-                else {
+                let Some(entry) = self.catalog.get(&(record.clone(), name.clone())) else {
                     return Err(error(
                         *name_span,
                         format!("unknown method '{record}.{name}'"),
                     ));
                 };
+                if !entry.public && entry.owner.as_slice() != self.origin {
+                    return Err(error(
+                        *name_span,
+                        format!("method '{record}.{name}' is private"),
+                    ));
+                }
+                let symbol = entry.symbol.clone();
                 for arg in args.iter_mut() {
                     self.expr(arg, true)?;
                 }

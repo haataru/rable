@@ -214,48 +214,63 @@ fn imports(
     Ok(scope)
 }
 
-/// Resolve raw project inputs through the currently admitted local method
-/// profile before ordinary module resolution. A failed elaboration cannot
-/// leak a partial module or drop an unused method declaration.
-pub fn resolve_project_modules(
-    mut units: Vec<RawModuleUnit>,
-) -> Result<ast::Program, Vec<Diagnostic>> {
+struct PendingMethods {
+    declarations: Vec<ast::ProjectMethod>,
+    identifiers: BTreeMap<String, Span>,
+}
+
+/// Resolve raw project inputs, preserving pending method declarations and
+/// calls until ordinary module rewriting has established nominal identities.
+pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program, Vec<Diagnostic>> {
     if units.len() > MAX_FILES {
         return Err(vec![error(Span::default(), "module count limit exceeded")]);
     }
-    units.sort_by(|a, b| (&a.path, a.offset).cmp(&(&b.path, b.offset)));
+    let mut pending = BTreeMap::new();
     let units = units
         .into_iter()
         .map(|unit| {
-            let file = unit.file.elaborate_local().map_err(|errors| {
-                errors
-                    .into_iter()
-                    .map(|diagnostic| match shift(diagnostic.span, unit.offset) {
-                        Ok(span) => Diagnostic {
-                            span,
-                            message: diagnostic.message,
-                        },
-                        Err(e) => e,
-                    })
-                    .collect::<Vec<_>>()
-            })?;
-            Ok(ModuleUnit {
+            let parts = unit.file.into_parts();
+            if parts.method_calls || !parts.methods.is_empty() {
+                pending.insert(
+                    unit.path.clone(),
+                    PendingMethods {
+                        declarations: parts.methods,
+                        identifiers: parts.identifiers,
+                    },
+                );
+            }
+            // This temporary internal representation exists only inside the
+            // method-aware resolver. The raw API exposes no incomplete Program.
+            ModuleUnit {
                 path: unit.path,
                 offset: unit.offset,
-                file,
-            })
+                file: ast::ModuleFile {
+                    program: ast::Program {
+                        functions: parts.functions,
+                        structs: parts.structs,
+                        enums: parts.enums,
+                        constants: parts.constants,
+                    },
+                    modules: parts.modules,
+                    imports: parts.imports,
+                    public: parts.public,
+                },
+            }
         })
-        .collect::<Result<Vec<_>, Vec<Diagnostic>>>()?;
-    resolve_modules(&units)
+        .collect::<Vec<_>>();
+    resolve(&units, Some(&pending)).map_err(|d| vec![d])
 }
 
 /// Resolve a complete explicit module tree into the existing flat-source
 /// representation. Only declarations and their typed references are renamed;
 /// locals, binders, field and variant names have their original semantics.
 pub fn resolve_modules(units: &[ModuleUnit]) -> Result<ast::Program, Vec<Diagnostic>> {
-    resolve(units).map_err(|d| vec![d])
+    resolve(units, None).map_err(|d| vec![d])
 }
-fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
+fn resolve(
+    units: &[ModuleUnit],
+    pending: Option<&BTreeMap<Vec<String>, PendingMethods>>,
+) -> R<ast::Program> {
     if units.len() > MAX_FILES {
         return Err(error(Span::default(), "module count limit exceeded"));
     }
@@ -311,6 +326,9 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
     }
     let mut out = ast::Program::default();
     let mut budget = MAX_NODES;
+    let mut methods = Vec::new();
+    let mut origins = BTreeMap::new();
+    let methods_enabled = pending.is_some_and(|table| !table.is_empty());
     for (path, unit) in by_path {
         let scope = imports(unit, catalog[&path].clone(), &children[&path], &catalog)?;
         let mut rewrite = Rewrite {
@@ -320,12 +338,69 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
             const_bound: BTreeMap::new(),
             values: vec![],
             budget: &mut budget,
+            preserve_methods: methods_enabled,
         };
         for c in &unit.file.program.constants {
             out.constants.push(rewrite.constant(c)?);
         }
         for f in &unit.file.program.functions {
-            out.functions.push(rewrite.function(f)?);
+            let function = rewrite.function(f)?;
+            if methods_enabled {
+                origins.insert(function.name.clone(), path.clone());
+            }
+            out.functions.push(function);
+        }
+        if let Some(local) = pending.and_then(|table| table.get(&path)) {
+            if let Some(f) = unit
+                .file
+                .program
+                .functions
+                .iter()
+                .find(|f| !f.effects.is_empty())
+            {
+                return Err(error(
+                    shift(f.span, unit.offset)?,
+                    "value methods require an effect-free source file",
+                ));
+            }
+            for method in &local.declarations {
+                let span = shift(method.function.span, unit.offset)?;
+                // Lookup only the defining module's own declarations, never
+                // its imported alias namespace. The exact canonical record
+                // identity will become the method table key.
+                let Some(record) = catalog[&path]
+                    .get(&method.receiver)
+                    .filter(|s| s.kind == Kind::Struct)
+                else {
+                    return Err(error(span, "impl requires a local nongeneric record"));
+                };
+                if !unit.file.program.structs.iter().any(|s| {
+                    s.name == method.receiver
+                        && s.generics.is_empty()
+                        && s.const_generics.is_empty()
+                }) {
+                    return Err(error(span, "impl requires a local nongeneric record"));
+                }
+                if method.public && !record.public {
+                    return Err(error(span, "public method requires a public record"));
+                }
+                let local_symbol = method.local_symbol();
+                if let Some(collision) = local.identifiers.get(&local_symbol) {
+                    return Err(error(
+                        shift(*collision, unit.offset)?,
+                        "source identifier collides with generated method symbol",
+                    ));
+                }
+                let function =
+                    rewrite.function_named(&method.function, Some(&method.function.name))?;
+                methods.push(ast::ResolvedMethod {
+                    receiver: record.name.clone(),
+                    function,
+                    symbol: symbol_name(&path, &local_symbol),
+                    owner: path.clone(),
+                    public: method.public,
+                });
+            }
         }
         for s in &unit.file.program.structs {
             out.structs.push(rewrite.structure(s)?);
@@ -334,7 +409,11 @@ fn resolve(units: &[ModuleUnit]) -> R<ast::Program> {
             out.enums.push(rewrite.enumeration(e)?);
         }
     }
-    Ok(out)
+    if methods_enabled {
+        ast::elaborate_resolved_methods(out, methods, origins)
+    } else {
+        Ok(out)
+    }
 }
 
 struct Rewrite<'a> {
@@ -344,6 +423,7 @@ struct Rewrite<'a> {
     const_bound: BTreeMap<String, String>,
     values: Vec<BTreeSet<String>>,
     budget: &'a mut usize,
+    preserve_methods: bool,
 }
 impl Rewrite<'_> {
     fn visit(&mut self, depth: usize, span: Span) -> R<()> {
@@ -511,6 +591,9 @@ impl Rewrite<'_> {
         })
     }
     fn function(&mut self, f: &ast::Function) -> R<ast::Function> {
+        self.function_named(f, None)
+    }
+    fn function_named(&mut self, f: &ast::Function, method_name: Option<&str>) -> R<ast::Function> {
         let span = self.span(f.span)?;
         self.visit(0, span)?;
         let generics = self.generic_names(&f.generics, span)?;
@@ -526,7 +609,10 @@ impl Rewrite<'_> {
             self.values[0].insert(p.name.clone());
         }
         let result = ast::Function {
-            name: self.lookup(&f.name, &[Kind::Function], span)?,
+            name: match method_name {
+                Some(name) => self.name(name, span)?,
+                None => self.lookup(&f.name, &[Kind::Function], span)?,
+            },
             generics,
             const_generics,
             params,
@@ -659,7 +745,23 @@ impl Rewrite<'_> {
                     .map(|(n, x)| Ok((self.name(n, span)?, self.expr(x, d)?)))
                     .collect::<R<_>>()?,
             },
-            E::MethodCall { .. } => return Err(error(span, "unelaborated method call")),
+            E::MethodCall {
+                receiver,
+                name,
+                name_span,
+                args,
+            } => {
+                if !self.preserve_methods {
+                    return Err(error(span, "unelaborated method call"));
+                }
+                let name_span = self.span(*name_span)?;
+                E::MethodCall {
+                    receiver: Box::new(self.expr(receiver, d)?),
+                    name: self.name(name, name_span)?,
+                    name_span,
+                    args: self.exprs(args, d)?,
+                }
+            }
             E::Field(base, name) => E::Field(Box::new(self.expr(base, d)?), self.name(name, span)?),
             E::EnumVariant {
                 name,

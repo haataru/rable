@@ -1,7 +1,7 @@
 //! Deterministic local source loading. Filesystem containment is checked on
 //! canonical paths; this is not a sandbox for concurrent hostile directory edits.
 use crate::report_json::FrontEndFailure;
-use rable_mir::ModuleUnit;
+use rable_mir::{ModuleUnit, RawModuleUnit};
 use rable_syntax::{Diagnostic, Span};
 use std::collections::BTreeSet;
 use std::fs;
@@ -27,15 +27,55 @@ struct Sources {
     next_offset: usize,
 }
 
-struct Loader {
+/// Ordinary project resolution needs raw method inputs, whereas specialized
+/// command paths must continue to consume fully locally elaborated modules.
+/// Share discovery and filesystem checks without mixing the input types.
+trait SourceUnit: Sized {
+    type File;
+    fn parse(source: &str) -> Result<Self::File, Vec<Diagnostic>>;
+    fn modules(file: &Self::File) -> &[rable_syntax::ModuleDecl];
+    fn unit(path: Vec<String>, file: Self::File, offset: usize) -> Self;
+}
+
+impl SourceUnit for ModuleUnit {
+    type File = rable_syntax::ModuleFile;
+    fn parse(source: &str) -> Result<Self::File, Vec<Diagnostic>> {
+        rable_syntax::parse_module(source)
+    }
+    fn modules(file: &Self::File) -> &[rable_syntax::ModuleDecl] {
+        &file.modules
+    }
+    fn unit(path: Vec<String>, file: Self::File, offset: usize) -> Self {
+        Self { path, file, offset }
+    }
+}
+
+impl SourceUnit for RawModuleUnit {
+    type File = rable_syntax::RawProjectModule;
+    fn parse(source: &str) -> Result<Self::File, Vec<Diagnostic>> {
+        rable_syntax::parse_project_module(source)
+    }
+    fn modules(file: &Self::File) -> &[rable_syntax::ModuleDecl] {
+        file.modules()
+    }
+    fn unit(path: Vec<String>, file: Self::File, offset: usize) -> Self {
+        Self { path, file, offset }
+    }
+}
+
+struct Loader<U = ModuleUnit> {
     root: PathBuf,
     display_root: PathBuf,
     sources: Sources,
     seen: BTreeSet<PathBuf>,
-    units: Vec<ModuleUnit>,
+    units: Vec<U>,
 }
 
 fn load_sources(path: &Path) -> Result<Loader, FrontEndFailure> {
+    load_sources_as(path)
+}
+
+fn load_sources_as<U: SourceUnit>(path: &Path) -> Result<Loader<U>, FrontEndFailure> {
     let name = path.file_name().ok_or_else(|| {
         FrontEndFailure::message_at("source", path, "expected a file path".into())
     })?;
@@ -58,8 +98,8 @@ fn load_sources(path: &Path) -> Result<Loader, FrontEndFailure> {
 }
 
 pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
-    let loader = load_sources(path)?;
-    let ast = rable_mir::resolve_modules(&loader.units)
+    let loader = load_sources_as::<RawModuleUnit>(path)?;
+    let ast = rable_mir::resolve_project_modules(loader.units)
         .map_err(|e| FrontEndFailure::diagnostics("module", &loader.sources.files, e))?;
     rable_mir::lower(&ast)
         .map_err(|e| FrontEndFailure::diagnostics("MIR", &loader.sources.files, e))
@@ -479,7 +519,7 @@ pub(crate) fn load_bulk_stream(
     )
 }
 
-impl Loader {
+impl<U: SourceUnit> Loader<U> {
     fn declaration_error(&self, span: Span, message: impl Into<String>) -> FrontEndFailure {
         FrontEndFailure::diagnostics(
             "source",
@@ -562,7 +602,7 @@ impl Loader {
             offset,
         });
         let file = &self.sources.files[self.sources.files.len() - 1];
-        let parsed = rable_syntax::parse_module(&file.source).map_err(|mut diagnostics| {
+        let parsed = U::parse(&file.source).map_err(|mut diagnostics| {
             for diagnostic in &mut diagnostics {
                 diagnostic.span.start += offset;
                 diagnostic.span.end += offset;
@@ -571,7 +611,7 @@ impl Loader {
         })?;
         let mut children = Vec::new();
         let mut child_names = BTreeSet::new();
-        for child in &parsed.modules {
+        for child in U::modules(&parsed) {
             let span = Span {
                 start: child.span.start + offset,
                 end: child.span.end + offset,
@@ -587,11 +627,8 @@ impl Loader {
             }
             children.push((child.name.clone(), span));
         }
-        self.units.push(ModuleUnit {
-            path: module_path.clone(),
-            file: parsed,
-            offset,
-        });
+        self.units
+            .push(U::unit(module_path.clone(), parsed, offset));
         for (name, span) in children {
             let mut child_path = module_path.clone();
             child_path.push(name);

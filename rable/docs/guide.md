@@ -425,10 +425,10 @@ target/debug/rable build-linear examples/generics/linear_generic.rb -o out/gener
 
 The [generic record examples](../examples/generics) exercise different signed/unsigned Box instances, heterogeneous Pair instances, record returns, independent copies, direct projection and compatible linear certification. A refuted contract still reports the concrete source field path (e.g. `b.value=7`) rather than a mangled internal identifier.
 
-### Local copy-value record methods
+### Copy-value record methods
 
-A concrete record defined in the same source file can declare private,
-nongeneric effect-free `#[total]` methods. The first parameter must be
+A concrete record defined in the same module can declare nongeneric,
+effect-free `#[total]` methods. The first parameter must be
 explicitly typed `self: Record` and immutable. Select a method on a local
 with an explicit record type (including a parameter), not on an untyped
 literal or temporary. The method is lowered to an ordinary call with the
@@ -451,10 +451,17 @@ fn main() -> i16 {
 }
 ```
 
-This first profile is file-local: no `mod`/`use` in a file using methods,
-public methods, scalar extensions, generic receivers, method calls in
-contracts, reference receivers, or trait lookup. See the [native example
-with contracts](../examples/records/methods.rb).
+The ordinary project compiler resolves methods by the nominal record
+identity, including across module imports and aliases. Use `pub fn` for a
+public method on a public record; other methods are private to the record's
+defining module. An impl cannot extend an imported record, and method names
+cannot themselves be imported as free functions. Standalone AST parsing
+and specialized source profiles retain the closed file-local method rules.
+
+Scalar extensions, generic receivers, untyped or temporary receivers,
+method calls in contracts, reference receivers and trait lookup are not
+supported. See the [local example with contracts](../examples/records/methods.rb)
+and the [multi-module native example](../examples/modules/value_methods/main.rb).
 
 ### Explicit const-generic record capacities
 

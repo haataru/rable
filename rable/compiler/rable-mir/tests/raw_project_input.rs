@@ -49,15 +49,12 @@ fn raw_project_never_loses_invalid_unused_child_methods_and_shifts_spans() {
 }
 
 #[test]
-fn no_cross_module_method_syntax_is_admitted_by_raw_resolution() {
+fn raw_resolution_rejects_cross_module_private_method() {
     let root =
         "mod child; use crate::child::A; fn main()->i64{let a:A=new A{n:12};return a.get();}";
     let child = "pub struct A{n:i64} impl A{#[total] fn get(self:A)->i64{return self.n;}}";
     let errors =
         resolve_project_modules(vec![raw(&[], root, 0), raw(&["child"], child, 500)]).unwrap_err();
-    assert!(errors[0].message.contains("without mod/use"));
-    assert_eq!(
-        &root[errors[0].span.start..errors[0].span.end],
-        "mod child;"
-    );
+    assert!(errors[0].message.contains("is private"));
+    assert_eq!(&root[errors[0].span.start..errors[0].span.end], "get");
 }

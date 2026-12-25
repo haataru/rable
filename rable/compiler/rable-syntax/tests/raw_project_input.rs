@@ -53,3 +53,17 @@ fn ordinary_modules_remain_identical_without_pending_methods() {
         parse_module(source).unwrap()
     );
 }
+
+#[test]
+fn public_method_syntax_is_raw_only_until_ordinary_project_resolution() {
+    let source = "pub struct A{n:u8} impl A{#[total] pub fn get(self:A)->u8{return self.n;}}";
+    let raw = parse_project_module(source).unwrap();
+    assert!(raw.has_pending_methods());
+    let errors = raw.elaborate_local().unwrap_err();
+    assert!(
+        errors[0]
+            .message
+            .contains("public methods require ordinary project resolution")
+    );
+    assert_eq!(parse_module(source).unwrap_err(), errors);
+}

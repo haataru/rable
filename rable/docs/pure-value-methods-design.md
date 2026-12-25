@@ -1,10 +1,14 @@
 # Pure value methods (design proposal)
 
-The first file-local record profile is implemented (see the [guide](guide.md#local-copy-value-record-methods)).
-This document describes the broader proposal; scalar extensions, module-aware method
-lookup and typed expression receivers remain future work. The initial implementation
-elaborates typed local receivers before module resolution, using collision-checked ordinary
-private symbols. It does not expose a generated function to source code in the same file. Methods should be ordinary statically resolved functions whose
+The local and ordinary module-visible copy-record profiles are implemented
+(see the [guide](guide.md#copy-value-record-methods) and
+[module resolution](module-visible-value-methods-design.md)).
+Scalar extensions and typed expression receivers remain future work.
+The project compiler elaborates typed local receivers after canonical
+module resolution, using collision-checked ordinary symbols that are not
+exposed as source-level free functions. Standalone AST parsing still
+elaborates its closed file-local profile before module resolution. Methods
+should be ordinary statically resolved functions whose
 first argument is a copied value. The proposal does not add ownership
 rules, references, lifetimes, traits, dispatch tables, effects, unsafe code,
 or new proof assumptions.

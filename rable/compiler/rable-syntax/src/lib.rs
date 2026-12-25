@@ -308,7 +308,7 @@ pub struct ModuleFile {
 #[derive(Debug)]
 pub struct RawProjectModule {
     file: ModuleFile,
-    methods: Vec<methods::Method>,
+    methods: Vec<ProjectMethod>,
     method_calls: bool,
     identifiers: std::collections::BTreeMap<String, Span>,
 }
@@ -316,7 +316,7 @@ pub struct RawProjectModule {
 impl RawProjectModule {
     pub(crate) fn new(
         file: ModuleFile,
-        methods: Vec<methods::Method>,
+        methods: Vec<ProjectMethod>,
         method_calls: bool,
         tokens: &[lexer::Token<'_>],
     ) -> Self {
@@ -352,6 +352,23 @@ impl RawProjectModule {
         self.method_calls || !self.methods.is_empty()
     }
 
+    /// Consume the unresolved project input into explicit parts for the
+    /// ordinary module resolver. This is not a Program accepted by lowering.
+    pub fn into_parts(self) -> RawProjectParts {
+        RawProjectParts {
+            functions: self.file.program.functions,
+            structs: self.file.program.structs,
+            enums: self.file.program.enums,
+            constants: self.file.program.constants,
+            modules: self.file.modules,
+            imports: self.file.imports,
+            public: self.file.public,
+            methods: self.methods,
+            method_calls: self.method_calls,
+            identifiers: self.identifiers,
+        }
+    }
+
     /// Apply the currently admitted file-local method profile. In particular,
     /// module-visible method resolution has not been enabled by raw parsing.
     /// No ordinary Program can be extracted from a failed transition.
@@ -362,6 +379,21 @@ impl RawProjectModule {
         }
         Ok(self.file)
     }
+}
+
+/// Unresolved project parts for canonical module rewriting; deliberately not
+/// an ordinary Program accepted by any lowering profile.
+pub struct RawProjectParts {
+    pub functions: Vec<Function>,
+    pub structs: Vec<StructDecl>,
+    pub enums: Vec<EnumDecl>,
+    pub constants: Vec<ConstDecl>,
+    pub modules: Vec<ModuleDecl>,
+    pub imports: Vec<ImportDecl>,
+    pub public: std::collections::BTreeSet<String>,
+    pub methods: Vec<ProjectMethod>,
+    pub method_calls: bool,
+    pub identifiers: std::collections::BTreeMap<String, Span>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,6 +412,7 @@ pub struct ImportDecl {
 mod lexer;
 mod methods;
 mod parser;
+pub use methods::{ProjectMethod, ResolvedMethod, elaborate_resolved_methods};
 
 /// Parse an entire standalone source file. Module directives require
 /// `parse_module`; visibility markers on standalone items have no effect.

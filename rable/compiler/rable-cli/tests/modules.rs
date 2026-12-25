@@ -361,3 +361,110 @@ fn invalid_unused_child_method_never_produces_an_ordinary_program() {
     assert!(!build.status.success());
     assert!(!output.exists());
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn public_copy_methods_on_same_named_records_validate_across_modules() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/modules/value_methods/main.rb");
+    let result = rable().arg("validate").arg(&root).output().unwrap();
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(
+        text(&result).contains("0x000000000000000c"),
+        "{}",
+        text(&result)
+    );
+    assert!(
+        text(&result).contains("MIR and native exit agree: 12"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[test]
+fn public_method_contract_failure_and_precondition_reject_without_elf() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = write(
+        temp.path(),
+        "main.rb",
+        "mod child; use crate::child::Point; fn main()->i64{let p:Point=new Point{x:12};return p.get();}",
+    );
+    let out = temp.path().join("denied");
+    for (method, obligation) in [
+        (
+            "#[total] pub fn get(self:Point)->i64 ensures{result==0}{return self.x;}",
+            "ensures[1]",
+        ),
+        (
+            "#[total] pub fn get(self:Point)->i64 requires{self.x<0} ensures{result==old(self).x}{return self.x;}",
+            "requires[1]",
+        ),
+    ] {
+        write(
+            temp.path(),
+            "child.rb",
+            &format!("pub struct Point{{x:i64}} impl Point{{{method}}}"),
+        );
+        let result = verify(&root);
+        let report = text(&result);
+        assert_eq!(result.status.code(), Some(1), "{report}");
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false"),
+            "{report}"
+        );
+        let local = "__rable_value_method_5_Point_3_get";
+        let symbol = format!("__rable_module_5_child_{}_{local}", local.len());
+        let finding = if obligation == "ensures[1]" {
+            format!(
+                "\"function\":\"{symbol}\",\"obligation\":\"ensures[1] at bb0\",\"status\":\"refuted\""
+            )
+        } else {
+            format!(
+                "\"function\":\"main\",\"obligation\":\"bb0:3 call {symbol} requires[1]\",\"status\":\"refuted\""
+            )
+        };
+        assert!(report.contains(&finding), "{report}");
+        let build = rable()
+            .arg("build")
+            .arg(&root)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!build.status.success());
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn private_method_remains_inaccessible_and_profile_parser_stays_local() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = write(
+        temp.path(),
+        "main.rb",
+        "pub struct Point{x:i64} impl Point{#[total] fn get(self:Point)->i64{return self.x;}} mod caller; fn main()->i64{return 0;}",
+    );
+    write(
+        temp.path(),
+        "caller.rb",
+        "use crate::Point as P; #[total] pub fn read(p:P)->i64{return p.get();}",
+    );
+    let report = expect_error(&root, "is private");
+    assert!(report.contains("caller.rb"), "{report}");
+    let source = write(
+        temp.path(),
+        "public_method.rb",
+        "pub struct Point{x:i64} impl Point{#[total] pub fn get(self:Point)->i64{return self.x;}} fn main()->i64{return 0;}",
+    );
+    let proof = rable()
+        .arg("verify-sequence")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!proof.status.success());
+    assert!(
+        text(&proof).contains("public methods require ordinary project resolution"),
+        "{}",
+        text(&proof)
+    );
+}

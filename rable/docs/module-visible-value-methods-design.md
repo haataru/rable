@@ -1,23 +1,23 @@
 # Module-visible copy-record methods (next increment)
 
-Status: the raw-input boundary has been separated; module-visible method
-resolution remains a design. The implemented [local value methods](pure-value-methods-design.md)
-still require a file without `mod` or `use`. This proposal extends their
-namespace, not their execution or verification model.
+Status: the ordinary project compiler now supports module-visible
+copy-record methods within the restricted profile. Standalone parsing
+and specialized source command inputs still use the closed file-local
+elaboration path. This extends method namespace resolution only; it
+does not extend execution, ownership, or proof rules.
 
-The syntax crate now exposes opaque `RawProjectModule` through
+The syntax crate exposes opaque `RawProjectModule` through
 `parse_project_module`; its child/import declarations support discovery,
-but it cannot yield an ordinary AST until `elaborate_local` succeeds.
-The existing `parse` and `parse_module` APIs perform that transition.
-The MIR crate exposes `resolve_project_modules` over `RawModuleUnit`,
-returning the same flat AST after current local elaboration and ordinary
-module rewriting. Ordinary CLI and specialized loaders continue using
-their established elaborated inputs; the CLI has not switched prematurely
-to a raw graph that can retain unresolved cross-module methods.
+and its explicitly separate parts enter ordinary module rewriting.
+The existing `parse` and `parse_module` APIs continue to perform local
+elaboration. The ordinary CLI loader selects raw project inputs and the
+MIR `resolve_project_modules` resolves canonical nominal identities before
+the shared method elaboration pass. Specialized loaders retain their
+existing elaborated input type and cannot silently omit pending methods.
 
 ## Why this is not a one-line extension
 
-The current parser elaborates methods inside
+The initial file-local parser elaborated methods inside
 `compiler/rable-syntax/src/methods.rs` before the module resolver runs.
 Its lookup keys are local record spellings. Removing the `mod`/`use`
 restriction would let an alias pick the wrong nominal type or fail to
@@ -68,7 +68,7 @@ fn main() -> i16 ensures { result == 12 } {
 }
 ```
 
-These examples are prospective. The receiver is still an explicitly typed
+These examples illustrate the ordinary project profile. The receiver is still an explicitly typed
 local or parameter for a concrete nongeneric record. No receiver inference,
 scalar extensions, traits, reference receivers, effects, new ownership rules
 or dynamic dispatch are introduced. A private method is callable only from
