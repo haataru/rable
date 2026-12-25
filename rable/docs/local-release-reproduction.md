@@ -18,7 +18,7 @@ language correctness, or permission to publish a release.
   The guard selects Rust 1.100.1, the pinned Z3 4.13.3 library, offline Cargo,
   four jobs, one target/TMPDIR and exclusive build lock.
 - No pending work requiring the shared compiled cache. The procedure
-  intentionally clears that cache twice. Get the integration lead's agreement
+  intentionally clears the release-profile portion of that cache before each build. Get the integration lead's agreement
   before running it: builds cannot run in parallel while the lock is held.
   Do not remove dependency sources, worktrees, Git data or retained drivers.
 - At least an estimated 8 GiB available inside the 24 GiB capped volume in
@@ -109,11 +109,19 @@ build() {
     local source=$1
     local output=$2
     cd "$source/rable"
-    # Restrict cleanup to the already checked shared target directory.
-    # This empties the compiled cache; no registry or source cleanup.
+    # Restrict cleanup to the already checked shared target directory and
+    # only the two release profile trees, including host build dependencies.
+    # Cargo may refuse full-target clean on a precreated target missing its
+    # CACHEDIR.TAG; never manufacture that marker to bypass the refusal.
     [[ $(realpath -e -- "$target") == "$cache/target" ]]
     [[ $(findmnt -rn -o TARGET -T "$target") == "$cache" ]]
-    cargo clean --target-dir "$target"
+    if [[ -e "$target/$triple/release" ]]; then
+        cargo clean --release --target "$triple" --target-dir "$target"
+    fi
+    if [[ -e "$target/release" ]]; then
+        cargo clean --release --target-dir "$target"
+    fi
+    [[ ! -e "$target/$triple/release" && ! -e "$target/release" ]]
     cargo build --release --locked --offline --target "$triple" -p rable-cli
     cargo build --release --locked --offline --target "$triple" \
         --manifest-path ../tessera/Cargo.toml -p tessera
@@ -122,7 +130,7 @@ build() {
 }
 
 # Both independent clean compilations, with only the first pair of executables
-# retained across the second cache clean. No alternate cargo target is created.
+# retained across the second release-profile clean. No alternate cargo target is created.
 set -x
 build "$work/A" "$work/first"
 build "$work/B" "$work/second"
