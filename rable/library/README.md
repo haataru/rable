@@ -447,3 +447,17 @@ closed deterministic example, not a live clock or data collection service.
 Run `bash tests/integration/check-active-time.sh` from `rable/` to verify the
 application, compare native execution and modeled return, and check independent
 oracle results for the reusable account function across small and wide counters.
+
+## Nearest-rank percentiles
+
+Use [quantiles.rb](quantiles.rb) with [sorted_values.rb](sorted_values.rb).
+For a nonempty sorted active prefix, `nearest_rank::<T,const N>(q, percent)`
+returns a zero-based index and the observation at that index. The index is
+the first one whose cumulative fraction reaches `percent / 100`. For
+example, P50 of two values is the lower value, P100 is the maximum, and
+repeated values keep their distinct ranks. The function does not interpolate.
+It admits integer percentages 1 through 100 and sorted sample counts
+from 1 through the capacity (at most eight); it never selects an inactive
+cell. Callers must establish these preconditions before calling.
+
+[Example](quantiles_example.rb) · [Native checks](../tests/integration/check-quantiles.sh)
