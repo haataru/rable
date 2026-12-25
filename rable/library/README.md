@@ -248,3 +248,54 @@ for the precise boundary. These tests do **not** build or execute the
 record-valued source; the native backend still rejects the ghost equality
 node. No resource ownership, aggregate runtime equality or general
 backend support is inferred from this verification.
+
+## Bounded sorted values
+
+Declare `mod sorted_values;` and import the operations from
+[sorted_values.rb](sorted_values.rb). `SortedValues<T,const N>` contains
+an initialized inline `[T;N]` and a logical active count `used`. The
+active prefix is nondecreasing; inactive backing cells are initialized
+but need not be sorted and are never searched. Each operation checks
+`used <= N`, the required ordering for active elements, and the explicit
+small proof-domain bound `N <= 8`. The concrete generic specialization
+must support exact integral ordering and equality. No implicit default,
+heap allocator, signedness coercion, arbitrary trait ordering or dynamic
+capacity is added.
+
+| Operation | Exact contract |
+| --- | --- |
+| `empty(backing)` | Return an empty active prefix with the supplied initialized backing unchanged. |
+| `lower_bound(q, needle)` | First active position not less than needle, or used. Every earlier value is smaller; every later active value is at least needle. |
+| `upper_bound(q, needle)` | First active position greater than needle, or used. Earlier values are at most needle; later active values are greater. |
+| `equal_range(q, needle)` | `first..past` is exactly the active range of equal values. Its length is the duplicate count; an empty range means absent. |
+| `try_insert(q, value)` | Return the lower-bound insertion position and accepted status. If space exists, insert before existing equal values, shift exactly the active suffix, extend used by one, preserve ordering and all cells outside the shifted interval. Full returns every initialized backing cell and used unchanged. |
+| `into_values(insertion)` | Copy the exact cells and used count of a valid sorted insertion result into the next collection snapshot, preserving ordering. |
+
+Search uses checked binary search on the active prefix. Insertion uses
+one backwards checked shift over the original by-value input, with an
+exact frame for every initialized cell. The flat `Insertion<T,const N>`
+result contains cells, used, position and accepted, with `into_values`
+providing the next ordinary collection value without requiring nested
+const-generic record templates. Earlier snapshots remain independent.
+The profile bound is deliberately narrower than the general aggregate
+layout limit; it bounds the finite ordering and frame obligations, not
+physical memory.
+
+The [example](sorted_values_example.rb) keeps four signed measurements,
+including a duplicate and the signed minimum. It checks full refusal,
+unchanged inactive cells, first/last positions, duplicate counts and
+independent snapshots; its result contract is 42.
+
+Run `bash rable/tests/integration/check-pure-sorted-values.sh` (optional
+absolute driver path). The 175 small descriptor/probe and 12 extrema
+proof cases use Python bisect
+as an independent oracle for sorted small prefixes, duplicates, empty
+and full states, ignored initialized inactive values, signed/unsigned
+extrema and capacity bounds. They verify the exact returned positions,
+logical range, accepted status, every initialized backing cell, and old
+snapshots. Six negative clients require concrete refutations of ordering,
+geometry, false duplicate range, full mutation and exact shift/frame
+claims. The out-of-profile capacity-nine specialization has a
+contradictory entry bound and reports fail-closed Unknown (not a
+concrete refutation).
+No host I/O or native artifact is needed by these tests.
