@@ -372,15 +372,8 @@ fn resolve(
                     .get(&method.receiver)
                     .filter(|s| s.kind == Kind::Struct)
                 else {
-                    return Err(error(span, "impl requires a local nongeneric record"));
+                    return Err(error(span, "impl requires a locally declared record"));
                 };
-                if !unit.file.program.structs.iter().any(|s| {
-                    s.name == method.receiver
-                        && s.generics.is_empty()
-                        && s.const_generics.is_empty()
-                }) {
-                    return Err(error(span, "impl requires a local nongeneric record"));
-                }
                 if method.public && !record.public {
                     return Err(error(span, "public method requires a public record"));
                 }

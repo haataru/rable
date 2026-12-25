@@ -348,7 +348,7 @@ fn invalid_unused_child_method_never_produces_an_ordinary_program() {
         "child.rb",
         "struct A{n:i64} impl A{fn unused(self:A)->i64{return self.n;}} #[total] pub fn read()->i64{return 12;}",
     );
-    let report = expect_error(&root, "method must be nongeneric, effect-free and #[total]");
+    let report = expect_error(&root, "method must be effect-free and #[total]");
     assert!(report.contains("child.rb"), "{report}");
     let output = temp.path().join("denied");
     let build = rable()
@@ -467,4 +467,97 @@ fn private_method_remains_inaccessible_and_profile_parser_stays_local() {
         "{}",
         text(&proof)
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn imported_generic_array_method_validates_copy_snapshot_full_width() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/modules/generic_methods/main.rb");
+    let result = rable().arg("validate").arg(root).output().unwrap();
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(
+        text(&result).contains("0x000000000000012a"),
+        "{}",
+        text(&result)
+    );
+    assert!(
+        text(&result).contains("MIR and native exit agree: 42"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[test]
+fn each_generic_method_instance_retains_ordinary_proof_obligations() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = "struct Box<T>{n:T} impl<T> Box<T>{#[total] fn succ(self:Box<T>)->T requires{self.n<=255} ensures{result>old(self).n}{return self.n+1;}}";
+    let main = |t: &str, v: &str| {
+        format!("{src} fn main()->{t}{{let b:Box<{t}>=new Box<{t}>{{n:{v}}};return b.succ();}}")
+    };
+    let path = write(dir.path(), "main.rb", &main("u16", "255"));
+    let ok = verify(&path);
+    assert!(ok.status.success(), "{}", text(&ok));
+    let out = dir.path().join("not-admitted");
+    for (source, reason) in [
+        (
+            format!(
+                "{src} fn main()->u8{{let good:Box<u16>=new Box<u16>{{n:255}};let ignored:u16=good.succ();let bad:Box<u8>=new Box<u8>{{n:255}};return bad.succ();}}"
+            ),
+            "Overflow check #0",
+        ),
+        (main("u16", "256"), "requires[1]"),
+        (
+            main("u16", "255").replace("result>old(self).n", "result==old(self).n"),
+            "ensures[1] at bb0",
+        ),
+    ] {
+        fs::write(&path, source).unwrap();
+        let res = verify(&path);
+        let report = text(&res);
+        assert_eq!(res.status.code(), Some(1), "{report}");
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("{reason}\",\"status\":\"refuted\"")),
+            "{report}"
+        );
+        if reason.starts_with("Overflow") {
+            assert!(
+                report.contains("\"name\":\"self.n\",\"value\":\"255\""),
+                "{report}"
+            );
+        }
+        let denied = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+}
+
+#[test]
+fn unsupported_generic_method_argument_does_not_emit_an_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        "main.rb",
+        "struct Tag<T>{n:u8} impl<T> Tag<T>{#[total] fn value(self:Tag<T>)->u8{return self.n;}} fn main()->u8{let t:Tag<[u16;2]>=new Tag<[u16;2]>{n:3};return t.value();}",
+    );
+    expect_error(&path, "explicit scalar and const arguments");
+    let out = dir.path().join("not-admitted");
+    let build = rable()
+        .arg("build")
+        .arg(path)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!build.status.success());
+    assert!(!out.exists());
 }

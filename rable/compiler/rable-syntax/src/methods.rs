@@ -1,4 +1,4 @@
-//! Elaboration of the first, local copy-value method profile.
+//! Elaboration of copy-value record methods into ordinary function calls.
 //!
 //! Only explicit local types participate in lookup. The generated ordinary
 //! calls still undergo the normal MIR type and contract checks.
@@ -42,6 +42,7 @@ struct Entry {
     symbol: String,
     owner: Vec<String>,
     public: bool,
+    shape: (usize, usize),
 }
 type Catalog = BTreeMap<(String, String), Entry>;
 
@@ -52,19 +53,47 @@ fn error(span: Span, message: impl Into<String>) -> Diagnostic {
     }
 }
 
-fn copy_value_type(ty: &Type, records: &BTreeSet<String>) -> bool {
-    match ty {
-        Type::Named(name, args) => args.is_empty() && records.contains(name),
+pub(crate) fn binder_arguments(types: &[String], constants: &[String]) -> Vec<Type> {
+    types
+        .iter()
+        .map(|n| Type::Named(n.clone(), vec![]))
+        .chain(
+            constants
+                .iter()
+                .map(|n| Type::ConstArg(ConstArgument::Name(n.clone()))),
+        )
+        .collect()
+}
+
+fn scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
         Type::I8
-        | Type::I16
-        | Type::I32
-        | Type::I64
-        | Type::U8
-        | Type::U16
-        | Type::U32
-        | Type::U64
-        | Type::Bool => true,
-        _ => false,
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Bool
+    )
+}
+
+type RecordShapes = BTreeMap<String, (usize, usize)>;
+
+fn closed_arguments(args: &[Type], (types, consts): (usize, usize)) -> bool {
+    args.len() == types + consts
+        && args[..types].iter().all(scalar)
+        && args[types..].iter().all(|t| matches!(t, Type::ConstArg(_)))
+}
+
+fn copy_value_type(ty: &Type, records: &RecordShapes) -> bool {
+    match ty {
+        Type::Named(name, args) => records
+            .get(name)
+            .is_some_and(|shape| closed_arguments(args, *shape)),
+        _ => scalar(ty),
     }
 }
 
@@ -106,6 +135,12 @@ pub(crate) fn elaborate(
         .collect();
     let mut resolved = Vec::new();
     for method in methods {
+        if method.function.is_generic() {
+            return Err(error(
+                method.function.span,
+                "generic methods require ordinary project resolution",
+            ));
+        }
         if method.public {
             return Err(error(
                 method.function.span,
@@ -127,8 +162,7 @@ pub(crate) fn elaborate(
             public: false,
         });
     }
-    file.program =
-        elaborate_resolved_methods(std::mem::take(&mut file.program), resolved, origins)?;
+    file.program = elaborate_methods(std::mem::take(&mut file.program), resolved, origins, false)?;
     Ok(())
 }
 
@@ -137,16 +171,27 @@ pub(crate) fn elaborate(
 /// ordinary MIR type, call and verification checks. On failure no partial
 /// Program is returned.
 pub fn elaborate_resolved_methods(
+    program: Program,
+    methods: Vec<ResolvedMethod>,
+    origins: BTreeMap<String, Vec<String>>,
+) -> P<Program> {
+    elaborate_methods(program, methods, origins, true)
+}
+
+fn elaborate_methods(
     mut program: Program,
     methods: Vec<ResolvedMethod>,
     mut origins: BTreeMap<String, Vec<String>>,
+    project: bool,
 ) -> P<Program> {
     let records = program
         .structs
         .iter()
-        .filter(|s| s.generics.is_empty() && s.const_generics.is_empty())
-        .map(|s| s.name.clone())
-        .collect::<BTreeSet<_>>();
+        // Standalone syntax and specialized entry points retain their
+        // original concrete-record caller profile.
+        .filter(|s| project || (s.generics.is_empty() && s.const_generics.is_empty()))
+        .map(|s| (s.name.clone(), (s.generics.len(), s.const_generics.len())))
+        .collect::<RecordShapes>();
     let mut names = program
         .functions
         .iter()
@@ -165,10 +210,17 @@ pub fn elaborate_resolved_methods(
     } in methods
     {
         let span = function.span;
-        if !records.contains(&receiver) {
-            return Err(error(span, "impl requires a local nongeneric record"));
+        let shape = (function.generics.len(), function.const_generics.len());
+        if records.get(&receiver) != Some(&shape) {
+            return Err(error(
+                span,
+                "impl arity/kinds must match the locally declared record",
+            ));
         }
-        let receiver_ty = Type::Named(receiver.clone(), vec![]);
+        let receiver_ty = Type::Named(
+            receiver.clone(),
+            binder_arguments(&function.generics, &function.const_generics),
+        );
         if !function
             .params
             .first()
@@ -176,20 +228,20 @@ pub fn elaborate_resolved_methods(
         {
             return Err(error(
                 span,
-                format!("method requires first parameter 'self: {receiver}'"),
+                "method requires immutable first parameter 'self' with the exact impl receiver type",
             ));
         }
-        if function.is_generic() || !function.effects.is_empty() || !function.total {
-            return Err(error(
-                span,
-                "method must be nongeneric, effect-free and #[total]",
-            ));
+        if !function.effects.is_empty() || !function.total {
+            return Err(error(span, "method must be effect-free and #[total]"));
         }
-        if function
-            .params
-            .iter()
-            .any(|p| !copy_value_type(&p.ty, &records))
-            || !(function.ret == Type::Unit || copy_value_type(&function.ret, &records))
+        let signature_value = |ty: &Type| match ty {
+            Type::Named(name, args) if args.is_empty() => {
+                function.generics.contains(name) || records.get(name) == Some(&(0, 0))
+            }
+            _ => ty == &receiver_ty || scalar(ty),
+        };
+        if function.params.iter().any(|p| !signature_value(&p.ty))
+            || !(function.ret == Type::Unit || signature_value(&function.ret))
         {
             return Err(error(
                 span,
@@ -207,6 +259,7 @@ pub fn elaborate_resolved_methods(
                     symbol: symbol.clone(),
                     owner: owner.clone(),
                     public,
+                    shape,
                 },
             )
             .is_some()
@@ -399,12 +452,6 @@ impl Elaborator<'_> {
                         "method receiver must have an explicit record type",
                     ));
                 };
-                if !type_args.is_empty() {
-                    return Err(error(
-                        receiver.span,
-                        "generic record method receivers are not supported",
-                    ));
-                }
                 let Some(entry) = self.catalog.get(&(record.clone(), name.clone())) else {
                     return Err(error(
                         *name_span,
@@ -417,6 +464,13 @@ impl Elaborator<'_> {
                         format!("method '{record}.{name}' is private"),
                     ));
                 }
+                if !closed_arguments(type_args, entry.shape) {
+                    return Err(error(
+                        receiver.span,
+                        "method receiver requires explicit scalar and const arguments matching its template",
+                    ));
+                }
+                let type_args = type_args.clone();
                 let symbol = entry.symbol.clone();
                 for arg in args.iter_mut() {
                     self.expr(arg, true)?;
@@ -424,7 +478,15 @@ impl Elaborator<'_> {
                 let mut actuals = Vec::with_capacity(args.len() + 1);
                 actuals.push((**receiver).clone());
                 actuals.append(args);
-                e.kind = Call(symbol, actuals);
+                e.kind = if type_args.is_empty() {
+                    Call(symbol, actuals)
+                } else {
+                    GenericCall {
+                        name: symbol,
+                        type_args,
+                        args: actuals,
+                    }
+                };
             }
             Unary(_, a) | Len(a) | Field(a, _) | Deref(a) => self.expr(a, runtime)?,
             Borrow { expr, .. } | Cast { operand: expr, .. } => self.expr(expr, runtime)?,

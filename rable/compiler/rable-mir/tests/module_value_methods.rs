@@ -68,7 +68,7 @@ fn same_record_under_multiple_import_aliases_has_one_method_identity() {
 fn foreign_impl_public_private_record_and_source_symbol_access_are_rejected() {
     let root = "mod a; use crate::a::Point as Other; impl Other{#[total] fn get(self:Other)->i64{return self.x;}}";
     let err = resolve_project_modules(vec![unit(&[], root, 0), unit(&["a"], A, 500)]).unwrap_err();
-    assert!(err[0].message.contains("local nongeneric record"));
+    assert!(err[0].message.contains("locally declared record"));
     let private =
         "struct Point{x:i64} impl Point{#[total] pub fn get(self:Point)->i64{return self.x;}}";
     let err = resolve_project_modules(vec![unit(&[], private, 0)]).unwrap_err();

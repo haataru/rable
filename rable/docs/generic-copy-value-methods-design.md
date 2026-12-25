@@ -1,13 +1,14 @@
 # Methods on generic copy-valued records
 
-Status: design only. Ordinary [copy-value record methods](guide.md#copy-value-record-methods)
-currently require nongeneric receiver declarations. This extension must
-remain a source transformation into existing explicit generic function
-specializations, not a new verification or calling convention.
+Status: the first scalar/const receiver profile is implemented for ordinary
+project compilation. See [copy-value record methods](guide.md#copy-value-record-methods).
+It elaborates to an existing explicitly specialized function, not a new
+verification or calling convention. More general call sites and argument
+domains described as future work below are not supported.
 
 ## Surface profile
 
-Prospective example:
+Surface example:
 
 ```rust
 pub struct Buffer<T,const N:u64> {

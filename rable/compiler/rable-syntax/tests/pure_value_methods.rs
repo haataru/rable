@@ -80,7 +80,7 @@ fn rejects_unsupported_declarations_and_symbol_collisions() {
         ),
         (
             "struct A<T>{n:T} impl A{#[total] fn get(self:A)->u8{return 0;}}",
-            "nongeneric record",
+            "arity/kinds",
         ),
         (
             "struct A{n:u8} impl A{fn get(self:A)->u8{return 0;}}",

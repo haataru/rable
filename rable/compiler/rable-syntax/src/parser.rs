@@ -90,7 +90,18 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
         } else if total || verified {
             return Err(p.err("function attribute must precede fn"));
         } else if !public && p.eat("impl") {
+            let (types, constants) = p.bounded_generics()?;
             let receiver = p.ident()?;
+            if types.len() + constants.len() > 4 {
+                return Err(p.err("impl supports at most four generic parameters"));
+            }
+            if types.iter().chain(&constants).any(|n| n == &receiver) {
+                return Err(p.err("impl binder must not shadow its receiver record"));
+            }
+            let target_args = p.type_arguments()?;
+            if target_args != methods::binder_arguments(&types, &constants) {
+                return Err(p.err("impl target must repeat all type and const binders in order"));
+            }
             p.need("{")?;
             if p.at("}") {
                 return Err(p.err("impl requires at least one method"));
@@ -100,7 +111,14 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                 let (total, verified) = p.attributes()?;
                 let public = p.eat("pub");
                 p.need("fn")?;
-                let function = p.func(start, total, verified)?;
+                let mut function = p.func(start, total, verified)?;
+                if function.is_generic() {
+                    return Err(p.err("method-local generic parameters are not supported"));
+                }
+                // The raw header has been validated. Represent each item as
+                // a function template bound by the impl, not by the caller.
+                function.generics.clone_from(&types);
+                function.const_generics.clone_from(&constants);
                 methods.push(ProjectMethod {
                     receiver: receiver.clone(),
                     function,
