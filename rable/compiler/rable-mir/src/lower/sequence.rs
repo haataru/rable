@@ -5,6 +5,8 @@ use super::*;
 use crate::owned_sequence as seq;
 use ast::{ExprKind as E, StmtKind as S, Type};
 
+mod owner_contract;
+
 fn need(ok: bool, span: Span, message: &str) -> R<()> {
     if ok {
         Ok(())
@@ -26,6 +28,18 @@ fn reserved(name: &str) -> bool {
             | "vec_at"
             | "vec_drop"
     )
+}
+
+fn module_reserved(name: &str) -> bool {
+    reserved(name)
+        || matches!(
+            name,
+            "proof_same_owner"
+                | "proof_fresh_owner"
+                | "proof_cap"
+                | "proof_prefix"
+                | "proof_append"
+        )
 }
 fn signature(program: &ast::Program) -> R<&ast::Function> {
     let span = program
@@ -49,12 +63,16 @@ fn signature(program: &ast::Program) -> R<&ast::Function> {
         f.span,
         "owned sequence requires #[verified] parameterless non-generic main, no totality, exactly effects [Alloc]",
     )?;
-    contract_shape(f)?;
-    reserved_declarations(program)?;
+    contract_shape(f, false)?;
+    reserved_declarations(program, reserved)?;
     Ok(f)
 }
 
-fn contract_shape(f: &ast::Function) -> R<()> {
+fn owner_type(t: &Type) -> bool {
+    matches!(t, Type::Named(name, _) if name == "Vec")
+}
+
+fn contract_shape(f: &ast::Function, owner: bool) -> R<()> {
     need(
         matches!(
             f.requires.as_slice(),
@@ -62,13 +80,17 @@ fn contract_shape(f: &ast::Function) -> R<()> {
                 kind: E::Bool(true),
                 ..
             }]
-        ) && f.ensures.len() == 1,
+        ) && f.ensures.len() == if owner { 2 } else { 1 },
         f.span,
-        "owned sequence requires no precondition (or literal true) and one explicit ensures",
+        if owner {
+            "owned sequence owner result requires no precondition (or literal true) and exactly two ensures: identity and complete state"
+        } else {
+            "owned sequence requires no precondition (or literal true) and one explicit ensures"
+        },
     )
 }
 
-fn reserved_declarations(program: &ast::Program) -> R<()> {
+fn reserved_declarations(program: &ast::Program, reserved: fn(&str) -> bool) -> R<()> {
     for item in &program.structs {
         need(
             !reserved(&item.name),
@@ -353,8 +375,8 @@ struct ScopedArm<'a> {
 #[derive(Clone, Debug)]
 struct CallSignature {
     callee: seq::FunctionId,
-    params: Vec<seq::ShapeId>,
-    result: Option<seq::ShapeId>,
+    params: Vec<seq::LocalKind>,
+    result: seq::FunctionResult,
 }
 
 struct SourceBuilder<'a> {
@@ -365,7 +387,7 @@ struct SourceBuilder<'a> {
     scopes: Vec<BTreeMap<String, LocalBinding>>,
     blocks: Vec<Draft>,
     at: Option<BlockId>,
-    result: Option<seq::ShapeId>,
+    result: seq::FunctionResult,
     work: usize,
     ops: usize,
 }
@@ -379,7 +401,7 @@ impl<'a> SourceBuilder<'a> {
             scopes: vec![BTreeMap::new()],
             blocks: vec![Draft::default()],
             at: Some(0),
-            result: None,
+            result: seq::FunctionResult::Unit,
             work: seq::MAX_WORK,
             ops: 0,
         }
@@ -529,7 +551,7 @@ impl<'a> SourceBuilder<'a> {
         &mut self,
         name: &str,
         args: &[ast::Expr],
-        dest: Option<(LocalId, seq::ShapeId)>,
+        dest: seq::CallDest,
         span: Span,
     ) -> R<()> {
         let sig = self
@@ -546,21 +568,50 @@ impl<'a> SourceBuilder<'a> {
             span,
             "helper argument count mismatch",
         )?;
+        let result = match dest {
+            seq::CallDest::Unit => seq::FunctionResult::Unit,
+            seq::CallDest::Copy(id) => {
+                let seq::LocalKind::Value(shape) = self.locals[id].kind else {
+                    return Err(error(span, "helper copy destination must be a copy local"));
+                };
+                seq::FunctionResult::Copy(shape)
+            }
+            seq::CallDest::Owner(id) => {
+                let seq::LocalKind::Owner(shape) = self.locals[id].kind else {
+                    return Err(error(
+                        span,
+                        "helper owner destination must be a fresh owner local",
+                    ));
+                };
+                seq::FunctionResult::Owner(shape)
+            }
+        };
         need(
-            dest.map(|(_, shape)| shape) == sig.result,
+            result == sig.result,
             span,
-            "helper result must match exact copy destination or unit",
+            "helper result must match exact copy destination, owner destination or unit",
         )?;
         let callee = sig.callee;
         let mut operands = Vec::with_capacity(args.len());
-        for (arg, shape) in args.iter().zip(&sig.params) {
-            operands.push(seq::CallArg::Copy(self.operand(arg, *shape)?));
+        for (arg, kind) in args.iter().zip(&sig.params) {
+            operands.push(match kind {
+                seq::LocalKind::Value(shape) => seq::CallArg::Copy(self.operand(arg, *shape)?),
+                seq::LocalKind::Owner(shape) => {
+                    let (owner, actual) = self.consume(arg)?;
+                    need(
+                        actual == *shape,
+                        arg.span,
+                        "taken owner must have exact Vec element type",
+                    )?;
+                    seq::CallArg::Take(owner)
+                }
+            });
         }
         self.emit(
             seq::Op::Call {
                 callee,
                 args: operands,
-                dest: seq::CallDest::from_copy(dest.map(|(local, _)| local)),
+                dest,
             },
             span,
         )
@@ -613,7 +664,7 @@ impl<'a> SourceBuilder<'a> {
                 }
                 _ => {
                     if self.calls.is_some() && !reserved(name) {
-                        return self.helper_call(name, args, Some((dest, shape)), e.span);
+                        return self.helper_call(name, args, seq::CallDest::Copy(dest), e.span);
                     }
                     return Err(error(
                         e.span,
@@ -650,9 +701,12 @@ impl<'a> SourceBuilder<'a> {
                 )?;
                 self.emit(seq::Op::Move { source, dest }, e.span)
             }
+            E::Call(name, args) if self.calls.is_some() && !reserved(name) => {
+                self.helper_call(name, args, seq::CallDest::Owner(dest), e.span)
+            }
             _ => Err(error(
                 e.span,
-                "owner requires exact vec_empty::<T>() or consuming move",
+                "owner requires exact vec_empty::<T>(), consuming move or direct owner helper result",
             )),
         }
     }
@@ -910,7 +964,7 @@ impl<'a> SourceBuilder<'a> {
                         let (id, _) = self.consume(owner)?;
                         self.emit(seq::Op::Drop { owner: id }, e.span)?;
                     } else if self.calls.is_some() && !reserved(name) {
-                        self.helper_call(name, args, None, e.span)?;
+                        self.helper_call(name, args, seq::CallDest::Unit, e.span)?;
                     } else {
                         return Err(error(
                             e.span,
@@ -927,9 +981,20 @@ impl<'a> SourceBuilder<'a> {
                     self.conditional_match(scrutinee, arms, stmt.span)?
                 }
                 S::Return(value) => {
-                    let result = match (self.result, value) {
-                        (None, None) => None,
-                        (Some(shape), Some(e)) => Some(self.operand(e, shape)?),
+                    let exit = match (self.result, value) {
+                        (seq::FunctionResult::Unit, None) => seq::Exit::Return(None),
+                        (seq::FunctionResult::Copy(shape), Some(e)) => {
+                            seq::Exit::Return(Some(self.operand(e, shape)?))
+                        }
+                        (seq::FunctionResult::Owner(shape), Some(e)) => {
+                            let (owner, actual) = self.consume(e)?;
+                            need(
+                                actual == shape,
+                                e.span,
+                                "returned owner must have exact Vec element type",
+                            )?;
+                            seq::Exit::ReturnOwner(owner)
+                        }
                         _ => {
                             return Err(error(
                                 stmt.span,
@@ -937,7 +1002,7 @@ impl<'a> SourceBuilder<'a> {
                             ));
                         }
                     };
-                    self.finish(seq::Exit::Return(result), stmt.span);
+                    self.finish(exit, stmt.span);
                 }
                 _ => {
                     return Err(error(
@@ -973,7 +1038,7 @@ fn lower_concrete_source(f: &ast::Function, nominals: &Nominals) -> R<SourceResu
         Some(copy_type(&f.ret, f.span, nominals)?)
     };
     if let Some(ty) = &result {
-        b.result = Some(b.intern(ty.clone(), f.span)?);
+        b.result = seq::FunctionResult::Copy(b.intern(ty.clone(), f.span)?);
     }
     let allowed = allowed_returns(f, result.as_ref(), nominals, &mut b.work)?;
     b.body(&f.body)?;
@@ -996,7 +1061,7 @@ fn lower_concrete_source(f: &ast::Function, nominals: &Nominals) -> R<SourceResu
         shapes: b.shapes,
         locals: b.locals,
         entry: 0,
-        result: b.result,
+        result: b.result.copy_result().expect("closed copy-only result"),
         blocks: b
             .blocks
             .into_iter()
@@ -1038,12 +1103,12 @@ fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
         span,
         "owned sequence module requires bounded function declarations and no enum declarations",
     )?;
-    reserved_declarations(program)?;
+    reserved_declarations(program, module_reserved)?;
     let mut names = BTreeSet::new();
     let mut entry = None;
     for (id, f) in program.functions.iter().enumerate() {
         need(
-            !reserved(&f.name) && names.insert(f.name.as_str()),
+            !module_reserved(&f.name) && names.insert(f.name.as_str()),
             f.span,
             "duplicate or reserved owned sequence function name",
         )?;
@@ -1066,15 +1131,15 @@ fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
             need(
                 !p.mutable && params.insert(p.name.as_str()),
                 p.span,
-                "owned sequence module parameters must be distinct immutable copy bindings",
+                "owned sequence module parameters must be distinct immutable copy or owner bindings",
             )?;
         }
-        contract_shape(f)?;
+        contract_shape(f, owner_type(&f.ret))?;
         if f.name == "main" {
             need(
-                f.params.is_empty() && f.effects == [ast::Effect::Alloc],
+                f.params.is_empty() && f.effects == [ast::Effect::Alloc] && !owner_type(&f.ret),
                 f.span,
-                "owned sequence module main must be parameterless with effects [Alloc]",
+                "owned sequence module main must be parameterless with copy/unit result and effects [Alloc]",
             )?;
             entry = Some(id);
         }
@@ -1097,12 +1162,15 @@ fn lower_module_concrete(
         let params = f
             .params
             .iter()
-            .map(|p| catalog.copy_shape(&p.ty, p.span))
+            .map(|p| catalog.local_kind(&p.ty, p.span))
             .collect::<R<Vec<_>>>()?;
         let result = if f.ret == Type::Unit {
-            None
+            seq::FunctionResult::Unit
         } else {
-            Some(catalog.copy_shape(&f.ret, f.span)?)
+            match catalog.local_kind(&f.ret, f.span)? {
+                seq::LocalKind::Value(shape) => seq::FunctionResult::Copy(shape),
+                seq::LocalKind::Owner(shape) => seq::FunctionResult::Owner(shape),
+            }
         };
         signatures.insert(
             f.name.as_str(),
@@ -1130,8 +1198,7 @@ fn lower_module_concrete(
         b.result = sig.result;
 
         let mut params = Vec::with_capacity(f.params.len());
-        for (p, &shape) in f.params.iter().zip(&sig.params) {
-            let kind = seq::LocalKind::Value(shape);
+        for (p, &kind) in f.params.iter().zip(&sig.params) {
             let id = b.slot(kind, false, p.span)?;
             params.push(id);
             b.scopes[0].insert(
@@ -1145,19 +1212,33 @@ fn lower_module_concrete(
             );
         }
         let returns = {
-            let param_types = f
+            let param_kinds = f
                 .params
                 .iter()
                 .zip(params.iter().zip(&sig.params))
-                .map(|(p, (&id, &shape))| (p.name.as_str(), (id, &b.shapes[shape])))
+                .map(|(p, (&id, &kind))| (p.name.as_str(), (id, kind)))
                 .collect::<BTreeMap<_, _>>();
-            return_relation(
-                f,
-                b.result.map(|id| &b.shapes[id]),
-                &param_types,
-                nominals,
-                &mut b.work,
-            )?
+            if let seq::FunctionResult::Owner(shape) = b.result {
+                owner_contract::parse(f, shape, &param_kinds, &b.shapes, nominals, &mut b.work)?
+            } else {
+                let param_types = param_kinds
+                    .iter()
+                    .filter_map(|(&name, &(id, kind))| match kind {
+                        seq::LocalKind::Value(shape) => Some((name, (id, &b.shapes[shape]))),
+                        seq::LocalKind::Owner(_) => None,
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                return_relation(
+                    f,
+                    b.result
+                        .copy_result()
+                        .expect("copy/unit result")
+                        .map(|id| &b.shapes[id]),
+                    &param_types,
+                    nominals,
+                    &mut b.work,
+                )?
+            }
         };
         b.body(&f.body)?;
         need(
@@ -1199,7 +1280,7 @@ fn lower_module_concrete(
                     exit: draft.exit.expect("terminated").0,
                 })
                 .collect(),
-            result: seq::FunctionResult::from_copy(b.result),
+            result: b.result,
             effects: f.effects.clone(),
             returns,
         });
@@ -1228,13 +1309,13 @@ fn lower_module_concrete(
     Ok(module)
 }
 
-/// Explicit source route for the closed copy-helper module. No source
+/// Explicit source route for the closed typed sequence module. No source
 /// request is routed here implicitly; the legacy single-frame lowerer
 /// remains distinct. This is structural admission, not a proof of any
 /// dynamic helper postcondition or execution authority.
 pub fn lower_module(program: &ast::Program) -> Result<seq::SequenceModule, Vec<Diagnostic>> {
     module_signature(program).map_err(|e| vec![e])?;
-    let concrete = mono::preprocess_sequence(program).map_err(|e| vec![e])?;
+    let concrete = mono::preprocess_sequence_module(program).map_err(|e| vec![e])?;
     let entry = module_signature(&concrete.program).map_err(|e| vec![e])?;
     let declarations = concrete
         .program

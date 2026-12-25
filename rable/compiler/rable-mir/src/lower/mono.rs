@@ -184,6 +184,7 @@ struct Mono<'a> {
     function_arguments: Vec<(Type, Span)>,
     remaining: usize,
     sequence_profile: bool,
+    sequence_owner_functions: bool,
     functions: BTreeMap<&'a str, &'a ast::Function>,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
     enums: BTreeMap<&'a str, &'a ast::EnumDecl>,
@@ -882,7 +883,11 @@ impl<'a> Mono<'a> {
         user_name(&p.name, p.span)?;
         Ok(ast::Param {
             name: p.name.clone(),
-            ty: self.ty(&p.ty, p.span, depth + 1)?,
+            ty: if self.sequence_owner_functions {
+                self.local_type(&p.ty, p.span, depth + 1)?
+            } else {
+                self.ty(&p.ty, p.span, depth + 1)?
+            },
             mutable: p.mutable,
             span: p.span,
         })
@@ -1512,7 +1517,11 @@ impl<'a> Mono<'a> {
                 Ok(p)
             })
             .collect::<R<_>>()?;
-        let ret = self.ty(&f.ret, f.span, 1)?;
+        let ret = if self.sequence_owner_functions {
+            self.local_type(&f.ret, f.span, 1)?
+        } else {
+            self.ty(&f.ret, f.span, 1)?
+        };
         self.in_spec = true;
         let requires = self.exprs(&f.requires, 1)?;
         self.in_ensures = true;
@@ -1747,16 +1756,26 @@ fn enum_template_valid(item: &ast::EnumDecl) -> R<()> {
 }
 
 pub(super) fn preprocess(program: &ast::Program) -> R<Concrete> {
-    preprocess_profile(program, false)
+    preprocess_profile(program, false, false)
 }
 
 /// The exact closed sequence signature is checked by the separate lowerer
 /// before selecting this preprocessing profile.
 pub(super) fn preprocess_sequence(program: &ast::Program) -> R<Concrete> {
-    preprocess_profile(program, true)
+    preprocess_profile(program, true, false)
 }
 
-fn preprocess_profile(program: &ast::Program, sequence_profile: bool) -> R<Concrete> {
+/// Only the explicit sequence module may specialize top-level owner
+/// parameter/result types. The pure and single-frame routes stay unchanged.
+pub(super) fn preprocess_sequence_module(program: &ast::Program) -> R<Concrete> {
+    preprocess_profile(program, true, true)
+}
+
+fn preprocess_profile(
+    program: &ast::Program,
+    sequence_profile: bool,
+    sequence_owner_functions: bool,
+) -> R<Concrete> {
     if program.structs.len().saturating_add(program.enums.len()) > MAX_NOMINALS {
         return Err(error(Span::default(), "nominal declaration limit exceeded"));
     }
@@ -1770,6 +1789,7 @@ fn preprocess_profile(program: &ast::Program, sequence_profile: bool) -> R<Concr
         function_arguments: vec![],
         remaining: MAX_NODES,
         sequence_profile,
+        sequence_owner_functions,
         functions: BTreeMap::new(),
         structs: BTreeMap::new(),
         enums: BTreeMap::new(),

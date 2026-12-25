@@ -145,17 +145,17 @@ fn unit_and_zero_width_copy_helper() {
 fn exact_signatures_effects_and_contracts() {
     rejects(
         &UNIT.replace("fn echo(v:", "fn echo(mut v:"),
-        "immutable copy bindings",
+        "immutable copy or owner bindings",
     );
     rejects(
         &UNIT.replace("fn echo(v:[u8;0])", "fn echo(v:Vec<u8>)"),
-        "unknown nominal type 'Vec'",
+        "expected complete owned sequence literal",
     );
     rejects(
         &UNIT
             .replace("-> [u8;0]", "-> Vec<u8>")
             .replace("->[u8;0]", "->Vec<u8>"),
-        "unknown nominal type 'Vec'",
+        "exactly two ensures",
     );
     rejects(
         &UNIT.replace("ensures{result==v}", "requires{false} ensures{result==v}"),
