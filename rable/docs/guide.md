@@ -19,6 +19,8 @@ This function is wrong: when `x = 1`, it returns `2`. The compiler must not prod
 
 ## Build and try it
 
+For the options and behavior of a single command, use `rable help build` (or `rable build --help`). Use `rable --help` for the full command list.
+
 Use x86-64 Linux, a Rust toolchain supporting edition 2024, GNU binutils (`as` and `ld`), and the Z3 shared library (`libz3.so.4` or `libz3.so`). The compiler needs Z3 for proof search; a generated static ELF does not. No LLVM installation is needed for Rable code generation.
 
 ```sh

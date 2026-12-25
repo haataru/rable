@@ -1,0 +1,66 @@
+use std::process::{Command, Output};
+
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rable"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn build_help_describes_the_output_without_opening_any_input() {
+    let dir = tempfile::tempdir().unwrap();
+    // A real file with this name makes the test sensitive to accidentally
+    // dispatching the compiler rather than returning help.
+    std::fs::write(dir.path().join("--help"), "@").unwrap();
+    let expected = "Usage: rable build FILE.rb [-o OUTPUT]\n\nWrite a verified Linux x86-64 ELF (default: FILE without .rb). Never overwrites an existing output.\n";
+    for args in [["build", "--help"], ["build", "-h"], ["help", "build"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rable"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.stdout, expected.as_bytes());
+        assert!(out.stderr.is_empty());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn all_commands_in_the_overview_offer_focused_help() {
+    let all = cli(&["--help"]);
+    assert_eq!(all.status.code(), Some(0));
+    let overview = String::from_utf8(all.stdout).unwrap();
+    let mut topics = Vec::new();
+    for line in overview.lines().filter_map(|s| s.strip_prefix("  rable ")) {
+        let (command, _) = line.split_once(' ').unwrap();
+        let topic = cli(&["help", command]);
+        assert_eq!(topic.status.code(), Some(0), "{command}");
+        assert!(topic.stderr.is_empty());
+        let body = String::from_utf8(topic.stdout).unwrap();
+        assert!(body.starts_with(&format!("Usage: rable {line}\n\n")));
+        topics.push(command);
+    }
+    for required in ["verify", "build", "run", "validate", "verify-sequence"] {
+        assert!(topics.contains(&required));
+    }
+}
+
+#[test]
+fn unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored() {
+    for args in [["help", "buidl"], ["buidl", "--help"]] {
+        let out = cli(&args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            b"Unknown command 'buidl'. Use 'rable --help' to list commands.\n"
+        );
+    }
+    for args in [["build", "--help", "input.rb"], ["help", "build", "extra"]] {
+        let out = cli(&args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+}

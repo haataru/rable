@@ -3,6 +3,7 @@
 mod bulk_stream_cli;
 mod byte_buffer_cli;
 mod file_buffer_cli;
+mod help;
 mod linear_file;
 mod mir_file;
 mod portable_commands;
@@ -23,58 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const HELP: &str = "\
-Usage: rable verify FILE.rb [--json] [--emit-vcs OUTPUT.json]
-       rable verify-resource FILE.rb [--json]
-       rable verify-sequence FILE.rb [--json]
-       rable verify-sequence-module FILE.rb [--json]
-       rable emit-mir FILE.rb -o OUTPUT.rmir
-       rable check-mir FILE.rb ARTIFACT.rmir [--json]
-       rable generate-portable FILE.rb -o OUTPUT.rprf
-       rable check-portable FILE.rb ARTIFACT.rprf [--json]
-       rable build-portable FILE.rb ARTIFACT.rprf -o OUTPUT
-       rable build FILE.rb [-o OUTPUT]
-       rable build-object FILE.rb --entry NAME -o OUTPUT.o
-       rable build-linear-object FILE.rb --entry NAME -o OUTPUT.o
-       rable build-scalar-object FILE.rb --entry NAME -o OUTPUT.o
-       rable build-linear-scalar-object FILE.rb --entry NAME -o OUTPUT.o
-       rable run FILE.rb
-       rable validate FILE.rb
-       rable prove FILE.rproof
-       rable prove-module FILE.rmodule
-       rable certify-linear FILE.rb [--emit-certificates OUTPUT.json]
-       rable build-linear FILE.rb [-o OUTPUT]
-       rable certify-query QUERY.smt2
-       rable check-linear-query QUERY.smt2 CERTIFICATE
-
-verify  Parse, typecheck and verify every function. Unknown proofs fail.
-verify-sequence  Check the closed initialized-value sequence profile; proof only.
-                 No executable admission; unknown or outside-profile proofs fail.
-verify-sequence-module  Proof only: replay every modeled reachable call from closed main.
-                        Uncalled functions receive static checks only.
-emit-mir  Emit canonical typed MIR after source lowering (not proof admission).
-check-mir  Compare exact artifact bytes and typed values with fresh source; not a proof check.
-generate-portable  Generate and independently replay complete supported linear proof evidence.
-check-portable  Independently replay actual source obligations and evidence; no solver.
-build-portable  Build from the independently replayed source admission; no solver fallback.
-build   Write a verified Linux x86-64 ELF (default: FILE without .rb).
-        Never overwrites an existing output.
-build-object  Emit verified freestanding x86-64 ELF relocatable object.
-build-linear-object  Emit object only after independent linear certification.
-build-scalar-object  Emit the checked external scalar transport ABI.
-build-linear-scalar-object  Same scalar ABI with independent linear source admission.
-        Object entry and output path must be explicit; no Linux startup wrapper.
-run     Compare MIR and native process exit values for main() on Linux x86-64.
-        On agreement, return the program's exit status (low eight bits).
-validate  Require the decoded ELF model, MIR and actual ELF to agree for this run.
-          Unsupported instructions are inconclusive, never a successful validation.
-prove   Check a closed explicit dependent proof term. No SMT fallback or proof search.
-prove-module  Check all declarations of a closed named proof module in order.
-certify-linear  Require independent certificates for all UNSAT queries of ordinary verification.
-build-linear  Build only with a certified linear admission, without fallback.
-certify-query  Emit a checked linear certificate to stdout (no external solver).
-check-linear-query  Independently check an exact query and supplied certificate.
-";
+use help::HELP;
 const MIR_FUEL: u64 = 1_000_000;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -150,16 +100,43 @@ struct Invocation {
     input: PathBuf,
 }
 
-fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocation>, String> {
+enum CommandLine {
+    Help(&'static str),
+    Execute(Invocation),
+}
+
+fn command_help(name: &std::ffi::OsStr) -> Result<CommandLine, String> {
+    help::for_command(name)
+        .map(CommandLine::Help)
+        .ok_or_else(|| {
+            format!(
+                "Unknown command '{}'. Use 'rable --help' to list commands.",
+                name.to_string_lossy()
+            )
+        })
+}
+
+fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, String> {
+    let mut args = args.peekable();
     let Some(cmd) = args.next() else {
         return Err(HELP.into());
     };
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
-        return if args.next().is_none() {
-            Ok(None)
-        } else {
-            Err(HELP.into())
+        return match (args.next(), args.next()) {
+            (None, None) => Ok(CommandLine::Help(HELP)),
+            (Some(topic), None) if cmd == "help" => command_help(&topic),
+            _ => Err(HELP.into()),
         };
+    }
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        args.next();
+        if args.next().is_some() {
+            return Err(HELP.into());
+        }
+        return command_help(&cmd);
     }
     if cmd == "verify-resource" || cmd == "verify-sequence" || cmd == "verify-sequence-module" {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
@@ -171,7 +148,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
         if args.next().is_some() {
             return Err(HELP.into());
         }
-        return Ok(Some(Invocation {
+        return Ok(CommandLine::Execute(Invocation {
             action: if cmd == "verify-sequence" {
                 Action::VerifySequence { json }
             } else if cmd == "verify-sequence-module" {
@@ -200,7 +177,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
             }
         }
         let input = input.ok_or(HELP)?;
-        return Ok(Some(Invocation {
+        return Ok(CommandLine::Execute(Invocation {
             action: Action::Verify { json, vcs },
             input,
         }));
@@ -356,7 +333,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocat
     if args.next().is_some() {
         return Err(HELP.into());
     }
-    Ok(Some(Invocation { action, input }))
+    Ok(CommandLine::Execute(Invocation { action, input }))
 }
 
 fn load_mir(path: &Path) -> Result<rable_mir::Program, report_json::FrontEndFailure> {
@@ -667,9 +644,9 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
 }
 fn main() -> ExitCode {
     let invocation = match parse_args(env::args_os().skip(1)) {
-        Ok(Some(i)) => i,
-        Ok(None) => {
-            print!("{HELP}");
+        Ok(CommandLine::Execute(i)) => i,
+        Ok(CommandLine::Help(text)) => {
+            print!("{text}");
             return ExitCode::SUCCESS;
         }
         Err(e) => {
