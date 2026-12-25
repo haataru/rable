@@ -56,7 +56,13 @@ fixture compares nested concrete record fields, zero-width fields,
 conditional Some payloads and copy helper projections against ordinary
 pure source observations. This separate typed extension does not imply
 general expression admission, mutation of a record field, or extraction
-from a None outcome.
+from a None outcome. The finite source layer now admits direct
+`local.field` reads as explicit immutable typed copy temporaries;
+`compiler/rable-semantics/tests/owned_sequence_projection_source_reference.rs`
+compares actual source-lowered observations for those reads in Some arms,
+copy-call arguments, return expressions and collection operands. Nested
+reads need separate initialized local bindings; arbitrary temporary,
+index, dereference and field-assignment forms are outside this extension.
 
 Sequence collection elements have independent finite shape and resource
 limits (up to 32 scalar leaves per element, cost at least one), including
