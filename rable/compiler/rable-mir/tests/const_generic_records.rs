@@ -358,21 +358,22 @@ fn nested_const_children_and_arrays_keep_exact_nominal_shape() {
     let p = low(source).unwrap();
     let t = &p.functions[0].locals[0].ty;
     let (_, fields) = record(t);
-    assert_eq!(
-        record(&fields[0].1).1[0].1,
-        Ty::Array(Box::new(Ty::I16), 2)
-    );
+    assert_eq!(record(&fields[0].1).1[0].1, Ty::Array(Box::new(Ty::I16), 2));
     assert_eq!(t.record_layout().unwrap().words, 4);
     let p = low(r#"
         const CAP:u64=2;
         struct Child<T,const N:u64>{data:[T;N],ready:bool}
         struct Outer<T,const N:u64>{child:Child<T,const N>,tag:u8}
         fn same(a:Outer<u8,const CAP>,b:Outer<u8,const 2>,c:Outer<u8,const 1>,z:Outer<u8,const 0>){}
-    "#).unwrap();
+    "#)
+    .unwrap();
     let f = &p.functions[0];
     assert_eq!(f.locals[0].ty, f.locals[1].ty);
     assert_ne!(f.locals[0].ty, f.locals[2].ty);
-    assert_eq!(record(&record(&f.locals[3].ty).1[0].1).1[0].1, Ty::Array(Box::new(Ty::U8),0));
+    assert_eq!(
+        record(&record(&f.locals[3].ty).1[0].1).1[0].1,
+        Ty::Array(Box::new(Ty::U8), 0)
+    );
     assert_eq!(decode_program(&encode_program(&p).unwrap()).unwrap(), p);
 }
 
@@ -393,47 +394,90 @@ fn nested_const_declaration_names_are_not_captured_by_callers() {
             return result_value.forwarded.data[0];
         }
     "#).unwrap();
-    let helper=p.functions.iter().find(|f| f.name.starts_with("__rable_mono_fn_")).unwrap();
+    let helper = p
+        .functions
+        .iter()
+        .find(|f| f.name.starts_with("__rable_mono_fn_"))
+        .unwrap();
     let (_, fields) = record(&helper.ret);
-    for ((_, ty), n) in fields.iter().zip([3,1,2]) {
-        assert_eq!(record(ty).1[0].1, Ty::Array(Box::new(Ty::U16),n));
+    for ((_, ty), n) in fields.iter().zip([3, 1, 2]) {
+        assert_eq!(record(ty).1[0].1, Ty::Array(Box::new(Ty::U16), n));
     }
-    let p=low(r#"
+    let p = low(r#"
         const N:u64=3;
         struct Child<const N:u64>{data:[u8;N],ready:bool}
         struct Outer<const N:u64>{child:Child<const N>,tag:u8}
         fn f(a:Outer<const 1>,b:Outer<const N>){}
-    "#).unwrap();
-    let f=&p.functions[0];
-    for (local,n) in f.locals.iter().zip([1,3]) {
-        assert_eq!(record(&record(&local.ty).1[0].1).1[0].1, Ty::Array(Box::new(Ty::U8),n));
+    "#)
+    .unwrap();
+    let f = &p.functions[0];
+    for (local, n) in f.locals.iter().zip([1, 3]) {
+        assert_eq!(
+            record(&record(&local.ty).1[0].1).1[0].1,
+            Ty::Array(Box::new(Ty::U8), n)
+        );
     }
 }
 
 #[test]
 fn nested_const_template_invalid_arguments_and_cycles_are_rejected_even_unused() {
     for (source, needle) in [
-        ("struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<N>}","explicit 'const'"),
-        ("struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<const Missing>}","unknown array capacity"),
-        ("const BAD:i64=1; struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<const BAD>}","exact u64"),
-        ("struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<const 33>}","capacity exceeds 32"),
-        ("struct Inner<T,const N:u64>{x:[T;N],ready:bool} struct Outer<T,const N:u64>{child:Inner<const N,T>}","scalar type arguments"),
-        ("struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner}","argument count"),
-        ("struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<T>{child:Inner<const 1>}","generic record field"),
-        ("struct A<const N:u64>{child:B<const N>} struct B<const N:u64>{child:A<const N>}","recursive nested const-generic"),
-        ("struct A<const N:u64>{children:[A<const 0>;0],ready:bool}","recursive nested const-generic"),
-        ("struct A<const N:u64>{child:A<const 1>} fn f(a:A<const 2>){}","recursive nested const-generic"),
-        ("struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:[Inner<const 4>;N],tag:u8} fn f(a:Outer<const 8>){}","32"),
+        (
+            "struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<N>}",
+            "explicit 'const'",
+        ),
+        (
+            "struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<const Missing>}",
+            "unknown array capacity",
+        ),
+        (
+            "const BAD:i64=1; struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<const BAD>}",
+            "exact u64",
+        ),
+        (
+            "struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner<const 33>}",
+            "capacity exceeds 32",
+        ),
+        (
+            "struct Inner<T,const N:u64>{x:[T;N],ready:bool} struct Outer<T,const N:u64>{child:Inner<const N,T>}",
+            "scalar type arguments",
+        ),
+        (
+            "struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:Inner}",
+            "argument count",
+        ),
+        (
+            "struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<T>{child:Inner<const 1>}",
+            "generic record field",
+        ),
+        (
+            "struct A<const N:u64>{child:B<const N>} struct B<const N:u64>{child:A<const N>}",
+            "recursive nested const-generic",
+        ),
+        (
+            "struct A<const N:u64>{children:[A<const 0>;0],ready:bool}",
+            "recursive nested const-generic",
+        ),
+        (
+            "struct A<const N:u64>{child:A<const 1>} fn f(a:A<const 2>){}",
+            "recursive nested const-generic",
+        ),
+        (
+            "struct Inner<const N:u64>{x:[u8;N],ready:bool} struct Outer<const N:u64>{child:[Inner<const 4>;N],tag:u8} fn f(a:Outer<const 8>){}",
+            "32",
+        ),
     ] {
-        fail(source,needle);
+        fail(source, needle);
     }
 }
 
 #[test]
 fn nested_const_module_aliases_forward_exact_binders() {
     let root = ModuleUnit {
-        path: vec![], offset: 0,
-        file: rable_syntax::parse_module(r#"
+        path: vec![],
+        offset: 0,
+        file: rable_syntax::parse_module(
+            r#"
           mod types;
           use crate::types::Outer as Alias;
           use crate::types::Inner;
@@ -444,20 +488,26 @@ fn nested_const_module_aliases_forward_exact_binders() {
             };
             return value.child.data[1];
           }
-        "#).unwrap(),
+        "#,
+        )
+        .unwrap(),
     };
     let child = ModuleUnit {
-        path: vec!["types".into()], offset: 1000,
-        file: rable_syntax::parse_module(r#"
+        path: vec!["types".into()],
+        offset: 1000,
+        file: rable_syntax::parse_module(
+            r#"
           pub const CAP:u64=2;
           pub struct Inner<T,const M:u64>{data:[T;M],live:bool}
           pub struct Outer<T,const N:u64>{child:Inner<T,const N>,tag:u8}
-        "#).unwrap(),
+        "#,
+        )
+        .unwrap(),
     };
     let units = vec![root, child];
     let p = lower(&resolve_modules(&units).unwrap()).unwrap();
     assert_eq!(p.functions[0].ret, Ty::U16);
-    assert_eq!(decode_program(&encode_program(&p).unwrap()).unwrap(),p);
+    assert_eq!(decode_program(&encode_program(&p).unwrap()).unwrap(), p);
 }
 
 #[test]
@@ -485,8 +535,18 @@ fn same_specialization_in_closed_sequence_source() {
           } else {vec_drop(v);return 0;}
         }
     "#;
-    let (p,allowed)=seq::lower_source(&rable_syntax::parse(source).unwrap()).unwrap();
-    assert_eq!(allowed, [Some(seq::Value::U64(2)),Some(seq::Value::U64(0))]);
-    assert_eq!(p.blocks.iter().flat_map(|b| &b.ops).filter(|op| matches!(op,seq::Op::Project{..})).count(), 2);
+    let (p, allowed) = seq::lower_source(&rable_syntax::parse(source).unwrap()).unwrap();
+    assert_eq!(
+        allowed,
+        [Some(seq::Value::U64(2)), Some(seq::Value::U64(0))]
+    );
+    assert_eq!(
+        p.blocks
+            .iter()
+            .flat_map(|b| &b.ops)
+            .filter(|op| matches!(op, seq::Op::Project { .. }))
+            .count(),
+        2
+    );
     assert_eq!(seq::check(&p).unwrap().peak_owners, 1);
 }

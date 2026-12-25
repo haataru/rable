@@ -305,7 +305,10 @@ impl<'a> Mono<'a> {
         let types = child.generics.len();
         let consts = child.const_generics.len();
         if args.len() != types + consts {
-            return Err(error(span, "record child requires exact type and const argument count"));
+            return Err(error(
+                span,
+                "record child requires exact type and const argument count",
+            ));
         }
         let mut type_args = Vec::with_capacity(types);
         for arg in &args[..types] {
@@ -322,15 +325,20 @@ impl<'a> Mono<'a> {
             };
             type_args.push(concrete);
         }
-        let const_args = args[types..].iter().map(|arg| {
-            self.visit(depth + 1, span)?;
-            resolve_const_argument(arg, span, |name| {
-                // These names belong to the enclosing record declaration,
-                // never the caller's generic function substitutions.
-                capacities.get(name).copied()
-                    .map_or_else(|| array_capacity(&self.constants, name, span), Ok)
+        let const_args = args[types..]
+            .iter()
+            .map(|arg| {
+                self.visit(depth + 1, span)?;
+                resolve_const_argument(arg, span, |name| {
+                    // These names belong to the enclosing record declaration,
+                    // never the caller's generic function substitutions.
+                    capacities
+                        .get(name)
+                        .copied()
+                        .map_or_else(|| array_capacity(&self.constants, name, span), Ok)
+                })
             })
-        }).collect::<R<Vec<_>>>()?;
+            .collect::<R<Vec<_>>>()?;
         let result = if types == 0 && consts == 0 {
             name.clone()
         } else {
@@ -362,7 +370,13 @@ impl<'a> Mono<'a> {
                     array_capacity(&self.constants, name, span)?
                 };
                 Ok(Type::Array(
-                    Box::new(self.record_template_leaf(elem, mapping, capacities, span, depth + 1)?),
+                    Box::new(self.record_template_leaf(
+                        elem,
+                        mapping,
+                        capacities,
+                        span,
+                        depth + 1,
+                    )?),
                     bounded_capacity(n, span)?,
                 ))
             }
@@ -1588,10 +1602,14 @@ fn resolve_const_argument(
 ) -> R<usize> {
     match argument {
         Type::ConstArg(ast::ConstArgument::Literal(n)) => usize::try_from(*n)
-            .ok().filter(|n| *n <= MAX_RECORD_ARRAY_ELEMENTS)
+            .ok()
+            .filter(|n| *n <= MAX_RECORD_ARRAY_ELEMENTS)
             .ok_or_else(|| error(span, "const generic capacity exceeds 32")),
         Type::ConstArg(ast::ConstArgument::Name(name)) => bounded_capacity(name_value(name)?, span),
-        _ => Err(error(span, "const generic argument requires explicit 'const' marker")),
+        _ => Err(error(
+            span,
+            "const generic argument requires explicit 'const' marker",
+        )),
     }
 }
 
@@ -1624,7 +1642,10 @@ fn owned_template_leaf(
         let types = child.generics.len();
         let consts = child.const_generics.len();
         if args.len() != types + consts {
-            return Err(error(span, "record child requires exact type and const argument count"));
+            return Err(error(
+                span,
+                "record child requires exact type and const argument count",
+            ));
         }
         for arg in &args[..types] {
             if !scalar_template_field(arg, parameters, span)? {
@@ -1712,16 +1733,37 @@ fn template_valid(
             match &field.ty {
                 Type::Array(elem, n) => {
                     bounded_capacity(*n, field.span)?;
-                    owned_template_leaf(elem, &parameters, &capacities, structs, constants, field.span)?;
+                    owned_template_leaf(
+                        elem,
+                        &parameters,
+                        &capacities,
+                        structs,
+                        constants,
+                        field.span,
+                    )?;
                 }
                 Type::ArrayConst(elem, name) => {
                     user_name(name, field.span)?;
                     if !capacities.contains(name.as_str()) {
                         bounded_capacity(array_capacity(constants, name, field.span)?, field.span)?;
                     }
-                    owned_template_leaf(elem, &parameters, &capacities, structs, constants, field.span)?;
+                    owned_template_leaf(
+                        elem,
+                        &parameters,
+                        &capacities,
+                        structs,
+                        constants,
+                        field.span,
+                    )?;
                 }
-                _ => owned_template_leaf(&field.ty, &parameters, &capacities, structs, constants, field.span)?,
+                _ => owned_template_leaf(
+                    &field.ty,
+                    &parameters,
+                    &capacities,
+                    structs,
+                    constants,
+                    field.span,
+                )?,
             }
         }
     }
@@ -1734,10 +1776,16 @@ fn template_valid(
 /// make a recursive declaration admissible. Ordinary concrete record
 /// dependencies still pass the independent record-layout checker.
 fn check_const_record_dag(templates: &BTreeMap<&str, &ast::StructDecl>) -> R<()> {
-    let nodes: Vec<_> = templates.values().copied()
-        .filter(|item| !item.const_generics.is_empty()).collect();
-    let ids: BTreeMap<_, _> = nodes.iter().enumerate()
-        .map(|(id, item)| (item.name.as_str(), id)).collect();
+    let nodes: Vec<_> = templates
+        .values()
+        .copied()
+        .filter(|item| !item.const_generics.is_empty())
+        .collect();
+    let ids: BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(id, item)| (item.name.as_str(), id))
+        .collect();
     let mut edges = vec![vec![]; nodes.len()];
     let mut indegree = vec![0usize; nodes.len()];
     for (id, item) in nodes.iter().enumerate() {
@@ -1765,7 +1813,10 @@ fn check_const_record_dag(templates: &BTreeMap<&str, &ast::StructDecl>) -> R<()>
         }
     }
     if let Some(id) = indegree.iter().position(|&n| n != 0) {
-        return Err(error(nodes[id].span, "recursive nested const-generic record layout"));
+        return Err(error(
+            nodes[id].span,
+            "recursive nested const-generic record layout",
+        ));
     }
     Ok(())
 }
