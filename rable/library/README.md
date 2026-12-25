@@ -424,3 +424,22 @@ a record represents an actual observed sample history.
 [`summary_example.rb`](summary_example.rb) combines two batches. Run
 `bash tests/integration/check-summary.sh` from `rable/` to verify its contracts,
 compare MIR and decoded x86 execution, and check full-width native results.
+
+## Active-time report
+
+[`active_ticks::account`](active_ticks.rb) composes cyclic counter distances
+with half-open interval partitioning. Given a pair of readings and one known
+activity window measured in offsets from the first reading, it returns exact
+elapsed, active and idle tick counts. The window is clipped to the observed
+period. Its offsets must be ordered; a reset or a missed complete counter
+revolution cannot be detected from two readings.
+
+[`active_time_report.rb`](active_time_report.rb) combines four fixed simulated
+worker observations with streaming summaries. The trace includes counter
+rollover, a partially observed window, equal readings, and an empty window.
+It reports 30 elapsed ticks, 13 active, 17 idle, four samples, and per-period
+active range 0–10. The executable returns a packed scalar report; this is a
+closed deterministic example, not a live clock or data collection service.
+Run `bash tests/integration/check-active-time.sh` from `rable/` to verify the
+application, compare native execution and modeled return, and check independent
+oracle results for the reusable account function across small and wide counters.
