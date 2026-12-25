@@ -1,0 +1,65 @@
+// Proposed proof-only fresh replacement and two-owner transfer.
+#[verified]
+fn replace_fresh(input:Vec<i16>, item:i16) -> Vec<i16> effects [Alloc]
+ensures { proof_fresh_owner(result) }
+ensures {
+    (proof_cap(result)==0 && proof_prefix(result)==[]) ||
+    (proof_cap(result)==1 && proof_prefix(result)==[item])
+}
+{
+    // Retire the captured old owner, even on a later reserve denial.
+    vec_drop(input);
+    let mut replacement:Vec<i16> = vec_empty::<i16>();
+    let ready:bool = vec_try_reserve(&mut replacement,1);
+    if ready { let added:bool = vec_try_push(&mut replacement,item); } else {}
+    return replacement;
+}
+
+#[verified]
+fn retain_right(left:Vec<i16>, right:Vec<i16>) -> Vec<i16> effects [Alloc]
+ensures { proof_same_owner(result,old(right)) }
+ensures {
+    proof_cap(result)==proof_cap(old(right)) &&
+    proof_prefix(result)==proof_prefix(old(right))
+}
+{
+    // Consume the other owner explicitly; return exactly the right
+    // argument's original identity and complete initialized sequence.
+    vec_drop(left);
+    return right;
+}
+
+#[verified]
+fn retire_empty(peer:Vec<[u8;0]>) effects [Alloc]
+ensures { true }
+{
+    vec_drop(peer);
+    return;
+}
+
+#[verified]
+fn main() -> i16 effects [Alloc]
+ensures { result == -1 || result == 32767 }
+{
+    let marker:Vec<[u8;0]> = vec_empty::<[u8;0]>();
+    let mut older:Vec<i16> = vec_empty::<i16>();
+    let ready:bool = vec_try_reserve(&mut older,1);
+    if ready {
+        let added:bool = vec_try_push(&mut older,-32768);
+        if added {} else {
+            vec_drop(older);
+            vec_drop(marker);
+            return 0;
+        }
+    } else {}
+
+    let fresh:Vec<i16> = replace_fresh(older,32767);
+    let left:Vec<i16> = vec_empty::<i16>();
+    let mut chosen:Vec<i16> = retain_right(left,fresh);
+    // Separate zero-capacity identity, passed by value to a unit helper.
+    retire_empty(marker);
+    match vec_try_pop(&mut chosen) {
+        Option::<i16>::Some(previous) => { vec_drop(chosen); return previous; },
+        Option::<i16>::None => { vec_drop(chosen); return -1; },
+    }
+}

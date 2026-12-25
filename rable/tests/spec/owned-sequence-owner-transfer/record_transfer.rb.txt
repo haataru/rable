@@ -1,0 +1,84 @@
+// Proposed proof-only typed owner transfer; no physical allocation.
+struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
+
+#[verified]
+fn fresh_sample(item:Sample<i16,const 2>) -> Vec<Sample<i16,const 2>> effects [Alloc]
+ensures { proof_fresh_owner(result) }
+ensures {
+    (proof_cap(result)==0 && proof_prefix(result)==[]) ||
+    (proof_cap(result)==2 && proof_prefix(result)==[item])
+}
+{
+    let mut buffer:Vec<Sample<i16,const 2>> = vec_empty::<Sample<i16,const 2>>();
+    let ready:bool = vec_try_reserve(&mut buffer,2);
+    if ready { let added:bool = vec_try_push(&mut buffer,item); } else {}
+    return buffer;
+}
+
+#[verified]
+fn append(input:Vec<Sample<i16,const 2>>, item:Sample<i16,const 2>) -> Vec<Sample<i16,const 2>> effects [Alloc]
+ensures { proof_same_owner(result,old(input)) }
+ensures {
+    (proof_cap(result)==proof_cap(old(input)) &&
+        proof_prefix(result)==proof_prefix(old(input))) ||
+    (proof_cap(result)==proof_cap(old(input)) &&
+        proof_prefix(result)==proof_append(proof_prefix(old(input)),item))
+}
+{
+    // Move the immutable take formal into a mutable owning local.
+    let mut buffer:Vec<Sample<i16,const 2>> = input;
+    let added:bool = vec_try_push(&mut buffer,item);
+    return buffer;
+}
+
+#[verified]
+fn relay(input:Vec<Sample<i16,const 2>>, item:Sample<i16,const 2>) -> Vec<Sample<i16,const 2>> effects [Alloc]
+ensures { proof_same_owner(result,old(input)) }
+ensures {
+    (proof_cap(result)==proof_cap(old(input)) &&
+        proof_prefix(result)==proof_prefix(old(input))) ||
+    (proof_cap(result)==proof_cap(old(input)) &&
+        proof_prefix(result)==proof_append(proof_prefix(old(input)),item))
+}
+{
+    // The returned identity belongs to the captured input, not a local
+    // slot number or a new, equal-valued owner.
+    let returned:Vec<Sample<i16,const 2>> = append(input,item);
+    return returned;
+}
+
+#[verified]
+fn main() -> Sample<i16,const 2> effects [Alloc]
+ensures {
+    result == new Sample<i16,const 2>{tick:9,reading:32767,tags:[255,0]} ||
+    result == new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]}
+}
+{
+    let mut peer:Vec<u16> = vec_empty::<u16>();
+    let peer_ready:bool = vec_try_reserve(&mut peer,1);
+    if peer_ready {
+        let added:bool = vec_try_push(&mut peer,65535);
+        if added {} else {
+            vec_drop(peer);
+            return new Sample<i16,const 2>{tick:99,reading:1,tags:[99,99]};
+        }
+    } else {}
+    let first:Sample<i16,const 2> = new Sample<i16,const 2>{tick:7,reading:-32768,tags:[1,255]};
+    let second:Sample<i16,const 2> = new Sample<i16,const 2>{tick:9,reading:32767,tags:[255,0]};
+    let seed:Vec<Sample<i16,const 2>> = fresh_sample(first);
+    let mut filled:Vec<Sample<i16,const 2>> = relay(seed,second);
+    // Peer identity and full initialized state survive both nested calls.
+    let peer_count:u64 = vec_len(&peer);
+    match vec_try_pop(&mut filled) {
+        Option::<Sample<i16,const 2>>::Some(previous) => {
+            vec_drop(filled);
+            vec_drop(peer);
+            return previous;
+        },
+        Option::<Sample<i16,const 2>>::None => {
+            vec_drop(filled);
+            vec_drop(peer);
+            return new Sample<i16,const 2>{tick:0,reading:0,tags:[0,0]};
+        },
+    }
+}
