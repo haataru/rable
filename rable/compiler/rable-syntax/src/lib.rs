@@ -284,6 +284,9 @@ pub struct ConstDecl {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     pub functions: Vec<Function>,
+    /// Canonical generic function templates restricted to scalar type
+    /// arguments by ordinary method elaboration. Not a proof certificate.
+    pub scalar_only_generic_functions: std::collections::BTreeSet<String>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub constants: Vec<ConstDecl>,

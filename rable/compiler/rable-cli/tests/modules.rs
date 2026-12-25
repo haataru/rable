@@ -561,3 +561,68 @@ fn unsupported_generic_method_argument_does_not_emit_an_executable() {
     assert!(!build.status.success());
     assert!(!out.exists());
 }
+
+#[test]
+fn parametric_method_calls_enforce_concrete_receiver_and_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("not-admitted");
+    let base = "struct Phantom<T>{n:u8} impl<T> Phantom<T>{#[total] fn value(self:Phantom<T>)->u8{return self.n;}} #[total] fn forward<U>(x:Phantom<U>)->u8{return x.value();}";
+    let path = write(
+        dir.path(),
+        "main.rb",
+        &format!(
+            "{base} fn main()->u8{{let x:Phantom<[u8;2]>=new Phantom<[u8;2]>{{n:42}};return forward::<[u8;2]>(x);}}"
+        ),
+    );
+    expect_error(
+        &path,
+        "generic method specialization requires scalar type arguments",
+    );
+    let denied = rable()
+        .arg("build")
+        .arg(&path)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success() && !out.exists());
+
+    let source = "struct Buf<T>{n:T} impl<U> Buf<U>{#[total] fn next(self:Buf<U>)->U requires{self.n<=255} ensures{result>old(self).n}{return self.n+1;}} #[total] fn advance<V>(b:Buf<V>)->V requires{b.n<=255} ensures{result>old(b).n}{return b.next();}";
+    let client = |t: &str, n: u64| {
+        format!(
+            "{source} fn main()->{t}{{let b:Buf<{t}>=new Buf<{t}>{{n:{n}}};return advance::<{t}>(b);}}"
+        )
+    };
+    fs::write(&path, client("u16", 255)).unwrap();
+    let result = verify(&path);
+    assert!(result.status.success(), "{}", text(&result));
+    for (program, reason) in [
+        (client("u8", 255), "Overflow check #0"),
+        (client("u16", 256), "requires[1]"),
+        (
+            client("u16", 255).replace("result>old(self).n", "result==old(self).n"),
+            "ensures[1] at bb0",
+        ),
+    ] {
+        fs::write(&path, program).unwrap();
+        let result = verify(&path);
+        let report = text(&result);
+        assert_eq!(result.status.code(), Some(1), "{report}");
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("{reason}\",\"status\":\"refuted\"")),
+            "{report}"
+        );
+        let denied = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+}

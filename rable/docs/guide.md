@@ -461,17 +461,23 @@ and specialized source profiles retain the closed file-local method rules.
 An impl on a generic record repeats its binders in order, for example
 `impl<T,const N:u64> Buffer<T,const N>`. A method starts with
 `self:Buffer<T,const N>`; the first argument is copied exactly as for
-an ordinary function. A nongeneric caller can write `b.at(i)` when
-`b` explicitly has type `Buffer<u16,const 4>`. The compiler specializes
-the method as an ordinary generic function with those receiver arguments;
+an ordinary function. A caller can write `b.at(i)` when `b` explicitly
+has type `Buffer<u16,const 4>` or, in a generic function, a type such as
+`Buffer<Element,const Length>` forwarding its own binders. Generic methods
+may call another method on an explicitly typed receiver in their body.
+An unknown type parameter alone cannot select a method: the receiver must
+name the declared record template. The compiler specializes the method as
+an ordinary generic function with those receiver arguments;
 it verifies the instantiated body and the preconditions of each call.
 An unused generic declaration is not a proof for all possible instances.
-Only fixed-width integer, bool and bounded const arguments are admitted.
+Only fixed-width integer, bool and bounded const receiver arguments are
+admitted, including after substitution in a generic caller. The ordinary
+non-method generic function argument domain is unchanged.
 See the [generic method example](../examples/modules/generic_methods/main.rb).
 
 Scalar extensions, untyped or temporary receivers, method-local generics,
-method calls inside generic functions or contracts, reference receivers and
-trait lookup are not supported. See the [local example with contracts](../examples/records/methods.rb)
+method calls inside contracts, reference receivers and trait lookup are not
+supported. See the [local example with contracts](../examples/records/methods.rb)
 and the [multi-module native example](../examples/modules/value_methods/main.rb).
 
 ### Explicit const-generic record capacities

@@ -3,8 +3,9 @@
 Status: the first scalar/const receiver profile is implemented for ordinary
 project compilation. See [copy-value record methods](guide.md#copy-value-record-methods).
 It elaborates to an existing explicitly specialized function, not a new
-verification or calling convention. More general call sites and argument
-domains described as future work below are not supported.
+verification or calling convention. Symbolic forwarding from generic callers
+and method bodies is implemented through ordinary specialization. Aggregate receiver arguments and other
+more general domains remain unsupported.
 
 ## Surface profile
 
@@ -116,10 +117,11 @@ methods of the same name, even in differently spelled impl blocks.
    with the inherited binders. The symbol remains absent from ordinary
    source/import namespaces. No method-specific instantiation cache or
    instance-name algorithm is introduced.
-4. Select a method from an explicitly typed local/parameter in a
-   nongeneric caller. Its canonical receiver annotation must reference
+4. Select a method from an explicitly typed local/parameter in a pure
+   ordinary caller (including a generic function). Its canonical receiver annotation must reference
    that template and contain the complete explicit type/const arguments.
-   Validate the first admitted closed shape, then emit the existing
+   Validate the scalar/const shape, allowing bare caller type binders in
+   type argument positions, then emit the existing
    `GenericCall { name: synthetic_template, type_args: receiver_args,
    args: [receiver, ...] }`. Preserve source spans and the receiver-first
    evaluation order. The receiver arguments are copied as canonical AST
@@ -135,14 +137,18 @@ methods of the same name, even in differently spelled impl blocks.
    the same existing receiver and method instance; different capacities
    or type identities remain distinct even if unused by layout. An import
    alias cannot create another specialization for the same nominal type.
-6. Keep the first method-call-site profile nongeneric. Generic method
-   bodies may use the existing explicit generic free-function calls and
-   forward their inherited binders, just as ordinary generic functions
-   do. Direct method-to-method syntax inside a generic body or generic
-   caller is a later increment: enable only once lexical resolution of
-   symbolic receiver arguments and substitution through the ordinary
-   `GenericCall` path are covered. Do not introduce late dynamic lookup
-   or bypass the existing recursive-call rejection.
+6. A generic method call is resolved lexically before specialization. Its
+   receiver must name a declared record, never solely a type parameter.
+   Bare caller type and const binders forward through `GenericCall` as
+   canonical arguments. An exact set of synthesized generic method template
+   identities accompanies the ordinary source program to preprocessing.
+   Since ordinary generic function arguments also admit bounded owned
+   aggregates, the monomorphizer checks every method type argument
+   *after* substitution to retain the scalar-only receiver domain (even
+   for phantom arguments), before reserving an instance. The caller's
+   placeholder traversal is only structural; real concrete bodies receive
+   the same ordinary typed checks and obligations as free-function calls.
+   No late dynamic lookup or recursive-call exception is introduced.
 
 Implement through ordinary raw project inputs and the shared method
 elaborator. Keep specialized source frontends on their existing admitted

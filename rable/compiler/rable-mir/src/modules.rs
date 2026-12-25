@@ -250,6 +250,7 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
                         structs: parts.structs,
                         enums: parts.enums,
                         constants: parts.constants,
+                        scalar_only_generic_functions: BTreeSet::new(),
                     },
                     modules: parts.modules,
                     imports: parts.imports,

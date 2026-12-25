@@ -82,18 +82,24 @@ fn scalar(ty: &Type) -> bool {
 
 type RecordShapes = BTreeMap<String, (usize, usize)>;
 
-fn closed_arguments(args: &[Type], (types, consts): (usize, usize)) -> bool {
+fn scalar_or_binder(ty: &Type, binders: &[String]) -> bool {
+    scalar(ty) || matches!(ty, Type::Named(name, args) if args.is_empty() && binders.contains(name))
+}
+
+fn scalar_arguments(args: &[Type], (types, consts): (usize, usize), binders: &[String]) -> bool {
     args.len() == types + consts
-        && args[..types].iter().all(scalar)
+        && args[..types]
+            .iter()
+            .all(|arg| scalar_or_binder(arg, binders))
         && args[types..].iter().all(|t| matches!(t, Type::ConstArg(_)))
 }
 
-fn copy_value_type(ty: &Type, records: &RecordShapes) -> bool {
+fn copy_value_type(ty: &Type, records: &RecordShapes, binders: &[String]) -> bool {
     match ty {
-        Type::Named(name, args) => records
+        Type::Named(name, args) if !binders.contains(name) => records
             .get(name)
-            .is_some_and(|shape| closed_arguments(args, *shape)),
-        _ => scalar(ty),
+            .is_some_and(|shape| scalar_arguments(args, *shape, binders)),
+        _ => scalar_or_binder(ty, binders),
     }
 }
 
@@ -272,6 +278,9 @@ fn elaborate_methods(
                 "source identifier collides with generated method symbol",
             ));
         }
+        if function.is_generic() {
+            program.scalar_only_generic_functions.insert(symbol.clone());
+        }
         function.name = symbol;
         program.functions.push(function);
     }
@@ -280,6 +289,7 @@ fn elaborate_methods(
         scopes: Vec::new(),
         enabled: false,
         origin: &[],
+        type_binders: &[],
     };
     for constant in &mut program.constants {
         pass.expr(&mut constant.value, false)?;
@@ -288,10 +298,13 @@ fn elaborate_methods(
         pass.origin = origins
             .get(&f.name)
             .ok_or_else(|| error(f.span, "missing method resolution origin"))?;
-        pass.enabled = !f.is_generic()
+        pass.type_binders = &f.generics;
+        pass.enabled = (project || !f.is_generic())
             && f.effects.is_empty()
-            && f.params.iter().all(|p| copy_value_type(&p.ty, &records))
-            && (f.ret == Type::Unit || copy_value_type(&f.ret, &records));
+            && f.params
+                .iter()
+                .all(|p| copy_value_type(&p.ty, &records, pass.type_binders))
+            && (f.ret == Type::Unit || copy_value_type(&f.ret, &records, pass.type_binders));
         pass.scopes.clear();
         pass.scopes.push(
             f.params
@@ -322,6 +335,7 @@ struct Elaborator<'a> {
     scopes: Vec<BTreeMap<String, Option<Type>>>,
     enabled: bool,
     origin: &'a [String],
+    type_binders: &'a [String],
 }
 
 impl Elaborator<'_> {
@@ -437,7 +451,7 @@ impl Elaborator<'_> {
                 if !self.enabled {
                     return Err(error(
                         *name_span,
-                        "method calls require an ordinary nongeneric copy-value function",
+                        "method calls require an ordinary effect-free copy-value function",
                     ));
                 }
                 let Var(local) = &receiver.kind else {
@@ -452,6 +466,12 @@ impl Elaborator<'_> {
                         "method receiver must have an explicit record type",
                     ));
                 };
+                if self.type_binders.contains(record) {
+                    return Err(error(
+                        receiver.span,
+                        "method receiver must name a declared record, not a type parameter",
+                    ));
+                }
                 let Some(entry) = self.catalog.get(&(record.clone(), name.clone())) else {
                     return Err(error(
                         *name_span,
@@ -464,7 +484,7 @@ impl Elaborator<'_> {
                         format!("method '{record}.{name}' is private"),
                     ));
                 }
-                if !closed_arguments(type_args, entry.shape) {
+                if !scalar_arguments(type_args, entry.shape, self.type_binders) {
                     return Err(error(
                         receiver.span,
                         "method receiver requires explicit scalar and const arguments matching its template",

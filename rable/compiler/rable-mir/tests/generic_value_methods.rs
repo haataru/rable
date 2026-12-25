@@ -132,8 +132,8 @@ fn invalid_impl_headers_and_unused_declarations_are_not_lost() {
         "duplicate method",
     );
     rejects(
-        &format!("{BOX} fn f<T>(x:Box<T>)->T{{return x.get();}}"),
-        "nongeneric copy-value function",
+        &format!("{BOX} fn f<T>(x:T)->T{{return x.get();}}"),
+        "not a type parameter",
     );
     rejects(
         &format!("{BOX} fn f(x:Box<u16>)->u16 ensures{{result==x.get()}}{{return 0;}}"),
@@ -166,4 +166,166 @@ fn invalid_impl_headers_and_unused_declarations_are_not_lost() {
     )
     .unwrap_err();
     assert!(err[0].message.contains("ordinary project resolution"));
+}
+
+#[test]
+fn parametric_wrapper_and_method_forwarding_match_explicit_calls() {
+    let source = r#"
+        struct Box<T,const N:u64>{data:[T;N]}
+        impl<U,const M:u64> Box<U,const M>{
+            #[total] fn at(self:Box<U,const M>,i:u64)->U
+                requires{i<M} ensures{result==old(self).data[i]}{return self.data[i];}
+            #[total] fn first(self:Box<U,const M>)->U
+                requires{M>0} ensures{result==old(self).data[0]}{return self.at(0);}
+        }
+        #[total] fn get<V,const C:u64>(x:Box<V,const C>,i:u64)->V
+            requires{i<C} ensures{result==old(x).data[i]}{return x.at(i);}
+        fn main()->u16{
+            let x:Box<u16,const 2>=new Box<u16,const 2>{data:[42,128]};
+            return x.first()+get::<u16,const 2>(x,1);
+        }
+    "#;
+    let ordinary = source
+        .replace("impl<U,const M:u64> Box<U,const M>{", "")
+        .replace(
+            "fn at(",
+            "fn __rable_value_method_3_Box_2_at<U,const M:u64>(",
+        )
+        .replace(
+            "fn first(",
+            "fn __rable_value_method_3_Box_5_first<U,const M:u64>(",
+        )
+        .replace(
+            "return self.at(0);",
+            "return __rable_value_method_3_Box_2_at::<U,const M>(self,0);",
+        )
+        .replace("}\n        #[total] fn get", "\n        #[total] fn get")
+        .replace(
+            "return x.at(i);",
+            "return __rable_value_method_3_Box_2_at::<V,const C>(x,i);",
+        )
+        .replace(
+            "x.first()",
+            "__rable_value_method_3_Box_5_first::<u16,const 2>(x)",
+        );
+    let mut method = compile(&[("", source, 0)]).unwrap();
+    let mut baseline = compile(&[("", &ordinary, 0)]).unwrap();
+    for p in [&mut method, &mut baseline] {
+        p.functions.sort_by(|a, b| a.name.cmp(&b.name));
+        for f in &mut p.functions {
+            for b in &mut f.blocks {
+                for s in &mut b.statements {
+                    if let Statement::Check { span, .. } = s {
+                        *span = Default::default();
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(method, baseline);
+}
+
+#[test]
+fn forwarded_receiver_argument_domain_is_checked_after_concrete_substitution() {
+    let base = "struct Phantom<T>{n:u8} impl<T> Phantom<T>{#[total] fn value(self:Phantom<T>)->u8{return self.n;}} #[total] fn read<U>(x:Phantom<U>)->u8{return x.value();}";
+    for t in ["[u8;2]", "Marker"] {
+        let main = format!(
+            "{base} struct Marker{{a:u8}} fn main()->u8{{let x:Phantom<{t}>=new Phantom<{t}>{{n:42}};return read::<{t}>(x);}}"
+        );
+        rejects(
+            &main,
+            "generic method specialization requires scalar type arguments",
+        );
+    }
+    compile(&[("",&format!("{base} fn main()->u8{{let x:Phantom<bool>=new Phantom<bool>{{n:42}};return read::<bool>(x);}}"),0)]).unwrap();
+
+    // Direct ordinary free functions must retain the existing owned-argument
+    // profile even if their source name resembles a generated method symbol.
+    compile(&[("", "struct Phantom<T>{n:u8} #[total] fn __rable_value_method_7_Phantom_5_value<T>(x:Phantom<T>)->u8{return x.n;} fn main()->u8{let x:Phantom<[u8;2]>=new Phantom<[u8;2]>{n:42};return __rable_value_method_7_Phantom_5_value::<[u8;2]>(x);}",0)]).unwrap();
+}
+
+#[test]
+fn unused_generic_calls_still_resolve_lexically_and_reject_invalid_contracts() {
+    for (suffix, reason) in [
+        (
+            "fn f<T>(x:Box<T>)->T{return x.missing();}",
+            "unknown method",
+        ),
+        (
+            "fn f<T>(x:Box<T>)->T{return x.get(0);}",
+            "expects 1 arguments",
+        ),
+        ("fn f<T>(x:T)->T{return x.get();}", "not a type parameter"),
+        (
+            "fn f<T>(x:Box<T>)->T requires{x.get()==0}{return x.value;}",
+            "pure specifications",
+        ),
+        (
+            "fn f<T>(x:Box<T>)->T{let x=0;return x.get();}",
+            "explicit record type",
+        ),
+        (
+            "fn f<T>(x:Box<T>,n:&u8)->T{return x.get();}",
+            "effect-free copy-value",
+        ),
+    ] {
+        rejects(&format!("{BOX} {suffix}"), reason);
+    }
+    let source = "struct Box<T>{n:T} impl<U> Box<U>{#[total] fn cycle(self:Box<U>)->U{return self.cycle();}} fn main()->u8{let x:Box<u8>=new Box<u8>{n:1};return x.cycle();}";
+    rejects(source, "recursive");
+
+    // The local parser is used by specialized source paths. It must not
+    // acquire generic invocation semantics as a side effect of project work.
+    let local = "struct Box{n:u8} impl Box{#[total] fn get(self:Box)->u8{return self.n;}} fn f<T>(x:Box)->u8{return x.get();}";
+    assert!(
+        rable_syntax::parse(local).unwrap_err()[0]
+            .message
+            .contains("copy-value function")
+    );
+}
+
+#[test]
+fn parametric_calls_select_canonical_method_template_across_modules() {
+    let source = r#"
+        mod a; mod b;
+        use crate::a::Tag as Left; use crate::a::Tag as Alias;
+        use crate::a::WIDTH as CAP; use crate::b::Tag as Right;
+        #[total] fn l<T,const C:u64>(x:Left<T,const C>)->u64{return x.width();}
+        #[total] fn alias_read<U,const D:u64>(x:Alias<U,const D>)->u64{return x.width();}
+        #[total] fn r<V,const E:u64>(x:Right<V,const E>)->u64{return x.width();}
+        fn main()->u64{
+            let l0:Left<bool,const 4>=new Left<bool,const 4>{flag:true};
+            let a0:Alias<bool,const CAP>=new Alias<bool,const CAP>{flag:false};
+            let r0:Right<bool,const 4>=new Right<bool,const 4>{flag:true};
+            let l1:Left<u8,const 0>=new Left<u8,const 0>{flag:true};
+            return l::<bool,const 4>(l0)+alias_read::<bool,const CAP>(a0)+r::<bool,const 4>(r0)+l::<u8,const 0>(l1);
+        }
+    "#;
+    let parts = [("", source, 0), ("a", TAG, 1000), ("b", TAG, 2000)];
+    let p = compile(&parts).unwrap();
+    let mut keys = std::collections::BTreeSet::new();
+    for f in &p.functions {
+        for statement in f.blocks.iter().flat_map(|b| &b.statements) {
+            if let Statement::Call { function, .. } = statement
+                && function.contains("__rable_value_method_")
+            {
+                keys.insert(function);
+            }
+        }
+    }
+    assert_eq!(keys.len(), 3);
+    assert_eq!(p, compile(&[parts[2], parts[0], parts[1]]).unwrap());
+}
+
+#[test]
+fn stale_scalar_only_template_metadata_is_rejected() {
+    for name in ["missing", "ordinary"] {
+        let mut p = rable_syntax::parse("fn ordinary()->u8{return 0;}").unwrap();
+        p.scalar_only_generic_functions.insert(name.into());
+        assert!(
+            lower(&p).unwrap_err()[0]
+                .message
+                .contains("must name a generic function template")
+        );
+    }
 }

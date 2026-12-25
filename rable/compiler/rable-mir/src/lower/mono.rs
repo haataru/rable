@@ -186,6 +186,7 @@ struct Mono<'a> {
     sequence_profile: bool,
     sequence_owner_functions: bool,
     functions: BTreeMap<&'a str, &'a ast::Function>,
+    scalar_only_generic_functions: &'a BTreeSet<String>,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
     enums: BTreeMap<&'a str, &'a ast::EnumDecl>,
     fn_instances: BTreeSet<String>,
@@ -487,6 +488,16 @@ impl<'a> Mono<'a> {
         let mut concrete = Vec::with_capacity(type_count);
         for arg in &args[..type_count] {
             let t = self.ty(arg, span, depth + 1)?;
+            // A method receiver may forward a caller's type binder. Check
+            // the substituted type, including phantom arguments, before
+            // reserving any instance. Ordinary generic calls retain their
+            // bounded owned argument domain.
+            if self.scalar_only_generic_functions.contains(name) && scalar_token(&t).is_none() {
+                return Err(error(
+                    span,
+                    "generic method specialization requires scalar type arguments",
+                ));
+            }
             // This syntactic gate also applies during structural validation of
             // unused templates. Check nominal layouts once the catalog exists.
             let leaf = |t: &Type| {
@@ -1913,6 +1924,7 @@ fn preprocess_profile(
         sequence_profile,
         sequence_owner_functions,
         functions: BTreeMap::new(),
+        scalar_only_generic_functions: &program.scalar_only_generic_functions,
         structs: BTreeMap::new(),
         enums: BTreeMap::new(),
         fn_instances: BTreeSet::new(),
@@ -1958,6 +1970,18 @@ fn preprocess_profile(
         }
         if !function_names.insert(f.name.as_str()) {
             return Err(error(f.span, format!("duplicate function '{}'", f.name)));
+        }
+    }
+    for name in &program.scalar_only_generic_functions {
+        if !m
+            .functions
+            .get(name.as_str())
+            .is_some_and(|f| f.is_generic())
+        {
+            return Err(error(
+                Span::default(),
+                "scalar-only restriction must name a generic function template",
+            ));
         }
     }
     for item in &program.structs {
