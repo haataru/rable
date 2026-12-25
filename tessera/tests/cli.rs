@@ -211,3 +211,24 @@ fn induction_lesson_checks_the_theorem_and_rejects_the_false_step() {
         "{error}"
     );
 }
+
+#[test]
+fn successor_can_be_cancelled_but_predecessor_cannot() {
+    let ok = check("nat_constructors.rmodule");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains(": natConstructors (5 declarations)"));
+
+    let invalid = check("cancelled_pred.rmodule");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    let error = String::from_utf8(invalid.stderr).unwrap();
+    assert!(error.contains("invalid proof term"), "{error}");
+    assert!(
+        error.contains("declaration cancelledPred (kernel check)"),
+        "{error}"
+    );
+}

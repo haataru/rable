@@ -97,3 +97,23 @@ cargo run --locked -- check examples/wrong_endpoint.rmodule
 Only the first command should succeed. The second module claims the same
 conclusion but uses only the reversed proof of `y = z`. That proves
 `z = y`, not `x = y`: having `p` in scope does not apply it.
+
+## When can you cancel a constructor?
+
+In [nat_constructors.rmodule](examples/nat_constructors.rmodule), `mapEq`
+takes a function from naturals to naturals and sends a proof of `x = y` to
+a proof of `f(x) = f(y)` by transport. Apply it to the predecessor function
+and a proof of `succ(x) = succ(y)`. Since `pred(succ(n))` computes to
+`n` even for an unknown `n`, the result proves `x = y`. This is why
+`succInjective` can cancel a successor on each side.
+
+No successor is zero, either. The family `IsZero` computes to the unit type
+at zero and the empty type at any successor. Given a hypothetical equality
+`zero = succ(n)`, transport would move the unit inhabitant `star` into the
+empty type. The theorem `zeroNotSucc` is this implication, not a closed
+inhabitant of the empty type.
+
+Not every function can be cancelled. In the
+[negative example](examples/cancelled_pred.rmodule), zero and one have
+the same predecessor. The checker accepts that equality, then rejects
+`cancelledPred` when it is offered as a proof that zero equals one.

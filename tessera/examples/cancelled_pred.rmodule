@@ -1,0 +1,14 @@
+(module predecessor
+  (def pred
+    (pi n nat nat)
+    (lam n nat
+      (nat-elim (lam j nat nat) zero
+        (lam k nat (lam previous nat k)) n)))
+
+  (theorem samePred
+    (eq nat (app pred zero) (app pred (succ zero)))
+    (refl nat zero))
+
+  (theorem cancelledPred
+    (eq nat zero (succ zero))
+    samePred))

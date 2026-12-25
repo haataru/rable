@@ -1,0 +1,29 @@
+(module natConstructors
+  (def pred
+    (pi n nat nat)
+    (lam n nat
+      (nat-elim (lam j nat nat) zero
+        (lam k nat (lam previous nat k)) n)))
+
+  (theorem mapEq
+    (pi f (pi n nat nat) (pi x nat (pi y nat (pi e (eq nat x y)
+      (eq nat (app f x) (app f y))))))
+    (lam f (pi n nat nat) (lam x nat (lam y nat (lam e (eq nat x y)
+      (transport nat x y (lam j nat (eq nat (app f x) (app f j)))
+        e (refl nat (app f x))))))))
+
+  (theorem succInjective
+    (pi x nat (pi y nat (pi e (eq nat (succ x) (succ y)) (eq nat x y))))
+    (lam x nat (lam y nat (lam e (eq nat (succ x) (succ y))
+      (app (app (app (app mapEq pred) (succ x)) (succ y)) e)))))
+
+  (def IsZero
+    (pi n nat (sort 0))
+    (lam n nat
+      (nat-elim (lam j nat (sort 0)) unit
+        (lam k nat (lam previous (sort 0) empty)) n)))
+
+  (theorem zeroNotSucc
+    (pi n nat (pi e (eq nat zero (succ n)) empty))
+    (lam n nat (lam e (eq nat zero (succ n))
+      (transport nat zero (succ n) IsZero e star)))))
