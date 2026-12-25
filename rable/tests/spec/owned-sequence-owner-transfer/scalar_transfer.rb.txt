@@ -1,4 +1,4 @@
-// Proposed proof-only fresh replacement and two-owner transfer.
+// Proof-only fresh replacement and two-owner transfer.
 #[verified]
 fn replace_fresh(input:Vec<i16>, item:i16) -> Vec<i16> effects [Alloc]
 ensures { proof_fresh_owner(result) }

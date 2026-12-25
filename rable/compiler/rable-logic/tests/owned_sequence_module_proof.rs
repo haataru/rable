@@ -729,6 +729,12 @@ const SCALAR_TEACHING: &str =
     include_str!("../../../tests/spec/owned-sequence-copy-helpers/scalar_and_unit.rb.txt");
 const TEACHING_TRACE: &str =
     include_str!("../../../tests/spec/owned-sequence-copy-helpers/reference.trace");
+const RECORD_TRANSFER: &str =
+    include_str!("../../../tests/spec/owned-sequence-owner-transfer/record_transfer.rb.txt");
+const SCALAR_TRANSFER: &str =
+    include_str!("../../../tests/spec/owned-sequence-owner-transfer/scalar_transfer.rb.txt");
+const TRANSFER_TRACE: &str =
+    include_str!("../../../tests/spec/owned-sequence-owner-transfer/reference.trace");
 
 fn lower_teaching(source: &str) -> SequenceModule {
     let ast = rable_syntax::parse(source).expect("teaching syntax");
@@ -804,18 +810,37 @@ fn teaching_arguments(
     module: &SequenceModule,
     caller: Option<ModuleSite>,
     args: &[ModuleArgument],
+    owner_profile: bool,
+    names: &TeachingNames,
+    ids: &TeachingIds,
 ) -> String {
-    let caller = caller
+    let caller_label = caller
         .map(|site| teaching_frame(module, site))
         .unwrap_or_else(|| "-".into());
     let args = args
         .iter()
-        .map(|arg| teaching_typed(module, copy_argument(arg)))
+        .map(|arg| match arg {
+            ModuleArgument::Copy(value) => {
+                let encoded = teaching_typed(module, value);
+                if owner_profile {
+                    format!("copy({encoded})")
+                } else {
+                    encoded
+                }
+            }
+            ModuleArgument::Take(owner) => {
+                assert!(owner_profile);
+                let caller = caller.expect("owner actual from a caller");
+                format!(
+                    "take({})",
+                    teaching_snapshot(module, caller.activation, owner, names, ids)
+                )
+            }
+        })
         .collect::<Vec<_>>()
         .join(";");
-    format!("{caller}:[{args}]")
+    format!("{caller_label}:[{args}]")
 }
-
 fn teaching_optional(module: &SequenceModule, old: Option<&TypedValue>) -> String {
     old.map(|v| format!("some({})", teaching_typed(module, v)))
         .unwrap_or_else(|| "none".into())
@@ -847,18 +872,51 @@ fn teaching_bool(value: bool) -> String {
     format!("b{}", u8::from(value))
 }
 
+fn same_descriptor(left: &Snapshot, right: &Snapshot) {
+    assert_eq!(
+        (left.id, left.shape, left.capacity, &left.initialized),
+        (right.id, right.shape, right.capacity, &right.initialized)
+    );
+}
+
+fn entered_owner_name(function: &str, index: usize) -> &'static str {
+    match (function, index) {
+        ("relay" | "append" | "replace_fresh", 0) => "input",
+        ("retain_right", 0) => "left",
+        ("retain_right", 1) => "right",
+        ("retire_empty", 0) => "peer",
+        other => panic!("unexpected teaching take {other:?}"),
+    }
+}
+
+fn returned_owner_name(caller: &str, callee: &str) -> &'static str {
+    match (caller, callee) {
+        ("main", "fresh_sample") => "seed",
+        ("relay", "append") => "returned",
+        ("main", "relay") => "filled",
+        ("main", "replace_fresh") => "fresh",
+        ("main", "retain_right") => "chosen",
+        other => panic!("unexpected teaching owner resume {other:?}"),
+    }
+}
+
 // Independently normalized oracle projection: include actual arguments,
-// helper returns and every live current/suspended owner snapshot. We
-// omit redundant Call/Resume bookkeeping and ordinary local Copy
-// observations, but each sequence event remains tied to its activation.
+// helper results and every live current/suspended owner snapshot. The
+// transfer profile explicitly observes captured Take snapshots, pretransfer
+// owner returns and owner Resume; ordinary copy Call/Resume bookkeeping
+// and local Copy observations stay outside this projection.
 fn teaching_trace(
     case: &str,
     module: &SequenceModule,
     report: &ModuleReport,
 ) -> (String, Vec<String>) {
+    let owner_profile = matches!(case, "record_transfer" | "scalar_transfer");
     let mut names = TeachingNames::new();
     let mut ids = TeachingIds::new();
     let mut retired = BTreeSet::new();
+    let mut frames = BTreeMap::new();
+    let mut frontier = BTreeMap::new();
+    let mut pending_owner_returns = BTreeMap::<usize, Snapshot>::new();
     let mut rows = Vec::new();
     let mut responses = String::new();
     let mut returned = None;
@@ -868,13 +926,47 @@ fn teaching_trace(
         let frame = teaching_frame(module, step.site);
         let (op, owner, detail, result) = match &step.event {
             ModuleEvent::Enter { caller, arguments } => {
-                assert!(step.live.iter().all(|s| s.activation != activation));
-                (
-                    "enter",
-                    "-".into(),
-                    teaching_arguments(module, *caller, arguments),
-                    "-".into(),
-                )
+                assert!(frames.insert(activation, step.site.function).is_none());
+                assert!(frontier.insert(activation, ids.len() + 1).is_none());
+                let detail =
+                    teaching_arguments(module, *caller, arguments, owner_profile, &names, &ids);
+                let mut taken = 0;
+                for (index, (param, arg)) in module.functions[step.site.function]
+                    .params
+                    .iter()
+                    .zip(arguments)
+                    .enumerate()
+                {
+                    let ModuleArgument::Take(old) = arg else {
+                        continue;
+                    };
+                    assert!(owner_profile);
+                    let caller = caller.expect("take caller");
+                    let actual = step
+                        .live
+                        .iter()
+                        .find(|s| {
+                            s.activation == activation
+                                && s.function == step.site.function
+                                && s.owner.local == *param
+                        })
+                        .expect("taken owner in callee");
+                    same_descriptor(old, &actual.owner);
+                    assert!(step.live.iter().all(
+                        |s| !(s.activation == caller.activation && s.owner.local == old.local)
+                    ));
+                    let name = format!("{frame}.{}", entered_owner_name(function, index));
+                    assert!(names.insert((activation, *param), name).is_none());
+                    taken += 1;
+                }
+                assert_eq!(
+                    step.live
+                        .iter()
+                        .filter(|s| s.activation == activation)
+                        .count(),
+                    taken
+                );
+                ("enter", "-".into(), detail, "-".into())
             }
             ModuleEvent::Return {
                 caller,
@@ -883,26 +975,109 @@ fn teaching_trace(
                 relation_holds,
             } => {
                 assert!(relation_holds);
-                assert!(step.live.iter().all(|s| s.activation != activation));
-                let value = copy_result(value)
-                    .map(|value| teaching_typed(module, value))
-                    .unwrap_or_else(|| "unit".into());
+                let detail =
+                    teaching_arguments(module, *caller, arguments, owner_profile, &names, &ids);
+                let value = match value {
+                    ModuleResult::Owner(owner) => {
+                        assert!(owner_profile);
+                        let ir::ReturnRelation::Owner(relation) =
+                            &module.functions[step.site.function].returns
+                        else {
+                            panic!("owner returned without its exact relation")
+                        };
+                        match relation.origin {
+                            ir::OwnerOrigin::Fresh => {
+                                assert!(ids[&owner.id] >= frontier[&activation])
+                            }
+                            ir::OwnerOrigin::TransferParam(param) => {
+                                let index = module.functions[step.site.function]
+                                    .params
+                                    .iter()
+                                    .position(|p| *p == param)
+                                    .unwrap();
+                                let ModuleArgument::Take(input) = &arguments[index] else {
+                                    panic!("transfer origin not an owner")
+                                };
+                                assert_eq!((owner.id, owner.shape), (input.id, input.shape));
+                            }
+                        }
+                        let live = step
+                            .live
+                            .iter()
+                            .filter(|s| s.activation == activation)
+                            .collect::<Vec<_>>();
+                        assert_eq!(live.len(), 1);
+                        assert_eq!(&live[0].owner, owner);
+                        assert!(
+                            pending_owner_returns
+                                .insert(activation, owner.clone())
+                                .is_none()
+                        );
+                        format!(
+                            "owner({})",
+                            teaching_snapshot(module, activation, owner, &names, &ids)
+                        )
+                    }
+                    other => {
+                        assert!(step.live.iter().all(|s| s.activation != activation));
+                        copy_result(other)
+                            .map(|v| teaching_typed(module, v))
+                            .unwrap_or_else(|| "unit".into())
+                    }
+                };
                 if activation == 0 {
                     assert!(returned.replace(value.clone()).is_none());
                 }
+                ("return", "-".into(), detail, value)
+            }
+            ModuleEvent::Resume {
+                callee_activation,
+                dest: ir::CallDest::Owner(dest),
+                value: ModuleResult::Owner(owner),
+            } => {
+                assert!(owner_profile);
+                let old = pending_owner_returns
+                    .remove(callee_activation)
+                    .expect("owner packet returned by callee");
+                same_descriptor(&old, owner);
+                assert_eq!(owner.local, *dest);
+                let callee = &module.functions[frames[callee_activation]].name;
+                let local = returned_owner_name(function, callee);
+                let name = format!("{frame}.{local}");
+                assert!(names.insert((activation, *dest), name.clone()).is_none());
+                assert!(step.live.iter().all(|s| s.activation != *callee_activation));
+                assert_eq!(
+                    step.live.iter().filter(|s| s.owner.id == owner.id).count(),
+                    1
+                );
+                let live = step
+                    .live
+                    .iter()
+                    .find(|s| s.activation == activation && s.owner.local == *dest)
+                    .unwrap();
+                assert_eq!(&live.owner, owner);
                 (
-                    "return",
-                    "-".into(),
-                    teaching_arguments(module, *caller, arguments),
-                    value,
+                    "resume",
+                    name,
+                    callee_activation.to_string(),
+                    format!(
+                        "owner({})",
+                        teaching_snapshot(module, activation, owner, &names, &ids)
+                    ),
                 )
             }
             ModuleEvent::Operation(Event::Empty { owner }) => {
-                let local = match function.as_str() {
-                    "main" => "anchor",
-                    "save_sample" => "saved",
-                    "visit_empty" | "save_scalar" => "scratch",
-                    other => panic!("unexpected teaching owner in {other}"),
+                let local = match (case, function.as_str(), ids.len()) {
+                    ("record_transfer", "main", 0) => "peer",
+                    ("record_transfer", "fresh_sample", 1) => "buffer",
+                    ("scalar_transfer", "main", 0) => "marker",
+                    ("scalar_transfer", "main", 1) => "older",
+                    ("scalar_transfer", "replace_fresh", 2) => "replacement",
+                    ("scalar_transfer", "main", 3) => "left",
+                    (_, "main", _) if !owner_profile => "anchor",
+                    (_, "save_sample", _) => "saved",
+                    (_, "visit_empty" | "save_scalar", _) => "scratch",
+                    other => panic!("unexpected teaching creation {other:?}"),
                 };
                 let name = format!("{frame}.{local}");
                 assert!(names.insert((activation, *owner), name.clone()).is_none());
@@ -924,6 +1099,29 @@ fn teaching_trace(
                     name,
                     teaching_shape(&module.shapes[created.owner.shape]).into(),
                     "-".into(),
+                )
+            }
+            ModuleEvent::Operation(Event::Move { source, dest, id }) => {
+                assert!(owner_profile);
+                assert_eq!(function, "append");
+                let name = format!("{frame}.buffer");
+                assert!(names.insert((activation, *dest), name.clone()).is_none());
+                let moved = step
+                    .live
+                    .iter()
+                    .find(|s| s.activation == activation && s.owner.local == *dest)
+                    .unwrap();
+                assert_eq!(moved.owner.id, *id);
+                assert!(
+                    step.live
+                        .iter()
+                        .all(|s| !(s.activation == activation && s.owner.local == *source))
+                );
+                (
+                    "move",
+                    names[&(activation, *source)].clone(),
+                    name,
+                    ids[id].to_string(),
                 )
             }
             ModuleEvent::Operation(Event::Reserve {
@@ -1010,6 +1208,7 @@ fn teaching_trace(
         };
         rows.push(format!("E|{frame}|{op}|{owner}|{detail}|{result}|{live}"));
     }
+    assert!(pending_owner_returns.is_empty());
     assert_eq!(retired, (1..=ids.len()).collect());
     assert_eq!(responses.len(), report.reserves_consumed);
     assert!(report.live.is_empty());
@@ -1029,9 +1228,8 @@ fn teaching_trace(
     (responses, rows)
 }
 
-#[test]
-fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
-    let lines = TEACHING_TRACE.lines().collect::<Vec<_>>();
+fn compare_teaching_modules(trace: &str, cases: &[(&str, &str, usize)], counts: (usize, usize)) {
+    let lines = trace.lines().collect::<Vec<_>>();
     let mut expected = BTreeMap::new();
     for group in lines.split(|line| *line == "X").filter(|g| !g.is_empty()) {
         let fields = group[0].split('|').collect::<Vec<_>>();
@@ -1044,10 +1242,7 @@ fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
     }
     let mut schedules = 0;
     let mut steps = 0;
-    for (case, source, count) in [
-        ("record_replay", RECORD_TEACHING, 8),
-        ("scalar_and_unit", SCALAR_TEACHING, 4),
-    ] {
+    for &(case, source, count) in cases {
         let module = lower_teaching(source);
         let proof = verify_sequence_module(&module).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         assert_eq!(proof.module(), &module);
@@ -1095,7 +1290,31 @@ fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
         assert!(observations.is_empty());
     }
     assert!(expected.is_empty());
-    assert_eq!((schedules, steps), (12, 228));
+    assert_eq!((schedules, steps), counts);
+}
+
+#[test]
+fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
+    compare_teaching_modules(
+        TEACHING_TRACE,
+        &[
+            ("record_replay", RECORD_TEACHING, 8),
+            ("scalar_and_unit", SCALAR_TEACHING, 4),
+        ],
+        (12, 228),
+    );
+}
+
+#[test]
+fn actual_owner_transfer_teaching_modules_match_independent_finite_traces() {
+    compare_teaching_modules(
+        TRANSFER_TRACE,
+        &[
+            ("record_transfer", RECORD_TRANSFER, 4),
+            ("scalar_transfer", SCALAR_TRANSFER, 4),
+        ],
+        (8, 176),
+    );
 }
 
 #[test]
@@ -1219,6 +1438,141 @@ fn ordinary_teaching_module_type_effect_and_cleanup_errors_refuse_lowering() {
         assert!(
             ir::lower_module(&ast).is_err(),
             "unexpected ordinary module admission: {new}"
+        );
+    }
+}
+
+#[test]
+fn actual_teaching_owner_contract_refuses_wrong_complete_prefix() {
+    // The returned identity really is fresh, but the stated prefix is
+    // false on available growth. Main could otherwise still return its
+    // permitted value; the helper relation must be checked first.
+    let original = RECORD_TRANSFER.replace("\r\n", "\n");
+    let old = "proof_cap(result)==2 && proof_prefix(result)==[item]";
+    assert_eq!(original.matches(old).count(), 1);
+    let changed = original.replace(old, "proof_cap(result)==2 && proof_prefix(result)==[]");
+    let module = lower_teaching(&changed);
+    let error = verify_sequence_module(&module).unwrap_err();
+    let SequenceModuleProofError::UnexpectedOwnerReturn {
+        site,
+        callers,
+        arguments,
+        actual,
+    } = error
+    else {
+        panic!("expected actual owner relation refusal: {error:?}")
+    };
+    assert_eq!(module.functions[site.function].name, "fresh_sample");
+    assert_eq!(callers.len(), 1);
+    assert_eq!(module.functions[callers[0].function].name, "main");
+    let SequenceModuleResult::Owner(actual_owner) = actual.as_ref() else {
+        panic!("owner tuple required")
+    };
+    assert_eq!(actual_owner.capacity, 2);
+    let [SequenceModuleArgument::Copy { shape, value }] = arguments.as_slice() else {
+        panic!("captured record")
+    };
+    assert_eq!(*shape, actual_owner.shape);
+    assert_eq!(actual_owner.prefix.as_slice(), std::slice::from_ref(value));
+
+    let report = run_module(&module, &[R::Denied, R::Available], ir::MAX_WORK as u64).unwrap();
+    let ModuleCompletion::Postcondition { site: stopped } = report.completion else {
+        panic!("owner return relation must fail")
+    };
+    assert_eq!(module.functions[stopped.function].name, "fresh_sample");
+    assert_eq!(stopped.activation, 1);
+    let last = report.steps.last().unwrap();
+    assert_eq!(last.site, stopped);
+    let ModuleEvent::Return {
+        arguments: args,
+        value: ModuleResult::Owner(owner),
+        relation_holds,
+        ..
+    } = &last.event
+    else {
+        panic!("actual owner return")
+    };
+    assert!(!relation_holds);
+    assert_eq!(owner.capacity, 2);
+    assert_eq!(owner.initialized.len(), 1);
+    assert_eq!(
+        teaching_value(&module, owner.shape, &owner.initialized[0]),
+        "s(7,-32768,1,255)"
+    );
+    assert_eq!(
+        teaching_typed(&module, copy_argument(&args[0])),
+        "s(7,-32768,1,255)"
+    );
+    assert_eq!(report.live.len(), 2);
+    assert!(
+        report
+            .live
+            .iter()
+            .any(|s| s.activation == 0 && s.owner.capacity == 0 && s.owner.initialized.is_empty())
+    );
+    assert!(
+        report
+            .live
+            .iter()
+            .any(|s| s.activation == stopped.activation && s.owner == *owner)
+    );
+
+    assert!(reference_leaves(&module).iter().any(|report| {
+        let ModuleCompletion::Postcondition { site: stopped } = report.completion else {
+            return false;
+        };
+        let Some(last) = report.steps.last() else {
+            return false;
+        };
+        let ModuleEvent::Return {
+            arguments: args,
+            value,
+            relation_holds,
+            caller,
+        } = &last.event
+        else {
+            return false;
+        };
+        !relation_holds
+            && proof_site(stopped) == site
+            && caller.map(proof_site) == Some(callers[0])
+            && args.iter().map(argument).eq(arguments.iter().cloned())
+            && outcome(value) == *actual
+    }));
+}
+
+#[test]
+fn ordinary_teaching_owner_source_errors_refuse_lowering() {
+    let record = RECORD_TRANSFER.replace("\r\n", "\n");
+    let scalar = SCALAR_TRANSFER.replace("\r\n", "\n");
+    for (base, old, new) in [
+        (
+            record.as_str(),
+            "let peer_count:u64 = vec_len(&peer);",
+            "let peer_count:u64 = vec_len(&seed);",
+        ),
+        (
+            scalar.as_str(),
+            "retain_right(left,fresh)",
+            "retain_right(fresh,fresh)",
+        ),
+        (
+            scalar.as_str(),
+            "    vec_drop(left);\n    return right;",
+            "    return right;",
+        ),
+        (
+            record.as_str(),
+            "let returned:Vec<Sample<i16,const 2>> = append(input,item);",
+            "vec_drop(input);\n    let returned:Vec<Sample<i16,const 2>> = fresh_sample(item);",
+        ),
+    ] {
+        assert_eq!(base.matches(old).count(), 1);
+        let changed = base.replace(old, new);
+        let ast = rable_syntax::parse(&changed).expect("ordinary owner negative syntax");
+        assert!(
+            ir::lower_module(&ast).is_err(),
+            "unexpected owner module admission: {new}"
         );
     }
 }

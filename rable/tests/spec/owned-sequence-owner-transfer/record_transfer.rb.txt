@@ -1,4 +1,4 @@
-// Proposed proof-only typed owner transfer; no physical allocation.
+// Proof-only typed owner transfer; no physical allocation.
 struct Sample<T,const N:u64> { tick:u64, reading:T, tags:[u8;N] }
 
 #[verified]

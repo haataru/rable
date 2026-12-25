@@ -1,15 +1,16 @@
-# Proposed typed owner-transfer teaching modules
+# Typed owner-transfer teaching modules (proof-only)
 
-These are **inactive proof-only source drafts** for
-[the direct owner-transfer design](../../../docs/owned-sequence-owner-transfer-design.md).
+These two sources are checked by the separate closed-module owner source
+lowerer, structural checker, finite proof and independent reference
+consumers for [the direct owner-transfer design](../../../docs/owned-sequence-owner-transfer-design.md).
 They use immutable by-value Vec formals, explicit local moves, direct
 owner actuals and fresh typed owner result bindings. Each owning result
-has the two exact proposed clauses: one identity relation and one finite
+has two exact clauses: one identity relation and one finite
 capacity/complete-prefix relation. The closed main still returns only an
 ordinary copy. No borrowed formal, implicit drop, owner in a copy value,
-stored wrapper, native ABI, host allocation or actual source admission
-is implied.
-
+stored wrapper, native ABI, host allocation or executable admission is
+implied. The .rb.txt suffix keeps these examples apart from the ordinary
+executable source sweeps.
 ## Two closed programs
 
 [record_transfer.rb.txt](record_transfer.rb.txt) uses the concrete type
@@ -102,12 +103,30 @@ python3 rable/tests/spec/owned-sequence-owner-transfer/transfer_oracle.py \
     rable/tests/spec/owned-sequence-owner-transfer/reference.trace --check
 ~~~
 
-This is specification and expected-data evidence until the actual owner
-signature/contract lowerer, structural checker and finite module
-proof/reference consumers are checked. The finite relation is only for
-these actual closed paths, not a universal proof about arbitrary helper
-inputs. For example, an otherwise well-typed helper that declares the
-correct identity but a false complete prefix must still be refused even
-if the final main result happens to satisfy its own contract. Do not
-put this staged source in verification CI or claim a native allocator
-or executable artifact.
+Run the active proof-only integration test from rable/:
+
+~~~sh
+cargo test --locked -p rable-logic --test owned_sequence_module_proof
+~~~
+
+The Rust test verifies both original source modules, discovers all eight
+reference demand schedules independently and matches every one of the
+176 projected steps against the pure Python trace. The finite proof and
+reference also agree on actual ordered growth, owner-call and return
+observations. The projection checks freshness against the activation's
+entry frontier, transfers against the captured parameter identity, and
+compares the pretransfer and resumed complete returned snapshots. All
+suspended peers and retired identities remain explicit. Four ordinary
+negative sources refuse typed lowering: use of a taken caller binding,
+duplicate take, an outstanding second owner on return, and creation of
+a fresh return where the exact input transfer is declared. A fifth
+source claims a false complete prefix while keeping the correct Fresh
+identity relation. Both actual proof and reference reject the helper's
+reachable normal return, before any caller Resume, even though its
+unchanged main permits the expected final result. The failed owner and
+unchanged caller peer remain separately visible in the reference refusal.
+
+The finite relation is only for these actual closed paths, not a
+universal proof about arbitrary helper inputs. This test participates in
+the ordinary Rust workspace checks through the explicit module proof
+interface; it creates no native executable artifact or physical allocator.
