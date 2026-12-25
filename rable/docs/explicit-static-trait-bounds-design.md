@@ -1,6 +1,6 @@
 # Explicit generic bounds on closed static traits
 
-Status: design only (ordinary compiler at 1b253a1). This increment extends
+Status: first closed bound profile implemented. It extends
 the [signature-only trait profile](static-copy-traits-design.md) with symbolic
 selection inside an ordinary generic function. It introduces no abstract
 contract assumptions, universal proof, dynamic dispatch or new MIR operation.
@@ -46,7 +46,7 @@ and const-generic methods retain their existing behavior. Parameter/result
 types in a bounded function are scalar, named nongeneric owned record, bare
 bound type parameter, or unit result. Concrete bound arguments must be the
 scalar/bool or nongeneric owned record types already admitted as explicit
-trait implementers; no borrowed, dynamically owned or aggregate arguments.
+trait implementers; no borrowed, dynamically owned, array or generic-record arguments.
 
 In a bounded body only explicit `<T as Magnitude>::magnitude(x)` for the
 declared bound on T is a new selection. The qualifier is the exact bound
@@ -56,14 +56,14 @@ parameter only if U declares that same canonical trait. A concrete type can
 be supplied directly only if the matching impl exists. No subtype search,
 trait implication, generic method synthesis or implicit contract inheritance.
 
-## Current pipeline and required change
+## Source pipeline and implementation constraints
 
-The current raw module parser retains pending trait declarations, impls and
+The ordinary raw module parser retains pending trait declarations, impls and
 qualified calls. The ordinary module resolver canonicalizes traits, record
 types, method symbols, imports and type binders; inherent method elaboration
-currently rejects trait calls in any generic function. It erases every
-concrete qualified call before passing the flat source Program to the
-ordinary monomorphizer. `traits::register` already verifies exact impl
+previously rejected trait calls in any generic function. Concrete qualified calls
+still erase before passing the flat source Program to the ordinary
+monomorphizer. `traits::register` already verifies exact impl
 signature shape and closed coherence and returns a concrete call catalog.
 
 `lower/mono.rs::preprocess_profile` currently validates unused generic

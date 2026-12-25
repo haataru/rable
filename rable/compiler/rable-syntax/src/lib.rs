@@ -295,6 +295,8 @@ pub struct Program {
     /// Canonical generic function templates restricted to scalar type
     /// arguments by ordinary method elaboration. Not a proof certificate.
     pub scalar_only_generic_functions: std::collections::BTreeSet<String>,
+    /// Source-only ordinary static bounds; erased before concrete MIR.
+    pub trait_metadata: TraitMetadata,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub constants: Vec<ConstDecl>,
@@ -437,7 +439,8 @@ mod parser;
 mod traits;
 pub use methods::{ProjectMethod, ResolvedMethod, elaborate_resolved_methods};
 pub use traits::{
-    ProjectTraits, ResolvedTraitImpl, TraitDecl, TraitImpl, TraitSignature, implementer_token,
+    ProjectTraits, ResolvedTraitImpl, TraitDecl, TraitImpl, TraitMetadata, TraitSignature,
+    TypeBound, implementer_token,
 };
 
 /// Parse an entire standalone source file. Module directives require

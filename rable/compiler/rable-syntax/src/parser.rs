@@ -85,7 +85,10 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
         let (total, verified) = p.attributes()?;
         let public = p.eat("pub");
         let name = if p.eat("fn") {
-            let item = p.func(start, total, verified)?;
+            let (item, bounds) = p.func(start, total, verified)?;
+            if !bounds.is_empty() {
+                traits.function_bounds.insert(item.name.clone(), bounds);
+            }
             let name = public.then(|| item.name.clone());
             file.program.functions.push(item);
             name
@@ -110,7 +113,11 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                     let start = p.start();
                     let (total, verified) = p.attributes()?;
                     p.need("fn")?;
-                    functions.push(p.func(start, total, verified)?);
+                    let (function, bounds) = p.func(start, total, verified)?;
+                    if !bounds.is_empty() {
+                        return Err(p.err("trait impl methods cannot declare bounds"));
+                    }
+                    functions.push(function);
                 }
                 traits.impls.push(TraitImpl {
                     interface: receiver,
@@ -139,7 +146,10 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                 let (total, verified) = p.attributes()?;
                 let public = p.eat("pub");
                 p.need("fn")?;
-                let mut function = p.func(start, total, verified)?;
+                let (mut function, bounds) = p.func(start, total, verified)?;
+                if !bounds.is_empty() {
+                    return Err(p.err("inherent methods cannot declare bounds"));
+                }
                 if function.is_generic() {
                     return Err(p.err("method-local generic parameters are not supported"));
                 }
@@ -367,13 +377,20 @@ impl<'s> Parser<'s, '_> {
         self.list(">", Self::ident)
     }
     fn bounded_generics(&mut self) -> P<(Vec<String>, Vec<String>)> {
+        let (types, consts, _) = self.generic_parameters(false)?;
+        Ok((types, consts))
+    }
+    fn generic_parameters(
+        &mut self,
+        allow_bounds: bool,
+    ) -> P<(Vec<String>, Vec<String>, Vec<TypeBound>)> {
         if !self.eat("<") {
-            return Ok((vec![], vec![]));
+            return Ok((vec![], vec![], vec![]));
         }
         if self.at(">") || self.at(">=") {
             return Err(self.err("empty generic parameter list"));
         }
-        let (mut types, mut constants) = (vec![], vec![]);
+        let (mut types, mut constants, mut bounds) = (vec![], vec![], vec![]);
         self.list(">", |p| {
             let is_const = p.eat("const");
             if !is_const && !constants.is_empty() {
@@ -385,11 +402,23 @@ impl<'s> Parser<'s, '_> {
                 p.need("u64")?;
                 constants.push(name);
             } else {
+                if allow_bounds && p.eat(":") {
+                    let start = p.start();
+                    let interface = p.ident()?;
+                    bounds.push(TypeBound {
+                        parameter: name.clone(),
+                        interface,
+                        span: p.span(start),
+                    });
+                }
                 types.push(name);
             }
             Ok(())
         })?;
-        Ok((types, constants))
+        if !bounds.is_empty() && (bounds.len() != types.len() || !constants.is_empty()) {
+            return Err(self.err("bounded generic functions require one trait bound per type parameter and no const parameters"));
+        }
+        Ok((types, constants, bounds))
     }
     fn generic_argument(&mut self) -> P<Type> {
         if !self.eat("const") {
@@ -592,9 +621,9 @@ impl<'s> Parser<'s, '_> {
         })
     }
 
-    fn func(&mut self, start: usize, total: bool, verified: bool) -> P<Function> {
+    fn func(&mut self, start: usize, total: bool, verified: bool) -> P<(Function, Vec<TypeBound>)> {
         let name = self.ident()?;
-        let (generics, const_generics) = self.bounded_generics()?;
+        let (generics, const_generics, bounds) = self.generic_parameters(true)?;
         self.need("(")?;
         let params = self.list(")", |p| p.param(true))?;
         let ret = if self.eat("->") {
@@ -643,21 +672,24 @@ impl<'s> Parser<'s, '_> {
             }
         }
         let body = self.block()?;
-        Ok(Function {
-            name,
-            generics,
-            const_generics,
-            params,
-            ret,
-            total,
-            verified,
-            effects: effects.unwrap_or_default(),
-            requires,
-            ensures,
-            decreases,
-            body,
-            span: self.span(start),
-        })
+        Ok((
+            Function {
+                name,
+                generics,
+                const_generics,
+                params,
+                ret,
+                total,
+                verified,
+                effects: effects.unwrap_or_default(),
+                requires,
+                ensures,
+                decreases,
+                body,
+                span: self.span(start),
+            },
+            bounds,
+        ))
     }
     fn braced_expr(&mut self) -> P<Expr> {
         self.need("{")?;

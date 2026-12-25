@@ -187,6 +187,8 @@ struct Mono<'a> {
     sequence_owner_functions: bool,
     functions: BTreeMap<&'a str, &'a ast::Function>,
     scalar_only_generic_functions: &'a BTreeSet<String>,
+    trait_metadata: &'a ast::TraitMetadata,
+    active_template: String,
     structs: BTreeMap<&'a str, &'a ast::StructDecl>,
     enums: BTreeMap<&'a str, &'a ast::EnumDecl>,
     fn_instances: BTreeSet<String>,
@@ -486,8 +488,40 @@ impl<'a> Mono<'a> {
             ));
         }
         let mut concrete = Vec::with_capacity(type_count);
-        for arg in &args[..type_count] {
+        for (parameter, arg) in f.generics.iter().zip(&args[..type_count]) {
+            let bound = self.trait_metadata.bound(name, parameter);
+            // During unused-template validation, inspect original source
+            // arguments. Dummy i64 substitutions have no trait membership.
+            if let Some(interface) = bound
+                && self.validation_only
+            {
+                if let Type::Named(binder, params) = arg
+                    && params.is_empty()
+                    && self.substitution.contains_key(binder)
+                {
+                    if self.trait_metadata.bound(&self.active_template, binder) != Some(interface) {
+                        return Err(error(
+                            span,
+                            "forwarded type parameter requires the same declared trait bound",
+                        ));
+                    }
+                } else if !self.trait_metadata.has_implementation(interface, arg) {
+                    return Err(error(
+                        span,
+                        "concrete type does not implement required trait bound",
+                    ));
+                }
+            }
             let t = self.ty(arg, span, depth + 1)?;
+            if let Some(interface) = bound
+                && !self.validation_only
+                && !self.trait_metadata.has_implementation(interface, &t)
+            {
+                return Err(error(
+                    span,
+                    "concrete type does not implement required trait bound",
+                ));
+            }
             // A method receiver may forward a caller's type binder. Check
             // the substituted type, including phantom arguments, before
             // reserving any instance. Ordinary generic calls retain their
@@ -1108,7 +1142,63 @@ impl<'a> Mono<'a> {
                     fields: out,
                 }
             }
-            E::MethodCall { .. } | E::TraitCall { .. } => {
+            E::TraitCall {
+                implementer,
+                interface,
+                name,
+                name_span,
+                args,
+            } => {
+                if self.in_spec {
+                    return Err(error(
+                        *name_span,
+                        "trait calls are not supported in pure specifications",
+                    ));
+                }
+                let Type::Named(binder, params) = implementer else {
+                    return Err(error(*name_span, "unelaborated concrete trait call"));
+                };
+                if !params.is_empty()
+                    || self.trait_metadata.bound(&self.active_template, binder)
+                        != Some(interface.as_str())
+                {
+                    return Err(error(
+                        *name_span,
+                        "qualified call must use the exact declared trait bound",
+                    ));
+                }
+                let arity = self
+                    .trait_metadata
+                    .member_arity(interface, name)
+                    .ok_or_else(|| error(*name_span, "unknown trait member"))?;
+                if args.len() != arity {
+                    return Err(error(
+                        *name_span,
+                        format!("trait member expects {arity} arguments"),
+                    ));
+                }
+                if self.validation_only {
+                    E::TraitCall {
+                        implementer: implementer.clone(),
+                        interface: interface.clone(),
+                        name: name.clone(),
+                        name_span: *name_span,
+                        args: self.exprs(args, d)?,
+                    }
+                } else {
+                    let actual = self
+                        .substitution
+                        .get(binder)
+                        .ok_or_else(|| error(*name_span, "missing concrete trait substitution"))?;
+                    let target = self
+                        .trait_metadata
+                        .method(interface, actual, name)
+                        .ok_or_else(|| error(*name_span, "no matching concrete trait method"))?
+                        .to_owned();
+                    E::Call(target, self.exprs(args, d)?)
+                }
+            }
+            E::MethodCall { .. } => {
                 return Err(error(span, "unelaborated method call"));
             }
             E::Field(base, n) => {
@@ -1524,6 +1614,7 @@ impl<'a> Mono<'a> {
                 "function-level decreases is not supported; recursive calls are not supported",
             ));
         }
+        self.active_template.clone_from(&f.name);
         self.substitution = f
             .generics
             .iter()
@@ -1562,6 +1653,7 @@ impl<'a> Mono<'a> {
         self.substitution.clear();
         self.const_substitution.clear();
         self.scopes.clear();
+        self.active_template.clear();
         Ok(ast::Function {
             name,
             generics: vec![],
@@ -1914,6 +2006,7 @@ fn preprocess_profile(
     if program.structs.len().saturating_add(program.enums.len()) > MAX_NOMINALS {
         return Err(error(Span::default(), "nominal declaration limit exceeded"));
     }
+    program.trait_metadata.validate(program)?;
     let mut m = Mono {
         templates: BTreeMap::new(),
         names: BTreeSet::new(),
@@ -1927,6 +2020,8 @@ fn preprocess_profile(
         sequence_owner_functions,
         functions: BTreeMap::new(),
         scalar_only_generic_functions: &program.scalar_only_generic_functions,
+        trait_metadata: &program.trait_metadata,
+        active_template: String::new(),
         structs: BTreeMap::new(),
         enums: BTreeMap::new(),
         fn_instances: BTreeSet::new(),

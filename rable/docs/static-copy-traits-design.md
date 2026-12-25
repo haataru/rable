@@ -61,11 +61,13 @@ other than `self` need not match; the interface has no contracts to bind
 them. Visibility comes from the trait and the ability to name the concrete
 type; impl methods are not separately public or importable as free functions.
 
-No trait objects, generic bounds, inference, default methods, associated
+No trait objects, inference, default methods, associated
 types/constants, blanket implementations, borrowed or generic receivers,
 dynamic dispatch or calls in contracts. Inherent methods keep their existing
-behavior. Initially limit qualified calls to ordinary nongeneric effect-free
-copy-value functions (including impl bodies).
+behavior. Concrete qualified calls are ordinary nongeneric effect-free copy-value
+functions (including impl bodies). The separate
+[explicit generic bound profile](explicit-static-trait-bounds-design.md)
+supports symbolic bound qualification, not abstract contracts.
 
 ## Closed catalog and elaboration
 

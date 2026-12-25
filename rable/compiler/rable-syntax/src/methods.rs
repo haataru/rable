@@ -175,6 +175,7 @@ pub(crate) fn elaborate(
         false,
         vec![],
         vec![],
+        BTreeMap::new(),
     )?;
     Ok(())
 }
@@ -189,8 +190,9 @@ pub fn elaborate_resolved_methods(
     origins: BTreeMap<String, Vec<String>>,
     traits: Vec<TraitDecl>,
     impls: Vec<ResolvedTraitImpl>,
+    bounds: BTreeMap<String, BTreeMap<String, String>>,
 ) -> P<Program> {
-    elaborate_methods(program, methods, origins, true, traits, impls)
+    elaborate_methods(program, methods, origins, true, traits, impls, bounds)
 }
 
 fn elaborate_methods(
@@ -200,8 +202,9 @@ fn elaborate_methods(
     project: bool,
     traits: Vec<TraitDecl>,
     impls: Vec<ResolvedTraitImpl>,
+    bounds: BTreeMap<String, BTreeMap<String, String>>,
 ) -> P<Program> {
-    let trait_catalog = traits::register(&mut program, traits, impls, &mut origins)?;
+    let trait_catalog = traits::register(&mut program, traits, impls, &mut origins, bounds)?;
     let records = program
         .structs
         .iter()
@@ -300,6 +303,7 @@ fn elaborate_methods(
         catalog: &catalog,
         trait_catalog: &trait_catalog,
         trait_enabled: false,
+        function: "",
         scopes: Vec::new(),
         enabled: false,
         origin: &[],
@@ -319,7 +323,9 @@ fn elaborate_methods(
                 .iter()
                 .all(|p| copy_value_type(&p.ty, &records, pass.type_binders))
             && (f.ret == Type::Unit || copy_value_type(&f.ret, &records, pass.type_binders));
-        pass.trait_enabled = project && pass.enabled && !f.is_generic();
+        pass.trait_enabled =
+            project && pass.enabled && (!f.is_generic() || trait_catalog.has_bounds(&f.name));
+        pass.function = &f.name;
         pass.scopes.clear();
         pass.scopes.push(
             f.params
@@ -342,13 +348,17 @@ fn elaborate_methods(
     program
         .functions
         .sort_by(|a, b| origins[&a.name].cmp(&origins[&b.name]));
+    if !trait_catalog.is_empty() {
+        program.trait_metadata = trait_catalog;
+    }
     Ok(program)
 }
 
 struct Elaborator<'a> {
     catalog: &'a Catalog,
-    trait_catalog: &'a traits::TraitCatalog,
+    trait_catalog: &'a TraitMetadata,
     trait_enabled: bool,
+    function: &'a str,
     scopes: Vec<BTreeMap<String, Option<Type>>>,
     enabled: bool,
     origin: &'a [String],
@@ -466,21 +476,47 @@ impl Elaborator<'_> {
                         "qualified trait calls require ordinary nongeneric effect-free copy-value runtime code",
                     ));
                 }
-                let token = implementer_token(implementer).ok_or_else(|| {
-                    error(
-                        *name_span,
-                        "trait implementer requires scalar or nongeneric record",
-                    )
-                })?;
-                let symbol = self
-                    .trait_catalog
-                    .get(&(interface.clone(), token, name.clone()))
-                    .ok_or_else(|| error(*name_span, "no matching concrete trait method"))?
-                    .clone();
-                for arg in args.iter_mut() {
-                    self.expr(arg, true)?;
+                if let Type::Named(binder, type_args) = implementer
+                    && type_args.is_empty()
+                    && self.type_binders.contains(binder)
+                {
+                    if self.trait_catalog.bound(self.function, binder) != Some(interface.as_str()) {
+                        return Err(error(
+                            *name_span,
+                            "qualified call must use the exact declared trait bound",
+                        ));
+                    }
+                    let arity = self
+                        .trait_catalog
+                        .member_arity(interface, name)
+                        .ok_or_else(|| error(*name_span, "unknown trait member"))?;
+                    if args.len() != arity {
+                        return Err(error(
+                            *name_span,
+                            format!("trait member expects {arity} arguments"),
+                        ));
+                    }
+                    for arg in args.iter_mut() {
+                        self.expr(arg, true)?;
+                    }
+                    // Keep the symbolic qualifier until ordinary specialization.
+                } else {
+                    if self.trait_catalog.has_bounds(self.function) {
+                        return Err(error(
+                            *name_span,
+                            "bounded generic trait call requires an explicit bound parameter",
+                        ));
+                    }
+                    let symbol = self
+                        .trait_catalog
+                        .method(interface, implementer, name)
+                        .ok_or_else(|| error(*name_span, "no matching concrete trait method"))?
+                        .to_owned();
+                    for arg in args.iter_mut() {
+                        self.expr(arg, true)?;
+                    }
+                    e.kind = Call(symbol, std::mem::take(args));
                 }
-                e.kind = Call(symbol, std::mem::take(args));
             }
             MethodCall {
                 receiver,

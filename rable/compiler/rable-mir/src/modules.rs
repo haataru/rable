@@ -258,6 +258,7 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
                         enums: parts.enums,
                         constants: parts.constants,
                         scalar_only_generic_functions: BTreeSet::new(),
+                        trait_metadata: ast::TraitMetadata::default(),
                     },
                     modules: parts.modules,
                     imports: parts.imports,
@@ -340,6 +341,7 @@ fn resolve(
     let mut methods = Vec::new();
     let mut traits = Vec::new();
     let mut trait_impls = Vec::new();
+    let mut trait_bounds = BTreeMap::new();
     let mut origins = BTreeMap::new();
     let methods_enabled = pending.is_some_and(|table| !table.is_empty());
     for (path, unit) in by_path {
@@ -358,6 +360,30 @@ fn resolve(
         }
         for f in &unit.file.program.functions {
             let function = rewrite.function(f)?;
+            if let Some(bounds) = pending
+                .and_then(|table| table.get(&path))
+                .and_then(|local| local.traits.function_bounds.get(&f.name))
+            {
+                let mut resolved = BTreeMap::new();
+                for b in bounds {
+                    let span = rewrite.span(b.span)?;
+                    rewrite.visit(1, span)?;
+                    if rewrite.bound.contains_key(&b.interface)
+                        || rewrite.const_bound.contains_key(&b.interface)
+                    {
+                        return Err(error(span, "generic parameter cannot name a trait bound"));
+                    }
+                    let binder = rewrite
+                        .bound
+                        .get(&b.parameter)
+                        .ok_or_else(|| error(span, "unknown bound parameter"))?;
+                    let interface = rewrite.lookup(&b.interface, &[Kind::Trait], span)?;
+                    if resolved.insert(binder.clone(), interface).is_some() {
+                        return Err(error(span, "duplicate trait bound"));
+                    }
+                }
+                trait_bounds.insert(function.name.clone(), resolved);
+            }
             if methods_enabled {
                 origins.insert(function.name.clone(), path.clone());
             }
@@ -496,7 +522,7 @@ fn resolve(
         }
     }
     if methods_enabled {
-        ast::elaborate_resolved_methods(out, methods, origins, traits, trait_impls)
+        ast::elaborate_resolved_methods(out, methods, origins, traits, trait_impls, trait_bounds)
     } else {
         Ok(out)
     }
@@ -865,7 +891,14 @@ impl Rewrite<'_> {
                     return Err(error(span, "type parameter cannot name a trait"));
                 }
                 E::TraitCall {
-                    implementer: self.trait_implementer(implementer, span, d)?,
+                    implementer: if let ast::Type::Named(n, args) = implementer
+                        && args.is_empty()
+                        && let Some(binder) = self.bound.get(n)
+                    {
+                        ast::Type::Named(binder.clone(), vec![])
+                    } else {
+                        self.trait_implementer(implementer, span, d)?
+                    },
                     interface: self.lookup(interface, &[Kind::Trait], span)?,
                     name: self.name(name, name_span)?,
                     name_span,

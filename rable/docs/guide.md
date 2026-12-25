@@ -499,11 +499,33 @@ A trait is a signature-only interface, not a proof or a runtime object.
 The compiler resolves explicit qualification to a concrete ordinary call.
 Each implementation states its own contracts; every selected call checks
 those concrete preconditions and uses the verified concrete postconditions.
-No abstract contracts, dynamic dispatch, generic trait bounds or inference.
+No abstract contracts, dynamic dispatch or inference.
 Only scalar and nongeneric copied records are supported as implementers.
 Implementations belong in the trait's defining module, and a public trait
 can be imported by name. See the [static trait example](../examples/modules/static_traits/main.rb)
 and [profile details](static-copy-traits-design.md).
+
+### Explicit static trait bounds
+
+An ordinary total generic function can declare a named trait bound on each
+type parameter and qualify its calls explicitly:
+
+```rust
+#[total]
+fn measure<T:Magnitude>(x:T) -> u64 {
+    return <T as Magnitude>::magnitude(x);
+}
+```
+
+The concrete argument must implement the exact named trait. A generic caller
+may forward its own type parameter only with the same declared bound.
+The compiler checks unknown members and wrong forwarding even in unused
+generic templates, but proves function contracts only on actual concrete
+specializations, selecting each concrete implementation without dispatch at
+runtime. This signature-only profile allows no abstract proof assumptions,
+trait inference, generic implementers or const parameters in bounded
+functions. See the [trait bounds example](../examples/modules/trait_bounds/main.rb)
+and [profile details](explicit-static-trait-bounds-design.md).
 
 ### Explicit const-generic record capacities
 

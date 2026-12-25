@@ -687,3 +687,92 @@ fn static_traits_use_only_actual_implementation_contracts() {
         assert!(!denied.status.success() && !out.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn explicit_trait_bounds_validate_scalar_bool_and_record_specializations() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/modules/trait_bounds/main.rb");
+    let result = rable().arg("validate").arg(&source).output().unwrap();
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(
+        text(&result).contains("0x000000000000012a"),
+        "{}",
+        text(&result)
+    );
+    assert!(
+        text(&result).contains("MIR and native exit agree: 42"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[test]
+fn bounded_generic_calls_use_concrete_contracts_not_abstract_axioms() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("not-admitted");
+    let interface = "trait T{fn f(self:Self)->u64;} impl T for u64{#[total] fn f(self:u64)->u64 requires{self<10} ensures{result==old(self)}{return self;}}";
+    let wrapper = "#[total] fn wrap<X:T>(x:X)->u64 requires{x<10} ensures{result==old(x)}{return <X as T>::f(x);}";
+    let good = format!("{interface} {wrapper} fn main()->u64{{return wrap::<u64>(7);}}");
+    let path = write(dir.path(), "main.rb", &good);
+    assert!(verify(&path).status.success());
+    for (source, reason) in [
+        (
+            good.replace("requires{x<10}", "requires{x<20}"),
+            "requires[1]",
+        ),
+        (
+            good.replace("wrap::<u64>(7)", "wrap::<u64>(42)"),
+            "requires[1]",
+        ),
+        (
+            good.replace("result==old(self)", "result==0"),
+            "ensures[1] at bb0",
+        ),
+        (
+            good.replace("result==old(x)", "result==0"),
+            "ensures[1] at bb0",
+        ),
+    ] {
+        fs::write(&path, source).unwrap();
+        let report = text(&verify(&path));
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("{reason}\",\"status\":\"refuted\"")),
+            "{report}"
+        );
+        let denied = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+    fs::write(&path, good.replace("wrap::<u64>(7)", "wrap::<u8>(7)")).unwrap();
+    expect_error(&path, "does not implement required trait bound");
+    let denied = rable()
+        .arg("build")
+        .arg(&path)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success() && !out.exists());
+}
+
+#[test]
+fn unused_bound_template_accepts_empty_impl_catalog_but_not_bad_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "trait T{fn f(self:Self)->u64;} #[total] fn unused<X:T>(x:X)->u64{return <X as T>::f(x);} fn main()->u64{return 0;}";
+    let path = write(dir.path(), "main.rb", source);
+    let output = verify(&path);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(!text(&output).contains("mono_fn"), "{}", text(&output));
+    fs::write(&path, source.replace("::f(x)", "::missing(x)")).unwrap();
+    expect_error(&path, "unknown trait member");
+}

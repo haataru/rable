@@ -7,6 +7,7 @@ pub struct ProjectTraits {
     pub declarations: Vec<TraitDecl>,
     pub impls: Vec<TraitImpl>,
     pub call_span: Option<Span>,
+    pub function_bounds: BTreeMap<String, Vec<TypeBound>>,
 }
 impl ProjectTraits {
     pub fn pending_span(&self) -> Option<Span> {
@@ -14,16 +15,30 @@ impl ProjectTraits {
             .first()
             .map(|d| d.span)
             .or_else(|| self.impls.first().map(|i| i.span))
+            .or_else(|| {
+                self.function_bounds
+                    .values()
+                    .flatten()
+                    .next()
+                    .map(|b| b.span)
+            })
             .or(self.call_span)
     }
 }
+#[derive(Debug)]
+pub struct TypeBound {
+    pub parameter: String,
+    pub interface: String,
+    pub span: Span,
+}
+
 #[derive(Debug)]
 pub struct TraitDecl {
     pub name: String,
     pub methods: Vec<TraitSignature>,
     pub span: Span,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraitSignature {
     pub name: String,
     pub params: Vec<Param>,
@@ -71,7 +86,146 @@ pub fn implementer_token(t: &Type) -> Option<String> {
     })
 }
 
-pub(crate) type TraitCatalog = BTreeMap<(String, String, String), String>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraitMetadata {
+    bounds: BTreeMap<String, BTreeMap<String, String>>,
+    interfaces: BTreeMap<String, BTreeMap<String, TraitSignature>>,
+    impls: BTreeSet<(String, String)>,
+    methods: BTreeMap<(String, String, String), String>,
+}
+impl TraitMetadata {
+    pub fn bound(&self, function: &str, parameter: &str) -> Option<&str> {
+        self.bounds
+            .get(function)?
+            .get(parameter)
+            .map(String::as_str)
+    }
+    pub fn has_bounds(&self, function: &str) -> bool {
+        self.bounds.contains_key(function)
+    }
+    pub fn has_implementation(&self, interface: &str, ty: &Type) -> bool {
+        implementer_token(ty).is_some_and(|token| self.impls.contains(&(interface.into(), token)))
+    }
+    pub fn member_arity(&self, interface: &str, name: &str) -> Option<usize> {
+        Some(self.interfaces.get(interface)?.get(name)?.params.len())
+    }
+    pub fn method(&self, interface: &str, ty: &Type, name: &str) -> Option<&str> {
+        self.methods
+            .get(&(interface.into(), implementer_token(ty)?, name.into()))
+            .map(String::as_str)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bounds.is_empty()
+    }
+
+    // Only the project elaborator constructs these tables, but the public
+    // source Program is mutable. Check stale references before specialization.
+    pub fn validate(&self, program: &Program) -> P<()> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let functions = program
+            .functions
+            .iter()
+            .map(|f| (&f.name, f))
+            .collect::<BTreeMap<_, _>>();
+        let records = program
+            .structs
+            .iter()
+            .filter(|s| s.generics.is_empty() && s.const_generics.is_empty())
+            .map(|s| &s.name)
+            .collect::<BTreeSet<_>>();
+        for (name, bounds) in &self.bounds {
+            let Some(f) = functions.get(name) else {
+                return Err(error(Span::default(), "unknown bounded generic template"));
+            };
+            if !f.total
+                || !f.effects.is_empty()
+                || f.generics.is_empty()
+                || !f.const_generics.is_empty()
+                || f.generics.len() != bounds.len()
+                || f.generics.len() > 4
+                || f.generics.iter().any(|b| {
+                    !bounds
+                        .get(b)
+                        .is_some_and(|i| self.interfaces.contains_key(i))
+                })
+            {
+                return Err(error(
+                    f.span,
+                    "bounded generic function requires #[total], no effects and one trait per type parameter",
+                ));
+            }
+            let value = |ty: &Type| match ty {
+                Type::Named(n, args) => {
+                    args.is_empty() && (bounds.contains_key(n) || records.contains(n))
+                }
+                _ => implementer_token(ty).is_some(),
+            };
+            if f.params.iter().any(|p| !value(&p.ty)) || !(f.ret == Type::Unit || value(&f.ret)) {
+                return Err(error(
+                    f.span,
+                    "bounded generic signature requires ordinary copied values",
+                ));
+            }
+        }
+        for ((interface, token, name), symbol) in &self.methods {
+            let Some(f) = functions.get(symbol) else {
+                return Err(error(
+                    Span::default(),
+                    "stale concrete trait implementation",
+                ));
+            };
+            let signature = self
+                .interfaces
+                .get(interface)
+                .and_then(|i| i.get(name))
+                .ok_or_else(|| error(f.span, "stale trait member"))?;
+            let receiver = f
+                .params
+                .first()
+                .ok_or_else(|| error(f.span, "missing trait receiver"))?;
+            let ty = &receiver.ty;
+            if f.is_generic()
+                || receiver.name != "self"
+                || receiver.mutable
+                || !f.total
+                || !f.effects.is_empty()
+                || implementer_token(ty).as_ref() != Some(token)
+                || matches!(ty,Type::Named(n,_) if !records.contains(n))
+                || !self.impls.contains(&(interface.clone(), token.clone()))
+                || f.params.len() != signature.params.len()
+                || f.params
+                    .iter()
+                    .zip(&signature.params)
+                    .any(|(a, b)| a.ty != instantiate(&b.ty, ty))
+                || f.ret != instantiate(&signature.ret, ty)
+            {
+                return Err(error(
+                    f.span,
+                    "stale concrete trait implementation signature",
+                ));
+            }
+        }
+        for (interface, token) in &self.impls {
+            let signatures = self
+                .interfaces
+                .get(interface)
+                .ok_or_else(|| error(Span::default(), "stale trait implementation"))?;
+            if signatures.keys().any(|name| {
+                !self
+                    .methods
+                    .contains_key(&(interface.clone(), token.clone(), name.clone()))
+            }) {
+                return Err(error(
+                    Span::default(),
+                    "incomplete concrete trait implementation",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 fn is_self(ty: &Type) -> bool {
     matches!(ty, Type::Named(name,args) if name == "Self" && args.is_empty())
@@ -92,9 +246,10 @@ pub(crate) fn register(
     declarations: Vec<TraitDecl>,
     impls: Vec<ResolvedTraitImpl>,
     origins: &mut BTreeMap<String, Vec<String>>,
-) -> P<TraitCatalog> {
-    if declarations.is_empty() && impls.is_empty() {
-        return Ok(TraitCatalog::new());
+    bounds: BTreeMap<String, BTreeMap<String, String>>,
+) -> P<TraitMetadata> {
+    if declarations.is_empty() && impls.is_empty() && bounds.is_empty() {
+        return Ok(TraitMetadata::default());
     }
     let mut signatures = BTreeMap::new();
     for decl in declarations {
@@ -150,7 +305,7 @@ pub(crate) fn register(
         .map(|s| s.name.clone())
         .collect::<BTreeSet<_>>();
     let mut seen = BTreeSet::new();
-    let mut catalog = TraitCatalog::new();
+    let mut methods_by_key = BTreeMap::new();
     for imp in impls {
         let span = imp.span;
         let token = implementer_token(&imp.implementer).ok_or_else(|| {
@@ -207,7 +362,7 @@ pub(crate) fn register(
                     "source identifier collides with generated trait method symbol",
                 ));
             }
-            catalog.insert((imp.interface.clone(), token.clone(), name), symbol.clone());
+            methods_by_key.insert((imp.interface.clone(), token.clone(), name), symbol.clone());
             f.name = symbol;
             program.functions.push(f);
         }
@@ -215,5 +370,12 @@ pub(crate) fn register(
             return Err(error(span, "missing trait implementation method"));
         }
     }
-    Ok(catalog)
+    let metadata = TraitMetadata {
+        bounds,
+        interfaces: signatures,
+        impls: seen,
+        methods: methods_by_key,
+    };
+    metadata.validate(program)?;
+    Ok(metadata)
 }
