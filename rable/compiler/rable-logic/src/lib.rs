@@ -23,10 +23,10 @@ mod engine;
 pub mod owned;
 mod owned_sequence;
 pub use owned_sequence::{
-    OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome, SequenceModuleEvent,
-    SequenceModuleObservation, SequenceModuleProofError, SequenceModuleSite,
-    SequenceNormalObservation, SequenceSite, VerifiedOwnedSequence, VerifiedSequenceModule,
-    verify_owned_sequence, verify_sequence_module,
+    OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome, SequenceModuleArgument,
+    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleProofError, SequenceModuleResult,
+    SequenceModuleSite, SequenceNormalObservation, SequenceOwnerSnapshot, SequenceSite,
+    VerifiedOwnedSequence, VerifiedSequenceModule, verify_owned_sequence, verify_sequence_module,
 };
 pub mod portable;
 pub mod read_prefix_rule;

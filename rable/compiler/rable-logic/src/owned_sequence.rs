@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod module;
 pub use module::{
-    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleProofError, SequenceModuleSite,
+    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
     VerifiedSequenceModule, verify_sequence_module,
 };
 

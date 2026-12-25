@@ -3,14 +3,18 @@
 //! return, never assumed at a call. No universal helper summary follows.
 use super::{
     Context, Identity, MAX_PATHS, MAX_PROOF_WORK, MAX_STEPS, OwnedSequenceProofError,
-    SequenceGrowthOutcome, SequenceSite, State, TypedValue, charge, value_work,
+    SequenceGrowthOutcome, SequenceSite, State, charge, value_work,
 };
+use rable_mir::BlockId;
 use rable_mir::owned_sequence::{
-    self as ir, CheckedSequenceModule, Exit, FunctionId, LocalKind, ModuleDiagnostic, Op, Operand,
-    ReturnAlternative, SequenceModule, Value,
+    self as ir, CallArg, CallDest, CheckedSequenceModule, Exit, FunctionId, ModuleDiagnostic, Op,
+    SequenceModule, Value,
 };
-use rable_mir::{BlockId, LocalId};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod transfer;
+use transfer::{Packet, ReturnInput, ReturnPacket};
+pub use transfer::{SequenceModuleArgument, SequenceModuleResult, SequenceOwnerSnapshot};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SequenceModuleSite {
@@ -25,11 +29,18 @@ pub enum SequenceModuleEvent {
         site: SequenceModuleSite,
         outcome: SequenceGrowthOutcome,
     },
+    OwnerCall {
+        site: SequenceModuleSite,
+        callee: FunctionId,
+        callee_activation: usize,
+        arguments: Vec<SequenceModuleArgument>,
+        dest: CallDest,
+    },
     Return {
         site: SequenceModuleSite,
         caller: Option<SequenceModuleSite>,
-        arguments: Vec<Value>,
-        return_value: Option<Value>,
+        arguments: Vec<SequenceModuleArgument>,
+        return_value: SequenceModuleResult,
     },
 }
 
@@ -54,6 +65,12 @@ pub enum SequenceModuleProofError {
         callers: Vec<SequenceModuleSite>,
         arguments: Vec<Value>,
         actual: Option<Box<Value>>,
+    },
+    UnexpectedOwnerReturn {
+        site: SequenceModuleSite,
+        callers: Vec<SequenceModuleSite>,
+        arguments: Vec<SequenceModuleArgument>,
+        actual: Box<SequenceModuleResult>,
     },
     NoNormalReturn,
 }
@@ -95,7 +112,7 @@ impl VerifiedSequenceModule {
 #[derive(Clone, Copy)]
 struct Continuation {
     caller: SequenceModuleSite,
-    dest: Option<LocalId>,
+    dest: CallDest,
 }
 
 #[derive(Clone)]
@@ -106,6 +123,8 @@ struct Frame {
     op: usize,
     state: State,
     continuation: Option<Continuation>,
+    entry_owner_frontier: Identity,
+    captures: Vec<SequenceModuleArgument>,
 }
 
 impl Frame {
@@ -185,7 +204,8 @@ impl Replay<'_> {
         function: FunctionId,
         activation: usize,
         next_owner: Identity,
-        args: Vec<TypedValue>,
+        args: Vec<Packet>,
+        captures: Vec<SequenceModuleArgument>,
         continuation: Option<Continuation>,
     ) -> Result<Frame> {
         let f = &self.module.functions[function];
@@ -197,7 +217,7 @@ impl Replay<'_> {
                 op: None,
             },
         };
-        if args.len() != f.params.len() {
+        if args.len() != f.params.len() || captures.len() != f.params.len() {
             return Err(SequenceModuleProofError::InvalidState(site));
         }
         self.charge(f.locals.len() + args.len() + 1)?;
@@ -208,15 +228,9 @@ impl Replay<'_> {
             growth: vec![],
         };
         self.context(site, |ctx| {
-            for (&param, actual) in f.params.iter().zip(args) {
-                if ctx
-                    .locals
-                    .get(param)
-                    .is_none_or(|d| d.mutable || d.kind != LocalKind::Value(actual.shape))
-                {
-                    return Err(OwnedSequenceProofError::InvalidState(site.site));
-                }
-                ctx.write(&mut state, param, actual, site.site)?;
+            for ((&param, packet), captured) in f.params.iter().zip(args).zip(&captures) {
+                transfer::check_entry_packet(ctx, param, &packet, captured, site.site)?;
+                transfer::bind_value(ctx, &mut state, param, packet, site.site)?;
             }
             ctx.invariant(&state, site.site)
         })?;
@@ -227,6 +241,8 @@ impl Replay<'_> {
             op: 0,
             state,
             continuation,
+            entry_owner_frontier: next_owner,
+            captures,
         })
     }
 
@@ -249,6 +265,7 @@ impl Replay<'_> {
             self.charge(1)?;
             if frame.activation >= path.next_activation
                 || frame.state.next_id > path.next_owner
+                || frame.entry_owner_frontier > path.next_owner
                 || i > 0 && frame.activation <= path.frames[i - 1].activation
             {
                 return Err(SequenceModuleProofError::InvalidState(site));
@@ -296,15 +313,19 @@ impl Replay<'_> {
 
     fn charge_event(&mut self, event: &SequenceModuleEvent) -> Result<()> {
         self.charge(1)?;
-        if let SequenceModuleEvent::Return {
-            arguments,
-            return_value,
-            ..
-        } = event
-        {
-            for value in arguments.iter().chain(return_value.iter()) {
-                budget(value_work(value, &mut self.work))?;
+        match event {
+            SequenceModuleEvent::OwnerCall { arguments, .. } => {
+                budget(transfer::arguments_work(arguments, &mut self.work))?;
             }
+            SequenceModuleEvent::Return {
+                arguments,
+                return_value,
+                ..
+            } => {
+                budget(transfer::arguments_work(arguments, &mut self.work))?;
+                budget(transfer::result_work(return_value, &mut self.work))?;
+            }
+            SequenceModuleEvent::Growth { .. } => {}
         }
         Ok(())
     }
@@ -318,11 +339,16 @@ impl Replay<'_> {
         // Clone every suspended frame and prior observation exactly once.
         for parent in &path.frames {
             self.context(parent.site(None), |ctx| ctx.charge_clone(&parent.state))?;
+            budget(transfer::arguments_work(&parent.captures, &mut self.work))?;
         }
         for event in &path.events {
             self.charge_event(event)?;
         }
         self.charge(path.frames.len() + path.events.len() + 1)?;
+        budget(transfer::arguments_work(
+            &available.captures,
+            &mut self.work,
+        ))?;
         let mut frames = path.frames.clone();
         let forked = Frame {
             function: available.function,
@@ -331,6 +357,8 @@ impl Replay<'_> {
             op: available.op,
             state: denied,
             continuation: available.continuation,
+            entry_owner_frontier: available.entry_owner_frontier,
+            captures: available.captures.clone(),
         };
         frames.push(forked);
         Ok(Path {
@@ -368,30 +396,34 @@ impl Replay<'_> {
         mut caller: Frame,
         site: SequenceModuleSite,
         callee: FunctionId,
-        operands: &[ir::CallArg],
-        dest: ir::CallDest,
+        operands: &[CallArg],
+        dest: CallDest,
     ) -> Result<()> {
-        let args = self.context(site, |ctx| {
-            operands
-                .iter()
-                .map(|arg| match arg {
-                    ir::CallArg::Copy(operand) => ctx.value(&caller.state, operand, site.site),
-                    ir::CallArg::Take(_) => Err(OwnedSequenceProofError::InvalidState(site.site)),
-                })
-                .collect()
+        let function = &self.module.functions[callee];
+        let (args, captures) = self.context(site, |ctx| {
+            transfer::take_arguments(ctx, &mut caller.state, function, operands, dest, site.site)
         })?;
-        let dest = dest
-            .copy_dest()
-            .ok_or(SequenceModuleProofError::InvalidState(site))?;
         let activation = path.next_activation;
         path.next_activation = activation
             .checked_add(1)
             .ok_or(SequenceModuleProofError::ResourceLimit)?;
+        if transfer::owner_bearing(function) {
+            budget(transfer::arguments_work(&captures, &mut self.work))?;
+            self.charge(1)?;
+            path.events.push(SequenceModuleEvent::OwnerCall {
+                site,
+                callee,
+                callee_activation: activation,
+                arguments: captures.clone(),
+                dest,
+            });
+        }
         let next = self.new_frame(
             callee,
             activation,
             path.next_owner,
             args,
+            captures,
             Some(Continuation { caller: site, dest }),
         )?;
         caller.op += 1;
@@ -403,129 +435,95 @@ impl Replay<'_> {
     fn returned(
         &mut self,
         path: &mut Path,
-        frame: Frame,
+        mut frame: Frame,
         site: SequenceModuleSite,
-        operand: Option<&Operand>,
+        input: ReturnInput<'_>,
     ) -> Result<Option<SequenceModuleObservation>> {
         let function = &self.module.functions[frame.function];
-        let (actual, args, matches) = self.context(site, |ctx| {
-            ctx.invariant(&frame.state, site.site)?;
-            if !frame.state.live.is_empty() {
-                return Err(OwnedSequenceProofError::LiveOwnerAtReturn(site.site));
-            }
-            let actual = match (function.result, operand) {
-                (ir::FunctionResult::Unit, None) => None,
-                (ir::FunctionResult::Copy(shape), Some(operand)) => {
-                    let v = ctx.value(&frame.state, operand, site.site)?;
-                    if v.shape != shape {
-                        return Err(OwnedSequenceProofError::InvalidState(site.site));
-                    }
-                    Some(v)
-                }
-                _ => return Err(OwnedSequenceProofError::InvalidState(site.site)),
+        let (actual, packet) = self.context(site, |ctx| {
+            // Complete immutable entry snapshots survive moves, drops
+            // and nested helper returns. They never enter live storage.
+            let actual =
+                transfer::observe_return(ctx, &frame.state, function.result, &input, site.site)?;
+            let matches = transfer::relation_holds(
+                ctx,
+                function,
+                &frame.captures,
+                &actual,
+                frame.entry_owner_frontier,
+                site.site,
+            )?;
+            let packet = if matches {
+                Some(transfer::complete_return(
+                    ctx,
+                    &mut frame.state,
+                    input,
+                    &actual,
+                    site.site,
+                )?)
+            } else {
+                None
             };
-            let args = function
-                .params
-                .iter()
-                .map(|&param| {
-                    ctx.value(&frame.state, &Operand::Local(param), site.site)
-                        .map(|v| v.value)
-                })
-                .collect::<super::Result<Vec<_>>>()?;
-            let mut matches = false;
-            let alternatives = match &function.returns {
-                ir::ReturnRelation::Unit => {
-                    charge(&mut ctx.work, 1)?;
-                    matches = actual.is_none();
-                    &[][..]
-                }
-                ir::ReturnRelation::Copy(alternatives) => alternatives.as_slice(),
-                ir::ReturnRelation::Owner(_) => {
-                    return Err(OwnedSequenceProofError::InvalidState(site.site));
-                }
-            };
-            for alternative in alternatives {
-                charge(&mut ctx.work, 1)?;
-                let candidate = match alternative {
-                    ReturnAlternative::Literal(value) => {
-                        let shape = function
-                            .result
-                            .copy_result()
-                            .flatten()
-                            .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
-                        ctx.validate_value(shape, value, site.site)?;
-                        Some(value)
-                    }
-                    ReturnAlternative::Param(param) => {
-                        charge(&mut ctx.work, function.params.len())?;
-                        let position = function
-                            .params
-                            .iter()
-                            .position(|p| p == param)
-                            .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
-                        let v = &args[position];
-                        let shape = function
-                            .result
-                            .copy_result()
-                            .flatten()
-                            .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
-                        if ctx.locals[*param].kind != LocalKind::Value(shape) {
-                            return Err(OwnedSequenceProofError::InvalidState(site.site));
-                        }
-                        ctx.validate_value(shape, v, site.site)?;
-                        Some(v)
-                    }
-                };
-                if let Some(value) = &actual {
-                    value_work(&value.value, &mut ctx.work)?;
-                }
-                if let Some(value) = candidate {
-                    value_work(value, &mut ctx.work)?;
-                }
-                if candidate == actual.as_ref().map(|v| &v.value) {
-                    matches = true;
-                    break;
-                }
-            }
-            Ok((actual, args, matches))
+            Ok((actual, packet))
         })?;
-        if !matches {
+        let Some(packet) = packet else {
             self.charge(path.frames.len() + 1)?;
+            let callers = path
+                .frames
+                .iter()
+                .filter_map(|f| f.continuation.map(|c| c.caller))
+                .chain(frame.continuation.map(|c| c.caller))
+                .collect();
+            if transfer::owner_bearing(function) {
+                return Err(SequenceModuleProofError::UnexpectedOwnerReturn {
+                    site,
+                    callers,
+                    arguments: frame.captures,
+                    actual: Box::new(actual),
+                });
+            }
+            let arguments = frame
+                .captures
+                .into_iter()
+                .map(|arg| match arg {
+                    SequenceModuleArgument::Copy { value, .. } => Ok(value),
+                    _ => Err(SequenceModuleProofError::InvalidState(site)),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let actual = match actual {
+                SequenceModuleResult::Unit => None,
+                SequenceModuleResult::Copy { value, .. } => Some(Box::new(value)),
+                _ => return Err(SequenceModuleProofError::InvalidState(site)),
+            };
             return Err(SequenceModuleProofError::UnexpectedReturn {
                 site,
-                callers: path
-                    .frames
-                    .iter()
-                    .filter_map(|f| f.continuation.map(|c| c.caller))
-                    .chain(frame.continuation.map(|c| c.caller))
-                    .collect(),
-                arguments: args,
-                actual: actual.map(|v| Box::new(v.value)),
+                callers,
+                arguments,
+                actual,
             });
-        }
-        if let Some(v) = &actual {
-            budget(value_work(&v.value, &mut self.work))?;
-        }
-        self.charge(args.len() + 1)?;
+        };
+        self.charge(frame.captures.len() + 1)?;
         path.events.push(SequenceModuleEvent::Return {
             site,
             caller: frame.continuation.map(|c| c.caller),
-            arguments: args,
-            return_value: actual.as_ref().map(|v| v.value.clone()),
+            arguments: frame.captures,
+            return_value: actual,
         });
         if let Some(continuation) = frame.continuation {
             let parent = path
                 .frames
                 .last_mut()
                 .ok_or(SequenceModuleProofError::InvalidState(site))?;
-            // No other caller state is modified. Both copy return and
-            // unit return resume exactly the saved continuation.
             let caller_site = continuation.caller;
+            // Restore one actual packet to its fresh/assignable destination.
+            // Every non-taken caller owner and unrelated copy remains framed.
+            parent.state.next_id = path.next_owner;
             self.context(caller_site, |ctx| {
-                match (continuation.dest, actual) {
-                    (None, None) => {}
-                    (Some(dest), Some(value)) => {
-                        ctx.write(&mut parent.state, dest, value, caller_site.site)?
+                match (continuation.dest, packet) {
+                    (CallDest::Unit, ReturnPacket::Unit) => {}
+                    (CallDest::Copy(dest), ReturnPacket::Value(value @ Packet::Copy(_)))
+                    | (CallDest::Owner(dest), ReturnPacket::Value(value @ Packet::Owner {..})) => {
+                        transfer::bind_value(ctx, &mut parent.state, dest, value, caller_site.site)?;
                     }
                     _ => return Err(OwnedSequenceProofError::InvalidState(caller_site.site)),
                 }
@@ -537,9 +535,14 @@ impl Replay<'_> {
                 return Err(SequenceModuleProofError::InvalidState(site));
             }
             self.charge(1)?;
+            let return_value = match packet {
+                ReturnPacket::Unit => None,
+                ReturnPacket::Value(Packet::Copy(value)) => Some(value.value),
+                _ => return Err(SequenceModuleProofError::InvalidState(site)),
+            };
             Ok(Some(SequenceModuleObservation {
                 events: std::mem::take(&mut path.events),
-                return_value: actual.map(|v| v.value),
+                return_value,
             }))
         }
     }
@@ -548,7 +551,7 @@ impl Replay<'_> {
 /// Verify all complete ordinary paths of the closed entry. Incomplete
 /// work never yields a token; uncalled helpers have static checks only.
 pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenceModule> {
-    let checked = ir::check_copy_module(module).map_err(SequenceModuleProofError::Structural)?;
+    let checked = ir::check_module(module).map_err(SequenceModuleProofError::Structural)?;
     let mut replay = Replay {
         module,
         bounds: &checked,
@@ -558,7 +561,7 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
     };
     // Retain this exact checked module and metadata in the final token.
     replay.charge(checked.work)?;
-    let entry = replay.new_frame(module.entry, 0, 0, vec![], None)?;
+    let entry = replay.new_frame(module.entry, 0, 0, vec![], vec![], None)?;
     let mut pending = vec![Path {
         frames: vec![entry],
         next_owner: 0,
@@ -653,11 +656,22 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                     })?;
                     frame.advance(if some { *some_block } else { *none_block });
                 }
-                Exit::ReturnOwner(_) => return Err(SequenceModuleProofError::InvalidState(site)),
-                Exit::Return(value) => {
-                    if let Some(observation) =
-                        replay.returned(&mut path, frame, site, value.as_ref())?
+                Exit::ReturnOwner(owner) => {
+                    if replay
+                        .returned(&mut path, frame, site, ReturnInput::Owner(*owner))?
+                        .is_some()
                     {
+                        return Err(SequenceModuleProofError::InvalidState(site));
+                    }
+                    continue;
+                }
+                Exit::Return(value) => {
+                    if let Some(observation) = replay.returned(
+                        &mut path,
+                        frame,
+                        site,
+                        ReturnInput::Copy(value.as_ref()),
+                    )? {
                         let mut seen = false;
                         for previous in &observed_returns {
                             replay.charge(1)?;
@@ -705,7 +719,7 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ir::{Block, Effect, LocalDecl, SequenceFunction};
+    use ir::{Block, Effect, LocalDecl, LocalKind, SequenceFunction};
     use rable_mir::Ty;
 
     #[test]
@@ -753,7 +767,7 @@ mod tests {
             steps: 0,
             paths: 1,
         };
-        let mut root = replay.new_frame(0, 0, 0, vec![], None).unwrap();
+        let mut root = replay.new_frame(0, 0, 0, vec![], vec![], None).unwrap();
         let root_site = root.site(Some(0));
         assert!(
             replay
@@ -777,7 +791,7 @@ mod tests {
             let caller = path.frames.pop().unwrap();
             let site = caller.site(Some(caller.op));
             replay
-                .call(&mut path, caller, site, 1, &[], ir::CallDest::Unit)
+                .call(&mut path, caller, site, 1, &[], CallDest::Unit)
                 .unwrap();
             replay.stack_invariant(&path).unwrap();
             let mut active = path.frames.pop().unwrap();
@@ -810,7 +824,7 @@ mod tests {
             let site = active.site(None);
             assert!(
                 replay
-                    .returned(&mut path, active, site, None)
+                    .returned(&mut path, active, site, ReturnInput::Copy(None))
                     .unwrap()
                     .is_none()
             );

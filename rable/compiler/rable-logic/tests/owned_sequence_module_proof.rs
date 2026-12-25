@@ -1,7 +1,7 @@
 use rable_logic::{
-    SequenceGrowthOutcome, SequenceModuleEvent, SequenceModuleObservation,
-    SequenceModuleProofError, SequenceModuleSite, SequenceSite, VerifiedSequenceModule,
-    verify_sequence_module,
+    SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
+    SequenceSite, VerifiedSequenceModule, verify_sequence_module,
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{
@@ -10,8 +10,8 @@ use rable_mir::owned_sequence::{
 };
 
 use rable_semantics::owned_sequence_reference::{
-    Event, Identity, Incomplete, ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport,
-    ModuleSite, Snapshot, TypedValue, run_module,
+    Event, Identity, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleRejected,
+    ModuleReport, ModuleResult, ModuleSite, Snapshot, TypedValue, run_module,
 };
 use rable_semantics::resource_reference::ReserveResponse as R;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,25 +54,92 @@ fn proof_site(site: ModuleSite) -> SequenceModuleSite {
     }
 }
 
+fn copy_argument(arg: &ModuleArgument) -> &TypedValue {
+    match arg {
+        ModuleArgument::Copy(v) => v,
+        ModuleArgument::Take(_) => panic!("copy teaching profile received owner argument"),
+    }
+}
+
+fn copy_result(value: &ModuleResult) -> Option<&TypedValue> {
+    match value {
+        ModuleResult::Unit => None,
+        ModuleResult::Copy(v) => Some(v),
+        ModuleResult::Owner(_) => panic!("copy teaching profile received owner return"),
+    }
+}
+
+fn snapshot(s: &Snapshot) -> SequenceOwnerSnapshot {
+    SequenceOwnerSnapshot {
+        identity: s.id.generation(),
+        shape: s.shape,
+        capacity: s.capacity,
+        prefix: s.initialized.clone(),
+    }
+}
+
+fn argument(arg: &ModuleArgument) -> SequenceModuleArgument {
+    match arg {
+        ModuleArgument::Copy(v) => SequenceModuleArgument::Copy {
+            shape: v.shape,
+            value: v.value.clone(),
+        },
+        ModuleArgument::Take(s) => SequenceModuleArgument::Take(snapshot(s)),
+    }
+}
+
+fn outcome(result: &ModuleResult) -> SequenceModuleResult {
+    match result {
+        ModuleResult::Unit => SequenceModuleResult::Unit,
+        ModuleResult::Copy(v) => SequenceModuleResult::Copy {
+            shape: v.shape,
+            value: v.value.clone(),
+        },
+        ModuleResult::Owner(s) => SequenceModuleResult::Owner(snapshot(s)),
+    }
+}
+
 fn return_shapes(
     module: &SequenceModule,
     site: ModuleSite,
-    args: &[TypedValue],
-    result: Option<&TypedValue>,
+    args: &[ModuleArgument],
+    result: &ModuleResult,
 ) {
     let function = &module.functions[site.function];
+    let validate_owner = |snapshot: &Snapshot| {
+        let ty = &module.shapes[snapshot.shape];
+        assert!(snapshot.initialized.len() as u64 <= snapshot.capacity);
+        assert!(snapshot.capacity <= ir::shape(ty).unwrap().cap);
+        for value in &snapshot.initialized {
+            ir::validate_value(ty, value).unwrap();
+        }
+    };
     assert_eq!(function.params.len(), args.len());
     for (param, arg) in function.params.iter().zip(args) {
-        assert_eq!(function.locals[*param].kind, LocalKind::Value(arg.shape));
-        ir::validate_value(&module.shapes[arg.shape], &arg.value).unwrap();
+        let kind = match arg {
+            ModuleArgument::Copy(v) => {
+                ir::validate_value(&module.shapes[v.shape], &v.value).unwrap();
+                LocalKind::Value(v.shape)
+            }
+            ModuleArgument::Take(s) => {
+                validate_owner(s);
+                LocalKind::Owner(s.shape)
+            }
+        };
+        assert_eq!(function.locals[*param].kind, kind);
     }
-    assert_eq!(
-        function.result,
-        ir::FunctionResult::from_copy(result.map(|v| v.shape))
-    );
-    if let Some(result) = result {
-        ir::validate_value(&module.shapes[result.shape], &result.value).unwrap();
-    }
+    let kind = match result {
+        ModuleResult::Unit => ir::FunctionResult::Unit,
+        ModuleResult::Copy(v) => {
+            ir::validate_value(&module.shapes[v.shape], &v.value).unwrap();
+            ir::FunctionResult::Copy(v.shape)
+        }
+        ModuleResult::Owner(s) => {
+            validate_owner(s);
+            ir::FunctionResult::Owner(s.shape)
+        }
+    };
+    assert_eq!(function.result, kind);
 }
 
 fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObservation {
@@ -98,6 +165,26 @@ fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObse
                     },
                 });
             }
+            ModuleEvent::Call {
+                callee,
+                callee_activation,
+                arguments,
+                dest,
+            } if matches!(
+                module.functions[*callee].result,
+                ir::FunctionResult::Owner(_)
+            ) || arguments
+                .iter()
+                .any(|arg| matches!(arg, ModuleArgument::Take(_))) =>
+            {
+                events.push(SequenceModuleEvent::OwnerCall {
+                    site: proof_site(step.site),
+                    callee: *callee,
+                    callee_activation: *callee_activation,
+                    arguments: arguments.iter().map(argument).collect(),
+                    dest: *dest,
+                });
+            }
             ModuleEvent::Return {
                 caller,
                 arguments,
@@ -112,12 +199,12 @@ fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObse
                 );
                 assert_eq!(entered_caller, caller);
                 assert_eq!(entered_arguments, arguments);
-                return_shapes(module, step.site, arguments, value.as_ref());
+                return_shapes(module, step.site, arguments, value);
                 events.push(SequenceModuleEvent::Return {
                     site: proof_site(step.site),
                     caller: caller.map(proof_site),
-                    arguments: arguments.iter().map(|arg| arg.value.clone()).collect(),
-                    return_value: value.as_ref().map(|result| result.value.clone()),
+                    arguments: arguments.iter().map(argument).collect(),
+                    return_value: outcome(value),
                 });
             }
             _ => {}
@@ -137,7 +224,14 @@ fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObse
     assert_eq!(site.function, module.entry);
     assert_eq!(site.activation, 0);
     assert_eq!(caller, &None);
-    assert_eq!(return_value, returned);
+    assert_eq!(
+        match return_value {
+            SequenceModuleResult::Unit => None,
+            SequenceModuleResult::Copy { value, .. } => Some(value),
+            SequenceModuleResult::Owner(_) => panic!("root cannot return owner"),
+        },
+        returned.as_ref()
+    );
     SequenceModuleObservation {
         events,
         return_value: returned.clone(),
@@ -390,6 +484,9 @@ fn exact_reachable_helper_body_replay_and_global_growth_return_order() {
         let mut returns = Vec::new();
         for event in &row.events {
             match event {
+                SequenceModuleEvent::OwnerCall { .. } => {
+                    panic!("copy-only fixture has no owner call")
+                }
                 SequenceModuleEvent::Growth { site, outcome } => {
                     growths.push((site.activation, *outcome))
                 }
@@ -400,13 +497,22 @@ fn exact_reachable_helper_body_replay_and_global_growth_return_order() {
                     return_value,
                 } => {
                     let actual = if site.function == 3 {
-                        None
+                        SequenceModuleResult::Unit
                     } else {
-                        Some(value.clone())
+                        SequenceModuleResult::Copy {
+                            shape: 0,
+                            value: value.clone(),
+                        }
                     };
                     assert_eq!(*return_value, actual);
                     if matches!(site.function, 1 | 2) {
-                        assert_eq!(arguments, std::slice::from_ref(&value));
+                        assert_eq!(
+                            arguments,
+                            &[SequenceModuleArgument::Copy {
+                                shape: 0,
+                                value: value.clone()
+                            }]
+                        );
                         assert!(caller.is_some());
                     } else {
                         assert!(arguments.is_empty());
@@ -508,14 +614,16 @@ fn false_reachable_helper_contract_refutes_even_when_main_value_is_correct() {
             panic!("missing located actual return")
         };
         assert!(!relation_holds);
-        return_shapes(&m, stopped, args, returned.as_ref());
+        return_shapes(&m, stopped, args, returned);
         assert_eq!((stopped.function, stopped.activation), (1, 1));
         assert_eq!(caller.map(proof_site), Some(callers[0]));
         assert_eq!(
-            args.iter().map(|v| &v.value).collect::<Vec<_>>(),
+            args.iter()
+                .map(|v| &copy_argument(v).value)
+                .collect::<Vec<_>>(),
             arguments.iter().collect::<Vec<_>>()
         );
-        assert_eq!(returned.as_ref().map(|v| &v.value), actual.as_deref());
+        assert_eq!(copy_result(returned).map(|v| &v.value), actual.as_deref());
         assert!(report.steps.iter().all(
             |step| !matches!(step.event, ModuleEvent::Return { .. }) || step.site.function != 0
         ));
@@ -594,7 +702,8 @@ fn uncalled_false_relation_is_not_proved_but_malformed_unreachable_metadata_reje
             .all(|event| {
                 let site = match event {
                     SequenceModuleEvent::Growth { site, .. }
-                    | SequenceModuleEvent::Return { site, .. } => site,
+                    | SequenceModuleEvent::Return { site, .. }
+                    | SequenceModuleEvent::OwnerCall { site, .. } => site,
                 };
                 site.function != 4
             })
@@ -694,14 +803,14 @@ fn teaching_frame(module: &SequenceModule, site: ModuleSite) -> String {
 fn teaching_arguments(
     module: &SequenceModule,
     caller: Option<ModuleSite>,
-    args: &[TypedValue],
+    args: &[ModuleArgument],
 ) -> String {
     let caller = caller
         .map(|site| teaching_frame(module, site))
         .unwrap_or_else(|| "-".into());
     let args = args
         .iter()
-        .map(|arg| teaching_typed(module, arg))
+        .map(|arg| teaching_typed(module, copy_argument(arg)))
         .collect::<Vec<_>>()
         .join(";");
     format!("{caller}:[{args}]")
@@ -775,8 +884,7 @@ fn teaching_trace(
             } => {
                 assert!(relation_holds);
                 assert!(step.live.iter().all(|s| s.activation != activation));
-                let value = value
-                    .as_ref()
+                let value = copy_result(value)
                     .map(|value| teaching_typed(module, value))
                     .unwrap_or_else(|| "unit".into());
                 if activation == 0 {
@@ -1045,9 +1153,12 @@ fn actual_teaching_helper_relation_refuses_wrong_reachable_return() {
         panic!("missing actual return")
     };
     assert!(!relation_holds);
-    assert_eq!(teaching_typed(&module, &args[0]), "s(7,-32768,1,255)");
     assert_eq!(
-        teaching_typed(&module, value.as_ref().unwrap()),
+        teaching_typed(&module, copy_argument(&args[0])),
+        "s(7,-32768,1,255)"
+    );
+    assert_eq!(
+        teaching_typed(&module, copy_result(value).unwrap()),
         "s(0,0,0,0)"
     );
     assert_eq!(report.live.len(), 1);
@@ -1073,8 +1184,11 @@ fn actual_teaching_helper_relation_refuses_wrong_reachable_return() {
         !relation_holds
             && proof_site(stopped) == site
             && caller.map(proof_site) == Some(callers[1])
-            && args.iter().map(|arg| &arg.value).eq(arguments.iter())
-            && value.as_ref().map(|v| &v.value) == actual.as_deref()
+            && args
+                .iter()
+                .map(|arg| &copy_argument(arg).value)
+                .eq(arguments.iter())
+            && copy_result(value).map(|v| &v.value) == actual.as_deref()
     }));
 }
 
