@@ -1,0 +1,186 @@
+# Methods on generic copy-valued records
+
+Status: design only. Ordinary [copy-value record methods](guide.md#copy-value-record-methods)
+currently require nongeneric receiver declarations. This extension must
+remain a source transformation into existing explicit generic function
+specializations, not a new verification or calling convention.
+
+## Surface profile
+
+Prospective example:
+
+```rust
+pub struct Buffer<T,const N:u64> {
+    data:[T;N], used:u64
+}
+
+impl<T,const N:u64> Buffer<T,const N> {
+    #[verified]
+    #[total]
+    pub fn capacity(self:Buffer<T,const N>) -> u64
+        ensures { result == N }
+    {
+        return N;
+    }
+
+    #[verified]
+    #[total]
+    pub fn peek(self:Buffer<T,const N>, i:u64) -> T
+        requires { i < self.used && self.used <= N }
+        ensures { result == old(self).data[i] }
+    {
+        return self.data[i];
+    }
+}
+```
+
+A client explicitly annotates its receiver, for example
+`let b:Buffer<u16,const 4> = new Buffer<u16,const 4>{...};`, then calls
+`b.peek(0)`. The type and capacity arguments come solely from that existing
+annotation, not from inference over ordinary argument values, layouts,
+contracts or the expected result type.
+
+The first coherent implementation should admit scalar type arguments
+(fixed-width integers and bool), including const-only records and mixed
+type/const binders. Later extend to the already admitted closed bounded
+record/array argument domain, with explicit tests for copied aggregate
+returns and unsupported concrete equality. Do not silently widen the
+current method parameter/result domain by accepting every nominal type.
+The existing generic record and generic function specialization restrictions
+remain mandatory even for phantom arguments, zero capacities and unused
+declarations. In particular capacities are exact-u64 compile-time values
+in 0..=32, binders are type-first then const, with 1..=4 total; layout and
+flattened ABI limits remain unchanged.
+
+An impl declares exactly the type/const parameter arity and kinds of its
+own record template, and its target arguments must repeat those impl
+binders in positional order. Impl binder names may differ from the
+record declaration's names. Reject duplicate binders, capture of the
+record name by a binder, incorrect binder kind/order, missing/repeated
+target arguments and partially specialized impls such as
+`impl Buffer<u8,const 4>`. The method's first parameter remains immutable
+and explicit `self:Buffer<T,const N>`, identical to the impl target.
+No method-local generic parameters, overloads, traits, reference receivers,
+temporary receivers, scalar extensions, implicit lifetime/effect changes
+or public methods on private records. The same template cannot declare two
+methods of the same name, even in differently spelled impl blocks.
+
+## Existing machinery to reuse
+
+- Syntax `parser.rs::bounded_generics`, `type_arguments` and
+  `generic_argument` already implement the explicit type/const grammar
+  and `Type::ConstArg` marker. Extend the raw impl node, not the ordinary
+  call or declaration grammar.
+- `modules.rs::generic_names`, `const_generic_names` and `typ` already
+  rewrite bound names, canonical record names, and named const arguments
+  without capturing imported aliases or runtime locals. An inherent impl
+  registers only against the defining module's own record symbol.
+- The current shared `methods.rs` elaborator tracks explicit lexical
+  types, resolves the canonical record/method key, validates visibility and
+  replaces `MethodCall` with an ordinary `Call`. It currently rejects
+  every receiver with nonempty type arguments and excludes generic
+  functions from method call sites.
+- `lower/mono.rs::generic_call` validates explicit type/const argument
+  count and kind, substitutes types, normalizes exact const capacities,
+  checks arity, and schedules ordinary function specializations.
+  `function_instance_name` length-frames the template identity, owned
+  type tokens and normalized const capacities. `record_instance`
+  separately generates the existing canonical specialized record identity.
+  The concrete call checker compares the actual record type with the
+  specialized receiver parameter type; equal layout is not identity.
+- `mono::preprocess` validates generic template structure even when unused,
+  then processes concrete calls and queued function instances. Preserve
+  its ordinary concrete proof obligations, its 256 function-instance
+  budget, its 256 combined nominal-instance budget, name length and
+  AST limits. A generic template is not a universally verified theorem.
+
+## Exact identity and elaboration strategy
+
+1. Parse the generic impl header with the existing bounded binder list and
+   explicit record target arguments. Store impl binders separately until
+   checking the record's own declaration, arity/kinds and exact binder
+   pattern. Copy these binders into every synthesized method function
+   template. Validate its immutable first receiver's exact source type.
+2. Canonicalize through the ordinary project resolver. The synthetic method
+   function's inherited binders participate in the ordinary function
+   rewriting rules. Recheck that the canonical receiver parameter is
+   `Type::Named(canonical_template, [its canonical type binders, its
+   canonical const binders])`. Compare positions and kinds, not local
+   source binder spelling from the record declaration. The method table
+   entry is keyed by (canonical **record template** identity, method
+   name); preserve origin module and visibility as for local methods.
+3. Generate one synthetic generic function template per method using the
+   existing collision-checked method symbol encoding. Its parameters,
+   return type, contracts, flags and body are the original declaration
+   with the inherited binders. The symbol remains absent from ordinary
+   source/import namespaces. No method-specific instantiation cache or
+   instance-name algorithm is introduced.
+4. Select a method from an explicitly typed local/parameter in a
+   nongeneric caller. Its canonical receiver annotation must reference
+   that template and contain the complete explicit type/const arguments.
+   Validate the first admitted closed shape, then emit the existing
+   `GenericCall { name: synthetic_template, type_args: receiver_args,
+   args: [receiver, ...] }`. Preserve source spans and the receiver-first
+   evaluation order. The receiver arguments are copied as canonical AST
+   type/const arguments, not guessed from the receiver's layout, converted
+   into runtime operands or prematurely evaluated in the elaborator.
+5. The ordinary monomorphizer independently specializes both the
+   receiver type and function. It determines the actual function instance
+   identity by (synthetic canonical **method template** identity,
+   normalized concrete type arguments, normalized const capacities).
+   Since the method's first parameter is the exact original pattern,
+   concrete ordinary call validation must check the same nominal receiver
+   instance as the caller. A named const with value 4 and `const 4` select
+   the same existing receiver and method instance; different capacities
+   or type identities remain distinct even if unused by layout. An import
+   alias cannot create another specialization for the same nominal type.
+6. Keep the first method-call-site profile nongeneric. Generic method
+   bodies may use the existing explicit generic free-function calls and
+   forward their inherited binders, just as ordinary generic functions
+   do. Direct method-to-method syntax inside a generic body or generic
+   caller is a later increment: enable only once lexical resolution of
+   symbolic receiver arguments and substitution through the ordinary
+   `GenericCall` path are covered. Do not introduce late dynamic lookup
+   or bypass the existing recursive-call rejection.
+
+Implement through ordinary raw project inputs and the shared method
+elaborator. Keep specialized source frontends on their existing admitted
+profiles; an unsupported generic impl must fail explicitly, never have
+its declaration silently discarded. No ownership, allocation, effect,
+proof kernel, native ABI, or backend changes are necessary.
+
+## Acceptance cases
+
+- Pure `Box<T>`, const-only `Buffer<const N:u64>`, and
+  `Buffer<T,const N:u64>` methods with scalar closed receivers. Compare
+  their final typed MIR with the corresponding explicit generic
+  free-function implementation, normalizing generated names and spans only.
+- Import the same record under two aliases, and use two sibling modules
+  declaring identically spelled templates with the same method name.
+  Reorder discovered modules and require deterministic canonical keys.
+  Different type arguments and phantom/const capacities must remain
+  different nominal receiver/specialization identities. Equal-valued
+  named and literal const arguments, including an imported const alias,
+  must reuse one existing function instance.
+- Reject a foreign impl, public method on private record, duplicate or
+  specialized impl, binder capture, wrong parameter kinds/order/arity,
+  incorrect self type/mutability, missing receiver arguments and method
+  calls from unsupported generic/specification contexts. Reject out-of-range
+  const values, a runtime local used as const, type/const kind mismatches,
+  unsupported receiver/type-argument shapes and synthetic symbol access.
+- Keep an unused malformed method template in tests: it must fail ordinary
+  structural validation. An unused structurally valid generic method is not
+  claimed verified. Test distinct concrete scalar specializations with
+  different arithmetic limits, and require a concrete counterexample
+  rather than admitting a previously successful method instance.
+- Validate a pure multi-file executable using an imported const-capacity
+  buffer method, with old and returned snapshots remaining independent.
+  Compare full MIR, decoded x86 model and real Linux execution. For a false
+  concrete postcondition, a call violating a precondition and unsupported
+  specialization, require the intended ordinary rejection and no ELF.
+  Run all existing module, generic function, const-generic record and
+  copy-method tests before integration.
+
+Generic methods are complete only for the documented closed profile;
+the existence of ordinary generic specialization machinery does not
+establish support for arbitrary dependent, owned or borrowed receivers.
