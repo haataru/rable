@@ -73,8 +73,14 @@ fn shared_nominal_catalog_and_parameter_results_and_repeated_call() {
             mutable: false
         }
     );
-    assert_eq!(save.returns.copy_alternatives().unwrap()[0], ReturnAlternative::Param(save.params[0]));
-    assert_eq!(twice.returns.copy_alternatives().unwrap()[0], ReturnAlternative::Param(twice.params[0]));
+    assert_eq!(
+        save.returns.copy_alternatives().unwrap()[0],
+        ReturnAlternative::Param(save.params[0])
+    );
+    assert_eq!(
+        twice.returns.copy_alternatives().unwrap()[0],
+        ReturnAlternative::Param(twice.params[0])
+    );
     assert!(matches!(twice.blocks[0].ops.as_slice(), [
         Op::Call { callee: 0, dest: CallDest::Copy(first), .. },
         Op::Call { callee: 0, args, dest: CallDest::Copy(second) }

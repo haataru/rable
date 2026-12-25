@@ -136,7 +136,10 @@ fn graph<'a>(module: &'a ir::SequenceModule, f: &'a ir::SequenceFunction) -> Fra
         locals: &f.locals,
         entry: f.entry,
         blocks: &f.blocks,
-        result: f.result.copy_result().expect("validated copy-only module signature"),
+        result: f
+            .result
+            .copy_result()
+            .expect("validated copy-only module signature"),
     }
 }
 
@@ -297,7 +300,9 @@ impl ModuleModel<'_> {
             .functions
             .get(callee)
             .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
-        let dest = dest.copy_dest().ok_or(ModuleCompletion::Incomplete(Incomplete::OutsideProfile))?;
+        let dest = dest
+            .copy_dest()
+            .ok_or(ModuleCompletion::Incomplete(Incomplete::OutsideProfile))?;
         let expected = dest.map(|d| self.inner.value_shape(d)).transpose()?;
         if Some(expected) != f.result.copy_result() || f.params.len() != args.len() {
             return Err(ModuleCompletion::Fault(Fault::WrongType));
@@ -345,9 +350,14 @@ impl ModuleModel<'_> {
         // Evaluate the declared finite alternatives, charging exact
         // expanded value comparisons. Never assume a helper's contract.
         let alternatives = match &f.returns {
-            ir::ReturnRelation::Unit => { self.inner.charge(1)?; return Ok(value.is_none()); }
+            ir::ReturnRelation::Unit => {
+                self.inner.charge(1)?;
+                return Ok(value.is_none());
+            }
             ir::ReturnRelation::Copy(alternatives) => alternatives,
-            ir::ReturnRelation::Owner(_) => return Err(ModuleCompletion::Incomplete(Incomplete::OutsideProfile)),
+            ir::ReturnRelation::Owner(_) => {
+                return Err(ModuleCompletion::Incomplete(Incomplete::OutsideProfile));
+            }
         };
         for alternative in alternatives {
             self.inner.charge(1)?;

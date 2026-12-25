@@ -66,7 +66,10 @@ fn return_shapes(
         assert_eq!(function.locals[*param].kind, LocalKind::Value(arg.shape));
         ir::validate_value(&module.shapes[arg.shape], &arg.value).unwrap();
     }
-    assert_eq!(function.result, ir::FunctionResult::from_copy(result.map(|v| v.shape)));
+    assert_eq!(
+        function.result,
+        ir::FunctionResult::from_copy(result.map(|v| v.shape))
+    );
     if let Some(result) = result {
         ir::validate_value(&module.shapes[result.shape], &result.value).unwrap();
     }
@@ -195,7 +198,11 @@ fn branch(condition: usize, yes: usize, no: usize) -> Exit {
     }
 }
 fn call(callee: usize, args: Vec<Operand>, dest: Option<usize>) -> Op {
-    Op::Call { callee, args: args.into_iter().map(ir::CallArg::Copy).collect(), dest: ir::CallDest::from_copy(dest) }
+    Op::Call {
+        callee,
+        args: args.into_iter().map(ir::CallArg::Copy).collect(),
+        dest: ir::CallDest::from_copy(dest),
+    }
 }
 fn reserve(owner: usize, success: usize) -> Op {
     Op::ReserveTo {
@@ -337,7 +344,9 @@ fn program(ty: Ty, input: Value, wrong: Value) -> SequenceModule {
                 blocks: vec![block(vec![], Exit::Return(Some(lit(2, Value::Bool(true)))))],
                 result: ir::FunctionResult::Copy(2),
                 effects: vec![],
-                returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::Bool(false))]),
+                returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::Bool(
+                    false,
+                ))]),
             },
         ],
     }
@@ -592,7 +601,8 @@ fn uncalled_false_relation_is_not_proved_but_malformed_unreachable_metadata_reje
     );
     // A false but well-typed relation can remain uncalled. A malformed
     // relation cannot be excused even in the same unreachable declaration.
-    m.functions[4].returns = ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::U64(7))]);
+    m.functions[4].returns =
+        ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::U64(7))]);
     let Err(SequenceModuleProofError::Structural(proof_error)) = verify_sequence_module(&m) else {
         panic!("expected structural rejection")
     };
@@ -935,7 +945,9 @@ fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
         assert_eq!(proof.module(), &module);
         assert_eq!(proof.normal_paths(), count);
         let expected_returns = module.functions[module.entry]
-            .returns.copy_alternatives().unwrap()
+            .returns
+            .copy_alternatives()
+            .unwrap()
             .iter()
             .map(|relation| {
                 let ReturnAlternative::Literal(value) = relation else {
@@ -1004,7 +1016,9 @@ fn actual_teaching_helper_relation_refuses_wrong_reachable_return() {
     assert_eq!(module.functions[callers[1].function].name, "replay_sample");
     assert!(
         module.functions[module.entry]
-            .returns.copy_alternatives().unwrap()
+            .returns
+            .copy_alternatives()
+            .unwrap()
             .iter()
             .any(|r| matches!(r,ReturnAlternative::Literal(v) if Some(v) == actual.as_deref()))
     );

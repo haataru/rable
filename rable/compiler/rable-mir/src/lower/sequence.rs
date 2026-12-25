@@ -316,11 +316,19 @@ fn allowed_returns(
 ) -> R<Vec<Option<seq::Value>>> {
     match return_relation(f, result, &BTreeMap::new(), nominals, work)? {
         seq::ReturnRelation::Unit => Ok(vec![None]),
-        seq::ReturnRelation::Copy(alternatives) => alternatives.into_iter().map(|alt| match alt {
-            seq::ReturnAlternative::Literal(value) => Ok(Some(value)),
-            seq::ReturnAlternative::Param(_) => Err(error(f.span, "closed single function has no return parameter")),
-        }).collect(),
-        seq::ReturnRelation::Owner(_) => Err(error(f.span, "closed copy result cannot return an owner")),
+        seq::ReturnRelation::Copy(alternatives) => alternatives
+            .into_iter()
+            .map(|alt| match alt {
+                seq::ReturnAlternative::Literal(value) => Ok(Some(value)),
+                seq::ReturnAlternative::Param(_) => Err(error(
+                    f.span,
+                    "closed single function has no return parameter",
+                )),
+            })
+            .collect(),
+        seq::ReturnRelation::Owner(_) => {
+            Err(error(f.span, "closed copy result cannot return an owner"))
+        }
     }
 }
 

@@ -380,7 +380,9 @@ impl Replay<'_> {
                 })
                 .collect()
         })?;
-        let dest = dest.copy_dest().ok_or(SequenceModuleProofError::InvalidState(site))?;
+        let dest = dest
+            .copy_dest()
+            .ok_or(SequenceModuleProofError::InvalidState(site))?;
         let activation = path.next_activation;
         path.next_activation = activation
             .checked_add(1)
@@ -438,14 +440,18 @@ impl Replay<'_> {
                     &[][..]
                 }
                 ir::ReturnRelation::Copy(alternatives) => alternatives.as_slice(),
-                ir::ReturnRelation::Owner(_) => return Err(OwnedSequenceProofError::InvalidState(site.site)),
+                ir::ReturnRelation::Owner(_) => {
+                    return Err(OwnedSequenceProofError::InvalidState(site.site));
+                }
             };
             for alternative in alternatives {
                 charge(&mut ctx.work, 1)?;
                 let candidate = match alternative {
                     ReturnAlternative::Literal(value) => {
                         let shape = function
-                            .result.copy_result().flatten()
+                            .result
+                            .copy_result()
+                            .flatten()
                             .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
                         ctx.validate_value(shape, value, site.site)?;
                         Some(value)
@@ -459,7 +465,9 @@ impl Replay<'_> {
                             .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
                         let v = &args[position];
                         let shape = function
-                            .result.copy_result().flatten()
+                            .result
+                            .copy_result()
+                            .flatten()
                             .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
                         if ctx.locals[*param].kind != LocalKind::Value(shape) {
                             return Err(OwnedSequenceProofError::InvalidState(site.site));
@@ -768,7 +776,9 @@ mod tests {
         for generation in 1..=2 {
             let caller = path.frames.pop().unwrap();
             let site = caller.site(Some(caller.op));
-            replay.call(&mut path, caller, site, 1, &[], None).unwrap();
+            replay
+                .call(&mut path, caller, site, 1, &[], ir::CallDest::Unit)
+                .unwrap();
             replay.stack_invariant(&path).unwrap();
             let mut active = path.frames.pop().unwrap();
             assert_eq!(active.activation, generation);
