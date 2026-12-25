@@ -542,6 +542,40 @@ impl<'a> SourceBuilder<'a> {
                 "expected copy value of exact element type (not an owner)",
             )?;
             Ok(seq::Operand::Local(b.id))
+        } else if let E::Field(base, name) = &e.kind {
+            // Complete one ordinary by-value field read now, before the
+            // surrounding call/primitive or assignment consumes operands.
+            self.charge(base.span)?;
+            let source = self.direct(base)?;
+            let seq::LocalKind::Value(source_shape) = source.kind else {
+                return Err(error(
+                    base.span,
+                    "projection requires initialized copy record local, not an owner",
+                ));
+            };
+            let source_ty = &self.shapes[source_shape];
+            need(
+                matches!(source_ty, Ty::Record { .. }),
+                base.span,
+                "projection requires initialized copy record local",
+            )?;
+            let (field, field_ty) = records::record_field(source_ty, name)
+                .ok_or_else(|| error(e.span, format!("unknown field '{name}'")))?;
+            need(
+                *field_ty == self.shapes[shape],
+                e.span,
+                "projected field must match exact copy value type",
+            )?;
+            let dest = self.slot(seq::LocalKind::Value(shape), false, e.span)?;
+            self.emit(
+                seq::Op::Project {
+                    source: source.id,
+                    field,
+                    dest,
+                },
+                e.span,
+            )?;
+            Ok(seq::Operand::Local(dest))
         } else {
             let value = checked_literal(&self.shapes[shape], e, self.nominals, &mut self.work)?;
             Ok(seq::Operand::Literal { shape, value })
