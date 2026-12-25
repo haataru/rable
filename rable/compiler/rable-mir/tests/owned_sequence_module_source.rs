@@ -52,7 +52,7 @@ fn shared_nominal_catalog_and_parameter_results_and_repeated_call() {
     let main = &p.functions[p.entry];
     let save = &p.functions[0];
     let twice = &p.functions[1];
-    let shape = main.result.unwrap();
+    let shape = main.result.copy_result().flatten().unwrap();
     let Ty::Record { fields, .. } = &p.shapes[shape] else {
         panic!()
     };
@@ -64,8 +64,8 @@ fn shared_nominal_catalog_and_parameter_results_and_repeated_call() {
             ("tags".into(), Ty::Array(Box::new(Ty::U8), 2)),
         ]
     );
-    assert_eq!(save.result, Some(shape));
-    assert_eq!(twice.result, Some(shape));
+    assert_eq!(save.result, FunctionResult::Copy(shape));
+    assert_eq!(twice.result, FunctionResult::Copy(shape));
     assert_eq!(
         save.locals[save.params[0]],
         LocalDecl {
@@ -73,12 +73,12 @@ fn shared_nominal_catalog_and_parameter_results_and_repeated_call() {
             mutable: false
         }
     );
-    assert_eq!(save.returns[0], ReturnAlternative::Param(save.params[0]));
-    assert_eq!(twice.returns[0], ReturnAlternative::Param(twice.params[0]));
+    assert_eq!(save.returns.copy_alternatives().unwrap()[0], ReturnAlternative::Param(save.params[0]));
+    assert_eq!(twice.returns.copy_alternatives().unwrap()[0], ReturnAlternative::Param(twice.params[0]));
     assert!(matches!(twice.blocks[0].ops.as_slice(), [
-        Op::Call { callee: 0, dest: Some(first), .. },
-        Op::Call { callee: 0, args, dest: Some(second) }
-    ] if first == second && *args == [Operand::Local(*first)]));
+        Op::Call { callee: 0, dest: CallDest::Copy(first), .. },
+        Op::Call { callee: 0, args, dest: CallDest::Copy(second) }
+    ] if first == second && *args == [CallArg::Copy(Operand::Local(*first))]));
     assert!(
         save.blocks
             .iter()
@@ -117,17 +117,17 @@ fn unit_and_zero_width_copy_helper() {
         main.blocks[0].ops.last(),
         Some(Op::Call {
             callee: 1,
-            dest: None,
+            dest: CallDest::Unit,
             ..
         })
     ));
     let inspect = &p.functions[1];
-    assert_eq!(inspect.returns, [ReturnAlternative::Unit]);
+    assert_eq!(inspect.returns, ReturnRelation::Unit);
     assert!(matches!(
         inspect.blocks[0].ops.first(),
         Some(Op::Call {
             callee: 0,
-            dest: Some(_),
+            dest: CallDest::Copy(_),
             ..
         })
     ));
@@ -196,7 +196,7 @@ fn relation_is_retained_not_assumed_and_cleanup_is_checked() {
     ))
     .unwrap();
     assert!(matches!(
-        p.functions[0].returns[0],
+        p.functions[0].returns.copy_alternatives().unwrap()[0],
         ReturnAlternative::Literal(_)
     ));
     rejects(

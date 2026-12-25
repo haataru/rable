@@ -41,16 +41,16 @@ fn base() -> SequenceModule {
                         },
                         Op::Call {
                             callee: 1,
-                            args: vec![Operand::Local(1)],
-                            dest: Some(1),
+                            args: vec![CallArg::Copy(Operand::Local(1))],
+                            dest: CallDest::Copy(1),
                         },
                         Op::Drop { owner: 0 },
                     ],
                     Exit::Return(Some(Operand::Local(1))),
                 )],
-                result: Some(0),
+                result: FunctionResult::Copy(0),
                 effects: vec![Effect::Alloc],
-                returns: vec![ReturnAlternative::Literal(Value::U8(7))],
+                returns: ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::U8(7))]),
             },
             SequenceFunction {
                 name: "save".into(),
@@ -61,9 +61,9 @@ fn base() -> SequenceModule {
                     vec![Op::Empty { owner: 1 }, Op::Drop { owner: 1 }],
                     Exit::Return(Some(Operand::Local(0))),
                 )],
-                result: Some(0),
+                result: FunctionResult::Copy(0),
                 effects: vec![Effect::Alloc],
-                returns: vec![ReturnAlternative::Param(0)],
+                returns: ReturnRelation::Copy(vec![ReturnAlternative::Param(0)]),
             },
         ],
     }
@@ -94,16 +94,16 @@ fn initialized_copy_actual_and_transitive_suspended_frame_bounds() {
         locals: vec![val(0, false)],
         entry: 0,
         blocks: vec![block(vec![], Exit::Return(None))],
-        result: None,
+        result: FunctionResult::Unit,
         effects: vec![],
-        returns: vec![ReturnAlternative::Unit],
+        returns: ReturnRelation::Unit,
     });
     p.functions[1].blocks[0].ops.insert(
         1,
         Op::Call {
             callee: 2,
-            args: vec![Operand::Local(0)],
-            dest: None,
+            args: vec![CallArg::Copy(Operand::Local(0))],
+            dest: CallDest::Unit,
         },
     );
     let checked = check_module(&p).unwrap();
@@ -135,22 +135,22 @@ fn wrong_call_operands_destinations_and_parameter_defs_rejected() {
     let mut p = base();
     p.functions[0].blocks[0].ops[2] = Op::Call {
         callee: 1,
-        args: vec![Operand::Local(0)],
-        dest: Some(1),
+        args: vec![CallArg::Copy(Operand::Local(0))],
+        dest: CallDest::Copy(1),
     };
     assert_eq!(issue(&p), Issue::WrongType);
     let mut p = base();
     p.functions[0].blocks[0].ops[2] = Op::Call {
         callee: 1,
         args: vec![],
-        dest: Some(1),
+        dest: CallDest::Copy(1),
     };
     assert_eq!(issue(&p), Issue::InvalidParameter);
     let mut p = base();
     p.functions[0].blocks[0].ops[2] = Op::Call {
         callee: 1,
-        args: vec![byte(7)],
-        dest: None,
+        args: vec![CallArg::Copy(byte(7))],
+        dest: CallDest::Unit,
     };
     assert_eq!(issue(&p), Issue::InvalidReturn);
     let mut p = base();
@@ -199,10 +199,10 @@ fn every_frame_cleanup_and_shared_owner_peak() {
 #[test]
 fn relations_and_effects_are_exact_and_dead_calls_are_checked() {
     let mut p = base();
-    p.functions[1].returns = vec![ReturnAlternative::Param(1)];
+    p.functions[1].returns = ReturnRelation::Copy(vec![ReturnAlternative::Param(1)]);
     assert_eq!(issue(&p), Issue::InvalidRelation);
     let mut p = base();
-    p.functions[1].returns = vec![ReturnAlternative::Literal(Value::U64(7))];
+    p.functions[1].returns = ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::U64(7))]);
     assert_eq!(issue(&p), Issue::InvalidValue);
     let mut p = base();
     p.functions[1].effects.clear();
@@ -212,7 +212,7 @@ fn relations_and_effects_are_exact_and_dead_calls_are_checked() {
         vec![Op::Call {
             callee: 99,
             args: vec![],
-            dest: None,
+            dest: CallDest::Unit,
         }],
         Exit::Return(Some(byte(7))),
     ));
@@ -226,8 +226,8 @@ fn relations_and_effects_are_exact_and_dead_calls_are_checked() {
     p.functions[1].blocks.push(block(
         vec![Op::Call {
             callee: 1,
-            args: vec![byte(7)],
-            dest: Some(2),
+            args: vec![CallArg::Copy(byte(7))],
+            dest: CallDest::Copy(2),
         }],
         Exit::Return(Some(byte(7))),
     ));
@@ -241,8 +241,8 @@ fn depth_budget_and_legacy_fail_closed() {
         p.functions[i - 1].locals.push(val(0, true));
         p.functions[i - 1].blocks[0].ops.push(Op::Call {
             callee: i,
-            args: vec![byte(7)],
-            dest: Some(2),
+            args: vec![CallArg::Copy(byte(7))],
+            dest: CallDest::Copy(2),
         });
         p.functions.push(SequenceFunction {
             name: format!("helper_{i}"),
@@ -253,9 +253,9 @@ fn depth_budget_and_legacy_fail_closed() {
                 vec![Op::Empty { owner: 1 }, Op::Drop { owner: 1 }],
                 Exit::Return(Some(Operand::Local(0))),
             )],
-            result: Some(0),
+            result: FunctionResult::Copy(0),
             effects: vec![Effect::Alloc],
-            returns: vec![ReturnAlternative::Param(0)],
+            returns: ReturnRelation::Copy(vec![ReturnAlternative::Param(0)]),
         });
     }
     assert_eq!(issue(&p), Issue::CallDepth);
@@ -266,7 +266,7 @@ fn depth_budget_and_legacy_fail_closed() {
         locals: f.locals.clone(),
         entry: f.entry,
         blocks: f.blocks.clone(),
-        result: f.result,
+        result: f.result.copy_result().unwrap(),
     };
     assert_eq!(check(&single).unwrap_err().issue, Issue::UnsupportedCall);
 }

@@ -73,29 +73,29 @@ fn program(ty: Ty, input: Value, fallback: Value) -> SequenceModule {
                 // the result, then call again with the updated value.
                 Op::Call {
                     callee: SAVE,
-                    args: vec![Operand::Local(2)],
-                    dest: Some(2),
+                    args: vec![ir::CallArg::Copy(Operand::Local(2))],
+                    dest: ir::CallDest::Copy(2),
                 },
                 Op::Call {
                     callee: SAVE,
-                    args: vec![Operand::Local(2)],
-                    dest: Some(2),
+                    args: vec![ir::CallArg::Copy(Operand::Local(2))],
+                    dest: ir::CallDest::Copy(2),
                 },
                 Op::Call {
                     callee: UNIT,
                     args: vec![],
-                    dest: None,
+                    dest: ir::CallDest::Unit,
                 },
                 Op::Drop { owner: OWNER },
             ],
             exit: Exit::Return(Some(Operand::Local(2))),
         }],
-        result: Some(0),
+        result: ir::FunctionResult::Copy(0),
         effects: alloc.clone(),
-        returns: vec![
+        returns: ir::ReturnRelation::Copy(vec![
             ReturnAlternative::Literal(input.clone()),
             ReturnAlternative::Literal(fallback.clone()),
-        ],
+        ]),
     };
     let save = SequenceFunction {
         name: "save".into(),
@@ -156,20 +156,20 @@ fn program(ty: Ty, input: Value, fallback: Value) -> SequenceModule {
                     // Here both parent activations still own a sequence.
                     Op::Call {
                         callee: ECHO,
-                        args: vec![Operand::Local(4)],
-                        dest: Some(4),
+                        args: vec![ir::CallArg::Copy(Operand::Local(4))],
+                        dest: ir::CallDest::Copy(4),
                     },
                     Op::Drop { owner: 1 },
                 ],
                 exit: Exit::Return(Some(Operand::Local(4))),
             },
         ],
-        result: Some(0),
+        result: ir::FunctionResult::Copy(0),
         effects: alloc,
-        returns: vec![
+        returns: ir::ReturnRelation::Copy(vec![
             ReturnAlternative::Param(0),
             ReturnAlternative::Literal(fallback),
-        ],
+        ]),
     };
     let echo = SequenceFunction {
         name: "echo".into(),
@@ -180,9 +180,9 @@ fn program(ty: Ty, input: Value, fallback: Value) -> SequenceModule {
             ops: vec![],
             exit: Exit::Return(Some(Operand::Local(0))),
         }],
-        result: Some(0),
+        result: ir::FunctionResult::Copy(0),
         effects: vec![],
-        returns: vec![ReturnAlternative::Param(0)],
+        returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Param(0)]),
     };
     let unit = SequenceFunction {
         name: "unit".into(),
@@ -193,9 +193,9 @@ fn program(ty: Ty, input: Value, fallback: Value) -> SequenceModule {
             ops: vec![],
             exit: Exit::Return(None),
         }],
-        result: None,
+        result: ir::FunctionResult::Unit,
         effects: vec![],
-        returns: vec![ReturnAlternative::Unit],
+        returns: ir::ReturnRelation::Unit,
     };
     SequenceModule {
         shapes,
@@ -453,7 +453,7 @@ fn helper_postcondition_is_checked_before_caller_activation_resumes() {
     let mut p = program(Ty::U8, Value::U8(42), Value::U8(9));
     // The main's relation allows 9, but helper's false contract still
     // terminates this concrete replay before the caller can use it.
-    p.functions[SAVE].returns = vec![ReturnAlternative::Param(0)];
+    p.functions[SAVE].returns = ir::ReturnRelation::Copy(vec![ReturnAlternative::Param(0)]);
     let r = run_module(&p, &[R::Available, R::Denied, R::Available], FUEL).unwrap();
     let ModuleCompletion::Postcondition { site } = r.completion else {
         panic!("{r:?}")
@@ -557,19 +557,19 @@ fn module_malformed_graphs_and_legacy_call_admission_reject() {
         locals: f.locals.clone(),
         entry: f.entry,
         blocks: f.blocks.clone(),
-        result: f.result,
+        result: f.result.copy_result().unwrap(),
     };
     assert!(rable_semantics::owned_sequence_reference::run(&legacy, &[], FUEL).is_err());
     let mut owner_actual = p.clone();
     let Op::Call { args, .. } = &mut owner_actual.functions[ROOT].blocks[0].ops[4] else {
         panic!()
     };
-    args[0] = Operand::Local(OWNER);
+    args[0] = ir::CallArg::Copy(Operand::Local(OWNER));
     let mut owner_dest = p.clone();
     let Op::Call { dest, .. } = &mut owner_dest.functions[ROOT].blocks[0].ops[4] else {
         panic!()
     };
-    *dest = Some(OWNER);
+    *dest = ir::CallDest::Copy(OWNER);
     let mut wrong_effect = p.clone();
     wrong_effect.functions[ROOT].effects.clear();
     let mut dropped = p.clone();
@@ -600,7 +600,7 @@ fn module_malformed_graphs_and_legacy_call_admission_reject() {
     let mut uncalled = p.clone();
     let mut unreachable = uncalled.functions[ECHO].clone();
     unreachable.name = "unused".into();
-    unreachable.returns = vec![ReturnAlternative::Literal(Value::U8(0))];
+    unreachable.returns = ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::U8(0))]);
     uncalled.functions.push(unreachable);
     let r = run_module(&uncalled, &[R::Available; 3], FUEL).unwrap();
     assert_eq!(

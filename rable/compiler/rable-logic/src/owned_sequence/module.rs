@@ -368,15 +368,19 @@ impl Replay<'_> {
         mut caller: Frame,
         site: SequenceModuleSite,
         callee: FunctionId,
-        operands: &[Operand],
-        dest: Option<LocalId>,
+        operands: &[ir::CallArg],
+        dest: ir::CallDest,
     ) -> Result<()> {
         let args = self.context(site, |ctx| {
             operands
                 .iter()
-                .map(|operand| ctx.value(&caller.state, operand, site.site))
+                .map(|arg| match arg {
+                    ir::CallArg::Copy(operand) => ctx.value(&caller.state, operand, site.site),
+                    ir::CallArg::Take(_) => Err(OwnedSequenceProofError::InvalidState(site.site)),
+                })
                 .collect()
         })?;
+        let dest = dest.copy_dest().ok_or(SequenceModuleProofError::InvalidState(site))?;
         let activation = path.next_activation;
         path.next_activation = activation
             .checked_add(1)
@@ -408,8 +412,8 @@ impl Replay<'_> {
                 return Err(OwnedSequenceProofError::LiveOwnerAtReturn(site.site));
             }
             let actual = match (function.result, operand) {
-                (None, None) => None,
-                (Some(shape), Some(operand)) => {
+                (ir::FunctionResult::Unit, None) => None,
+                (ir::FunctionResult::Copy(shape), Some(operand)) => {
                     let v = ctx.value(&frame.state, operand, site.site)?;
                     if v.shape != shape {
                         return Err(OwnedSequenceProofError::InvalidState(site.site));
@@ -427,13 +431,21 @@ impl Replay<'_> {
                 })
                 .collect::<super::Result<Vec<_>>>()?;
             let mut matches = false;
-            for alternative in &function.returns {
+            let alternatives = match &function.returns {
+                ir::ReturnRelation::Unit => {
+                    charge(&mut ctx.work, 1)?;
+                    matches = actual.is_none();
+                    &[][..]
+                }
+                ir::ReturnRelation::Copy(alternatives) => alternatives.as_slice(),
+                ir::ReturnRelation::Owner(_) => return Err(OwnedSequenceProofError::InvalidState(site.site)),
+            };
+            for alternative in alternatives {
                 charge(&mut ctx.work, 1)?;
                 let candidate = match alternative {
-                    ReturnAlternative::Unit => None,
                     ReturnAlternative::Literal(value) => {
                         let shape = function
-                            .result
+                            .result.copy_result().flatten()
                             .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
                         ctx.validate_value(shape, value, site.site)?;
                         Some(value)
@@ -447,7 +459,7 @@ impl Replay<'_> {
                             .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
                         let v = &args[position];
                         let shape = function
-                            .result
+                            .result.copy_result().flatten()
                             .ok_or(OwnedSequenceProofError::InvalidState(site.site))?;
                         if ctx.locals[*param].kind != LocalKind::Value(shape) {
                             return Err(OwnedSequenceProofError::InvalidState(site.site));
@@ -528,7 +540,7 @@ impl Replay<'_> {
 /// Verify all complete ordinary paths of the closed entry. Incomplete
 /// work never yields a token; uncalled helpers have static checks only.
 pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenceModule> {
-    let checked = ir::check_module(module).map_err(SequenceModuleProofError::Structural)?;
+    let checked = ir::check_copy_module(module).map_err(SequenceModuleProofError::Structural)?;
     let mut replay = Replay {
         module,
         bounds: &checked,
@@ -633,6 +645,7 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                     })?;
                     frame.advance(if some { *some_block } else { *none_block });
                 }
+                Exit::ReturnOwner(_) => return Err(SequenceModuleProofError::InvalidState(site)),
                 Exit::Return(value) => {
                     if let Some(observation) =
                         replay.returned(&mut path, frame, site, value.as_ref())?
@@ -698,7 +711,7 @@ mod tests {
         let callee = Op::Call {
             callee: 1,
             args: vec![],
-            dest: None,
+            dest: ir::CallDest::Unit,
         };
         let f = |name: &str, ops| SequenceFunction {
             name: name.into(),
@@ -709,9 +722,9 @@ mod tests {
                 ops,
                 exit: Exit::Return(None),
             }],
-            result: None,
+            result: ir::FunctionResult::Unit,
             effects: vec![Effect::Alloc],
-            returns: vec![ReturnAlternative::Unit],
+            returns: ir::ReturnRelation::Unit,
         };
         let module = SequenceModule {
             shapes: vec![Ty::U8],

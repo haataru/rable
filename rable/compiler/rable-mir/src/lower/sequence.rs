@@ -287,7 +287,7 @@ fn return_relation(
     params: &BTreeMap<&str, (LocalId, &Ty)>,
     nominals: &Nominals,
     work: &mut usize,
-) -> R<Vec<seq::ReturnAlternative>> {
+) -> R<seq::ReturnRelation> {
     let clause = &f.ensures[0];
     let Some(ty) = result else {
         need(
@@ -295,7 +295,7 @@ fn return_relation(
             clause.span,
             "unit owned sequence requires ensures {true}",
         )?;
-        return Ok(vec![seq::ReturnAlternative::Unit]);
+        return Ok(seq::ReturnRelation::Unit);
     };
     let mut walker = RelationWalker {
         ty,
@@ -305,7 +305,7 @@ fn return_relation(
         out: vec![],
     };
     walker.walk(clause, 0)?;
-    Ok(walker.out)
+    Ok(seq::ReturnRelation::Copy(walker.out))
 }
 
 fn allowed_returns(
@@ -314,17 +314,14 @@ fn allowed_returns(
     nominals: &Nominals,
     work: &mut usize,
 ) -> R<Vec<Option<seq::Value>>> {
-    return_relation(f, result, &BTreeMap::new(), nominals, work)?
-        .into_iter()
-        .map(|alt| match alt {
-            seq::ReturnAlternative::Unit => Ok(None),
+    match return_relation(f, result, &BTreeMap::new(), nominals, work)? {
+        seq::ReturnRelation::Unit => Ok(vec![None]),
+        seq::ReturnRelation::Copy(alternatives) => alternatives.into_iter().map(|alt| match alt {
             seq::ReturnAlternative::Literal(value) => Ok(Some(value)),
-            seq::ReturnAlternative::Param(_) => Err(error(
-                f.span,
-                "closed single function has no return parameter",
-            )),
-        })
-        .collect()
+            seq::ReturnAlternative::Param(_) => Err(error(f.span, "closed single function has no return parameter")),
+        }).collect(),
+        seq::ReturnRelation::Owner(_) => Err(error(f.span, "closed copy result cannot return an owner")),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -549,13 +546,13 @@ impl<'a> SourceBuilder<'a> {
         let callee = sig.callee;
         let mut operands = Vec::with_capacity(args.len());
         for (arg, shape) in args.iter().zip(&sig.params) {
-            operands.push(self.operand(arg, *shape)?);
+            operands.push(seq::CallArg::Copy(self.operand(arg, *shape)?));
         }
         self.emit(
             seq::Op::Call {
                 callee,
                 args: operands,
-                dest: dest.map(|(local, _)| local),
+                dest: seq::CallDest::from_copy(dest.map(|(local, _)| local)),
             },
             span,
         )
@@ -1194,7 +1191,7 @@ fn lower_module_concrete(
                     exit: draft.exit.expect("terminated").0,
                 })
                 .collect(),
-            result: b.result,
+            result: seq::FunctionResult::from_copy(b.result),
             effects: f.effects.clone(),
             returns,
         });

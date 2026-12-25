@@ -779,6 +779,7 @@ impl Model<'_> {
                     }),
                 )
             }
+            E::ReturnOwner(_) => Err(Completion::Incomplete(Incomplete::OutsideProfile)),
             E::Return(value) => {
                 let typed = value
                     .as_ref()

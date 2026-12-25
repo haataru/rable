@@ -66,7 +66,7 @@ fn return_shapes(
         assert_eq!(function.locals[*param].kind, LocalKind::Value(arg.shape));
         ir::validate_value(&module.shapes[arg.shape], &arg.value).unwrap();
     }
-    assert_eq!(function.result, result.map(|v| v.shape));
+    assert_eq!(function.result, ir::FunctionResult::from_copy(result.map(|v| v.shape)));
     if let Some(result) = result {
         ir::validate_value(&module.shapes[result.shape], &result.value).unwrap();
     }
@@ -195,7 +195,7 @@ fn branch(condition: usize, yes: usize, no: usize) -> Exit {
     }
 }
 fn call(callee: usize, args: Vec<Operand>, dest: Option<usize>) -> Op {
-    Op::Call { callee, args, dest }
+    Op::Call { callee, args: args.into_iter().map(ir::CallArg::Copy).collect(), dest: ir::CallDest::from_copy(dest) }
 }
 fn reserve(owner: usize, success: usize) -> Op {
     Op::ReserveTo {
@@ -214,9 +214,9 @@ fn unit_helper() -> SequenceFunction {
             vec![Op::Empty { owner: 0 }, Op::Drop { owner: 0 }],
             Exit::Return(None),
         )],
-        result: None,
+        result: ir::FunctionResult::Unit,
         effects: vec![Effect::Alloc],
-        returns: vec![ReturnAlternative::Unit],
+        returns: ir::ReturnRelation::Unit,
     }
 }
 
@@ -272,9 +272,9 @@ fn program(ty: Ty, input: Value, wrong: Value) -> SequenceModule {
                         Exit::Return(Some(lit(0, wrong))),
                     ),
                 ],
-                result: Some(0),
+                result: ir::FunctionResult::Copy(0),
                 effects: vec![Effect::Alloc],
-                returns: vec![ReturnAlternative::Literal(input)],
+                returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(input)]),
             },
             SequenceFunction {
                 name: "remember".into(),
@@ -312,9 +312,9 @@ fn program(ty: Ty, input: Value, wrong: Value) -> SequenceModule {
                         Exit::Return(Some(local(5))),
                     ),
                 ],
-                result: Some(0),
+                result: ir::FunctionResult::Copy(0),
                 effects: vec![Effect::Alloc],
-                returns: vec![ReturnAlternative::Param(0)],
+                returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Param(0)]),
             },
             SequenceFunction {
                 name: "echo".into(),
@@ -322,9 +322,9 @@ fn program(ty: Ty, input: Value, wrong: Value) -> SequenceModule {
                 locals: vec![copy(0, false)],
                 entry: 0,
                 blocks: vec![block(vec![], Exit::Return(Some(local(0))))],
-                result: Some(0),
+                result: ir::FunctionResult::Copy(0),
                 effects: vec![],
-                returns: vec![ReturnAlternative::Param(0)],
+                returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Param(0)]),
             },
             unit_helper(),
             // Statically checked but never called: its false dynamic
@@ -335,9 +335,9 @@ fn program(ty: Ty, input: Value, wrong: Value) -> SequenceModule {
                 locals: vec![],
                 entry: 0,
                 blocks: vec![block(vec![], Exit::Return(Some(lit(2, Value::Bool(true)))))],
-                result: Some(2),
+                result: ir::FunctionResult::Copy(2),
                 effects: vec![],
-                returns: vec![ReturnAlternative::Literal(Value::Bool(false))],
+                returns: ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::Bool(false))]),
             },
         ],
     }
@@ -462,7 +462,7 @@ fn false_reachable_helper_contract_refutes_even_when_main_value_is_correct() {
     let value = record(7, [1, 2]);
     let wrong = record(8, [1, 2]);
     let mut m = program(record_ty(), value.clone(), wrong.clone());
-    m.functions[1].returns = vec![ReturnAlternative::Literal(wrong)];
+    m.functions[1].returns = ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(wrong)]);
     let Err(SequenceModuleProofError::UnexpectedReturn {
         site,
         callers,
@@ -558,9 +558,9 @@ fn repeated_calls_share_work_path_and_owner_limits() {
                     (0..16).map(|_| call(1, vec![], None)).collect(),
                     Exit::Return(None),
                 )],
-                result: None,
+                result: ir::FunctionResult::Unit,
                 effects: vec![Effect::Alloc],
-                returns: vec![ReturnAlternative::Unit],
+                returns: ir::ReturnRelation::Unit,
             },
             helper,
         ],
@@ -592,7 +592,7 @@ fn uncalled_false_relation_is_not_proved_but_malformed_unreachable_metadata_reje
     );
     // A false but well-typed relation can remain uncalled. A malformed
     // relation cannot be excused even in the same unreachable declaration.
-    m.functions[4].returns = vec![ReturnAlternative::Literal(Value::U64(7))];
+    m.functions[4].returns = ir::ReturnRelation::Copy(vec![ReturnAlternative::Literal(Value::U64(7))]);
     let Err(SequenceModuleProofError::Structural(proof_error)) = verify_sequence_module(&m) else {
         panic!("expected structural rejection")
     };
@@ -935,7 +935,7 @@ fn actual_copy_helper_teaching_modules_match_independent_finite_traces() {
         assert_eq!(proof.module(), &module);
         assert_eq!(proof.normal_paths(), count);
         let expected_returns = module.functions[module.entry]
-            .returns
+            .returns.copy_alternatives().unwrap()
             .iter()
             .map(|relation| {
                 let ReturnAlternative::Literal(value) = relation else {
@@ -1004,7 +1004,7 @@ fn actual_teaching_helper_relation_refuses_wrong_reachable_return() {
     assert_eq!(module.functions[callers[1].function].name, "replay_sample");
     assert!(
         module.functions[module.entry]
-            .returns
+            .returns.copy_alternatives().unwrap()
             .iter()
             .any(|r| matches!(r,ReturnAlternative::Literal(v) if Some(v) == actual.as_deref()))
     );

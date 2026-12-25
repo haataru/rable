@@ -15,7 +15,8 @@ struct Frame<'a> {
     locals: &'a [LocalDecl],
     entry: BlockId,
     blocks: &'a [Block],
-    result: Option<ShapeId>,
+    result: FunctionResult,
+    origin: Option<OwnerOrigin>,
     params: &'a [LocalId],
 }
 
@@ -26,7 +27,8 @@ impl<'a> Frame<'a> {
             locals: &p.locals,
             entry: p.entry,
             blocks: &p.blocks,
-            result: p.result,
+            result: FunctionResult::from_copy(p.result),
+            origin: None,
             params: &[],
         }
     }
@@ -38,6 +40,10 @@ impl<'a> Frame<'a> {
             entry: f.entry,
             blocks: &f.blocks,
             result: f.result,
+            origin: match &f.returns {
+                ReturnRelation::Owner(relation) => Some(relation.origin),
+                _ => None,
+            },
             params: &f.params,
         }
     }
@@ -157,15 +163,32 @@ impl<'a> Frame<'a> {
                 require(args.len() == target.params.len(), Issue::InvalidParameter)?;
                 shape::charge(metadata, args.len())?;
                 let formal = Frame::function(self.shapes, target);
+                let mut taken = BTreeSet::new();
                 for (arg, param) in args.iter().zip(&target.params) {
-                    require(
-                        self.operand_shape(arg, metadata)? == formal.copy_shape(*param)?,
-                        Issue::WrongType,
-                    )?;
+                    match arg {
+                        CallArg::Copy(operand) => require(
+                            self.operand_shape(operand, metadata)? == formal.copy_shape(*param)?,
+                            Issue::WrongType,
+                        )?,
+                        CallArg::Take(id) => {
+                            require(taken.insert(*id), Issue::Alias)?;
+                            require(
+                                self.owner_shape(*id, false)? == formal.owner_shape(*param, false)?,
+                                Issue::WrongType,
+                            )?;
+                        }
+                    }
                 }
-                let actual = dest.map(|id| self.copy_shape(id)).transpose()?;
+                let (actual, written) = match *dest {
+                    CallDest::Unit => (FunctionResult::Unit, None),
+                    CallDest::Copy(id) => (FunctionResult::Copy(self.copy_shape(id)?), Some(id)),
+                    CallDest::Owner(id) => {
+                        require(!taken.contains(&id), Issue::Alias)?;
+                        (FunctionResult::Owner(self.owner_shape(id, false)?), Some(id))
+                    }
+                };
                 require(actual == target.result, Issue::InvalidReturn)?;
-                *dest
+                written
             }
         };
         Ok(written)
@@ -222,7 +245,15 @@ impl<'a> Frame<'a> {
                     .as_ref()
                     .map(|o| self.operand_shape(o, metadata))
                     .transpose()?;
-                require(result == self.result, Issue::InvalidReturn)?;
+                require(FunctionResult::from_copy(result) == self.result, Issue::InvalidReturn)?;
+                Ok(None)
+            }
+            Exit::ReturnOwner(id) => {
+                require(self.origin.is_some(), Issue::UnsupportedOwnerTransfer)?;
+                require(
+                    FunctionResult::Owner(self.owner_shape(*id, false)?) == self.result,
+                    Issue::InvalidReturn,
+                )?;
                 Ok(None)
             }
         }
@@ -247,7 +278,7 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             none_block,
             ..
         } => [Some(some_block), Some(none_block)],
-        Exit::Return(_) => [None, None],
+        Exit::Return(_) | Exit::ReturnOwner(_) => [None, None],
     }
 }
 
@@ -267,7 +298,7 @@ fn preflight(
         };
         p.ty(id).map_err(setup)?;
     }
-    if let Some(id) = p.result {
+    if let FunctionResult::Copy(id) | FunctionResult::Owner(id) = p.result {
         p.ty(id).map_err(setup)?;
     }
     let n = p.blocks.len();
@@ -275,7 +306,7 @@ fn preflight(
     for &param in p.params {
         let local = p.local(param).map_err(setup)?;
         require(
-            !local.mutable && matches!(local.kind, LocalKind::Value(_)),
+            !local.mutable,
             Issue::InvalidParameter,
         )
         .map_err(setup)?;
@@ -330,9 +361,9 @@ fn preflight(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Origin {
-    block: BlockId,
-    op: usize,
+enum Origin {
+    Param(LocalId),
+    Created { block: BlockId, op: usize },
 }
 #[derive(Clone, Debug, Default)]
 struct Flow {
@@ -401,14 +432,56 @@ impl Flow {
             Op::Drop { owner } => {
                 self.take(*owner)?;
             }
-            Op::Call { args, dest, .. } => {
-                // Capture all actuals before writing the ordinary result.
-                for arg in args {
-                    self.read(arg)?;
+            Op::Call { .. } => return Err(Issue::UnsupportedCall),
+        }
+        Ok(())
+    }
+    fn take_call_args(&mut self, args: &[CallArg]) -> R<Vec<Option<Origin>>> {
+        let mut origins = Vec::with_capacity(args.len());
+        let mut taken = BTreeSet::new();
+        // Validate the entire packet before moving any owner authority.
+        for arg in args {
+            origins.push(match arg {
+                CallArg::Copy(value) => {
+                    self.read(value)?;
+                    None
                 }
-                if let Some(dest) = dest {
-                    self.values.insert(*dest);
+                CallArg::Take(owner) => {
+                    require(taken.insert(*owner), Issue::Alias)?;
+                    Some(self.owner(*owner)?)
                 }
+            });
+        }
+        for owner in taken {
+            self.take(owner)?;
+        }
+        Ok(origins)
+    }
+    fn return_from_call(
+        &mut self,
+        target: &SequenceFunction,
+        args: &[Option<Origin>],
+        dest: CallDest,
+        created: Origin,
+    ) -> R<()> {
+        match dest {
+            CallDest::Unit => {}
+            CallDest::Copy(id) => {
+                self.values.insert(id);
+            }
+            CallDest::Owner(id) => {
+                let ReturnRelation::Owner(rel) = &target.returns else {
+                    return Err(Issue::InvalidRelation);
+                };
+                let origin = match rel.origin {
+                    OwnerOrigin::Fresh => created,
+                    OwnerOrigin::TransferParam(param) => {
+                        let pos = target.params.iter().position(|&id| id == param)
+                            .ok_or(Issue::InvalidOrigin)?;
+                        args.get(pos).copied().flatten().ok_or(Issue::InvalidOrigin)?
+                    }
+                };
+                self.put(id, origin)?;
             }
         }
         Ok(())
@@ -454,7 +527,7 @@ pub fn check(p: &SequenceProgram) -> Checked<CheckedSequence> {
     let shapes = check_shapes(&p.shapes, &mut metadata).map_err(setup)?;
     let frame = Frame::single(p);
     let (order, work) = preflight(&frame, &mut metadata, None)?;
-    check_flow(&frame, &shapes, order, work, None)
+    check_flow(&frame, &shapes, order, work, None, None)
 }
 
 // Validate before comparing any recursive type trees. Keep the whole
@@ -478,14 +551,24 @@ fn check_flow(
     order: Vec<BlockId>,
     work: usize,
     callees: Option<&[Option<CheckedSequence>]>,
+    module: Option<&SequenceModule>,
 ) -> Checked<CheckedSequence> {
     let mut peak = 0usize;
     let mut cells = 0usize;
     let mut incoming = vec![None; p.blocks.len()];
-    incoming[p.entry] = Some(Flow {
-        owners: BTreeMap::new(),
-        values: p.params.iter().copied().collect(),
-    });
+    let mut entry = Flow::default();
+    for &param in p.params {
+        match p.local(param).map_err(|issue| diag(None, None, issue))?.kind {
+            LocalKind::Value(_) => {
+                entry.values.insert(param);
+            }
+            LocalKind::Owner(_) => entry.put(param, Origin::Param(param))
+                .map_err(|issue| diag(None, None, issue))?,
+        }
+    }
+    entry.measure(p, shapes, &mut peak, &mut cells, (0, 0))
+        .map_err(|issue| diag(Some(p.entry), None, issue))?;
+    incoming[p.entry] = Some(entry);
     for block in order {
         let Some(mut flow) = incoming[block].take() else {
             continue;
@@ -493,19 +576,24 @@ fn check_flow(
         let b = &p.blocks[block];
         for (index, op) in b.ops.iter().enumerate() {
             let at = |issue| diag(Some(block), Some(index), issue);
-            // The caller's live owners survive the entire callee activation.
-            let extra = if let Op::Call { callee, .. } = op {
-                let summary = callees
-                    .and_then(|checked| checked.get(*callee))
-                    .and_then(Option::as_ref)
+            let created = Origin::Created { block, op: index };
+            if let Op::Call { callee, args, dest } = op {
+                let summary = callees.and_then(|checked| checked.get(*callee))
+                    .and_then(Option::as_ref).ok_or_else(|| at(Issue::UnsupportedCall))?;
+                let target = module.and_then(|m| m.functions.get(*callee))
                     .ok_or_else(|| at(Issue::UnsupportedCall))?;
-                (summary.peak_owners, summary.peak_cells)
+                // Count caller prestate, then suspended owners plus the
+                // callee peak (which includes its taken parameters), then
+                // the caller poststate. Each transferred owner counts once.
+                flow.measure(p, shapes, &mut peak, &mut cells, (0, 0)).map_err(at)?;
+                let packet = flow.take_call_args(args).map_err(at)?;
+                flow.measure(p, shapes, &mut peak, &mut cells,
+                    (summary.peak_owners, summary.peak_cells)).map_err(at)?;
+                flow.return_from_call(target, &packet, *dest, created).map_err(at)?;
             } else {
-                (0, 0)
-            };
-            flow.apply(op, Origin { block, op: index }).map_err(at)?;
-            flow.measure(p, shapes, &mut peak, &mut cells, extra)
-                .map_err(at)?;
+                flow.apply(op, created).map_err(at)?;
+            }
+            flow.measure(p, shapes, &mut peak, &mut cells, (0, 0)).map_err(at)?;
         }
         let at = |issue| diag(Some(block), None, issue);
         let payload = match &b.exit {
@@ -542,6 +630,17 @@ fn check_flow(
                 if let Some(o) = value {
                     flow.read(o).map_err(at)?;
                 }
+                require(flow.owners.is_empty(), Issue::OutstandingOwner).map_err(at)?;
+                None
+            }
+            Exit::ReturnOwner(id) => {
+                let actual = flow.take(*id).map_err(at)?;
+                let matches = match (p.origin, actual) {
+                    (Some(OwnerOrigin::Fresh), Origin::Created { .. }) => true,
+                    (Some(OwnerOrigin::TransferParam(expected)), Origin::Param(actual)) => expected == actual,
+                    _ => false,
+                };
+                require(matches, Issue::InvalidOrigin).map_err(at)?;
                 require(flow.owners.is_empty(), Issue::OutstandingOwner).map_err(at)?;
                 None
             }
@@ -582,35 +681,84 @@ fn module_issue(function: Option<FunctionId>, issue: Issue) -> ModuleDiagnostic 
 
 type ModuleChecked<T> = Result<T, ModuleDiagnostic>;
 
-fn check_relation(f: &SequenceFunction, p: &Frame<'_>, metadata: &mut usize) -> R<()> {
-    require(
-        !f.returns.is_empty() && f.returns.len() <= MAX_RETURNS,
-        Issue::InvalidRelation,
-    )?;
-    shape::charge(metadata, f.returns.len())?;
-    if let Some(result) = f.result {
-        let ty = p.ty(result)?;
-        for alt in &f.returns {
-            match alt {
-                ReturnAlternative::Literal(value) => {
-                    shape::validate_checked_value(ty, value, metadata)?;
+fn check_copy_term(term: &CopyTerm, p: &Frame<'_>, result: ShapeId, metadata: &mut usize) -> R<()> {
+    shape::charge(metadata, 1)?;
+    match term {
+        CopyTerm::Literal(value) => shape::validate_checked_value(p.ty(result)?, value, metadata),
+        CopyTerm::Param(param) => require(
+            p.params.contains(param) && p.copy_shape(*param)? == result,
+            Issue::InvalidRelation,
+        ),
+    }
+}
+
+fn check_owner_param(p: &Frame<'_>, param: LocalId, result: ShapeId) -> R<()> {
+    require(p.params.contains(&param) && p.owner_shape(param, false)? == result, Issue::InvalidRelation)
+}
+
+fn check_owner_relation(
+    relation: &OwnerRelation,
+    p: &Frame<'_>,
+    result: ShapeId,
+    shapes: &[ElementShape],
+    metadata: &mut usize,
+) -> R<()> {
+    if let OwnerOrigin::TransferParam(param) = relation.origin {
+        check_owner_param(p, param, result)?;
+    }
+    let limit = shapes.get(result).ok_or(Issue::InvalidShape)?.cap;
+    require(!relation.states.is_empty() && relation.states.len() <= MAX_RETURNS, Issue::InvalidRelation)?;
+    shape::charge(metadata, relation.states.len())?;
+    for state in &relation.states {
+        let cap = match state.capacity {
+            CapacityTerm::Literal(cap) => {
+                require(cap <= limit, Issue::InvalidRelation)?;
+                cap
+            }
+            CapacityTerm::OldCapacity(param) => {
+                check_owner_param(p, param, result)?;
+                limit
+            }
+        };
+        match &state.prefix {
+            PrefixTerm::Literal(values) => {
+                require(values.len() as u64 <= cap, Issue::InvalidRelation)?;
+                for value in values {
+                    check_copy_term(value, p, result, metadata)?;
                 }
-                ReturnAlternative::Param(param) => {
-                    require(
-                        p.params.contains(param) && p.copy_shape(*param)? == result,
-                        Issue::InvalidRelation,
-                    )?;
-                }
-                ReturnAlternative::Unit => return Err(Issue::InvalidRelation),
+            }
+            PrefixTerm::OldPrefix(param) => check_owner_param(p, *param, result)?,
+            PrefixTerm::Append { owner_param, value } => {
+                check_owner_param(p, *owner_param, result)?;
+                check_copy_term(value, p, result, metadata)?;
             }
         }
-    } else {
-        require(
-            f.returns.as_slice() == [ReturnAlternative::Unit],
-            Issue::InvalidRelation,
-        )?;
     }
     Ok(())
+}
+
+fn check_relation(f: &SequenceFunction, p: &Frame<'_>, shapes: &[ElementShape], metadata: &mut usize) -> R<()> {
+    match (f.result, &f.returns) {
+        (FunctionResult::Unit, ReturnRelation::Unit) => Ok(()),
+        (FunctionResult::Copy(result), ReturnRelation::Copy(alternatives)) => {
+            require(!alternatives.is_empty() && alternatives.len() <= MAX_RETURNS, Issue::InvalidRelation)?;
+            shape::charge(metadata, alternatives.len())?;
+            let ty = p.ty(result)?;
+            for alt in alternatives {
+                match alt {
+                    ReturnAlternative::Literal(value) => shape::validate_checked_value(ty, value, metadata)?,
+                    ReturnAlternative::Param(param) => require(
+                        p.params.contains(param) && p.copy_shape(*param)? == result,
+                        Issue::InvalidRelation,
+                    )?,
+                }
+            }
+            Ok(())
+        }
+        (FunctionResult::Owner(result), ReturnRelation::Owner(relation)) =>
+            check_owner_relation(relation, p, result, shapes, metadata),
+        _ => Err(Issue::InvalidRelation),
+    }
 }
 
 fn function_name(name: &str) -> bool {
@@ -625,7 +773,8 @@ fn function_name(name: &str) -> bool {
 // nonrecursive graph. Do not ignore a dead call's type or graph edge.
 fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<FunctionId>> {
     let mut edges = BTreeSet::new();
-    let mut alloc = false;
+    let mut alloc = matches!(f.result, FunctionResult::Owner(_))
+        || f.params.iter().any(|&p| matches!(f.locals[p].kind, LocalKind::Owner(_)));
     for block in &f.blocks {
         for op in &block.ops {
             match op {
@@ -641,7 +790,7 @@ fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<Funct
                 _ => alloc = true,
             }
         }
-        alloc |= matches!(block.exit, Exit::TryPop { .. } | Exit::TryReplace { .. });
+        alloc |= matches!(block.exit, Exit::TryPop { .. } | Exit::TryReplace { .. } | Exit::ReturnOwner(_));
     }
     let expected: &[Effect] = if alloc { &[Effect::Alloc] } else { &[] };
     require(f.effects == expected, Issue::InvalidEffect)?;
@@ -703,18 +852,18 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
         for &param in &f.params {
             let decl = frame.local(param).map_err(at)?;
             require(
-                !decl.mutable && matches!(decl.kind, LocalKind::Value(_)) && params.insert(param),
+                !decl.mutable && params.insert(param),
                 Issue::InvalidParameter,
             )
             .map_err(at)?;
         }
-        check_relation(f, &frame, &mut metadata).map_err(at)?;
+        check_relation(f, &frame, &shapes, &mut metadata).map_err(at)?;
     }
 
     let entry = &module.functions[module.entry];
     let entry_site = |issue| module_issue(Some(module.entry), issue);
     require(
-        entry.name == "main" && entry.params.is_empty(),
+        entry.name == "main" && entry.params.is_empty() && !matches!(entry.result, FunctionResult::Owner(_)),
         Issue::InvalidEntry,
     )
     .map_err(entry_site)?;
@@ -772,7 +921,7 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
         let (order, local_work) = frames[id]
             .take()
             .ok_or_else(|| at(Issue::InvalidFunction))?;
-        let bounds = check_flow(&frame, &shapes, order, local_work, Some(&checked))
+        let bounds = check_flow(&frame, &shapes, order, local_work, Some(&checked), Some(module))
             .map_err(|d| module_diag(Some(id), d))?;
         checked[id] = Some(bounds);
     }
@@ -792,4 +941,19 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
         call_depth: depths.into_iter().max().unwrap_or(0),
         work,
     })
+}
+
+/** Compatibility gate for consumers which have not implemented owner transfer.
+ * Local owner operations still work exactly as in the copy-helper profile.
+ */
+pub fn check_copy_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceModule> {
+    let checked = check_module(module)?;
+    for (id, f) in module.functions.iter().enumerate() {
+        if matches!(f.result, FunctionResult::Owner(_))
+            || f.params.iter().any(|&p| matches!(f.locals[p].kind, LocalKind::Owner(_)))
+        {
+            return Err(module_issue(Some(id), Issue::UnsupportedOwnerTransfer));
+        }
+    }
+    Ok(checked)
 }

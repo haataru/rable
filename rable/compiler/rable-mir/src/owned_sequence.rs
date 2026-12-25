@@ -7,7 +7,7 @@ use crate::{BlockId, LocalId, Ty};
 mod check;
 mod shape;
 pub use crate::lower::sequence::{lower_module, lower_source};
-pub use check::{check, check_module};
+pub use check::{check, check_copy_module, check_module};
 pub use rable_syntax::Effect;
 pub use shape::{ElementShape, shape, validate_value};
 
@@ -67,6 +67,34 @@ pub enum Operand {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallArg {
+    Copy(Operand),
+    Take(LocalId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallDest {
+    Unit,
+    Copy(LocalId),
+    Owner(LocalId),
+}
+
+impl CallDest {
+    pub fn from_copy(dest: Option<LocalId>) -> Self {
+        dest.map_or(Self::Unit, Self::Copy)
+    }
+
+    /// None means an owner destination, not a unit destination.
+    pub fn copy_dest(self) -> Option<Option<LocalId>> {
+        match self {
+            Self::Unit => Some(None),
+            Self::Copy(id) => Some(Some(id)),
+            Self::Owner(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Op {
     Copy {
         dest: LocalId,
@@ -101,11 +129,11 @@ pub enum Op {
     Drop {
         owner: LocalId,
     },
-    /// A module-only direct copy-valued call, never a resource transfer.
+    /// A module-only direct call; Take transfers the unique owner.
     Call {
         callee: FunctionId,
-        args: Vec<Operand>,
-        dest: Option<LocalId>,
+        args: Vec<CallArg>,
+        dest: CallDest,
     },
 }
 
@@ -135,6 +163,7 @@ pub enum Exit {
         none_block: BlockId,
     },
     Return(Option<Operand>),
+    ReturnOwner(LocalId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,12 +183,89 @@ pub struct SequenceProgram {
     pub result: Option<ShapeId>,
 }
 
-/// Every normal result must equal one of the exact listed alternatives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FunctionResult {
+    Unit,
+    Copy(ShapeId),
+    Owner(ShapeId),
+}
+
+impl FunctionResult {
+    pub fn from_copy(result: Option<ShapeId>) -> Self {
+        result.map_or(Self::Unit, Self::Copy)
+    }
+
+    /// None means an owner result, not a unit result.
+    pub fn copy_result(self) -> Option<Option<ShapeId>> {
+        match self {
+            Self::Unit => Some(None),
+            Self::Copy(shape) => Some(Some(shape)),
+            Self::Owner(_) => None,
+        }
+    }
+}
+
+/// Every normal copy result must equal one exact listed alternative.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReturnAlternative {
-    Unit,
     Literal(Value),
     Param(LocalId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerOrigin {
+    Fresh,
+    TransferParam(LocalId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CapacityTerm {
+    Literal(u64),
+    OldCapacity(LocalId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CopyTerm {
+    Literal(Value),
+    Param(LocalId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrefixTerm {
+    Literal(Vec<CopyTerm>),
+    OldPrefix(LocalId),
+    Append {
+        owner_param: LocalId,
+        value: CopyTerm,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerState {
+    pub capacity: CapacityTerm,
+    pub prefix: PrefixTerm,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerRelation {
+    pub origin: OwnerOrigin,
+    pub states: Vec<OwnerState>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReturnRelation {
+    Unit,
+    Copy(Vec<ReturnAlternative>),
+    Owner(OwnerRelation),
+}
+
+impl ReturnRelation {
+    pub fn copy_alternatives(&self) -> Option<&[ReturnAlternative]> {
+        match self {
+            Self::Copy(alternatives) => Some(alternatives),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,9 +275,9 @@ pub struct SequenceFunction {
     pub locals: Vec<LocalDecl>,
     pub entry: BlockId,
     pub blocks: Vec<Block>,
-    pub result: Option<ShapeId>,
+    pub result: FunctionResult,
     pub effects: Vec<Effect>,
-    pub returns: Vec<ReturnAlternative>,
+    pub returns: ReturnRelation,
 }
 
 /// Separate, closed module: all frames refer to one exact shape table.
@@ -211,6 +317,8 @@ pub enum Issue {
     InvalidRelation,
     CallCycle,
     CallDepth,
+    InvalidOrigin,
+    UnsupportedOwnerTransfer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

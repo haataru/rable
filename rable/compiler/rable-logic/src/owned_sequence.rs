@@ -837,6 +837,7 @@ pub fn verify_owned_sequence(
                     };
                     index = 0;
                 }
+                Exit::ReturnOwner(_) => return Err(OwnedSequenceProofError::InvalidState(site)),
                 Exit::Return(value) => {
                     ctx.invariant(&state, site)?;
                     if !state.live.is_empty() {
