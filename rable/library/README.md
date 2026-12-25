@@ -404,3 +404,23 @@ The inclusive maximum can be `u64::MAX`: no intermediate needs a wider
 integer. The [example](counter_example.rb) measures two consecutive intervals
 on opposite sides of a wrap. Run `bash tests/integration/check-counter.sh`
 from `rable/` to compare with the x86 model and a full-width native oracle.
+
+## Streaming summaries
+
+[`summary.rb`](summary.rb) maintains exact counts, sums and extrema of
+nonnegative `u64` observations without keeping the observations themselves.
+Start with `empty()` or `one(value)` and combine disjoint batches with
+`merge(left, right)`. For a successful merge all four summary fields are
+exact, including when either input is empty. The empty summary has all four
+fields zero; its extrema have no observational meaning.
+
+If the count or sum would overflow `u64`, the merge returns `accepted: false`
+with the unchanged left summary. The caller must handle failure; overlapping
+batches would count their shared observations twice. A caller constructing
+summary records by hand is responsible for their provenance; the merge checks
+basic numeric consistency through its input contracts but cannot establish that
+a record represents an actual observed sample history.
+
+[`summary_example.rb`](summary_example.rb) combines two batches. Run
+`bash tests/integration/check-summary.sh` from `rable/` to verify its contracts,
+compare MIR and decoded x86 execution, and check full-width native results.
