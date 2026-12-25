@@ -846,10 +846,9 @@ fn bad_record_contract_and_invalid_shapes_are_rejected() {
         assert_eq!(verify.status.code(), Some(1), "{}", path.display());
         let json = String::from_utf8(verify.stdout).unwrap();
         let name = path.file_stem().unwrap().to_string_lossy();
-        let wanted = if name == "bad_field_contract" {
-            "refuted"
-        } else {
-            "error"
+        let wanted = match name.as_ref() {
+            "bad_field_contract" | "false_method_contract" | "method_precondition" => "refuted",
+            _ => "error",
         };
         assert!(
             json.contains(&format!("\"status\":\"{wanted}\",\"admitted\":false")),
@@ -862,6 +861,24 @@ fn bad_record_contract_and_invalid_shapes_are_rejected() {
                     "{json}"
                 );
             }
+        }
+        let method_finding = match name.as_ref() {
+            "false_method_contract" => {
+                Some(("__rable_value_method_5_Point_5_get_x", "ensures[1] at bb0"))
+            }
+            "method_precondition" => Some((
+                "main",
+                "bb0:3 call __rable_value_method_5_Point_5_get_x requires[1]",
+            )),
+            _ => None,
+        };
+        if let Some((function, obligation)) = method_finding {
+            assert!(
+                json.contains(&format!(
+                    "\"function\":\"{function}\",\"obligation\":\"{obligation}\",\"status\":\"refuted\""
+                )),
+                "{name}: {json}"
+            );
         }
         let build = rable()
             .arg("build")
