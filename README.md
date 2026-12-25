@@ -46,6 +46,9 @@ The compiler translates each function into typed control-flow blocks (MIR). It c
 - **[Bulk stream](rable/examples/bulk-stream/).** The bounded induction rule supports partial reads into reserved spare capacity up to 4096 bytes, preserving the exact initialized sequence. Full decoded return, requested and actual read sizes, and controlled native file consumption are checked independently.
 
 - **[Binary search](rable/examples/binary_search.rb).** For any four sorted integers, including repeats, the result partitions the array around a search key. The postcondition describes both sides of that partition; the loop's measure proves termination.
+
+- **[Measurement report](rable/docs/guide.md#measurement-report-a-composed-executable).** An ordinary compiled application composes bounded sorted values, exact typed insertion/removal outcomes and reusable contracts for three signed measurement batches. The modeled full report is `0xffff8000800a0207`; the native Linux exit is 7. The batches are fixed, not a general input/reporting service.
+
 - **[Proof terms](tessera/).** Tessera checks explicit terms for dependent functions and pairs, induction on natural numbers, and equality transport. Its kernel is separate from the compiler: a theorem checked by Tessera cannot by itself authorize an executable.
 - **[Translation checks](x86-model/).** `rable validate` compares the MIR interpreter with a separately decoded execution of a generated binary and the real Linux process. These are observations of that program, not a proof of the backend for every program.
 

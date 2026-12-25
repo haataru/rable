@@ -23,6 +23,11 @@ levels of implementation.
 
 ## Representative programs already in the tree
 
+- The [measurement report](guide.md#measurement-report-a-composed-executable)
+  composes reusable bounded sorted collection functions, nested const-bearing
+  record results and exact statistics. It is an ordinary verified executable
+  with independently compared full modeled result `0xffff8000800a0207` and
+  Linux exit 7. Its batches are fixed: it is not an external data reader.
 - The [bounded record journal](cli.md#bounded-in-memory-record-journal) combines
   reusable format decoding, range iteration, owned records, bounded storage,
   exact state updates and typed outcomes. Its integration harness checks
@@ -59,8 +64,8 @@ does not establish that a given revision passed CI.
    warning and [security boundary](../../SECURITY.md). Do not advertise
    unsupported syntax, target capabilities or universal correctness.
 2. **Demonstrate a coherent executable application.** Reuse the current
-   record journal as an in-memory systems-component baseline. The next
-   functional target is an ordinary Rable program with reusable modules,
+   measurement report and record journal as bounded executable baselines.
+   The next functional target is an ordinary Rable program with reusable modules,
    meaningful input, checked collections and typed failure handling, with
    actual native results compared to an independent oracle. The staged
    bounded file validator is a concrete future candidate, not an existing

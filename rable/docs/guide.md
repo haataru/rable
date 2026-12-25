@@ -431,6 +431,26 @@ record templates, including zero-length children, remain rejected.
 Bounded const-generic functions are described below; const-generic sums
 and nonliteral/non-named const argument expressions remain unsupported.
 
+For example, the following declares an outer array of independently
+specialized children, rather than flattening every const into one extent.
+
+```rust
+const WIDTH:u64 = 2;
+struct Inner<const N:u64> { data:[u8;N], flag:bool }
+struct Outer<const N:u64> { child:[Inner<const 1>;N], marker:u64 }
+```
+
+The [nested const fixture](../formal/lean/fixtures/const-generic-records/nested_const_template.rb)
+constructs `Outer<const WIDTH>` using `Outer<const 2>`, initializes its two
+children with distinct data and flags, and returns 42 through a typed helper.
+The children each have their own extent of one; this is not support for
+arbitrary arrays of arrays or recursive aggregate layouts.
+
+```sh
+target/debug/rable verify formal/lean/fixtures/const-generic-records/nested_const_template.rb
+target/debug/rable validate formal/lean/fixtures/const-generic-records/nested_const_template.rb
+```
+
 The [const-generic buffer library](../examples/const-generic-buffer) demonstrates
 one actual definition instantiated at 2, 4 and 8 cells, including signed
 staging, a circular queue with proved frame/FIFO contracts and both head
@@ -892,6 +912,66 @@ target/debug/rable validate examples/range-buffer-codec/journal_generation_limit
 bash tests/integration/check-bounded-record-journal.sh target/debug/rable
 ```
 
+## Measurement report: a composed executable
+
+The [measurement report](../library/measurement_report.rb) is an ordinary
+Rable program, not a proof-only fixture. It imports the reusable
+[sorted collection](../library/sorted_values.rb); its typed insert/remove
+results contain a nested const-specialized collection state. The program
+checks full/empty conditions, removes a faulty measurement, and uses
+verified sorted-range and count functions to summarize three batches.
+
+| Batch | Retained values | Query | Minimum / lower median / maximum | Matches |
+| --- | --- | --- | --- | --- |
+| 1 | -5, 10, 10 | 10 | -5 / 10 / 10 | 2 |
+| 2 | -32768, 0, 100, 32767 | 7 | -32768 / 0 / 32767 | 0 |
+| Empty | none | 10 | unavailable (default -99) | 0 |
+
+The report packs seven retained samples, two matches, two biased lower
+medians and the global width 65535 into one `u64` result:
+`0xffff8000800a0207`. Lower median means the lower central observation
+when the batch contains an even number of values; it does not average them.
+The Linux process exposes only the low byte, 7, as its exit status.
+
+From the workspace, using the toolchain above and a fresh output filename:
+
+```sh
+target/debug/rable verify library/measurement_report.rb
+mkdir -p out
+target/debug/rable build library/measurement_report.rb -o out/measurement-report
+./out/measurement-report; echo "$?"                         # 7
+target/debug/rable run library/measurement_report.rb; echo "$?"  # 7
+target/debug/rable validate library/measurement_report.rb    # 0 on agreement
+bash tests/integration/check-measurement-report.sh target/debug/rable
+```
+
+The integration check compares the full modeled word and native exit with a
+separate list-based oracle and rejects incorrect full-insertion, median and
+empty-batch claims. The report uses fixed, initialized batches and bounded
+inline storage; it does not read a user dataset or print text, and it
+does not establish general heap allocation or a backend correctness theorem.
+
+## Separate abstract collection verification
+
+The explicit commands below (given after `target/debug/rable`) check
+separate proof-only resource profiles. They do not grant ordinary executable
+admission.
+
+| Command | Scope |
+| --- | --- |
+| `verify-resource FILE.rb` | Compositional bounded byte-owner contracts. |
+| `verify-sequence FILE.rb` | Closed, acyclic single-frame initialized sequence; finite ordinary reserve outcomes. |
+| `verify-sequence-module FILE.rb` | Closed main and actual reached helpers, including explicit owner transfer/return; all reachable modeled outcomes, not a universal proof of arbitrary helper inputs. |
+
+The sequence profiles support bounded concrete scalar, record and array
+elements, exact initialized prefixes, immediate conditional copy results
+and direct initialized field projection. Successful proof-only JSON has
+`proof_verified:true`, but `admitted:false` and
+`execution_supported:false`. Unsupported operations or exhausted proof
+budgets do not establish success. See the [complete profile restrictions
+and report formats](cli.md#experimental-initialized-value-sequence-checker)
+and [release scope](research-release.md).
+
 ## Compiler boundaries
 
 | Crate | Responsibility |
@@ -899,13 +979,13 @@ bash tests/integration/check-bounded-record-journal.sh target/debug/rable
 | [rable-syntax](../compiler/rable-syntax) | Parse declarations, checked expressions, contracts, finite-range quantifiers and loop annotations with source spans. |
 | [rable-mir](../compiler/rable-mir) | Typecheck and lower the supported subset to basic blocks with typed locals, branches and explicit safety checks. MIR is an explicit-local CFG, not a claim that the input is SSA. |
 | [rable-logic](../compiler/rable-logic) | Produce solver obligations and keep the exact admitted MIR with its checks. |
-| [rable-codegen](../compiler/rable-codegen) | Lower the admitted entry and its reachable callees via Cranelift; assemble the fixed Linux process entry stub and link a static ELF. No allocator, C startup or GC in the generated image. |
+| [rable-codegen](../compiler/rable-codegen) | Lower the admitted entry and its reachable callees via Cranelift; assemble the fixed Linux process entry stub and link a static ELF. Ordinary pure programs have no allocator, C startup or GC; restricted effect profiles use private runtimes. |
 | [rable-semantics](../compiler/rable-semantics) | Execute checked MIR and compare its return value with an independent x86-model observation. |
 | [rable-cli](../compiler/rable-cli) | Connect the stages, preserve failure diagnostics and compare observable results. |
 | [Tessera](../../tessera/) | Elaborate and check explicit dependent proof terms and named modules, independently of MIR admission. |
 | [x86-model](../../x86-model/) | Decode and interpret the supported subset of x86-64 instructions from Linux ELF bytes. |
 
-The intended prototype subset is finite-width scalar arithmetic, fixed arrays, bounded nominal owned records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. Every declared function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
+The intended prototype subset is finite-width scalar arithmetic, fixed arrays, bounded nominal owned records, nominal unit enums and payload sums, structured control flow and acyclic calls with scalar, fixed-array, record or sum arguments. Contracts concern mathematical values; executable arithmetic must respect machine bounds. An inductive loop invariant must hold on entry and after a body step, not just for a few sampled iterations. In the ordinary pure MIR profile, every lowered function is verified, whether or not its declaration bears the `#[verified]` marker; omitting the marker cannot bypass verification. `#[total]` adds a well-founded ranking obligation for loops. If a check cannot be discharged, compilation stops.
 
 See [examples](../examples) for the programs, [negative examples](../examples/negative) for deliberately false claims, and [the architectural contract](architecture.md) for the boundaries between crates. Parsing a construct does **not** make it part of the verified executable language. In particular, general heap-owning `Vec<T>`, arbitrary interprocedural calls, general-purpose generic monomorphization (beyond explicit bounded owned record, sum and function templates) and a complete Rust borrow checker are not promises of this MVP. Local, nonescaping shared/exclusive borrows, bounded lexical slices and internal shared/exclusive fixed-array and shared/exclusive dynamic-slice reference parameters are narrower supported features. Calls in executable expressions are restricted to explicitly `#[total]` nonrecursive functions with immutable scalar integer/bool/unit-enum, one-dimensional fixed-array, shared/exclusive fixed-array reference, shared/exclusive dynamic slice, bounded owned record or payload-sum arguments and a scalar integer/bool/unit-enum, unit, or supported bounded aggregate result. Scalar-array arguments contain at most 16 elements; owned record-array arguments use the checked 32-word aggregate layout. Both are copied by value; the internal System V ABI flattens them into scalar words (at most 32 argument words per function including the hidden result slot pointer for aggregate results; zero-length argument arrays contribute none). Calls in specifications, calls to `main`, recursive graphs, nested-array arguments or results, unsupported aggregate shapes and reference arguments outside the supported internal fixed-array and dynamic-slice ABI are rejected. Process entry still returns only an integer, bool or unit. Verification checks callees first and discharges their preconditions at every call site before using their proved postconditions. Fixed arrays, lexical slices, and these internal reference parameters do not stand in for an implemented allocator, general external pointer ABI or full Rust lifetime system.
 
