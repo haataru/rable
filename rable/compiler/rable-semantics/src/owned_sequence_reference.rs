@@ -44,6 +44,12 @@ pub enum Event {
         dest: LocalId,
         value: TypedValue,
     },
+    Project {
+        source: LocalId,
+        field: usize,
+        dest: LocalId,
+        value: TypedValue,
+    },
     Empty {
         owner: LocalId,
     },
@@ -496,6 +502,49 @@ impl Model<'_> {
                     value: v,
                 })
             }
+            O::Project {
+                source,
+                field,
+                dest,
+            } => {
+                // Capture and validate the entire initialized record
+                // before selecting one declaration-order field.
+                let input = self.operand(&ir::Operand::Local(*source))?;
+                let shape = self.value_shape(*dest)?;
+                let Ty::Record { name, fields } = self.ty(input.shape)? else {
+                    return fault(Fault::WrongType);
+                };
+                let (_, expected) = fields
+                    .get(*field)
+                    .ok_or(Completion::Fault(Fault::WrongType))?;
+                if expected != self.ty(shape)? {
+                    return fault(Fault::WrongType);
+                }
+                let ir::Value::Record {
+                    name: actual,
+                    fields: values,
+                } = input.value
+                else {
+                    return fault(Fault::WrongType);
+                };
+                if &actual != name || values.len() != fields.len() {
+                    return fault(Fault::WrongType);
+                }
+                let value = TypedValue {
+                    shape,
+                    value: values
+                        .into_iter()
+                        .nth(*field)
+                        .ok_or(Completion::Fault(Fault::WrongType))?,
+                };
+                self.assign(*dest, &value)?;
+                Ok(Event::Project {
+                    source: *source,
+                    field: *field,
+                    dest: *dest,
+                    value,
+                })
+            }
             O::Empty { owner } => {
                 let shape = self.owner_shape(*owner)?;
                 self.vacant(*owner)?;
@@ -634,9 +683,7 @@ impl Model<'_> {
                     id,
                 })
             }
-            O::Call { .. } | O::Project { .. } => {
-                Err(Completion::Incomplete(Incomplete::OutsideProfile))
-            }
+            O::Call { .. } => Err(Completion::Incomplete(Incomplete::OutsideProfile)),
             O::Drop { owner } => {
                 let resource = self.owner(*owner)?;
                 let cost = resource.initialized.iter().try_fold(1u64, |sum, v| {
@@ -851,7 +898,6 @@ pub fn run(
     fuel: u64,
 ) -> Result<Report, Rejected> {
     let checked = ir::check(program).map_err(Rejected::Structural)?;
-    ir::reject_projection(&program.blocks).map_err(Rejected::Structural)?;
     let fuel = fuel.min(ir::MAX_WORK as u64);
     let mut model = Model {
         program: program.into(),

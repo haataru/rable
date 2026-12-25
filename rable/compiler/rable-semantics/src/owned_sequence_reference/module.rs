@@ -641,7 +641,6 @@ pub fn run_module(
     fuel: u64,
 ) -> Result<ModuleReport, ModuleRejected> {
     let checked = ir::check_module(module).map_err(ModuleRejected::Structural)?;
-    ir::reject_module_projection(module).map_err(ModuleRejected::Structural)?;
     let f = &module.functions[module.entry];
     let fuel = fuel.min(ir::MAX_WORK as u64);
     let mut m = ModuleModel {

@@ -403,12 +403,6 @@ fn ordinary_pure_expression_surface_is_wider_than_closed_sequence_literals() {
     let examples = [
         ("", "let n:u8=1+2;", "n", PureValue::U8(3)),
         (
-            "struct U{x:u8}",
-            "let item:U=new U{x:7};let n:u8=item.x;",
-            "n",
-            PureValue::U8(7),
-        ),
-        (
             "",
             "let x:u8=9;let data:[u8;2]=[x,2];let n:u8=data[0];",
             "n",

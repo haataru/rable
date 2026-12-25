@@ -46,11 +46,17 @@ At this checkpoint the sequence source route accepts complete typed
 literals or direct initialized copy locals as operands, and its own
 sequence primitives and direct call/conditional forms. Arbitrary ordinary
 value expressions are not implicitly imported into it. In particular,
-computed arithmetic, a record field projection, array construction from
-computed or local elements, and a field assignment are tested as legal
-pure expressions but unsupported sequence source at this checkpoint.
-A later explicit extension can change that boundary; the current rejection
-is not a reason to reinterpret a pure expression as a different literal.
+computed arithmetic, array construction from computed or local
+elements, and a field assignment are tested as legal pure expressions
+but unsupported sequence source. An explicit extension now shares the
+exact record field lookup and admits typed copy projection in the
+independent sequence reference: the
+`compiler/rable-semantics/tests/owned_sequence_project_reference.rs`
+fixture compares nested concrete record fields, zero-width fields,
+conditional Some payloads and copy helper projections against ordinary
+pure source observations. This separate typed extension does not imply
+general expression admission, mutation of a record field, or extraction
+from a None outcome.
 
 Sequence collection elements have independent finite shape and resource
 limits (up to 32 scalar leaves per element, cost at least one), including
