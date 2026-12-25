@@ -270,21 +270,26 @@ capacity is added.
 | `equal_range(q, needle)` | `first..past` is exactly the active range of equal values. Its length is the duplicate count; an empty range means absent. |
 | `count_matches(q, needle)` | Return the same exact partition witnesses and `count = past - first`. The count excludes inactive backing cells. |
 | `try_insert(q, value)` | Return the lower-bound insertion position and accepted status. If space exists, insert before existing equal values, shift exactly the active suffix, extend used by one, preserve ordering and all cells outside the shifted interval. Full returns every initialized backing cell and used unchanged. |
-| `into_values(insertion)` | Copy the exact cells and used count of a valid sorted insertion result into the next collection snapshot, preserving ordering. |
+| `into_values(insertion)` | Compatibility projection of `insertion.state`, preserving exact cells, used count and ordering. |
 | `try_remove(q, index, absent)` | Return success flag and previous value. An active index removes precisely that item, shifts the later active suffix left, decreases used by one, and preserves ordering. An invalid index leaves every cell and used unchanged and returns `absent`. |
-| `after_remove(removal)` | Copy a valid removal result's full cells and used into the next sorted snapshot, preserving ordering. |
+| `after_remove(removal)` | Compatibility projection of `removal.state`, preserving exact cells, used count and ordering. |
 
 Search uses checked binary search on the active prefix. Insertion uses
 one backwards checked shift over the original by-value input, with an
-exact frame for every initialized cell. The flat `Insertion<T,const N>`
-result contains cells, used, position and accepted, with `into_values`
-providing the next ordinary collection value without requiring nested
-const-generic record templates. Removal uses a forward shift reading the
-original snapshot; it preserves every physical cell outside the shifted
-interval, including the old last active cell, now inactive. It does not
-zero backing storage. The flat `Removal<T,const N>` uses a `removed`
-flag plus `previous:T` because the current const-generic record layout
-cannot contain a generic sum field. `absent` is a caller-provided
+exact frame for every initialized cell. `Insertion<T,const N>` and
+`Removal<T,const N>` each contain the updated ordinary collection as
+`state:SortedValues<T,const N>`, together with the operation result.
+Callers can continue with `insertion.state` or `removal.state` directly;
+the existing `into_values` and `after_remove` functions remain available.
+In older examples, change direct result fields `outcome.cells` and
+`outcome.used` to `outcome.state.cells` and `outcome.state.used`.
+The operation signatures and result flags are unchanged.
+Removal uses a forward shift reading the original snapshot; it preserves
+every physical cell outside the shifted interval, including the old last
+active cell, now inactive. It does not zero backing storage.
+`Removal<T,const N>` uses a `removed` flag plus `previous:T` because
+the current const-generic record layout cannot contain a generic sum
+field. `absent` is a caller-provided
 initialized value, returned exactly on failure; it is not a sentinel and
 is never interpreted as success. Earlier snapshots remain independent.
 The profile bound is deliberately narrower than the general aggregate

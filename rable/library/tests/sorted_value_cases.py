@@ -55,12 +55,13 @@ def emit(index,ty,physical,used,needle,remove_index):
         f"counted{index}.count == {active.count(needle)});",
         f"    let {result} = try_insert{specialize}({q},{needle});",
         f"    assert({result}.accepted == {str(used<n).lower()});",
-        f"    assert({result}.position == {lower} && {result}.used == {new_used});",
+        f"    assert({result}.position == {lower} && {result}.state.used == {new_used});",
         f"    let converted{index} = into_values{specialize}({result});",
         f"    assert(converted{index}.used == {new_used});",
     ]
     for pos,value in enumerate(updated):
-        lines.append(f"    assert({result}.cells[{pos}] == {value});")
+        lines.append(f"    assert({result}.state.cells[{pos}] == {value} && "
+                     f"converted{index}.cells[{pos}] == {value});")
     if remove_index is not None:
         # Python list pop determines the logical new prefix and returned value;
         # concatenate the old physical suffix starting at the new logical end.
@@ -74,12 +75,12 @@ def emit(index,ty,physical,used,needle,remove_index):
             f"    let removed{index} = try_remove{specialize}({q},{remove_index},{needle});",
             f"    assert(removed{index}.removed == {str(success).lower()} && "
             f"removed{index}.previous == {previous});",
-            f"    assert(removed{index}.used == {len(remaining)});",
+            f"    assert(removed{index}.state.used == {len(remaining)});",
             f"    let next{index} = after_remove{specialize}(removed{index});",
             f"    assert(next{index}.used == {len(remaining)});",
         ])
         for pos,value in enumerate(after):
-            lines.append(f"    assert(removed{index}.cells[{pos}] == {value} && "
+            lines.append(f"    assert(removed{index}.state.cells[{pos}] == {value} && "
                          f"next{index}.cells[{pos}] == {value});")
     # Earlier by-value snapshots remain exact, including inactive cells.
     for pos,value in enumerate(physical):
@@ -180,12 +181,12 @@ def main():
         "negative_sorted_inactive_frame": [
             f"    let q = {constructor('i16',3,[1,55,77],1)};",
             "    let outcome = try_insert::<i16,const 3>(q,0);",
-            "    assert(outcome.cells[2] == 1);",
+            "    assert(outcome.state.cells[2] == 1);",
         ],
         "negative_sorted_shift": [
             f"    let q = {constructor('i16',4,[1,3,77,88],2)};",
             "    let outcome = try_insert::<i16,const 4>(q,2);",
-            "    assert(outcome.cells[2] == 77);",
+            "    assert(outcome.state.cells[2] == 77);",
         ],
         "negative_sorted_count_matches": [
             f"    let q = {constructor('i16',3,[1,1,1],2)};",
@@ -205,12 +206,12 @@ def main():
         "negative_sorted_remove_shift": [
             f"    let q = {constructor('i16',4,[-1,2,3,77],3)};",
             "    let outcome = try_remove::<i16,const 4>(q,0,0);",
-            "    assert(outcome.cells[0] == -1);",
+            "    assert(outcome.state.cells[0] == -1);",
         ],
         "negative_sorted_remove_frame": [
             f"    let q = {constructor('i16',3,[-1,2,77],2)};",
             "    let outcome = try_remove::<i16,const 3>(q,1,0);",
-            "    assert(outcome.cells[1] == 0);",
+            "    assert(outcome.state.cells[1] == 0);",
         ],
         "negative_sorted_capacity": [
             f"    let q = {constructor('i16',9,[0]*9,0)};",

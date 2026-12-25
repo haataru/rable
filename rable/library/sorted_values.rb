@@ -2,16 +2,14 @@
 // The active prefix is ordered; initialized inactive cells need not be.
 pub struct SortedValues<T,const N:u64> { cells:[T;N], used:u64 }
 pub struct Insertion<T,const N:u64> {
-    cells:[T;N],
-    used:u64,
+    state:SortedValues<T,const N>,
     position:u64,
     accepted:bool
 }
 pub struct MatchRange { first:u64, past:u64 }
 pub struct CountedRange { first:u64, past:u64, count:u64 }
 pub struct Removal<T,const N:u64> {
-    cells:[T;N],
-    used:u64,
+    state:SortedValues<T,const N>,
     removed:bool,
     previous:T
 }
@@ -117,25 +115,25 @@ pub fn try_insert<T,const N:u64>(q:SortedValues<T,const N>, value:T) -> Insertio
         k < result.position || k >= old(q).used || value <= old(q).cells[k]
     } }
     ensures { result.accepted == (old(q).used < N) }
-    ensures { (result.accepted && result.used == old(q).used + 1) ||
-              (!result.accepted && result.used == old(q).used) }
-    ensures { result.used <= N }
-    ensures { !result.accepted || result.cells[result.position] == value }
+    ensures { (result.accepted && result.state.used == old(q).used + 1) ||
+              (!result.accepted && result.state.used == old(q).used) }
+    ensures { result.state.used <= N }
+    ensures { !result.accepted || result.state.cells[result.position] == value }
     ensures { forall k:u64 in 0..N {
         (result.accepted && k >= result.position && k <= old(q).used) ||
-        result.cells[k] == old(q).cells[k]
+        result.state.cells[k] == old(q).cells[k]
     } }
     ensures { forall k:u64 in 0..N {
         !result.accepted || k <= result.position || k > old(q).used ||
-        result.cells[k] == old(q).cells[k - 1]
+        result.state.cells[k] == old(q).cells[k - 1]
     } }
     ensures { forall i:u64 in 0..N { forall j:u64 in 0..N {
-        i > j || j >= result.used || result.cells[i] <= result.cells[j]
+        i > j || j >= result.state.used || result.state.cells[i] <= result.state.cells[j]
     } } }
 {
     let position:u64 = lower_bound::<T,const N>(q,value);
     let mut next:SortedValues<T,const N> = q;
-    if q.used == N { return new Insertion<T,const N> { cells:next.cells, used:next.used, position:position, accepted:false }; }
+    if q.used == N { return new Insertion<T,const N> { state:next, position:position, accepted:false }; }
 
     let mut i:u64 = q.used;
     while i > position
@@ -154,25 +152,24 @@ pub fn try_insert<T,const N:u64>(q:SortedValues<T,const N>, value:T) -> Insertio
     }
     next.cells[position] = value;
     next.used = q.used + 1;
-    return new Insertion<T,const N> { cells:next.cells, used:next.used, position:position, accepted:true };
+    return new Insertion<T,const N> { state:next, position:position, accepted:true };
 }
 
-// Convert the flat result to the next ordered collection snapshot.
-// This ordinary copy avoids unsupported nested const-generic templates.
+// Compatibility projection: callers may also use inserted.state directly.
 #[verified]
 #[total]
 pub fn into_values<T,const N:u64>(inserted:Insertion<T,const N>) -> SortedValues<T,const N>
-    requires { N <= 8 && inserted.used <= N }
+    requires { N <= 8 && inserted.state.used <= N }
     requires { forall i:u64 in 0..N { forall j:u64 in 0..N {
-        i > j || j >= inserted.used || inserted.cells[i] <= inserted.cells[j]
+        i > j || j >= inserted.state.used || inserted.state.cells[i] <= inserted.state.cells[j]
     } } }
-    ensures { result.used == old(inserted).used }
-    ensures { forall k:u64 in 0..N { result.cells[k] == old(inserted).cells[k] } }
+    ensures { result.used == old(inserted).state.used }
+    ensures { forall k:u64 in 0..N { result.cells[k] == old(inserted).state.cells[k] } }
     ensures { forall i:u64 in 0..N { forall j:u64 in 0..N {
         i > j || j >= result.used || result.cells[i] <= result.cells[j]
     } } }
 {
-    return new SortedValues<T,const N> { cells:inserted.cells, used:inserted.used };
+    return inserted.state;
 }
 
 // The exact cardinality of an equal range, with its endpoint witnesses.
@@ -215,24 +212,24 @@ pub fn try_remove<T,const N:u64>(q:SortedValues<T,const N>, index:u64, absent:T)
     ensures { result.removed == (index < old(q).used) }
     ensures { !result.removed || result.previous == old(q).cells[index] }
     ensures { result.removed || result.previous == absent }
-    ensures { (index < old(q).used && result.used + 1 == old(q).used) ||
-              (index >= old(q).used && result.used == old(q).used) }
-    ensures { result.used <= N }
+    ensures { (index < old(q).used && result.state.used + 1 == old(q).used) ||
+              (index >= old(q).used && result.state.used == old(q).used) }
+    ensures { result.state.used <= N }
     ensures { forall k:u64 in 0..N {
-        (index < old(q).used && k >= index && k < result.used) ||
-        result.cells[k] == old(q).cells[k]
+        (index < old(q).used && k >= index && k < result.state.used) ||
+        result.state.cells[k] == old(q).cells[k]
     } }
     ensures { forall k:u64 in 0..N {
-        index >= old(q).used || k < index || k >= result.used ||
-        result.cells[k] == old(q).cells[k + 1]
+        index >= old(q).used || k < index || k >= result.state.used ||
+        result.state.cells[k] == old(q).cells[k + 1]
     } }
     ensures { forall i:u64 in 0..N { forall j:u64 in 0..N {
-        i > j || j >= result.used || result.cells[i] <= result.cells[j]
+        i > j || j >= result.state.used || result.state.cells[i] <= result.state.cells[j]
     } } }
 {
     let mut next:SortedValues<T,const N> = q;
     if index >= q.used {
-        return new Removal<T,const N> { cells:next.cells, used:next.used,
+        return new Removal<T,const N> { state:next,
                                         removed:false, previous:absent };
     }
     let previous:T = q.cells[index];
@@ -253,22 +250,23 @@ pub fn try_remove<T,const N:u64>(q:SortedValues<T,const N>, index:u64, absent:T)
         i = i + 1;
     }
     next.used = last;
-    return new Removal<T,const N> { cells:next.cells, used:next.used,
+    return new Removal<T,const N> { state:next,
                                     removed:true, previous:previous };
 }
 
+// Compatibility projection: callers may also use removed.state directly.
 #[verified]
 #[total]
 pub fn after_remove<T,const N:u64>(removed:Removal<T,const N>) -> SortedValues<T,const N>
-    requires { N <= 8 && removed.used <= N }
+    requires { N <= 8 && removed.state.used <= N }
     requires { forall i:u64 in 0..N { forall j:u64 in 0..N {
-        i > j || j >= removed.used || removed.cells[i] <= removed.cells[j]
+        i > j || j >= removed.state.used || removed.state.cells[i] <= removed.state.cells[j]
     } } }
-    ensures { result.used == old(removed).used }
-    ensures { forall k:u64 in 0..N { result.cells[k] == old(removed).cells[k] } }
+    ensures { result.used == old(removed).state.used }
+    ensures { forall k:u64 in 0..N { result.cells[k] == old(removed).state.cells[k] } }
     ensures { forall i:u64 in 0..N { forall j:u64 in 0..N {
         i > j || j >= result.used || result.cells[i] <= result.cells[j]
     } } }
 {
-    return new SortedValues<T,const N> { cells:removed.cells, used:removed.used };
+    return removed.state;
 }
