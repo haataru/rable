@@ -1038,24 +1038,3 @@ pub fn check_copy_module(module: &SequenceModule) -> ModuleChecked<CheckedSequen
     }
     Ok(checked)
 }
-
-/** Staging guard for proof/reference consumers until they implement
- * Project. Scan statically, including unreachable sites.
- */
-pub fn reject_projection(blocks: &[Block]) -> Checked<()> {
-    for (block, b) in blocks.iter().enumerate() {
-        for (index, op) in b.ops.iter().enumerate() {
-            if matches!(op, Op::Project { .. }) {
-                return Err(diag(Some(block), Some(index), Issue::UnsupportedProjection));
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn reject_module_projection(module: &SequenceModule) -> ModuleChecked<()> {
-    for (id, f) in module.functions.iter().enumerate() {
-        reject_projection(&f.blocks).map_err(|d| module_diag(Some(id), d))?;
-    }
-    Ok(())
-}

@@ -7,9 +7,7 @@ use crate::{BlockId, LocalId, Ty};
 mod check;
 mod shape;
 pub use crate::lower::sequence::{lower_module, lower_source};
-pub use check::{
-    check, check_copy_module, check_module, reject_module_projection, reject_projection,
-};
+pub use check::{check, check_copy_module, check_module};
 pub use rable_syntax::Effect;
 pub use shape::{ElementShape, shape, validate_value};
 
@@ -327,7 +325,6 @@ pub enum Issue {
     CallDepth,
     InvalidOrigin,
     UnsupportedOwnerTransfer,
-    UnsupportedProjection,
     InvalidField,
 }
 

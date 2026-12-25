@@ -96,14 +96,6 @@ fn issue(p: &SequenceProgram) -> Issue {
 fn exact_scalar_nested_record_and_zero_width_field_shapes() {
     let p = base();
     assert_eq!(check(&p).unwrap().peak_owners, 0);
-    assert_eq!(
-        reject_projection(&p.blocks),
-        Err(Diagnostic {
-            block: Some(0),
-            op: Some(1),
-            issue: Issue::UnsupportedProjection,
-        })
-    );
 }
 #[test]
 fn project_rejects_wrong_role_field_and_nominal_shape() {
@@ -209,7 +201,7 @@ fn only_some_payload_may_be_projected_and_dead_metadata_checked() {
 }
 
 #[test]
-fn module_project_is_effect_free_but_staged_consumers_refuse() {
+fn module_project_is_effect_free() {
     let mut root = base();
     root.locals.push(LocalDecl {
         kind: LocalKind::Owner(0),
@@ -265,13 +257,4 @@ fn module_project_is_effect_free_but_staged_consumers_refuse() {
         entry: 0,
     };
     assert_eq!(check_module(&module).unwrap().peak_owners, 1);
-    assert_eq!(
-        reject_module_projection(&module),
-        Err(ModuleDiagnostic {
-            function: Some(1),
-            block: Some(0),
-            op: Some(0),
-            issue: Issue::UnsupportedProjection
-        })
-    );
 }

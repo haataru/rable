@@ -1,6 +1,10 @@
 # Common exact copy-value field selection
 
-Status: design proposal from the integrated owner-transfer checkpoint.
+Status: implemented for direct initialized copy record field reads in both
+explicit finite proof-only sequence source routes (`verify-sequence` and
+`verify-sequence-module`), with exact proof and independent reference
+transitions. No executable admission follows. The remaining discussion
+records the scope and rationale of this implementation.
 The bounded sequence module and the ordinary pure MIR have deliberately
 different dynamic semantics and admission gates. They should not develop
 different source-level definitions of a fully initialized copy value.
@@ -50,7 +54,7 @@ consume an initialized record loaded from a sequence. It is not useful
 to store a record if the language can only copy or return the entire
 record afterward.
 
-## Recommended next small step: shared field resolution plus exact projection
+## Shared field resolution plus exact projection
 
 Concrete field selection is already resolved three times in ordinary
 MIR: `lower/expr.rs::hint`, `lower/records.rs::project` and the
@@ -76,7 +80,7 @@ Use the same resolver for the first new finite sequence value
 expression: a direct initialized closed copy record local's named
 field. It returns a by-value complete field, never an address,
 owner, borrowed view, or partially moved aggregate. For example,
-after this **future** addition to the proof-only module:
+in the implemented proof-only sequence profile:
 
 ~~~rb
 struct Sample { tick:u64, reading:i32 }
@@ -144,8 +148,8 @@ a valid copy context, capture the whole selected field before writing,
 as with copy. No owner state changes, capacity changes or joins.
 This is a full-value read, not partial initialization.
 
-Both exact finite proof and independent reference need explicit
-matching transitions before any source proof is admitted: use the
+Both exact finite proof and independent reference now perform explicit
+matching transitions: use the
 source's exact initialized record value, validate its nominal name
 and declaration-order fields against the already checked source shape,
 select exactly the declared field, validate its full result shape,
@@ -159,7 +163,7 @@ and reserve timelines remain correlated. Invalid typed data or
 incomplete proof/ref work rejects; do not infer a field merely from
 equal size or a proof summary.
 
-## Integration discipline and acceptance
+## Integration discipline and acceptance (implemented stages)
 
 1. Extract and adopt shared field resolver in ordinary MIR without
    changing its admitted source, runtime expression snapshots,
@@ -183,9 +187,10 @@ with owners explicitly retired. Compare all modeled growth schedules
 and exact observations with independent reference. Reject wrong
 field name, same-size wrong nominal result, wrong index/name/type,
 nonrecord/owner/loan source, uninitialized local, unavailable Some
-payload, immutable repeated producer, out-of-profile field type and
-new source form in the legacy routes before explicitly enabling it.
-Keep source location diagnostics precise and existing budgets intact.
+payload, immutable repeated producer and out-of-profile field type.
+Retain all existing restrictions on owner/borrow and contract grammar;
+keep the new finite source route proof-only and the ordinary pure field
+semantics unchanged. Keep diagnostics and existing budgets intact.
 
 This is preferable to combining whole scopes or IRs now: it shares
 the actual duplicated semantic decision and enables an everyday
