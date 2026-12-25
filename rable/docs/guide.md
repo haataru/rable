@@ -421,9 +421,15 @@ Values range from 0 through 32 and every concrete record still obeys the
 32-word flattened layout limit and the existing shared specialization budget.
 There are at most four combined type/const parameters per template. A runtime
 binding cannot supply a const argument; local shadowing does not capture an
-imported constant. Const parameters belong to record templates, not generic
-functions or sums. Unsupported nested const-template applications and
-nonliteral/non-named const argument expressions remain rejected.
+imported constant. Const-bearing record templates may contain a direct
+owned child such as `state:SortedValues<T,const N>`, or a one-dimensional
+array of those children. Child type arguments follow the existing
+scalar/bound type parameter rules. Child const arguments are explicit
+bounded literals, the enclosing record's const parameters, or named
+constants in its declaration namespace. Direct or mutual recursive
+record templates, including zero-length children, remain rejected.
+Bounded const-generic functions are described below; const-generic sums
+and nonliteral/non-named const argument expressions remain unsupported.
 
 The [const-generic buffer library](../examples/const-generic-buffer) demonstrates
 one actual definition instantiated at 2, 4 and 8 cells, including signed

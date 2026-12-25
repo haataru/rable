@@ -268,20 +268,7 @@ impl<'a> Mono<'a> {
 
     fn bounded_const_arg(&mut self, argument: &Type, span: Span, depth: usize) -> R<usize> {
         self.visit(depth, span)?;
-        match argument {
-            Type::ConstArg(ast::ConstArgument::Literal(n)) => usize::try_from(*n)
-                .ok()
-                .filter(|n| *n <= MAX_RECORD_ARRAY_ELEMENTS)
-                .ok_or_else(|| error(span, "const generic capacity exceeds 32")),
-            Type::ConstArg(ast::ConstArgument::Name(name)) => {
-                let n = self.array_capacity(name, span)?;
-                bounded_capacity(n, span)
-            }
-            _ => Err(error(
-                span,
-                "const generic argument requires explicit 'const' marker",
-            )),
-        }
+        resolve_const_argument(argument, span, |name| self.array_capacity(name, span))
     }
 
     /// Instantiate a validated scalar/owned record leaf using declaration
@@ -290,6 +277,7 @@ impl<'a> Mono<'a> {
         &mut self,
         t: &Type,
         mapping: &BTreeMap<&str, &Type>,
+        capacities: &BTreeMap<&str, usize>,
         span: Span,
         depth: usize,
     ) -> R<Type> {
@@ -314,14 +302,13 @@ impl<'a> Mono<'a> {
             .get(name.as_str())
             .copied()
             .ok_or_else(|| error(span, "unknown concrete owned record field"))?;
-        if !child.const_generics.is_empty() {
-            return Err(error(
-                span,
-                "nested const-generic record templates are not supported",
-            ));
+        let types = child.generics.len();
+        let consts = child.const_generics.len();
+        if args.len() != types + consts {
+            return Err(error(span, "record child requires exact type and const argument count"));
         }
-        let mut scalar_args = vec![];
-        for arg in args {
+        let mut type_args = Vec::with_capacity(types);
+        for arg in &args[..types] {
             self.visit(depth + 1, span)?;
             let concrete = if scalar_token(arg).is_some() {
                 arg.clone()
@@ -333,12 +320,21 @@ impl<'a> Mono<'a> {
             } else {
                 return Err(error(span, "record child requires scalar type arguments"));
             };
-            scalar_args.push(concrete);
+            type_args.push(concrete);
         }
-        let result = if child.generics.is_empty() {
+        let const_args = args[types..].iter().map(|arg| {
+            self.visit(depth + 1, span)?;
+            resolve_const_argument(arg, span, |name| {
+                // These names belong to the enclosing record declaration,
+                // never the caller's generic function substitutions.
+                capacities.get(name).copied()
+                    .map_or_else(|| array_capacity(&self.constants, name, span), Ok)
+            })
+        }).collect::<R<Vec<_>>>()?;
+        let result = if types == 0 && consts == 0 {
             name.clone()
         } else {
-            self.record_instance(child, &scalar_args, &[], span, depth + 1)?
+            self.record_instance(child, &type_args, &const_args, span, depth + 1)?
         };
         Ok(Type::Named(result, vec![]))
     }
@@ -354,7 +350,7 @@ impl<'a> Mono<'a> {
         self.visit(depth, span)?;
         match t {
             Type::Array(elem, n) => Ok(Type::Array(
-                Box::new(self.record_template_leaf(elem, mapping, span, depth + 1)?),
+                Box::new(self.record_template_leaf(elem, mapping, capacities, span, depth + 1)?),
                 bounded_capacity(*n, span)?,
             )),
             Type::ArrayConst(elem, name) => {
@@ -366,11 +362,11 @@ impl<'a> Mono<'a> {
                     array_capacity(&self.constants, name, span)?
                 };
                 Ok(Type::Array(
-                    Box::new(self.record_template_leaf(elem, mapping, span, depth + 1)?),
+                    Box::new(self.record_template_leaf(elem, mapping, capacities, span, depth + 1)?),
                     bounded_capacity(n, span)?,
                 ))
             }
-            _ => self.record_template_leaf(t, mapping, span, depth + 1),
+            _ => self.record_template_leaf(t, mapping, capacities, span, depth + 1),
         }
     }
 
@@ -732,6 +728,11 @@ impl<'a> Mono<'a> {
         depth: usize,
     ) -> R<String> {
         self.visit(depth, span)?;
+        if concrete_args.len() != template.generics.len()
+            || const_args.len() != template.const_generics.len()
+        {
+            return Err(error(span, "incomplete generic record specialization"));
+        }
         let name = &template.name;
         let aggregate = concrete_args.iter().any(|t| scalar_token(t).is_none());
         let mut mangled = if aggregate {
@@ -1577,6 +1578,23 @@ fn bounded_capacity(n: usize, span: Span) -> R<usize> {
     }
 }
 
+/// Bounded const argument checking is shared by ordinary specialization
+/// and nested record templates. The caller supplies the declaration's
+/// namespace for a named capacity.
+fn resolve_const_argument(
+    argument: &Type,
+    span: Span,
+    name_value: impl FnOnce(&str) -> R<usize>,
+) -> R<usize> {
+    match argument {
+        Type::ConstArg(ast::ConstArgument::Literal(n)) => usize::try_from(*n)
+            .ok().filter(|n| *n <= MAX_RECORD_ARRAY_ELEMENTS)
+            .ok_or_else(|| error(span, "const generic capacity exceeds 32")),
+        Type::ConstArg(ast::ConstArgument::Name(name)) => bounded_capacity(name_value(name)?, span),
+        _ => Err(error(span, "const generic argument requires explicit 'const' marker")),
+    }
+}
+
 fn scalar_template_field(t: &Type, parameters: &BTreeSet<&str>, span: Span) -> R<bool> {
     if scalar_token(t).is_some() {
         return Ok(true);
@@ -1591,7 +1609,9 @@ fn scalar_template_field(t: &Type, parameters: &BTreeSet<&str>, span: Span) -> R
 fn owned_template_leaf(
     t: &Type,
     parameters: &BTreeSet<&str>,
+    capacities: &BTreeSet<&str>,
     structs: &BTreeMap<&str, &ast::StructDecl>,
+    constants: &constants::Constants,
     span: Span,
 ) -> R<()> {
     if scalar_template_field(t, parameters, span)? {
@@ -1601,20 +1621,28 @@ fn owned_template_leaf(
         && !parameters.contains(n.as_str())
         && let Some(child) = structs.get(n.as_str())
     {
-        if !child.const_generics.is_empty() {
-            return Err(error(
-                span,
-                "nested const-generic record templates are not supported",
-            ));
+        let types = child.generics.len();
+        let consts = child.const_generics.len();
+        if args.len() != types + consts {
+            return Err(error(span, "record child requires exact type and const argument count"));
         }
-        if args.len() == child.generics.len() {
-            for arg in args {
-                if !scalar_template_field(arg, parameters, span)? {
-                    return Err(error(span, "record child requires scalar type arguments"));
-                }
+        for arg in &args[..types] {
+            if !scalar_template_field(arg, parameters, span)? {
+                return Err(error(span, "record child requires scalar type arguments"));
             }
-            return Ok(());
         }
+        for arg in &args[types..] {
+            if let Type::ConstArg(ast::ConstArgument::Name(name)) = arg
+                && capacities.contains(name.as_str())
+            {
+                // The enclosing parameter is itself validated and bounded
+                // for every concrete specialization. No caller binding used.
+                user_name(name, span)?;
+            } else {
+                resolve_const_argument(arg, span, |name| array_capacity(constants, name, span))?;
+            }
+        }
+        return Ok(());
     }
     Err(error(
         span,
@@ -1684,18 +1712,60 @@ fn template_valid(
             match &field.ty {
                 Type::Array(elem, n) => {
                     bounded_capacity(*n, field.span)?;
-                    owned_template_leaf(elem, &parameters, structs, field.span)?;
+                    owned_template_leaf(elem, &parameters, &capacities, structs, constants, field.span)?;
                 }
                 Type::ArrayConst(elem, name) => {
                     user_name(name, field.span)?;
                     if !capacities.contains(name.as_str()) {
                         bounded_capacity(array_capacity(constants, name, field.span)?, field.span)?;
                     }
-                    owned_template_leaf(elem, &parameters, structs, field.span)?;
+                    owned_template_leaf(elem, &parameters, &capacities, structs, constants, field.span)?;
                 }
-                _ => owned_template_leaf(&field.ty, &parameters, structs, field.span)?,
+                _ => owned_template_leaf(&field.ty, &parameters, &capacities, structs, constants, field.span)?,
             }
         }
+    }
+    Ok(())
+}
+
+/// Direct nested const-bearing owned record declarations must form a
+/// DAG even when no concrete specialization is requested. In particular
+/// zero-length fields and differently forwarded const arguments do not
+/// make a recursive declaration admissible. Ordinary concrete record
+/// dependencies still pass the independent record-layout checker.
+fn check_const_record_dag(templates: &BTreeMap<&str, &ast::StructDecl>) -> R<()> {
+    let nodes: Vec<_> = templates.values().copied()
+        .filter(|item| !item.const_generics.is_empty()).collect();
+    let ids: BTreeMap<_, _> = nodes.iter().enumerate()
+        .map(|(id, item)| (item.name.as_str(), id)).collect();
+    let mut edges = vec![vec![]; nodes.len()];
+    let mut indegree = vec![0usize; nodes.len()];
+    for (id, item) in nodes.iter().enumerate() {
+        for field in &item.fields {
+            let leaf = match &field.ty {
+                Type::Array(elem, _) | Type::ArrayConst(elem, _) => elem.as_ref(),
+                other => other,
+            };
+            if let Type::Named(name, _) = leaf
+                && !item.generics.contains(name)
+                && let Some(&child) = ids.get(name.as_str())
+            {
+                edges[id].push(child);
+                indegree[child] += 1;
+            }
+        }
+    }
+    let mut ready: VecDeque<_> = (0..nodes.len()).filter(|&id| indegree[id] == 0).collect();
+    while let Some(id) = ready.pop_front() {
+        for &child in &edges[id] {
+            indegree[child] -= 1;
+            if indegree[child] == 0 {
+                ready.push_back(child);
+            }
+        }
+    }
+    if let Some(id) = indegree.iter().position(|&n| n != 0) {
+        return Err(error(nodes[id].span, "recursive nested const-generic record layout"));
     }
     Ok(())
 }
@@ -1856,6 +1926,7 @@ fn preprocess_profile(
     for item in m.templates.values() {
         template_valid(item, &m.structs, &m.constants)?;
     }
+    check_const_record_dag(&m.templates)?;
     for item in &program.enums {
         if !item.generics.is_empty() {
             enum_template_valid(item)?;
