@@ -318,3 +318,59 @@ shift/frame claims. The out-of-profile capacity-nine specialization has a
 contradictory entry bound and reports fail-closed Unknown (not a
 concrete refutation).
 No host I/O or native artifact is needed by these tests.
+
+## Measurement report application
+
+[measurement_report.rb](measurement_report.rb) is an ordinary closed Rable
+program that composes the sorted collection with reusable, exactly
+contracted `clean_one` and `summarize` functions. It uses no special runtime
+operation, host I/O, allocator or proof-only CLI. Copy it and
+`sorted_values.rb` next to each other to form a standalone source crate.
+
+- `clean_one(q, faulty)` removes the first matching active measurement
+  if present, with exact shift and frame conditions. A missing value is
+  an exact no-op, not an implicit successful removal.
+- `summarize(q, needle, absent)` returns availability, sample count,
+  minimum, **lower** median, maximum, exact match range and count. The
+  median index is characterized by the inequalities
+  `2 * index + 1 <= used <= 2 * index + 2` in the nonempty case.
+  Empty reports explicitly carry the caller's initialized absent
+  value, zero counts/range/index and an unavailable flag. There is no
+  signed overflow from averaging extreme inputs.
+
+The deterministic fixtures are deliberately small (capacity four):
+
+| Batch | Retained sorted measurements | Query | Min / lower median / max | Matches |
+| --- | --- | --- | --- | --- |
+| 1 | -5, 10, 10 | 10 | -5 / 10 / 10 | 2 |
+| 2 | -32768, 0, 100, 32767 | 7 | -32768 / 0 / 32767 | 0 |
+| Empty | none | 10 | unavailable (default -99) | 0 |
+
+Batch 1 rejects an insertion at capacity and removes the faulty 75.
+Batch 2 attempts to remove absent 7 and retains all four measurements.
+The empty batch contains initialized 10 cells but none are active.
+
+The main function encodes an aggregate report in its ordinary u64
+return: retained samples (bits 0-7), total matches (8-15), the two
+nonempty lower medians biased by 32768 (16-31 and 32-47), and the
+nonempty global range width (48-63). Its exact value is
+`0xffff8000800a0207`. A Linux process exposes only the low byte, 7,
+as its exit status; the independent decoded ELF model compares all 64
+bits to the MIR result. No text output or externally supplied dataset
+is implied.
+
+From the `rable/` directory, with the normal x86-64 Linux toolchain:
+
+    target/debug/rable verify library/measurement_report.rb
+    target/debug/rable build library/measurement_report.rb -o /tmp/measurement-report
+    /tmp/measurement-report; echo "$?"   # 7
+    target/debug/rable run library/measurement_report.rb; echo "$?"   # 7
+    target/debug/rable validate library/measurement_report.rb
+
+`bash tests/integration/check-measurement-report.sh` (optional absolute
+driver path) independently computes the fixture report with Python
+lists, checks verification, native ELF, ordinary run and the full modeled
+return. Three incorrect claims about full insertion, even-batch median
+and empty initialized backing must be refuted and must not build.
+This tests a real deterministic application, not an interactive or
+general-purpose reporting service.
