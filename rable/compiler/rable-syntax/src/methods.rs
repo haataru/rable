@@ -2,9 +2,10 @@
 //!
 //! Only explicit local types participate in lookup. The generated ordinary
 //! calls still undergo the normal MIR type and contract checks.
-use crate::{lexer::Token, *};
+use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Debug)]
 pub(crate) struct Method {
     pub receiver: String,
     pub function: Function,
@@ -39,7 +40,7 @@ fn copy_value_type(ty: &Type, records: &BTreeSet<String>) -> bool {
 pub(crate) fn elaborate(
     file: &mut ModuleFile,
     methods: Vec<Method>,
-    tokens: &[Token<'_>],
+    identifiers: &BTreeMap<String, Span>,
 ) -> P<()> {
     // Module-aware receiver identity and visibility are deferred. Do not
     // resolve an imported alias using a source-local record spelling.
@@ -72,12 +73,6 @@ pub(crate) fn elaborate(
         .filter(|s| s.generics.is_empty() && s.const_generics.is_empty())
         .map(|s| s.name.clone())
         .collect::<BTreeSet<_>>();
-    let mut identifiers = BTreeMap::new();
-    for token in tokens {
-        if token.kind == crate::lexer::Kind::Word {
-            identifiers.entry(token.text).or_insert(token.span);
-        }
-    }
     let mut catalog = Catalog::new();
     for Method {
         receiver,

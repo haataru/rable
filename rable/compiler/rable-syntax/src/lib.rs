@@ -297,6 +297,73 @@ pub struct ModuleFile {
     pub imports: Vec<ImportDecl>,
     pub public: std::collections::BTreeSet<String>,
 }
+/// Parsed project input before method elaboration. Its ordinary declarations
+/// and pending methods are inseparable until a fallible elaboration step
+/// succeeds. Use the module declarations for source discovery, not lowering.
+///
+/// ```compile_fail
+/// let raw = rable_syntax::parse_project_module("fn main() {}").unwrap();
+/// let _incomplete_program = raw.file.program;
+/// ```
+#[derive(Debug)]
+pub struct RawProjectModule {
+    file: ModuleFile,
+    methods: Vec<methods::Method>,
+    method_calls: bool,
+    identifiers: std::collections::BTreeMap<String, Span>,
+}
+
+impl RawProjectModule {
+    pub(crate) fn new(
+        file: ModuleFile,
+        methods: Vec<methods::Method>,
+        method_calls: bool,
+        tokens: &[lexer::Token<'_>],
+    ) -> Self {
+        // Ordinary files do not pay for a source-identifier inventory.
+        let mut identifiers = std::collections::BTreeMap::new();
+        if method_calls || !methods.is_empty() {
+            for token in tokens {
+                if token.kind == lexer::Kind::Word {
+                    identifiers
+                        .entry(token.text.to_owned())
+                        .or_insert(token.span);
+                }
+            }
+        }
+        Self {
+            file,
+            methods,
+            method_calls,
+            identifiers,
+        }
+    }
+
+    /// The unresolved child declarations are sufficient for file discovery.
+    pub fn modules(&self) -> &[ModuleDecl] {
+        &self.file.modules
+    }
+
+    pub fn imports(&self) -> &[ImportDecl] {
+        &self.file.imports
+    }
+
+    pub fn has_pending_methods(&self) -> bool {
+        self.method_calls || !self.methods.is_empty()
+    }
+
+    /// Apply the currently admitted file-local method profile. In particular,
+    /// module-visible method resolution has not been enabled by raw parsing.
+    /// No ordinary Program can be extracted from a failed transition.
+    pub fn elaborate_local(mut self) -> Result<ModuleFile, Vec<Diagnostic>> {
+        if self.has_pending_methods() {
+            methods::elaborate(&mut self.file, self.methods, &self.identifiers)
+                .map_err(|d| vec![d])?;
+        }
+        Ok(self.file)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleDecl {
     pub name: String,
@@ -319,13 +386,22 @@ mod parser;
 pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
     let tokens = lexer::lex(source).map_err(|d| vec![d])?;
     parser::module_file(&tokens, false)
+        .map_err(|d| vec![d])?
+        .elaborate_local()
         .map(|file| file.program)
-        .map_err(|d| vec![d])
 }
 
-/// Parse one project source file without loading, resolving or linking any files.
-/// Errors never produce a partial module.
-pub fn parse_module(source: &str) -> Result<ModuleFile, Vec<Diagnostic>> {
+/// Parse one project file before elaboration, without exposing incomplete
+/// ordinary declarations. This stage accepts only syntax; semantic errors
+/// in pending methods still cause the subsequent elaboration to fail.
+pub fn parse_project_module(source: &str) -> Result<RawProjectModule, Vec<Diagnostic>> {
     let tokens = lexer::lex(source).map_err(|d| vec![d])?;
     parser::module_file(&tokens, true).map_err(|d| vec![d])
+}
+
+/// Parse one project source file and elaborate its existing local method
+/// profile. Module loading and ordinary name resolution remain separate.
+/// Errors never produce a partial module.
+pub fn parse_module(source: &str) -> Result<ModuleFile, Vec<Diagnostic>> {
+    parse_project_module(source)?.elaborate_local()
 }

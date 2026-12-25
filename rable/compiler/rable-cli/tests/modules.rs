@@ -306,3 +306,58 @@ fn object_and_linear_commands_share_the_module_loader() {
     );
     assert!(!forbidden.exists());
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn child_local_methods_still_verify_and_execute_through_ordinary_modules() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = write(
+        temp.path(),
+        "main.rb",
+        "mod child; use crate::child::read; #[verified] fn main()->i64 ensures{result==12}{return read();}",
+    );
+    write(
+        temp.path(),
+        "child.rb",
+        "struct A{n:i64} impl A{#[total] fn get(self:A)->i64 ensures{result==old(self).n}{return self.n;}} #[total] pub fn read()->i64 ensures{result==12}{let a:A=new A{n:12};return a.get();}",
+    );
+    let result = rable().arg("validate").arg(&root).output().unwrap();
+    assert!(result.status.success(), "{}", text(&result));
+    assert!(
+        text(&result).contains("0x000000000000000c"),
+        "{}",
+        text(&result)
+    );
+    assert!(
+        text(&result).contains("MIR and native exit agree: 12"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[test]
+fn invalid_unused_child_method_never_produces_an_ordinary_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = write(
+        temp.path(),
+        "main.rb",
+        "mod child; use crate::child::read; fn main()->i64{return read();}",
+    );
+    write(
+        temp.path(),
+        "child.rb",
+        "struct A{n:i64} impl A{fn unused(self:A)->i64{return self.n;}} #[total] pub fn read()->i64{return 12;}",
+    );
+    let report = expect_error(&root, "method must be nongeneric, effect-free and #[total]");
+    assert!(report.contains("child.rb"), "{report}");
+    let output = temp.path().join("denied");
+    let build = rable()
+        .arg("build")
+        .arg(&root)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!build.status.success());
+    assert!(!output.exists());
+}

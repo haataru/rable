@@ -9,6 +9,14 @@ pub struct ModuleUnit {
     pub offset: usize,
 }
 
+/// A source-discovered project module with pending method elaboration.
+/// This type cannot enter the ordinary resolver as a ModuleUnit directly.
+pub struct RawModuleUnit {
+    pub path: Vec<String>,
+    pub file: ast::RawProjectModule,
+    pub offset: usize,
+}
+
 const PREFIX: &str = "__rable_module_";
 const MONO_PREFIX: &str = "__rable_mono_";
 const MAX_DEPTH: usize = 128;
@@ -204,6 +212,41 @@ fn imports(
         scope.insert(alias.clone(), symbol.clone());
     }
     Ok(scope)
+}
+
+/// Resolve raw project inputs through the currently admitted local method
+/// profile before ordinary module resolution. A failed elaboration cannot
+/// leak a partial module or drop an unused method declaration.
+pub fn resolve_project_modules(
+    mut units: Vec<RawModuleUnit>,
+) -> Result<ast::Program, Vec<Diagnostic>> {
+    if units.len() > MAX_FILES {
+        return Err(vec![error(Span::default(), "module count limit exceeded")]);
+    }
+    units.sort_by(|a, b| (&a.path, a.offset).cmp(&(&b.path, b.offset)));
+    let units = units
+        .into_iter()
+        .map(|unit| {
+            let file = unit.file.elaborate_local().map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|diagnostic| match shift(diagnostic.span, unit.offset) {
+                        Ok(span) => Diagnostic {
+                            span,
+                            message: diagnostic.message,
+                        },
+                        Err(e) => e,
+                    })
+                    .collect::<Vec<_>>()
+            })?;
+            Ok(ModuleUnit {
+                path: unit.path,
+                offset: unit.offset,
+                file,
+            })
+        })
+        .collect::<Result<Vec<_>, Vec<Diagnostic>>>()?;
+    resolve_modules(&units)
 }
 
 /// Resolve a complete explicit module tree into the existing flat-source

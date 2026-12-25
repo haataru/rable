@@ -67,7 +67,7 @@ fn reserved(text: &str) -> bool {
 const MAX_NESTING: usize = 48;
 const MAX_EXPR_TOKENS: usize = 192;
 
-pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<ModuleFile> {
+pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawProjectModule> {
     let mut p = Parser {
         tokens,
         i: 0,
@@ -146,10 +146,12 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<Module
             file.public.insert(name);
         }
     }
-    if !methods.is_empty() || p.saw_method_call {
-        crate::methods::elaborate(&mut file, methods, tokens)?;
-    }
-    Ok(file)
+    Ok(RawProjectModule::new(
+        file,
+        methods,
+        p.saw_method_call,
+        tokens,
+    ))
 }
 
 struct Parser<'s, 't> {

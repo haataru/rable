@@ -1,8 +1,19 @@
 # Module-visible copy-record methods (next increment)
 
-Status: design only. The implemented [local value methods](pure-value-methods-design.md)
+Status: the raw-input boundary has been separated; module-visible method
+resolution remains a design. The implemented [local value methods](pure-value-methods-design.md)
 still require a file without `mod` or `use`. This proposal extends their
 namespace, not their execution or verification model.
+
+The syntax crate now exposes opaque `RawProjectModule` through
+`parse_project_module`; its child/import declarations support discovery,
+but it cannot yield an ordinary AST until `elaborate_local` succeeds.
+The existing `parse` and `parse_module` APIs perform that transition.
+The MIR crate exposes `resolve_project_modules` over `RawModuleUnit`,
+returning the same flat AST after current local elaboration and ordinary
+module rewriting. Ordinary CLI and specialized loaders continue using
+their established elaborated inputs; the CLI has not switched prematurely
+to a raw graph that can retain unresolved cross-module methods.
 
 ## Why this is not a one-line extension
 

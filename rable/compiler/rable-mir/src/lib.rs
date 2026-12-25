@@ -308,7 +308,7 @@ mod entry;
 pub use entry::{freestanding_entry, freestanding_scalar_entry};
 
 mod modules;
-pub use modules::{ModuleUnit, resolve_modules};
+pub use modules::{ModuleUnit, RawModuleUnit, resolve_modules, resolve_project_modules};
 
 mod record_layout;
 pub use record_layout::{
