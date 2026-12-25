@@ -239,3 +239,8 @@ malformed op, mismatched declared effects, capacity outside profile,
 peak >4 due to suspended owners, and call depth/work/path exhaustion.
 These are proof-only ordinary language and abstract ownership examples,
 not evidence of an executable implementation or universal helper proof.
+
+The independent [copy-helper frame mathematics](../formal/lean/COPY-HELPER-FRAME.md)
+checks ordered typed captures, clean copy/unit return frames, immutable
+entry metadata, suspended caller suffixes and monotone logical generations.
+It does not establish a compiler-to-model correspondence.
