@@ -26,6 +26,7 @@ python3 -B tests/integration/check-stream-report-entry.py target/debug/rable
 | [ ] Modules, collections and native output | [Measurement source](../library/measurement_report.rb) imports the sorted collection. Its independent oracle also covers absent and repeated values. | From a fresh checkout, the ELF exits with **7** and the MIR and decoded model both return **0xffff8000800a0207**. Retain the native and modeled results separately: Linux exit status exposes only the low byte. |
 | [ ] Real input and output | [Bulk stream](../tests/integration/check-bulk-stream-source.sh) and the [public line report](../tests/integration/check-line-report-entry.py), including actual imported temperature parser and formatter. | Run native and decoded checks for both profiles. Require one built ELF on different benign inputs; exact stdout bytes, status, consumed input and controlled failure; record single-line/bulk bounds and distinguish model-only cases. |
 | [ ] Reusable bounded stream state | [Public stream acceptance](../tests/integration/check-stream-report-entry.py), including the temperature and generic binary report projects. | Build each ordinary checked source once. Compare the 17 literal native observations, source/decoded gate accounting, precise output/status/input position and unchanged artifact, plus false-proof rejection. Distinguish model-only failure schedules from controlled Linux errors. |
+| [ ] Explicit closed allocation profiles | [Resource byte owners](bounded-resource-build-profile.md) and [typed Copy elements](bounded-typed-sequence-build-profile.md). | The exact explicit builds pass their complete bounded source/role or byte-model/decoded histories, one controlled ordinary process check, and no-clobber publication. Proof-only, unsupported graph/element and false proof cases emit no artifact; ordinary default and I/O routes remain unchanged. |
 | [ ] Nested typed outcomes | [Direct nested Copy sum acceptance](nested-copy-sum-acceptance.md) exercises guarded `Result<Option<...>,...>` and nested private calls. | Ordinary native/model observations agree; forbidden indirect ownership/aggregate forms, incorrect guards and excess depth or word limits are rejected without an ELF. |
 
 The full [CLI contract](cli.md) matters: an unknown obligation is neither a
@@ -88,10 +89,12 @@ remain model-only cases, not simulated physical observations.
 
 The larger systems-language milestone still requires general reusable
 heap-backed typed collections and file-processing composition.
-The [typed byte graph](generic-owned-sequence-design.md#checked-byte-representation-milestone)
-checks a narrower one-frame Copy-element representation without allocating
-native storage or admitting executable `Vec<T>`. The [private cyclic file
-validator](file-capability-language.md#private-bounded-validator-regression)
+The [closed typed-sequence build](bounded-typed-sequence-build-profile.md)
+adds native storage for a narrower one-frame Copy-scalar or flat-record
+representation. The [closed resource build](bounded-resource-build-profile.md)
+separately admits bounded compositional `Vec<u8>` helpers and ownership. These
+are not general heap-backed typed collections or unrestricted lifetimes.
+The [private cyclic file validator](file-capability-language.md#private-bounded-validator-regression)
 has 45 complete decoded/reference cases and ten controlled scratch-file
 Linux cases; it has no public cyclic file build route. Record these
 private/model-only checks separately from the already admitted bounded public
@@ -259,10 +262,20 @@ write is process stop 6, not 255. Rebuilding to the existing path must fail
 unchanged. A concretely false initializer must be refuted by verify and build,
 without an output artifact.
 
-With all three optional profiles the smoke has 38 checks (7 baseline,
-7 byte-stdio, 11 line-report and 13 stream-report). Current research-release
-candidates exposing these commands should enable all three; older candidates
-without an executable profile can retain the corresponding earlier smoke.
+The three optional I/O profiles give 38 checks (7 baseline, 7 byte-stdio,
+11 line-report and 13 stream-report). For candidates exposing the explicit
+[closed resource build](bounded-resource-build-profile.md) and
+[closed typed-sequence build](bounded-typed-sequence-build-profile.md), also
+append `--resource-profile` and `--typed-sequence-profile`. They add 13 and 25
+checks respectively, using fixed fixtures copied from the exact checkout
+with no change to the binary archive layout: proof-only reports, exact
+complete modeled counts,
+controlled ordinary expected exits and unchanged published ELFs, rejected
+false contracts and unsupported bounded shapes, and no-clobber. All five
+optional switches together give 76 expected checks. Record actual observed
+results for both unpacked canonical-path local compilations; registration
+alone is not evidence that an archive passed. Older candidates without an
+executable profile may retain the corresponding earlier smoke.
 The stream command is restricted to at most 32 line attempts, 16 stored
 input bytes and 16 output bytes per line; it is not unrestricted I/O or a
 general host-progress or backend refinement theorem. Python drives the smoke

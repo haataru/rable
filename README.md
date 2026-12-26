@@ -41,6 +41,10 @@ Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-ac
 
 - **[Owned byte buffer](rable/examples/owned-byte-buffer/).** A closed allocation-effect program verifies both successful reservation and denial, compiles to a static ELF with a private no_std runtime, and releases its buffer before returning. This is a restricted heap profile, not a general allocator or a proof of native equivalence.
 
+- **[Compositional closed byte owners](rable/docs/bounded-resource-build-profile.md).** `build FILE.rb --profile resource -o OUTPUT` admits a standalone bounded `Vec<u8>` graph with verified helpers, explicit moves, shared/exclusive loans and owner returns. It checks every bounded allocation-response schedule against source, role and decoded machine observations before one controlled ordinary process check and no-clobber publication.
+
+- **[Closed typed sequences](rable/docs/bounded-typed-sequence-build-profile.md).** `build FILE.rb --profile typed-sequence -o OUTPUT` admits a narrower standalone one-frame native profile with initialized Copy scalar or nonempty flat scalar-record elements. Nominal identity, exact bytes, explicit cleanup and allocation choices are checked. Neither ownership profile supplies general `Vec<T>`, unrestricted lifetimes or host I/O.
+
 - **[One-byte stream](rable/examples/stdio-byte/).** A closed I/O-effect program distinguishes a read byte, end of input and read/write failure. It can echo any byte in a static ELF; its return contract is checked over modeled I/O outcomes, not arbitrary host behavior.
 
 - **[Bounded line report](rable/docs/bounded-line-output.md#bounded-report-executable).** `build-line-report` reads at most one LF-framed line (16 stored bytes, 17 completed read responses), calls an ordinary verified pure continuation and writes up to 16 proved output bytes. The [raw echo](rable/examples/line-report/raw_echo.rb) preserves binary data; the [temperature report](rable/library/temperature_line_output_example.rb) composes the existing parser and formatter. A fixed decoded and controlled native corpus gates the exact ELF before the local output is published. No C or Python application adapter is needed. This is one-line I/O, not an unrestricted effect ABI.
@@ -60,7 +64,7 @@ Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-ac
 
 ## Getting started
 
-On x86-64 Linux, use the Rust toolchain pinned in [CI](.github/workflows/ci.yml), GNU binutils (`as` and `ld`) and the Z3 shared library. The generated static executable does not need Z3.
+On x86-64 Linux, use the Rust toolchain pinned in [CI](.github/workflows/ci.yml), GNU binutils (`as` and `ld`) and the Z3 shared library. The explicit checked native ownership builds also need the local `/usr/bin/prlimit` utility (util-linux) for their controlled process check. The generated static executable does not need the compiler, solver or these build tools.
 
 ```sh
 cd rable
@@ -90,6 +94,15 @@ printf '91\n92\n93\n70\n' | /tmp/rable-temp-stream
 # no new alarm
 # exit 0 (empty EOF).
 ```
+
+For closed allocation-effect examples, select the profile explicitly:
+
+```sh
+target/debug/rable build examples/closed-resource/fresh-reader.rb --profile resource -o /tmp/rable-fresh-reader
+target/debug/rable build examples/closed-typed-sequence/signed-scalar.rb --profile typed-sequence -o /tmp/rable-signed-scalar
+```
+
+The default build remains unchanged. The explicit builds require complete proof and bounded machine observations, then check an ordinary process on the same image before publication. Source `u8` is the generated process exit; successful compilation returns CLI status 0. See the [security boundary](SECURITY.md) before compiling unfamiliar code.
 
 These finite checks are not a universal proof of machine-code correctness or arbitrary host behavior.
 

@@ -819,7 +819,28 @@ remain distinct from universal codegen correctness.
 
 ## Experimental resource proof-only checker
 
-`rable verify-resource FILE.rb [--json]` checks the standalone compositional byte-owner profile independently of the executable compiler. Success proves the abstract ordinary resource contracts; it does not authorize an ELF, `run`, or ordinary `build`. JSON reports `proof_verified` separately from `admitted` and `execution_supported`, with the latter two false. Unsupported obligations and unvalidated countermodels remain `unknown`. See [record-builder acceptance](resource-record-builder-acceptance.md).
+`rable verify-resource FILE.rb [--json]` checks the standalone compositional byte-owner profile independently of the executable compiler. Success proves the abstract ordinary resource contracts; it does not authorize an ELF, `run`, or ordinary `build`. JSON reports `proof_verified` separately from `admitted` and `execution_supported`, with the latter two false. Unsupported obligations and unvalidated countermodels remain `unknown`. See [record-builder acceptance](resource-record-builder-acceptance.md). A successful proof-only report is not admission to the separate explicit resource build below.
+
+## Explicit bounded native ownership builds
+
+```sh
+rable build examples/closed-resource/fresh-reader.rb --profile resource -o out/fresh-reader
+rable build examples/closed-typed-sequence/signed-scalar.rb --profile typed-sequence -o out/signed-scalar
+```
+
+Choose exactly one explicit profile and an unused explicit output path. `resource`
+accepts the narrower closed compositional byte-owner graph; `typed-sequence`
+accepts the narrower one-frame initialized Copy-scalar/flat-record profile.
+Each checks the exact source proof, bounded plan and every complete modeled
+allocation schedule, then observes one controlled ordinary process on the exact
+original ELF before same-filesystem no-clobber publication. The build returns
+CLI 0 on publication; source `u8` returns (including 255) are process statuses,
+not CLI failures. Unknown, unsupported shape, invalid model, failed process or
+publication errors reject without backend fallback. Ordinary default `build`,
+`run`, `validate`, File and I/O profiles are unchanged. The controlled process
+observes exit and descriptors rather than a physical allocator trace; neither
+profile is an adversarial sandbox. See the [resource limits](bounded-resource-build-profile.md)
+and [typed-sequence limits](bounded-typed-sequence-build-profile.md).
 
 ## Experimental initialized-value sequence checker
 

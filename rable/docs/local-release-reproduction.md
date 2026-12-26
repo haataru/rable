@@ -224,6 +224,12 @@ PY
     if [[ "$help" == *--stream-report* ]]; then
         smoke_flags+=(--stream-report)
     fi
+    if [[ "$help" == *--resource-profile* ]]; then
+        smoke_flags+=(--resource-profile)
+    fi
+    if [[ "$help" == *--typed-sequence-profile* ]]; then
+        smoke_flags+=(--typed-sequence-profile)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \
@@ -260,10 +266,12 @@ manifests compare byte for byte, the package check against the actually
 compiled second binaries passes, and both unpacked smoke checks pass.
 The baseline, typed-byte and bounded-line smoke checks total 25 for a
 candidate containing those opt-ins. The additional `--stream-report`
-extension increases this total to 38 when included; report the actual
-checks and feature scope, not an assumed total. A candidate with the
-public stream-report feature must also exercise that feature's acceptance
-test and package smoke before publication.
+extension increases this total to 38 when included. The optional
+`--resource-profile` and `--typed-sequence-profile` extensions add 13 and
+25 respectively, for 76 checks on a candidate exposing all current profiles.
+These are expected counts, not results for an untested archive. Report actual
+checks and feature scope; each exposed profile must pass its acceptance and
+package smoke on the exact candidate before publication.
 
 Keep the exact command, canonical physical source and target paths,
 tool versions, commit, epoch, source archive hash, the two archive and
