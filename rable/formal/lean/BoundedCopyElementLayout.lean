@@ -97,7 +97,7 @@ theorem initialized_element_bounded (l : Layout α) (limit : Nat) (b : Buffer α
   have h := valid.1
   unfold GenericOwnedSequence.Valid at h
   have bound := element_in_allocation l b.base b.seq.capacity i (by omega)
-  exact ⟨bound.1, bound.2.trans valid.2.2⟩
+  exact ⟨bound.1, Nat.le_trans bound.2 valid.2.2⟩
 
 -- Only this encoded active prefix is defined. Inactive storage may have
 -- arbitrary physical bytes, but gives no initialized element value here.
@@ -244,7 +244,7 @@ theorem push_valid (l : Layout α) (limit : Nat) (b : Buffer α) (x : α)
   have cap : (GenericOwnedSequence.push b.seq x).2.capacity = b.seq.capacity := by
     by_cases space : b.seq.initialized.length < b.seq.capacity
     · simp [GenericOwnedSequence.push_success _ _ space]
-    · simp [GenericOwnedSequence.push_full _ _ (by omega)]
+    · simp [GenericOwnedSequence.push_full b.seq x (by omega)]
   exact ⟨h, by simpa [push, withSeq, cap] using valid.2⟩
 
 theorem push_other_bytes (l : Layout α) (b : Buffer α) (x : α) (i lane : Nat)
@@ -255,13 +255,13 @@ theorem push_other_bytes (l : Layout α) (b : Buffer α) (x : α) (i lane : Nat)
   change (do let value ← (GenericOwnedSequence.push b.seq x).2.initialized[i]?; (l.encode value)[lane]?) = _
   rw [h]
 
-theorem push_new_range (l : Layout α) (limit : Nat) (b : Buffer α) (x : α)
+theorem push_new_range (l : Layout α) (limit : Nat) (b : Buffer α)
     (valid : Valid l limit b) (space : b.seq.initialized.length < b.seq.capacity) :
     (element l b.base b.seq.initialized.length).lo = b.base + (initializedBytes l b).length ∧
     (element l b.base b.seq.initialized.length).hi ≤ limit ∧
     ∀ i, i < b.seq.initialized.length → Separate (element l b.base i) (element l b.base b.seq.initialized.length) := by
   refine ⟨by simp [element, initializedBytes, pack_length], ?_, ?_⟩
-  · exact (element_in_allocation l b.base b.seq.capacity _ space).2.trans valid.2.2
+  · exact Nat.le_trans (element_in_allocation l b.base b.seq.capacity _ space).2 valid.2.2
   · intro i hi
     exact element_separate l b.base _ _ (by omega)
 
@@ -331,6 +331,7 @@ theorem pop_other_bytes (l : Layout α) (b : Buffer α) (x : α) (i lane : Nat)
   have readEq := GenericOwnedSequence.pop_remaining_read_frame b.seq x present i inside
   change (do let v ← GenericOwnedSequence.read (GenericOwnedSequence.pop b.seq).2 i; (l.encode v)[lane]?) = _
   rw [readEq]
+  rfl
 
 theorem pop_uninitializes_last (l : Layout α) (b : Buffer α) (x : α) (lane : Nat)
     (h : (pop b).1 = some x) : cellByte l (pop b).2 (b.seq.initialized.length-1) lane = none := by
@@ -393,28 +394,28 @@ theorem reserve_prefix_exact (l : Layout α) (limit : Nat) (b : Buffer α) (newB
     (reserve l limit b newBase target response).post.origin = b.origin ∧
     initializedBytes l (reserve l limit b newBase target response).post = initializedBytes l b ∧
     ∀ i lane, cellByte l (reserve l limit b newBase target response).post i lane = cellByte l b i lane := by
-  unfold reserve
-  split
-  · simp
+  by_cases small : target ≤ b.seq.capacity
+  · simp [reserve, small]
   · cases response with
-    | denied => simp
-    | available => split <;> simp [initializedBytes, cellByte, GenericOwnedSequence.read]
+    | denied => simp [reserve, small]
+    | available =>
+      by_cases allowed : CanMove l limit b newBase target
+      · simp [reserve, small, allowed, initializedBytes, cellByte, GenericOwnedSequence.read]
+      · simp [reserve, small, allowed]
 
 theorem reserve_valid (l : Layout α) (limit : Nat) (b : Buffer α) (newBase target : Nat) (response : Growth) (valid : Valid l limit b) :
     Valid l limit (reserve l limit b newBase target response).post := by
-  unfold reserve
-  split
-  · exact valid
-  · rename_i strict
-    cases response with
-    | denied => exact valid
+  by_cases small : target ≤ b.seq.capacity
+  · simpa [reserve, small] using valid
+  · cases response with
+    | denied => simpa [reserve, small] using valid
     | available =>
-      split
-      · rename_i allowed
-        have prefix := valid.1
-        unfold GenericOwnedSequence.Valid at prefix
+      by_cases allowed : CanMove l limit b newBase target
+      · rw [reserve_move_exact l limit b newBase target (by omega) allowed]
+        have initBound := valid.1
+        unfold GenericOwnedSequence.Valid at initBound
         exact ⟨by change b.seq.initialized.length ≤ target; omega, allowed.1⟩
-      · exact valid
+      · simpa [reserve, small, allowed] using valid
 
 theorem relocation_disjoint (l : Layout α) (limit : Nat) (b : Buffer α) (newBase target : Nat)
     (allowed : CanMove l limit b newBase target) :
