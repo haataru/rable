@@ -198,10 +198,7 @@ fn frame_shape(function: usize, frame: &FramePlan, order: &[BlockId]) -> Result<
             match (frame.result, close.result) {
                 (rp::ResultMode::Unit, ex::ReturnValue::Unit)
                 | (rp::ResultMode::Scalar(_), ex::ReturnValue::Scalar(_))
-                    if frame.return_identity.is_none() =>
-                {
-                    ()
-                }
+                    if frame.return_identity.is_none() => {}
                 (rp::ResultMode::Owner, ex::ReturnValue::Owner { owner, identity })
                     if frame.return_identity == Some(identity) =>
                 {
