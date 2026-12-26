@@ -908,12 +908,38 @@ fn object_program(p: &Program, proved: impl Fn(&str, u32) -> bool) -> Result<Vec
     object_for_graph(p, graph(p)?, NativeTarget::Linux, proved, |_, _| false)
 }
 
+#[cfg(test)]
+type FrameObserver<'a> = dyn FnMut(&Function, &ir::Function, &cranelift_codegen::CompiledCode) -> Result<(), String>
+    + 'a;
+
 fn object_for_graph(
     p: &Program,
     graph: Graph,
     target: NativeTarget,
     proved: impl Fn(&str, u32) -> bool,
     unreachable: impl Fn(&str, usize) -> bool,
+) -> Result<Vec<u8>, String> {
+    object_for_graph_impl(
+        p,
+        graph,
+        target,
+        proved,
+        unreachable,
+        #[cfg(test)]
+        None,
+    )
+}
+
+// A test-only observation can retain the original CLIF and inspect its
+// compiled metadata. Production callers and code emission are unchanged;
+// there is no callback or extra IR clone in production builds.
+fn object_for_graph_impl(
+    p: &Program,
+    graph: Graph,
+    target: NativeTarget,
+    proved: impl Fn(&str, u32) -> bool,
+    unreachable: impl Fn(&str, usize) -> bool,
+    #[cfg(test)] mut observer: Option<&mut FrameObserver<'_>>,
 ) -> Result<Vec<u8>, String> {
     let flags = settings::Flags::new(settings::builder());
     let scalar_wrapper = matches!(target, NativeTarget::ScalarFreestanding);
@@ -975,6 +1001,8 @@ fn object_for_graph(
             |block| unreachable(&f.name, block),
             &refs,
         )?;
+        #[cfg(test)]
+        let before = observer.as_ref().map(|_| context.func.clone());
         context
             .verify(module.isa())
             .map_err(|e| format!("invalid Cranelift IR in {}: {e}", f.name))?;
@@ -984,10 +1012,12 @@ fn object_for_graph(
         // Reserve room for machine frame overhead beyond CLIF stack slots.
         // This is a conservative backend resource limit, not a proof of the
         // actual OS-provided stack size.
-        let frame = context
-            .compiled_code()
-            .ok_or("missing machine code")?
-            .frame_size as usize;
+        let compiled = context.compiled_code().ok_or("missing machine code")?;
+        #[cfg(test)]
+        if let (Some(observe), Some(before)) = (observer.as_deref_mut(), before.as_ref()) {
+            observe(f, before, compiled)?;
+        }
+        let frame = compiled.frame_size as usize;
         let child = graph.edges[i]
             .iter()
             .map(|j| stack_budget[*j])
