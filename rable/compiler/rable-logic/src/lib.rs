@@ -79,6 +79,11 @@ mod native_sequence_transactions;
 pub use native_sequence_transactions::{
     SequenceByteError, SequenceByteReserve, SequenceByteSnapshot, SequenceByteTransactions,
 };
+mod typed_machine_layout;
+pub use typed_machine_layout::{
+    PreparedTypedMachineLayout, TypedMachineLayoutError, TypedMachineRole, TypedMachineSlot,
+    prepare_typed_machine_layout,
+};
 pub mod owned;
 mod owned_sequence;
 pub use owned_sequence::{
