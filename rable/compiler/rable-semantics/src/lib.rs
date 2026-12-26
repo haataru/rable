@@ -1,5 +1,6 @@
 //! An executable small-step CFG semantics. See SEMANTICS.md for the model's boundaries.
 pub mod bounded_line_reference;
+pub mod bounded_report_write;
 pub mod bulk_stream_reference;
 pub mod byte_buffer_cfg;
 pub mod byte_vec;
