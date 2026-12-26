@@ -16,7 +16,9 @@ self_test(cases)
 fields = len(sys.argv) == 3
 args = [str(cli), "interpret-line-output-fields" if fields else "interpret-line-output", str(source),
         *(case.data.hex() + ":" + case.terminal for case in cases)]
-run = subprocess.run(args, check=True, capture_output=True, timeout=300)
+# The four field projections require repeated evaluations for every schedule;
+# allow bounded wall-clock headroom on slower CI runners, not extra proof fuel.
+run = subprocess.run(args, check=True, capture_output=True, timeout=600 if fields else 300)
 report = json.loads(run.stdout)
 assert report["profile"] == ("bounded-line-output-fields-reference-only" if fields else "bounded-line-output-reference-only")
 assert report["proof_verified"] is True
