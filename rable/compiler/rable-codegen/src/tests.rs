@@ -1906,6 +1906,40 @@ fn nested_sum_types() -> (Ty, Ty) {
 }
 
 #[test]
+fn nested_sum_nominal_budget_counts_inactive_metadata_for_every_annotation() {
+    let element = record_ty("Element", &[("byte", Ty::U8)]);
+    let inner = sum_ty(
+        "Inner",
+        &[
+            ("Empty", vec![]),
+            ("Zero", vec![Ty::Array(Box::new(element), 0)]),
+        ],
+    );
+    let outer = sum_ty("Outer", &[("Absent", vec![]), ("Present", vec![inner])]);
+    let names = BTreeMap::from([("main", 0)]);
+    let mut f = main_return(num(0));
+    // Outer, Inner, array, nominal record, scalar; the zero-length
+    // payload contributes metadata but no native payload words. Include
+    // two more nodes for main's scalar return type and literal.
+    f.locals = vec![decl(outer.clone())];
+    let mut program = Program { functions: vec![f] };
+    assert!(validate_nominals_with_type_budget(&program, &names, 7).is_ok());
+    assert!(validate_nominals_with_type_budget(&program, &names, 6).is_err());
+    // Repeated nominal annotations still entail their own layout work,
+    // even if the global nominal identities were already registered.
+    program.functions[0].locals.push(decl(outer));
+    assert!(validate_nominals_with_type_budget(&program, &names, 12).is_ok());
+    assert!(validate_nominals_with_type_budget(&program, &names, 11).is_err());
+    // Existing nonnested accounting: nominal annotation (1), sum layout
+    // work (1 + MAX_SUM_WORDS), and the two scalar return occurrences.
+    let flat = sum_ty("Flat", &[("Data", vec![Ty::U8])]);
+    program.functions[0].locals = vec![decl(flat)];
+    let flat_budget = 4 + rable_mir::MAX_SUM_WORDS;
+    assert!(validate_nominals_with_type_budget(&program, &names, flat_budget).is_ok());
+    assert!(validate_nominals_with_type_budget(&program, &names, flat_budget - 1).is_err());
+}
+
+#[test]
 fn nested_sum_native_layout_identity_and_private_signature_budget() {
     let (parent, child) = nested_sum_types();
     assert_eq!(sum_words(&parent), Ok(4));
