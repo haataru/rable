@@ -10,6 +10,7 @@ mod effect_loop_source;
 pub mod file_validator;
 pub mod owned_sequence;
 pub mod ownership;
+pub mod pure_byte_io;
 pub mod resource_execution;
 pub mod resource_program;
 pub mod stream_loop;

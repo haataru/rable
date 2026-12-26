@@ -29,6 +29,12 @@ complete modeled read, attempted write and return observations against
 the full proved ordinary helper image. It compares two admitted graphs;
 it is not a native runtime call or a new effect admission rule.
 
+The [typed pure byte stdio proof profile](typed-pure-byte-stdio.md)
+now lowers an actual ordinary helper call in a standalone scalar I/O
+source to a distinct bound typed call plan. It proves all modeled normal
+observations and checks the independent reference, but does not emit
+the combined executable. The native call gate is still open.
+
 ## Proposed native runtime-call gate (not implemented)
 
 Ordinary verified programs and the closed, acyclic effect CFG are currently

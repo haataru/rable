@@ -805,3 +805,16 @@ the ordinary image and existing effect proof budgets are unchanged.
 This compares two separately admitted models. It is not a native call,
 a compiler/source/runtime admission rule, or a machine-code theorem.
 See [finite-byte stdio](../../docs/finite-byte-stdio.md).
+
+### Proof-only typed pure byte calls in scalar stdio
+
+`verify_pure_byte_io` checks the distinct source-lowered typed plan with
+one ordinary pure byte call. The exact ordinary verified graph supplies
+an internally proved full-domain image. Finite path traversal checks the
+actual successful read argument, mapped write, ordering, normal result,
+and original source return contract. An independent reference executes
+the actual typed graph, invoking ordinary MIR on the concrete byte
+rather than consuming the image. All 516 supplied response schedules
+must agree (514 distinct observations). No caller image, raw historical
+admission, or executable token is accepted or returned. See
+[typed pure byte stdio](../../docs/typed-pure-byte-stdio.md).

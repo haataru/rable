@@ -105,6 +105,41 @@ pub(crate) fn load(path: &Path) -> Result<rable_mir::Program, FrontEndFailure> {
         .map_err(|e| FrontEndFailure::diagnostics("MIR", &loader.sources.files, e))
 }
 
+/// Read one exact standalone source snapshot for the proof-only typed byte
+/// call. No module discovery or secondary file access is performed.
+pub(crate) fn load_pure_byte_io(
+    path: &Path,
+) -> Result<rable_mir::pure_byte_io::PureByteIo, FrontEndFailure> {
+    let fail = |message: String| FrontEndFailure::message_at("pure-byte-stdio", path, message);
+    if !fs::metadata(path)
+        .map_err(|e| fail(e.to_string()))?
+        .is_file()
+    {
+        return Err(fail("expected a regular standalone source file".into()));
+    }
+    let file = fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+    if !file.metadata().map_err(|e| fail(e.to_string()))?.is_file() {
+        return Err(fail("expected a regular standalone source file".into()));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(e.to_string()))?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(fail("standalone source exceeds byte limit".into()));
+    }
+    let source = String::from_utf8(bytes).map_err(|e| fail(e.to_string()))?;
+    let sources = [SourceFile {
+        path: path.to_owned(),
+        source,
+        offset: 0,
+    }];
+    let ast = rable_syntax::parse(&sources[0].source)
+        .map_err(|e| FrontEndFailure::diagnostics("pure-byte-stdio", &sources, e))?;
+    rable_mir::pure_byte_io::lower_source(&ast)
+        .map_err(|e| FrontEndFailure::diagnostics("pure-byte-stdio", &sources, e))
+}
+
 /// Proof-only modular heap-owner source. The existing verify/build paths do
 /// not fall back to this profile, and no executable token is produced here.
 pub(crate) fn load_resource(

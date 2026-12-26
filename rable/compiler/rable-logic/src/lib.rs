@@ -26,6 +26,10 @@ mod finite_byte_relation;
 pub use finite_byte_relation::{
     FiniteByteRelationError, FiniteByteRelationReport, check_finite_byte_relation,
 };
+mod pure_byte_io;
+pub use pure_byte_io::{
+    PathError as PureByteIoPathError, PureByteIoError, VerifiedPureByteIo, verify_pure_byte_io,
+};
 mod calls;
 mod engine;
 pub mod owned;
