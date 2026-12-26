@@ -336,7 +336,7 @@ use crate::lib::CAP as i;
 #[test]
 fn bad_counter_and_endpoint_types_mutation_and_scope_reject() {
     for s in [
-        "fn f(){for i:i64 in 0..3{}}",
+        "fn f(){for i:bool in false..true{}}",
         "fn f(start:i64){for i:u64 in start..3{}}",
         "fn f(end:u8){for i:u64 in 0..end{}}",
         "fn f(){for i:u64 in -1..3{}}",

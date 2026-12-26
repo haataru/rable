@@ -159,7 +159,7 @@ fn verified_range_endpoint_effect_order_empty_maximum_and_early_return_match_nat
 #[test]
 fn invalid_range_type_binder_loan_invariant_and_overflow_do_not_admit_native() {
     for source in [
-        "fn main()->u64{for i:i64 in 0..1 {}return 0;}",
+        "fn main()->u64{for i:bool in false..true {}return 0;}",
         "fn main()->u64{for i:u64 in 0..1 {i=0;}return 0;}",
         "fn main()->u64{let mut a:[u64;1]=[0];let s:&[u64]=&a[0..1];for i:u64 in 0..1{a[i]=1;assert(s[i]==0);}return 0;}",
     ] {

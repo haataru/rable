@@ -1464,7 +1464,7 @@ fn invalid_generic_function_instances_block_emission() {
         assert_eq!(verify.status.code(), Some(1), "{}", path.display());
         let json = String::from_utf8(verify.stdout).unwrap();
         let name = path.file_stem().unwrap().to_string_lossy();
-        let wanted = if name == "false_instance" {
+        let wanted = if matches!(name.as_ref(), "false_instance" | "inferred_wrong_contract") {
             "refuted"
         } else {
             "error"
@@ -1479,6 +1479,10 @@ fn invalid_generic_function_instances_block_emission() {
                 "{json}"
             );
             assert!(json.contains("__rable_mono_fn_4_bump_i8"), "{json}");
+        }
+        if name == "inferred_wrong_contract" {
+            assert!(json.contains("ensures[1]"), "{json}");
+            assert!(json.contains("\"function\":\"main\""), "{json}");
         }
         let build = rable()
             .arg("build")
