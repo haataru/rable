@@ -310,6 +310,8 @@ jobs:
         run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
       - name: Verify pure hexadecimal parsing and formatting
         run: bash tests/integration/check-pure-hex.sh target/debug/rable
+      - name: Verify exact packed temperature line presentation
+        run: bash tests/integration/check-temperature-line-presentation.sh target/debug/rable
 
   integration_application:
     needs: compiler
