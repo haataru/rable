@@ -1,10 +1,12 @@
 mod outcome;
 mod temperature_token;
 mod temperature_line;
+mod temperature_line_transport;
 mod temperature_excursions;
 use crate::outcome::Result;
 use crate::temperature_line::Batch;
 use crate::temperature_line::parse_line;
+use crate::temperature_line_transport::unpack_line_words;
 use crate::temperature_excursions::status;
 #[verified] #[total]
 fn main()->u64 ensures {result <= 8 || result == 9} {
@@ -18,23 +20,7 @@ fn main()->u64 ensures {result <= 8 || result == 9} {
 // Independent scalar ABI observation of a parsed batch; not an app input path.
 #[verified] #[total]
 fn exercise(lo:u64,hi:u64,used:u64,field:u64) -> i64 {
-    let lo0:u8 = cast::<u8>(lo%256);
-    let lo1:u8 = cast::<u8>((lo/256)%256);
-    let lo2:u8 = cast::<u8>((lo/65536)%256);
-    let lo3:u8 = cast::<u8>((lo/16777216)%256);
-    let lo4:u8 = cast::<u8>((lo/4294967296)%256);
-    let lo5:u8 = cast::<u8>((lo/1099511627776)%256);
-    let lo6:u8 = cast::<u8>((lo/281474976710656)%256);
-    let lo7:u8 = cast::<u8>((lo/72057594037927936)%256);
-    let hi0:u8 = cast::<u8>(hi%256);
-    let hi1:u8 = cast::<u8>((hi/256)%256);
-    let hi2:u8 = cast::<u8>((hi/65536)%256);
-    let hi3:u8 = cast::<u8>((hi/16777216)%256);
-    let hi4:u8 = cast::<u8>((hi/4294967296)%256);
-    let hi5:u8 = cast::<u8>((hi/1099511627776)%256);
-    let hi6:u8 = cast::<u8>((hi/281474976710656)%256);
-    let hi7:u8 = cast::<u8>((hi/72057594037927936)%256);
-    let src:[u8;16] = [lo0,lo1,lo2,lo3,lo4,lo5,lo6,lo7,hi0,hi1,hi2,hi3,hi4,hi5,hi6,hi7];
+    let src = unpack_line_words(lo,hi);
     let decoded = parse_line(src,used);
     match decoded {
         Result::<Batch,u8>::Ok(b) => {

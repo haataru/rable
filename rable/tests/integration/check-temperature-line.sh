@@ -17,7 +17,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack \
 "$tmp/line"
 
 # An impossible success promise for an overlong line must not build.
-cp library/{outcome,temperature_token,temperature_excursions}.rb "$tmp/"
+cp library/{outcome,temperature_token,temperature_excursions,temperature_line_transport}.rb "$tmp/"
 sed '/^pub fn parse_line(src:/a\    ensures { used <= 16 || is_variant(result,Result::<Batch,u8>::Ok) }' \
     library/temperature_line.rb > "$tmp/temperature_line.rb"
 cp "$source" "$tmp/wrong.rb"
