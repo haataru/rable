@@ -1,6 +1,6 @@
-//! Private opt-in numeric resource graph candidate. Shares the fixed
-//! journal's actual role lowering and relocation/frame capture. No host
-//! execution, caller-selected object/symbol, or public artifact/admission.
+//! Private proof-bound numeric resource graph candidate. Shares the fixed
+//! journal's role lowering and relocation/frame capture. The model-only
+//! test API has no path; the production gate retains and checks its own image.
 use super::*;
 use rable_logic::PreparedBoundedResourceGraph;
 use rable_semantics::{
@@ -260,13 +260,65 @@ struct PreparedGraphFixture<'g, 'p, 'proof> {
     frames: Vec<ResourceGraphFrame>,
 }
 
+struct RetainedGraphImage {
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl RetainedGraphImage {
+    fn check(&self, bytes: &[u8]) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        if !meta.is_file()
+            || meta.dev() != self.device
+            || meta.ino() != self.inode
+            || fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
+            || self.path.parent()
+                != Some(
+                    fs::canonicalize(self.directory.path())
+                        .map_err(|e| e.to_string())?
+                        .as_path(),
+                )
+            || read_fixture_image(&self.path)? != bytes
+        {
+            return Err("retained resource graph changed or escaped its private directory".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn prepare_graph_fixture<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
 ) -> Result<PreparedGraphFixture<'g, 'p, 'proof>, String> {
+    // The existing model API does not retain or expose an executable path.
+    let (fixture, image) = link_graph_candidate(graph)?;
+    drop(image);
+    Ok(fixture)
+}
+
+// The exact-fixture physical regression may retain the original linked
+// image separately; retaining it alone conveys no permission to run it.
+#[cfg(test)]
+fn link_graph_candidate<'g, 'p, 'proof>(
+    graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
+) -> Result<(PreparedGraphFixture<'g, 'p, 'proof>, RetainedGraphImage), String> {
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    link_graph_candidate_in(graph, directory)
+}
+
+// Only the internal build gate supplies a same-parent private directory.
+// This helper cannot publish or launch the retained image.
+fn link_graph_candidate_in<'g, 'p, 'proof>(
+    graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
+    directory: tempfile::TempDir,
+) -> Result<(PreparedGraphFixture<'g, 'p, 'proof>, RetainedGraphImage), String> {
+    use std::os::unix::fs::MetadataExt;
     let (object, captured) = graph_object(graph)?;
     let plan = graph.prepared_plan().verified_plan().plan();
     let runtime = buffer_link::compile_buffer_runtime(false, false)?;
-    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = directory.path().join("model-only-resource-graph");
     link_parts(&object, Some(&runtime), None, &output)?;
     let bytes = read_fixture_image(&output)?;
@@ -285,14 +337,24 @@ fn prepare_graph_fixture<'g, 'p, 'proof>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let entry = u16::try_from(plan.entry()).map_err(|_| "graph entry id overflow")?;
-    // The path is never exposed or executed. The linked file is dropped;
-    // only its exact sealed proof-bound bytes and relative metadata remain.
-    Ok(PreparedGraphFixture {
-        graph,
-        bytes,
-        entry,
-        frames,
-    })
+    let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
+    let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    let image = RetainedGraphImage {
+        directory,
+        path,
+        device: meta.dev(),
+        inode: meta.ino(),
+    };
+    image.check(&bytes)?;
+    Ok((
+        PreparedGraphFixture {
+            graph,
+            bytes,
+            entry,
+            frames,
+        },
+        image,
+    ))
 }
 
 impl PreparedGraphFixture<'_, '_, '_> {
@@ -310,9 +372,23 @@ impl PreparedGraphFixture<'_, '_, '_> {
         {
             return Err("resource graph capture differs from immutable closure".into());
         }
+        // The raw observer has a global three-response budget. This sealed
+        // fixture additionally binds the response extent to its exact
+        // graph, while still allowing unused suffixes within that bound.
+        if schedule.len() > self.graph.entry_bound().positive_reserve_sites {
+            return Err("resource graph allocation schedule budget exceeded".into());
+        }
         model_closed_resource_graph_elf(&self.bytes, FUEL, self.entry, &self.frames, schedule)
     }
 }
 
+#[path = "closed_resource_graph_check.rs"]
+mod check;
+
+#[path = "closed_resource_graph_build.rs"]
+mod build;
+pub use build::{ClosedResourceArtifactReport, build_closed_resource_elf};
+
+#[cfg(test)]
 #[path = "closed_resource_graph_fixture_cases.rs"]
 mod cases;

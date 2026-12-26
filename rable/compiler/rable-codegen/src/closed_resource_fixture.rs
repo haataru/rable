@@ -1,5 +1,6 @@
-//! Exact, closed resource-record-builder test fixture. No production
-//! resource entry, executable admission, or caller-controlled symbols.
+//! Shared bounded resource role lowering and exact object/frame capture.
+//! The original named record-builder fixture remains test-only; the
+//! independent numeric graph build gate binds its own sealed source proof.
 use super::*;
 use cranelift_codegen::{
     CompiledCode, FinalizedRelocTarget,
@@ -10,24 +11,32 @@ use cranelift_module::FuncId;
 use cranelift_object::object::{
     Object, ObjectSection, ObjectSymbol, SymbolKind, read::elf::ElfFile64,
 };
-use rable_logic::{ClosedResourcePrimitive, PreparedClosedResourcePlan};
+use rable_logic::ClosedResourcePrimitive;
+#[cfg(test)]
+use rable_logic::PreparedClosedResourcePlan;
 use rable_mir::{BinOp, resource_execution as ex, resource_program as rp};
 use rable_semantics::{
-    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureFrame,
-    ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
-    ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureTarget,
-    model_closed_resource_fixture_elf,
+    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixturePrimitive,
+    ResourceFixtureRole,
+};
+#[cfg(test)]
+use rable_semantics::{
+    ResourceFixtureFrame, ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixtureSite,
+    ResourceFixtureTarget, model_closed_resource_fixture_elf,
 };
 
+#[cfg(test)]
 #[path = "closed_resource_fixture_cases.rs"]
 mod cases;
 #[path = "closed_resource_graph_fixture.rs"]
 mod graph;
+pub use graph::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 const CAPACITY: u64 = 64;
 const FRAME_LIMIT: u32 = 64 * 1024;
 const FUEL: u64 = 5_000_000;
+#[cfg(test)]
 const JOURNAL: &str =
     include_str!("../../../tests/spec/resource-record-builder/future-main.rb.txt");
 
@@ -97,6 +106,7 @@ impl Primitive {
     }
 }
 
+#[cfg(test)]
 fn function(name: &str) -> Result<(ResourceFixtureFunction, &'static str), String> {
     Ok(match name {
         "make_empty" => (
@@ -1125,6 +1135,7 @@ impl<F> Captured<F> {
     }
 }
 
+#[cfg(test)]
 impl Captured<ResourceFixtureFunction> {
     fn into_fixed(self) -> ResourceFixtureFrame {
         ResourceFixtureFrame {
@@ -1157,6 +1168,7 @@ impl Captured<ResourceFixtureFunction> {
     }
 }
 
+#[cfg(test)]
 fn object(
     prepared: &PreparedClosedResourcePlan<'_>,
 ) -> Result<(Vec<u8>, Vec<Captured<ResourceFixtureFunction>>), String> {
@@ -1284,6 +1296,7 @@ fn object(
 // Private test-only proof/bytes/metadata pairing. No caller path or
 // outside object; retain the exact original linked image for the controlled
 // test gate, never restore it from bytes or publish it.
+#[cfg(test)]
 struct PreparedFixture<'p, 'proof> {
     proof: &'p PreparedClosedResourcePlan<'proof>,
     bytes: Vec<u8>,
@@ -1318,6 +1331,7 @@ fn read_fixture_image(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+#[cfg(test)]
 fn prepare_fixture<'p, 'proof>(
     proof: &'p PreparedClosedResourcePlan<'proof>,
 ) -> Result<PreparedFixture<'p, 'proof>, String> {
@@ -1341,6 +1355,7 @@ fn prepare_fixture<'p, 'proof>(
     fixture.check_bytes()?;
     Ok(fixture)
 }
+#[cfg(test)]
 impl PreparedFixture<'_, '_> {
     fn check_bytes(&self) -> Result<(), String> {
         if fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path

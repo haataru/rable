@@ -1,26 +1,20 @@
 //! Independent exercises of the reusable, private resource graph candidate.
 //! The expected trace comes from actual source and role-plan references,
 //! never from a helper's name or a decoded machine's reported result.
+use super::check::{CheckedHistory, responses};
 use super::{FUEL, prepare_graph_fixture};
 use rable_logic::{
     prepare_bounded_resource_graph, prepare_closed_resource_plan, verify_resource_program,
 };
-use rable_mir::resource_execution::{self as ex, ExecutionPlan};
-use rable_mir::resource_program::{self as rp, ResourceOp, ResourceProgram, lower_source};
-use rable_semantics::byte_vec::Value;
-use rable_semantics::resource_descriptors::{self as descriptors, Binding, DescriptorId};
+use rable_mir::resource_execution as ex;
+use rable_mir::resource_program::{ResourceProgram, lower_source};
 use rable_semantics::resource_plan_reference as role;
-use rable_semantics::resource_reference::{
-    self as source, Argument, BufferSnapshot, Event, Identity, Permission, ReserveResponse as R,
-    ReturnValue, StorageRead, StorageReadEvent, StorageReadRole,
-};
+use rable_semantics::resource_reference::{self as source, ReserveResponse as R};
 use rable_semantics::{
     ResourceFixtureAllocation as A, ResourceFixturePrimitive as P,
-    ResourceFixtureSnapshot as Snapshot, ResourceGraphEvent as MachineEvent,
-    ResourceGraphObservation, ResourceGraphTarget, ResourceGraphValue as Word,
+    ResourceGraphEvent as MachineEvent, ResourceGraphTarget, ResourceGraphValue as Word,
     model_closed_resource_graph_elf,
 };
-use std::collections::BTreeMap;
 
 // Deliberately different source, call graph, data, cleanup order and exit
 // codes from the fixed journal. Owner-valued fresh and transferred returns,
@@ -137,476 +131,8 @@ fn lower(text: &str) -> ResourceProgram {
     lower_source(&rable_syntax::parse(text).unwrap()).unwrap()
 }
 
-fn scalar(value: Value) -> Word {
-    match value {
-        Value::Unit => Word::Unit,
-        Value::U64(v) => Word::Scalar(v),
-        Value::U8(v) => Word::Scalar(u64::from(v)),
-        Value::Bool(v) => Word::Scalar(u64::from(v)),
-    }
-}
-
-fn responses(schedule: &[A]) -> Vec<R> {
-    schedule
-        .iter()
-        .map(|a| match a {
-            A::Available => R::Available,
-            A::Denied => R::Denied,
-        })
-        .collect()
-}
-
-#[derive(Clone, Debug)]
-struct Invocation {
-    activation: u64,
-    function: u16,
-    arguments: Vec<Word>,
-    fresh_from: u64,
-}
-
-struct Projection<I: Ord> {
-    identities: BTreeMap<I, u64>,
-    live: BTreeMap<u64, Snapshot>,
-    stack: Vec<Invocation>,
-    retired: Vec<u64>,
-    events: Vec<MachineEvent>,
-}
-
-impl<I: Ord + Copy> Projection<I> {
-    fn new() -> Self {
-        Self {
-            identities: BTreeMap::new(),
-            live: BTreeMap::new(),
-            stack: vec![],
-            retired: vec![],
-            events: vec![],
-        }
-    }
-    fn current(&self) -> Vec<Snapshot> {
-        self.live.values().cloned().collect()
-    }
-    fn snap(&self, id: I, capacity: u64, bytes: &[u8]) -> Snapshot {
-        Snapshot {
-            id: self.identities[&id],
-            capacity,
-            bytes: bytes.to_vec(),
-        }
-    }
-    fn check(&self, id: I, capacity: u64, bytes: &[u8]) -> u64 {
-        let s = self.snap(id, capacity, bytes);
-        assert_eq!(self.live[&s.id], s);
-        s.id
-    }
-    fn primitive(
-        &mut self,
-        operation: P,
-        owner: u64,
-        argument: Option<u64>,
-        result: i64,
-        before: Vec<Snapshot>,
-    ) {
-        self.events.push(MachineEvent::Primitive {
-            operation,
-            owner,
-            argument,
-            result,
-            before,
-            after: self.current(),
-        });
-    }
-    fn empty(&mut self, id: I, capacity: u64, bytes: &[u8]) {
-        assert_eq!((capacity, bytes), (0, &[][..]));
-        let before = self.current();
-        let ordinal = self.identities.len() as u64 + 1;
-        assert!(self.identities.insert(id, ordinal).is_none());
-        let value = self.snap(id, capacity, bytes);
-        assert!(self.live.insert(ordinal, value).is_none());
-        self.primitive(P::New, ordinal, Some(0), ordinal as i64, before);
-    }
-    fn reserve(
-        &mut self,
-        target: u64,
-        response: Option<R>,
-        before: Snapshot,
-        after: Snapshot,
-        success: bool,
-    ) {
-        let id = before.id;
-        assert_eq!(self.live[&id], before);
-        assert_eq!(after.id, id);
-        assert_eq!(after.bytes, before.bytes);
-        self.primitive(P::Cap, id, None, before.capacity as i64, self.current());
-        if let Some(response) = response {
-            assert!(target > before.capacity);
-            assert_eq!(success, response == R::Available);
-            assert_eq!(
-                after.capacity,
-                if success { target } else { before.capacity }
-            );
-            let prior = self.current();
-            self.live.insert(id, after);
-            self.primitive(
-                P::Grow,
-                id,
-                Some(target),
-                if success { 0 } else { -7 },
-                prior,
-            );
-        } else {
-            assert!(success && target <= before.capacity);
-            assert_eq!(after, before);
-        }
-    }
-    fn push(&mut self, byte: u8, mut before: Snapshot, after: Snapshot, success: bool) {
-        let id = before.id;
-        assert_eq!(self.live[&id], before);
-        assert_eq!(success, (before.bytes.len() as u64) < before.capacity);
-        if success {
-            before.bytes.push(byte);
-        }
-        assert_eq!(after, before);
-        let prior = self.current();
-        self.live.insert(id, after);
-        self.primitive(
-            P::Push,
-            id,
-            Some(u64::from(byte)),
-            if success { 0 } else { -4 },
-            prior,
-        );
-    }
-    fn drop_owner(&mut self, id: I, capacity: u64, bytes: &[u8]) {
-        let id = self.check(id, capacity, bytes);
-        let prior = self.current();
-        assert!(self.live.remove(&id).is_some());
-        assert!(!self.retired.contains(&id));
-        self.retired.push(id);
-        self.primitive(P::Release, id, None, 0, prior);
-    }
-    fn enter(&mut self, activation: u64, function: usize, arguments: Vec<Word>) {
-        let function = u16::try_from(function).unwrap();
-        self.events.push(MachineEvent::Enter {
-            activation,
-            function,
-            arguments: arguments.clone(),
-            state: self.current(),
-        });
-        self.stack.push(Invocation {
-            activation,
-            function,
-            arguments,
-            fresh_from: self.identities.len() as u64 + 1,
-        });
-    }
-    fn return_from(&mut self, activation: u64, function: usize, result: Word) -> Invocation {
-        let invocation = self.stack.pop().unwrap();
-        assert_eq!(
-            (activation, function),
-            (invocation.activation, usize::from(invocation.function))
-        );
-        self.events.push(MachineEvent::Return {
-            activation,
-            function: invocation.function,
-            result,
-            state: self.current(),
-        });
-        invocation
-    }
-}
-
-fn source_snap(p: &Projection<Identity>, s: &BufferSnapshot) -> Snapshot {
-    p.snap(s.id, s.capacity, &s.bytes)
-}
-fn source_check(p: &Projection<Identity>, s: &BufferSnapshot) -> u64 {
-    p.check(s.id, s.capacity, &s.bytes)
-}
-fn source_argument(p: &Projection<Identity>, arg: &Argument) -> Word {
-    match arg {
-        Argument::Scalar(v) => scalar(*v),
-        Argument::Take(s) => Word::Owner(source_check(p, s)),
-        Argument::Borrow(Permission::Shared, s) => Word::Shared(source_check(p, s)),
-        Argument::Borrow(Permission::Exclusive, s) => Word::Exclusive(source_check(p, s)),
-    }
-}
-
-fn source_read(program: &ResourceProgram, p: &mut Projection<Identity>, read: &StorageReadEvent) {
-    let active = p.stack.last().unwrap();
-    assert_eq!(
-        (active.activation, usize::from(active.function)),
-        (read.site.activation, read.site.function)
-    );
-    let f = &program.functions[read.site.function];
-    let expected_kind = match read.role {
-        StorageReadRole::Owned => rp::LocalKind::Owner,
-        StorageReadRole::Shared => rp::LocalKind::Shared,
-        StorageReadRole::Exclusive => rp::LocalKind::Exclusive,
-    };
-    assert_eq!(f.locals[read.site.owner].kind, expected_kind);
-    let id = source_check(p, &read.owner);
-    match (
-        &f.blocks[read.site.block].ops[read.site.instruction],
-        read.operation,
-    ) {
-        (ResourceOp::Len { owner, dest }, StorageRead::Len { result }) => {
-            assert_eq!((*owner, *dest), (read.site.owner, read.site.dest));
-            assert_eq!(result, read.owner.bytes.len() as u64);
-            p.primitive(P::Len, id, None, result as i64, p.current());
-        }
-        (ResourceOp::At { owner, dest, .. }, StorageRead::At { index, result }) => {
-            assert_eq!((*owner, *dest), (read.site.owner, read.site.dest));
-            assert_eq!(read.owner.bytes.get(index as usize), Some(&result));
-            p.primitive(P::Read, id, Some(index), i64::from(result), p.current());
-        }
-        other => panic!("actual source read site differs: {other:?}"),
-    }
-}
-
-fn source_projection(
-    program: &ResourceProgram,
-    report: &source::DetailedReport,
-) -> Projection<Identity> {
-    let mut p = Projection::new();
-    let mut reads = report.reads.iter().peekable();
-    for (index, event) in report.report.events.iter().enumerate() {
-        while let Some(read) = reads.next_if(|r| r.legacy_events_before == index) {
-            source_read(program, &mut p, read);
-        }
-        match event {
-            Event::Enter {
-                activation,
-                function,
-                arguments,
-            } => {
-                let args = arguments.iter().map(|a| source_argument(&p, a)).collect();
-                p.enter(*activation, *function, args);
-            }
-            Event::Empty(s) => p.empty(s.id, s.capacity, &s.bytes),
-            Event::Move { id, .. } => assert!(p.live.contains_key(&p.identities[id])),
-            Event::Reserve {
-                target,
-                response,
-                before,
-                after,
-                success,
-            } => p.reserve(
-                *target,
-                *response,
-                source_snap(&p, before),
-                source_snap(&p, after),
-                *success,
-            ),
-            Event::Push {
-                byte,
-                before,
-                after,
-                success,
-            } => p.push(
-                *byte,
-                source_snap(&p, before),
-                source_snap(&p, after),
-                *success,
-            ),
-            Event::Drop(s) => p.drop_owner(s.id, s.capacity, &s.bytes),
-            Event::Return {
-                activation,
-                function,
-                result,
-                borrowed,
-            } => {
-                for s in borrowed {
-                    source_check(&p, s);
-                }
-                let result = match result {
-                    ReturnValue::Scalar(v) => scalar(*v),
-                    ReturnValue::Owner(s) => Word::Owner(source_check(&p, s)),
-                };
-                p.return_from(*activation, *function, result);
-            }
-        }
-    }
-    while let Some(read) = reads.next_if(|r| r.legacy_events_before == report.report.events.len()) {
-        source_read(program, &mut p, read);
-    }
-    assert!(reads.next().is_none());
-    p
-}
-
-fn role_snap(p: &Projection<DescriptorId>, s: &descriptors::Snapshot) -> Snapshot {
-    p.snap(s.id, s.capacity, &s.bytes)
-}
-fn role_check(p: &Projection<DescriptorId>, s: &descriptors::Snapshot) -> u64 {
-    p.check(s.id, s.capacity, &s.bytes)
-}
-fn role_state(p: &Projection<DescriptorId>, state: &[descriptors::Snapshot]) -> Vec<Snapshot> {
-    let mut state: Vec<_> = state.iter().map(|s| role_snap(p, s)).collect();
-    state.sort_by_key(|s| s.id);
-    state
-}
-fn role_argument(p: &Projection<DescriptorId>, arg: &role::Argument) -> Word {
-    match arg {
-        role::Argument::Scalar(v) => scalar(*v),
-        role::Argument::Take(s) => Word::Owner(role_check(p, s)),
-        role::Argument::Borrow(descriptors::Role::Shared, s) => Word::Shared(role_check(p, s)),
-        role::Argument::Borrow(descriptors::Role::Exclusive, s) => {
-            Word::Exclusive(role_check(p, s))
-        }
-    }
-}
-
-// The role-plan reference independently checks exact taken-return origin,
-// suspended caller bindings and explicit acceptance of returned owners.
-// It has no Len/At event stream; do not infer those events from a return or
-// claim a role event that was not actually reported. Detailed *source* reads
-// are compared to the full decoded-machine stream separately below.
-fn role_projection(
-    plan: &ExecutionPlan,
-    report: &role::Report,
-) -> (Projection<DescriptorId>, Vec<(u64, usize, u64)>) {
-    let mut p = Projection::new();
-    let mut pending: Option<(u64, usize, descriptors::Snapshot)> = None;
-    let mut accepted = Vec::new();
-    for event in &report.events {
-        if pending.is_some() {
-            assert!(matches!(event, role::Event::AcceptReturn { .. }));
-        }
-        match event {
-            role::Event::Enter {
-                activation,
-                function,
-                arguments,
-                state,
-            } => {
-                assert_eq!(role_state(&p, state), p.current());
-                let args = arguments.iter().map(|a| role_argument(&p, a)).collect();
-                p.enter(*activation, *function, args);
-            }
-            role::Event::Empty(s) => p.empty(s.id, s.capacity, &s.bytes),
-            role::Event::Move { id, .. } => assert!(p.live.contains_key(&p.identities[id])),
-            role::Event::Reserve {
-                target,
-                response,
-                before,
-                after,
-                success,
-            } => p.reserve(
-                *target,
-                *response,
-                role_snap(&p, before),
-                role_snap(&p, after),
-                *success,
-            ),
-            role::Event::Push {
-                byte,
-                before,
-                after,
-                success,
-            } => p.push(*byte, role_snap(&p, before), role_snap(&p, after), *success),
-            role::Event::Drop(s) => p.drop_owner(s.id, s.capacity, &s.bytes),
-            role::Event::Return {
-                activation,
-                function,
-                result,
-                borrowed,
-                state,
-            } => {
-                for s in borrowed {
-                    role_check(&p, s);
-                }
-                assert_eq!(role_state(&p, state), p.current());
-                let observed = match result {
-                    role::ReturnValue::Scalar(v) => scalar(*v),
-                    role::ReturnValue::Owner(s) => Word::Owner(role_check(&p, s)),
-                };
-                let invocation = p.return_from(*activation, *function, observed);
-                if let role::ReturnValue::Owner(s) = result {
-                    // The role reference captures the actual returned local
-                    // before begin_return; its simultaneous state snapshot
-                    // contains the same descriptor in the transient packet.
-                    let mut returned_slots =
-                        plan.frames()[*function].blocks.iter().filter_map(|block| {
-                            match &block.exit {
-                                ex::Exit::Close(close) => match close.result {
-                                    ex::ReturnValue::Owner { owner, .. } => Some(owner.index()),
-                                    _ => None,
-                                },
-                                _ => None,
-                            }
-                        });
-                    let returned_slot = returned_slots.next().unwrap();
-                    assert!(returned_slots.all(|slot| slot == returned_slot));
-                    assert_eq!(
-                        s.binding,
-                        Binding::Local(descriptors::Place {
-                            frame: *activation,
-                            local: returned_slot,
-                        })
-                    );
-                    let packet = state.iter().find(|packet| packet.id == s.id).unwrap();
-                    assert_eq!(packet.binding, Binding::Returning(*activation));
-                    assert_eq!(packet.capacity, s.capacity);
-                    assert_eq!(packet.bytes, s.bytes);
-                    assert!(packet.loans.is_empty() && s.loans.is_empty());
-                    let id = role_check(&p, s);
-                    match plan.frames()[*function].return_identity.unwrap() {
-                        ex::ReturnIdentity::Fresh => assert!(id >= invocation.fresh_from),
-                        ex::ReturnIdentity::TransferParam(formal) => {
-                            let arg = plan.frames()[*function]
-                                .params
-                                .iter()
-                                .position(|p| *p == ex::Parameter::Take(formal))
-                                .unwrap();
-                            assert_eq!(invocation.arguments[arg], Word::Owner(id));
-                        }
-                    }
-                    assert!(
-                        pending
-                            .replace((*activation, *function, packet.clone()))
-                            .is_none()
-                    );
-                }
-            }
-            role::Event::AcceptReturn {
-                activation,
-                destination,
-                owner,
-            } => {
-                let (callee_activation, callee, packet) = pending.take().unwrap();
-                assert_eq!(*activation, callee_activation);
-                assert_eq!(owner.id, packet.id);
-                assert_eq!(owner.capacity, packet.capacity);
-                assert_eq!(owner.bytes, packet.bytes);
-                assert_eq!(owner.binding, Binding::Local(*destination));
-                let caller = p.stack.last().unwrap();
-                assert_eq!(destination.frame, caller.activation);
-                let frame = &plan.frames()[usize::from(caller.function)];
-                assert!(matches!(
-                    frame.slots[destination.local],
-                    ex::FrameSlot::Owner { .. }
-                ));
-                // The actual accepted slot must be a declared owner-valued
-                // call destination in this caller. The reference reports
-                // acceptance explicitly; do not reconstruct it from names.
-                assert!(frame.blocks.iter().flat_map(|b|&b.instructions).any(|op|matches!(op,ex::Instruction::Call(call) if call.callee==callee && matches!(call.result,ex::CallResult::Owner{dest,..} if dest.index()==destination.local))));
-                accepted.push((*activation, destination.local, role_check(&p, owner)));
-            }
-        }
-    }
-    assert!(pending.is_none());
-    (p, accepted)
-}
-
-fn compare(
-    program: &ResourceProgram,
-    plan: &ExecutionPlan,
-    schedule: &[A],
-    actual: &ResourceGraphObservation,
-) -> u8 {
+fn compare(history: &CheckedHistory, schedule: &[A]) -> u8 {
     let choices = responses(schedule);
-    let source = source::run_detailed(program, &choices, 65_536).unwrap();
-    let role = role::run(plan, &choices, 65_536).unwrap();
-    let source::Completion::Returned(Value::U8(result)) = source.report.completion else {
-        panic!("source incomplete")
-    };
     let expected = if choices[0] == R::Denied {
         30
     } else if choices[1] == R::Denied {
@@ -621,52 +147,15 @@ fn compare(
         31 => 2,
         _ => 3,
     };
-    assert_eq!(result, expected);
-    assert_eq!(source.report.reserves_consumed, consumed);
-    assert!(source.report.live.is_empty());
-    assert_eq!(
-        role.completion,
-        role::Completion::Returned(Value::U8(expected))
-    );
-    assert_eq!(role.reserves_consumed, consumed);
-    assert!(role.live.is_empty());
-    let projected = source_projection(program, &source);
-    let (roles, accepted) = role_projection(plan, &role);
-    assert!(
-        projected.stack.is_empty()
-            && projected.live.is_empty()
-            && roles.stack.is_empty()
-            && roles.live.is_empty()
-    );
-    let without_reads: Vec<_> = projected
-        .events
-        .iter()
-        .filter(|e| {
-            !matches!(
-                e,
-                MachineEvent::Primitive {
-                    operation: P::Len | P::Read,
-                    ..
-                }
-            )
-        })
-        .cloned()
-        .collect();
-    assert_eq!(roles.events, without_reads);
-    assert_eq!(roles.retired, projected.retired);
-    assert_eq!(actual.events, projected.events);
-    assert_eq!(actual.retired, projected.retired);
-    assert_eq!(actual.allocations_consumed, consumed);
-    assert_eq!(actual.unused_allocations, schedule.len() - consumed);
-    assert_eq!(actual.elf.exit_arg, u64::from(expected));
-    assert_eq!(actual.elf.exit, expected);
+    assert_eq!(history.result, expected);
+    assert_eq!(history.consumed, consumed);
 
     // Independent literal checks constrain the source reference as well as
     // the machine comparison. First two created logical identities are the
     // peer/anchor roles; the transfer returns the same first owner, not a
     // fresh equal-byte owner. Cleanup order is fixed by source.
-    assert_eq!(projected.retired, [1, 2]);
-    let returned: Vec<_> = accepted.iter().map(|(_, _, id)| *id).collect();
+    assert_eq!(history.retired, [1, 2]);
+    let returned: Vec<_> = history.accepted.iter().map(|(_, _, id)| *id).collect();
     assert_eq!(
         returned,
         if expected == 30 || expected == 31 {
@@ -675,10 +164,10 @@ fn compare(
             vec![1, 2, 1]
         }
     );
-    if accepted.len() == 3 {
-        assert_ne!(accepted[0].1, accepted[2].1);
+    if history.accepted.len() == 3 {
+        assert_ne!(history.accepted[0].1, history.accepted[2].1);
     }
-    let drops: Vec<_> = projected
+    let drops: Vec<_> = history
         .events
         .iter()
         .filter_map(|e| match e {
@@ -700,7 +189,7 @@ fn compare(
     };
     assert_eq!(drops[0].bytes, a);
     assert_eq!(drops[1].bytes, b);
-    let reads: Vec<_> = projected
+    let reads: Vec<_> = history
         .events
         .iter()
         .filter_map(|e| match e {
@@ -717,8 +206,8 @@ fn compare(
     }
     if expected == 32 || expected == 42 {
         assert!(reads.contains(&17) && reads.contains(&128));
-        assert!(projected.events.iter().any(|e|matches!(e,MachineEvent::Enter{arguments,..} if arguments==&[Word::Shared(1),Word::Shared(1)])));
-        assert!(projected.events.iter().any(|e| matches!(
+        assert!(history.events.iter().any(|e|matches!(e,MachineEvent::Enter{arguments,..} if arguments==&[Word::Shared(1),Word::Shared(1)])));
+        assert!(history.events.iter().any(|e| matches!(
             e,
             MachineEvent::Return {
                 result: Word::Unit,
@@ -728,7 +217,7 @@ fn compare(
     }
     if expected == 42 {
         assert!(reads.contains(&0));
-        assert!(projected.events.iter().any(|e|matches!(e,MachineEvent::Enter{arguments,..} if arguments==&[Word::Exclusive(1),Word::Shared(2)])));
+        assert!(history.events.iter().any(|e|matches!(e,MachineEvent::Enter{arguments,..} if arguments==&[Word::Exclusive(1),Word::Shared(2)])));
     }
     expected
 }
@@ -740,8 +229,8 @@ fn independent_resource_graph_all_schedules_match_source_role_and_decoded_traces
     let prepared = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
     let graph = prepare_bounded_resource_graph(&prepared).unwrap();
     assert_eq!(graph.entry_bound().positive_reserve_sites, 3);
-    let plan = prepared.verified_plan().plan();
     let fixture = prepare_graph_fixture(&graph).unwrap();
+    let histories = super::check::all_histories(&fixture).unwrap();
     let mut results = Vec::new();
     for mask in 0u8..8 {
         let schedule = [4, 2, 1].map(|bit| {
@@ -751,12 +240,11 @@ fn independent_resource_graph_all_schedules_match_source_role_and_decoded_traces
                 A::Available
             }
         });
-        let actual = fixture.observe(&schedule).unwrap();
-        results.push(compare(&program, plan, &schedule, &actual));
+        results.push(compare(&histories[usize::from(mask)], &schedule));
     }
     assert_eq!(results, [30, 30, 30, 30, 31, 31, 32, 42]);
-    let short = fixture.observe(&[A::Denied]).unwrap();
-    assert_eq!(compare(&program, plan, &[A::Denied], &short), 30);
+    let short = super::check::check_history(&fixture, &[A::Denied]).unwrap();
+    assert_eq!(compare(&short, &[A::Denied]), 30);
 }
 
 #[test]
@@ -766,7 +254,7 @@ fn private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings()
     let prepared = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
     let graph = prepare_bounded_resource_graph(&prepared).unwrap();
     let plan = prepared.verified_plan().plan();
-    let fixture = prepare_graph_fixture(&graph).unwrap();
+    let mut fixture = prepare_graph_fixture(&graph).unwrap();
     for schedule in [
         &[][..],
         &[A::Available][..],
@@ -785,6 +273,7 @@ fn private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings()
         );
         assert_eq!(source.report.reserves_consumed, schedule.len());
         assert_eq!(role.reserves_consumed, schedule.len());
+        assert!(super::check::check_history(&fixture, schedule).is_err());
         assert!(
             fixture
                 .observe(schedule)
@@ -792,6 +281,7 @@ fn private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings()
                 .contains("allocation schedule exhausted")
         );
     }
+    assert!(super::check::check_history(&fixture, &[A::Available; 4]).is_err());
     assert!(
         fixture
             .observe(&[A::Available; 4])
@@ -834,4 +324,165 @@ fn private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings()
         error.contains("actual/formal call argument mismatch"),
         "unexpected altered binding error: {error}"
     );
+    fixture.frames = frames;
+    assert!(super::check::check_history(&fixture, &[A::Available; 3]).is_err());
+}
+
+// A second closed graph, independent of the two-owner transfer fixture:
+// one owner, one allocation choice, two calls to the same shared reader,
+// status 255 as an ordinary source value and no returned-owner packet.
+const SINGLE_OWNER_SOURCE: &str = r#"
+#[verified]
+fn read_digit(v:&Vec<u8>)->u8 effects [Alloc]
+requires { proof_len(v)==1 }
+ensures { result==proof_at(v,0) }
+{
+ let count:u64=vec_len(v);
+ let val:u8=vec_at(v,0);
+ if count==1 { return val; }
+ return 0;
+}
+#[verified]
+fn main()->u8 effects [Alloc]
+ensures { result==11 || result==255 }
+{
+ let mut digits:Vec<u8>=vec_empty::<u8>();
+ let ok:bool=vec_try_reserve(&mut digits,1);
+ if ok {} else { vec_drop(digits); return 11; }
+ let stored:bool=vec_try_push(&mut digits,255);
+ if stored {} else { vec_drop(digits); return 99; }
+ let first:u8=read_digit(&digits);
+ let second:u8=read_digit(&digits);
+ vec_drop(digits);
+ if first==second { return first; }
+ return 99;
+}
+"#;
+
+#[test]
+fn checked_histories_cover_single_owner_repeated_reader_and_status255() {
+    let program = lower(SINGLE_OWNER_SOURCE);
+    let proof = verify_resource_program(&program).unwrap();
+    let prepared = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
+    let graph = prepare_bounded_resource_graph(&prepared).unwrap();
+    assert_eq!(graph.entry_bound().positive_reserve_sites, 1);
+    let fixture = prepare_graph_fixture(&graph).unwrap();
+    let histories = super::check::all_histories(&fixture).unwrap();
+    assert_single_owner_histories(&histories);
+    assert!(super::check::check_history(&fixture, &[]).is_err());
+    assert!(super::check::check_history(&fixture, &[A::Available; 2]).is_err());
+    assert!(
+        fixture
+            .observe(&[A::Available; 2])
+            .unwrap_err()
+            .contains("budget exceeded")
+    );
+    // The raw global model deliberately allows an unused response suffix
+    // within its own limit. The sealed fixture must impose its exact K=1.
+    let raw = model_closed_resource_graph_elf(
+        &fixture.bytes,
+        FUEL,
+        fixture.entry,
+        &fixture.frames,
+        &[A::Available; 2],
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            raw.elf.exit,
+            raw.allocations_consumed,
+            raw.unused_allocations
+        ),
+        (255, 1, 1)
+    );
+}
+
+fn assert_single_owner_histories(histories: &[CheckedHistory]) {
+    assert_eq!(histories.len(), 2);
+    assert_eq!(
+        histories.iter().map(|h| h.result).collect::<Vec<_>>(),
+        [11, 255]
+    );
+    assert!(
+        histories
+            .iter()
+            .all(|h| h.consumed == 1 && h.retired == [1] && h.accepted.is_empty())
+    );
+    let reads: Vec<_> = histories[1]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            MachineEvent::Primitive {
+                operation: P::Read,
+                result,
+                ..
+            } => Some(*result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [255, 255]);
+    assert_eq!(histories[1].events.iter().filter(|event|matches!(event,MachineEvent::Enter{arguments,..} if arguments==&[Word::Shared(1)])).count(),2);
+}
+
+#[path = "closed_resource_graph_fixture_native.rs"]
+mod native;
+
+#[test]
+fn public_closed_resource_build_refuses_existing_and_dangling_output_before_linking() {
+    let source = lower(SINGLE_OWNER_SOURCE);
+    let proof = verify_resource_program(&source).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let existing = directory.path().join("existing");
+    std::fs::write(&existing, b"existing resource output").unwrap();
+    let dangling = directory.path().join("dangling");
+    let absent = directory.path().join("absent");
+    std::os::unix::fs::symlink(&absent, &dangling).unwrap();
+    for path in [&existing, &dangling] {
+        assert!(
+            super::build_closed_resource_elf(&proof, path)
+                .unwrap_err()
+                .contains("output already exists")
+        );
+    }
+    assert_eq!(
+        std::fs::read(&existing).unwrap(),
+        b"existing resource output"
+    );
+    assert_eq!(std::fs::read_link(&dangling).unwrap(), absent);
+    assert!(!absent.exists());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+// Deliberate controlled native-gate test. Unlike the model-only fixture
+// tests above, the public build includes its one checked ordinary process.
+#[test]
+fn public_closed_resource_build_publishes_only_after_full_model_and_ordinary_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, source, width, codes, expected) in [
+        ("transfer", SOURCE, 3, &[30, 31, 32, 42][..], 42),
+        ("reader", SINGLE_OWNER_SOURCE, 1, &[11, 255][..], 255),
+    ] {
+        let source = lower(source);
+        let proof = verify_resource_program(&source).unwrap();
+        let path = directory.path().join(name);
+        let report = super::build_closed_resource_elf(&proof, &path).unwrap();
+        assert_eq!(report.max_positive_reserve_sites, width);
+        assert_eq!(report.modeled_histories, 1usize << width);
+        assert_eq!(report.modeled_exit_codes, codes);
+        assert_eq!(report.native_exit, expected);
+        assert!(report.modeled_events >= report.modeled_histories);
+        assert!(report.modeled_retired_owners >= report.modeled_histories);
+        assert!(report.modeled_allocation_responses >= report.modeled_histories);
+        let bytes = super::super::read_fixture_image(&path).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        // Publication of an existing destination cannot silently relink or
+        // replace it, regardless of the proof supplied.
+        assert!(
+            super::build_closed_resource_elf(&proof, &path)
+                .unwrap_err()
+                .contains("output already exists")
+        );
+        assert_eq!(super::super::read_fixture_image(&path).unwrap(), bytes);
+    }
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
 }

@@ -1,4 +1,4 @@
-//! Explicit proof-only resource program checker. No execution or ELF emission.
+//! Separate compositional resource proof and explicit bounded build routes.
 use super::{project, report_json};
 use rable_logic::{ResourceProofError, verify_resource_program};
 use std::path::Path;
@@ -16,7 +16,7 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
     };
     let result = verify_resource_program(&program);
     let (status,description,queries,peak,verified)=match &result {
-        Ok(proof)=> ("verified", "All modeled ordinary resource contracts proved; executable admission is not implemented for this profile".to_owned(), proof.proof_queries(),proof.bounds().iter().map(|b|b.peak_owners).max().unwrap_or(0),true),
+        Ok(proof)=> ("verified", "All modeled ordinary resource contracts proved; this verification command is proof-only, not executable admission".to_owned(), proof.proof_queries(),proof.bounds().iter().map(|b|b.peak_owners).max().unwrap_or(0),true),
         Err(ResourceProofError::Structural(e))=>("error",format!("resource structural check: {e:?}"),0,0,false),
         Err(ResourceProofError::Unknown { function, obligation })=>("unknown",format!("function {function}: {obligation}"),0,0,false),
     };
@@ -42,4 +42,47 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
         }
     }
     Ok(if verified { 0 } else { 1 })
+}
+
+/// The explicit standalone profile never falls back to ordinary lowering
+/// or unchecked execution. The codegen gate separately checks the closed
+/// bounded graph, complete decoded histories, one controlled ordinary run
+/// and atomic no-clobber publication of the exact candidate.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let program = project::load_resource(path).map_err(|failure| failure.human(path))?;
+    let proof = verify_resource_program(&program).map_err(|why| match why {
+        ResourceProofError::Structural(e) => format!("resource structural check: {e:?}"),
+        ResourceProofError::Unknown {
+            function,
+            obligation,
+        } => format!("resource proof unknown: function {function}: {obligation}"),
+    })?;
+    let report = rable_codegen::build_closed_resource_elf(&proof, output)?;
+    println!(
+        "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; controlled ordinary native exit {}",
+        output.display(),
+        report.modeled_histories,
+        report.max_positive_reserve_sites,
+        report.modeled_exit_codes,
+        report.native_exit
+    );
+    println!(
+        "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; the native run observes exit status and descriptors, not a physical heap trace.",
+        report.modeled_events,
+        report.modeled_allocation_responses,
+        report.modeled_retired_owners,
+        report.modeled_return_acceptances
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build --profile resource requires Linux x86-64".into())
 }
