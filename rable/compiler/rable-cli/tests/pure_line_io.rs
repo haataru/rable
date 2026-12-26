@@ -173,3 +173,78 @@ fn canonical_module_aliases_bind_actual_helpers_and_respect_visibility() {
     .unwrap();
     check(&source, "error");
 }
+
+#[test]
+fn reference_interprets_actual_imported_measurement_parser_for_all_terminal_kinds() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../library/temperature_line_stdio_example.rb");
+    let output = run(
+        "interpret-line-stdio",
+        &source,
+        &[
+            "3931203932:eof",
+            "39312039320a7461696c:none",
+            ":eof",
+            "3931203932:error",
+            "3132333435363738414243444546474858:none",
+            "313233343536373841424344454647480a:none",
+        ],
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}: {:?}", output.stderr);
+    assert!(text.contains("\"proof_verified\":true"));
+    assert!(text.contains("\"admitted\":false"));
+    assert!(text.contains("\"execution_supported\":false"));
+    assert!(text.contains("\"transport_verified\":false"));
+    for expected in [
+        r#"{"kind":1,"lo":215706775865,"hi":0,"used":5,"attempts":6,"consumed":5,"unused_replies":0,"result":2}"#,
+        r#"{"kind":0,"lo":215706775865,"hi":0,"used":5,"attempts":6,"consumed":6,"unused_replies":4,"result":2}"#,
+        r#"{"kind":2,"lo":0,"hi":0,"used":0,"attempts":1,"consumed":0,"unused_replies":0,"result":50001}"#,
+        r#"{"kind":4,"lo":215706775865,"hi":0,"used":5,"attempts":6,"consumed":5,"unused_replies":0,"result":50002}"#,
+        r#"{"kind":3,"lo":4050765991979987505,"hi":5208208757389214273,"used":16,"attempts":17,"consumed":17,"unused_replies":0,"result":40004}"#,
+        r#"{"kind":0,"lo":4050765991979987505,"hi":5208208757389214273,"used":16,"attempts":17,"consumed":17,"unused_replies":0,"result":40001}"#,
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
+fn reference_completion_and_proof_fail_closed_without_partial_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.rb");
+    fs::write(&source, SOURCE).unwrap();
+    for cases in [
+        vec!["0a:none", "41:none"], // earlier completed case must not leak a partial report
+        vec![":none"],
+        vec!["a:eof"],
+        vec!["+1:eof"],
+        vec!["00:invalid"],
+        vec![],
+    ] {
+        let output = run("interpret-line-stdio", &source, &cases);
+        assert!(!output.status.success(), "{cases:?}: {:?}", output.stdout);
+        assert!(output.stdout.is_empty(), "{cases:?}: {:?}", output.stdout);
+    }
+    fs::write(&source, SOURCE.replace("result <= 4", "result < 4")).unwrap();
+    let output = run("interpret-line-stdio", &source, &["0a:none"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not proved"));
+}
+
+#[test]
+fn reference_totality_does_not_override_operational_fuel() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.rb");
+    let slow = SOURCE.replace("assert(used <= 16);", "let mut n:u64=0; while n < 100000 invariant { n <= 100000 } decreases {100000-n} { n=n+1; }");
+    fs::write(&source, slow).unwrap();
+    check(&source, "verified");
+    let output = run("interpret-line-stdio", &source, &["0a:none"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("StepLimit"),
+        "{:?}",
+        output.stderr
+    );
+}

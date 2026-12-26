@@ -88,3 +88,53 @@ the existing build-byte-stdio command reject this effect profile. The
 future executable path needs independent framing evidence, exact
 compiler-produced call binding, decoded reference agreement and native
 artifact correspondence before any executable admission is considered.
+
+## Interpreting supplied reply sequences
+
+After the symbolic continuation proof succeeds, the independent bounded-line
+reference can observe finite supplied replies and execute the exact bound
+ordinary MIR graph. This is pure interpretation, not a Linux executable,
+host stdin, a native proof, or a stdout protocol.
+
+```sh
+rable interpret-line-stdio library/temperature_line_stdio_example.rb \
+  3931203932:eof 39312039320a7461696c:none :eof 3931203932:error
+```
+
+Each case is even-length hexadecimal followed by an explicit `eof`,
+`error` or `none`. For example, `3931203932` represents the bytes
+`91 92`. `none` adds no completed terminal reply; it is valid only if
+the supplied bytes themselves reach an LF or overlong terminal. The
+command accepts at most 2048 cases of at most 2048 supplied bytes; each
+observation still consumes at most 17 completed replies.
+
+The command verifies the source once, observes each supplied schedule with
+the independent reference, checks its terminal category and physical
+prefix length against the compiler's domain, then evaluates the exact
+ordinary continuation with the raw `(lo, hi, used, kind)` arguments.
+The ordinary evaluator checks the actual MIR preconditions, assertions,
+calls and postconditions. A read-error or overlong observation is not
+silently transformed into an EOF or parser sentinel by the interpreter;
+the actual Rable source decides its result. The JSON lists the raw kind,
+packed words, stored length, completed attempts, consumed byte count,
+unobserved reply count and full mathematical u64 result. Its integers are
+exact decimal JSON integers, which need a 64-bit-capable consumer. It
+does not truncate to a process exit value. No result is published for a
+batch containing an incomplete schedule, refuted/unknown source proof,
+trapping continuation or exhausted reference fuel (100,000 per case).
+
+The Rust `LineIoProof::interpret` API also exposes the exact completed
+observation and unobserved borrowed reply suffix. The proof owns an
+immutable continuation graph; callers supply replies, not trusted packed
+words, function selectors or a native object. The existing native paths
+remain unchanged.
+
+The independent corpus can be checked against this actual source path:
+
+```sh
+python3 rable/tests/integration/check-bounded-line-reference.py /path/to/rable
+```
+
+This compares the imported parser result and full framing metadata with
+the separate Python oracle. It is finite reference validation, not a
+machine-code theorem or a statement about blocking host reads.

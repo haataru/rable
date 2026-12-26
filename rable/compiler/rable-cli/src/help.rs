@@ -18,6 +18,7 @@ macro_rules! commands {
 }
 
 commands! {
+    "interpret-line-stdio", "FILE.rb HEX:eof|error|none [CASE ...]", "Interpret supplied bounded line replies through the verified pure continuation; JSON reference results only, no host I/O or native admission.";
     "verify-line-stdio", "FILE.rb [--json]", "Check the pure continuation of one bounded modeled LF-framed read; proof only, no executable admission.";
     "verify-byte-stdio", "FILE.rb [--json]", "Check one typed pure byte call within scalar stdio; proof only, no executable admission.";
     "build-byte-stdio", "FILE.rb -o OUTPUT", "Build a bounded typed pure-byte stdio ELF only after complete decoded and controlled native validation. Linux x86-64 only; never overwrites output.";

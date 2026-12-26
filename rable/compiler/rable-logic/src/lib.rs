@@ -31,7 +31,9 @@ mod pure_line_io;
 pub use pure_byte_io::{
     PathError as PureByteIoPathError, PureByteIoError, VerifiedPureByteIo, verify_pure_byte_io,
 };
-pub use pure_line_io::{LineIoProof, verify_pure_line_io};
+pub use pure_line_io::{
+    LineIoProof, LineIoReferenceError, LineIoReferenceResult, verify_pure_line_io,
+};
 mod calls;
 mod engine;
 pub mod owned;
