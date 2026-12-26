@@ -382,6 +382,19 @@ jobs:
       - *restore_compiler
       - name: Validate the public bounded-line native compiler entry
         run: python3 -B tests/integration/check-line-stdio-entry.py target/debug/rable
+
+  integration_line_output_fields:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
       - name: Compare checked scalar line output fields with independent oracle
         run: python3 -B tests/integration/check-line-output-reference.py target/debug/rable --fields
 
@@ -478,6 +491,7 @@ jobs:
       - integration_text
       - integration_application
       - integration_line_stdio
+      - integration_line_output_fields
       - lean
     if: ${{ always() }}
     steps:
@@ -493,10 +507,11 @@ jobs:
           TEXT: ${{ needs.integration_text.result }}
           APPLICATION: ${{ needs.integration_application.result }}
           LINE_STDIO: ${{ needs.integration_line_stdio.result }}
+          LINE_OUTPUT_FIELDS: ${{ needs.integration_line_output_fields.result }}
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
