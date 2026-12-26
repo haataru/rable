@@ -1474,6 +1474,7 @@ fn invalid_generic_function_instances_block_emission() {
                 | "inferred_nested_wrong_contract"
                 | "inferred_const_wrong_contract"
                 | "inferred_initializer_wrong_contract"
+                | "inferred_call_result_precondition"
         ) {
             "refuted"
         } else {

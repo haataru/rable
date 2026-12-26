@@ -401,7 +401,8 @@ a direct argument or matching nested non-const record and literal-length array s
 formal array with a const binder may additionally infer its canonical length;
 all type and const witnesses must match exactly. An unannotated local
 also carries evidence from an exact scalar initializer, known variable
-alias, or resolved record constructor; this does not add a type annotation
+alias, resolved record constructor, or the declared Copy result of a direct
+call to a non-generic pure function; this does not add a type annotation
 to the source let or bypass ordinary type checking.
 The elaborator selects the same concrete specialization as an explicit call.
 No implicit conversion, return-context inference, or generic `main` is added;

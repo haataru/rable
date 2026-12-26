@@ -19,6 +19,7 @@ fn inferred_calls_preserve_proof_admission() {
         "examples/generic-functions/inferred_nested_patterns.rb",
         "examples/generic-functions/inferred_const_capacity.rb",
         "examples/generic-functions/inferred_local_initializers.rb",
+        "examples/generic-functions/inferred_call_result.rb",
     ] {
         let ok = run(&["verify", source, "--json"]);
         assert!(
@@ -91,6 +92,11 @@ fn inferred_calls_preserve_proof_admission() {
             "ambiguous_local_initializer.rb",
             "error",
             "cannot infer type parameter",
+        ),
+        (
+            "inferred_call_result_precondition.rb",
+            "refuted",
+            "requires",
         ),
         (
             "inferred_initializer_wrong_contract.rb",

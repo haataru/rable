@@ -339,15 +339,16 @@ impl<'a> Mono<'a> {
     /// Collect before entering the new binding so `let x = x` uses the
     /// previous scope, not the newly shadowing name.
     fn initializer_evidence(
-        &self,
+        &mut self,
         source: &ast::Expr,
         normalized: &ast::Expr,
-    ) -> Option<TypeEvidence> {
+        depth: usize,
+    ) -> R<Option<TypeEvidence>> {
         if !self.remembers_inference_evidence() {
-            return None;
+            return Ok(None);
         }
         if let Some(ty) = self.type_evidence(source) {
-            return Some(ty);
+            return Ok(Some(ty));
         }
         if let (
             E::Record {
@@ -367,13 +368,31 @@ impl<'a> Mono<'a> {
             // compiler-reserved generated name into source.
             let canonical = Type::Named(concrete.clone(), vec![]);
             if self.is_copy_evidence(&canonical) {
-                return Some(TypeEvidence {
+                return Ok(Some(TypeEvidence {
                     source: Type::Named(name.clone(), type_args.clone()),
                     canonical,
-                });
+                }));
             }
         }
-        None
+        // The resolver has already identified this ordinary callee in its
+        // defining module. Its declared result is independent of both its
+        // arguments and the context in which this binding will be used.
+        // Never reconstruct source types from generated specialization names.
+        if let (E::Call(name, _), E::Call(target, _)) = (&source.kind, &normalized.kind)
+            && name == target
+            && let Some(&callee) = self.functions.get(name.as_str())
+            && !callee.is_generic()
+            && callee.effects.is_empty()
+        {
+            let canonical = self.ty(&callee.ret, callee.span, depth)?;
+            if self.is_copy_evidence(&canonical) {
+                return Ok(Some(TypeEvidence {
+                    source: callee.ret.clone(),
+                    canonical,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Match an already-typed closed Copy shape against its formal pattern.
@@ -1702,7 +1721,7 @@ impl<'a> Mono<'a> {
                 let ty = source_ty.map(|t| self.local_type(t, span, d)).transpose()?;
                 let normalized = self.expr(value, d)?;
                 let inferred = if source_ty.is_none() {
-                    self.initializer_evidence(value, &normalized)
+                    self.initializer_evidence(value, &normalized, d)?
                 } else {
                     None
                 };

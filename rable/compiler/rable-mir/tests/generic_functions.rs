@@ -805,8 +805,9 @@ fn initializer_evidence_does_not_speculate_or_capture_shadowed_type() {
         #[total] fn called()->u8{return 42;}";
     for (body, needle) in [
         ("fn f()->u8{let n=1;return id(n);}", "cannot infer type"),
+        ("fn f()->u8{let n=called();return id(n);}", ""),
         (
-            "fn f()->u8{let n=called();return id(n);}",
+            "fn f()->u8{let n=id::<u8>(42);return id(n);}",
             "cannot infer type",
         ),
         (
@@ -858,41 +859,116 @@ fn initializer_evidence_does_not_speculate_or_capture_shadowed_type() {
 }
 
 #[test]
-fn inferred_record_initializer_uses_canonical_defining_module() {
-    let a = "pub struct Box<T>{value:T} #[total] pub fn get<T>(x:Box<T>)->T{return x.value;}";
-    let b = "pub struct Box<T>{value:T}";
-    for (import, ok) in [("crate::a::Box", true), ("crate::b::Box", false)] {
-        let main = format!(
-            "mod a; mod b; use {import} as Item; use crate::a::get;
-            fn sample()->u16{{let item=new Item<u16>{{value:42}};let copy=item;return get(copy);}}"
-        );
-        let units = [
-            ModuleUnit {
-                path: vec![],
-                offset: 0,
-                file: ast::parse_module(&main).unwrap(),
-            },
-            ModuleUnit {
-                path: vec!["a".into()],
-                offset: 1000,
-                file: ast::parse_module(a).unwrap(),
-            },
-            ModuleUnit {
-                path: vec!["b".into()],
-                offset: 2000,
-                file: ast::parse_module(b).unwrap(),
-            },
-        ];
-        let result = lower(&resolve_modules(&units).unwrap());
-        if ok {
-            result.unwrap();
-        } else {
-            assert!(
-                result
-                    .unwrap_err()
-                    .iter()
-                    .any(|e| e.message.contains("cannot infer type"))
+fn record_and_call_initializers_use_canonical_defining_module() {
+    let a = "pub struct Box<T>{value:T} #[total] pub fn make()->Box<u16>{return new Box<u16>{value:42};} #[total] pub fn get<T>(x:Box<T>)->T{return x.value;}";
+    let b = "pub struct Box<T>{value:T} #[total] pub fn make()->Box<u16>{return new Box<u16>{value:42};}";
+    for (module, ok) in [("a", true), ("b", false)] {
+        for (export, initializer) in [
+            ("Box", "new Imported<u16>{value:42}"),
+            ("make", "Imported()"),
+        ] {
+            let main = format!(
+                "mod a; mod b; use crate::{module}::{export} as Imported; use crate::a::get;
+            fn sample()->u16{{let item={initializer};let copy=item;return get(copy);}}"
             );
+            let units = [
+                ModuleUnit {
+                    path: vec![],
+                    offset: 0,
+                    file: ast::parse_module(&main).unwrap(),
+                },
+                ModuleUnit {
+                    path: vec!["a".into()],
+                    offset: 1000,
+                    file: ast::parse_module(a).unwrap(),
+                },
+                ModuleUnit {
+                    path: vec!["b".into()],
+                    offset: 2000,
+                    file: ast::parse_module(b).unwrap(),
+                },
+            ];
+            let result = lower(&resolve_modules(&units).unwrap());
+            if ok {
+                result.unwrap();
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .iter()
+                        .any(|e| e.message.contains("cannot infer type"))
+                );
+            }
         }
+    }
+}
+
+#[test]
+fn monomorphic_call_initializers_preserve_closed_result_identity() {
+    // Declarations may follow the caller. The producer's result, not the
+    // consumer's expected return type, supplies the witness.
+    let src = "
+        struct Packet<T>{value:T}
+        const CAP:u64=2;
+        #[total] fn unpack<T>(p:Packet<T>)->T{return p.value;}
+        #[total] fn capacity<T,const N:u64>(p:[T;N])->u64{return N;}
+        fn a()->i16{let p=read_packet();return unpack(p);}
+        fn b()->u64{let p=read_samples();return capacity(p);}
+        #[total] fn read_packet()->Packet<i16>{return new Packet<i16>{value:-42};}
+        #[total] fn read_samples()->[u8;CAP]{return [12,30];}
+    ";
+    let inferred = lower_src(src).unwrap();
+    let mut ast = parse(src);
+    let args = [
+        vec![ast::Type::I16],
+        vec![
+            ast::Type::U8,
+            ast::Type::ConstArg(ast::ConstArgument::Literal(2)),
+        ],
+    ];
+    for (f, args) in ast.functions[2..4].iter_mut().zip(args) {
+        let ast::StmtKind::Return(Some(e)) = &mut f.body.last_mut().unwrap().kind else {
+            panic!()
+        };
+        let ast::ExprKind::Call(name, xs) = &e.kind else {
+            panic!()
+        };
+        e.kind = ast::ExprKind::GenericCall {
+            name: name.clone(),
+            type_args: args,
+            args: xs.clone(),
+        };
+    }
+    assert_eq!(inferred, lower(&ast).unwrap());
+}
+
+#[test]
+fn call_result_inference_still_checks_the_producer_and_nominal_type() {
+    let common = "
+        struct Packet<T>{value:T} struct Other<T>{value:T}
+        #[total] fn unpack<T>(p:Packet<T>)->T{return p.value;}
+        #[total] fn same<T>(x:T)->T{return x;}
+        #[total] fn fetch(x:i16)->Packet<i16>{return new Packet<i16>{value:x};}
+        #[total] fn other()->Other<i16>{return new Other<i16>{value:42};}
+    ";
+    for (body, needle) in [
+        (
+            "fn f()->i16{let p=other();return unpack(p);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f()->i16{let p=fetch(true);return unpack(p);}",
+            "expected I16",
+        ),
+        (
+            "fn f()->i16{let p=fetch(42);{let p=1;return same(p);}}",
+            "cannot infer type",
+        ),
+        (
+            "fn f()->i16{let p=fetch(42);let v=unpack(p);return same(v);}",
+            "cannot infer type",
+        ),
+    ] {
+        fail(&format!("{common} {body}"), needle);
     }
 }
