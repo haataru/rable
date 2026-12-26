@@ -108,3 +108,73 @@ pub(super) fn interpret(
     println!("{out}");
     Ok(0)
 }
+
+/// Publish only through the dedicated, checked, fixed stdin/stdout route.
+/// The separate proof-only commands above retain all u8 status values.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    use rable_logic::{
+        Finding, LineOutputAbiError, LineReportStatusError, prove_line_report_status,
+    };
+
+    // Refuse existing outputs (including broken symlinks) before expensive
+    // proofs; codegen independently enforces atomic no-clobber publication.
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let source = checked(path)?;
+    let describe = |findings: &[Finding]| {
+        findings
+            .iter()
+            .find(|f| f.verdict != Verdict::Proved)
+            .map_or_else(
+                || "no complete ordinary proof".into(),
+                |f| format!("{}: {:?}: {}", f.function, f.verdict, f.obligation),
+            )
+    };
+    let proof = prove_line_report_status(source).map_err(|why| {
+        let reason = match why {
+            LineReportStatusError::Shape(reason)
+            | LineReportStatusError::Fields(LineOutputFieldError::Shape(reason))
+            | LineReportStatusError::Abi(LineOutputAbiError::Shape(reason)) => reason,
+            LineReportStatusError::Status(findings) => format!(
+                "source status below reserved write-failure status 255 not proved: {}",
+                describe(&findings)
+            ),
+            LineReportStatusError::Fields(LineOutputFieldError::Ordinary(findings)) => {
+                format!("pure field projection not proved: {}", describe(&findings))
+            }
+            LineReportStatusError::Abi(LineOutputAbiError::Ordinary(findings)) => {
+                format!("pure scalar ABI not proved: {}", describe(&findings))
+            }
+        };
+        format!("{}: line report not admitted: {reason}", path.display())
+    })?;
+    proof.checked_ordinary()?;
+    eprintln!(
+        "Validating the fixed bounded line report corpus before publication (this may take several minutes)."
+    );
+    let report = rable_codegen::build_line_report_elf(&proof, output)?;
+    println!(
+        "built {}: {} decoded completed reports, {} modeled write failures, {} modeled incomplete write schedules, {} decoded actual helper calls; {} controlled native completed reports, {} controlled initial write errors; {} prefix read-error cases model-only",
+        output.display(),
+        report.modeled_complete_cases,
+        report.modeled_write_failures,
+        report.modeled_incomplete_writes,
+        report.modeled_helper_calls,
+        report.native_complete_cases,
+        report.native_initial_write_errors,
+        report.model_only_prefix_errors,
+    );
+    println!(
+        "One LF-framed line, at most 16 stored input bytes and 16 output bytes; successful output retains the source status, write failure returns 255. Finite translation validation only; no general host liveness or machine-code refinement theorem."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build-line-report requires Linux x86-64".into())
+}

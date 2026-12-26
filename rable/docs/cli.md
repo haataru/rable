@@ -971,3 +971,17 @@ if the diagnostic cannot be associated with an original declaration.
 Neither proof-only command changes ordinary verification, build, run or other
 execution routes. See the [copy-helper design](owned-sequence-copy-helpers-design.md)
 and [owner-transfer design and complete source example](owned-sequence-owner-transfer-design.md).
+
+## Bounded line report executable
+
+`rable build-line-report FILE.rb -o OUTPUT` uses the ordinary checked
+line-output record (two packed u64 words, u64 extent, u8 status) and its
+private compiler-generated field/ABI proof. It admits only a single
+LF-framed bounded stdin read and the proved output prefix of at most
+16 bytes on stdout. Source status must be below 255; 255 represents an
+unsuccessful completed write. The pure `verify-line-output` and
+`interpret-line-output` commands remain proof/reference-only and do not
+reserve 255. Ordinary build, compact line and byte profiles are unchanged.
+Linux x86-64 only; the fixed finite validation runs before atomic
+no-clobber publication of an executable. See
+[examples, validation scope and limits](bounded-line-output.md#bounded-report-executable).

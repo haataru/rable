@@ -110,6 +110,16 @@ fn malformed_output_shape_domain_or_false_extent_fails_closed() {
         reject(run("verify-line-output", &source, &[]));
         reject(run("interpret-line-output", &source, &["0a:none"]));
         reject(run("interpret-line-output-fields", &source, &["0a:none"]));
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let output = d.path().join("denied");
+            reject(run(
+                "build-line-report",
+                &source,
+                &["-o", output.to_str().unwrap()],
+            ));
+            assert!(!output.exists());
+        }
     }
 }
 
@@ -192,4 +202,83 @@ fn scalar_fields_compare_exactly_and_incomplete_batches_fail_closed() {
     )
     .unwrap();
     reject(run("interpret-line-output-fields", &source, &["0a:none"]));
+}
+
+#[test]
+fn report_command_requires_an_explicit_destination_and_has_scoped_help() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("main.rb");
+    fs::write(&source, SOURCE).unwrap();
+    let output = d.path().join("unexpected");
+    for args in [
+        vec![],
+        vec!["-o"],
+        vec!["-o", ""],
+        vec!["-o", "--help"],
+        vec!["-o", output.to_str().unwrap(), "extra"],
+    ] {
+        reject(run("build-line-report", &source, &args));
+        assert!(!output.exists());
+    }
+    let help = success(
+        Command::new(env!("CARGO_BIN_EXE_rable"))
+            .args(["build-line-report", "--help"])
+            .output()
+            .unwrap(),
+    );
+    assert!(help.contains("build-line-report FILE.rb -o OUTPUT"));
+    assert!(help.contains("at most 16 stdout bytes"));
+    assert!(help.contains("write failure returns 255"));
+    assert!(help.contains("Linux x86-64 only"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn reserved_status_is_denied_only_for_native_reports_and_never_emits_an_elf() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("main.rb");
+    let output = d.path().join("denied");
+    fs::write(&source, SOURCE.replace("status:kind", "status:255")).unwrap();
+    success(run("verify-line-output", &source, &[]));
+    let observed = success(run("interpret-line-output", &source, &[":eof"]));
+    assert!(observed.contains("\"status\":255"), "{observed}");
+    let denied = run(
+        "build-line-report",
+        &source,
+        &["-o", output.to_str().unwrap()],
+    );
+    assert!(
+        String::from_utf8_lossy(&denied.stderr)
+            .contains("reserved write-failure status 255 not proved"),
+        "{:?}",
+        denied.stderr
+    );
+    reject(denied);
+    assert!(!output.exists());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn report_output_preflight_never_replaces_files_or_broken_symlinks() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("main.rb");
+    fs::write(&source, SOURCE).unwrap();
+    let output = d.path().join("existing");
+    fs::write(&output, b"preserve this file").unwrap();
+    reject(run(
+        "build-line-report",
+        &source,
+        &["-o", output.to_str().unwrap()],
+    ));
+    assert_eq!(fs::read(&output).unwrap(), b"preserve this file");
+    let absent = d.path().join("absent");
+    let link = d.path().join("broken-link");
+    std::os::unix::fs::symlink(&absent, &link).unwrap();
+    reject(run(
+        "build-line-report",
+        &source,
+        &["-o", link.to_str().unwrap()],
+    ));
+    assert_eq!(fs::read_link(&link).unwrap(), absent);
+    assert!(!absent.exists());
 }
