@@ -39,6 +39,8 @@ pub use line_report_status::{
 mod pure_byte_io;
 mod pure_line_io;
 mod pure_line_output;
+mod pure_stream_transition;
+pub use pure_stream_transition::{StreamTransitionError,VerifiedStreamTransition,verify_pure_stream_transition};
 pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};
 pub use line_output_fields::{
     LineOutputFieldError, LineOutputFieldProof, LineOutputFieldReferenceError,
