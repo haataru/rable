@@ -824,6 +824,7 @@ remain distinct from universal codegen correctness.
 ## Explicit bounded native ownership builds
 
 ```sh
+mkdir -p out
 rable build examples/closed-resource/fresh-reader.rb --profile resource -o out/fresh-reader
 rable build examples/closed-typed-sequence/signed-scalar.rb --profile typed-sequence -o out/signed-scalar
 ```

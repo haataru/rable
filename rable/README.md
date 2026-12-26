@@ -29,6 +29,7 @@ target/debug/rable validate examples/answer.rb
 Use a fresh output filename for each `build`. The explicit bounded native ownership profiles require the same Linux toolchain and local `/usr/bin/prlimit` (util-linux); no additional runtime tools are needed by the generated static ELF.
 
 ```sh
+mkdir -p out
 target/debug/rable verify-resource examples/closed-resource/fresh-reader.rb --json
 target/debug/rable build examples/closed-resource/fresh-reader.rb --profile resource -o out/fresh-reader
 target/debug/rable verify-sequence-module examples/closed-typed-sequence/signed-scalar.rb --json
