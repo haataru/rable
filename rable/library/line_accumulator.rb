@@ -59,3 +59,18 @@ pub fn finish(s:LineState) -> LineState
 {
     return new LineState { bytes:s.bytes, used:s.used, overlong:s.overlong, ready:s.used>0 };
 }
+
+// Wire extent for a completed bounded line. An overlong stream has lost its
+// exact original length; 17 is only the rejected-overflow sentinel, not a
+// claimed byte count. Preserve the distinction from a valid full 16 bytes.
+#[verified]
+#[total]
+pub fn completed_transport_length(s:LineState) -> u64
+    requires { s.ready && s.used <= 16 && (!s.overlong || s.used == 16) }
+    ensures { (result == 17) == s.overlong }
+    ensures { s.overlong || result == s.used }
+    ensures { result <= 17 }
+{
+    if s.overlong { return 17; }
+    return s.used;
+}

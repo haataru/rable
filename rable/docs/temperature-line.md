@@ -76,3 +76,55 @@ outside the language but is not yet a standalone stdin application.
 The remaining gate is to compose real independently modeled I/O with
 the same ordinary verified computation, and to emit reports from that
 same native program without C or Python application glue.
+
+## Canonical two-word transport
+
+The [transport module](../library/temperature_line_transport.rb) supplies both
+`pack_line_prefix(src:[u8;16], used:u64)` and
+`unpack_line_words(lo,hi)`. On a valid length 0..16, the packed result
+preserves the used count, writes bytes 0..7 into the low-to-high octets of
+`lo`, bytes 8..15 into the low-to-high octets of `hi`, and zeroes every
+inactive octet regardless of backing storage. The contracts state the exact
+weighted sum for each possible prefix length. At length greater than 16,
+`too_long` is true, the supplied length is retained and both words are zero
+rather than the truncated original prefix. This permits explicit rejection
+without interpreting truncation as a valid line. The codec treats every u8
+as bytes, including NUL, LF and non-UTF-8; it is not itself a text validator
+or framer.
+
+For completed `LineState` values use
+`completed_transport_length(state)` from the
+[line accumulator](../library/line_accumulator.rb). Overlong events hold
+only their first 16 bytes, not the original length. This function returns
+the explicit rejected-length sentinel 17 for those events; otherwise it
+returns the exact used count. It must not be interpreted as the measured
+length of an arbitrarily long input. A lone full 16-byte line remains valid.
+
+The [composed example](../library/temperature_pack_example.rb) proves a
+universal roundtrip property on already initialized arrays: for any length
+0..16, packing and then unpacking returns precisely the input prefix and a
+zero suffix. It composes this with supplied line accumulation, parsing and
+alarm assessment; the supplied `91 92` sample yields above-alarm status 2
+in both the executable and the decoded reference. The parser contract
+proves an allowed result category, not that exact numerical alarm from
+every arbitrary raw line. The separate
+[overlong example](../library/temperature_pack_overlong_example.rb) proves
+that the completed 17th-byte overflow is transported as the rejected
+sentinel and the parser rejects it as `LINE_TOO_LONG`.
+
+From `rable/` on Linux x86-64:
+
+```sh
+target/debug/rable verify library/temperature_pack_example.rb
+target/debug/rable validate library/temperature_pack_overlong_example.rb
+bash tests/integration/check-temperature-pack.sh target/debug/rable
+```
+
+The native scalar ABI oracle tests each possible value at each of the 16
+positions both just inside and just outside the active prefix, additional
+all-zero/all-ones/mixed words, every valid length and rejected lengths
+including u64 maximum. The Python oracle uses its independent little-endian
+byte conversion and compares words, used count, rejection flag and all 16
+decoded bytes. The executable examples and oracle receive supplied data:
+they do not introduce a new native stdin profile, and they make no claim
+that this codec implements a full streaming line application.
