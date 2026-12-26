@@ -474,3 +474,24 @@ from 1 through the capacity (at most eight); it never selects an inactive
 cell. Callers must establish these preconditions before calling.
 
 [Example](quantiles_example.rb) · [Native checks](../tests/integration/check-quantiles.sh)
+
+## Checked whole-unit sizes
+
+[`sizes::round_up(bytes, unit)`](sizes.rb) rounds a byte count to whole units
+for positive `u64` unit sizes, including arbitrary record sizes, 512-byte
+sectors and 4096-byte blocks. It returns a `RoundedSize` with:
+
+- `units`: the least nonnegative integer covering the requested bytes
+  (ceil(bytes / unit)), even when the rounded byte count would overflow.
+- `fits`: whether that unit count times the unit size is representable as
+  a `u64`. The contract uses mathematical arithmetic, not wrapping words.
+- `bytes`: the exact rounded byte count when `fits` is true; zero otherwise.
+  Check `fits` before using this field, since an empty request also returns
+  zero bytes and zero units but succeeds.
+
+A zero unit is outside the precondition; calls must establish `unit > 0`.
+No allocation or I/O is performed. The [example](sizes_example.rb) calculates
+sizes for fixed-size storage blocks, including the maximum-value overflow
+case. Run `bash tests/integration/check-sizes.sh` from `rable/` for the
+native/model comparison, incorrect claims and independent Python big-integer
+oracle over every pair of 8-bit values plus wide boundary and random cases.

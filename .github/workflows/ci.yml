@@ -133,6 +133,8 @@ jobs:
         run: bash tests/integration/check-intervals.sh target/debug/rable
       - name: Verify cyclic counter distances and native rollover behavior
         run: bash tests/integration/check-counter.sh target/debug/rable
+      - name: Verify checked whole-unit sizes and full-width native rounding
+        run: bash tests/integration/check-sizes.sh target/debug/rable
       - name: Verify streaming summaries and exact handling of full-width arithmetic
         run: bash tests/integration/check-summary.sh target/debug/rable
       - name: Verify nearest-rank percentiles and native CDF oracle
