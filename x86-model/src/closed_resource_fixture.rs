@@ -8,6 +8,10 @@ use super::{
 };
 pub use byte_memory::ResourceFixtureAllocation;
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "closed_typed_sample.rs"]
+mod typed;
+pub use typed::*;
+
 const MAX_OWNERS: usize = 4;
 const MAX_EVENTS: usize = 4096;
 const MAX_DEPTH: usize = 8;
@@ -293,6 +297,7 @@ pub(super) struct RoleWrites {
     activation: u64,
     base: u64,
     fresh: Vec<u8>,
+    recent: Option<Vec<u8>>,
 }
 impl RoleWrites {
     fn new(activation: u64, base: u64, words: usize) -> Self {
@@ -300,6 +305,7 @@ impl RoleWrites {
             activation,
             base,
             fresh: vec![0; words],
+            recent: None,
         }
     }
     pub(super) fn note_write(&mut self, addr: u64, width: usize) {
@@ -308,6 +314,9 @@ impl RoleWrites {
                 && let Some(mask) = self.fresh.get_mut((offset / 8) as usize)
             {
                 *mask |= 1u8 << (offset % 8);
+                if let Some(recent) = &mut self.recent {
+                    recent[(offset / 8) as usize] |= 1u8 << (offset % 8);
+                }
             }
         }
     }
@@ -371,6 +380,7 @@ pub(super) struct Watch {
     next_activation: u64,
     next_id: u64,
     returned: Option<u64>,
+    typed: Option<typed::Trace>,
 }
 fn regpair(i: &Instruction, m: M, d: R, s: R) -> bool {
     i.mnemonic() == m
@@ -490,6 +500,7 @@ impl Watch {
             next_activation: 0,
             next_id: 1,
             returned: None,
+            typed: None,
         })
     }
     pub(super) fn main_entry(&self) -> u64 {
@@ -747,8 +758,11 @@ impl Watch {
             arguments: observed,
             state: self.snapshot(),
         })?;
-        cpu.resource_frames
-            .push(RoleWrites::new(activation, slot, role_len));
+        let mut tracker = RoleWrites::new(activation, slot, role_len);
+        if self.typed.is_some() {
+            tracker.recent = Some(vec![0; role_len]);
+        }
+        cpu.resource_frames.push(tracker);
         self.stack.push(Active {
             function,
             activation,
@@ -966,7 +980,11 @@ impl Watch {
                 } else {
                     if f.function != ResourceFixtureFunction::Main
                         || !self.handles.is_empty()
-                        || !matches!(raw, 20 | 21 | 22 | 42)
+                        || if self.typed.is_some() {
+                            !matches!(raw, 20 | 21 | 42)
+                        } else {
+                            !matches!(raw, 20 | 21 | 22 | 42)
+                        }
                     {
                         return err(
                             "resource fixture returned without exact cleanup/expected result",
@@ -1084,6 +1102,11 @@ impl Watch {
             .as_mut()
             .ok_or("missing fixture memory")?
             .reset_resource_writes()?;
+        if let Some(mut typed) = self.typed.take() {
+            let result = typed.enter_primitive(self, i, role, op);
+            self.typed = Some(typed);
+            result?;
+        }
         self.runtime = Some(Runtime {
             op,
             token,
@@ -1315,6 +1338,16 @@ impl Watch {
             .as_mut()
             .ok_or("missing resource memory")?
             .reset_resource_writes()?;
+        if let Some(typed) = &mut self.typed {
+            typed.finish_primitive(
+                p.op,
+                id,
+                p.arg,
+                result,
+                p.before.clone(),
+                self.handles.values().map(Handle::snapshot).collect(),
+            )?;
+        }
         self.record(ResourceFixtureEvent::Primitive {
             operation: p.op,
             owner: id,
@@ -1367,6 +1400,11 @@ impl Watch {
             self.after_frame(cpu, i)?;
         }
         self.refresh(cpu)?;
+        if let Some(mut typed) = self.typed.take() {
+            let result = typed.observe_marker(self, cpu, i);
+            self.typed = Some(typed);
+            result?;
+        }
         if let Some((&function, _)) = self.functions.iter().find(|(_, r)| r.0 == cpu.ip) {
             if i.mnemonic() != M::Call {
                 return err("resource fixture entered helper without direct CALL");
@@ -1412,6 +1450,14 @@ fn resource_symbols(bytes: &[u8]) -> Result<[(u64, u64); 14], String> {
         b"rable_buffer_read\0",
         b"rable_buffer_release\0",
     ];
+    fixed_resource_symbols(bytes, &NAMES, 6)
+}
+
+fn fixed_resource_symbols<const N: usize>(
+    bytes: &[u8],
+    names: &[&[u8]; N],
+    private_count: usize,
+) -> Result<[(u64, u64); N], String> {
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
         return err("resource fixture symbols require ELF64");
     }
@@ -1459,13 +1505,13 @@ fn resource_symbols(bytes: &[u8]) -> Result<[(u64, u64); 14], String> {
     if !sym.len().is_multiple_of(24) || sym.len() / 24 > 65536 {
         return err("resource symbol budget exceeded");
     }
-    let mut result = [None; 14];
+    let mut result = [None; N];
     for symbol in sym.as_chunks::<24>().0 {
         let name = word(symbol, 0, 4)? as usize;
         if name >= strings.len() {
             return err("invalid resource symbol name");
         }
-        let Some(index) = NAMES
+        let Some(index) = names
             .iter()
             .position(|&s| strings.get(name..).is_some_and(|b| b.starts_with(s)))
         else {
@@ -1480,7 +1526,7 @@ fn resource_symbols(bytes: &[u8]) -> Result<[(u64, u64); 14], String> {
             .checked_add(word(text, 32, 8)?)
             .ok_or("resource text overflow")?;
         // Private local role definitions; fixed global main and runtime ABI.
-        if symbol[4] != if index < 6 { 0x02 } else { 0x12 }
+        if symbol[4] != if index < private_count { 0x02 } else { 0x12 }
             || symbol[5] != 0
             || word(text, 4, 4)? != 1
             || word(text, 8, 8)? & 4 == 0
@@ -1493,7 +1539,7 @@ fn resource_symbols(bytes: &[u8]) -> Result<[(u64, u64); 14], String> {
             return err("invalid/ambiguous resource fixture symbol definition");
         }
     }
-    let mut ranges = [(0, 0); 14];
+    let mut ranges = [(0, 0); N];
     for (dst, r) in ranges.iter_mut().zip(result) {
         *dst = r.ok_or("missing fixed resource fixture definition")?;
     }
