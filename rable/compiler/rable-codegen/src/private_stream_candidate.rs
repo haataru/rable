@@ -1,23 +1,28 @@
-//! Private model-only candidate with a bounded repeated line loop.
-//! No public emitter or executable admission; the separate controlled
-//! regression can run only the exact candidate after its full model gate.
+//! Bounded repeated line loop with a private proof-bound ELF candidate.
+//! Only the exact generated image can pass the source/model/controlled
+//! gate, and only its successful result can be published.
 use super::*;
 use cranelift_codegen::{CompiledCode, FinalizedRelocTarget, binemit::Reloc};
 use rable_logic::VerifiedStreamTransition;
 use rable_semantics::{
-    RepeatedStreamFixtureFrame, StreamFixtureScalar, bounded_multi_line_reference::WriteReply,
-    model_repeated_stream_fixture_elf,
+    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, StreamFixtureScalar,
+    bounded_multi_line_reference::WriteReply, model_repeated_stream_fixture_elf,
 };
 
+#[cfg(test)]
 #[path = "private_stream_candidate_cases.rs"]
 mod cases;
 #[path = "private_stream_model_compare.rs"]
 mod compare;
 
+#[path = "stream_report_gate.rs"]
+mod gate;
+pub use gate::StreamReportArtifactReport;
+
 const WRITE: &str = "rable_io_write_byte";
 const MAX_LINES: i64 = 32;
-// Private process-stop observations; application status is independent u8
-// data, including 255. No externally promised exit-code mapping.
+// Fixed stream process-stop observations; application status is independent
+// u8 data, including 255, and is never substituted for the process code.
 const EMPTY_EOF: i64 = 0;
 const PARTIAL_EOF: i64 = 1;
 const OVERFLOW: i64 = 2;
@@ -516,8 +521,8 @@ fn object(proof: &VerifiedStreamTransition) -> Result<(Vec<u8>, Captured), Strin
         write: import(&mut module, WRITE, 1, 1)?,
     };
     // Keep the existing ordinary function emitter, proof check callbacks,
-    // frame bound, and exact immutable callee bodies. This test-only module
-    // constructs no ordinary production entry or foreign pointer transport.
+    // frame bound, and exact immutable callee bodies. This bounded profile
+    // constructs no general effectful entry or foreign pointer transport.
     let mut stack_budget = vec![0usize; p.functions.len()];
     for i in step_graph.order {
         if !reachable.contains(&i) {
@@ -592,9 +597,9 @@ fn object(proof: &VerifiedStreamTransition) -> Result<(Vec<u8>, Captured), Strin
     Ok((object, captured))
 }
 
-// Test-only sealed proof/object pairing. No caller-supplied path or ELF;
-// the original linked file stays in its own temporary directory. The private
-// model-before-host fixture can only use that exact immutable candidate.
+// Sealed proof/object pairing. No caller-supplied candidate path or ELF;
+// the original linked file stays in its own temporary directory. The
+// source/model/controlled gate can only use that exact immutable candidate.
 struct PreparedCandidate<'p> {
     proof: &'p VerifiedStreamTransition,
     bytes: Vec<u8>,
@@ -602,10 +607,17 @@ struct PreparedCandidate<'p> {
     directory: tempfile::TempDir,
     path: PathBuf,
 }
+#[cfg(test)]
 fn prepare_candidate(proof: &VerifiedStreamTransition) -> Result<PreparedCandidate<'_>, String> {
+    prepare_candidate_in(proof, tempfile::tempdir().map_err(|e| e.to_string())?)
+}
+
+fn prepare_candidate_in(
+    proof: &VerifiedStreamTransition,
+    dir: tempfile::TempDir,
+) -> Result<PreparedCandidate<'_>, String> {
     let (object, captured) = object(proof)?;
     let runtime = io_link::compile_runtime()?;
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = dir.path().join("model-only");
     link_parts(&object, None, Some(&runtime), &output)?;
     let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
@@ -651,7 +663,11 @@ impl PreparedCandidate<'_> {
         }
         Ok(())
     }
-    fn compare(&self, reads: &[ReadOutcome], writes: &[WriteReply]) -> Result<(), String> {
+    fn observe(
+        &self,
+        reads: &[ReadOutcome],
+        writes: &[WriteReply],
+    ) -> Result<RepeatedStreamFixtureObservation, String> {
         let modeled_reads = reads
             .iter()
             .copied()
@@ -662,17 +678,87 @@ impl PreparedCandidate<'_> {
             .copied()
             .map(compare::model_write)
             .collect::<Result<Vec<_>, _>>()?;
-        let actual = model_repeated_stream_fixture_elf(
+        model_repeated_stream_fixture_elf(
             &self.bytes,
             MODEL_FUEL,
             self.frame.clone(),
             &modeled_reads,
             &modeled_writes,
-        )?;
+        )
+    }
+
+    #[cfg(test)]
+    fn compare(&self, reads: &[ReadOutcome], writes: &[WriteReply]) -> Result<(), String> {
+        let actual = self.observe(reads, writes)?;
         compare::compare_stream_model(self.proof, reads, writes, &actual)
     }
 }
 
+/// Compile an exact sealed, bounded stream transition into a freestanding ELF
+/// with the fixed stdin/stdout byte runtime. Publication requires all finite
+/// source-derived decoded and controlled native regressions to pass on that
+/// same generated candidate. No caller-supplied object, runtime, descriptor,
+/// schedule, or initial state participates in artifact validation. The finite
+/// gate is not a general machine-code equivalence proof or security audit.
+///
+/// Only the output path is supplied by the caller. An existing output
+/// (including a dangling symlink) is never replaced; the privately linked
+/// image is published atomically without clobbering after validation.
+pub fn build_stream_report_elf(
+    proof: &VerifiedStreamTransition,
+    output: &Path,
+) -> Result<StreamReportArtifactReport, String> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = output.file_name().ok_or("stream output must name a file")?;
+    let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let output = parent.join(name);
+    match fs::symlink_metadata(&output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    // Same filesystem as the requested destination; no public output is
+    // created during compilation, model validation, or controlled execution.
+    let directory = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
+    let candidate = prepare_candidate_in(proof, directory)?;
+    candidate.check_bytes()?;
+    let report = gate::validate(&candidate)?;
+    candidate.check_bytes()?;
+    fs::hard_link(&candidate.path, &output)
+        .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
+    Ok(report)
+}
+
+#[test]
+fn public_stream_rejects_existing_output_before_compilation() {
+    let proof = cases::proof("one");
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("existing");
+    fs::write(&output, b"existing bytes").unwrap();
+    assert!(
+        build_stream_report_elf(&proof, &output)
+            .unwrap_err()
+            .contains("output already exists")
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"existing bytes");
+
+    let target = directory.path().join("absent");
+    let output = directory.path().join("dangling");
+    std::os::unix::fs::symlink(&target, &output).unwrap();
+    assert!(
+        build_stream_report_elf(&proof, &output)
+            .unwrap_err()
+            .contains("output already exists")
+    );
+    assert_eq!(fs::read_link(&output).unwrap(), target);
+    assert!(!target.exists());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[cfg(test)]
 #[path = "private_stream_native.rs"]
 mod native;
 

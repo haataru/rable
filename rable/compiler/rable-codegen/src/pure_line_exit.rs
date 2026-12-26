@@ -707,6 +707,6 @@ fn compact_line_build_matches_all_independent_decoded_and_controlled_cases() {
 mod report;
 pub use report::{LineReportArtifactReport, build_line_report_elf};
 
-#[cfg(test)]
 #[path = "private_stream_candidate.rs"]
 mod private_stream_candidate;
+pub use private_stream_candidate::{StreamReportArtifactReport, build_stream_report_elf};

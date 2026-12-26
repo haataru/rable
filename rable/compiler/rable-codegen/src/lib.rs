@@ -1193,7 +1193,8 @@ fn link_parts_with_helper(
 mod pure_line_exit;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use pure_line_exit::{
-    LineExitArtifactReport, LineReportArtifactReport, build_line_report_elf, build_line_stdio_elf,
+    LineExitArtifactReport, LineReportArtifactReport, StreamReportArtifactReport,
+    build_line_report_elf, build_line_stdio_elf, build_stream_report_elf,
 };
 
 #[cfg(test)]
