@@ -1,0 +1,12 @@
+(module skippedBatch
+  (def add
+    (pi a nat (pi b nat nat))
+    (lam a nat (lam b nat
+      (nat-elim (lam k nat nat) a
+        (lam k nat (lam total nat (succ total))) b))))
+
+  (theorem skipMiddle
+    (pi a nat (pi c nat
+      (eq nat (app (app add (app (app add a) (succ zero))) c)
+              (app (app add a) c))))
+    (lam a nat (lam c nat (refl nat (app (app add a) c))))))

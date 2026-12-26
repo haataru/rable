@@ -232,3 +232,23 @@ fn successor_can_be_cancelled_but_predecessor_cannot() {
         "{error}"
     );
 }
+
+#[test]
+fn batches_can_be_regrouped_but_not_omitted() {
+    let ok = check("batch_counts.rmodule");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains(": batchCounts (3 declarations)"));
+
+    let invalid = check("skipped_batch.rmodule");
+    assert_eq!(invalid.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&invalid.stderr);
+    assert!(error.contains("invalid proof term"), "{error}");
+    assert!(
+        error.contains("declaration skipMiddle (kernel check)"),
+        "{error}"
+    );
+}

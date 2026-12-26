@@ -1,0 +1,29 @@
+(module batchCounts
+  (def add
+    (pi a nat (pi b nat nat))
+    (lam a nat (lam b nat
+      (nat-elim (lam k nat nat) a
+        (lam k nat (lam total nat (succ total))) b))))
+
+  (theorem nextEqual
+    (pi x nat (pi y nat (pi e (eq nat x y)
+      (eq nat (succ x) (succ y)))))
+    (lam x nat (lam y nat (lam e (eq nat x y)
+      (transport nat x y (lam j nat (eq nat (succ x) (succ j)))
+        e (refl nat (succ x)))))))
+
+  (theorem regroup
+    (pi a nat (pi b nat (pi c nat
+      (eq nat (app (app add (app (app add a) b)) c)
+              (app (app add a) (app (app add b) c))))))
+    (lam a nat (lam b nat (lam c nat
+      (nat-elim
+        (lam k nat (eq nat (app (app add (app (app add a) b)) k)
+                           (app (app add a) (app (app add b) k))))
+        (refl nat (app (app add a) b))
+        (lam k nat
+          (lam ih (eq nat (app (app add (app (app add a) b)) k)
+                          (app (app add a) (app (app add b) k)))
+            (app (app (app nextEqual (app (app add (app (app add a) b)) k))
+                      (app (app add a) (app (app add b) k))) ih)))
+        c))))))

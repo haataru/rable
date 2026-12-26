@@ -117,3 +117,19 @@ Not every function can be cancelled. In the
 [negative example](examples/cancelled_pred.rmodule), zero and one have
 the same predecessor. The checker accepts that equality, then rejects
 `cancelledPred` when it is offered as a proof that zero equals one.
+
+## Regroup counts from three batches
+
+[Batch counts](examples/batch_counts.rmodule) proves that collecting the
+first two batches before the third gives the same total as collecting the last
+two before the first: `(a + b) + c = a + (b + c)`. The sizes are arbitrary
+natural numbers, not three concrete test cases. Addition recurses on its
+second argument. At `c = 0` both sides compute to `a + b`; at `succ c`,
+both sides gain one successor, so `nextEqual` lifts the induction hypothesis.
+
+Regrouping is not permission to drop a batch. In the
+[negative example](examples/skipped_batch.rmodule), the middle batch has one
+element; setting the other two sizes to zero would require `1 = 0`.
+Use `tessera check` on each module: only the first should succeed.
+The theorem concerns exact counts, not machine-integer overflow or the
+correctness of a particular measurement program.
