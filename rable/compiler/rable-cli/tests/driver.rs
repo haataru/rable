@@ -1475,6 +1475,7 @@ fn invalid_generic_function_instances_block_emission() {
                 | "inferred_const_wrong_contract"
                 | "inferred_initializer_wrong_contract"
                 | "inferred_call_result_precondition"
+                | "inferred_nominal_const_precondition"
         ) {
             "refuted"
         } else {
@@ -1534,6 +1535,12 @@ fn invalid_generic_function_instances_block_emission() {
                 "{json}"
             );
             assert!(json.contains("{\"name\":\"x[0]\",\"value\":"), "{json}");
+        }
+        if name == "inferred_nominal_const_precondition" {
+            assert!(
+                json.contains("\"function\":\"main\",\"obligation\":\"bb0:3 call __rable_mono_fn_const_4_free_0_1_c2 requires[1]\",\"status\":\"refuted\""),
+                "{json}"
+            );
         }
         if name == "inferred_initializer_wrong_contract" {
             assert!(
