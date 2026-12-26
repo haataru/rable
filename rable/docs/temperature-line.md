@@ -128,3 +128,54 @@ byte conversion and compares words, used count, rejection flag and all 16
 decoded bytes. The executable examples and oracle receive supplied data:
 they do not introduce a new native stdin profile, and they make no claim
 that this codec implements a full streaming line application.
+
+## Pure presentation of the complete continuation protocol
+
+`temperature_line_report::format_line_status(code)` accepts every u64
+code and returns an initialized 16-byte `LineReport` with exact `used`
+count and explicit `known` flag. The successful-byte prefix is canonical
+ASCII ending in LF, with no embedded line delimiter. Every inactive byte
+is zero. This builds on the ordinary
+[temperature report formatter](../library/temperature_report.rb) for
+assessment codes 0..6 and adds distinct parser and read outcomes:
+
+| Code | Text before LF |
+|---:|---|
+| 0 | `clear` |
+| 1, 3, 5 | `below 0`, `below 1`, `below 2` |
+| 2, 4, 6 | `above 0`, `above 1`, `above 2` |
+| 40001 | `malformed` |
+| 40002 | `out of range` |
+| 40003 | `invalid count` |
+| 40004 | `line too long` |
+| 50001 | `empty eof` |
+| 50002 | `read error` |
+| All other codes | `invalid status` (`known=false`) |
+
+The indices are zero-based. In this continuation protocol, codes 7 and 8
+are not admitted statuses: the fixed valid calibration and checked parser
+count eliminate the batch-only errors, while invalid parser count appears
+as 40003. No unknown code masquerades as an alarm or a successful clear
+result. Empty EOF and read failure remain separately formatted conditions.
+
+The [composed example](../library/temperature_line_report_example.rb)
+takes supplied bytes, runs the actual Rable parser and assessment, and
+formats the result. Its contract establishes that the report is recognized,
+has a valid extent and exact zero padding; `format_line_status` additionally
+proves exact bytes and length for every protocol code. The independent
+native oracle compares all recognized codes, unsupported values including
+u64 maximum, and actual composed parser-to-report outputs with literal
+expected bytes. The sample `91 92` produces `above 0\n`.
+
+From `rable/` on Linux x86-64:
+
+```sh
+target/debug/rable verify library/temperature_line_report_example.rb
+target/debug/rable validate library/temperature_line_report_example.rb
+bash tests/integration/check-temperature-line-report.sh target/debug/rable
+```
+
+This API returns a value; it does not print, expose a new runtime or byte
+stream, or imply that the proof-only bounded-line I/O profile is executable.
+The scalar ABI and Python are used as independent test transport and oracle,
+not as an implementation of the formatter.
