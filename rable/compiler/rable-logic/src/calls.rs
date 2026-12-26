@@ -428,6 +428,9 @@ fn validate_nominals<'a>(
                     {
                         return Err("conflicting layouts for nominal sum name".into());
                     }
+                    // Direct nested sums participate in the same nominal
+                    // catalog. The complete checked layout excludes sums
+                    // hidden in arrays, records or reference values.
                     for (_, fields) in variants {
                         for child in fields {
                             self.ty(child, false, depth + 1)?;
@@ -603,7 +606,11 @@ fn validate_nominals<'a>(
             if enum_type(&e.ty) && !matches!(&e.kind, EnumVariant(_) | Local(_) | Old(_) | Result) {
                 return Err("invalid expression of nominal enum type".into());
             }
-            if sum_type(&e.ty) && !matches!(&e.kind, SumVariant { .. } | Local(_) | Old(_) | Result)
+            if sum_type(&e.ty)
+                && !matches!(
+                    &e.kind,
+                    SumVariant { .. } | SumField { .. } | Local(_) | Old(_) | Result
+                )
             {
                 return Err("invalid expression of nominal sum type".into());
             }

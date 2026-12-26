@@ -617,6 +617,30 @@ pub(super) fn inactive_default_constraints(
                 zero.atom()?
             ));
         }
+        Ty::Sum { .. } => {
+            let variants =
+                crate::calls::sum_variants(expected).ok_or("invalid inactive sum layout")?;
+            let (inner_tag, slots) = value.sum()?;
+            if slots.len()
+                != variants
+                    .iter()
+                    .map(|(_, fields)| fields.len())
+                    .sum::<usize>()
+            {
+                return Err("inactive sum shape mismatch".into());
+            }
+            // Inactivity of this outer field zeros the complete inner
+            // representation, not merely whichever payload the inner tag
+            // happens to leave inactive. The outer guard is deliberately
+            // retained for the inner tag and every recursively owned slot.
+            inactive_default_constraints(inner_tag, &Ty::U64, tag, variant, out)?;
+            for (slot, ty) in slots
+                .iter()
+                .zip(variants.iter().flat_map(|(_, fields)| fields))
+            {
+                inactive_default_constraints(slot, ty, tag, variant, out)?;
+            }
+        }
         Ty::Record { .. } => {
             let fields =
                 crate::calls::record_fields(expected).ok_or("invalid inactive record layout")?;
@@ -1705,5 +1729,103 @@ mod physical_quantifier_tests {
         assert_eq!(offset("(+ v1 v2)", "(- 7 (+ v1 v2))"), "7");
         assert_eq!(offset("v1", "(- 3 v10)"), "(+ v1 (- 3 v10))");
         assert_eq!(offset("v1", "(- v2 v1)"), "(+ v1 (- v2 v1))");
+    }
+}
+
+#[cfg(test)]
+mod nested_sum_default_tests {
+    use super::*;
+
+    fn sum(name: &str, variants: &[(&str, Vec<Ty>)]) -> Ty {
+        Ty::Sum {
+            name: name.into(),
+            variants: variants
+                .iter()
+                .map(|(n, fs)| ((*n).into(), fs.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn ancestor_inactivity_zeros_every_descendant_tag_and_leaf() {
+        let leaf = sum(
+            "Leaf",
+            &[("First", vec![Ty::I8]), ("Second", vec![Ty::Bool])],
+        );
+        let middle = sum(
+            "Middle",
+            &[("Wrap", vec![leaf.clone()]), ("Fail", vec![Ty::U8])],
+        );
+        let symbolic_leaf = Term {
+            ty: leaf.clone(),
+            repr: Repr::Sum {
+                tag: Box::new(Term::a(Ty::U64, "leaf_tag")),
+                slots: vec![
+                    Term::a(Ty::I8, "leaf_first"),
+                    Term::a(Ty::Bool, "leaf_second"),
+                ],
+            },
+        };
+        let symbolic = Term {
+            ty: middle.clone(),
+            repr: Repr::Sum {
+                tag: Box::new(Term::a(Ty::U64, "middle_tag")),
+                slots: vec![symbolic_leaf, Term::a(Ty::U8, "middle_fail")],
+            },
+        };
+        let mut constraints = vec![];
+        inactive_default_constraints(&symbolic, &middle, "outer_tag", 1, &mut constraints).unwrap();
+        assert_eq!(
+            constraints,
+            [
+                "(or (= outer_tag 1) (= middle_tag 0))",
+                "(or (= outer_tag 1) (= leaf_tag 0))",
+                "(or (= outer_tag 1) (= leaf_first 0))",
+                "(or (= outer_tag 1) (= leaf_second false))",
+                "(or (= outer_tag 1) (= middle_fail 0))",
+            ]
+        );
+        let zero = default_term(&middle).unwrap();
+        let (tag, slots) = zero.sum().unwrap();
+        assert_eq!(tag.atom().unwrap(), "0");
+        let (leaf_tag, leaf_slots) = slots[0].sum().unwrap();
+        assert_eq!(leaf_tag.atom().unwrap(), "0");
+        assert_eq!(leaf_slots[0].atom().unwrap(), "0");
+        assert_eq!(leaf_slots[1].atom().unwrap(), "false");
+        assert_eq!(slots[1].atom().unwrap(), "0");
+        assert!(
+            scalar_eq(&zero, &zero).is_err(),
+            "nested sum equality remains unsupported"
+        );
+    }
+
+    #[test]
+    fn inactive_constraint_rejects_malformed_typed_symbolic_shape() {
+        let ty = sum("Inner", &[("A", vec![Ty::U8]), ("B", vec![])]);
+        for bad in [
+            Term {
+                ty: ty.clone(),
+                repr: Repr::Sum {
+                    tag: Box::new(Term::a(Ty::U8, "tag")),
+                    slots: vec![Term::a(Ty::U8, "slot")],
+                },
+            },
+            Term {
+                ty: ty.clone(),
+                repr: Repr::Sum {
+                    tag: Box::new(Term::a(Ty::U64, "tag")),
+                    slots: vec![],
+                },
+            },
+            Term {
+                ty: ty.clone(),
+                repr: Repr::Sum {
+                    tag: Box::new(Term::a(Ty::U64, "tag")),
+                    slots: vec![Term::a(Ty::I8, "slot")],
+                },
+            },
+        ] {
+            assert!(inactive_default_constraints(&bad, &ty, "outer_tag", 0, &mut vec![]).is_err());
+        }
     }
 }

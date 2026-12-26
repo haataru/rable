@@ -7,18 +7,56 @@ use std::collections::BTreeMap;
 /// Replay admits only complete typed canonical inactive payloads. Deep arrays
 /// and records are checked recursively; no hidden scalar slot or padding is
 /// used as the value of an inactive field.
-fn is_zero(v: &Value) -> bool {
-    match v {
-        Value::I8(0)
-        | Value::I16(0)
-        | Value::I32(0)
-        | Value::I64(0)
-        | Value::U8(0)
-        | Value::U16(0)
-        | Value::U32(0)
-        | Value::U64(0)
-        | Value::Bool(false) => true,
-        Value::Array(xs) | Value::Record { fields: xs, .. } => xs.iter().all(is_zero),
+fn is_zero(ty: &Ty, value: &Value) -> bool {
+    match (ty, value) {
+        (Ty::I8, Value::I8(0))
+        | (Ty::I16, Value::I16(0))
+        | (Ty::I32, Value::I32(0))
+        | (Ty::I64, Value::I64(0))
+        | (Ty::U8, Value::U8(0))
+        | (Ty::U16, Value::U16(0))
+        | (Ty::U32, Value::U32(0))
+        | (Ty::U64, Value::U64(0))
+        | (Ty::Bool, Value::Bool(false)) => true,
+        (Ty::Array(elem, n), Value::Array(values)) => {
+            crate::calls::record_field_array(ty)
+                && values.len() == *n
+                && values.iter().all(|v| is_zero(elem, v))
+        }
+        (
+            Ty::Record { name, .. },
+            Value::Record {
+                name: actual,
+                fields: values,
+            },
+        ) => {
+            name == actual
+                && crate::calls::record_fields(ty).is_some_and(|fields| {
+                    fields.len() == values.len()
+                        && fields.iter().zip(values).all(|((_, t), v)| is_zero(t, v))
+                })
+        }
+        (
+            Ty::Sum { name, .. },
+            Value::Sum {
+                name: actual,
+                variant,
+                fields: values,
+            },
+        ) => {
+            // decode has already checked every *inactive* field of this
+            // inner sum. Its semantic value retains only the selected
+            // fields. The all-zero representation must select tag zero, and
+            // those selected fields must themselves be exact typed zeros.
+            name == actual
+                && crate::calls::sum_variants(ty)
+                    .and_then(|v| v.first())
+                    .is_some_and(|(first, fields)| {
+                        variant == first
+                            && fields.len() == values.len()
+                            && fields.iter().zip(values).all(|(t, v)| is_zero(t, v))
+                    })
+        }
         _ => false,
     }
 }
@@ -44,10 +82,8 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                 .get(values.get(name)?.parse::<usize>().ok()?)?
                 .clone(),
         },
-        Ty::Sum {
-            name: nominal,
-            variants,
-        } => {
+        Ty::Sum { name: nominal, .. } => {
+            let variants = crate::calls::sum_variants(ty)?;
             let tag = values.get(name)?.parse::<usize>().ok()?;
             let (variant, _) = variants.get(tag)?;
             let mut active = vec![];
@@ -57,7 +93,7 @@ fn decode(ty: &Ty, name: &str, values: &BTreeMap<String, String>) -> Option<Valu
                     let value = decode(t, &label, values)?;
                     if index == tag {
                         active.push(value);
-                    } else if !is_zero(&value) {
+                    } else if !is_zero(t, &value) {
                         return None; // a noncanonical model is not a replay candidate
                     }
                 }
@@ -285,4 +321,137 @@ pub(super) fn confirms(p: &Program, f: &Function, model: &[(String, String)], wh
             || reason == "record array field index out of bounds";
     }
     false
+}
+
+#[cfg(test)]
+mod nested_sum_witness_tests {
+    use super::*;
+
+    fn inner() -> Ty {
+        Ty::Sum {
+            name: "Inner".into(),
+            variants: vec![
+                ("Zero".into(), vec![Ty::U16]),
+                ("Data".into(), vec![Ty::I8, Ty::Bool]),
+            ],
+        }
+    }
+
+    fn outer() -> Ty {
+        Ty::Sum {
+            name: "Outer".into(),
+            variants: vec![("Ok".into(), vec![inner()]), ("Err".into(), vec![Ty::U8])],
+        }
+    }
+
+    fn model(outer_tag: &str, inner_tag: &str) -> BTreeMap<String, String> {
+        [
+            ("r", outer_tag),
+            ("r.Ok.0", inner_tag),
+            ("r.Ok.0.Zero.0", "0"),
+            ("r.Ok.0.Data.0", "0"),
+            ("r.Ok.0.Data.1", "false"),
+            ("r.Err.0", "0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+    }
+
+    #[test]
+    fn inactive_nested_sum_requires_zero_tag_and_every_typed_word() {
+        let ty = outer();
+        let zero = model("1", "0");
+        assert_eq!(
+            decode(&ty, "r", &zero),
+            Some(Value::Sum {
+                name: "Outer".into(),
+                variant: "Err".into(),
+                fields: vec![Value::U8(0)],
+            })
+        );
+        // A valid but nonzero inner tag is not a zeroed inactive field.
+        // The first variant has a real active field, so it too must be zero.
+        for (field, wrong) in [
+            ("r.Ok.0", "1"),
+            ("r.Ok.0", "2"),
+            ("r.Ok.0", "-1"),
+            ("r.Ok.0.Zero.0", "1"),
+            ("r.Ok.0.Data.0", "-1"),
+            ("r.Ok.0.Data.1", "true"),
+        ] {
+            let mut bad = zero.clone();
+            bad.insert(field.into(), wrong.into());
+            assert!(decode(&ty, "r", &bad).is_none(), "{field}={wrong}");
+        }
+        let mut missing = zero;
+        missing.remove("r.Ok.0.Data.1");
+        assert!(decode(&ty, "r", &missing).is_none());
+    }
+
+    #[test]
+    fn active_nested_sum_checks_exact_payload_and_inner_inactive_fields() {
+        let ty = outer();
+        let mut good = model("0", "1");
+        good.insert("r.Ok.0.Data.0".into(), "-3".into());
+        good.insert("r.Ok.0.Data.1".into(), "true".into());
+        assert_eq!(
+            decode(&ty, "r", &good),
+            Some(Value::Sum {
+                name: "Outer".into(),
+                variant: "Ok".into(),
+                fields: vec![Value::Sum {
+                    name: "Inner".into(),
+                    variant: "Data".into(),
+                    fields: vec![Value::I8(-3), Value::Bool(true)],
+                }],
+            })
+        );
+        for (field, wrong) in [
+            ("r.Ok.0", "9"),
+            ("r.Ok.0.Zero.0", "1"),
+            ("r.Ok.0.Data.0", "128"),
+            ("r.Ok.0.Data.1", "2"),
+            ("r.Err.0", "1"),
+        ] {
+            let mut bad = good.clone();
+            bad.insert(field.into(), wrong.into());
+            assert!(decode(&ty, "r", &bad).is_none(), "{field}={wrong}");
+        }
+    }
+
+    #[test]
+    fn typed_zero_rejects_wrong_nominal_type_and_first_variant_shape() {
+        let ty = inner();
+        let zero = Value::Sum {
+            name: "Inner".into(),
+            variant: "Zero".into(),
+            fields: vec![Value::U16(0)],
+        };
+        assert!(is_zero(&ty, &zero));
+        for other in [
+            Value::Sum {
+                name: "Alien".into(),
+                variant: "Zero".into(),
+                fields: vec![Value::U16(0)],
+            },
+            Value::Sum {
+                name: "Inner".into(),
+                variant: "Zero".into(),
+                fields: vec![],
+            },
+            Value::Sum {
+                name: "Inner".into(),
+                variant: "Zero".into(),
+                fields: vec![Value::I16(0)],
+            },
+            Value::Sum {
+                name: "Inner".into(),
+                variant: "Data".into(),
+                fields: vec![Value::I8(0), Value::Bool(false)],
+            },
+        ] {
+            assert!(!is_zero(&ty, &other));
+        }
+    }
 }

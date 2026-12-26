@@ -168,7 +168,9 @@ impl Engine<'_, '_, '_, '_> {
                         let value = self
                             .fresh(ty, input.as_ref().map(|s| format!("{s}.{variant}.{field}")))?;
                         // Every inactive payload leaf has its exact canonical
-                        // value. This does not grant aggregate source equality.
+                        // value, including any direct child sum tag and all of
+                        // its slots under the outer guard. This does not grant
+                        // aggregate source equality.
                         inactive_default_constraints(
                             &value,
                             ty,
