@@ -46,7 +46,7 @@ pub use pure_line_io::{
 };
 pub use pure_line_output::{
     LineOutputError, LineOutputObservation, LineOutputProof, LineOutputReferenceError,
-    LineOutputValue, verify_pure_line_output,
+    LineOutputValue, LineOutputWriteObservation, verify_pure_line_output,
 };
 mod calls;
 mod engine;

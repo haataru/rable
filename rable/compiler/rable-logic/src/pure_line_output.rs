@@ -5,6 +5,9 @@ use crate::{Finding, Verdict, verify};
 use rable_mir::Ty;
 use rable_mir::pure_line_output::PureLineOutput;
 use rable_semantics::bounded_line_reference::{LineObservation, ReadOutcome, observe};
+use rable_semantics::bounded_report_write::{
+    ReportObservation, ReportTooLong, WriteReply, observe as observe_report_write,
+};
 use rable_semantics::{Outcome, Value, execute};
 
 #[derive(Debug)]
@@ -15,18 +18,17 @@ pub struct LineOutputProof {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineOutputValue {
-    lo: u64,
-    hi: u64,
+    bytes: [u8; 16],
     used: u8,
     status: u8,
 }
 
 impl LineOutputValue {
     pub fn lo(&self) -> u64 {
-        self.lo
+        u64::from_le_bytes(self.bytes[..8].try_into().expect("eight low bytes"))
     }
     pub fn hi(&self) -> u64 {
-        self.hi
+        u64::from_le_bytes(self.bytes[8..].try_into().expect("eight high bytes"))
     }
     pub fn used(&self) -> u8 {
         self.used
@@ -38,10 +40,7 @@ impl LineOutputValue {
     /// Canonical initialized words split into 16 little-endian octets.
     /// Only the checked extent is a proposed output prefix.
     pub fn bytes(&self) -> [u8; 16] {
-        let mut bytes = [0; 16];
-        bytes[..8].copy_from_slice(&self.lo.to_le_bytes());
-        bytes[8..].copy_from_slice(&self.hi.to_le_bytes());
-        bytes
+        self.bytes
     }
 }
 
@@ -57,6 +56,39 @@ impl<'a> LineOutputObservation<'a> {
     }
     pub fn output(&self) -> &LineOutputValue {
         &self.output
+    }
+
+    /// Observe only the active report returned by the exact checked ordinary
+    /// continuation. Padding is not offered for writing. The supplied replies
+    /// describe abstract completed operations, not a host stream.
+    pub fn observe_write<'o, 'r>(
+        &'o self,
+        replies: &'r [WriteReply],
+    ) -> Result<LineOutputWriteObservation<'o, 'r>, ReportTooLong> {
+        let write =
+            observe_report_write(&self.output.bytes[..usize::from(self.output.used)], replies)?;
+        Ok(LineOutputWriteObservation {
+            source_status: self.output.status,
+            write,
+        })
+    }
+}
+
+/// The ordinary returned status remains distinct from modeled write
+/// completion, failure or inconclusiveness. This is not a process exit code
+/// for the combined operation or an executable admission token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineOutputWriteObservation<'o, 'r> {
+    source_status: u8,
+    write: ReportObservation<'o, 'r>,
+}
+
+impl<'o, 'r> LineOutputWriteObservation<'o, 'r> {
+    pub fn source_status(&self) -> u8 {
+        self.source_status
+    }
+    pub fn write(&self) -> &ReportObservation<'o, 'r> {
+        &self.write
     }
 }
 
@@ -122,9 +154,11 @@ impl LineOutputProof {
         if *used > 16 {
             return Err(LineOutputReferenceError::InvalidExtent);
         }
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&lo.to_le_bytes());
+        bytes[8..].copy_from_slice(&hi.to_le_bytes());
         let output = LineOutputValue {
-            lo: *lo,
-            hi: *hi,
+            bytes,
             used: u8::try_from(*used).map_err(|_| LineOutputReferenceError::InvalidExtent)?,
             status: *status,
         };
