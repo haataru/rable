@@ -314,5 +314,8 @@ impl PreparedGraphFixture<'_, '_, '_> {
     }
 }
 
+#[path = "closed_resource_graph_check.rs"]
+mod check;
+
 #[path = "closed_resource_graph_fixture_cases.rs"]
 mod cases;
