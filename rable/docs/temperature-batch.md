@@ -183,3 +183,57 @@ bash tests/integration/check-temperature-tracker.sh target/debug/rable
 ```
 
 For several interleaved sensors sharing one calibration, use the [bounded sensor bank](temperature-bank.md).
+
+## Transactional multi-line batch tracking
+
+The pure [batch tracker](../library/temperature_batch_tracker.rb) combines
+the single-reading transition with the typed completed-line decoder. A
+four-cell array and active length form one numerical batch; `apply_batch`
+returns the next tracker, accepted count, and the earliest **new** alarm
+opening in that batch. The index is zero-based among the newly supplied
+readings (the second member of the triggering pair). An alarm whose first
+reading was in the previous batch therefore opens at index zero. Already
+active alarms do not repeat; even after an opening the remaining readings
+still update the final tracker. An empty accepted batch preserves state.
+When no new opening occurred, `opened=false`, `first=count` and
+`above=false`.
+
+The exact contracts distinguish final streaks after zero, one or several
+readings, prove the first opening and direction for each active position,
+and preserve the calibration. `apply_decoded` accepts a typed
+`Result<Batch,u8>` and returns
+`Result<BatchTransition,RejectedBatch>`. Its success contract retains the
+exact transition relation to the decoded numerical values; its error
+contract retains the original error code and unchanged tracker. In
+particular, parsing a line with a late invalid token cannot commit any
+of its earlier readings.
+
+`apply_completed` obtains that result from the actual completed-line
+decoder, with overlong input rejected even if the stored prefix is valid.
+The parser itself has scoped contracts; this does not add a universal
+mathematical theorem for every original byte string's numerical values.
+On rejection the next tracker is exactly the caller's original value,
+and callers can either keep that state or explicitly reset for a
+transport gap. Consecutive samples in this library are consecutive
+**accepted** measurements, not a proof of physical time continuity
+through missing or corrupted data.
+
+The [composed example](../library/temperature_batch_tracker_example.rb)
+checks boundary opening, empty batch, typed failure and overlong failure.
+The independent oracle walks chronological accepted histories rather
+than reimplementing the saturated tracker transition. It observes native
+fields for every short below/in-range/above batch, all initial phases,
+and actual supplied line cases including late errors. Earlier accepted
+line state is reused across each trace.
+
+From `rable/` on Linux x86-64:
+
+```sh
+target/debug/rable verify library/temperature_batch_tracker_example.rb
+target/debug/rable validate library/temperature_batch_tracker_example.rb
+bash tests/integration/check-temperature-batch-tracker.sh target/debug/rable
+```
+
+This is a reusable in-memory source interface. It does not change native
+framing, add a repeated host read loop, or make the existing independent
+batch applications a continuous monitoring service.
