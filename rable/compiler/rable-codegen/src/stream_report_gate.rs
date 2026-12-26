@@ -770,7 +770,8 @@ mod tests {
         let cases = base_corpus();
         assert_eq!(cases.len(), BASE_CASES);
         assert!(cases.iter().all(|s| s.reads.len() <= MAX_INPUT + 1
-            && s.writes == vec![WriteReply::Progress(1); MAX_WRITES]));
+            && s.writes.len() == MAX_WRITES
+            && s.writes.iter().all(|w| *w == WriteReply::Progress(1))));
         for (i, s) in cases.iter().enumerate() {
             assert!(!cases[..i].iter().any(|old| old.reads == s.reads));
         }
@@ -778,7 +779,7 @@ mod tests {
         assert!(cases.iter().any(|s| s.reads.is_empty()));
         assert!(cases.iter().any(|s| s.reads == [ReadOutcome::Error]));
         assert!(cases.iter().any(|s| s.reads == [ReadOutcome::Eof]));
-        assert!(BASE_CASES + 17 * 9 <= MAX_CASES);
+        assert!(cases.len() + 17 * 9 <= MAX_CASES);
     }
 
     #[test]
