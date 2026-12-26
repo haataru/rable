@@ -491,6 +491,24 @@ contracts and reference receivers are not supported.
 See the separate static trait interface profile below. See the [local example with contracts](../examples/records/methods.rb)
 and the [multi-module native example](../examples/modules/value_methods/main.rb).
 
+### Copy-value enum methods
+
+In ordinary source projects an inherent method can also take a local enum
+by value. For example, `impl<T> Option<T>` can define
+`#[total] pub fn value_or(self: Option<T>, fallback: T) -> T`. Call
+`item.value_or(17)` on an explicitly typed `item: Option<u64>`. The
+receiver's defining module owns the method even if the caller imports the
+type under another name. A concrete call uses the ordinary tagged-sum ABI;
+matching and inspecting variants in bodies and contracts obey the same
+payload guards as free functions.
+
+For this profile, enum impls are pure and unbounded and have no
+method-local binders. Generic receiver arguments must specialize to
+fixed-width integers or bools. This does not add methods to heap-backed
+or borrowed resources, nor widen the static trait-call profile. See
+[the outcome API](../library/outcome.rb) and its
+[copy-value client](../library/outcome_methods_example.rb).
+
 ### Explicit static trait interfaces
 
 ```rust

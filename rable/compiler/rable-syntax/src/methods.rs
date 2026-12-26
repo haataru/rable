@@ -1,4 +1,4 @@
-//! Elaboration of copy-value record methods into ordinary function calls.
+//! Elaboration of copy-value inherent methods into ordinary function calls.
 //!
 //! Only explicit local types participate in lookup. The generated ordinary
 //! calls still undergo the normal MIR type and contract checks.
@@ -84,7 +84,7 @@ fn scalar(ty: &Type) -> bool {
     )
 }
 
-type RecordShapes = BTreeMap<String, (usize, usize)>;
+type NominalShapes = BTreeMap<String, (usize, usize)>;
 
 fn scalar_or_binder(ty: &Type, binders: &[String]) -> bool {
     scalar(ty) || matches!(ty, Type::Named(name, args) if args.is_empty() && binders.contains(name))
@@ -98,9 +98,9 @@ fn scalar_arguments(args: &[Type], (types, consts): (usize, usize), binders: &[S
         && args[types..].iter().all(|t| matches!(t, Type::ConstArg(_)))
 }
 
-fn copy_value_type(ty: &Type, records: &RecordShapes, binders: &[String]) -> bool {
+fn copy_value_type(ty: &Type, shapes: &NominalShapes, binders: &[String]) -> bool {
     match ty {
-        Type::Named(name, args) if !binders.contains(name) => records
+        Type::Named(name, args) if !binders.contains(name) => shapes
             .get(name)
             .is_some_and(|shape| scalar_arguments(args, *shape, binders)),
         _ => scalar_or_binder(ty, binders),
@@ -217,7 +217,18 @@ fn elaborate_methods(
         // original concrete-record caller profile.
         .filter(|s| project || (s.generics.is_empty() && s.const_generics.is_empty()))
         .map(|s| (s.name.clone(), (s.generics.len(), s.const_generics.len())))
-        .collect::<RecordShapes>();
+        .collect::<NominalShapes>();
+    // Only ordinary source modules have canonical enum identities. Keep the
+    // narrower record-only trait profile independent from inherent dispatch.
+    let mut nominals = records.clone();
+    if project {
+        nominals.extend(
+            program
+                .enums
+                .iter()
+                .map(|e| (e.name.clone(), (e.generics.len(), 0))),
+        );
+    }
     let mut names = program
         .functions
         .iter()
@@ -237,17 +248,25 @@ fn elaborate_methods(
     } in methods
     {
         let span = function.span;
-        if records.get(&receiver) != Some(&shape)
+        if nominals.get(&receiver) != Some(&shape)
             || shape.0 > function.generics.len()
             || shape.1 != function.const_generics.len()
             || function.generics.len() + shape.1 > 4
         {
             return Err(error(
                 span,
-                "impl arity/kinds must match the locally declared record",
+                "impl arity/kinds must match the locally declared record or enum",
             ));
         }
         let method_types = function.generics.len() - shape.0;
+        if !records.contains_key(&receiver)
+            && (method_types != 0 || trait_catalog.has_bounds(&symbol))
+        {
+            return Err(error(
+                span,
+                "enum methods cannot declare bounds or method-local parameters",
+            ));
+        }
         if method_types != 0 && trait_catalog.has_bounds(&symbol) {
             return Err(error(
                 span,
@@ -272,10 +291,11 @@ fn elaborate_methods(
             return Err(error(span, "method must be effect-free and #[total]"));
         }
         let signature_value = |ty: &Type| match ty {
+            ty if ty == &receiver_ty => true,
             Type::Named(name, args) if args.is_empty() => {
                 function.generics.contains(name) || records.get(name) == Some(&(0, 0))
             }
-            _ => ty == &receiver_ty || scalar(ty),
+            _ => scalar(ty),
         };
         if function.params.iter().any(|p| !signature_value(&p.ty))
             || !(function.ret == Type::Unit || signature_value(&function.ret))
@@ -339,14 +359,18 @@ fn elaborate_methods(
             .get(&f.name)
             .ok_or_else(|| error(f.span, "missing method resolution origin"))?;
         pass.type_binders = &f.generics;
-        pass.enabled = (project || !f.is_generic())
-            && f.effects.is_empty()
-            && f.params
+        let copy_signature = |shapes: &NominalShapes| {
+            f.params
                 .iter()
-                .all(|p| copy_value_type(&p.ty, &records, pass.type_binders))
-            && (f.ret == Type::Unit || copy_value_type(&f.ret, &records, pass.type_binders));
-        pass.trait_enabled =
-            project && pass.enabled && (!f.is_generic() || trait_catalog.has_bounds(&f.name));
+                .all(|p| copy_value_type(&p.ty, shapes, &f.generics))
+                && (f.ret == Type::Unit || copy_value_type(&f.ret, shapes, &f.generics))
+        };
+        pass.enabled =
+            (project || !f.is_generic()) && f.effects.is_empty() && copy_signature(&nominals);
+        pass.trait_enabled = project
+            && f.effects.is_empty()
+            && copy_signature(&records)
+            && (!f.is_generic() || trait_catalog.has_bounds(&f.name));
         pass.function = &f.name;
         pass.scopes.clear();
         pass.scopes.push(
@@ -565,28 +589,28 @@ impl Elaborator<'_> {
                         "method receiver must be an explicitly typed local or parameter",
                     ));
                 };
-                let Some(Type::Named(record, type_args)) = self.binding(local) else {
+                let Some(Type::Named(nominal, type_args)) = self.binding(local) else {
                     return Err(error(
                         receiver.span,
-                        "method receiver must have an explicit record type",
+                        "method receiver must have an explicit record or enum type",
                     ));
                 };
-                if self.type_binders.contains(record) {
+                if self.type_binders.contains(nominal) {
                     return Err(error(
                         receiver.span,
-                        "method receiver must name a declared record, not a type parameter",
+                        "method receiver must name a declared record or enum, not a type parameter",
                     ));
                 }
-                let Some(entry) = self.catalog.get(&(record.clone(), name.clone())) else {
+                let Some(entry) = self.catalog.get(&(nominal.clone(), name.clone())) else {
                     return Err(error(
                         *name_span,
-                        format!("unknown method '{record}.{name}'"),
+                        format!("unknown method '{nominal}.{name}'"),
                     ));
                 };
                 if !entry.public && entry.owner.as_slice() != self.origin {
                     return Err(error(
                         *name_span,
-                        format!("method '{record}.{name}' is private"),
+                        format!("method '{nominal}.{name}' is private"),
                     ));
                 }
                 if !scalar_arguments(type_args, entry.shape, self.type_binders) {

@@ -866,3 +866,61 @@ fn each_method_local_specialization_retains_its_contract() {
         assert!(!denied.status.success() && !out.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn enum_methods_validate_option_result_across_variants() {
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/outcome_methods_example.rb");
+    let validation = rable().arg("validate").arg(file).output().unwrap();
+    let report = text(&validation);
+    assert!(validation.status.success(), "{report}");
+    assert!(
+        report.contains("0x000000000000012a") && report.contains("MIR and native exit agree: 42"),
+        "{report}"
+    );
+}
+
+#[test]
+fn enum_methods_reject_false_concrete_contract_without_emitting_elf() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = "enum Maybe<T>{None,Some(T)}
+        impl<T> Maybe<T>{#[total] fn has(self:Maybe<T>)->bool
+            ensures{result==is_variant(old(self),Maybe::<T>::Some)}
+            {return is_variant(self,Maybe::<T>::Some);}}
+        fn main()->bool{let yes:Maybe<bool>=Maybe::<bool>::Some(false);return yes.has();}";
+    let file = write(temp.path(), "main.rb", src);
+    let ok = verify(&file);
+    assert!(ok.status.success(), "{}", text(&ok));
+    for (invalid, reason) in [
+        (
+            src.replace("ensures{result==", "ensures{result!="),
+            "ensures[1]",
+        ),
+        // An unguarded projection is not legal for an arbitrary Maybe<bool>,
+        // even though this particular caller happens to pass Some(false).
+        (
+            src.replace(
+                "return is_variant(self,Maybe::<T>::Some);",
+                "return payload(self,Maybe::<T>::Some,0);",
+            ),
+            r#"{"name":"self","value":"None"}"#,
+        ),
+    ] {
+        fs::write(&file, invalid).unwrap();
+        let diag = text(&verify(&file));
+        assert!(
+            diag.contains("\"status\":\"refuted\",\"admitted\":false") && diag.contains(reason),
+            "{diag}"
+        );
+        let out = temp.path().join("denied");
+        let denied = rable()
+            .arg("build")
+            .arg(&file)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+}

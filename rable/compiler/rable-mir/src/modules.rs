@@ -467,16 +467,22 @@ fn resolve(
             for method in &local.declarations {
                 let span = shift(method.function.span, unit.offset)?;
                 // Lookup only the defining module's own declarations, never
-                // its imported alias namespace. The exact canonical record
+                // its imported alias namespace. The exact canonical nominal
                 // identity will become the method table key.
-                let Some(record) = catalog[&path]
+                let Some(receiver) = catalog[&path]
                     .get(&method.receiver)
-                    .filter(|s| s.kind == Kind::Struct)
+                    .filter(|s| matches!(s.kind, Kind::Struct | Kind::Enum))
                 else {
-                    return Err(error(span, "impl requires a locally declared record"));
+                    return Err(error(
+                        span,
+                        "impl requires a locally declared record or enum",
+                    ));
                 };
-                if method.public && !record.public {
-                    return Err(error(span, "public method requires a public record"));
+                if method.public && !receiver.public {
+                    return Err(error(
+                        span,
+                        "public method requires a public record or enum",
+                    ));
                 }
                 let local_symbol = method.local_symbol();
                 if let Some(collision) = local.identifiers.get(&local_symbol) {
@@ -492,7 +498,7 @@ fn resolve(
                     trait_bounds.insert(symbol.clone(), rewrite.trait_bounds(&method.bounds)?);
                 }
                 methods.push(ast::ResolvedMethod {
-                    receiver: record.name.clone(),
+                    receiver: receiver.name.clone(),
                     owner_shape: method.owner_shape,
                     function,
                     symbol,

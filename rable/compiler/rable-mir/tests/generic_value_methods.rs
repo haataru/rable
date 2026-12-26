@@ -65,6 +65,11 @@ fn one_instance_per_canonical_module_type_and_capacity_not_per_import_or_layout(
 fn method_is_an_ordinary_explicit_specialization_not_a_new_mir_operation() {
     let src = "struct Box<T>{value:T} impl<U> Box<U>{#[total] fn get(self:Box<U>)->U ensures{result==old(self).value}{return self.value;}} fn main()->u16{let b:Box<u16>=new Box<u16>{value:42};return b.get();}";
     let free = "struct Box<T>{value:T} #[total] fn __rable_value_method_3_Box_3_get<U>(self:Box<U>)->U ensures{result==old(self).value}{return self.value;} fn main()->u16{let b:Box<u16>=new Box<u16>{value:42};return __rable_value_method_3_Box_3_get::<u16>(b);}";
+    assert_same_mir(src, free);
+}
+
+/// Ignore diagnostic locations, which shift when spelling changes.
+fn assert_same_mir(src: &str, free: &str) {
     let mut method = compile(&[("", src, 0)]).unwrap();
     let mut ordinary = compile(&[("", free, 0)]).unwrap();
     for p in [&mut method, &mut ordinary] {
@@ -262,7 +267,7 @@ fn unused_generic_calls_still_resolve_lexically_and_reject_invalid_contracts() {
         ),
         (
             "fn f<T>(x:Box<T>)->T{let x=0;return x.get();}",
-            "explicit record type",
+            "explicit record or enum type",
         ),
         (
             "fn f<T>(x:Box<T>,n:&u8)->T{return x.get();}",
@@ -475,4 +480,73 @@ fn caller_cannot_select_private_method_or_shadow_nominal_identity() {
     let hidden = PAIR.replace("pub fn select", "fn select");
     let err = compile(&[parts[0], parts[1], ("b", &hidden, 2000)]).unwrap_err();
     assert!(err[0].message.contains("private"));
+}
+
+#[test]
+fn enum_method_is_an_ordinary_copy_sum_call_in_mir() {
+    // Includes both copying the receiver and returning it through the sum ABI.
+    let decl = "enum Flag<T>{On(T),Off}";
+    let main = "fn main()->bool{let v:Flag<bool>=Flag::<bool>::On(true);let w:Flag<bool>=CALL;return is_variant(w,Flag::<bool>::On);}";
+    let body = "{return self;}";
+    let a = format!(
+        "{decl} impl<T> Flag<T>{{#[total] fn copy(self:Flag<T>)->Flag<T>{body}}} {}",
+        main.replace("CALL", "v.copy()")
+    );
+    let b = format!(
+        "{decl} #[total] fn __rable_value_method_4_Flag_4_copy<T>(self:Flag<T>)->Flag<T>{body} {}",
+        main.replace("CALL", "__rable_value_method_4_Flag_4_copy::<bool>(v)")
+    );
+    assert_same_mir(&a, &b);
+}
+
+#[test]
+fn inherent_enum_methods_keep_module_identity_and_privacy() {
+    let source = "mod a; mod b; use crate::a::Flag as A; use crate::a::Flag as Again; use crate::b::Flag as B;
+        fn main()->u64{let a:A=A::On;let x:Again=Again::Off;let b:B=B::On;return a.n()+x.n()+b.n();}";
+    let a = "pub enum Flag{On,Off} impl Flag{#[total] pub fn n(self:Flag)->u64{return 10;}}";
+    let b = a.replace("10", "20");
+    let p = compile(&[("", source, 0), ("a", a, 400), ("b", &b, 800)]).unwrap();
+    let calls = calls(&p);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], calls[1]);
+    assert_ne!(calls[0], calls[2]);
+    for (root, child, expected) in [
+        (source.to_owned(), a.replace("pub fn", "fn"), "private"),
+        (
+            format!("{source} impl A{{#[total] fn bad(self:A){{}}}}"),
+            a.into(),
+            "locally declared",
+        ),
+    ] {
+        let diag = compile(&[("", &root, 0), ("a", &child, 400), ("b", &b, 800)]).unwrap_err();
+        assert!(
+            diag.iter().any(|e| e.message.contains(expected)),
+            "{diag:?}"
+        );
+    }
+}
+
+#[test]
+fn enum_method_rejects_malformed_unused_templates_and_out_of_profile_dispatch() {
+    let decl = "enum Flag<T>{On(T),Off}";
+    for (extra, expected) in [
+        ("impl<U> Flag<U>{#[total] fn read(self:Flag<bool>)->bool{return true;}}", "exact impl receiver"),
+        ("impl<T,U> Flag<T,U>{#[total] fn read(self:Flag<T,U>)->bool{return true;}}", "arity/kinds"),
+        ("impl<T> Flag<T>{#[total] fn f(self:Flag<T>)->T{return missing();}}", "missing"),
+        ("impl<T> Flag<T>{#[total] fn f<U>(self:Flag<T>,y:U)->U{return y;}}", "enum methods cannot"),
+        ("trait Value{fn value(self:Self)->bool;} impl<T:Value> Flag<T>{#[total] fn f(self:Flag<T>)->bool{return true;}}", "enum methods cannot"),
+        ("impl<T> Flag<T>{#[total] fn is_on(self:Flag<T>)->bool{return true;}}
+         struct Record{n:u64} fn test(v:Flag<Record>)->bool{return v.is_on();}", "copy-value function"),
+        ("trait Value{fn value(self:Self)->bool;} impl Value for u8{#[total] fn value(self:u8)->bool{return true;}}
+         fn test(v:Flag<u8>)->bool{return <u8 as Value>::value(0);}", "qualified trait calls require"),
+    ] {
+        rejects(&format!("{decl} {extra}"),expected);
+    }
+    // Project module resolution is the only entry point admitting enum methods.
+    assert!(
+        rable_syntax::parse(
+            "enum Flag{On,Off} impl Flag{#[total] fn f(self:Flag)->bool{return true;}}"
+        )
+        .is_err()
+    );
 }

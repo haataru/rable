@@ -131,7 +131,7 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                 return Err(p.err("impl supports at most four generic parameters"));
             }
             if types.iter().chain(&constants).any(|n| n == &receiver) {
-                return Err(p.err("impl binder must not shadow its receiver record"));
+                return Err(p.err("impl binder must not shadow its receiver type"));
             }
             let target_args = p.type_arguments()?;
             if target_args != methods::binder_arguments(&types, &constants) {
