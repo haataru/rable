@@ -58,7 +58,8 @@ pub use pure_line_output::{
 };
 pub use pure_stream_reference::{CopyStreamState, StreamScalar, StreamTransitionReferenceError};
 pub use pure_stream_transition::{
-    StreamTransitionError, VerifiedStreamTransition, verify_pure_stream_transition,
+    PrivateStreamAbi, StreamTransitionError, VerifiedStreamTransition,
+    verify_pure_stream_transition,
 };
 mod calls;
 mod engine;
