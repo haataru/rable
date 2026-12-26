@@ -20,6 +20,8 @@ pub use byte_buffer::{
 };
 mod finite_byte_image;
 pub use finite_byte_image::{FiniteByteImageError, check_finite_byte_image};
+mod finite_byte_stdio;
+pub use finite_byte_stdio::{FiniteByteStdioError, check_finite_byte_stdio};
 mod finite_byte_relation;
 pub use finite_byte_relation::{
     FiniteByteRelationError, FiniteByteRelationReport, check_finite_byte_relation,

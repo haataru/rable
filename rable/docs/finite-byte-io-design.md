@@ -24,6 +24,11 @@ added, and the program is still implemented by the ordinary verified
 helper. A false arithmetic implementation is refuted and cannot emit an
 object.
 
+The [finite-byte stdio diagnostic](finite-byte-stdio.md) separately checks
+complete modeled read, attempted write and return observations against
+the full proved ordinary helper image. It compares two admitted graphs;
+it is not a native runtime call or a new effect admission rule.
+
 ## Proposed native runtime-call gate (not implemented)
 
 Ordinary verified programs and the closed, acyclic effect CFG are currently

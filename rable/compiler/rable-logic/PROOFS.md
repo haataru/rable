@@ -786,3 +786,22 @@ units per input; existing solver and verifier limits remain unchanged.
 
 This is a diagnostic about pure ordinary MIR, not a certificate consumable by
 the backend, proof of an effect, or permission to compile a dynamic I/O call.
+
+### Diagnostic comparison with bounded byte I/O
+
+`check_finite_byte_stdio(&pure, helper, &effect)` reuses separately
+verified ordinary and closed byte-buffer tokens. It computes the exact
+proved pure image internally, rejects owner/file/other operations, checks
+structural read-before-write ordering, and independently explores the
+exact effect CFG. For each of 256 inputs, success and failure must both
+attempt the exact image byte and return 0 and 3, respectively. EOF and
+read error must not write and must return 1 and 2. Equality of all 514
+correlated normal observations and their path count is required, not just
+matching marginal projections.
+
+An inconclusive ordinary proof or incomplete reference exploration grants
+no diagnostic success. The reference fuel limit is 65,536 node visits;
+the ordinary image and existing effect proof budgets are unchanged.
+This compares two separately admitted models. It is not a native call,
+a compiler/source/runtime admission rule, or a machine-code theorem.
+See [finite-byte stdio](../../docs/finite-byte-stdio.md).
