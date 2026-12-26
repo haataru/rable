@@ -544,3 +544,25 @@ remainder −2: 396 − 2/5 = 395.6 tenths. This is unit arithmetic, not sensor
 calibration or a check for physically plausible readings.
 
 [Example](temperature_scale_example.rb) · [Native checks](../tests/integration/check-temperature-scale.sh)
+
+## ASCII case normalization with scalar stdio
+
+The [ordinary ASCII module](ascii_case.rb) uppercases exactly bytes
+97–122 and preserves all other byte values. The
+[typed stdio client](uppercase_stdio_example.rb) imports that very
+function using ordinary local module syntax and calls it on the
+observed input byte. It does not duplicate the transformation.
+
+From `rable/` on Linux x86-64:
+
+```sh
+target/debug/rable verify-byte-stdio library/uppercase_stdio_example.rb --json
+target/debug/rable build-byte-stdio library/uppercase_stdio_example.rb -o /tmp/rable-uppercase
+printf z | /tmp/rable-uppercase
+```
+
+The dedicated build validates all 514 distinct modeled read/write/return
+observations (516 schedules) against the actual decoded helper call and
+controlled native cases before publication. This remains a one-byte
+profile, not general stream processing or Unicode conversion. See
+[typed pure byte stdio](../docs/typed-pure-byte-stdio.md).

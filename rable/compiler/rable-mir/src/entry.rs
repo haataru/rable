@@ -26,6 +26,15 @@ pub fn freestanding_scalar_entry<'a>(
     name: &str,
 ) -> Result<&'a Function, String> {
     let entry = select_entry(program, name)?;
+    validate_scalar_entry(entry)
+}
+
+// The source-name gate above remains public. Compiler-resolved call plans
+// already hold an exact function index and reuse only these ABI checks.
+pub(crate) fn validate_scalar_entry(entry: &Function) -> Result<&Function, String> {
+    if !entry.total || !entry.verified {
+        return Err("freestanding entry requires explicit #[total] and #[verified]".into());
+    }
     if entry.params.len() > 8 {
         return Err("scalar freestanding entry accepts at most 8 parameters".into());
     }

@@ -267,18 +267,106 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
             }
         })
         .collect::<Vec<_>>();
-    resolve(&units, Some(&pending)).map_err(|d| vec![d])
+    resolve(&units, Some(&pending), false).map_err(|d| vec![d])
 }
 
+pub(crate) fn reserved_pure_byte_name(name: &str) -> bool {
+    ["io_", "vec_", "string_", "file_", "proof_", "__rable_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Resolve only the declared sources of the staged scalar byte-I/O profile.
+/// The shared catalog, visibility and canonical rewriting are unchanged.
+/// Only root main's body may retain the two existing byte-I/O intrinsic
+/// calls; no ordinary resolver or other function receives that privilege.
+pub(crate) fn resolve_pure_byte_io_modules(
+    units: Vec<RawModuleUnit>,
+) -> Result<ast::Program, Vec<Diagnostic>> {
+    if units.len() > MAX_FILES {
+        return Err(vec![error(Span::default(), "module count limit exceeded")]);
+    }
+    let mut plain = Vec::new();
+    for unit in units {
+        let span = origin(unit.offset);
+        let parts = unit.file.into_parts();
+        if parts.method_calls
+            || !parts.methods.is_empty()
+            || parts.traits.pending_span().is_some()
+            || !parts.structs.is_empty()
+            || !parts.enums.is_empty()
+            || !parts.constants.is_empty()
+        {
+            return Err(vec![error(
+                span,
+                "pure byte I/O modules currently support only ordinary nongeneric function declarations",
+            )]);
+        }
+        for f in &parts.functions {
+            let at = shift(f.span, unit.offset).map_err(|d| vec![d])?;
+            if f.is_generic() || reserved_pure_byte_name(&f.name) {
+                return Err(vec![error(
+                    at,
+                    "generic or reserved function name in pure byte I/O modules",
+                )]);
+            }
+            if unit.path.is_empty() && f.name == "main" {
+                if f.effects != [ast::Effect::Io] {
+                    return Err(vec![error(
+                        at,
+                        "pure byte I/O requires an Io-only root main",
+                    )]);
+                }
+            } else if !f.effects.is_empty() || !f.total || !f.verified {
+                return Err(vec![error(
+                    at,
+                    "every non-main function in pure byte I/O modules must be explicitly verified, total and pure",
+                )]);
+            }
+        }
+        for import in &parts.imports {
+            let alias = import.alias.as_ref().or_else(|| import.path.last());
+            if alias.is_some_and(|alias| reserved_pure_byte_name(alias)) {
+                return Err(vec![error(
+                    shift(import.span, unit.offset).map_err(|d| vec![d])?,
+                    "reserved import alias in pure byte I/O modules",
+                )]);
+            }
+        }
+        for module in &parts.modules {
+            if reserved_pure_byte_name(&module.name) {
+                return Err(vec![error(
+                    shift(module.span, unit.offset).map_err(|d| vec![d])?,
+                    "reserved module name in pure byte I/O modules",
+                )]);
+            }
+        }
+        plain.push(ModuleUnit {
+            path: unit.path,
+            offset: unit.offset,
+            file: ast::ModuleFile {
+                program: ast::Program {
+                    functions: parts.functions,
+                    ..ast::Program::default()
+                },
+                modules: parts.modules,
+                imports: parts.imports,
+                public: parts.public,
+            },
+        });
+    }
+    resolve(&plain, None, true).map_err(|d| vec![d])
+}
 /// Resolve a complete explicit module tree into the existing flat-source
 /// representation. Only declarations and their typed references are renamed;
 /// locals, binders, field and variant names have their original semantics.
 pub fn resolve_modules(units: &[ModuleUnit]) -> Result<ast::Program, Vec<Diagnostic>> {
-    resolve(units, None).map_err(|d| vec![d])
+    resolve(units, None, false).map_err(|d| vec![d])
 }
 fn resolve(
     units: &[ModuleUnit],
     pending: Option<&BTreeMap<Vec<String>, PendingMethods>>,
+    pure_byte_io: bool,
 ) -> R<ast::Program> {
     if units.len() > MAX_FILES {
         return Err(error(Span::default(), "module count limit exceeded"));
@@ -354,12 +442,17 @@ fn resolve(
             values: vec![],
             budget: &mut budget,
             preserve_methods: methods_enabled,
+            allow_byte_stdio: false,
         };
         for c in &unit.file.program.constants {
             out.constants.push(rewrite.constant(c)?);
         }
         for f in &unit.file.program.functions {
-            let function = rewrite.function(f)?;
+            let function = if pure_byte_io && path.is_empty() && f.name == "main" {
+                rewrite.function_named_with_stdio(f, None, true)?
+            } else {
+                rewrite.function(f)?
+            };
             if let Some(bounds) = pending
                 .and_then(|table| table.get(&path))
                 .and_then(|local| local.traits.function_bounds.get(&f.name))
@@ -529,6 +622,7 @@ struct Rewrite<'a> {
     values: Vec<BTreeSet<String>>,
     budget: &'a mut usize,
     preserve_methods: bool,
+    allow_byte_stdio: bool,
 }
 impl Rewrite<'_> {
     fn trait_bounds(&mut self, bounds: &[ast::TypeBound]) -> R<BTreeMap<String, String>> {
@@ -737,6 +831,14 @@ impl Rewrite<'_> {
         self.function_named(f, None)
     }
     fn function_named(&mut self, f: &ast::Function, method_name: Option<&str>) -> R<ast::Function> {
+        self.function_named_with_stdio(f, method_name, false)
+    }
+    fn function_named_with_stdio(
+        &mut self,
+        f: &ast::Function,
+        method_name: Option<&str>,
+        allow_stdio: bool,
+    ) -> R<ast::Function> {
         let span = self.span(f.span)?;
         self.visit(0, span)?;
         let generics = self.generic_names(&f.generics, span)?;
@@ -766,7 +868,12 @@ impl Rewrite<'_> {
             requires: self.exprs(&f.requires, 1)?,
             ensures: self.exprs(&f.ensures, 1)?,
             decreases: f.decreases.as_ref().map(|e| self.expr(e, 1)).transpose()?,
-            body: self.scoped_stmts(&f.body, 1)?,
+            body: {
+                self.allow_byte_stdio = allow_stdio;
+                let body = self.scoped_stmts(&f.body, 1);
+                self.allow_byte_stdio = false;
+                body?
+            },
             span,
         };
         self.values.clear();
@@ -849,7 +956,17 @@ impl Rewrite<'_> {
             E::Array(xs) => E::Array(self.exprs(xs, d)?),
             E::Call(name, args) => {
                 self.reject_const_callee(name, span)?;
-                let name = if let Some((head, variant)) = name.split_once("::") {
+                let name = if self.allow_byte_stdio
+                    && matches!(name.as_str(), "io_read_byte" | "io_write_byte")
+                {
+                    if self.scope.contains_key(name) {
+                        return Err(error(
+                            span,
+                            "byte I/O intrinsic conflicts with a source declaration or alias",
+                        ));
+                    }
+                    name.clone()
+                } else if let Some((head, variant)) = name.split_once("::") {
                     format!(
                         "{}::{}",
                         self.nominal(head, Kind::Enum, span)?,

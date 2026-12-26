@@ -30,11 +30,13 @@ the full proved ordinary helper image. It compares two admitted graphs;
 it is not a native runtime call or a new effect admission rule.
 
 The [typed pure byte stdio proof profile](typed-pure-byte-stdio.md)
-now lowers an actual ordinary helper call in a standalone scalar I/O
-source to a distinct bound typed call plan. It proves all modeled normal
+now lowers an actual ordinary helper call in a scalar I/O
+source (including explicit local module imports) to a distinct bound typed
+call plan. It proves all modeled normal
 observations and checks the independent reference. The separate
 `build-byte-stdio` command now checks and publishes a single ELF with an
-actual runtime call to that pure helper on byte input. No general
+actual runtime call to that pure helper on byte input. The [library client](../library/uppercase_stdio_example.rb)
+directly imports the existing ASCII transform without repeating its body. No general
 ordinary/effect MIR call gate is implied.
 
 ## Earlier staged native runtime-call design

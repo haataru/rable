@@ -1,13 +1,17 @@
 # Typed pure byte calls in scalar stdio
 
-The [standalone example](../examples/pure-byte-stdio/main.rb) makes an
-actual typed source call to an ordinary verified helper on the byte
-obtained from stdin. Unlike the independently written
+The [library client](../library/uppercase_stdio_example.rb) makes an
+actual typed source call to the existing ordinary verified
+[ASCII case helper](../library/ascii_case.rb) on the byte obtained
+from stdin. It imports the helper by ordinary module syntax:
+`mod ascii_case; use crate::ascii_case::uppercase_ascii as normalize;`
+and calls `normalize(byte)`. Unlike the independently written
 [observation fixture](../examples/ascii-byte-observation/main.rb), the
-source main does not reproduce the byte transformation.
+source main does not reproduce the byte transformation. The original
+[two-function example](../examples/pure-byte-stdio/main.rb) also works.
 
 ```sh
-target/debug/rable verify-byte-stdio examples/pure-byte-stdio/main.rb --json
+target/debug/rable verify-byte-stdio library/uppercase_stdio_example.rb --json
 ```
 
 This command checks the source-level composition, not an executable.
@@ -17,25 +21,40 @@ Those fields describe the proof-only invocation; they do not pass the
 separate native gate. The existing verify, build, run, validate and
 object-emission routes do not admit the combined IR. On Linux x86-64,
 the explicit build command below checks one compiler-produced ELF
-before publishing it. Module imports remain separate work.
+before publishing it.
 
 ## Checked source and typed plan
 
-Exactly two standalone functions are required: an ordinary,
-nongeneric, explicitly verified total pure `u8 -> u8` helper, and a
-parameterless verified `main() -> u8 effects [Io]`. The helper's
-parameter is immutable, and its preconditions must be missing or
-literal true. The main has exactly one direct call binding
-`let mapped:u8 = helper(byte);` with no mutability or nonlocal
-argument. The effect plan must have one read, one typed pure call and
-one write site; its argument is the actual read local, and the write
-uses the actual call destination. Only bounded acyclic scalar stdio
-operations are supported. Owners, other operations/effects, extra
-declarations, loops, generic calls and ordinary module imports are
-outside this profile.
+A parameterless verified root `main() -> u8 effects [Io]` must call
+one ordinary, nongeneric, explicitly verified total pure
+`u8 -> u8` helper. Its parameter is immutable and its preconditions
+must be missing or literal true. Further ordinary verified total
+nongeneric functions, including private dependencies of an imported
+helper, may be declared in the local module tree, and the complete
+ordinary graph must pass verification. The main has exactly one direct
+call binding `let mapped:u8 = helper(byte);` with no mutability or
+nonlocal argument. The effect plan must have one read, one typed pure
+call and one write site; its argument is the actual read local, and
+the write uses the actual call destination. Only bounded acyclic
+scalar stdio operations are supported. Owners, other effects,
+generic/nominal/constant/method declarations, and loops remain outside
+this staged profile.
 
-The source is read once as a bounded standalone file (no module
-discovery). Lowering uses two private projections of the same AST:
+The existing bounded canonical project loader reads the root and its
+explicitly declared regular local module files once, rejecting source
+paths escaping the project root and duplicate or undeclared modules.
+The dedicated resolution mode shares the ordinary module catalog,
+visibility and alias checks and canonical rewriting. Only root
+main's body may resolve the two existing exact byte-I/O intrinsic
+names; ordinary functions and contracts retain ordinary resolution.
+Reserved source-name or alias conflicts reject before canonical
+rewriting. The selected call's canonical identity is bound to the
+actual ordinary graph's function index; the private scalar ABI checks
+are rechecked on that index, not bypassed by accepting a mangled name
+as a public entry. The existing public ordinary resolver and
+freestanding source-name gate are unchanged.
+
+Lowering uses two private projections of the same resolved AST:
 replace only the selected call by its original direct argument, or
 by a u8 literal probe. Existing scalar source lowering checks both
 projections and their exact return contract. The lowering requires
@@ -85,7 +104,7 @@ below consumes it; the token alone does not grant executable admission.
 ## Dedicated native build (Linux x86-64)
 
 ```sh
-target/debug/rable build-byte-stdio examples/pure-byte-stdio/main.rb -o /tmp/rable-byte
+target/debug/rable build-byte-stdio library/uppercase_stdio_example.rb -o /tmp/rable-byte
 printf a | /tmp/rable-byte
 printf z | /tmp/rable-byte
 ```
@@ -143,5 +162,6 @@ artifact and never runs a user-supplied executable.
 
 ```sh
 cargo test --locked -p rable-logic -p rable-cli --test pure_byte_io
+cargo test --locked -p rable-logic --test modular_pure_byte_io
 cargo test --locked -p rable-codegen pure_byte_io::tests
 ```

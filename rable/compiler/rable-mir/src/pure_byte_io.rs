@@ -1,6 +1,9 @@
 //! Distinct proof-only IR for one ordinary pure byte call within a closed
 //! scalar stdio CFG. No existing byte-buffer operation acquires call semantics.
-use crate::{BlockId, LocalId, Program, Ty, byte_buffer, freestanding_scalar_entry, lower};
+use crate::{
+    BlockId, Function, LocalId, Program, RawModuleUnit, Ty, byte_buffer, freestanding_scalar_entry,
+    lower,
+};
 use byte_buffer::{BufferFunction, Exit, LocalType, Op as BufferOp, Operand};
 use rable_syntax::{self as ast, Diagnostic, ExprKind, Span, Stmt, StmtKind, Type};
 
@@ -62,6 +65,17 @@ impl PureByteIo {
     }
     pub fn helper_name(&self) -> &str {
         &self.ordinary.functions[self.helper].name
+    }
+    /// Recheck the ABI of the selected function at the plan's immutable
+    /// compiler-resolved index. This is not a public source-name selector.
+    pub fn checked_helper(&self) -> Result<&Function, String> {
+        let selected = self
+            .ordinary
+            .functions
+            .get(self.helper)
+            .ok_or("missing bound byte helper")?;
+        check_byte_entry(selected)?;
+        Ok(selected)
     }
     pub fn locals(&self) -> &[LocalType] {
         &self.locals
@@ -320,28 +334,132 @@ pub fn lower_source(program: &ast::Program) -> Result<PureByteIo, Vec<Diagnostic
         ));
     }
 
-    let ordinary = lower(&ast::Program {
+    let ordinary = ast::Program {
         functions: vec![helper.clone()],
         ..ast::Program::default()
+    };
+    lower_bound(main, &ordinary, &helper.name, false)
+}
+
+// Discover the single ordinary call *after* canonical module rewriting.
+// Only its resolved callee may replace a direct immutable byte binding in
+// the two already checked projections. Intrinsic bindings are not candidates.
+fn select_call<'a>(
+    body: &'a [Stmt],
+    selected: &mut Option<(&'a str, Span)>,
+) -> Result<(), Vec<Diagnostic>> {
+    for stmt in body {
+        match &stmt.kind {
+            StmtKind::Let { value, .. } => {
+                if let ExprKind::Call(name, _) = &value.kind
+                    && !matches!(name.as_str(), "io_read_byte" | "io_write_byte")
+                    && selected.replace((name, value.span)).is_some()
+                {
+                    return Err(error(
+                        value.span,
+                        "pure byte I/O requires exactly one ordinary call binding",
+                    ));
+                }
+            }
+            StmtKind::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                select_call(then_body, selected)?;
+                select_call(else_body, selected)?;
+            }
+            StmtKind::Block(body) => select_call(body, selected)?,
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a bounded explicit local module tree, partition just the effect
+/// root main, and lower the complete canonical ordinary function graph.
+/// Native selection follows the bound call's function index, never an
+/// imported alias supplied as an external entry name.
+pub fn lower_project(units: Vec<RawModuleUnit>) -> Result<PureByteIo, Vec<Diagnostic>> {
+    let resolved = crate::modules::resolve_pure_byte_io_modules(units)?;
+    let main = resolved
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .ok_or_else(|| error(Span::default(), "pure byte I/O requires root main"))?;
+    if main.effects != [ast::Effect::Io] || main.ret != Type::U8 || main.is_generic() {
+        return Err(error(
+            main.span,
+            "pure byte I/O requires an Io-only scalar root main",
+        ));
+    }
+    let mut selected = None;
+    select_call(&main.body, &mut selected)?;
+    let (helper, span) = selected.ok_or_else(|| {
+        error(
+            main.span,
+            "pure byte I/O requires exactly one resolved ordinary call binding",
+        )
     })?;
-    let selected = freestanding_scalar_entry(&ordinary, &helper.name)
-        .map_err(|why| error(helper.span, why))?;
+    let ordinary = ast::Program {
+        functions: resolved
+            .functions
+            .iter()
+            .filter(|f| f.name != "main")
+            .cloned()
+            .collect(),
+        ..ast::Program::default()
+    };
+    if !ordinary.functions.iter().any(|f| f.name == helper) {
+        return Err(error(
+            span,
+            "pure byte I/O call must resolve to an ordinary function",
+        ));
+    }
+    lower_bound(main, &ordinary, helper, true)
+}
+
+fn check_byte_entry(selected: &Function) -> Result<(), String> {
+    crate::entry::validate_scalar_entry(selected)?;
     if selected.params.len() != 1
         || selected.ret != Ty::U8
         || selected.locals[selected.params[0]].ty != Ty::U8
     {
-        return Err(error(
-            helper.span,
-            "pure byte helper must have exact u8 -> u8 signature",
-        ));
+        return Err("pure byte helper must have exact u8 -> u8 signature".into());
     }
-    let index = ordinary
+    Ok(())
+}
+
+fn lower_bound(
+    main: &ast::Function,
+    pure_source: &ast::Program,
+    helper: &str,
+    canonical: bool,
+) -> Result<PureByteIo, Vec<Diagnostic>> {
+    let span = pure_source
         .functions
         .iter()
-        .position(|f| f.name == helper.name)
-        .ok_or_else(|| error(helper.span, "missing lowered pure helper"))?;
-    let (f, allowed_returns) = projection(main, &helper.name, false)?;
-    let (probe, probe_returns) = projection(main, &helper.name, true)?;
+        .find(|f| f.name == helper)
+        .map_or(main.span, |f| f.span);
+    let ordinary = lower(pure_source)?;
+    let mut matches = ordinary
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.name == helper);
+    let (index, selected) = matches
+        .next()
+        .ok_or_else(|| error(span, "missing lowered pure helper"))?;
+    if matches.next().is_some() {
+        return Err(error(span, "ambiguous lowered pure helper"));
+    }
+    if !canonical {
+        // Preserve the existing standalone source identifier policy.
+        freestanding_scalar_entry(&ordinary, helper).map_err(|why| error(span, why))?;
+    }
+    check_byte_entry(selected).map_err(|why| error(span, why))?;
+    let (f, allowed_returns) = projection(main, helper, false)?;
+    let (probe, probe_returns) = projection(main, helper, true)?;
     if allowed_returns != probe_returns
         || f.locals.len() > MAX_LOCALS
         || f.blocks.len() > MAX_BLOCKS

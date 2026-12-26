@@ -303,12 +303,12 @@ fn helper_object(proof: &VerifiedPureByteIo) -> Result<Vec<u8>, String> {
     if graph != proof.plan().ordinary() {
         return Err("pure byte helper proof is not bound to the exact source graph".into());
     }
-    let selected = rable_mir::freestanding_scalar_entry(graph, proof.helper_name())?;
-    if graph.functions.get(proof.plan().helper_index()) != Some(selected)
-        || selected.params.len() != 1
-        || selected.ret != Ty::U8
-        || selected.locals[selected.params[0]].ty != Ty::U8
-    {
+    let bound = proof.plan().checked_helper()?;
+    let selected = graph
+        .functions
+        .get(proof.plan().helper_index())
+        .ok_or("missing bound pure byte helper in ordinary proof")?;
+    if selected != bound || selected.name != proof.helper_name() {
         return Err("pure byte helper identity or ABI mismatch".into());
     }
     let bytes = object_for_graph(
