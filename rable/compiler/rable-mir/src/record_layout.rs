@@ -11,6 +11,8 @@ pub const MAX_RECORD_ARRAY_ELEMENTS: usize = MAX_RECORD_WORDS;
 /// Even a zero-length array has an exact element type. Bound expanded
 /// metadata independently from actual stored words.
 pub const MAX_RECORD_LAYOUT_NODES: usize = 16_384;
+/// Number of direct sum nodes along a nested payload path, including the root.
+pub const MAX_SUM_DEPTH: usize = 8;
 pub const MAX_SUM_VARIANTS: usize = 16;
 pub const MAX_SUM_PAYLOAD_FIELDS: usize = 15;
 pub const MAX_SUM_WORDS: usize = 32;
@@ -98,7 +100,7 @@ impl Ty {
 
     /// Exact layout of a closed nominal sum. Includes inactive slots, even
     /// when a variant is never constructed. Aggregate fields are owned
-    /// scalar arrays, records or arrays of records, never nested sums.
+    /// scalar arrays, records, arrays of records, or direct bounded nested sums.
     /// Empty arrays have zero words but still require a valid element type.
     pub fn sum_layout(&self) -> Option<SumLayout> {
         self.sum_layout_stats().map(|(layout, _)| layout)
@@ -106,7 +108,7 @@ impl Ty {
 
     pub(crate) fn sum_layout_stats(&self) -> Option<(SumLayout, usize)> {
         let mut checker = Checker::new();
-        let layout = checker.sum(self)?;
+        let layout = checker.sum(self, 1)?;
         Some((layout, MAX_RECORD_LAYOUT_NODES - checker.remaining))
     }
 
@@ -160,7 +162,7 @@ impl<'a> Checker<'a> {
         self.remaining = self.remaining.checked_sub(1)?;
         Some(())
     }
-    fn owned_payload(&mut self, t: &'a Ty) -> Option<usize> {
+    fn owned_payload(&mut self, t: &'a Ty, sum_level: usize) -> Option<usize> {
         if t.is_integer() || *t == Ty::Bool {
             self.visit()?;
             Some(1)
@@ -172,13 +174,18 @@ impl<'a> Checker<'a> {
             } else {
                 Some(self.record_array(t, 1)?.words)
             }
+        } else if matches!(t, Ty::Sum { .. }) {
+            Some(self.sum(t, sum_level.checked_add(1)?)?.words)
         } else {
             Some(self.record(t, 1)?.words)
         }
     }
 
-    fn sum(&mut self, t: &'a Ty) -> Option<SumLayout> {
+    fn sum(&mut self, t: &'a Ty, level: usize) -> Option<SumLayout> {
         self.visit()?;
+        if level > MAX_SUM_DEPTH {
+            return None;
+        }
         let Ty::Sum { name, variants } = t else {
             return None;
         };
@@ -203,7 +210,7 @@ impl<'a> Checker<'a> {
             }
             let mut field_layout = Vec::with_capacity(fields.len());
             for field in fields {
-                let width = self.owned_payload(field)?;
+                let width = self.owned_payload(field, level)?;
                 scalar_only &= field.is_integer() || *field == Ty::Bool;
                 let next = words.checked_add(width)?;
                 if next > MAX_SUM_WORDS {
@@ -223,6 +230,15 @@ impl<'a> Checker<'a> {
             return None; // all-unit uses Ty::Enum
         }
         self.active.remove(name.as_str());
+        // Compare only fully validated finite nominal trees. A repeated name
+        // must denote the same declaration, including inactive nested fields.
+        if let Some(previous) = self.known.get(name.as_str()) {
+            if *previous != t {
+                return None;
+            }
+        } else {
+            self.known.insert(name.as_str(), t);
+        }
         Some(SumLayout {
             words,
             variants: layout,

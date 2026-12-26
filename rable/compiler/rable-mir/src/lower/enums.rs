@@ -8,6 +8,7 @@ pub(super) fn collect(
     items: &[ast::EnumDecl],
     functions: &BTreeMap<&str, &ast::Function>,
     nominals: &mut Nominals,
+    allow_nested_sum: bool,
 ) -> Result<(), Vec<Diagnostic>> {
     if items.len() > MAX_NOMINALS.saturating_sub(nominals.len()) {
         return Err(vec![error(
@@ -15,11 +16,10 @@ pub(super) fn collect(
             format!("nominal declaration limit {MAX_NOMINALS} exceeded"),
         )]);
     }
-    let mut names = BTreeSet::new();
+    let mut catalog = BTreeMap::new();
     let mut errors = vec![];
-    let mut remaining = MAX_SUM_CATALOG_NODES;
     for item in items {
-        if !names.insert(&item.name)
+        if catalog.insert(item.name.as_str(), item).is_some()
             || nominals.contains_key(&item.name)
             || functions.contains_key(item.name.as_str())
         {
@@ -27,39 +27,100 @@ pub(super) fn collect(
                 item.span,
                 format!("duplicate or conflicting enum name '{}'", item.name),
             ));
-            continue;
         }
-        match layout(item, nominals) {
-            Ok(t) => {
-                let nodes = match &t {
-                    Ty::Sum { .. } => t.sum_layout_stats().map(|(_, n)| n),
-                    Ty::Enum { variants, .. } => Some(1 + variants.len()),
-                    _ => None,
-                };
-                if let Some(next) = nodes.and_then(|n| remaining.checked_sub(n)) {
-                    remaining = next;
-                    nominals.insert(item.name.clone(), t);
-                } else {
-                    errors.push(error(
-                        item.span,
-                        "sum layout catalog metadata limit exceeded",
-                    ));
-                }
-            }
-            Err(e) => errors.push(e),
+        if !item.generics.is_empty() {
+            errors.push(error(
+                item.span,
+                "unspecialized generic enum reached typed lowering",
+            ));
         }
     }
-    if errors.is_empty() {
-        Ok(())
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    // Generic instances are sorted by canonical name, not by dependency.
+    // Resolve every declaration (even unused ones) in a deterministic DAG.
+    let mut active = BTreeSet::new();
+    let mut remaining = MAX_SUM_CATALOG_NODES;
+    for &name in catalog.keys() {
+        resolve(
+            name,
+            &catalog,
+            nominals,
+            &mut active,
+            1,
+            &mut remaining,
+            allow_nested_sum,
+        )
+        .map_err(|e| vec![e])?;
+    }
+    Ok(())
+}
+
+/// The argument sidecar is checked after the entire enum catalog is resolved.
+/// No record, array element or resource profile gains a new payload type.
+pub(super) fn valid_payload_argument(
+    t: &ast::Type,
+    nominals: &Nominals,
+    allow_nested_sum: bool,
+) -> bool {
+    if allow_nested_sum
+        && let ast::Type::Named(name, args) = t
+        && args.is_empty()
+        && nominals
+            .get(name)
+            .is_some_and(|ty| ty.sum_layout().is_some())
+    {
+        return true;
+    }
+    records::closed_owned_value_type(t, nominals).is_some()
+}
+
+// Preflight expanded tree accounting before cloning a cached nested sum. A
+// zero-width record array still contributes its declared element metadata.
+fn payload_stats(t: &Ty) -> Option<(usize, usize)> {
+    if t.is_integer() || *t == Ty::Bool {
+        Some((1, 1))
+    } else if let Ty::Array(elem, n) = t {
+        if elem.is_integer() || **elem == Ty::Bool {
+            (*n <= MAX_RECORD_ARRAY_ELEMENTS).then_some((*n, 2))
+        } else {
+            let layout = t.owned_record_array_layout()?;
+            let (_, nodes) = elem.record_layout_stats()?;
+            Some((layout.words, nodes.checked_add(1)?))
+        }
+    } else if matches!(t, Ty::Sum { .. }) {
+        let (layout, nodes) = t.sum_layout_stats()?;
+        Some((layout.words, nodes))
     } else {
-        Err(errors)
+        let (layout, nodes) = t.record_layout_stats()?;
+        Some((layout.words, nodes))
     }
 }
-fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
-    if !item.generics.is_empty() {
+
+fn resolve<'a>(
+    name: &'a str,
+    catalog: &BTreeMap<&'a str, &'a ast::EnumDecl>,
+    nominals: &mut Nominals,
+    active: &mut BTreeSet<&'a str>,
+    level: usize,
+    remaining: &mut usize,
+    allow_nested_sum: bool,
+) -> R<()> {
+    if nominals.contains_key(name) {
+        return Ok(());
+    }
+    let item = catalog[name];
+    if !active.insert(name) {
         return Err(error(
             item.span,
-            "unspecialized generic enum reached typed lowering",
+            format!("recursive sum layout involving '{name}'"),
+        ));
+    }
+    if level > MAX_SUM_DEPTH {
+        return Err(error(
+            item.span,
+            format!("sum layout exceeds depth {MAX_SUM_DEPTH}"),
         ));
     }
     if !(1..=MAX_SUM_VARIANTS).contains(&item.variants.len()) {
@@ -71,6 +132,8 @@ fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
     let mut names = BTreeSet::new();
     let mut variants = Vec::with_capacity(item.variants.len());
     let mut slots = 0usize;
+    let mut words = 1usize;
+    let mut nodes = 1usize;
     for (name, payload) in &item.variants {
         if !names.insert(name) {
             return Err(error(item.span, format!("duplicate enum variant '{name}'")));
@@ -84,10 +147,72 @@ fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
                 "sum requires at most 15 total payload slots",
             ));
         }
-        let fields = payload.iter().map(|t| records::closed_owned_value_type(t, nominals).ok_or_else(|| error(item.span, format!("payload-bearing variant '{name}' requires scalar integer or bool, a bounded owned record, scalar array or owned record array field")))).collect::<R<Vec<_>>>()?;
+        let mut fields = Vec::with_capacity(payload.len());
+        for field in payload {
+            let bad_field = || {
+                error(
+                    item.span,
+                    format!(
+                        "payload-bearing variant '{name}' requires scalar integer or bool, a bounded owned record, scalar array, owned record array or direct bounded payload-bearing sum field"
+                    ),
+                )
+            };
+            let owned;
+            let ty = if allow_nested_sum
+                && let ast::Type::Named(child, args) = field
+                && args.is_empty()
+                && catalog.contains_key(child.as_str())
+            {
+                // Direct dependencies only; arrays and records of sums are
+                // still rejected by the unchanged closed owned-value helper.
+                // A cached child may be deeper than this DFS path; the final
+                // checked layout also rechecks the fully expanded depth.
+                let (&child, _) = catalog
+                    .get_key_value(child.as_str())
+                    .expect("catalog child");
+                resolve(
+                    child,
+                    catalog,
+                    nominals,
+                    active,
+                    level + 1,
+                    remaining,
+                    allow_nested_sum,
+                )?;
+                let t = &nominals[child];
+                if !matches!(t, Ty::Sum { .. }) {
+                    return Err(bad_field());
+                }
+                t
+            } else {
+                owned = records::closed_owned_value_type(field, nominals).ok_or_else(bad_field)?;
+                &owned
+            };
+            let (width, child_nodes) = payload_stats(ty).ok_or_else(bad_field)?;
+            words = words
+                .checked_add(width)
+                .ok_or_else(|| error(item.span, "sum layout word count overflow"))?;
+            if words > MAX_SUM_WORDS {
+                return Err(error(
+                    item.span,
+                    "owned sum exceeds 32 flattened words (including tag) or bounded payload layout",
+                ));
+            }
+            nodes = nodes
+                .checked_add(child_nodes)
+                .ok_or_else(|| error(item.span, "sum layout node count overflow"))?;
+            if nodes > MAX_RECORD_LAYOUT_NODES || nodes > *remaining {
+                return Err(error(
+                    item.span,
+                    "sum layout catalog metadata limit exceeded",
+                ));
+            }
+            fields.push(ty.clone());
+        }
         variants.push((name.clone(), fields));
     }
-    Ok(if slots == 0 {
+    let ty = if slots == 0 {
+        nodes = 1 + variants.len();
         Ty::Enum {
             name: item.name.clone(),
             variants: variants.into_iter().map(|(n, _)| n).collect(),
@@ -97,14 +222,20 @@ fn layout(item: &ast::EnumDecl, nominals: &Nominals) -> R<Ty> {
             name: item.name.clone(),
             variants,
         };
-        t.sum_layout().ok_or_else(|| {
-            error(
-                item.span,
-                "owned sum exceeds 32 flattened words (including tag) or bounded payload layout",
-            )
+        let (layout, checked_nodes) = t.sum_layout_stats().ok_or_else(|| {
+            error(item.span, "owned sum exceeds 32 flattened words (including tag) or bounded payload layout (including depth)")
         })?;
+        if layout.words != words || checked_nodes != nodes {
+            return Err(error(item.span, "invalid sum layout accounting"));
+        }
         t
-    })
+    };
+    *remaining = remaining
+        .checked_sub(nodes)
+        .ok_or_else(|| error(item.span, "sum layout catalog metadata limit exceeded"))?;
+    active.remove(name);
+    nominals.insert(item.name.clone(), ty);
+    Ok(())
 }
 /// Resolve a variant against the exact closed nominal type. Returns the
 /// canonical declaration index and active payload field types.

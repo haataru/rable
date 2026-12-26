@@ -228,8 +228,9 @@ fn exact_abi_limits_and_restrictions_remain() {
         "immutable",
     );
     fail("enum R{V([u8;2])} fn f(r:R){let p=&r;}", "enum references");
+    lower_src("enum S{V(i64)} enum R{V(S)}").unwrap();
     fail(
-        "enum S{V(i64)} enum R{V(S)}",
+        "enum S{V(i64)} enum R{V([S;0])}",
         "requires scalar integer or bool",
     );
     fail("enum R{V([R;0])}", "requires scalar integer or bool");

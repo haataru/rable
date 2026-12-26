@@ -279,8 +279,8 @@ fn malformed_constructors_bindings_and_accessors_reject() {
     );
 }
 #[test]
-fn sums_cannot_nest_or_be_used_as_integers() {
-    fail("enum R{V(R)}", "requires scalar integer or bool");
+fn sums_cannot_recur_or_be_used_as_integers() {
+    fail("enum R{V(R)}", "recursive sum layout");
     fail("enum R{V([[u8;2];2])}", "requires scalar integer or bool");
     fail("enum R{V(&i64)}", "requires scalar integer or bool");
     fail("enum R{V(i64)} struct T{r:R}", "record fields");

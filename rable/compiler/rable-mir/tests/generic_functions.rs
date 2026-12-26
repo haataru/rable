@@ -288,7 +288,7 @@ fn function_arguments_obey_the_ordinary_owned_abi_even_when_phantom() {
 }
 
 #[test]
-fn aggregate_bound_can_be_forwarded_to_a_sum_but_not_nested_in_one() {
+fn aggregate_bound_can_be_forwarded_to_a_direct_nested_sum() {
     let wrap = "struct R{value:i64} enum Maybe<T>{None,Some(T)}
                 #[total] fn wrap<T>(x:T)->Maybe<T>{return Maybe::<T>::Some(x);}";
     let p = lower_src(&format!(
@@ -296,9 +296,20 @@ fn aggregate_bound_can_be_forwarded_to_a_sum_but_not_nested_in_one() {
     ))
     .unwrap();
     assert_eq!(p.functions[0].ret, p.functions[1].ret);
+    let nested = lower_src(&format!(
+        "{wrap} #[total] fn sample(v:Maybe<R>)->Maybe<Maybe<R>>{{return wrap::<Maybe<R>>(v);}}"
+    ))
+    .unwrap();
+    let t = &nested.functions[0].ret;
+    assert_eq!(t.sum_layout().unwrap().words, 3);
+    assert!(
+        matches!(t, Ty::Sum { variants, .. } if variants[1].1[0] == nested.functions[0].locals[0].ty)
+    );
+    assert_eq!(&nested.functions[1].ret, t);
+    // Record specializations still cannot acquire the nested sum's layout.
     fail(
-        &format!("{wrap} fn main()->u8{{let x=wrap::<Maybe<R>>(Maybe::<R>::None);return 0;}}"),
-        "generic sum argument has invalid bounded owned layout",
+        &format!("{wrap} struct Holder<T>{{value:T}} fn f(x:Holder<Maybe<R>>){{}}"),
+        "generic record arguments",
     );
 }
 

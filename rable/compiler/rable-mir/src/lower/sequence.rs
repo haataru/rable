@@ -1061,6 +1061,7 @@ fn lower(program: &ast::Program) -> Result<SourceResult, Vec<Diagnostic>> {
         &concrete.record_arguments,
         &concrete.sum_arguments,
         &concrete.function_arguments,
+        false,
     )?;
     lower_concrete_source(f, &nominals).map_err(|e| vec![e])
 }
@@ -1363,6 +1364,7 @@ pub fn lower_module(program: &ast::Program) -> Result<seq::SequenceModule, Vec<D
         &concrete.record_arguments,
         &concrete.sum_arguments,
         &concrete.function_arguments,
+        false,
     )?;
     lower_module_concrete(&concrete.program, entry, &nominals).map_err(|e| vec![e])
 }

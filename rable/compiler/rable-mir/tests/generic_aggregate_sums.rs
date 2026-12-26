@@ -196,7 +196,7 @@ fn wrong_kind_nominal_and_width_or_phantom_layout_rejected() {
         ),
         (
             "enum O<T>{Some(T)} #[total] fn f<T>(x:O<T>){} fn g(x:O<u64>){f::<O<u64>>(x);}",
-            "generic sum argument has invalid bounded owned layout",
+            "expected Sum",
         ),
     ] {
         if needle.is_empty() {
