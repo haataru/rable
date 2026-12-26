@@ -140,6 +140,10 @@ fn record_or_array(ty: &Ty) -> bool {
     matches!(ty, Ty::Record { .. }) || record_array(ty)
 }
 
+fn nominal_aggregate(ty: &Ty) -> bool {
+    record_or_array(ty) || matches!(ty, Ty::Sum { .. })
+}
+
 fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = record_layout(ty)?;
     let fields = record_fields(ty)?;
@@ -253,6 +257,14 @@ fn sum_variants(ty: &Ty) -> Result<&[(String, Vec<Ty>)], String> {
 fn sum_words(ty: &Ty) -> Result<usize, String> {
     Ok(sum_layout(ty)?.words)
 }
+/// Only an immediate sum payload may itself be a sum; record fields and
+/// arrays keep their existing element profiles.
+fn sum_payload_words(ty: &Ty) -> Result<usize, String> {
+    match ty {
+        Ty::Sum { .. } => sum_words(ty),
+        _ => record_field_words(ty),
+    }
+}
 fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = sum_layout(ty)?;
     let variants = sum_variants(ty)?;
@@ -265,7 +277,7 @@ fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty
         .get(variant)
         .and_then(|v| v.1.get(field))
         .ok_or("native sum payload type missing")?;
-    let expected = record_field_words(field_ty)?;
+    let expected = sum_payload_words(field_ty)?;
     if item.offset == 0
         || item.words != expected
         || item
@@ -425,7 +437,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 }
                 Ty::Sum { variants, .. } => {
                     for child in variants.iter().flat_map(|(_, fields)| fields) {
-                        if record_or_array(child) {
+                        if nominal_aggregate(child) {
                             register(child, names, layouts, type_budget)?;
                         }
                     }
@@ -459,10 +471,10 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                                 .locals
                                 .get(*n)
                                 .ok_or("invalid native assignment destination")?;
-                            if (record_or_array(&dest.ty) || record_or_array(&value.ty))
+                            if (nominal_aggregate(&dest.ty) || nominal_aggregate(&value.ty))
                                 && dest.ty != value.ty
                             {
-                                return Err("native record assignment nominal mismatch".into());
+                                return Err("native aggregate assignment nominal mismatch".into());
                             }
                         }
                         if let Place::Index { local, index } = place {
@@ -523,10 +535,8 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
             match &b.terminator {
                 Terminator::Branch { condition, .. } => roots.push(condition),
                 Terminator::Return(e) => {
-                    if (matches!(f.ret, Ty::Record { .. }) || matches!(e.ty, Ty::Record { .. }))
-                        && f.ret != e.ty
-                    {
-                        return Err("native record return nominal mismatch".into());
+                    if (nominal_aggregate(&f.ret) || nominal_aggregate(&e.ty)) && f.ret != e.ty {
+                        return Err("native aggregate return nominal mismatch".into());
                     }
                     roots.push(e);
                 }
@@ -552,14 +562,16 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 }
                 ExprKind::Local(n) | ExprKind::Old(n) => {
                     let local = f.locals.get(*n).ok_or("invalid native local expression")?;
-                    if (record_or_array(&e.ty) || record_or_array(&local.ty)) && e.ty != local.ty {
-                        return Err("native record local nominal mismatch".into());
+                    if (nominal_aggregate(&e.ty) || nominal_aggregate(&local.ty))
+                        && e.ty != local.ty
+                    {
+                        return Err("native aggregate local nominal mismatch".into());
                     }
                 }
                 ExprKind::Result
-                    if (record_or_array(&e.ty) || record_or_array(&f.ret)) && e.ty != f.ret =>
+                    if (nominal_aggregate(&e.ty) || nominal_aggregate(&f.ret)) && e.ty != f.ret =>
                 {
-                    return Err("native record result nominal mismatch".into());
+                    return Err("native aggregate result nominal mismatch".into());
                 }
                 ExprKind::Record(values) => {
                     let fields = record_fields(&e.ty)?;

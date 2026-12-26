@@ -1269,7 +1269,7 @@ impl State<'_, '_> {
                 Ok(words)
             }
             (
-                Ty::Record { .. } | Ty::Array(..),
+                Ty::Record { .. } | Ty::Array(..) | Ty::Sum { .. },
                 E::SumField {
                     base,
                     variant,

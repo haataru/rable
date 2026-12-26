@@ -1896,6 +1896,195 @@ fn sum_payload_access_retains_runtime_tag_guard() {
     assert_eq!(run_main(&f, |id| id == 1).status.code(), Some(42));
 }
 
+fn nested_sum_types() -> (Ty, Ty) {
+    let child = sum_ty("MaybeByte", &[("None", vec![]), ("Some", vec![Ty::U8])]);
+    let parent = sum_ty(
+        "Reading",
+        &[("Ok", vec![child.clone()]), ("Err", vec![Ty::U16])],
+    );
+    (parent, child)
+}
+
+#[test]
+fn nested_sum_native_layout_identity_and_private_signature_budget() {
+    let (parent, child) = nested_sum_types();
+    assert_eq!(sum_words(&parent), Ok(4));
+    assert_eq!(sum_field(&parent, 0, 0), Ok((1, 2, &child)));
+    assert_eq!(sum_field(&parent, 1, 0), Ok((3, 1, &Ty::U16)));
+    let err = sum_variant(&parent, 1, vec![integer(&Ty::U16, 5)]);
+    assert!(
+        object(
+            &main_return(bin(BinOp::Eq, err.clone(), err, Ty::Bool)),
+            |_| false
+        )
+        .is_err()
+    );
+    // Each whole declaration is well-formed on its own and has the same
+    // physical width. Even unused nested nominal definitions must agree.
+    let conflict = sum_ty("MaybeByte", &[("None", vec![]), ("Some", vec![Ty::I8])]);
+    let other = sum_ty("OtherReading", &[("Ok", vec![conflict])]);
+    assert!(sum_words(&other).is_ok());
+    let mut f = main_return(num(0));
+    f.locals = vec![decl(parent), decl(other)];
+    assert!(object(&f, |_| false).is_err());
+
+    // Two tags and an array payload: hidden return pointer takes the last
+    // ABI word at n=29. At n=30 storage still fits but copy's signature does not.
+    let wide = |n| {
+        sum_ty(
+            "Outer",
+            &[(
+                "Child",
+                vec![sum_ty(
+                    "Inner",
+                    &[("Bytes", vec![Ty::Array(Box::new(Ty::U8), n)])],
+                )],
+            )],
+        )
+    };
+    for (n, width) in [(29, 31), (30, 32)] {
+        let t = wide(n);
+        assert_eq!(sum_words(&t), Ok(width));
+        let mut copy = main_return(local(0, t.clone()));
+        copy.locals = vec![Local {
+            name: "x".into(),
+            ty: t,
+            mutable: false,
+        }];
+        copy.params = vec![0];
+        if n == 29 {
+            assert_eq!(signature_words(&copy), Ok(32));
+        } else {
+            assert!(signature_words(&copy).is_err());
+        }
+    }
+    assert!(sum_words(&wide(31)).is_err());
+}
+
+#[test]
+fn nested_sum_constructor_writes_every_hidden_return_word() {
+    // Inspect the private caller slot without making its layout observable
+    // through an unchecked payload read or a new external ABI.
+    let (outer, inner) = nested_sum_types();
+    let some = sum_variant(&inner, 1, vec![integer(&Ty::U8, 201)]);
+    let none = sum_variant(&inner, 0, vec![]);
+    for (value, expected) in [
+        (sum_variant(&outer, 0, vec![some]), [0, 1, 201, 0]),
+        (sum_variant(&outer, 0, vec![none]), [0, 0, 0, 0]),
+        (
+            sum_variant(&outer, 1, vec![integer(&Ty::U16, 507)]),
+            [1, 0, 0, 507],
+        ),
+    ] {
+        let f = main_return(value);
+        let mut func = ir::Function::new();
+        let word = ir::AbiParam::new(ir::types::I64);
+        func.signature.params.push(word);
+        func.signature.returns.push(word);
+        lower::function(
+            FunctionBuilder::new(&mut func, &mut FunctionBuilderContext::new()),
+            &f,
+            |_| false,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let out = func.dfg.block_params(func.layout.entry_block().unwrap())[0];
+        let mut cells = BTreeMap::new();
+        for block in func.layout.blocks() {
+            for inst in func.layout.block_insts(block) {
+                if let ir::InstructionData::Store { offset, .. } = func.dfg.insts[inst] {
+                    let args = func.dfg.inst_args(inst);
+                    assert_eq!(args[1], out);
+                    let ir::ValueDef::Result(def, _) = func.dfg.value_def(args[0]) else {
+                        panic!("expected literal word");
+                    };
+                    let ir::InstructionData::UnaryImm {
+                        opcode: ir::Opcode::Iconst,
+                        imm,
+                    } = func.dfg.insts[def]
+                    else {
+                        panic!("expected literal word");
+                    };
+                    assert_eq!(cells.insert(i32::from(offset), imm.bits()), None);
+                }
+            }
+        }
+        assert_eq!(
+            cells,
+            BTreeMap::from([
+                (0, expected[0]),
+                (8, expected[1]),
+                (16, expected[2]),
+                (24, expected[3])
+            ])
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn nested_sum_native_copy_returns_owned_words_and_guards_both_tags() {
+    let (outer, inner) = nested_sum_types();
+    let ok = |v| sum_variant(&outer, 0, vec![v]);
+    let some = || sum_variant(&inner, 1, vec![integer(&Ty::U8, 201)]);
+    let none = || sum_variant(&inner, 0, vec![]);
+    let err = || sum_variant(&outer, 1, vec![integer(&Ty::U16, 507)]);
+    let mut copy = main_return(local(0, outer.clone()));
+    copy.name = "copy".into();
+    copy.total = true;
+    copy.locals = vec![Local {
+        name: "x".into(),
+        ty: outer.clone(),
+        mutable: false,
+    }];
+    copy.params = vec![0];
+    let child = || sum_payload(&inner, local(1, outer.clone()), 0, 0);
+    let scalar = || sum_payload(&Ty::U8, child(), 1, 0);
+    let dir = tempfile::tempdir().unwrap();
+    // In particular, reading the nested tag while Err is active must trap:
+    // zeroed child storage must not masquerade as an active None.
+    for (value, result, want) in [
+        (ok(some()), scalar(), Some(201u64)),
+        (ok(none()), sum_tag(child()), Some(0)),
+        (
+            err(),
+            sum_payload(&Ty::U16, local(1, outer.clone()), 1, 0),
+            Some(507),
+        ),
+        (err(), sum_tag(child()), None),
+        (ok(none()), scalar(), None),
+    ] {
+        let mut main = main_return(result);
+        main.locals = vec![decl(outer.clone()), decl(outer.clone())];
+        main.blocks[0].statements = vec![
+            assign(0, value),
+            Statement::Call {
+                function: "copy".into(),
+                args: vec![local(0, outer.clone())],
+                dest: 1,
+            },
+            assign(0, err()),
+        ];
+        let program = Program {
+            functions: vec![main, copy.clone()],
+        };
+        let file = dir.path().join("nested");
+        link(&object_program(&program, |_, _| false).unwrap(), &file).unwrap();
+        let status = Command::new(&file).status().unwrap();
+        if let Some(word) = want {
+            assert_eq!(status.code(), Some(word as u8 as i32));
+            let machine =
+                rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+            assert_eq!(machine.exit_arg, word);
+        } else {
+            assert!(
+                status.code().is_none(),
+                "inactive sum payload must trap: {status}"
+            );
+        }
+    }
+}
+
 #[test]
 fn rejects_malformed_sum_layouts_constructors_and_nominal_operations() {
     let ty = sum_ty("Maybe", &[("None", vec![]), ("Some", vec![Ty::I64])]);
@@ -1941,7 +2130,10 @@ fn rejects_malformed_sum_layouts_constructors_and_nominal_operations() {
             "TooWideArray",
             &[("A", vec![Ty::Array(Box::new(Ty::I64), 32)])],
         ),
-        sum_ty("Nested", &[("A", vec![ty.clone()])]),
+        sum_ty(
+            "NestedArray",
+            &[("A", vec![Ty::Array(Box::new(ty.clone()), 1)])],
+        ),
         sum_ty("Nested", &[("A", vec![enumeration("State", &["A", "B"])])]),
         Ty::Array(Box::new(ty.clone()), 1),
         record_ty("Holder", &[("s", ty.clone())]),
