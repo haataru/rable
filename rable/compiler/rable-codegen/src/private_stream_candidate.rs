@@ -675,3 +675,7 @@ impl PreparedCandidate<'_> {
 
 #[path = "private_stream_native.rs"]
 mod native;
+
+#[cfg(test)]
+#[path = "private_stream_width_cases.rs"]
+mod width_cases;
