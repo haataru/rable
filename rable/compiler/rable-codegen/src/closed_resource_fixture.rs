@@ -871,10 +871,10 @@ fn capture(
         .collect::<Result<Vec<_>, _>>()?;
     let mut returned = BTreeSet::new();
     for &id in order {
-        if let ex::Exit::Close(close) = &frame.blocks[id].exit {
-            if let ex::ReturnValue::Owner { owner, .. } = close.result {
-                returned.insert(narrow(owner.index())?);
-            }
+        if let ex::Exit::Close(close) = &frame.blocks[id].exit
+            && let ex::ReturnValue::Owner { owner, .. } = close.result
+        {
+            returned.insert(narrow(owner.index())?);
         }
     }
     let return_owner = if frame.result == rp::ResultMode::Owner {
@@ -981,7 +981,7 @@ fn capture(
         previous = Some(site);
         calls.push(ResourceFixtureSite {
             offset: site,
-            target: tag.target.clone(),
+            target: tag.target,
             owner: tag.owner,
             block: tag.block,
             instruction: tag.instruction,
