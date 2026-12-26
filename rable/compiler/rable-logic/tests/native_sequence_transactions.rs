@@ -4,7 +4,9 @@ use rable_logic::{
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{self as ir, LocalKind, Op, Value};
-use rable_semantics::owned_sequence_reference::{Event, ModuleCompletion, ModuleEvent, run_module};
+use rable_semantics::owned_sequence_reference::{
+    Event, Incomplete, ModuleCompletion, ModuleEvent, run_module,
+};
 use rable_semantics::resource_reference::ReserveResponse as R;
 
 const SAMPLE: &str = include_str!("fixtures/native_sequence_sample.rb");
@@ -268,6 +270,179 @@ fn missing_growth_wrong_nominal_spare_read_and_move_do_not_publish_partial_value
     assert_eq!(retired.identity, before[0].identity);
     assert_eq!(retired.initialized, A);
     assert_eq!(model.retire(moved), Err(Error::NotLive));
+    assert!(model.well_formed());
+    assert!(model.snapshots().is_empty());
+}
+
+#[test]
+fn missing_peer_response_preserves_the_complete_sample_prefix() {
+    let module = fixture();
+    let proof = verify_sequence_module(&module).unwrap();
+    let prepared = prepare_native_sequence_layout(&proof).unwrap();
+    let (samples, peer, _) = roles(&module);
+    let mut model = SequenceByteTransactions::new(&prepared);
+    model.create(samples).unwrap();
+    assert!(
+        model
+            .reserve_to(samples, 2, Some(R::Available))
+            .unwrap()
+            .success
+    );
+    assert!(model.push(samples, &first()).unwrap());
+    assert!(model.push(samples, &second()).unwrap());
+    assert!(!model.push(samples, &first()).unwrap());
+    assert!(!model.reserve_to(samples, 1, None).unwrap().consumed);
+    model.create(peer).unwrap();
+    let before = model.snapshots();
+    assert_eq!(model.reserve_to(peer, 1, None), Err(Error::MissingResponse));
+    assert_eq!(model.snapshots(), before);
+    assert_eq!(
+        before
+            .iter()
+            .find(|s| s.local == samples)
+            .unwrap()
+            .initialized,
+        [A, B].concat()
+    );
+    assert_eq!(
+        before
+            .iter()
+            .find(|s| s.local == samples)
+            .unwrap()
+            .byte_capacity,
+        24
+    );
+    assert!(
+        before
+            .iter()
+            .find(|s| s.local == peer)
+            .unwrap()
+            .initialized
+            .is_empty()
+    );
+    assert_eq!(
+        before
+            .iter()
+            .find(|s| s.local == peer)
+            .unwrap()
+            .byte_capacity,
+        0
+    );
+    assert!(model.well_formed());
+
+    // The logical source independently consumes its first response, then
+    // stops at the actual peer allocation. Missing is not ordinary denial.
+    let report = run_module(&module, &[R::Available], ir::MAX_WORK as u64).unwrap();
+    assert_eq!(
+        report.completion,
+        ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse)
+    );
+    assert_eq!(report.reserves_consumed, 1);
+    let mut source_live: Vec<_> = report
+        .live
+        .iter()
+        .map(|snapshot| {
+            let owner = &snapshot.owner;
+            let stride = if owner.local == samples {
+                12
+            } else {
+                assert_eq!(owner.local, peer);
+                2
+            };
+            SequenceByteSnapshot {
+                local: owner.local,
+                identity: owner.id.generation(),
+                shape: owner.shape,
+                byte_capacity: owner.capacity * stride,
+                initialized: owner
+                    .initialized
+                    .iter()
+                    .flat_map(|v| expected_bytes(v).iter().copied())
+                    .collect(),
+            }
+        })
+        .collect();
+    source_live.sort_by_key(|s| s.local);
+    assert_eq!(before, source_live);
+}
+
+#[test]
+fn equal_width_distinct_nominal_owner_bindings_are_not_interchangeable() {
+    let source = r#"
+        struct Left { code:u64 }
+        struct Right { code:u64 }
+        #[verified] fn main()->u8 effects [Alloc] ensures{result==42}
+        {
+            let mut left:Vec<Left>=vec_empty::<Left>();
+            let mut right:Vec<Right>=vec_empty::<Right>();
+            let l:bool=vec_try_reserve(&mut left,1);
+            let r:bool=vec_try_reserve(&mut right,1);
+            if l {let added:bool=vec_try_push(&mut left,new Left{code:18446744073709551615});} else {}
+            if r {let added:bool=vec_try_push(&mut right,new Right{code:18446744073709551615});} else {}
+            vec_drop(right);vec_drop(left);return 42;
+        }
+    "#;
+    let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+    let proof = verify_sequence_module(&module).unwrap();
+    let prepared = prepare_native_sequence_layout(&proof).unwrap();
+    let find_role = |wanted: &str| {
+        module.functions[module.entry]
+            .locals
+            .iter()
+            .enumerate()
+            .find_map(|(id, local)| {
+                let LocalKind::Owner(shape) = local.kind else {
+                    return None;
+                };
+                matches!(&module.shapes[shape], Ty::Record { name, .. } if name == wanted)
+                    .then_some((id, shape))
+            })
+            .unwrap()
+    };
+    let (left, left_shape) = find_role("Left");
+    let (right, right_shape) = find_role("Right");
+    let l = prepared.layout(left_shape).unwrap();
+    let r = prepared.layout(right_shape).unwrap();
+    assert_ne!(left_shape, right_shape);
+    assert_eq!(l.stride(), 8);
+    assert_eq!(l.stride(), r.stride());
+    let left_value = Value::Record {
+        name: "Left".into(),
+        fields: vec![Value::U64(u64::MAX)],
+    };
+    let right_value = Value::Record {
+        name: "Right".into(),
+        fields: vec![Value::U64(u64::MAX)],
+    };
+    let mut model = SequenceByteTransactions::new(&prepared);
+    model.create(left).unwrap();
+    assert!(
+        model
+            .reserve_to(left, 1, Some(R::Available))
+            .unwrap()
+            .success
+    );
+    assert!(model.push(left, &left_value).unwrap());
+    let before = model.snapshots();
+    assert_eq!(model.transfer(left, right), Err(Error::WrongType));
+    assert_eq!(model.push(left, &right_value), Err(Error::WrongType));
+    assert_eq!(model.snapshots(), before);
+    model.create(right).unwrap();
+    assert!(
+        model
+            .reserve_to(right, 1, Some(R::Available))
+            .unwrap()
+            .success
+    );
+    assert!(model.push(right, &right_value).unwrap());
+    assert_eq!(model.read_copy(left, 0), Ok(left_value));
+    assert_eq!(model.read_copy(right, 0), Ok(right_value));
+    let left_retired = model.retire(left).unwrap();
+    let right_retired = model.retire(right).unwrap();
+    assert_eq!(left_retired.initialized, [255; 8]);
+    assert_eq!(left_retired.initialized, right_retired.initialized);
+    assert_ne!(left_retired.identity, right_retired.identity);
+    assert_ne!(left_retired.shape, right_retired.shape);
     assert!(model.well_formed());
     assert!(model.snapshots().is_empty());
 }
