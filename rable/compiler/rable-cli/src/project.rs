@@ -126,6 +126,16 @@ pub(crate) fn load_pure_line_output(
         .map_err(|e| FrontEndFailure::diagnostics("pure-line-output", &loader.sources.files, e))
 }
 
+/// Proof-only, closed stream initializer and transition; no native build route.
+pub(crate) fn load_pure_stream_transition(
+    path: &Path,
+) -> Result<rable_mir::pure_stream_transition::PureStreamTransition, FrontEndFailure> {
+    let loader = load_sources_as::<RawModuleUnit>(path)?;
+    rable_mir::pure_stream_transition::lower_project(loader.units).map_err(|e| {
+        FrontEndFailure::diagnostics("pure-stream-transition", &loader.sources.files, e)
+    })
+}
+
 /// Bounded line effect proof profile; never used by native build.
 pub(crate) fn load_pure_line_io(
     path: &Path,

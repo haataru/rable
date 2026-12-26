@@ -12,6 +12,7 @@ mod project;
 mod pure_byte_io_cli;
 mod pure_line_io_cli;
 mod pure_line_output_cli;
+mod pure_stream_transition_cli;
 mod report_json;
 mod resource_cli;
 mod sequence_cli;
@@ -64,6 +65,8 @@ enum Action {
         json: bool,
     },
     VerifyLineAbi,
+    VerifyStreamTransition,
+    InterpretStreamTransition(pure_stream_transition_cli::Cases),
     VerifyLineOutput,
     InterpretLineOutput(
         Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>,
@@ -157,6 +160,24 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
             return Err(HELP.into());
         }
         return command_help(&cmd);
+    }
+    if cmd == "verify-stream-transition" {
+        let input = PathBuf::from(args.next().ok_or(HELP)?);
+        if args.next().is_some() {
+            return Err(HELP.into());
+        }
+        return Ok(CommandLine::Execute(Invocation {
+            action: Action::VerifyStreamTransition,
+            input,
+        }));
+    }
+    if cmd == "interpret-stream-transition" {
+        let input = PathBuf::from(args.next().ok_or(HELP)?);
+        let cases = pure_stream_transition_cli::parse_cases(args)?;
+        return Ok(CommandLine::Execute(Invocation {
+            action: Action::InterpretStreamTransition(cases),
+            input,
+        }));
     }
     if cmd == "verify-line-output" {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
@@ -723,6 +744,10 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
+        Action::VerifyStreamTransition => pure_stream_transition_cli::verify(path),
+        Action::InterpretStreamTransition(cases) => {
+            pure_stream_transition_cli::interpret(path, &cases)
+        }
         Action::VerifyLineOutput => pure_line_output_cli::verify(path),
         Action::InterpretLineOutput(cases, fields) => {
             pure_line_output_cli::interpret(path, &cases, fields)
