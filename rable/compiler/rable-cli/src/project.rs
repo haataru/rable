@@ -126,7 +126,8 @@ pub(crate) fn load_pure_line_output(
         .map_err(|e| FrontEndFailure::diagnostics("pure-line-output", &loader.sources.files, e))
 }
 
-/// Proof-only, closed stream initializer and transition; no native build route.
+/// Closed pure stream initializer and transition. Only the dedicated stream
+/// report build may consume the additionally validated private ABI.
 pub(crate) fn load_pure_stream_transition(
     path: &Path,
 ) -> Result<rable_mir::pure_stream_transition::PureStreamTransition, FrontEndFailure> {

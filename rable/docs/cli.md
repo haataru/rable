@@ -985,3 +985,14 @@ reserve 255. Ordinary build, compact line and byte profiles are unchanged.
 Linux x86-64 only; the fixed finite validation runs before atomic
 no-clobber publication of an executable. See
 [examples, validation scope and limits](bounded-line-output.md#bounded-report-executable).
+
+## Bounded stream report executable
+
+`rable build-stream-report FILE.rb -o OUTPUT` builds the separately checked
+closed Copy-state stream profile on Linux x86-64. The fixed loop handles
+at most 32 line attempts, 16 input/output bytes per line, and only commits
+source state after its complete proposed output. Process exit 0..6 describes
+the loop stop reason, not the source u8 status; source status 255 remains
+valid data. The build performs finite model/native correspondence checks
+before atomic no-clobber publication, and does not admit arbitrary effects.
+See [shape, stop codes, examples and validation limits](bounded-stream-transition-cli.md#bounded-stream-report-executable).

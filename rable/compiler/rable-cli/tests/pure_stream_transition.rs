@@ -177,6 +177,9 @@ fn invalid_proof_and_malformed_cli_input_never_emit_reference_json() {
             "#[verified] #[total]\nfn stream_step",
             "#[verified]\nfn stream_step",
         ),
+        SOURCE.replace("->Step\n", "->Step effects [Io]\n"),
+        format!("{SOURCE}\nfn main()->u64{{return 0;}}"),
+        SOURCE.replace("report:Report,status:u8", "report:Report,status:u64"),
     ] {
         fs::write(&source, bad).unwrap();
         rejected(run("verify-stream-transition", &source, &[]));
@@ -185,5 +188,105 @@ fn invalid_proof_and_malformed_cli_input_never_emit_reference_json() {
             &source,
             &["410a:eof", "p1"],
         ));
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let output = d.path().join("denied");
+            rejected(run(
+                "build-stream-report",
+                &source,
+                &["-o", output.to_str().unwrap()],
+            ));
+            assert!(!output.exists());
+        }
     }
+}
+
+#[test]
+fn stream_build_requires_explicit_destination_and_has_scoped_help() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("stream.rb");
+    let output = d.path().join("unexpected");
+    fs::write(&source, SOURCE).unwrap();
+    for args in [
+        vec![],
+        vec!["-o"],
+        vec!["-o", ""],
+        vec!["-o", "--help"],
+        vec!["-o", output.to_str().unwrap(), "extra"],
+    ] {
+        rejected(run("build-stream-report", &source, &args));
+        assert!(!output.exists());
+    }
+    let help = Command::new(env!("CARGO_BIN_EXE_rable"))
+        .args(["build-stream-report", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for text in [
+        "build-stream-report FILE.rb -o OUTPUT",
+        "32 line attempts",
+        "16 input/output bytes per line",
+        "process stop codes 0..6",
+        "source status is data",
+        "Linux x86-64 only",
+        "never overwrites output",
+    ] {
+        assert!(help.contains(text), "{help}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn stream_build_preflight_preserves_existing_outputs_and_broken_symlink() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("stream.rb");
+    fs::write(&source, SOURCE).unwrap();
+    let output = d.path().join("existing");
+    fs::write(&output, b"preserve bytes").unwrap();
+    let result = run(
+        "build-stream-report",
+        &source,
+        &["-o", output.to_str().unwrap()],
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("output already exists"));
+    rejected(result);
+    assert_eq!(fs::read(&output).unwrap(), b"preserve bytes");
+    let directory = d.path().join("existing-dir");
+    fs::create_dir(&directory).unwrap();
+    rejected(run(
+        "build-stream-report",
+        &source,
+        &["-o", directory.to_str().unwrap()],
+    ));
+    assert!(directory.is_dir());
+    let absent = d.path().join("absent");
+    let link = d.path().join("broken-link");
+    std::os::unix::fs::symlink(&absent, &link).unwrap();
+    let result = run(
+        "build-stream-report",
+        &source,
+        &["-o", link.to_str().unwrap()],
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("output already exists"));
+    rejected(result);
+    assert_eq!(fs::read_link(&link).unwrap(), absent);
+    assert!(!absent.exists());
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn stream_build_reports_unsupported_platform_without_emitting_artifact() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("stream.rb");
+    fs::write(&source, SOURCE).unwrap();
+    let output = d.path().join("denied");
+    let result = run(
+        "build-stream-report",
+        &source,
+        &["-o", output.to_str().unwrap()],
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires Linux x86-64"));
+    rejected(result);
+    assert!(!output.exists());
 }

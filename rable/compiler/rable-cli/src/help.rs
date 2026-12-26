@@ -20,6 +20,7 @@ macro_rules! commands {
 commands! {
     "build-line-stdio", "FILE.rb -o OUTPUT", "Build one LF-framed line reader (16 stored bytes, at most 17 completed reads) with proved compact exit result and no stdout. Fixed finite decoder/native validation; Linux x86-64 only; never overwrites output.";
     "build-line-report", "FILE.rb -o OUTPUT", "Build one bounded line report (16 stored stdin bytes, at most 17 completed reads, at most 16 stdout bytes). Proved output extent and source status below 255; write failure returns 255. Finite decoder/native validation; Linux x86-64 only; never overwrites output.";
+    "build-stream-report", "FILE.rb -o OUTPUT", "Build a proof-bound stdin/stdout stream (32 line attempts, 16 input/output bytes per line; process stop codes 0..6, source status is data). Finite decoder/native validation; Linux x86-64 only; never overwrites output.";
     "verify-stream-transition", "FILE.rb", "Prove closed Copy-state initialization, inductive transition and output extent; proof only, no executable admission.";
     "interpret-stream-transition", "FILE.rb HEX:eof|error|none WRITES [HEX:terminal WRITES ...]", "Interpret supplied bounded read/write replies only. WRITES is none or comma-separated pN,zero,error. Up to 32 lines; explicit inconclusive diagnostics, no host I/O or native admission.";
     "verify-line-output", "FILE.rb", "Prove the pure packed output record of a bounded line continuation; no actual stdout or executable admission.";

@@ -1,11 +1,13 @@
-# Proof-only bounded stream transition
+# Bounded stream transition and report build
 
 The `verify-stream-transition` command checks a pure initializer and a pure
 step over a bounded Copy record. The original source is resolved through the
 ordinary local module loader. The verified compiler-owned projection checks
 initial-state closure, the step over its entire admitted input domain, the
-post-state invariant and output extent. No native build command, effectful
-interpreter or executable admission is provided by this profile.
+post-state invariant and output extent. The verification and interpretation
+commands remain proof/reference-only; the separate [bounded executable
+build](#bounded-stream-report-executable) requires the additional private ABI
+and artifact validation.
 
 A source module declares `stream_init()` and `stream_step(state, lo, hi,
 used, kind)`, both explicitly `#[verified] #[total]`. State contains 1–8 flat
@@ -84,3 +86,70 @@ An actual source/proof/adapter/evaluator failure rejects the invocation with
 exit 1 and no partial JSON output. These are command statuses, never the
 application's host-process exit code. The only stdout operation is the tool's
 diagnostic JSON: no source program reads actual stdin or writes a host stream.
+
+## Bounded stream report executable
+
+`build-stream-report` is the Linux x86-64-only build command for an exact
+proved stream initializer and step. It consumes their sealed pure proof
+and checked private by-value ABI; source cannot name the private adapter,
+substitute an entry function, supply initial state words, or request arbitrary
+I/O. No ordinary `build` or freestanding command falls back to this profile.
+
+The linked compiler-owned loop reads one LF-framed line at a time from
+fixed stdin (fd 0), storing at most 16 bytes and making at most 17 completed
+read attempts per line. It invokes the actual checked step for a completed
+non-empty-EOF event, writes at most 16 bytes of the proposed packed report
+to fixed stdout (fd 1), and commits the proposed state only after the whole
+report is delivered. A failed write does not commit state; already delivered
+bytes remain observable. Empty EOF does not invoke the step. The process
+stops after at most 32 line attempts (544 completed reads and 512 completed
+writes). The bounded count is not a host-progress or wall-clock guarantee.
+An application-defined `stop` may terminate earlier. Partial EOF, overflow
+and read error can produce one final diagnostic according to the source step.
+
+The process exit codes describe the actual loop stop cause:
+
+| Code | Stop |
+| --- | --- |
+| 0 | Empty EOF (including EOF after earlier committed lines) |
+| 1 | Partial EOF |
+| 2 | Overflow |
+| 3 | Read error |
+| 4 | Application stop |
+| 5 | Line attempt limit |
+| 6 | Completed failed write |
+
+Source `status` remains ordinary internal application u8 data, including
+255, and is **not** returned as a process exit code. The source chooses report
+bytes and whether to stop, and source status is checked in the exact model
+comparison. This differs from the one-line `build-line-report` status
+convention. It does not expose a source pointer, mutable foreign state, file
+handle, arbitrary descriptor, or network/other operating-system effect.
+
+The build checks the proof-derived descriptor and compiler-owned linked
+image, validates the exact bytes with the independent decoded model and
+actual checked source reference over bounded supplied schedules, and then
+runs a bounded selection of controlled native observations. Non-reproducible
+host interruption prefixes, model incompleteness and unsampled completed
+model cases are not claimed as actual host execution. Counts depend on the
+source and are reported separately for decoded completions, modeled failures
+and incomplete schedules, controlled native completions and initial
+read/write failures, and completed model-only cases. A mismatch or incomplete
+proof rejects the artifact without publication. Only the exact validated
+candidate is published atomically without replacing an existing destination.
+The resulting process does not use a C/Python application adapter or require
+the compiler/solver at runtime. These are finite correspondence checks and
+source-contract proofs, not a universal machine-code theorem, host liveness
+guarantee, or security audit.
+
+```sh
+rable build-stream-report library/temperature_stream_profile_example.rb -o /tmp/temperature-stream
+printf '91\n92\n' | /tmp/temperature-stream
+# The actual source reports the cross-line alarm and then stops at EOF.
+# stdout: no new alarm LF, open above 0 LF; process stop 0.
+```
+
+This builds once and reuses the same binary for different inputs. The pure
+`verify-stream-transition` and `interpret-stream-transition` commands retain
+their original proof-only semantics, JSON statuses and exact supplied
+schedule behavior; they never execute the linked program.

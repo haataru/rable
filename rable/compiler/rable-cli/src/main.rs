@@ -65,6 +65,7 @@ enum Action {
         json: bool,
     },
     VerifyLineAbi,
+    BuildStreamReport(PathBuf),
     VerifyStreamTransition,
     InterpretStreamTransition(pure_stream_transition_cli::Cases),
     VerifyLineOutput,
@@ -401,6 +402,15 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
         Action::Prove
     } else if cmd == "prove-module" {
         Action::ProveModule
+    } else if cmd == "build-stream-report" {
+        if args.next().is_none_or(|arg| arg != "-o") {
+            return Err("build-stream-report requires -o OUTPUT".into());
+        }
+        let output = PathBuf::from(args.next().ok_or("missing output after -o")?);
+        if output.as_os_str().is_empty() || output.to_string_lossy().starts_with('-') {
+            return Err("build-stream-report requires an explicit output file path".into());
+        }
+        Action::BuildStreamReport(output)
     } else if cmd == "build-line-report" {
         if args.next().is_none_or(|arg| arg != "-o") {
             return Err("build-line-report requires -o OUTPUT".into());
@@ -744,6 +754,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
+        Action::BuildStreamReport(output) => pure_stream_transition_cli::build(path, &output),
         Action::VerifyStreamTransition => pure_stream_transition_cli::verify(path),
         Action::InterpretStreamTransition(cases) => {
             pure_stream_transition_cli::interpret(path, &cases)

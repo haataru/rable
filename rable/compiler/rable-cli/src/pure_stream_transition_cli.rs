@@ -331,3 +331,44 @@ pub(super) fn interpret(path: &Path, cases: &[Case]) -> Result<u8, String> {
     println!("{out}");
     Ok(u8::from(inconclusive))
 }
+
+/// The separate build route accepts only the exact sealed source proof and
+/// privately validated bounded stream artifact. Pure interpretation remains
+/// diagnostic; no ordinary effect or arbitrary host ABI is enabled here.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    // Fail before proof preparation for an existing path, even a dangling
+    // symlink. Codegen independently checks and atomically publishes without
+    // clobbering at the final artifact boundary.
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let proof = checked(path)?;
+    proof.checked_entries()?;
+    eprintln!(
+        "Validating the fixed bounded stream corpus before publication (this may take several minutes)."
+    );
+    let report = rable_codegen::build_stream_report_elf(&proof, output)?;
+    println!(
+        "built {}: {} decoded completed streams, {} modeled write failures, {} modeled incomplete schedules; {} controlled native completed streams, {} controlled initial read errors, {} controlled initial write errors; {} model-only completed cases",
+        output.display(),
+        report.modeled_complete_cases,
+        report.modeled_write_failures,
+        report.modeled_incomplete_cases,
+        report.native_complete_cases,
+        report.native_initial_read_errors,
+        report.native_initial_write_errors,
+        report.native_model_only_cases,
+    );
+    println!(
+        "At most 32 line attempts, 16 stored input bytes and 16 output bytes per line; process stop codes: 0 empty EOF, 1 partial EOF, 2 overflow, 3 read error, 4 application stop, 5 line limit, 6 write failure. Source status is internal data. Finite translation validation only; no general host liveness or machine-code refinement theorem."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build-stream-report requires Linux x86-64".into())
+}
