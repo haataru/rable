@@ -1,6 +1,10 @@
 //! Independent generic typed graph comparison. Only the private decoded model is
 //! exercised: no native child, source-visible build or artifact publication.
-use super::{FUEL, prepare_model_fixture};
+use super::{
+    FUEL,
+    graph_compare::{compare_all, compare_case, compare_decoded},
+    prepare_model_fixture,
+};
 use rable_logic::{
     ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceStep, PackedSequenceCopy,
     PreparedTypedMachineLayout, SequenceByteSnapshot, SequenceSite, TypedMachineRole,
@@ -8,19 +12,19 @@ use rable_logic::{
     prepare_typed_machine_layout, verify_sequence_module,
 };
 use rable_mir::Ty;
-use rable_mir::owned_sequence::{self as ir, LocalKind, Value};
+use rable_mir::owned_sequence::{self as ir, Value};
 use rable_semantics::owned_sequence_reference::{
     Event, ModuleCompletion, ModuleEvent, ModuleReport, ModuleResult, Snapshot, TypedValue,
     run_module,
 };
 use rable_semantics::resource_reference::ReserveResponse as R;
 use rable_semantics::{
-    ResourceFixtureAllocation as A, ResourceFixturePrimitive as P, ResourceFixtureSnapshot,
-    TypedGraphFixtureFrame, TypedGraphFixtureObservation, TypedGraphShape, TypedSampleCopy,
-    TypedSampleCopyObservation, TypedSampleOwner, TypedSampleOwnerBinding,
-    TypedSamplePrimitiveObservation, model_closed_typed_graph_elf,
+    ResourceFixtureAllocation as A, ResourceFixturePrimitive as P, TypedGraphFixtureFrame,
+    TypedGraphShape, TypedSampleCopy, TypedSampleOwner, model_closed_typed_graph_elf,
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "typed_graph_fixture_native.rs"]
+mod native;
 
 const SCALARS: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==7||result==11||result==173}
@@ -280,32 +284,6 @@ fn source_steps(module: &ir::SequenceModule, source: &ModuleReport) -> Vec<ByteS
         .collect()
 }
 
-fn bindings(
-    module: &ir::SequenceModule,
-    live: &[SequenceByteSnapshot],
-) -> Vec<TypedSampleOwnerBinding> {
-    live.iter()
-        .map(|s| TypedSampleOwnerBinding {
-            local: s.local.try_into().unwrap(),
-            shape: s.shape.try_into().unwrap(),
-            stride: stride(module, s.shape).try_into().unwrap(),
-            id: s.identity + 1,
-        })
-        .collect()
-}
-fn memory(live: &[SequenceByteSnapshot]) -> Vec<ResourceFixtureSnapshot> {
-    let mut result: Vec<_> = live
-        .iter()
-        .map(|s| ResourceFixtureSnapshot {
-            id: s.identity + 1,
-            capacity: s.byte_capacity,
-            bytes: s.initialized.clone(),
-        })
-        .collect();
-    result.sort_by_key(|s| s.id);
-    result
-}
-
 fn descriptor_roles_match(
     plan: &PreparedTypedMachineLayout<'_>,
     frame: &TypedGraphFixtureFrame,
@@ -380,315 +358,6 @@ fn assert_descriptor(plan: &PreparedTypedMachineLayout<'_>, frame: &TypedGraphFi
     assert!(frame.slot_offset + 8 * u32::from(frame.slot_words) <= frame.frame_size);
 }
 
-// The expected byte-primitive group is derived from source pre/post state
-// and the fixed ABI contract. Intermediate byte prefixes are expected only
-// within a successful full element push; no partial source event is invented.
-struct Group<'a> {
-    site: SequenceSite,
-    actual: &'a [TypedSamplePrimitiveObservation],
-    frame: &'a TypedGraphFixtureFrame,
-    owners: Vec<TypedSampleOwnerBinding>,
-    live: Vec<ResourceFixtureSnapshot>,
-    ordinal: usize,
-}
-
-impl Group<'_> {
-    fn owner(&self, local: usize) -> TypedSampleOwnerBinding {
-        *self
-            .owners
-            .iter()
-            .find(|o| usize::from(o.local) == local)
-            .unwrap()
-    }
-    fn state(&self, id: u64) -> &ResourceFixtureSnapshot {
-        self.live.iter().find(|s| s.id == id).unwrap()
-    }
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Independently specify every expected ABI call field"
-    )]
-    fn call(
-        &mut self,
-        operation: P,
-        local: usize,
-        id: u64,
-        lane: Option<u16>,
-        argument: Option<u64>,
-        result: i64,
-        mut after: Vec<ResourceFixtureSnapshot>,
-    ) {
-        let observed = &self.actual[self.ordinal];
-        let site = &observed.site;
-        assert!(self.frame.calls.contains(site));
-        assert_eq!(
-            (usize::from(site.block), Some(usize::from(site.instruction))),
-            (self.site.block, self.site.op)
-        );
-        assert_eq!(usize::from(site.ordinal), self.ordinal);
-        assert_eq!(site.operation, operation);
-        assert_eq!(usize::from(site.owner), local);
-        assert_eq!(site.lane, lane);
-        assert_eq!(observed.owner_id, id);
-        assert_eq!(observed.argument, argument);
-        assert_eq!(observed.result, result);
-        assert_eq!(observed.owners_before, self.owners);
-        assert_eq!(observed.before, self.live);
-        after.sort_by_key(|s| s.id);
-        assert_eq!(observed.after, after);
-        self.live = after;
-        self.ordinal += 1;
-    }
-    fn same(
-        &mut self,
-        op: P,
-        local: usize,
-        id: u64,
-        lane: Option<u16>,
-        arg: Option<u64>,
-        result: i64,
-    ) {
-        self.call(op, local, id, lane, arg, result, self.live.clone());
-    }
-    fn compare(mut self, event: &ByteSequenceEvent, post: &[SequenceByteSnapshot]) -> Option<u64> {
-        use ByteSequenceEvent as E;
-        let mut retired = None;
-        match event {
-            E::Empty { owner } => {
-                assert!(!self.owners.iter().any(|o| usize::from(o.local) == *owner));
-                let new = post.iter().find(|s| s.local == *owner).unwrap();
-                assert_eq!(new.byte_capacity, 0);
-                assert!(new.initialized.is_empty());
-                let id = new.identity + 1;
-                let mut after = self.live.clone();
-                after.push(ResourceFixtureSnapshot {
-                    id,
-                    capacity: 0,
-                    bytes: vec![],
-                });
-                self.call(P::New, *owner, id, None, Some(0), id as i64, after);
-            }
-            E::Reserve {
-                owner,
-                target,
-                response,
-                success,
-            } => {
-                let binding = self.owner(*owner);
-                let id = binding.id;
-                let cap = self.state(id).capacity;
-                let target = target * u64::from(binding.stride);
-                self.same(P::Cap, *owner, id, None, None, cap as i64);
-                match response {
-                    None => {
-                        assert!(*success && target <= cap);
-                    }
-                    Some(response) => {
-                        assert!(target > cap);
-                        assert_eq!(*success, *response == R::Available);
-                        let mut after = self.live.clone();
-                        if *success {
-                            after.iter_mut().find(|s| s.id == id).unwrap().capacity = target;
-                        }
-                        self.call(
-                            P::Grow,
-                            *owner,
-                            id,
-                            None,
-                            Some(target),
-                            if *success { 0 } else { -7 },
-                            after,
-                        );
-                    }
-                }
-            }
-            E::Push {
-                owner,
-                value,
-                success,
-            } => {
-                let binding = self.owner(*owner);
-                let id = binding.id;
-                assert_eq!(usize::from(binding.shape), value.shape);
-                assert_eq!(usize::from(binding.stride), value.bytes.len());
-                let cap = self.state(id).capacity;
-                let len = self.state(id).bytes.len();
-                self.same(P::Cap, *owner, id, None, None, cap as i64);
-                self.same(P::Len, *owner, id, None, None, len as i64);
-                assert_eq!(*success, len + value.bytes.len() <= cap as usize);
-                if *success {
-                    for (lane, byte) in value.bytes.iter().copied().enumerate() {
-                        let mut after = self.live.clone();
-                        after
-                            .iter_mut()
-                            .find(|s| s.id == id)
-                            .unwrap()
-                            .bytes
-                            .push(byte);
-                        self.call(
-                            P::Push,
-                            *owner,
-                            id,
-                            Some(lane.try_into().unwrap()),
-                            Some(u64::from(byte)),
-                            0,
-                            after,
-                        );
-                    }
-                }
-            }
-            E::At {
-                owner,
-                index,
-                value,
-                ..
-            } => {
-                let binding = self.owner(*owner);
-                let id = binding.id;
-                assert_eq!(usize::from(binding.shape), value.shape);
-                assert_eq!(usize::from(binding.stride), value.bytes.len());
-                let len = self.state(id).bytes.len();
-                let start = *index as usize * value.bytes.len();
-                assert_eq!(
-                    &self.state(id).bytes[start..start + value.bytes.len()],
-                    value.bytes.as_slice()
-                );
-                self.same(P::Len, *owner, id, None, None, len as i64);
-                for (lane, byte) in value.bytes.iter().copied().enumerate() {
-                    self.same(
-                        P::Read,
-                        *owner,
-                        id,
-                        Some(lane.try_into().unwrap()),
-                        Some((start + lane) as u64),
-                        i64::from(byte),
-                    );
-                }
-            }
-            E::Len { owner, length, .. } => {
-                let binding = self.owner(*owner);
-                let len = self.state(binding.id).bytes.len();
-                assert_eq!(len as u64, length * u64::from(binding.stride));
-                self.same(P::Len, *owner, binding.id, None, None, len as i64);
-            }
-            E::Drop { retired: old } => {
-                let binding = self.owner(old.local);
-                let id = binding.id;
-                assert_eq!(id, old.identity + 1);
-                assert_eq!(self.state(id).bytes, old.initialized);
-                assert_eq!(self.state(id).capacity, old.byte_capacity);
-                let after = self.live.iter().filter(|s| s.id != id).cloned().collect();
-                self.call(P::Release, old.local, id, None, None, 0, after);
-                retired = Some(id);
-            }
-            E::Copy { .. } | E::Project { .. } | E::Move { .. } | E::Return(_) => (),
-        }
-        assert_eq!(
-            self.ordinal,
-            self.actual.len(),
-            "unexpected issued primitive at {:?}",
-            self.site
-        );
-        assert_eq!(self.live, memory(post));
-        retired
-    }
-}
-
-fn copy_write(
-    module: &ir::SequenceModule,
-    step: &ByteSequenceStep,
-) -> Option<(usize, PackedSequenceCopy)> {
-    let packed_scalar = |dest: usize, value: Value| {
-        let LocalKind::Value(shape) = module.functions[module.entry].locals[dest].kind else {
-            panic!("non-copy destination")
-        };
-        (
-            dest,
-            PackedSequenceCopy {
-                shape,
-                bytes: bytes(&value),
-            },
-        )
-    };
-    use ByteSequenceEvent as E;
-    match &step.event {
-        E::Copy { dest, value } | E::Project { dest, value, .. } | E::At { dest, value, .. } => {
-            Some((*dest, value.clone()))
-        }
-        E::Reserve { success, .. } | E::Push { success, .. } => {
-            let instruction =
-                &module.functions[module.entry].blocks[step.site.block].ops[step.site.op.unwrap()];
-            let dest = match instruction {
-                ir::Op::ReserveTo { success, .. } | ir::Op::Push { success, .. } => *success,
-                _ => panic!("not status operation"),
-            };
-            Some(packed_scalar(dest, Value::Bool(*success)))
-        }
-        E::Len { dest, length, .. } => Some(packed_scalar(*dest, Value::U64(*length))),
-        _ => None,
-    }
-}
-
-fn compare_decoded(
-    module: &ir::SequenceModule,
-    source: &[ByteSequenceStep],
-    frame: &TypedGraphFixtureFrame,
-    actual: &TypedGraphFixtureObservation,
-) {
-    assert_eq!(actual.boundaries.len(), source.len());
-    let mut previous_live = Vec::new();
-    let mut copies = BTreeMap::<usize, PackedSequenceCopy>::new();
-    let mut previous_count = 0;
-    let mut retired = Vec::new();
-    let mut observed_sites = BTreeSet::new();
-    for (step, boundary) in source.iter().zip(&actual.boundaries) {
-        assert!(frame.markers.contains(&boundary.site));
-        assert!(observed_sites.insert((boundary.site.block, boundary.site.instruction)));
-        assert_eq!(
-            (
-                usize::from(boundary.site.block),
-                boundary.site.instruction.map(usize::from)
-            ),
-            (step.site.block, step.site.op)
-        );
-        assert_eq!(boundary.owners, bindings(module, &step.live));
-        assert_eq!(boundary.live, memory(&step.live));
-        let destination = copy_write(module, step).map(|(local, value)| {
-            copies.insert(local, value);
-            local
-        });
-        let observed_copies: Vec<_> = copies
-            .iter()
-            .map(|(&local, value)| TypedSampleCopyObservation {
-                local: local.try_into().unwrap(),
-                shape: value.shape.try_into().unwrap(),
-                bytes: value.bytes.clone(),
-                freshly_written: vec![destination == Some(local); value.bytes.len()],
-            })
-            .collect();
-        assert_eq!(
-            boundary.copies, observed_copies,
-            "actual copy frame differs at {:?}",
-            step.site
-        );
-        let group = Group {
-            site: step.site,
-            actual: &actual.events[previous_count..boundary.primitive_count],
-            frame,
-            owners: bindings(module, &previous_live),
-            live: memory(&previous_live),
-            ordinal: 0,
-        };
-        if let Some(id) = group.compare(&step.event, &step.live) {
-            retired.push(id);
-        }
-        previous_count = boundary.primitive_count;
-        previous_live = step.live.clone();
-    }
-    assert_eq!(previous_count, actual.events.len());
-    assert_eq!(retired, actual.retired);
-    assert!(previous_live.is_empty());
-}
-
 fn response(input: A) -> R {
     match input {
         A::Available => R::Available,
@@ -752,6 +421,20 @@ fn compare_fixture(
     assert_eq!(plan.max_growth_responses(), count);
     let fixture = prepare_model_fixture(&plan).unwrap();
     assert_descriptor(&plan, &fixture.frame);
+    let complete =
+        compare_all(&plan, &fixture.frame, |schedule| fixture.observe(schedule)).unwrap();
+    assert_eq!(complete.len(), 1 << count);
+    for history in &complete {
+        let logical: Vec<_> = history.schedule.iter().copied().map(response).collect();
+        let (status, consumed, _) = expected(&logical);
+        assert_eq!((history.status, history.consumed), (status, consumed));
+    }
+    let short = compare_case(&plan, &fixture.frame, &[A::Denied], |schedule| {
+        fixture.observe(schedule)
+    })
+    .unwrap();
+    let (status, consumed, _) = expected(&[R::Denied]);
+    assert_eq!((short.status, short.consumed), (status, consumed));
     for schedule in all_schedules(count) {
         let logical: Vec<_> = schedule.iter().copied().map(response).collect();
         let (status, consumed, dropped) = expected(&logical);
@@ -799,7 +482,7 @@ fn compare_fixture(
         assert_eq!(actual.elf.exit, status);
         assert_eq!(actual.allocations_consumed, consumed);
         assert_eq!(actual.unused_allocations, schedule.len() - consumed);
-        compare_decoded(&module, &steps, &fixture.frame, &actual);
+        compare_decoded(&module, &steps, &fixture.frame, &actual).unwrap();
         if source_text == SCALARS && logical[0] == R::Available {
             // Both a positive lower reserve and a literal-zero reserve
             // retain the full prefix, consume no reply and actually issue
@@ -852,6 +535,11 @@ fn generic_literal_zero_reserve_uses_only_cap_and_no_allocation_response() {
     let fixture = prepare_model_fixture(&plan).unwrap();
     assert_descriptor(&plan, &fixture.frame);
     assert_eq!(fixture.frame.max_growth_responses, 0);
+    let complete =
+        compare_all(&plan, &fixture.frame, |schedule| fixture.observe(schedule)).unwrap();
+    assert_eq!(complete.len(), 1);
+    assert!(complete[0].schedule.is_empty());
+    assert_eq!((complete[0].status, complete[0].consumed), (83, 0));
     assert!(
         !fixture
             .frame
@@ -877,7 +565,7 @@ fn generic_literal_zero_reserve_uses_only_cap_and_no_allocation_response() {
         (0, 0)
     );
     assert_eq!((actual.elf.exit_arg, actual.elf.exit), (83, 83));
-    compare_decoded(&module, &steps, &fixture.frame, &actual);
+    compare_decoded(&module, &steps, &fixture.frame, &actual).unwrap();
     assert_eq!(
         actual
             .events
@@ -938,6 +626,18 @@ fn generic_typed_descriptor_and_schedule_changes_are_not_accepted() {
                 )
             );
             assert_eq!(reference.reserves_consumed, missing);
+            let mut observed = false;
+            assert!(
+                compare_case(&plan, &fixture.frame, schedule, |schedule| {
+                    observed = true;
+                    fixture.observe(schedule)
+                })
+                .is_err()
+            );
+            assert!(
+                !observed,
+                "incomplete source history must not request decoded observation"
+            );
             let error = fixture.observe(schedule).unwrap_err();
             assert!(
                 error.contains("allocation schedule exhausted"),
@@ -952,6 +652,16 @@ fn generic_typed_descriptor_and_schedule_changes_are_not_accepted() {
         );
         // Actual marker mismatch on the exact retained model-only image.
         let actual = fixture.observe(&available).unwrap();
+        // The fallible comparator must reject a malformed actual observation
+        // without indexing into an invalid event range or panicking.
+        assert!(
+            compare_case(&plan, &fixture.frame, &available, |_| {
+                let mut malformed = actual.clone();
+                malformed.boundaries[0].primitive_count = usize::MAX;
+                Ok(malformed)
+            })
+            .is_err()
+        );
         let first = actual.boundaries.first().unwrap().site;
         let mut changed = fixture.frame.clone();
         changed
@@ -992,6 +702,12 @@ fn generic_typed_descriptor_and_schedule_changes_are_not_accepted() {
             // type. Reject this metadata at the exact source-plan boundary
             // even if its raw byte shape would be internally consistent.
             assert!(!descriptor_roles_match(&plan, &changed));
+            assert!(
+                compare_case(&plan, &changed, &available, |_| panic!(
+                    "mismatched descriptor must reject before decoder"
+                ))
+                .is_err()
+            );
             let mut malformed = fixture.frame.clone();
             let shape = malformed
                 .shapes
