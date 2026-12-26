@@ -181,3 +181,5 @@ From `rable/` on Linux x86-64:
 target/debug/rable validate library/temperature_tracker_example.rb
 bash tests/integration/check-temperature-tracker.sh target/debug/rable
 ```
+
+For several interleaved sensors sharing one calibration, use the [bounded sensor bank](temperature-bank.md).
