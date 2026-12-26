@@ -95,6 +95,10 @@ fn modeled_read_cannot_be_confused_with_ordinary_source_or_a_second_effect() {
         SOURCE.replace("#[verified]", "#[verified] #[total]"),
         SOURCE.replace("ensures { result <= 4 }", "ensures { kind <= 4 }"),
         SOURCE.replace(
+            "result <= 4",
+            &format!("result <= 4{}", " && true".repeat(150)),
+        ),
+        SOURCE.replace(
             "assert(used <= 16);",
             "let second:u8=io_read_line16(&mut lo,&mut hi,&mut used);",
         ),

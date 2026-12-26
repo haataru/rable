@@ -81,17 +81,29 @@ fn domain(span: Span, names: &[String; 4]) -> Vec<Expr> {
 // Source main has no parameters. Do not accidentally permit an ensures to
 // refer to its newly projected parameter/local names. This narrow profile
 // accepts only scalar result expressions in root postconditions.
-fn result_contract(e: &Expr) -> bool {
+fn result_contract(e: &Expr, depth: usize, remaining: &mut usize) -> bool {
+    // This walk precedes the ordinary resolver's depth and node checks.
+    // Bound it independently so a deeply nested source cannot exhaust the
+    // stack during profile recognition.
+    if depth > 128 || *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Result => true,
-        ExprKind::Binary(_, a, b) => result_contract(a) && result_contract(b),
-        ExprKind::Unary(_, a) | ExprKind::Cast { operand: a, .. } => result_contract(a),
+        ExprKind::Binary(_, a, b) => {
+            result_contract(a, depth + 1, remaining) && result_contract(b, depth + 1, remaining)
+        }
+        ExprKind::Unary(_, a) | ExprKind::Cast { operand: a, .. } => {
+            result_contract(a, depth + 1, remaining)
+        }
         _ => false,
     }
 }
 
 fn project_main(f: &mut ast::Function, offset: usize) -> Result<(), Vec<Diagnostic>> {
     let invalid = |message| error(offset, f.span, message);
+    let mut contract_nodes = 200_000;
     if f.is_generic()
         || !f.params.is_empty()
         || f.ret != Type::U64
@@ -101,13 +113,16 @@ fn project_main(f: &mut ast::Function, offset: usize) -> Result<(), Vec<Diagnost
         || !f.requires.is_empty()
         || f.decreases.is_some()
         || f.ensures.is_empty()
-        || !f.ensures.iter().all(result_contract)
+        || !f
+            .ensures
+            .iter()
+            .all(|e| result_contract(e, 1, &mut contract_nodes))
     {
         return Err(invalid(
             "line stdio requires #[verified] parameterless Io-only main returning u64 with scalar result postconditions; host I/O is not total",
         ));
     }
-    let [a, b, c, d, rest @ ..] = f.body.as_slice() else {
+    let [a, b, c, d, ..] = f.body.as_slice() else {
         return Err(invalid(
             "line stdio requires three initialized word locals and one modeled read binding",
         ));
@@ -191,7 +206,9 @@ fn project_main(f: &mut ast::Function, offset: usize) -> Result<(), Vec<Diagnost
     // The projected continuation is total independently of host read progress.
     f.requires = domain(d.span, &names);
     f.params = params;
-    f.body = rest.to_vec();
+    // Only the recognized prefix is removed. Do not recursively clone an
+    // unvalidated continuation before ordinary module resolution.
+    drop(f.body.drain(..4));
     f.effects.clear();
     f.total = true;
     Ok(())
