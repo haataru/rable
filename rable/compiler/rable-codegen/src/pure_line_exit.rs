@@ -1,5 +1,5 @@
-//! Private candidate of the bounded single-line read-only native profile.
-//! Test-only until the full source/object/model/host gate is reviewed.
+//! Dedicated bounded single-line read-only native profile. Only the exact
+//! compiler-owned candidate can pass the private proof/model/host gate.
 use super::{buffer_link, freestanding, io_link, *};
 use cranelift_codegen::ir::{InstBuilder, TrapCode, Value, condcodes::IntCC, types::I64};
 use cranelift_module::FuncId;
@@ -9,9 +9,7 @@ use cranelift_object::object::{
 use rable_logic::{LineAbiObservation, LineExitProof};
 use rable_mir::pure_line_io as profile;
 use rable_semantics::{
-    Stdin,
-    bounded_line_reference::{LineKind, ReadOutcome},
-    model_linux_pure_line_stdio_elf,
+    Stdin, bounded_line_reference::ReadOutcome, model_linux_pure_line_stdio_elf,
 };
 use std::io::{Read, Seek};
 use std::path::PathBuf;
@@ -273,10 +271,21 @@ fn build_private(proof: &LineExitProof, directory: &Path) -> Result<(PathBuf, Ve
     Ok((output, bytes))
 }
 
-#[derive(Debug)]
-struct Case {
+/// The supported read schedule corpus is fixed by the compiler; it is
+/// independent of the source being built and contains no trusted outcomes.
+const SCHEDULES: &str = include_str!("line_schedules.tsv");
+const MODEL_CASES: usize = 1863;
+const MODEL_ONLY_CASES: usize = 25;
+const NATIVE_CASES: usize = MODEL_CASES - MODEL_ONLY_CASES;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Schedule {
     data: Vec<u8>,
     end: ReadOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Observation {
     kind: u8,
     lo: u64,
     hi: u64,
@@ -286,77 +295,55 @@ struct Case {
     exit: u8,
 }
 
-fn cases() -> Result<Vec<Case>, String> {
-    // Exact repository-owned independent corpus. This fixed test process
-    // produces validation cases, not code or data trusted by a compiler
-    // admission mechanism. The actual source result is independently
-    // computed from the bound proof below before comparing these values.
-    let integration = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/integration");
-    let script = r#"
-from temperature_line_compact_cases import corpus, oracle, self_test, MAPPING, KIND_CODE
-cases=corpus()
-self_test(cases)
-for case in cases:
-    o=oracle(case)
-    code=o.status
-    if code is None:
-        code=50001 if o.kind=="empty_eof" else 50002
-    print(case.data.hex(), case.terminal, KIND_CODE[o.kind], o.lo, o.hi, o.used,
-          o.attempts, o.consumed, MAPPING[code], sep="\t")
-"#;
-    let result = Command::new("python3")
-        .current_dir(integration)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .args(["-c", script])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !result.status.success() {
-        return Err(format!(
-            "independent line corpus failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        ));
+impl Observation {
+    // A real seekable descriptor cannot reliably produce EIO after an
+    // earlier successful prefix read. Keep these cases model-only. Initial
+    // error is tested on a write-only private fixture.
+    fn model_only(self) -> bool {
+        self.kind == profile::READ_ERROR && self.used != 0
     }
-    let text = std::str::from_utf8(&result.stdout).map_err(|e| e.to_string())?;
+}
+
+fn schedule(hex: &str, end: &str) -> Result<Schedule, String> {
+    if hex.len() > 4096
+        || !hex.len().is_multiple_of(2)
+        || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("invalid fixed line corpus byte sequence".into());
+    }
+    let data = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let end = match end {
+        "eof" => ReadOutcome::Eof,
+        "error" => ReadOutcome::Error,
+        _ => return Err("invalid fixed line corpus terminal".into()),
+    };
+    Ok(Schedule { data, end })
+}
+
+fn schedules() -> Result<Vec<Schedule>, String> {
     let mut cases = Vec::new();
-    for row in text.lines() {
-        let fields: [&str; 9] = row
-            .split('\t')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| "invalid independent corpus row")?;
-        let [hex, end, kind, lo, hi, used, attempts, consumed, exit] = fields;
-        if hex.len() > 4096 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
-            return Err("invalid corpus byte sequence".into());
+    for row in SCHEDULES.lines() {
+        let (hex, end) = row.split_once('\t').ok_or("invalid fixed corpus row")?;
+        cases.push(schedule(hex, end)?);
+        if cases.len() > MODEL_CASES {
+            return Err("fixed line corpus exceeded its case count".into());
         }
-        let data = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let end = match end {
-            "eof" => ReadOutcome::Eof,
-            "error" => ReadOutcome::Error,
-            _ => return Err("invalid corpus terminal".into()),
-        };
-        let narrow = |s: &str| s.parse::<u8>().map_err(|e| e.to_string());
-        cases.push(Case {
-            data,
-            end,
-            kind: narrow(kind)?,
-            lo: lo.parse::<u64>().map_err(|e| e.to_string())?,
-            hi: hi.parse::<u64>().map_err(|e| e.to_string())?,
-            used: narrow(used)?,
-            attempts: narrow(attempts)?,
-            consumed: narrow(consumed)?,
-            exit: narrow(exit)?,
-        });
     }
-    if cases.len() != 1863 {
-        return Err("independent line corpus changed its case count".into());
+    if cases.len() != MODEL_CASES {
+        return Err("fixed line corpus changed its case count".into());
     }
     Ok(cases)
 }
 
-fn decoded_case(proof: &LineExitProof, bytes: &[u8], case: &Case) -> Result<bool, String> {
+fn decoded_case(
+    proof: &LineExitProof,
+    bytes: &[u8],
+    helper_entry: u64,
+    case: &Schedule,
+) -> Result<Observation, String> {
     let replies: Vec<_> = case
         .data
         .iter()
@@ -370,27 +357,8 @@ fn decoded_case(proof: &LineExitProof, bytes: &[u8], case: &Case) -> Result<bool
         .map_err(|e| format!("source line reference: {e:?}"))?;
     let o = result.observation;
     let exit = u8::try_from(result.result).map_err(|_| "source line exit was not bounded")?;
-    if (
-        o.kind.code(),
-        o.lo,
-        o.hi,
-        o.used,
-        o.attempts,
-        o.consumed,
-        exit,
-    ) != (
-        case.kind,
-        case.lo,
-        case.hi,
-        case.used,
-        case.attempts,
-        case.consumed,
-        case.exit,
-    ) || o.unused != &replies[usize::from(o.attempts)..]
-    {
-        return Err(format!(
-            "source line reference differs from independent oracle: {case:?} versus {result:?}"
-        ));
+    if o.unused != &replies[usize::from(o.attempts)..] {
+        return Err("source line reference changed its unused response suffix".into());
     }
     let tuple = [o.lo, o.hi, u64::from(o.used), u64::from(o.kind.code())];
     if proof.abi().evaluate_words(tuple)? != LineAbiObservation::Value(result.result) {
@@ -409,7 +377,7 @@ fn decoded_case(proof: &LineExitProof, bytes: &[u8], case: &Case) -> Result<bool
     if model.stream.reads != scheduled[..usize::from(o.attempts)]
         || model.stream.elf.exit_arg != result.result
         || model.stream.elf.exit != exit
-        || model.helper_entry != super::pure_byte_io::helper_entry(bytes)?
+        || model.helper_entry != helper_entry
     {
         return Err(format!(
             "decoded line observation mismatch: {case:?} versus {model:?}"
@@ -426,20 +394,30 @@ fn decoded_case(proof: &LineExitProof, bytes: &[u8], case: &Case) -> Result<bool
             ));
         }
     }
-    // A real seekable descriptor cannot reliably produce EIO after an
-    // earlier successful prefix read. Keep these cases model-only. Initial
-    // error is tested on a write-only private fixture.
-    Ok(o.kind == LineKind::ReadError && o.used != 0)
+    Ok(Observation {
+        kind: o.kind.code(),
+        lo: o.lo,
+        hi: o.hi,
+        used: o.used,
+        attempts: o.attempts,
+        consumed: o.consumed,
+        exit,
+    })
 }
 
-fn native_case(candidate: &Path, directory: &Path, case: &Case) -> Result<(), String> {
+fn native_case(
+    candidate: &Path,
+    directory: &Path,
+    case: &Schedule,
+    observation: Observation,
+) -> Result<(), String> {
     let path = directory.join("stdin");
     let out = directory.join("stdout");
     let err = directory.join("stderr");
     fs::write(&path, &case.data).map_err(|e| e.to_string())?;
     fs::write(&out, []).map_err(|e| e.to_string())?;
     fs::write(&err, []).map_err(|e| e.to_string())?;
-    let mut input = if case.kind == profile::READ_ERROR {
+    let mut input = if observation.kind == profile::READ_ERROR {
         fs::OpenOptions::new().write(true).open(&path)
     } else {
         fs::File::open(&path)
@@ -473,8 +451,8 @@ fn native_case(candidate: &Path, directory: &Path, case: &Case) -> Result<(), St
                 let silent = fs::metadata(&out).is_ok_and(|m| m.len() == 0)
                     && fs::metadata(&err).is_ok_and(|m| m.len() == 0);
                 if !silent
-                    || status.code() != Some(i32::from(case.exit))
-                    || consumed != u64::from(case.consumed)
+                    || status.code() != Some(i32::from(observation.exit))
+                    || consumed != u64::from(observation.consumed)
                 {
                     return Err(format!(
                         "controlled native line mismatch: {case:?}, exit={status:?}, consumed={consumed}"
@@ -494,6 +472,110 @@ fn native_case(candidate: &Path, directory: &Path, case: &Case) -> Result<(), St
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineExitArtifactReport {
+    pub modeled_cases: usize,
+    pub native_cases: usize,
+    pub modeled_helper_calls: usize,
+    pub model_only_prefix_errors: usize,
+}
+
+/// The gate obtains both expectations and actual observations from the
+/// exact bound proof/ABI/decoder. The test corpus has no result table.
+fn build_validated(
+    proof: &LineExitProof,
+    output: &Path,
+) -> Result<(LineExitArtifactReport, Vec<Observation>), String> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = output.file_name().ok_or("line output must name a file")?;
+    let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let output = parent.join(name);
+    match fs::symlink_metadata(&output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let fixture = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
+    let (path, bytes) = build_private(proof, fixture.path())?;
+    let helper_entry = super::pure_byte_io::helper_entry(&bytes)?;
+    if model_linux_pure_line_stdio_elf(&bytes, MODEL_FUEL, &[]).is_ok()
+        || model_linux_pure_line_stdio_elf(&bytes, MODEL_FUEL, &[Stdin::Byte(b'X')]).is_ok()
+    {
+        return Err("line decoder unexpectedly completed an incomplete trajectory".into());
+    }
+    let cases = schedules()?;
+    let mut observations = Vec::with_capacity(cases.len());
+    let mut kinds = BTreeSet::new();
+    // Absolutely no host execution until all decoded cases pass.
+    for (index, case) in cases.iter().enumerate() {
+        let observation = decoded_case(proof, &bytes, helper_entry, case)
+            .map_err(|e| format!("decoded line case {} failed: {e}", index + 1))?;
+        kinds.insert(observation.kind);
+        observations.push(observation);
+    }
+    let modeled_only = observations.iter().filter(|o| o.model_only()).count();
+    if observations.len() != MODEL_CASES
+        || modeled_only != MODEL_ONLY_CASES
+        || kinds
+            != [
+                profile::LF,
+                profile::PARTIAL_EOF,
+                profile::EMPTY_EOF,
+                profile::OVERLONG,
+                profile::READ_ERROR,
+            ]
+            .into()
+    {
+        return Err("bounded line decoded corpus coverage incomplete".into());
+    }
+    let candidate = fs::canonicalize(&path).map_err(|e| e.to_string())?;
+    let mut native_cases = 0;
+    for (index, (case, observation)) in cases.iter().zip(&observations).enumerate() {
+        if observation.model_only() {
+            continue;
+        }
+        if read_candidate(&candidate)? != bytes {
+            return Err("line candidate changed before native validation".into());
+        }
+        native_case(&candidate, fixture.path(), case, *observation)
+            .map_err(|e| format!("native line case {} failed: {e}", index + 1))?;
+        if read_candidate(&candidate)? != bytes {
+            return Err("line candidate changed during native validation".into());
+        }
+        native_cases += 1;
+    }
+    if native_cases != NATIVE_CASES || read_candidate(&candidate)? != bytes {
+        return Err("line candidate changed or native validation incomplete".into());
+    }
+    // Same filesystem, atomic no-clobber publication of the exact checked
+    // bytes. All temporary fixtures are scoped to this private directory.
+    fs::hard_link(&candidate, &output)
+        .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
+    Ok((
+        LineExitArtifactReport {
+            modeled_cases: observations.len(),
+            native_cases,
+            modeled_helper_calls: observations.len() * 2,
+            model_only_prefix_errors: modeled_only,
+        },
+        observations,
+    ))
+}
+
+/// Build one bounded LF-framed line reader with a proved compact exit
+/// result. Every artifact is validated on the fixed finite corpus before
+/// atomic no-clobber publication. No caller-supplied schedules or objects.
+pub fn build_line_stdio_elf(
+    proof: &LineExitProof,
+    output: &Path,
+) -> Result<LineExitArtifactReport, String> {
+    build_validated(proof, output).map(|(report, _)| report)
+}
+
+#[cfg(test)]
 fn compact_source() -> LineExitProof {
     use rable_mir::RawModuleUnit;
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
@@ -521,49 +603,88 @@ fn compact_source() -> LineExitProof {
     rable_logic::prove_line_exit(proof).unwrap()
 }
 
+#[cfg(test)]
+fn oracle_cases() -> Result<Vec<(Schedule, Observation)>, String> {
+    // Independent compact-app expectations are used only by the regression,
+    // never by the production build gate. The generator is repository-owned.
+    let integration = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/integration");
+    let script = r#"
+from temperature_line_compact_cases import corpus, oracle, self_test, MAPPING, KIND_CODE
+cases=corpus()
+self_test(cases)
+for case in cases:
+    o=oracle(case)
+    code=o.status
+    if code is None:
+        code=50001 if o.kind=="empty_eof" else 50002
+    print(case.data.hex(), case.terminal, KIND_CODE[o.kind], o.lo, o.hi, o.used,
+          o.attempts, o.consumed, MAPPING[code], sep="\t")
+"#;
+    let result = Command::new("python3")
+        .current_dir(integration)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .args(["-c", script])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(format!(
+            "independent line corpus failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    let text = std::str::from_utf8(&result.stdout).map_err(|e| e.to_string())?;
+    let mut cases = Vec::new();
+    for row in text.lines() {
+        let [hex, end, kind, lo, hi, used, attempts, consumed, exit]: [&str; 9] = row
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| "invalid independent corpus row")?;
+        let narrow = |s: &str| s.parse::<u8>().map_err(|e| e.to_string());
+        cases.push((
+            schedule(hex, end)?,
+            Observation {
+                kind: narrow(kind)?,
+                lo: lo.parse::<u64>().map_err(|e| e.to_string())?,
+                hi: hi.parse::<u64>().map_err(|e| e.to_string())?,
+                used: narrow(used)?,
+                attempts: narrow(attempts)?,
+                consumed: narrow(consumed)?,
+                exit: narrow(exit)?,
+            },
+        ));
+    }
+    Ok(cases)
+}
+
 #[test]
-fn private_compact_line_candidate_matches_all_decoded_and_controlled_cases() {
+fn compact_line_build_matches_all_independent_decoded_and_controlled_cases() {
+    let expected = oracle_cases().unwrap();
+    let fixed = schedules().unwrap();
+    assert_eq!(fixed.len(), expected.len());
+    assert!(fixed.iter().zip(&expected).all(|(a, (b, _))| a == b));
     let proof = compact_source();
     let fixture = tempfile::tempdir().unwrap();
-    let (path, bytes) = build_private(&proof, fixture.path()).unwrap();
-    // Incomplete trajectories cannot be supplied as an implicit EOF.
-    assert!(model_linux_pure_line_stdio_elf(&bytes, MODEL_FUEL, &[]).is_err());
-    assert!(model_linux_pure_line_stdio_elf(&bytes, MODEL_FUEL, &[Stdin::Byte(b'X')]).is_err());
-    let cases = cases().unwrap();
-    let mut modeled_only = 0;
-    // Do not execute anything until every decoded observation succeeds.
-    let mut permitted = Vec::new();
-    for (index, case) in cases.iter().enumerate() {
-        let skip =
-            decoded_case(&proof, &bytes, case).unwrap_or_else(|e| panic!("case {index}: {e}"));
-        if skip {
-            modeled_only += 1;
-        } else {
-            permitted.push(case);
-        }
-        if (index + 1) % 256 == 0 {
-            eprintln!(
-                "checked {} of {} decoded compact line cases",
-                index + 1,
-                cases.len()
-            );
-        }
-    }
+    let output = fixture.path().join("compact");
+    let (report, actual) = build_validated(&proof, &output).unwrap();
     assert_eq!(
-        (cases.len(), modeled_only, permitted.len()),
-        (1863, 25, 1838)
+        report,
+        LineExitArtifactReport {
+            modeled_cases: MODEL_CASES,
+            native_cases: NATIVE_CASES,
+            modeled_helper_calls: MODEL_CASES * 2,
+            model_only_prefix_errors: MODEL_ONLY_CASES,
+        }
     );
-    let candidate = fs::canonicalize(&path).unwrap();
-    for (index, case) in permitted.iter().enumerate() {
-        assert_eq!(read_candidate(&candidate).unwrap(), bytes);
-        native_case(&candidate, fixture.path(), case)
-            .unwrap_or_else(|e| panic!("native case {index}: {e}"));
-        assert_eq!(read_candidate(&candidate).unwrap(), bytes);
+    assert_eq!(actual.len(), expected.len());
+    for (index, (got, (_, want))) in actual.iter().zip(&expected).enumerate() {
+        assert_eq!(got, want, "independent oracle mismatch at case {index}");
     }
+    let bytes = read_candidate(&output).unwrap();
+    assert!(build_line_stdio_elf(&proof, &output).is_err());
+    assert_eq!(read_candidate(&output).unwrap(), bytes);
     eprintln!(
-        "PASS {} decoded cases, {} controlled Linux cases, {} model-only prefix errors; private candidate only",
-        cases.len(),
-        permitted.len(),
-        modeled_only
+        "PASS {} decoded cases, {} controlled Linux cases, {} model-only prefix errors; exact ELF published",
+        report.modeled_cases, report.native_cases, report.model_only_prefix_errors
     );
 }

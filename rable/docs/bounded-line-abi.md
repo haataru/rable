@@ -68,11 +68,12 @@ A test can emit the compiler-owned pure scalar object using the existing
 ordinary checked ABI, link it with a private test fixture that passes
 constant scalar values, and compare the two return registers with the
 ordinary scalar model. This does not open stdin, write stdout, or validate
-any native line-framing path. There is deliberately no command to emit an
-I/O executable with this proof.
+any native line-framing path. The ABI proof alone is not sufficient
+for native I/O admission.
 
-A later native line path must separately connect the existing read/write
-runtime to the exact observed prefix, check domain and scalar call identity,
-and establish decoded and controlled native observations with the actual
-returned value. It must not infer a universal machine-code theorem from
+The separate [bounded native line build](bounded-line-native-candidate.md)
+additionally proves the compact exit range, connects the existing read
+runtime to the exact observed prefix, checks domain and scalar call identity,
+and establishes decoded and controlled native observations with the actual
+returned value before publication. It does not infer a universal machine-code theorem from
 finite tests or promise termination of blocking host reads.

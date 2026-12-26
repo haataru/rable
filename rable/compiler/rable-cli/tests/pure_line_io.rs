@@ -269,3 +269,58 @@ fn abi_preparation_is_separate_and_requires_the_original_source_proof() {
         String::from_utf8_lossy(&output.stderr).contains("source line continuation not proved")
     );
 }
+
+#[test]
+fn build_line_stdio_fails_closed_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.rb");
+    let output = dir.path().join("elf");
+    let out = output.to_str().unwrap();
+    fs::write(&source, SOURCE).unwrap();
+    // The public line route is separate from all previously admitted paths.
+    for action in ["build", "build-byte-stdio"] {
+        assert!(!run(action, &source, &["-o", out]).status.success());
+        assert!(!output.exists());
+    }
+    // Existing output is not overwritten, even for an admissible source.
+    fs::write(&output, b"keep me").unwrap();
+    assert!(
+        !run("build-line-stdio", &source, &["-o", out])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"keep me");
+    let missing = dir.path().join("missing-output");
+    let missing = missing.to_str().unwrap();
+    // This would pass ordinary proof-only checking but cannot prove a
+    // compact exit value. No low-eight-bit truncation is permitted.
+    let large = SOURCE
+        .replace("result <= 4", "true")
+        .replace("return 0;", "return 256;");
+    fs::write(&source, large).unwrap();
+    assert!(
+        !run("build-line-stdio", &source, &["-o", missing])
+            .status
+            .success()
+    );
+    assert!(!Path::new(missing).exists());
+    // False original contract and an out-of-profile effect also fail.
+    for program in [
+        SOURCE.replace("result <= 4", "result < 4"),
+        SOURCE.replace("effects [Io]", "effects [Io, Alloc]"),
+    ] {
+        fs::write(&source, program).unwrap();
+        assert!(
+            !run("build-line-stdio", &source, &["-o", missing])
+                .status
+                .success()
+        );
+        assert!(!Path::new(missing).exists());
+    }
+    let help = Command::new(env!("CARGO_BIN_EXE_rable"))
+        .args(["build-line-stdio", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("never overwrites output"));
+}

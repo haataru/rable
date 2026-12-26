@@ -200,3 +200,70 @@ pub(super) fn verify_abi(path: &Path) -> Result<u8, String> {
     );
     Ok(0)
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    use rable_logic::{LineAbiError, LineExitError, prove_line_exit};
+
+    // Avoid a costly proof when even the requested output already exists.
+    // The codegen gate independently rechecks it and publishes atomically.
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let source = project::load_pure_line_io(path).map_err(|failure| failure.human(path))?;
+    let describe = |findings: &[Finding]| {
+        findings
+            .iter()
+            .find(|f| f.verdict != Verdict::Proved)
+            .map_or_else(
+                || "no complete ordinary proof".into(),
+                |f| format!("{}: {:?}: {}", f.function, f.verdict, f.obligation),
+            )
+    };
+    let original = verify_pure_line_io(&source).map_err(|findings| {
+        format!(
+            "source line continuation not proved: {}",
+            describe(&findings)
+        )
+    })?;
+    let proof = prove_line_exit(original).map_err(|error| {
+        let detail = match error {
+            LineExitError::SourceBound(findings) => {
+                format!("source exit bound not proved: {}", describe(&findings))
+            }
+            LineExitError::AbiBound(findings) => {
+                format!("scalar ABI exit bound not proved: {}", describe(&findings))
+            }
+            LineExitError::Abi(LineAbiError::Ordinary(findings)) => {
+                format!("pure scalar ABI not proved: {}", describe(&findings))
+            }
+            LineExitError::Shape(reason) | LineExitError::Abi(LineAbiError::Transform(reason)) => {
+                reason
+            }
+        };
+        format!("{}: line stdio not admitted: {detail}", path.display())
+    })?;
+    eprintln!(
+        "Validating the fixed bounded line corpus before publication (this may take several minutes)."
+    );
+    let report = rable_codegen::build_line_stdio_elf(&proof, output)?;
+    println!(
+        "built {}: {} decoded and {} controlled native cases, {} decoded actual helper calls; {} prefix read-error cases model-only",
+        output.display(),
+        report.modeled_cases,
+        report.native_cases,
+        report.modeled_helper_calls,
+        report.model_only_prefix_errors,
+    );
+    println!(
+        "One bounded line, compact exit result, no stdout. Finite translation validation only; no general host liveness or machine-code refinement theorem."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build-line-stdio requires Linux x86-64".into())
+}

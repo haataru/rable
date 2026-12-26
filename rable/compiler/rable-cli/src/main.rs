@@ -57,6 +57,7 @@ enum Action {
         json: bool,
     },
     BuildPureByteIo(PathBuf),
+    BuildLineStdio(PathBuf),
     VerifyPureLineIo {
         json: bool,
     },
@@ -354,6 +355,15 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
         Action::Prove
     } else if cmd == "prove-module" {
         Action::ProveModule
+    } else if cmd == "build-line-stdio" {
+        if args.next().is_none_or(|arg| arg != "-o") {
+            return Err("build-line-stdio requires -o OUTPUT".into());
+        }
+        let output = PathBuf::from(args.next().ok_or("missing output after -o")?);
+        if output.to_string_lossy().starts_with('-') {
+            return Err("build-line-stdio requires an explicit output file path".into());
+        }
+        Action::BuildLineStdio(output)
     } else if cmd == "build-byte-stdio" {
         if args.next().is_none_or(|arg| arg != "-o") {
             return Err("build-byte-stdio requires -o OUTPUT".into());
@@ -681,6 +691,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
         Action::InterpretPureLineIo(cases) => pure_line_io_cli::interpret(path, &cases),
         Action::BuildPureByteIo(output) => pure_byte_io_cli::build(path, &output),
+        Action::BuildLineStdio(output) => pure_line_io_cli::build(path, &output),
         Action::VerifySequence { json } => sequence_cli::verify(path, json),
         Action::VerifySequenceModule { json } => sequence_module_cli::verify(path, json),
         Action::EmitMir(out) => mir_file::emit(path, &out),

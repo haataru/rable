@@ -1,7 +1,9 @@
 # Bounded line stdio: continuation proof
 
-This is a proof-only source profile and the next staged step after typed
-single-byte stdio. The existing native byte-stdio path is unchanged.
+This source profile describes one bounded line. Its `verify-line-stdio`
+command is proof-only; the separate [native build](bounded-line-native-candidate.md)
+also proves the compact exit range and validates the emitted artifact.
+The existing native byte-stdio path is unchanged.
 
 A root program can start with one modeled observation:
 
@@ -21,8 +23,9 @@ fn main() -> u64 effects [Io]
 Local names are not prescribed. The three distinct mutable u64 destinations,
 in declaration order, must be zero initialized; the read must immediately
 bind an immutable u8 kind. The one modeled observation is defined by a
-completed response, not by a new syscall or an implemented runtime.
-Its intended LF framing semantics are:
+completed response in the proof model, not by a host operation. The
+separate native build uses the existing fixed byte-read runtime.
+Its LF framing semantics are:
 
 | Kind | Meaning | Stored bytes |
 |---|---|---|
@@ -85,9 +88,10 @@ The JSON report names this separation explicitly with
 `transport_verified:false`, `admitted:false`, and
 `execution_supported:false`. Ordinary verify, build, run, validate, and
 the existing build-byte-stdio command reject this effect profile. The
-future executable path needs independent framing evidence, exact
-compiler-produced call binding, decoded reference agreement and native
-artifact correspondence before any executable admission is considered.
+separate `build-line-stdio` command requires an additional proved compact
+exit range, independent framing evidence, exact compiler-produced call
+binding, decoded reference agreement and controlled native artifact
+validation [before publication](bounded-line-native-candidate.md).
 
 ## Interpreting supplied reply sequences
 
@@ -169,7 +173,7 @@ uses the same imported ordinary parser, transport and assessment as the
 full mathematical continuation, then calls the verified compact helper.
 Its declared `result <= 255` postcondition is proved along with the tighter
 set of recognized codes, ruling out 255 for that continuation. The compact
-value is intended to fit an eventual process exit status, not to convey
+value fits the dedicated bounded-line process exit status, not to convey
 a text report or imply success to a generic shell. For example, 2 means
 an above alarm at position zero, not an application failure code.
 
@@ -177,6 +181,9 @@ an above alarm at position zero, not an application failure code.
 rable verify-line-stdio library/temperature_line_compact_stdio.rb --json
 rable interpret-line-stdio library/temperature_line_compact_stdio.rb 3931203932:eof :eof :error
 bash tests/integration/check-temperature-line-compact.sh target/debug/rable
+rable build-line-stdio library/temperature_line_compact_stdio.rb -o temperature-line
+printf '91 92\n' | ./temperature-line
+echo $?  # 2
 ```
 
 The check compares the native scalar mapping helper with an independent
@@ -186,4 +193,4 @@ independent measurement oracle and checks all exact framing fields.
 The latter is an interpretation, not a native line execution. This compact
 mapping is an interim scalar output contract. Human-facing ASCII remains
 a separate pure [formatter](../library/temperature_line_report.rb); no
-stdout or native line admission is provided by this source/library addition.
+stdout is provided. The separate [bounded native line build](bounded-line-native-candidate.md) checks the source/ABI range proofs and the generated ELF before publication; ordinary build still does not admit the effect.

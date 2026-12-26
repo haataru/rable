@@ -1,5 +1,5 @@
-// One bounded line, one compact scalar process result. This source currently
-// uses the modeled line-read continuation gate, not a native stdin route.
+// One bounded line, one compact scalar process result. Build via the
+// dedicated build-line-stdio proof and native validation gate.
 mod outcome;
 mod temperature_token;
 mod temperature_line;

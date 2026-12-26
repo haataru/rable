@@ -41,6 +41,8 @@ The compiler translates each function into typed control-flow blocks (MIR). It c
 
 - **[One-byte stream](rable/examples/stdio-byte/).** A closed I/O-effect program distinguishes a read byte, end of input and read/write failure. It can echo any byte in a static ELF; its return contract is checked over modeled I/O outcomes, not arbitrary host behavior.
 
+- **[Bounded line analyzer](rable/docs/bounded-line-native-candidate.md).** One native ELF reads a line of up to 16 stored bytes from stdin, calls the ordinary verified measurement parser, and returns a compact status. The explicit build profile proves its exit range and validates the exact artifact on a fixed corpus; it has no stdout or general I/O admission.
+
 - **[Bounded stream](rable/examples/bounded-stream/).** A canonical invariant-checked loop reads arbitrary bytes into reserved storage and returns the successful byte count. Its symbolic proof checks the initialized prefix and dynamic request bound without enumerating input streams. Native code contains a real backedge; validation compares deterministic modeled and native read/exit observations.
 
 - **[Bulk stream](rable/examples/bulk-stream/).** The bounded induction rule supports partial reads into reserved spare capacity up to 4096 bytes, preserving the exact initialized sequence. Full decoded return, requested and actual read sizes, and controlled native file consumption are checked independently.
