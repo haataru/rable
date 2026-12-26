@@ -492,6 +492,21 @@ jobs:
       - name: Compare checked multi-line temperature observations with independent oracle
         run: python3 -B tests/integration/check-temperature-multiline-reference.py target/debug/rable
 
+  integration_stream_report:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
+      - name: Validate published bounded stream-report generic and measurement programs
+        run: python3 -B tests/integration/check-stream-report-entry.py target/debug/rable
+
   lean:
     needs: compiler
     runs-on: ubuntu-24.04
@@ -592,6 +607,7 @@ jobs:
       - integration_line_report
       - integration_temperature_stream_step
       - integration_stream_reference
+      - integration_stream_report
       - lean
     if: ${{ always() }}
     steps:
@@ -613,10 +629,11 @@ jobs:
           LINE_REPORT: ${{ needs.integration_line_report.result }}
           TEMPERATURE_STREAM_STEP: ${{ needs.integration_temperature_stream_step.result }}
           STREAM_REFERENCE: ${{ needs.integration_stream_reference.result }}
+          STREAM_REPORT: ${{ needs.integration_stream_report.result }}
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
