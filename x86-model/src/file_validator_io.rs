@@ -120,7 +120,7 @@ impl<'a> Validator<'a> {
     ) -> Result<u64, String> {
         let total = self.main.len() as u64;
         let n = self.policy.max_bytes;
-        if self.terminal || self.reads.len() as u64 >= n + 1 {
+        if self.terminal || self.reads.len() as u64 > n {
             return Err("file validator read after terminal response or request cap".into());
         }
         let (role, offset, base) = if total < n {
@@ -135,12 +135,11 @@ impl<'a> Validator<'a> {
         } else {
             // Exactly one positive probe of a distinct one-byte mapping.
             let base = memory.bulk_target(addr, 0, requested, 1)?;
-            if let Some(main_base) = self.main_base {
-                if main_base == base
-                    || Self::prefix(memory, main_base, self.main.len())? != self.main
-                {
-                    return Err("file validator probe aliases main or main prefix changed".into());
-                }
+            if let Some(main_base) = self.main_base
+                && (main_base == base
+                    || Self::prefix(memory, main_base, self.main.len())? != self.main)
+            {
+                return Err("file validator probe aliases main or main prefix changed".into());
             }
             (FileValidatorReadRole::Probe, 0, base)
         };
