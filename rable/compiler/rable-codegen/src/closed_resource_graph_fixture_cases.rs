@@ -519,7 +519,33 @@ fn role_projection(
                 };
                 let invocation = p.return_from(*activation, *function, observed);
                 if let role::ReturnValue::Owner(s) = result {
-                    assert_eq!(s.binding, Binding::Returning(*activation));
+                    // The role reference captures the actual returned local
+                    // before begin_return; its simultaneous state snapshot
+                    // contains the same descriptor in the transient packet.
+                    let mut returned_slots =
+                        plan.frames()[*function].blocks.iter().filter_map(|block| {
+                            match &block.exit {
+                                ex::Exit::Close(close) => match close.result {
+                                    ex::ReturnValue::Owner { owner, .. } => Some(owner.index()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            }
+                        });
+                    let returned_slot = returned_slots.next().unwrap();
+                    assert!(returned_slots.all(|slot| slot == returned_slot));
+                    assert_eq!(
+                        s.binding,
+                        Binding::Local(descriptors::Place {
+                            frame: *activation,
+                            local: returned_slot,
+                        })
+                    );
+                    let packet = state.iter().find(|packet| packet.id == s.id).unwrap();
+                    assert_eq!(packet.binding, Binding::Returning(*activation));
+                    assert_eq!(packet.capacity, s.capacity);
+                    assert_eq!(packet.bytes, s.bytes);
+                    assert!(packet.loans.is_empty() && s.loans.is_empty());
                     let id = role_check(&p, s);
                     match plan.frames()[*function].return_identity.unwrap() {
                         ex::ReturnIdentity::Fresh => assert!(id >= invocation.fresh_from),
@@ -534,7 +560,7 @@ fn role_projection(
                     }
                     assert!(
                         pending
-                            .replace((*activation, *function, s.clone()))
+                            .replace((*activation, *function, packet.clone()))
                             .is_none()
                     );
                 }
