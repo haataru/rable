@@ -289,6 +289,8 @@ jobs:
         run: bash tests/integration/check-active-time.sh target/debug/rable
       - name: Verify typed bounded associative map
         run: bash tests/integration/check-bounded-map.sh target/debug/rable
+      - name: Verify transactionally accepted temperature batches against independent native oracle
+        run: bash tests/integration/check-temperature-batch-tracker.sh target/debug/rable
 
   integration_text:
     needs: compiler
