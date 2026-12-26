@@ -357,8 +357,6 @@ jobs:
         run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
       - name: Verify pure hexadecimal parsing and formatting
         run: bash tests/integration/check-pure-hex.sh target/debug/rable
-      - name: Verify exact packed temperature line presentation
-        run: bash tests/integration/check-temperature-line-presentation.sh target/debug/rable
       - name: Compare checked line output reference with independent oracle
         run: python3 -B tests/integration/check-line-output-reference.py target/debug/rable
 
@@ -489,6 +487,8 @@ jobs:
       - *install_z3
       - *download_compiler
       - *restore_compiler
+      - name: Verify exact packed temperature line presentation
+        run: bash tests/integration/check-temperature-line-presentation.sh target/debug/rable
       - name: Compare checked multi-line temperature observations with independent oracle
         run: python3 -B tests/integration/check-temperature-multiline-reference.py target/debug/rable
 
