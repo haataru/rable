@@ -30,9 +30,9 @@ if ! printf '%s\n' "$lean_output" | awk '
     }
     /does not depend on any axioms$/ { ++count; next }
     { bad=1 }
-    END { if (bad || count != 14) exit 1 }
+    END { if (bad || count != 23) exit 1 }
 '; then
     echo "Unexpected Lean axiom or missing theorem report." >&2
     exit 1
 fi
-echo "Independent pure byte observation: 14 theorems checked."
+echo "Independent pure byte observation: 23 theorems checked."

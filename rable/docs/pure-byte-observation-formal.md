@@ -36,13 +36,44 @@ instantiates the exact-composition theorem for arbitrary input outcomes
 and write outcomes over the finite byte domain. This is a symbolic
 argument, not an enumerated oracle or an extracted implementation.
 
+## Substitution of an exactly proved literal call
+
+A second result models a prospective optimization, not a native call:
+when the argument is a known literal, a total pure function satisfies a
+single-valued relation, and one exact result at that argument is proved,
+the proved result equals the function's value. Replacing the call by that
+byte therefore preserves every deterministic context consuming the
+result, including an observation containing the complete read/write
+trace and return category. The composition theorem also permits an
+inner context followed by an outer context.
+
+The proof object `ExactLiteralResult R input` carries a value and
+evidence of `R input value`; a unique relation determines its value
+independently of the chosen proof. Admission maps an optional such proof
+through the observation context. If the proof is missing, there is no
+admitted observation, no attempted write and no delivered byte. This
+models declining to admit an optimization, not an actual runtime status
+or EOF event. It does not claim that a concrete proof search terminates.
+
+`folded_writer_exact` specifically proves equality of the original
+abstract literal-call writer and the admitted constant writer for either
+write outcome. `folded_known_read_exact` concerns an input known to equal
+the literal, EOF, or read error; it does not permit replacing a call with
+a constant when an arbitrary input is not known at proof time. A future
+compiler implementation must establish the theorem's premises for the
+actual selected helper and the exact literal, including termination,
+absence of observable effects, validity of its verified contract and
+preservation of the rest of the observation context. These premises are
+not established by the Lean model or a candidate value obtained from
+evaluation alone.
+
 Run only the independent theorem checker:
 
 ~~~sh
 LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-pure-byte-observation.sh
 ~~~
 
-The checker verifies 14 reports under Lean 4.19.0 with warnings as
+The checker verifies 23 reports under Lean 4.19.0 with warnings as
 errors and permits only standard Lean axioms. The model describes
 completed abstract operations. It assumes their outcomes, does not
 model partial operating-system effects, and makes no liveness claim

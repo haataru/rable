@@ -204,6 +204,104 @@ theorem uppercase_io_exact (i : ReadOutcome) (o : WriteOutcome) (observed : Obse
     Spec asciiSpec i o observed ↔ observed = transform uppercase i o :=
   exact_composition uppercase asciiSpec uppercase_sound uppercase_unique i o observed
 
+-- A proof for one exact known argument. The relation is independent of
+-- the implementation whose literal call is being replaced.
+structure ExactLiteralResult (R : Byte → Byte → Prop) (input : Byte) where
+  value : Byte
+  evidence : R input value
+
+-- In this conceptual admission model absence of evidence returns no
+-- admitted context observation. This is not a runtime read/write outcome.
+def admitLiteral {A : Type} {R : Byte → Byte → Prop} {input : Byte}
+    (proof : Option (ExactLiteralResult R input)) (context : Byte → A) : Option A :=
+  proof.map (fun p => context p.value)
+
+theorem exact_literal_unique {R : Byte → Byte → Prop} {input : Byte}
+    (functional : ∀ b x y, R b x → R b y → x = y)
+    (a b : ExactLiteralResult R input) :
+    a.value = b.value :=
+  functional input a.value b.value a.evidence b.evidence
+
+-- This is contextual substitution in any deterministic pure context,
+-- including one that produces an entire abstract outcome and trace.
+theorem substitute_literal {A : Type} (f : Byte → Byte)
+    {R : Byte → Byte → Prop} {input : Byte}
+    (correct : ∀ b, R b (f b))
+    (functional : ∀ b x y, R b x → R b y → x = y)
+    (proof : ExactLiteralResult R input) (context : Byte → A) :
+    context proof.value = context (f input) := by
+  rw [functional input proof.value (f input) proof.evidence (correct input)]
+
+theorem admission_exact {A : Type} (f : Byte → Byte)
+    {R : Byte → Byte → Prop} {input : Byte}
+    (correct : ∀ b, R b (f b))
+    (functional : ∀ b x y, R b x → R b y → x = y)
+    (proof : ExactLiteralResult R input) (context : Byte → A) :
+    admitLiteral (some proof) context = some (context (f input)) := by
+  simp [admitLiteral, substitute_literal f correct functional proof context]
+
+theorem admission_missing {A : Type} (R : Byte → Byte → Prop) (input : Byte)
+    (context : Byte → A) :
+    admitLiteral (none : Option (ExactLiteralResult R input)) context = none := rfl
+
+theorem admission_none_iff {A : Type} {R : Byte → Byte → Prop} {input : Byte}
+    (proof : Option (ExactLiteralResult R input)) (context : Byte → A) :
+    admitLiteral proof context = none ↔ proof = none := by
+  cases proof <;> simp [admitLiteral]
+
+theorem admission_composition {A B : Type} {R : Byte → Byte → Prop} {input : Byte}
+    (proof : Option (ExactLiteralResult R input)) (inner : Byte → A) (outer : A → B) :
+    admitLiteral proof (fun result => outer (inner result)) =
+      (admitLiteral proof inner).map outer := by
+  cases proof <;> rfl
+
+-- Closed literal-only writer. It has no read event by construction;
+-- the single write outcome is an independently supplied observation.
+def literalWrite (value : Byte) (output : WriteOutcome) : Observation :=
+  ⟨[.write value output], match output with
+    | .accepted => .ok
+    | .failed => .writeError⟩
+
+theorem folded_writer_exact (f : Byte → Byte)
+    {R : Byte → Byte → Prop} {input : Byte}
+    (correct : ∀ b, R b (f b))
+    (functional : ∀ b x y, R b x → R b y → x = y)
+    (proof : ExactLiteralResult R input) (output : WriteOutcome) :
+    admitLiteral (some proof) (fun value => literalWrite value output) =
+      some (literalWrite (f input) output) :=
+  admission_exact f correct functional proof (fun value => literalWrite value output)
+
+-- Local substitution also preserves a full read/write observation if
+-- that input is known to be exactly the literal; it does not license
+-- folding an arbitrary runtime input.
+theorem folded_known_read_exact (f : Byte → Byte)
+    {R : Byte → Byte → Prop} {input : Byte}
+    (correct : ∀ b, R b (f b))
+    (functional : ∀ b x y, R b x → R b y → x = y)
+    (proof : ExactLiteralResult R input) (i : ReadOutcome) (o : WriteOutcome)
+    (known : i = .data input ∨ i = .eof ∨ i = .error) :
+    admitLiteral (some proof) (fun value => transform (fun _ => value) i o) =
+      some (transform f i o) := by
+  rcases known with eq | eq | eq <;> subst i
+  · have h := functional input proof.value (f input) proof.evidence (correct input)
+    cases o <;> simp [admitLiteral, transform, h]
+  · rfl
+  · rfl
+
+-- These projections expose only admitted events, not execution on an
+-- unadmitted program. None stays absent rather than pretending to be EOF.
+def admittedAttempts (o : Option Observation) : List Byte :=
+  o.map (fun x => attempts x.trace) |>.getD []
+
+def admittedDelivered (o : Option Observation) : List Byte :=
+  o.map (fun x => delivered x.trace) |>.getD []
+
+theorem missing_proof_no_admitted_output (R : Byte → Byte → Prop) (input : Byte)
+    (context : Byte → Observation) :
+    let obs := admitLiteral (none : Option (ExactLiteralResult R input)) context
+    obs = none ∧ admittedAttempts obs = [] ∧ admittedDelivered obs = [] := by
+  simp [admitLiteral, admittedAttempts, admittedDelivered]
+
 end PureByteObservation
 
 #print axioms PureByteObservation.transform_sound
@@ -220,3 +318,12 @@ end PureByteObservation
 #print axioms PureByteObservation.uppercase_sound
 #print axioms PureByteObservation.uppercase_unique
 #print axioms PureByteObservation.uppercase_io_exact
+#print axioms PureByteObservation.exact_literal_unique
+#print axioms PureByteObservation.substitute_literal
+#print axioms PureByteObservation.admission_exact
+#print axioms PureByteObservation.admission_missing
+#print axioms PureByteObservation.admission_none_iff
+#print axioms PureByteObservation.admission_composition
+#print axioms PureByteObservation.folded_writer_exact
+#print axioms PureByteObservation.folded_known_read_exact
+#print axioms PureByteObservation.missing_proof_no_admitted_output
