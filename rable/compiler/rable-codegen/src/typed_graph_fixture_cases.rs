@@ -728,3 +728,36 @@ fn generic_typed_descriptor_and_schedule_changes_are_not_accepted() {
     );
     assert!(ir::lower_module(&rable_syntax::parse(&wrong_nominal).unwrap()).is_err());
 }
+
+// Explicit native build regressions are separate from the model-only tests
+// above. The only process is the production gate's controlled normal child.
+fn published_typed_fixture(text: &str, k: usize, status: u8) {
+    let checked = verify_sequence_module(&lower(text)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("published");
+    let report = crate::build_typed_sequence_elf(&checked, &output).unwrap();
+    assert_eq!(report.max_growth_responses, k);
+    assert_eq!(report.modeled_histories, 1usize << k);
+    assert_eq!(report.native_status, status);
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"\x7fELF"));
+    // Refuse existing outputs and leave the exact published bytes unchanged.
+    assert!(crate::build_typed_sequence_elf(&checked, &output).is_err());
+    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    let dangling = directory.path().join("dangling");
+    std::os::unix::fs::symlink("absent", &dangling).unwrap();
+    assert!(crate::build_typed_sequence_elf(&checked, &dangling).is_err());
+    assert!(std::fs::symlink_metadata(&dangling).unwrap().is_symlink());
+}
+#[test]
+fn production_native_typed_scalar_build_publishes_only_after_exact_gate() {
+    published_typed_fixture(SCALARS, 2, 173);
+}
+#[test]
+fn production_native_typed_nominal_build_publishes_only_after_exact_gate() {
+    published_typed_fixture(NOMINALS, 3, 231);
+}
+#[test]
+fn production_native_typed_zero_build_publishes_only_after_exact_gate() {
+    published_typed_fixture(ZERO_ONLY, 0, 83);
+}

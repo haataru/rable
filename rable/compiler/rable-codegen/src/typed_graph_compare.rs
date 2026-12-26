@@ -841,6 +841,7 @@ fn compare_one(
 }
 /// Exact complete single history, including a shorter history which really
 /// returns. Incomplete source histories reject before any decoded callback.
+#[cfg(test)]
 pub(super) fn compare_case(
     plan: &PreparedTypedMachineLayout<'_>,
     frame: &TypedGraphFixtureFrame,

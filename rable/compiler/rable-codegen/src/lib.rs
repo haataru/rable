@@ -1208,6 +1208,15 @@ mod closed_resource_fixture;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod typed_graph_compare;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod typed_sequence;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod typed_sequence_kernel;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use typed_sequence::{TypedSequenceArtifactReport, build_typed_sequence_elf};
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_sample_fixture;
 
