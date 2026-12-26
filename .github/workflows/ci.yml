@@ -135,8 +135,31 @@ jobs:
       - uses: actions/checkout@v4
       - *install_host
       - *install_z3
-      - name: Test complete codegen default suite including native observation corpus
-        run: cargo +1.100.1 test --locked -p rable-codegen
+      - name: Test codegen default suite except the two separately required proof corpora
+        run: >-
+          cargo +1.100.1 test --locked -p rable-codegen --
+          --skip pure_line_exit::compact_line_build_matches_all_independent_decoded_and_controlled_cases
+          --skip pure_line_exit::report::private_report_model_matches_actual_source_and_bounded_write_reference
+
+  compiler_codegen_proof_corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Verify isolated compact-line and report proof corpora
+        run: |
+          set -euo pipefail
+          compact='pure_line_exit::compact_line_build_matches_all_independent_decoded_and_controlled_cases'
+          report='pure_line_exit::report::private_report_model_matches_actual_source_and_bounded_write_reference'
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          grep -Fx "$compact: test" <<< "$listed"
+          grep -Fx "$report: test" <<< "$listed"
+          cargo +1.100.1 test --locked -p rable-codegen --lib -- "$compact" --exact --test-threads=1
+          cargo +1.100.1 test --locked -p rable-codegen --lib -- "$report" --exact --test-threads=1
 
   integration_memory:
     needs: compiler
@@ -536,6 +559,7 @@ jobs:
       - compiler_tests
       - compiler_cli_tests
       - compiler_codegen_tests
+      - compiler_codegen_proof_corpus
       - integration_memory
       - integration_collections
       - integration_text
@@ -555,6 +579,7 @@ jobs:
           COMPILER_TESTS: ${{ needs.compiler_tests.result }}
           CLI_TESTS: ${{ needs.compiler_cli_tests.result }}
           CODEGEN_TESTS: ${{ needs.compiler_codegen_tests.result }}
+          CODEGEN_PROOF_CORPUS: ${{ needs.compiler_codegen_proof_corpus.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
           TEXT: ${{ needs.integration_text.result }}
@@ -567,7 +592,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
