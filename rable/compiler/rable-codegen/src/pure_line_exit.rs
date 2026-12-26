@@ -61,6 +61,16 @@ fn terminal(
 /// prefix. No run-time index, address or variable shift is accepted.
 fn framed_line(b: &mut FunctionBuilder<'_>, read: ir::FuncRef) -> Result<Vec<Value>, String> {
     let start = b.create_block();
+    framed_line_from(b, read, start)
+}
+
+// The same exact finite framing graph, optionally entered from a
+// compiler-owned block in the private repeated model test.
+fn framed_line_from(
+    b: &mut FunctionBuilder<'_>,
+    read: ir::FuncRef,
+    start: ir::Block,
+) -> Result<Vec<Value>, String> {
     let mut stages = Vec::new();
     for _ in 0..profile::MAX_READS {
         let block = b.create_block();
@@ -696,3 +706,7 @@ fn compact_line_build_matches_all_independent_decoded_and_controlled_cases() {
 #[path = "pure_line_report.rs"]
 mod report;
 pub use report::{LineReportArtifactReport, build_line_report_elf};
+
+#[cfg(test)]
+#[path = "private_stream_candidate.rs"]
+mod private_stream_candidate;
