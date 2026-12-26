@@ -220,15 +220,14 @@ fn elaborate_methods(
         .collect::<NominalShapes>();
     // Only ordinary source modules have canonical enum identities. Keep the
     // narrower record-only trait profile independent from inherent dispatch.
+    let enums: NominalShapes = program
+        .enums
+        .iter()
+        .filter(|_| project)
+        .map(|e| (e.name.clone(), (e.generics.len(), 0)))
+        .collect();
     let mut nominals = records.clone();
-    if project {
-        nominals.extend(
-            program
-                .enums
-                .iter()
-                .map(|e| (e.name.clone(), (e.generics.len(), 0))),
-        );
-    }
+    nominals.extend(enums.clone());
     let mut names = program
         .functions
         .iter()
@@ -259,13 +258,9 @@ fn elaborate_methods(
             ));
         }
         let method_types = function.generics.len() - shape.0;
-        if !records.contains_key(&receiver)
-            && (method_types != 0 || trait_catalog.has_bounds(&symbol))
-        {
-            return Err(error(
-                span,
-                "enum methods cannot declare bounds or method-local parameters",
-            ));
+        let enum_method = enums.contains_key(&receiver);
+        if enum_method && trait_catalog.has_bounds(&symbol) {
+            return Err(error(span, "enum methods cannot declare bounds"));
         }
         if method_types != 0 && trait_catalog.has_bounds(&symbol) {
             return Err(error(
@@ -297,8 +292,11 @@ fn elaborate_methods(
             }
             _ => scalar(ty),
         };
+        // An enum conversion may change both its nominal constructor and its
+        // scalar arguments. Do not widen record methods or input parameters.
+        let enum_result = enum_method && copy_value_type(&function.ret, &enums, &function.generics);
         if function.params.iter().any(|p| !signature_value(&p.ty))
-            || !(function.ret == Type::Unit || signature_value(&function.ret))
+            || !(function.ret == Type::Unit || signature_value(&function.ret) || enum_result)
         {
             return Err(error(
                 span,

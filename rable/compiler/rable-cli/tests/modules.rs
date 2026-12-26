@@ -924,3 +924,34 @@ fn enum_methods_reject_false_concrete_contract_without_emitting_elf() {
         assert!(!denied.status.success() && !out.exists());
     }
 }
+
+#[test]
+fn enum_conversion_rejects_an_incorrect_error_payload_before_emission() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = include_str!("../../../library/outcome.rb");
+    let wrong = module.replace(
+        "payload(result, Result::<T, E>::Err, 0) == old(error)",
+        "payload(result, Result::<T, E>::Err, 0) != old(error)",
+    );
+    assert_ne!(module, wrong);
+    write(dir.path(), "outcome.rb", &wrong);
+    let path = write(
+        dir.path(),
+        "main.rb",
+        "mod outcome; use crate::outcome::Option; use crate::outcome::Result; fn main()->bool{let v:Option<u64>=Option::<u64>::None;let e:Result<u64,bool>=v.ok_or::<bool>(true);return is_variant(e,Result::<u64,bool>::Err);}",
+    );
+    let diag = text(&verify(&path));
+    assert!(
+        diag.contains(r#""status":"refuted","admitted":false"#) && diag.contains("ensures[3]"),
+        "{diag}"
+    );
+    let out = dir.path().join("denied");
+    let denied = rable()
+        .arg("build")
+        .arg(path)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success() && !out.exists());
+}

@@ -533,7 +533,9 @@ fn enum_method_rejects_malformed_unused_templates_and_out_of_profile_dispatch() 
         ("impl<U> Flag<U>{#[total] fn read(self:Flag<bool>)->bool{return true;}}", "exact impl receiver"),
         ("impl<T,U> Flag<T,U>{#[total] fn read(self:Flag<T,U>)->bool{return true;}}", "arity/kinds"),
         ("impl<T> Flag<T>{#[total] fn f(self:Flag<T>)->T{return missing();}}", "missing"),
-        ("impl<T> Flag<T>{#[total] fn f<U>(self:Flag<T>,y:U)->U{return y;}}", "enum methods cannot"),
+        ("impl<T> Flag<T>{#[total] fn f<T>(self:Flag<T>,y:T)->T{return y;}}", "must not shadow"),
+        ("impl<T> Flag<T>{#[total] fn f<U>(self:Flag<T>,y:U)->Flag<T,U>{return self;}}", "ordinary copy values"),
+        ("impl<T> Flag<T>{#[total] fn f<U>(self:Flag<T>,y:U)->Missing<T,U>{return self;}}", "unknown symbol"),
         ("trait Value{fn value(self:Self)->bool;} impl<T:Value> Flag<T>{#[total] fn f(self:Flag<T>)->bool{return true;}}", "enum methods cannot"),
         ("impl<T> Flag<T>{#[total] fn is_on(self:Flag<T>)->bool{return true;}}
          struct Record{n:u64} fn test(v:Flag<Record>)->bool{return v.is_on();}", "copy-value function"),
@@ -548,5 +550,54 @@ fn enum_method_rejects_malformed_unused_templates_and_out_of_profile_dispatch() 
             "enum Flag{On,Off} impl Flag{#[total] fn f(self:Flag)->bool{return true;}}"
         )
         .is_err()
+    );
+}
+
+#[test]
+fn enum_conversion_is_an_ordinary_two_type_specialization() {
+    let decl = "enum Flag<T>{On(T),Off} enum Choice<T,E>{Value(T),Error(E)}";
+    let signature = "(self:Flag<T>,err:E)->Choice<T,E>";
+    let body = "{match self{Flag::<T>::On(x)=>{return Choice::<T,E>::Value(x);},Flag::<T>::Off=>{return Choice::<T,E>::Error(err);},}}";
+    let main = "fn main()->bool{let v:Flag<u64>=Flag::<u64>::Off;let r:Choice<u64,bool>=CALL;return payload(r,Choice::<u64,bool>::Error,0);}";
+    let a = format!(
+        "{decl} impl<T> Flag<T>{{#[total] fn convert<E>{signature}{body}}} {}",
+        main.replace("CALL", "v.convert::<bool>(true)")
+    );
+    let b = format!(
+        "{decl} #[total] fn __rable_value_method_4_Flag_7_convert<T,E>{signature}{body} {}",
+        main.replace(
+            "CALL",
+            "__rable_value_method_4_Flag_7_convert::<u64,bool>(v,true)"
+        )
+    );
+    assert_same_mir(&a, &b);
+}
+
+#[test]
+fn unused_enum_conversion_and_concrete_arguments_stay_in_profile() {
+    let decl = "enum Flag<T>{On(T),Off} impl<T> Flag<T>{#[total] fn has<E>(self:Flag<T>)->bool{return is_variant(self,Flag::<T>::On);}}";
+    for (call, reason) in [
+        ("v.has()", "expects 1 explicit method type arguments"),
+        (
+            "v.has::<u64,bool>()",
+            "expects 1 explicit method type arguments",
+        ),
+        ("v.has::<[u64;1]>()", "require scalar types"),
+    ] {
+        rejects(
+            &format!("{decl} fn main()->bool{{let v:Flag<u8>=Flag::<u8>::Off;return {call};}}"),
+            reason,
+        );
+    }
+    // A phantom local argument still undergoes scalar checking after substitution.
+    rejects(
+        &format!(
+            "{decl} fn wrap<E>(v:Flag<u8>)->bool{{return v.has::<E>();}} fn main()->bool{{let v:Flag<u8>=Flag::<u8>::Off;return wrap::<[u64;1]>(v);}}"
+        ),
+        "scalar",
+    );
+    rejects(
+        "enum Flag<T>{On(T)} struct Box<T>{n:T} impl<T> Box<T>{#[total] fn f<U>(self:Box<T>,n:U)->Flag<U>{return Flag::<U>::On(n);}}",
+        "ordinary copy values",
     );
 }

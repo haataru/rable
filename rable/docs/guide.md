@@ -502,8 +502,11 @@ type under another name. A concrete call uses the ordinary tagged-sum ABI;
 matching and inspecting variants in bodies and contracts obey the same
 payload guards as free functions.
 
-For this profile, enum impls are pure and unbounded and have no
-method-local binders. Generic receiver arguments must specialize to
+Pure, unbounded enum impls can declare explicit method-local types.
+For example, `item.ok_or::<bool>(false)` converts an `Option<u64>` to
+`Result<u64, bool>`: `Some(x)` preserves `x` and `None` preserves the
+supplied error. A conversion can return a different declared enum; its type
+arguments, like the receiver and method type arguments, must specialize to
 fixed-width integers or bools. This does not add methods to heap-backed
 or borrowed resources, nor widen the static trait-call profile. See
 [the outcome API](../library/outcome.rb) and its

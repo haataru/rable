@@ -13,6 +13,22 @@ impl<T> Option<T> {
     }
 
     #[total]
+    pub fn ok_or<E>(self: Option<T>, error: E) -> Result<T, E>
+        ensures { is_variant(result, Result::<T, E>::Ok) ==
+                  is_variant(old(self), Option::<T>::Some) }
+        ensures { !is_variant(old(self), Option::<T>::Some) ||
+                  payload(result, Result::<T, E>::Ok, 0) ==
+                  payload(old(self), Option::<T>::Some, 0) }
+        ensures { !is_variant(old(self), Option::<T>::None) ||
+                  payload(result, Result::<T, E>::Err, 0) == old(error) }
+    {
+        match self {
+            Option::<T>::Some(value) => { return Result::<T, E>::Ok(value); },
+            Option::<T>::None => { return Result::<T, E>::Err(error); },
+        }
+    }
+
+    #[total]
     pub fn value_or(self: Option<T>, fallback: T) -> T
         ensures { !is_variant(old(self), Option::<T>::Some) ||
                   result == payload(old(self), Option::<T>::Some, 0) }
