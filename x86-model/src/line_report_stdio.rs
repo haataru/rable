@@ -573,4 +573,141 @@ mod tests {
             .is_none()
         );
     }
+
+    fn checked_call_prefix(cpu: &mut Cpu<'_>, watch: &mut ReportCallWatch, count: usize) {
+        let values = [
+            u64::from_le_bytes(REPORT[..8].try_into().unwrap()),
+            u64::from_le_bytes(REPORT[8..].try_into().unwrap()),
+            16,
+            255,
+        ];
+        io(cpu, watch, 0, 0).unwrap();
+        for ordinal in 0..count {
+            let selector = ordinal / 2;
+            let inspect = 1 - ordinal % 2;
+            enter(cpu, watch, [0, 0, 0, 2, selector as u64, inspect as u64]).unwrap();
+            return_words(
+                cpu,
+                watch,
+                0,
+                if inspect == 1 { 1 } else { values[selector] },
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn every_wrong_selector_or_inspection_order_rejects_without_output() {
+        let reads = [Stdin::Eof];
+        let replies = [ReportWriteReply::Success];
+        for ordinal in 0..8 {
+            let expected = ((ordinal / 2) as u64, (1 - ordinal % 2) as u64);
+            for selector in [0, 1, 2, 3, 4, 255, 256] {
+                for inspect in [0, 1, 2, 255, 256] {
+                    if (selector, inspect) == expected {
+                        continue;
+                    }
+                    let mut cpu = fixture_cpu(&reads, &replies);
+                    let mut watch = ReportCallWatch::new(ENTRY);
+                    checked_call_prefix(&mut cpu, &mut watch, ordinal);
+                    assert!(enter(&mut cpu, &mut watch, [0, 0, 0, 2, selector, inspect]).is_err());
+                    assert_eq!(watch.calls.len(), ordinal);
+                    assert!(writes(&cpu).is_empty());
+                    assert!(watch.finish(stream(&cpu)).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_changed_input_word_across_fields_rejects_without_output() {
+        let reads = [Stdin::Eof];
+        let replies = [ReportWriteReply::Success];
+        for ordinal in 1..8 {
+            for word in 0..4 {
+                let mut cpu = fixture_cpu(&reads, &replies);
+                let mut watch = ReportCallWatch::new(ENTRY);
+                checked_call_prefix(&mut cpu, &mut watch, ordinal);
+                let mut words = [0, 0, 0, 2, (ordinal / 2) as u64, (1 - ordinal % 2) as u64];
+                words[word] += 1;
+                assert!(enter(&mut cpu, &mut watch, words).is_err());
+                assert_eq!(watch.calls.len(), ordinal);
+                assert!(writes(&cpu).is_empty());
+                assert!(watch.finish(stream(&cpu)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn unsuccessful_queries_results_and_unrepresentable_fields_reject() {
+        let reads = [Stdin::Eof];
+        let replies = [ReportWriteReply::Success];
+        let negative_returns = (0..8)
+            .flat_map(|ordinal| {
+                let values = if ordinal % 2 == 0 {
+                    vec![(0, 0), (0, 2), (1, 1), (255, 1)]
+                } else {
+                    vec![(1, 0), (255, 0)]
+                };
+                values
+                    .into_iter()
+                    .map(move |(status, value)| (ordinal, status, value))
+            })
+            .chain([(5, 0, 17), (7, 0, 256)]);
+        for (ordinal, status, value) in negative_returns {
+            let mut cpu = fixture_cpu(&reads, &replies);
+            let mut watch = ReportCallWatch::new(ENTRY);
+            checked_call_prefix(&mut cpu, &mut watch, ordinal);
+            enter(
+                &mut cpu,
+                &mut watch,
+                [0, 0, 0, 2, (ordinal / 2) as u64, (1 - ordinal % 2) as u64],
+            )
+            .unwrap();
+            assert!(return_words(&mut cpu, &mut watch, status, value).is_err());
+            assert_eq!(watch.calls.len(), ordinal);
+            assert!(writes(&cpu).is_empty());
+            assert!(watch.finish(stream(&cpu)).is_err());
+        }
+    }
+
+    #[test]
+    fn ninth_helper_call_and_old_read_only_stdout_request_are_rejected() {
+        let reads = [Stdin::Eof];
+        let replies = [ReportWriteReply::Success];
+        let mut cpu = fixture_cpu(&reads, &replies);
+        let mut watch = ReportCallWatch::new(ENTRY);
+        checked_call_prefix(&mut cpu, &mut watch, 8);
+        assert!(enter(&mut cpu, &mut watch, [0, 0, 0, 2, 0, 1]).is_err());
+        assert_eq!(watch.calls.len(), 8);
+        assert!(writes(&cpu).is_empty());
+
+        // The actual decoded syscall step rejects standard output under both
+        // older stream policies, even with an otherwise valid fixed scratch
+        // byte, descriptor and count. The new report watcher is not involved.
+        for stream in [
+            byte_stdio::StreamEnvironment::new_line(&reads).unwrap(),
+            byte_stdio::StreamEnvironment::new(crate::StreamPolicy {
+                reads: &reads,
+                max_reads: 1,
+                allow_mmap_at_most: 0,
+            })
+            .unwrap(),
+        ] {
+            let mut cpu = fixture_cpu(&reads, &replies);
+            cpu.stream = Some(stream);
+            let scratch = cpu.reg(R::RSP).unwrap() - 1;
+            for (reg, value) in [(R::RAX, 1), (R::RDI, 1), (R::RSI, scratch), (R::RDX, 1)] {
+                cpu.setreg(reg, value).unwrap();
+            }
+            cpu.setmem(scratch, 1, u64::from(b'X')).unwrap();
+            assert_eq!(
+                cpu.step(&instruction(&[0x0f, 0x05], CALLER)).unwrap_err(),
+                "stdout unsupported in stream loop profile"
+            );
+            let stream = cpu.stream.unwrap();
+            assert!(stream.reads.is_empty());
+            assert!(stream.report.is_none());
+        }
+    }
 }
