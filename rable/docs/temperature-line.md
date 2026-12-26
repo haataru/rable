@@ -179,3 +179,61 @@ This API returns a value; it does not print, expose a new runtime or byte
 stream, or imply that the proof-only bounded-line I/O profile is executable.
 The scalar ABI and Python are used as independent test transport and oracle,
 not as an implementation of the formatter.
+
+## Composing a completed observation into a text value
+
+For a caller that already holds a modeled completed observation, the
+pure [classifier](../library/temperature_line_classification.rb) and
+[presentation](../library/temperature_line_presentation.rb) expose one
+ordinary source path:
+
+```rable
+let code = measurement_line_code(lo,hi,used,kind);
+let presentation = present_line_code(code);
+// presentation.code          -- full mathematical status
+// presentation.compact       -- separate compact exit mapping
+// presentation.report.bytes  -- initialized [u8;16] canonical text
+// presentation.report.used   -- emitted-prefix length, not capacity
+// presentation.lo, .hi       -- exact little-endian words of padded text
+```
+
+Here `kind` and `used` must satisfy the completed-observation domain:
+kind in 0..4, used in 0..16, partial EOF implies positive length, empty EOF
+implies zero, and overflow implies 16. The pure classifier delegates to
+the existing unpacker, parser and alarm assessment. Empty EOF and read
+error have their own results before any parsing, and only the overlong
+kind maps to the parser's rejected length sentinel. The classifier proves
+all three terminal distinctions exactly without assuming any particular
+packed raw words. Its ordinary parser relation still has the same scoped
+contracts, not a full theorem about every raw line's exact numeric alarm.
+
+`present_line_code` preserves the full code and separately invokes the
+existing compact mapping, exact human-text formatter and canonical
+byte-prefix packing. The modular contract exposes the complete mapping,
+canonical bytes and extent, recognized flag, terminal LF, printable ASCII
+before LF, zero inactive suffix and exact two-word weighted sums. Callers
+need not trust that the byte and scalar reports correspond. The
+[composed example](../library/temperature_line_presentation_example.rb)
+also proves all 16 bytes are recovered by unpacking these words.
+
+If only a compact status is available, the pure
+`decode_compact_line_status` function maps every recognized compact byte
+back to the exact full mathematical status. For unsupported compact values,
+it returns the canonical unknown full code 255 and `known:false`, which
+the formatter converts to `invalid status\n`, never `clear\n`. The
+example proves the recognized inverse roundtrip and canonical unknown case.
+
+```sh
+target/debug/rable verify library/temperature_line_presentation_example.rb
+target/debug/rable validate library/temperature_line_presentation_example.rb
+bash tests/integration/check-temperature-line-presentation.sh target/debug/rable
+```
+
+The independent test oracle obtains input framing observations from the
+existing Python corpus, sends those supplied scalars through the checked
+native scalar probe, and compares full code, compact, exact text extent,
+recognized flag, both words and every byte with literal expected text.
+It also checks ignored terminal words and all 256 compact values. Neither
+the pure library nor these probes add an I/O effect. The currently tested
+native compact line program remains unchanged; actual native line output
+is still a separate capability.
