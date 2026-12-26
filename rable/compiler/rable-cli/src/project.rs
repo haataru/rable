@@ -261,7 +261,20 @@ pub(crate) type BufferSource = (
     Vec<Option<rable_mir::byte_buffer::Operand>>,
 );
 
-pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFailure>> {
+pub(crate) struct LoadedBufferSource {
+    pub(crate) source: BufferSource,
+    pub(crate) fold: Option<crate::constant_stdout::FoldInfo>,
+}
+
+pub(crate) enum BufferLoadFailure {
+    FrontEnd(FrontEndFailure),
+    LiteralProof(rable_logic::Report),
+}
+
+pub(crate) fn load_buffer(path: &Path) -> Option<Result<LoadedBufferSource, BufferLoadFailure>> {
+    use crate::constant_stdout::{FoldFailure, prepare};
+    use rable_mir::byte_buffer::{LocalType, Op};
+
     let loader = load_sources(path).ok()?;
     let root = loader.units.first()?;
     if !root
@@ -273,17 +286,78 @@ pub(crate) fn load_buffer(path: &Path) -> Option<Result<BufferSource, FrontEndFa
     {
         return None;
     }
+    let fail = |message: String| {
+        BufferLoadFailure::FrontEnd(FrontEndFailure::message_at("byte-buffer", path, message))
+    };
     if loader.units.len() != 1
         || !root.file.modules.is_empty()
         || !root.file.imports.is_empty()
         || !root.file.public.is_empty()
     {
-        return Some(Err(FrontEndFailure::message_at("byte-buffer", path, "allocation profile requires a closed standalone source file without modules, imports or visibility markers".into())));
+        return Some(Err(fail("allocation profile requires a closed standalone source file without modules, imports or visibility markers".into())));
     }
-    Some(
-        rable_mir::byte_buffer::lower_source_multi(&root.file.program)
-            .map_err(|e| FrontEndFailure::diagnostics("byte-buffer", &loader.sources.files, e)),
-    )
+    let lower = |program: &rable_syntax::Program| {
+        rable_mir::byte_buffer::lower_source_multi(program).map_err(|e| {
+            BufferLoadFailure::FrontEnd(FrontEndFailure::diagnostics(
+                "byte-buffer",
+                &loader.sources.files,
+                e,
+            ))
+        })
+    };
+    // Existing one-main effect programs keep their exact previous route.
+    // The additional two-function route merely folds one proved literal.
+    if root.file.program.functions.len() != 2 {
+        return Some(
+            lower(&root.file.program).map(|source| LoadedBufferSource { source, fold: None }),
+        );
+    }
+    let prepared = match prepare(&root.file.program) {
+        Ok(p) => p,
+        Err(FoldFailure::Unsupported(message)) => return Some(Err(fail(message.into()))),
+        Err(FoldFailure::Diagnostics(diagnostics)) => {
+            return Some(Err(BufferLoadFailure::FrontEnd(
+                FrontEndFailure::diagnostics("literal-stdout", &loader.sources.files, diagnostics),
+            )));
+        }
+        Err(FoldFailure::Proof(report)) => {
+            return Some(Err(BufferLoadFailure::LiteralProof(report)));
+        }
+    };
+    let source = match lower(&prepared.program) {
+        Ok(s) => s,
+        Err(e) => return Some(Err(e)),
+    };
+    // Do not widen the composed route to stdin, allocation, resources,
+    // arbitrary calls or multiple write sites. Closed profile checking
+    // remains responsible for safety and the complete effect relation.
+    let mut writes = 0;
+    for op in source.0.blocks.iter().flat_map(|b| &b.ops) {
+        match op {
+            Op::Assign { .. } | Op::Eq { .. } => (),
+            Op::WriteStdoutByte { .. } => writes += 1,
+            _ => {
+                return Some(Err(fail(
+                    "literal stdout supports scalar operations and one stdout write only".into(),
+                )));
+            }
+        }
+    }
+    if writes != 1
+        || source
+            .0
+            .locals
+            .iter()
+            .any(|t| !matches!(t, LocalType::U8 | LocalType::U64 | LocalType::Bool))
+    {
+        return Some(Err(fail(
+            "literal stdout requires exactly one stdout write and scalar locals".into(),
+        )));
+    }
+    Some(Ok(LoadedBufferSource {
+        source,
+        fold: Some(prepared.fold),
+    }))
 }
 
 /// File operations never enter the legacy allocation/stdio proof route.

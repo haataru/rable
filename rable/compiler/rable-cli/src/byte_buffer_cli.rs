@@ -55,9 +55,18 @@ impl Failure {
     }
 }
 
-fn verify_json(path: &Path, result: &Result<VerifiedByteBuffer, Failure>) -> String {
+fn verify_json(
+    path: &Path,
+    result: &Result<VerifiedByteBuffer, Failure>,
+    fold: Option<&crate::constant_stdout::FoldInfo>,
+) -> String {
     let mut out = String::from("{\"schema_version\":1,\"profile\":\"closed-effect-cfg\",\"file\":");
     report_json::quoted(&mut out, &path.to_string_lossy());
+    if let Some(fold) = fold {
+        out.push_str(",\"constant_fold\":{\"helper\":");
+        report_json::quoted(&mut out, &fold.helper);
+        out.push_str(&format!(",\"input\":{},\"result\":{},\"ordinary_literal_proof\":\"proved\",\"runtime_call\":false}}", fold.input,fold.result));
+    }
     out.push_str(",\"status\":");
     report_json::quoted(
         &mut out,
@@ -432,24 +441,52 @@ pub(super) fn dispatch(i: &Invocation) -> Option<Result<u8, String>> {
     let result = (|| {
         let source = match src {
             Ok(s) => s,
-            Err(failure) => {
+            Err(project::BufferLoadFailure::FrontEnd(failure)) => {
                 if matches!(&i.action, Action::Verify { json: true, .. }) {
                     println!("{}", report_json::document(&i.input, &Err(failure)));
                     return Ok(1);
                 }
                 return Err(failure.human(&i.input));
             }
+            Err(project::BufferLoadFailure::LiteralProof(report)) => {
+                let status = if report
+                    .findings
+                    .iter()
+                    .any(|f| f.verdict == rable_logic::Verdict::Refuted)
+                {
+                    "refuted"
+                } else {
+                    "unknown"
+                };
+                if matches!(&i.action, Action::Verify { json: true, .. }) {
+                    println!("{}", report_json::document(&i.input, &Ok(report)));
+                    return Ok(1);
+                }
+                return Err(format!(
+                    "{}: {status}: ordinary literal proof: {:?}",
+                    i.input.display(),
+                    report.findings
+                ));
+            }
         };
         if matches!(&i.action, Action::Verify { vcs: Some(_), .. }) {
             return Err("SMT query export is unsupported for the closed effect profile".into());
         }
-        let checked = checked(source);
+        let checked = checked(source.source);
         if matches!(&i.action, Action::Verify { json: true, .. }) {
-            println!("{}", verify_json(&i.input, &checked));
+            println!("{}", verify_json(&i.input, &checked, source.fold.as_ref()));
             return Ok(if checked.is_ok() { 0 } else { 1 });
         }
         let proof = checked
             .map_err(|e| format!("{}: {}: {}", i.input.display(), e.status(), e.describe()))?;
+        if let Some(fold) = &source.fold
+            && !matches!(&i.action, Action::Run)
+        {
+            eprintln!(
+                "Ordinary literal proof: {}({}) = {}; constant-folded, no runtime helper call",
+                fold.helper, fold.input, fold.result
+            );
+        }
         match &i.action {
             Action::Verify { .. } => {
                 println!(

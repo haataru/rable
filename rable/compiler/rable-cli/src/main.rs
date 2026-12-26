@@ -2,6 +2,7 @@
 //! reach native code generation; "unknown" is not a request to run unchecked.
 mod bulk_stream_cli;
 mod byte_buffer_cli;
+mod constant_stdout;
 mod file_buffer_cli;
 mod help;
 mod linear_file;

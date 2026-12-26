@@ -24,14 +24,15 @@ added, and the program is still implemented by the ordinary verified
 helper. A false arithmetic implementation is refuted and cannot emit an
 object.
 
-## Proposed next gate (not implemented)
+## Proposed native runtime-call gate (not implemented)
 
 Ordinary verified programs and the closed, acyclic effect CFG are currently
 distinct. The latter supports admitted byte I/O operations and checks an
-explicit ordinary-return contract, but its source route accepts only one
-standalone `main`; it cannot call an ordinary pure helper. A successful
-pure scalar-object build or an independent I/O example does not close
-this gap.
+explicit ordinary-return contract. The [proved literal stdout optimization](literal-stdout.md)
+now accepts a narrow two-function source by substituting the proved pure
+result before closed-effect lowering. It does not execute the ordinary
+helper at runtime. A successful pure scalar-object build or this
+constant-folded example does not close the runtime-call gate.
 
 The first composition should be explicit and very small:
 
@@ -45,7 +46,7 @@ fn transform(value:u8) -> u8
     return value;
 }
 
-// Future source design: not admitted by the current compiler.
+// Supported only by proved literal folding today, not a native helper call.
 #[verified]
 fn main() -> u8 effects [Io]
     ensures { result == 0 || result == 3 }
