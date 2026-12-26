@@ -426,3 +426,63 @@ fn assert_single_owner_histories(histories: &[CheckedHistory]) {
 
 #[path = "closed_resource_graph_fixture_native.rs"]
 mod native;
+
+#[test]
+fn public_closed_resource_build_refuses_existing_and_dangling_output_before_linking() {
+    let source = lower(SINGLE_OWNER_SOURCE);
+    let proof = verify_resource_program(&source).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let existing = directory.path().join("existing");
+    std::fs::write(&existing, b"existing resource output").unwrap();
+    let dangling = directory.path().join("dangling");
+    let absent = directory.path().join("absent");
+    std::os::unix::fs::symlink(&absent, &dangling).unwrap();
+    for path in [&existing, &dangling] {
+        assert!(
+            super::build_closed_resource_elf(&proof, path)
+                .unwrap_err()
+                .contains("output already exists")
+        );
+    }
+    assert_eq!(
+        std::fs::read(&existing).unwrap(),
+        b"existing resource output"
+    );
+    assert_eq!(std::fs::read_link(&dangling).unwrap(), absent);
+    assert!(!absent.exists());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+// Deliberate controlled native-gate test. Unlike the model-only fixture
+// tests above, the public build includes its one checked ordinary process.
+#[test]
+fn public_closed_resource_build_publishes_only_after_full_model_and_ordinary_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, source, width, codes, expected) in [
+        ("transfer", SOURCE, 3, &[30, 31, 32, 42][..], 42),
+        ("reader", SINGLE_OWNER_SOURCE, 1, &[11, 255][..], 255),
+    ] {
+        let source = lower(source);
+        let proof = verify_resource_program(&source).unwrap();
+        let path = directory.path().join(name);
+        let report = super::build_closed_resource_elf(&proof, &path).unwrap();
+        assert_eq!(report.max_positive_reserve_sites, width);
+        assert_eq!(report.modeled_histories, 1usize << width);
+        assert_eq!(report.modeled_exit_codes, codes);
+        assert_eq!(report.native_exit, expected);
+        assert!(report.modeled_events >= report.modeled_histories);
+        assert!(report.modeled_retired_owners >= report.modeled_histories);
+        assert!(report.modeled_allocation_responses >= report.modeled_histories);
+        let bytes = super::super::read_fixture_image(&path).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        // Publication of an existing destination cannot silently relink or
+        // replace it, regardless of the proof supplied.
+        assert!(
+            super::build_closed_resource_elf(&proof, &path)
+                .unwrap_err()
+                .contains("output already exists")
+        );
+        assert_eq!(super::super::read_fixture_image(&path).unwrap(), bytes);
+    }
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}

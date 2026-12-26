@@ -1,6 +1,6 @@
-//! Private opt-in numeric resource graph candidate. Shares the fixed
-//! journal's actual role lowering and relocation/frame capture. No host
-//! execution from the model-only API, caller-selected object/symbol, or public admission.
+//! Private proof-bound numeric resource graph candidate. Shares the fixed
+//! journal's role lowering and relocation/frame capture. The model-only
+//! test API has no path; the production gate retains and checks its own image.
 use super::*;
 use rable_logic::PreparedBoundedResourceGraph;
 use rable_semantics::{
@@ -289,6 +289,7 @@ impl RetainedGraphImage {
     }
 }
 
+#[cfg(test)]
 fn prepare_graph_fixture<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
 ) -> Result<PreparedGraphFixture<'g, 'p, 'proof>, String> {
@@ -300,14 +301,24 @@ fn prepare_graph_fixture<'g, 'p, 'proof>(
 
 // The exact-fixture physical regression may retain the original linked
 // image separately; retaining it alone conveys no permission to run it.
+#[cfg(test)]
 fn link_graph_candidate<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
+) -> Result<(PreparedGraphFixture<'g, 'p, 'proof>, RetainedGraphImage), String> {
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    link_graph_candidate_in(graph, directory)
+}
+
+// Only the internal build gate supplies a same-parent private directory.
+// This helper cannot publish or launch the retained image.
+fn link_graph_candidate_in<'g, 'p, 'proof>(
+    graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
+    directory: tempfile::TempDir,
 ) -> Result<(PreparedGraphFixture<'g, 'p, 'proof>, RetainedGraphImage), String> {
     use std::os::unix::fs::MetadataExt;
     let (object, captured) = graph_object(graph)?;
     let plan = graph.prepared_plan().verified_plan().plan();
     let runtime = buffer_link::compile_buffer_runtime(false, false)?;
-    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = directory.path().join("model-only-resource-graph");
     link_parts(&object, Some(&runtime), None, &output)?;
     let bytes = read_fixture_image(&output)?;
@@ -374,5 +385,10 @@ impl PreparedGraphFixture<'_, '_, '_> {
 #[path = "closed_resource_graph_check.rs"]
 mod check;
 
+#[path = "closed_resource_graph_build.rs"]
+mod build;
+pub use build::{ClosedResourceArtifactReport, build_closed_resource_elf};
+
+#[cfg(test)]
 #[path = "closed_resource_graph_fixture_cases.rs"]
 mod cases;
