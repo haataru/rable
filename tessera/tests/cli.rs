@@ -252,3 +252,24 @@ fn batches_can_be_regrouped_but_not_omitted() {
         "{error}"
     );
 }
+
+#[test]
+fn equality_supports_generic_classification_but_requires_equal_inputs() {
+    let ok = check("generic_equality.rmodule");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains(": genericEquality (7 declarations)"));
+
+    let invalid = check("false_classification.rmodule");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    let error = String::from_utf8(invalid.stderr).unwrap();
+    assert!(error.contains("invalid proof term"), "{error}");
+    assert!(
+        error.contains("declaration ignoreCount (kernel check)"),
+        "{error}"
+    );
+}

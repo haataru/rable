@@ -1,0 +1,58 @@
+(module genericEquality
+  (theorem symmetric
+    (pi A (sort 0) (pi x A (pi y A (pi e (eq A x y) (eq A y x)))))
+    (lam A (sort 0) (lam x A (lam y A (lam e (eq A x y)
+      (transport A x y (lam j A (eq A j x)) e (refl A x)))))))
+
+  (theorem transitive
+    (pi A (sort 0) (pi x A (pi y A (pi z A
+      (pi p (eq A x y) (pi q (eq A y z) (eq A x z)))))))
+    (lam A (sort 0) (lam x A (lam y A (lam z A
+      (lam p (eq A x y) (lam q (eq A y z)
+        (transport A y z (lam j A (eq A x j)) q p))))))))
+
+  (theorem congruent
+    (pi A (sort 0) (pi B (sort 0) (pi f (pi v A B)
+      (pi x A (pi y A (pi e (eq A x y)
+        (eq B (app f x) (app f y))))))))
+    (lam A (sort 0) (lam B (sort 0) (lam f (pi v A B)
+      (lam x A (lam y A (lam e (eq A x y)
+        (transport A x y (lam j A (eq B (app f x) (app f j)))
+          e (refl B (app f x))))))))))
+
+  (theorem reindex
+    (pi A (sort 0) (pi P (pi v A (sort 0))
+      (pi x A (pi y A (pi e (eq A x y)
+        (pi value (app P x) (app P y)))))))
+    (lam A (sort 0) (lam P (pi v A (sort 0))
+      (lam x A (lam y A (lam e (eq A x y)
+        (lam value (app P x) (transport A x y P e value))))))))
+
+  (theorem sameClassification
+    (pi classify (pi count nat bool)
+      (pi x nat (pi y nat (pi e (eq nat x y)
+        (eq bool (app classify x) (app classify y))))))
+    (lam classify (pi count nat bool)
+      (lam x nat (lam y nat (lam e (eq nat x y)
+        (app (app (app (app (app (app congruent nat) bool) classify) x) y) e))))))
+
+  (theorem commonTarget
+    (pi A (sort 0) (pi x A (pi y A (pi z A
+      (pi p (eq A x z) (pi q (eq A y z) (eq A x y)))))))
+    (lam A (sort 0) (lam x A (lam y A (lam z A
+      (lam p (eq A x z) (lam q (eq A y z)
+        (app (app (app (app (app (app transitive A) x) z) y) p)
+          (app (app (app (app symmetric A) y) z) q)))))))))
+
+  (theorem retainClassification
+    (pi classify (pi count nat bool)
+      (pi label bool (pi x nat (pi y nat (pi e (eq nat x y)
+        (pi certificate (eq bool (app classify x) label)
+          (eq bool (app classify y) label)))))))
+    (lam classify (pi count nat bool)
+      (lam label bool (lam x nat (lam y nat (lam e (eq nat x y)
+        (lam certificate (eq bool (app classify x) label)
+          (app (app (app (app (app (app reindex nat)
+            (lam j nat (eq bool (app classify j) label))) x) y) e)
+            certificate))))))))
+)

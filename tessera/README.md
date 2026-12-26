@@ -133,3 +133,29 @@ element; setting the other two sizes to zero would require `1 = 0`.
 Use `tessera check` on each module: only the first should succeed.
 The theorem concerns exact counts, not machine-integer overflow or the
 correctness of a particular measurement program.
+
+## Equality beyond natural numbers
+
+[Generic equality](examples/generic_equality.rmodule) abstracts the
+equality proofs over any type A of sort 0. Its named rules are:
+
+- `symmetric` and `transitive`: reverse and compose equalities.
+- `congruent`: given a function f : A -> B and equality x = y, infer
+  f(x) = f(y), even when A and B differ.
+- `reindex`: move a value of P(x) to P(y) for an indexed family P,
+  given a proof that x = y.
+
+All rules are ordinary terms checked by the kernel, built from reflexivity
+and transport. The module uses symmetry and transitivity to establish
+equality between two values known to equal the same target. In a measurement
+application, a classifier of batch sizes must give the same Boolean result at
+equal sizes (`sameClassification`). A certificate of the classifier's
+result at one size can therefore be retained after rewriting to an equal size
+(`retainClassification`).
+
+The [false classification](examples/false_classification.rmodule) module
+tries to equate the emptiness classifications of arbitrary counts, without
+an equality premise. The checker rejects it: a batch of size zero is empty
+and a batch of size one is not. These lemmas are reusable within named
+modules; Tessera does not yet support module imports. They do not prove
+that a particular application calculates its count or classification correctly.

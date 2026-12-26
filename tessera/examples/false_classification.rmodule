@@ -1,0 +1,10 @@
+(module falseClassification
+  (def isEmpty
+    (pi n nat bool)
+    (lam n nat
+      (nat-elim (lam k nat bool) true
+        (lam k nat (lam previous bool false)) n)))
+
+  (theorem ignoreCount
+    (pi x nat (pi y nat (eq bool (app isEmpty x) (app isEmpty y))))
+    (lam x nat (lam y nat (refl bool (app isEmpty x))))))

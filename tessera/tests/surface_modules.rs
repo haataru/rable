@@ -330,3 +330,12 @@ fn module_does_not_make_previous_check_results_global() {
     // but no fresh binder name is in scope in its own domain.
     reject("(module m (def wrong (pi a a nat) (lam a a zero)))");
 }
+
+#[test]
+fn generic_equality_examples_are_checked_as_closed_terms() {
+    let checked = check(include_str!("../examples/generic_equality.rmodule"));
+    assert_eq!(checked.name, "genericEquality");
+    assert_eq!(checked.declarations.len(), 7);
+    assert!(checked.declarations.iter().all(|d| d.theorem));
+    reject(include_str!("../examples/false_classification.rmodule"));
+}
