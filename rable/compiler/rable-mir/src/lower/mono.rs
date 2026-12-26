@@ -174,6 +174,24 @@ struct FunctionInstance<'a> {
     const_args: Vec<usize>,
 }
 
+/// Retain the checked source spelling alongside its canonical closed type.
+/// Canonical names may contain the reserved monomorphization prefix; only the
+/// source spelling can be passed through the ordinary explicit call resolver.
+#[derive(Clone)]
+struct TypeEvidence {
+    source: Type,
+    canonical: Type,
+}
+
+impl TypeEvidence {
+    fn scalar(ty: Type) -> Option<Self> {
+        scalar_token(&ty).map(|_| Self {
+            source: ty.clone(),
+            canonical: ty,
+        })
+    }
+}
+
 struct Mono<'a> {
     templates: BTreeMap<&'a str, &'a ast::StructDecl>,
     names: BTreeSet<&'a str>,
@@ -199,9 +217,9 @@ struct Mono<'a> {
     in_spec: bool,
     in_ensures: bool,
     loop_depth: usize,
-    // Every binder is entered, even when its scalar type is not known here.
-    // Unknown inner binders must hide any outer scalar evidence.
-    scopes: Vec<BTreeMap<String, Option<Type>>>,
+    // Every binder is entered, even when its type is not known here.
+    // Unknown inner binders must hide any outer evidence.
+    scopes: Vec<BTreeMap<String, Option<TypeEvidence>>>,
     constants: constants::Constants,
 }
 impl<'a> Mono<'a> {
@@ -264,21 +282,40 @@ impl<'a> Mono<'a> {
         }
         Ok(())
     }
-    fn remember_scalar(&mut self, name: &str, ty: &Type) {
-        if scalar_token(ty).is_some() {
+    fn remember_type(&mut self, name: &str, source: &Type, canonical: &Type) {
+        // Only ordinary non-generic callers consult this evidence. Admit the
+        // shape, not the layout: the existing owned ABI checks the latter.
+        if self.validation_only
+            || self.sequence_profile
+            || self.sequence_owner_functions
+            || !self.substitution.is_empty()
+            || !self.const_substitution.is_empty()
+        {
+            return;
+        }
+        let leaf = |ty: &Type| {
+            scalar_token(ty).is_some()
+                || matches!(ty, Type::Named(name, args) if args.is_empty() &&
+                    (self.structs.contains_key(name.as_str()) || self.instances.contains_key(name)))
+        };
+        if leaf(canonical) || matches!(canonical, Type::Array(elem, _) if leaf(elem)) {
             *self
                 .scopes
                 .last_mut()
                 .expect("lexical scope")
                 .get_mut(name)
-                .expect("bound local") = Some(ty.clone());
+                .expect("bound local") = Some(TypeEvidence {
+                source: source.clone(),
+                canonical: canonical.clone(),
+            });
         }
     }
 
     /// Syntactic evidence only. No expected result, default numeric width,
     /// conversion, or speculative specialization. The typed lowerer still
-    /// checks every expression after this pass.
-    fn scalar_evidence(&self, expr: &ast::Expr) -> Option<Type> {
+    /// checks every expression after this pass. Aggregates contribute only
+    /// through a previously normalized, explicitly typed variable.
+    fn type_evidence(&self, expr: &ast::Expr) -> Option<TypeEvidence> {
         let ty = match &expr.kind {
             E::Bool(_) => Type::Bool,
             E::ConstValue { ty, .. } | E::Cast { target: ty, .. } => ty.clone(),
@@ -290,7 +327,7 @@ impl<'a> Mono<'a> {
             }
             _ => return None,
         };
-        scalar_token(&ty).map(|_| ty)
+        TypeEvidence::scalar(ty)
     }
 
     fn inferred_call(
@@ -350,16 +387,23 @@ impl<'a> Mono<'a> {
             if !children.is_empty() || !f.generics.contains(binder) {
                 continue;
             }
-            if let Some(ty) = self.scalar_evidence(arg)
-                && let Some(previous) = evidence.insert(binder.as_str(), ty.clone())
-                && previous != ty
-            {
-                return Err(error(
-                    arg.span,
-                    format!(
-                        "conflicting scalar type evidence for '{binder}'; supply explicit type arguments"
-                    ),
-                ));
+            if let Some(ty) = self.type_evidence(arg) {
+                match evidence.entry(binder.as_str()) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(ty);
+                    }
+                    std::collections::btree_map::Entry::Occupied(slot) => {
+                        let previous: &TypeEvidence = slot.get();
+                        if previous.canonical != ty.canonical {
+                            return Err(error(
+                                arg.span,
+                                format!(
+                                    "conflicting type evidence for '{binder}'; supply explicit type arguments"
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
         }
         let mut concrete = Vec::with_capacity(f.generics.len());
@@ -368,12 +412,14 @@ impl<'a> Mono<'a> {
                 error(
                     span,
                     format!(
-                        "cannot infer scalar type parameter '{binder}'; generic function '{}' requires explicit type arguments",
+                        "cannot infer type parameter '{binder}'; generic function '{}' requires explicit type arguments",
                         f.name
                     ),
                 )
             })?;
-            concrete.push(ty.clone());
+            // Resolve the original source spelling through explicit generic
+            // call machinery, including trait checks and the ABI sidecar.
+            concrete.push(ty.source.clone());
         }
         self.generic_call(&f.name, &concrete, args.len(), span, depth)
     }
@@ -1463,14 +1509,12 @@ impl<'a> Mono<'a> {
                 value,
             } => {
                 user_name(name, span)?;
-                let ty = ty
-                    .as_ref()
-                    .map(|t| self.local_type(t, span, d))
-                    .transpose()?;
+                let source_ty = ty.as_ref();
+                let ty = source_ty.map(|t| self.local_type(t, span, d)).transpose()?;
                 let value = self.expr(value, d)?;
                 self.bind(name, span)?;
-                if let Some(ty) = &ty {
-                    self.remember_scalar(name, ty);
+                if let (Some(source), Some(ty)) = (source_ty, &ty) {
+                    self.remember_type(name, source, ty);
                 }
                 S::Let {
                     name: name.clone(),
@@ -1525,14 +1569,15 @@ impl<'a> Mono<'a> {
                 body,
             } => {
                 user_name(name, span)?;
-                let ty = self.ty(ty, span, d)?;
+                let source_ty = ty;
+                let ty = self.ty(source_ty, span, d)?;
                 // Endpoints are outer-scope executable expressions; only
                 // the following invariants and body see the induction name.
                 let start = self.expr(start, d)?;
                 let end = self.expr(end, d)?;
                 self.scopes.push(BTreeMap::new());
                 self.bind(name, span)?;
-                self.remember_scalar(name, &ty);
+                self.remember_type(name, source_ty, &ty);
                 self.in_spec = true;
                 let invariants = self.exprs(invariants, d)?;
                 self.in_spec = false;
@@ -1758,9 +1803,10 @@ impl<'a> Mono<'a> {
             .params
             .iter()
             .map(|p| {
+                let source_ty = &p.ty;
                 let p = self.param(p, 1)?;
                 self.bind(&p.name, p.span)?;
-                self.remember_scalar(&p.name, &p.ty);
+                self.remember_type(&p.name, source_ty, &p.ty);
                 Ok(p)
             })
             .collect::<R<_>>()?;

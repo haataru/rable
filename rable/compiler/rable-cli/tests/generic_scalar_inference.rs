@@ -10,30 +10,34 @@ fn run(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn scalar_inference_preserves_proof_admission() {
-    let source = "examples/generic-functions/inferred_scalars.rb";
-    let ok = run(&["verify", source, "--json"]);
-    assert!(
-        ok.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ok.stdout)
-    );
-    // The inferred program takes the same native path as explicit calls.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        let native = run(&["validate", source]);
+fn inferred_calls_preserve_proof_admission() {
+    for source in [
+        "examples/generic-functions/inferred_scalars.rb",
+        "examples/generic-functions/inferred_copy_values.rb",
+    ] {
+        let ok = run(&["verify", source, "--json"]);
         assert!(
-            native.status.success(),
+            ok.status.success(),
             "{}",
-            String::from_utf8_lossy(&native.stderr)
+            String::from_utf8_lossy(&ok.stdout)
         );
-        let report = format!(
-            "{}{}",
-            String::from_utf8_lossy(&native.stdout),
-            String::from_utf8_lossy(&native.stderr)
-        );
-        assert!(report.contains("0x000000000000002a"), "{report}");
-        assert!(report.contains("MIR and native exit agree: 42"), "{report}");
+        // The inferred program takes the same native path as explicit calls.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let native = run(&["validate", source]);
+            assert!(
+                native.status.success(),
+                "{}",
+                String::from_utf8_lossy(&native.stderr)
+            );
+            let report = format!(
+                "{}{}",
+                String::from_utf8_lossy(&native.stdout),
+                String::from_utf8_lossy(&native.stderr)
+            );
+            assert!(report.contains("0x000000000000002a"), "{report}");
+            assert!(report.contains("MIR and native exit agree: 42"), "{report}");
+        }
     }
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("not-admitted");
@@ -41,9 +45,15 @@ fn scalar_inference_preserves_proof_admission() {
         (
             "ambiguous_scalar_call.rb",
             "error",
-            "cannot infer scalar type parameter",
+            "cannot infer type parameter",
         ),
         ("inferred_wrong_contract.rb", "refuted", "ensures[1]"),
+        (
+            "ambiguous_copy_call.rb",
+            "error",
+            "conflicting type evidence",
+        ),
+        ("inferred_copy_wrong_contract.rb", "refuted", "ensures[1]"),
     ] {
         let source = format!("examples/generic-functions/negative/{name}");
         let denied = run(&["verify", &source, "--json"]);

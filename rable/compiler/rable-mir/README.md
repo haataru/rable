@@ -396,7 +396,7 @@ layout checks also apply to phantom arguments. References, slices and
 nested arrays cannot be supplied as type arguments. A generic function may use its parameters in
 annotations, scalar casts, field types of explicit generic record instances,
 and further explicit generic calls. Ordinary non-generic pure callers may
-omit type arguments if every type parameter has exact scalar evidence from
+omit type arguments if every type parameter has exact scalar or typed owned record/array evidence from
 a direct argument, as described in the [guide](../../docs/guide.md#generic-functions).
 The elaborator selects the same concrete specialization as an explicit call.
 No implicit conversion, return-context inference, or generic `main` is added;

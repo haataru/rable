@@ -327,11 +327,11 @@ fn scalar_inference_respects_scope_and_exact_evidence() {
     for (body, needle) in [
         (
             "let x:u8=1; let y:i8=1; let a=same(x,y);",
-            "conflicting scalar type evidence",
+            "conflicting type evidence",
         ),
         (
             "let x:u8=1; {let x=2; let a=same(x,1);}",
-            "cannot infer scalar",
+            "cannot infer type",
         ),
         (
             "let x:u8=1; {let x:bool=true; let a=same(x,1);}",
@@ -340,7 +340,7 @@ fn scalar_inference_respects_scope_and_exact_evidence() {
         ("let a=same(1,2);", "explicit type arguments"),
         (
             "let a=same(true,cast::<u8>(1));",
-            "conflicting scalar type evidence",
+            "conflicting type evidence",
         ),
     ] {
         fail(
@@ -350,7 +350,7 @@ fn scalar_inference_respects_scope_and_exact_evidence() {
     }
     fail(
         "#[total] fn phantom<T,E>(x:T)->T{return x;} fn f(x:u8)->u8{return phantom(x);}",
-        "cannot infer scalar type parameter 'E'",
+        "cannot infer type parameter 'E'",
     );
     fail(
         "#[total] fn f<T,const N:u64>(x:T)->T{return x;} fn g(x:u8)->u8{return f(x);}",
@@ -360,4 +360,118 @@ fn scalar_inference_respects_scope_and_exact_evidence() {
         "#[total] fn same<T>(x:T,y:T)->T{return x;} fn g(x:u8)->u8{return same(x,256);}",
         "cannot be represented as U8",
     );
+}
+
+#[test]
+fn aggregate_inference_reuses_exact_abi_instances() {
+    let source = "
+        struct Box<T>{value:T}
+        const CAP:u64=2;
+        #[total] fn identity<T>(x:T)->T{return x;}
+        #[total] fn first<T>(x:T,y:T)->T{return x;}
+        #[total] fn a(x:Box<u8>)->Box<u8>{return identity(x);}
+        #[total] fn b(x:[u8;CAP],y:[u8;2])->[u8;2]{return first(x,y);}
+        #[total] fn c(x:[Box<u8>;CAP],y:[Box<u8>;2])->[Box<u8>;2]{return first(x,y);}
+        #[total] fn d(x:[u8;2])->[u8;2]{return identity(x);}
+        #[total] fn e(x:Box<u8>)->Box<u8>{return identity::<Box<u8>>(x);}
+    ";
+    let p = lower_src(source).unwrap();
+    // a and e share their identity; b/c differ despite the same word width.
+    assert_eq!(p.functions.len(), 9);
+    let mut ast = parse(source);
+    // Compare using the exact same source spans and compiler state.
+    for i in [2, 3, 4, 5] {
+        let t = ast.functions[i].params[0].ty.clone();
+        let ast::StmtKind::Return(Some(e)) = &mut ast.functions[i].body[0].kind else {
+            panic!()
+        };
+        let ast::ExprKind::Call(name, args) = &e.kind else {
+            panic!()
+        };
+        e.kind = ast::ExprKind::GenericCall {
+            name: name.clone(),
+            type_args: vec![t],
+            args: args.clone(),
+        };
+    }
+    assert_eq!(p, lower(&ast).unwrap());
+}
+
+#[test]
+fn aggregate_inference_does_not_infer_nominals_by_layout_or_escape_bounds() {
+    let prefix = "struct A{x:u8} struct B{x:u8} struct Box<T>{value:T}
+        enum E{A,B}
+        #[total] fn id<T>(v:T)->T{return v;}
+        #[total] fn pair<T>(a:T,b:T)->T{return a;}";
+    for (body, needle) in [
+        (
+            "fn g(a:A,b:B)->A{return pair(a,b);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn g(a:[u8;2],b:[u8;3])->[u8;2]{return pair(a,b);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn g(a:Box<u8>,b:Box<i8>)->Box<u8>{return pair(a,b);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn g(a:[u8;17])->[u8;17]{return id(a);}",
+            "unsupported owned ABI layout",
+        ),
+        ("fn g(a:&u8){let v=id(a);}", "cannot infer type"),
+        ("fn g(a:E)->E{return id(a);}", "cannot infer type"),
+        ("fn g(){let n=id([1,2]);}", "cannot infer type"),
+        ("fn g(){let n=id(new A{x:1});}", "cannot infer type"),
+        (
+            "fn g(a:[u8;16],b:[u8;16])->[u8;16]{return pair(a,b);}",
+            "32 flattened ABI words",
+        ),
+        (
+            "#[total] fn g(a:A)->A{{let a:u8=1;let x=id(a);}return id(a);}",
+            "",
+        ),
+        (
+            "fn g(a:A){ {let a=new B{x:1}; let v=id(a);} }",
+            "cannot infer type",
+        ),
+    ] {
+        let src = format!("{prefix} {body}");
+        if needle.is_empty() {
+            lower_src(&src).unwrap();
+        } else {
+            fail(&src, needle);
+        }
+    }
+}
+
+#[test]
+fn aggregate_inference_preserves_import_identity_and_constant_aliases() {
+    let a = "pub struct Box<T>{value:T} pub const N:u64=2;";
+    let b = "#[total] pub fn pick<T>(a:T,b:T)->T { return a; }";
+    let main =
+        "mod a; mod b; use crate::a::Box; use crate::a::Box as Alias; use crate::a::N as CAP;
+        use crate::b::pick;
+        #[total] fn test(x:[Box<u8>;CAP],y:[Alias<u8>;2])->[Box<u8>;2]{return pick(x,y);}";
+    let units = [
+        ModuleUnit {
+            path: vec![],
+            offset: 0,
+            file: ast::parse_module(main).unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["a".into()],
+            offset: 1000,
+            file: ast::parse_module(a).unwrap(),
+        },
+        ModuleUnit {
+            path: vec!["b".into()],
+            offset: 2000,
+            file: ast::parse_module(b).unwrap(),
+        },
+    ];
+    let p = lower(&resolve_modules(&units).unwrap()).unwrap();
+    assert_eq!(p.functions.len(), 2);
+    assert_eq!(p.functions[0].ret, p.functions[1].ret);
 }
