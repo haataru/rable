@@ -1,4 +1,4 @@
-//! Exact, closed resource-record-builder model fixture. No production
+//! Exact, closed resource-record-builder test fixture. No production
 //! resource entry, executable admission, or caller-controlled symbols.
 use super::*;
 use cranelift_codegen::{
@@ -1190,25 +1190,29 @@ fn object(prepared: &PreparedClosedResourcePlan<'_>) -> Result<(Vec<u8>, Vec<Cap
 }
 
 // Private test-only proof/bytes/metadata pairing. No caller path or
-// outside object, no live execution; the temporary image always drops.
+// outside object; retain the exact original linked image for the controlled
+// test gate, never restore it from bytes or publish it.
 struct PreparedFixture<'p, 'proof> {
     proof: &'p PreparedClosedResourcePlan<'proof>,
     bytes: Vec<u8>,
     frames: Vec<ResourceFixtureFrame>,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
 }
-fn prepare_fixture<'p, 'proof>(
-    proof: &'p PreparedClosedResourcePlan<'proof>,
-) -> Result<PreparedFixture<'p, 'proof>, String> {
-    let (object, captured) = object(proof)?;
-    let runtime = buffer_link::compile_buffer_runtime(false, false)?;
-    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let path = directory.path().join("model-only-resource");
-    link_parts(&object, Some(&runtime), None, &path)?;
-    // Bound the file read independently of compiler output.
+
+fn read_fixture_image(path: &Path) -> Result<Vec<u8>, String> {
+    // Bound every read independently of compiler output. Reject symlinks
+    // and nonregular files, and check the actual complete byte count.
     use std::io::Read;
-    let file = fs::File::open(&path).map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
     const MAX_IMAGE: u64 = 16 * 1024 * 1024;
+    if !fs::symlink_metadata(path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("private resource fixture is not a regular file".into());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > MAX_IMAGE {
         return Err("private resource fixture image outside budget".into());
     }
@@ -1216,19 +1220,53 @@ fn prepare_fixture<'p, 'proof>(
     file.take(MAX_IMAGE + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_IMAGE {
-        return Err("private resource fixture image outside budget".into());
+    if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX_IMAGE {
+        return Err("private resource fixture image outside budget or changed length".into());
     }
+    Ok(bytes)
+}
+
+fn prepare_fixture<'p, 'proof>(
+    proof: &'p PreparedClosedResourcePlan<'proof>,
+) -> Result<PreparedFixture<'p, 'proof>, String> {
+    let (object, captured) = object(proof)?;
+    let runtime = buffer_link::compile_buffer_runtime(false, false)?;
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = directory.path().join("model-only-resource");
+    link_parts(&object, Some(&runtime), None, &output)?;
+    let bytes = read_fixture_image(&output)?;
+    let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
     for f in &captured {
         f.bind(&bytes, true)?;
     }
-    Ok(PreparedFixture {
+    let fixture = PreparedFixture {
         proof,
         bytes,
         frames: captured.into_iter().map(|f| f.frame).collect(),
-    })
+        directory,
+        path,
+    };
+    fixture.check_bytes()?;
+    Ok(fixture)
 }
 impl PreparedFixture<'_, '_> {
+    fn check_bytes(&self) -> Result<(), String> {
+        if fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
+            || self.path.parent()
+                != Some(
+                    fs::canonicalize(self.directory.path())
+                        .map_err(|e| e.to_string())?
+                        .as_path(),
+                )
+            || read_fixture_image(&self.path)? != self.bytes
+        {
+            return Err(
+                "private resource candidate changed or escaped its temporary directory".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn observe(
         &self,
         schedule: &[ResourceFixtureAllocation],
@@ -1236,6 +1274,9 @@ impl PreparedFixture<'_, '_> {
         if self.proof.verified_plan().plan().frames().len() != self.frames.len() {
             return Err("private resource fixture frame binding changed".into());
         }
-        model_closed_resource_fixture_elf(&self.bytes, FUEL, &self.frames, schedule)
+        self.check_bytes()?;
+        let observed = model_closed_resource_fixture_elf(&self.bytes, FUEL, &self.frames, schedule);
+        self.check_bytes()?;
+        observed
     }
 }

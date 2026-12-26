@@ -23,6 +23,9 @@ use std::collections::BTreeMap;
 #[path = "../../rable-semantics/tests/resource_record_builder.rs"]
 mod oracle;
 
+#[path = "closed_resource_fixture_native.rs"]
+mod native;
+
 fn function(program: &ResourceProgram, id: usize) -> Function {
     match program.functions[id].name.as_str() {
         "main" => Function::Main,
