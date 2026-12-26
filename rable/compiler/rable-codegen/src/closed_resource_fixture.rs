@@ -21,6 +21,8 @@ use rable_semantics::{
 
 #[path = "closed_resource_fixture_cases.rs"]
 mod cases;
+#[path = "closed_resource_graph_fixture.rs"]
+mod graph;
 
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 const CAPACITY: u64 = 64;
@@ -71,16 +73,16 @@ impl Primitive {
             Self::Release => 7,
         }]
     }
-    fn target(self) -> ResourceFixtureTarget {
-        match self {
-            Self::New => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::New),
-            Self::Cap => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::Cap),
-            Self::Grow => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::Grow),
-            Self::Push => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::Push),
-            Self::Len => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::Len),
-            Self::Read => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::Read),
-            Self::Release => ResourceFixtureTarget::Primitive(ResourceFixturePrimitive::Release),
-        }
+    fn target<F>(self) -> SiteTarget<F> {
+        SiteTarget::Primitive(match self {
+            Self::New => ResourceFixturePrimitive::New,
+            Self::Cap => ResourceFixturePrimitive::Cap,
+            Self::Grow => ResourceFixturePrimitive::Grow,
+            Self::Push => ResourceFixturePrimitive::Push,
+            Self::Len => ResourceFixturePrimitive::Len,
+            Self::Read => ResourceFixturePrimitive::Read,
+            Self::Release => ResourceFixturePrimitive::Release,
+        })
     }
     fn requirement(self) -> ClosedResourcePrimitive {
         match self {
@@ -177,32 +179,41 @@ fn slot_offset(index: usize) -> Result<i32, String> {
         .ok_or("resource fixture slot overflow".into())
 }
 
+// The lowering and actual relocation capture are shared between the
+// exact legacy fixture and the opt-in numeric graph descriptor. Only the
+// compiler-owned function identity type differs.
+#[derive(Clone, Copy)]
+enum SiteTarget<F> {
+    Function(F),
+    Primitive(ResourceFixturePrimitive),
+}
+
 #[derive(Clone)]
-struct SiteTag {
+struct SiteTag<F> {
     id: FuncId,
-    target: ResourceFixtureTarget,
+    target: SiteTarget<F>,
     owner: Option<u16>,
     block: u16,
     instruction: u16,
     arguments: Vec<ResourceFixtureArgument>,
     owner_result: Option<u16>,
 }
-struct Lower<'a> {
+struct Lower<'a, F> {
     b: FunctionBuilder<'a>,
     frame: &'a ex::FramePlan,
     frames: &'a [ex::FramePlan],
-    functions: &'a [(ResourceFixtureFunction, FuncId)],
-    locals: &'a [ir::FuncRef],
-    runtime_ids: &'a [FuncId; 7],
-    runtime: &'a [ir::FuncRef; 7],
+    functions: &'a [Option<(F, FuncId)>],
+    locals: &'a [Option<ir::FuncRef>],
+    runtime_ids: &'a [Option<FuncId>; 7],
+    runtime: &'a [Option<ir::FuncRef>; 7],
     slot: ir::StackSlot,
     blocks: BTreeMap<usize, ir::Block>,
     incoming: BTreeMap<usize, Value>,
-    tags: Vec<SiteTag>,
+    tags: Vec<SiteTag<F>>,
     block: u16,
     instruction: u16,
 }
-impl Lower<'_> {
+impl<F: Copy> Lower<'_, F> {
     fn zero(&mut self) -> Value {
         self.b.ins().iconst(I64, 0)
     }
@@ -294,7 +305,7 @@ impl Lower<'_> {
     fn call(
         &mut self,
         reference: ir::FuncRef,
-        tag: SiteTag,
+        tag: SiteTag<F>,
         args: &[Value],
     ) -> Result<Value, String> {
         let location =
@@ -313,7 +324,7 @@ impl Lower<'_> {
             return Err("resource fixture runtime arity".into());
         }
         let tag = SiteTag {
-            id: self.runtime_ids[op.index()],
+            id: self.runtime_ids[op.index()].ok_or("missing required resource primitive id")?,
             target: op.target(),
             owner: Some(u16::try_from(owner).map_err(|_| "resource owner role overflow")?),
             block: self.block,
@@ -321,7 +332,9 @@ impl Lower<'_> {
             arguments: vec![],
             owner_result: None,
         };
-        self.call(self.runtime[op.index()], tag, args)
+        let reference =
+            self.runtime[op.index()].ok_or("missing required resource primitive ref")?;
+        self.call(reference, tag, args)
     }
     fn binary(&mut self, op: BinOp, left: Value, right: Value) -> Result<Value, String> {
         use BinOp::*;
@@ -373,11 +386,21 @@ impl Lower<'_> {
         owner: usize,
         target: Value,
         success: ex::ScalarSlot,
+        literal_zero: bool,
     ) -> Result<(), String> {
         self.upper(target, CAPACITY as i64);
         let token = self.handle(owner)?;
         let cap = self.primitive(Primitive::Cap, owner, &[token])?;
         self.upper(cap, CAPACITY as i64);
+        // A typed literal-zero target is necessarily a no-op, regardless
+        // of the current nonnegative capacity. Keep its actual Cap query,
+        // but do not emit an unreachable Grow relocation that an optimizer
+        // could erase. The fixed journal uses the dynamic helper target.
+        if literal_zero {
+            self.exact(target, 0);
+            let yes = self.b.ins().iconst(I64, 1);
+            return self.put_scalar(success, yes);
+        }
         let enough = self
             .b
             .ins()
@@ -478,17 +501,28 @@ impl Lower<'_> {
             ex::CallResult::Owner { dest, .. } => Some(narrow(dest.index())?),
             _ => None,
         };
-        let (function, id) = self.functions[call.callee];
+        let (function, id) = self
+            .functions
+            .get(call.callee)
+            .copied()
+            .flatten()
+            .ok_or("resource call outside compiled closure")?;
         let tag = SiteTag {
             id,
-            target: ResourceFixtureTarget::Function(function),
+            target: SiteTarget::Function(function),
             owner: None,
             block: self.block,
             instruction: self.instruction,
             arguments,
             owner_result,
         };
-        let result = self.call(self.locals[call.callee], tag, &args)?;
+        let reference = self
+            .locals
+            .get(call.callee)
+            .copied()
+            .flatten()
+            .ok_or("missing compiled resource callee reference")?;
+        let result = self.call(reference, tag, &args)?;
         match call.result {
             ex::CallResult::Unit => self.exact(result, 0),
             ex::CallResult::Scalar(dest) => self.put_scalar(dest, result)?,
@@ -563,7 +597,12 @@ impl Lower<'_> {
                 success,
             } => {
                 let cap = self.scalar_value(capacity)?;
-                self.reserve(write_index(owner), cap, success)?;
+                self.reserve(
+                    write_index(owner),
+                    cap,
+                    success,
+                    capacity == ex::ScalarOperand::U64(0),
+                )?;
             }
             ex::Instruction::Push {
                 owner,
@@ -692,15 +731,15 @@ impl Lower<'_> {
     }
 }
 
-fn lower_frame(
+fn lower_frame<F: Copy>(
     module: &mut ObjectModule,
     ctx: &mut cranelift_codegen::Context,
     frame: &ex::FramePlan,
     frames: &[ex::FramePlan],
     order: &[usize],
-    functions: &[(ResourceFixtureFunction, FuncId)],
-    runtime_ids: &[FuncId; 7],
-) -> Result<Vec<SiteTag>, String> {
+    functions: &[Option<(F, FuncId)>],
+    runtime_ids: &[Option<FuncId>; 7],
+) -> Result<Vec<SiteTag<F>>, String> {
     if frame.slots.is_empty()
         || frame.slots.len() > 256
         || frame.params.len() > 6
@@ -710,14 +749,16 @@ fn lower_frame(
     }
     let locals = functions
         .iter()
-        .map(|(_, id)| module.declare_func_in_func(*id, &mut ctx.func))
+        .map(|function| function.map(|(_, id)| module.declare_func_in_func(id, &mut ctx.func)))
         .collect::<Vec<_>>();
     let runtime = runtime_ids.map(|id| {
-        let rf = module.declare_func_in_func(id, &mut ctx.func);
-        // Fixed compiler-owned support object is linked in the same private
-        // static model image; keep direct PC-relative calls only.
-        ctx.func.dfg.ext_funcs[rf].colocated = true;
-        rf
+        id.map(|id| {
+            let rf = module.declare_func_in_func(id, &mut ctx.func);
+            // Fixed compiler-owned support object is linked in the same private
+            // static model image; keep direct PC-relative calls only.
+            ctx.func.dfg.ext_funcs[rf].colocated = true;
+            rf
+        })
     });
     let mut fctx = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
@@ -807,9 +848,26 @@ fn lower_frame(
     Ok(lower.tags)
 }
 
-struct Captured {
-    frame: ResourceFixtureFrame,
-    symbol: &'static str,
+struct CapturedSite<F> {
+    offset: u32,
+    target: SiteTarget<F>,
+    owner: Option<u16>,
+    block: u16,
+    instruction: u16,
+    arguments: Vec<ResourceFixtureArgument>,
+    owner_result: Option<u16>,
+}
+
+struct Captured<F> {
+    function: F,
+    frame_size: u32,
+    slot_offset: u32,
+    slot_words: u16,
+    roles: Vec<ResourceFixtureRole>,
+    parameter_slots: Vec<u16>,
+    return_owner: Option<u16>,
+    calls: Vec<CapturedSite<F>>,
+    symbol: String,
     bytes: Vec<u8>,
 }
 fn target_id(f: &ir::Function, name: &ir::ExternalName) -> Result<u32, String> {
@@ -827,15 +885,15 @@ fn target_id(f: &ir::Function, name: &ir::ExternalName) -> Result<u32, String> {
     Ok(id.index)
 }
 
-fn capture(
-    function: ResourceFixtureFunction,
-    symbol: &'static str,
+fn capture<F: Copy>(
+    function: F,
+    symbol: &str,
     frame: &ex::FramePlan,
     order: &[usize],
     before: &ir::Function,
     code: &CompiledCode,
-    tags: &[SiteTag],
-) -> Result<Captured, String> {
+    tags: &[SiteTag<F>],
+) -> Result<Captured<F>, String> {
     let mut slots = before.sized_stack_slots.iter();
     let (slot, data) = slots
         .next()
@@ -979,7 +1037,7 @@ fn capture(
             ));
         }
         previous = Some(site);
-        calls.push(ResourceFixtureSite {
+        calls.push(CapturedSite {
             offset: site,
             target: tag.target,
             owner: tag.owner,
@@ -993,25 +1051,25 @@ fn capture(
         return Err("missing finalized resource call site".into());
     }
     Ok(Captured {
-        frame: ResourceFixtureFrame {
-            function,
-            frame_size: code.frame_size,
-            slot_offset,
-            slot_words,
-            roles: frame.slots.iter().copied().map(role).collect(),
-            parameter_slots,
-            return_owner,
-            calls,
-        },
-        symbol,
+        function,
+        frame_size: code.frame_size,
+        slot_offset,
+        slot_words,
+        roles: frame.slots.iter().copied().map(role).collect(),
+        parameter_slots,
+        return_owner,
+        calls,
+        symbol: symbol.to_owned(),
         bytes: caller.to_vec(),
     })
 }
-impl Captured {
+impl<F> Captured<F> {
     fn bind(&self, image: &[u8], linked: bool) -> Result<(), String> {
         let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
             .map_err(|e| e.to_string())?;
-        let mut symbols = file.symbols().filter(|s| s.name() == Ok(self.symbol));
+        let mut symbols = file
+            .symbols()
+            .filter(|s| s.name() == Ok(self.symbol.as_str()));
         let f = symbols
             .next()
             .ok_or("missing exact resource fixture function")?;
@@ -1040,7 +1098,7 @@ impl Captured {
             // The exact independent observer checks actual linked call
             // targets. Only their compiler-identified displacement bytes
             // may differ from the captured compiled function.
-            for site in &self.frame.calls {
+            for site in &self.calls {
                 let start = usize::try_from(site.offset)
                     .map_err(|_| "resource offset overflow")?
                     .checked_add(1)
@@ -1067,7 +1125,41 @@ impl Captured {
     }
 }
 
-fn object(prepared: &PreparedClosedResourcePlan<'_>) -> Result<(Vec<u8>, Vec<Captured>), String> {
+impl Captured<ResourceFixtureFunction> {
+    fn into_fixed(self) -> ResourceFixtureFrame {
+        ResourceFixtureFrame {
+            function: self.function,
+            frame_size: self.frame_size,
+            slot_offset: self.slot_offset,
+            slot_words: self.slot_words,
+            roles: self.roles,
+            parameter_slots: self.parameter_slots,
+            return_owner: self.return_owner,
+            calls: self
+                .calls
+                .into_iter()
+                .map(|site| ResourceFixtureSite {
+                    offset: site.offset,
+                    target: match site.target {
+                        SiteTarget::Function(function) => ResourceFixtureTarget::Function(function),
+                        SiteTarget::Primitive(primitive) => {
+                            ResourceFixtureTarget::Primitive(primitive)
+                        }
+                    },
+                    owner: site.owner,
+                    block: site.block,
+                    instruction: site.instruction,
+                    arguments: site.arguments,
+                    owner_result: site.owner_result,
+                })
+                .collect(),
+        }
+    }
+}
+
+fn object(
+    prepared: &PreparedClosedResourcePlan<'_>,
+) -> Result<(Vec<u8>, Vec<Captured<ResourceFixtureFunction>>), String> {
     let plan = prepared.verified_plan().plan();
     // This first private machine witness is deliberately the exact checked
     // record-builder program, not an arbitrary resource ABI consumer.
@@ -1128,7 +1220,7 @@ fn object(prepared: &PreparedClosedResourcePlan<'_>) -> Result<(Vec<u8>, Vec<Cap
         let id = module
             .declare_function(symbol, linkage, &sig)
             .map_err(|e| e.to_string())?;
-        functions.push((kind, id));
+        functions.push(Some((kind, id)));
         signatures.push(sig);
         names.push(symbol);
     }
@@ -1138,18 +1230,18 @@ fn object(prepared: &PreparedClosedResourcePlan<'_>) -> Result<(Vec<u8>, Vec<Cap
         let mut sig = ir::Signature::new(isa::CallConv::SystemV);
         sig.params = vec![ir::AbiParam::new(I64); arity];
         sig.returns.push(ir::AbiParam::new(I64));
-        runtime.push(
+        runtime.push(Some(
             module
                 .declare_function(name, Linkage::Import, &sig)
                 .map_err(|e| e.to_string())?,
-        );
+        ));
     }
-    let runtime_ids: [FuncId; 7] = runtime
+    let runtime_ids: [Option<FuncId>; 7] = runtime
         .try_into()
         .map_err(|_| "missing exact resource runtime symbols")?;
     let mut captured = Vec::new();
     for (i, frame) in plan.frames().iter().enumerate() {
-        let (kind, id) = functions[i];
+        let (kind, id) = functions[i].ok_or("missing fixed resource fixture definition")?;
         let order = prepared
             .frame_schedule(i)
             .ok_or("missing exact resource block schedule")?;
@@ -1242,7 +1334,7 @@ fn prepare_fixture<'p, 'proof>(
     let fixture = PreparedFixture {
         proof,
         bytes,
-        frames: captured.into_iter().map(|f| f.frame).collect(),
+        frames: captured.into_iter().map(Captured::into_fixed).collect(),
         directory,
         path,
     };

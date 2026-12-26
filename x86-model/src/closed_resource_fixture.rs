@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "closed_typed_sample.rs"]
 mod typed;
 pub use typed::*;
+#[path = "closed_resource_graph.rs"]
+mod graph;
+pub use graph::*;
+use graph::{fixed_event, fixed_frame, fixed_id};
 
 const MAX_OWNERS: usize = 4;
 const MAX_EVENTS: usize = 4096;
@@ -331,7 +335,7 @@ struct Cell {
     bound_seen: bool,
 }
 struct Active {
-    function: ResourceFixtureFunction,
+    function: u16,
     activation: u64,
     entry_sp: u64,
     return_ip: u64,
@@ -347,6 +351,7 @@ struct Active {
     saves: Vec<(usize, u64)>,
     cells: Vec<Cell>,
     args: Vec<u64>,
+    fresh_floor: u64,
     accept: Option<(u16, u64)>,
     retire: Option<u16>,
     owner_result: Option<u16>,
@@ -368,19 +373,21 @@ struct Runtime {
     unmapped: bool,
 }
 pub(super) struct Watch {
-    frames: BTreeMap<ResourceFixtureFunction, ResourceFixtureFrame>,
-    functions: BTreeMap<ResourceFixtureFunction, (u64, u64)>,
+    frames: BTreeMap<u16, ResourceGraphFrame>,
+    functions: BTreeMap<u16, (u64, u64)>,
     primitives: BTreeMap<ResourceFixturePrimitive, (u64, u64)>,
     stack: Vec<Active>,
     runtime: Option<Runtime>,
     handles: BTreeMap<u64, Handle>,
     seen: BTreeSet<u64>,
     retired: Vec<u64>,
-    events: Vec<ResourceFixtureEvent>,
+    events: Vec<ResourceGraphEvent>,
     next_activation: u64,
     next_id: u64,
     returned: Option<u64>,
     typed: Option<typed::Trace>,
+    root: u16,
+    generic: bool,
 }
 fn regpair(i: &Instruction, m: M, d: R, s: R) -> bool {
     i.mnemonic() == m
@@ -470,6 +477,7 @@ impl Watch {
     fn new(frames: &[ResourceFixtureFrame], ranges: [(u64, u64); 14]) -> Result<Self, String> {
         let functions: BTreeMap<_, _> = FUNCTIONS
             .into_iter()
+            .map(fixed_id)
             .zip(ranges[..7].iter().copied())
             .collect();
         let primitives = PRIMITIVES
@@ -478,9 +486,10 @@ impl Watch {
             .collect();
         let mut catalog = BTreeMap::new();
         for frame in frames {
-            let (lo, hi) = functions[&frame.function];
+            let id = fixed_id(frame.function);
+            let (lo, hi) = functions[&id];
             frame.validate(hi - lo)?;
-            if catalog.insert(frame.function, frame.clone()).is_some() {
+            if catalog.insert(id, fixed_frame(frame)).is_some() {
                 return err("duplicate resource fixture frame");
             }
         }
@@ -501,10 +510,12 @@ impl Watch {
             next_id: 1,
             returned: None,
             typed: None,
+            root: fixed_id(ResourceFixtureFunction::Main),
+            generic: false,
         })
     }
     pub(super) fn main_entry(&self) -> u64 {
-        self.functions[&ResourceFixtureFunction::Main].0
+        self.functions[&self.root].0
     }
     pub(super) fn validate_entries(&self, image: &Image<'_>) -> Result<(), String> {
         for &(entry, _) in self.functions.values().chain(self.primitives.values()) {
@@ -515,7 +526,7 @@ impl Watch {
         }
         Ok(())
     }
-    fn record(&mut self, event: ResourceFixtureEvent) -> Result<(), String> {
+    fn record(&mut self, event: ResourceGraphEvent) -> Result<(), String> {
         if self.events.len() >= MAX_EVENTS {
             return err("resource fixture event budget exceeded");
         }
@@ -536,20 +547,28 @@ impl Watch {
             .get(&token)
             .ok_or_else(|| "resource fixture used non-live handle".into())
     }
-    fn normalized(
-        &self,
-        role: ResourceFixtureRole,
-        v: u64,
-    ) -> Result<ResourceFixtureValue, String> {
+    fn normalized(&self, role: ResourceFixtureRole, v: u64) -> Result<ResourceGraphValue, String> {
         if !role.canonical(v) {
             return err("noncanonical resource fixture argument/result");
         }
         Ok(match role {
-            ResourceFixtureRole::Owner => ResourceFixtureValue::Owner(self.handle(v)?.id),
-            ResourceFixtureRole::Shared => ResourceFixtureValue::Shared(self.handle(v)?.id),
-            ResourceFixtureRole::Exclusive => ResourceFixtureValue::Exclusive(self.handle(v)?.id),
-            _ => ResourceFixtureValue::Scalar(v),
+            ResourceFixtureRole::Owner => ResourceGraphValue::Owner(self.handle(v)?.id),
+            ResourceFixtureRole::Shared => ResourceGraphValue::Shared(self.handle(v)?.id),
+            ResourceFixtureRole::Exclusive => ResourceGraphValue::Exclusive(self.handle(v)?.id),
+            _ => ResourceGraphValue::Scalar(v),
         })
+    }
+    fn normalized_result(
+        &self,
+        result: ResourceGraphResult,
+        raw: u64,
+    ) -> Result<ResourceGraphValue, String> {
+        match result {
+            ResourceGraphResult::Unit if raw == 0 => Ok(ResourceGraphValue::Unit),
+            ResourceGraphResult::Unit => err("resource graph unit return is not zero"),
+            ResourceGraphResult::Scalar(role) => self.normalized(role, raw),
+            ResourceGraphResult::Owner => self.normalized(ResourceFixtureRole::Owner, raw),
+        }
     }
     fn verify_maps(&self, cpu: &Cpu<'_>, changed: Option<(u64, u128)>) -> Result<(), String> {
         let memory = mem(cpu)?;
@@ -592,13 +611,13 @@ impl Watch {
         }
         known_word(cpu, frame.slot + 8 * u64::from(slot))
     }
-    fn target(&self, target: ResourceFixtureTarget) -> u64 {
+    fn target(&self, target: ResourceGraphTarget) -> u64 {
         match target {
-            ResourceFixtureTarget::Function(f) => self.functions[&f].0,
-            ResourceFixtureTarget::Primitive(p) => self.primitives[&p].0,
+            ResourceGraphTarget::Function(f) => self.functions[&f].0,
+            ResourceGraphTarget::Primitive(p) => self.primitives[&p].0,
         }
     }
-    fn site(&self, i: &Instruction) -> Result<ResourceFixtureSite, String> {
+    fn site(&self, i: &Instruction) -> Result<ResourceGraphSite, String> {
         let f = self
             .stack
             .last()
@@ -671,9 +690,8 @@ impl Watch {
             return err("actual resource owner result/retire slot was not updated");
         }
         let desc = &self.frames[&f.function];
-        let (params, _) = signature(f.function);
         for (i, &slot) in desc.parameter_slots.iter().enumerate() {
-            let role = params[i];
+            let role = desc.role(slot)?;
             if role.handle() {
                 if !f.cells[usize::from(slot)].bound_seen {
                     return err("actual callee role never received its exact argument token");
@@ -720,7 +738,7 @@ impl Watch {
         &mut self,
         cpu: &mut Cpu<'_>,
         i: &Instruction,
-        function: ResourceFixtureFunction,
+        function: u16,
         args: Vec<u64>,
         owner_result: Option<u16>,
     ) -> Result<(), String> {
@@ -744,15 +762,18 @@ impl Watch {
         for (dst, reg) in saved.iter_mut().zip(SAVES) {
             *dst = cpu.reg(reg)?;
         }
-        let (params, _) = signature(function);
-        let observed = params
+        if args.len() != desc.parameter_slots.len() {
+            return err("resource frame actual arity mismatch");
+        }
+        let observed = desc
+            .parameter_slots
             .iter()
             .zip(&args)
-            .map(|(&t, &v)| self.normalized(t, v))
+            .map(|(&s, &v)| self.normalized(desc.role(s)?, v))
             .collect::<Result<Vec<_>, _>>()?;
         let activation = self.next_activation;
         self.next_activation += 1;
-        self.record(ResourceFixtureEvent::Enter {
+        self.record(ResourceGraphEvent::Enter {
             activation,
             function,
             arguments: observed,
@@ -780,6 +801,7 @@ impl Watch {
             saves: Vec::new(),
             cells: vec![Cell::default(); role_len],
             args,
+            fresh_floor: self.next_id,
             accept: None,
             retire: None,
             owner_result,
@@ -872,7 +894,6 @@ impl Watch {
             {
                 return err("resource owner/loan role not vacant at close");
             }
-            let (_, ret) = signature(f.function);
             let raw = cpu.reg(R::RAX)?;
             let mut in_flight = BTreeSet::new();
             if let Some(slot) = desc.return_owner {
@@ -880,10 +901,22 @@ impl Watch {
             }
             self.boundary(cpu, f, &in_flight)?;
             self.verify_maps(cpu, None)?;
-            if f.function == ResourceFixtureFunction::Identity && f.args.first() != Some(&raw) {
+            if self.generic {
+                if desc.return_owner.is_some() {
+                    graph::check_return_origin(
+                        desc,
+                        &f.args,
+                        f.fresh_floor,
+                        raw,
+                        self.handle(raw)?.id,
+                    )?;
+                }
+            } else if f.function == fixed_id(ResourceFixtureFunction::Identity)
+                && f.args.first() != Some(&raw)
+            {
                 return err("actual identity return differs from transferred token");
             }
-            self.normalized(ret, raw)?;
+            self.normalized_result(desc.result, raw)?;
         } else if i.mnemonic() == M::Ret {
             return err("resource fixture returned without frame restoration");
         }
@@ -962,12 +995,12 @@ impl Watch {
                 if tracker.activation != f.activation {
                     return err("resource role tracker activation mismatch");
                 }
-                let (_, ret) = signature(f.function);
+                let result = self.frames[&f.function].result;
                 let raw = cpu.reg(R::RAX)?;
-                self.record(ResourceFixtureEvent::Return {
+                self.record(ResourceGraphEvent::Return {
                     activation: f.activation,
                     function: f.function,
-                    result: self.normalized(ret, raw)?,
+                    result: self.normalized_result(result, raw)?,
                     state: self.snapshot(),
                 })?;
                 if let Some(parent) = self.stack.last_mut() {
@@ -978,9 +1011,11 @@ impl Watch {
                         parent.accept = Some((dest, raw));
                     }
                 } else {
-                    if f.function != ResourceFixtureFunction::Main
+                    if f.function != self.root
                         || !self.handles.is_empty()
-                        || if self.typed.is_some() {
+                        || if self.generic {
+                            raw > 255
+                        } else if self.typed.is_some() {
                             !matches!(raw, 20 | 21 | 42)
                         } else {
                             !matches!(raw, 20 | 21 | 22 | 42)
@@ -1003,8 +1038,8 @@ impl Watch {
         &mut self,
         cpu: &mut Cpu<'_>,
         i: &Instruction,
-        target: ResourceFixtureFunction,
-        site: ResourceFixtureSite,
+        target: u16,
+        site: ResourceGraphSite,
     ) -> Result<(), String> {
         let args = Self::actual_args(cpu, site.arguments.len())?;
         let f = self.stack.last_mut().ok_or("missing resource caller")?;
@@ -1042,7 +1077,7 @@ impl Watch {
         cpu: &mut Cpu<'_>,
         i: &Instruction,
         op: ResourceFixturePrimitive,
-        site: ResourceFixtureSite,
+        site: ResourceGraphSite,
     ) -> Result<(), String> {
         if self.runtime.is_some() {
             return err("nested resource ABI entry");
@@ -1126,7 +1161,7 @@ impl Watch {
             .filter(|e| {
                 matches!(
                     e,
-                    ResourceFixtureEvent::Primitive {
+                    ResourceGraphEvent::Primitive {
                         operation: ResourceFixturePrimitive::Grow,
                         ..
                     }
@@ -1348,7 +1383,7 @@ impl Watch {
                 self.handles.values().map(Handle::snapshot).collect(),
             )?;
         }
-        self.record(ResourceFixtureEvent::Primitive {
+        self.record(ResourceGraphEvent::Primitive {
             operation: p.op,
             owner: id,
             argument: p.arg,
@@ -1410,10 +1445,7 @@ impl Watch {
                 return err("resource fixture entered helper without direct CALL");
             }
             if self.stack.is_empty() {
-                if function != ResourceFixtureFunction::Main
-                    || i.ip() != cpu.image.entry
-                    || self.returned.is_some()
-                {
+                if function != self.root || i.ip() != cpu.image.entry || self.returned.is_some() {
                     return err("invalid resource fixture root entry");
                 }
                 self.enter_frame(cpu, i, function, Vec::new(), None)?;
@@ -1458,6 +1490,19 @@ fn fixed_resource_symbols<const N: usize>(
     names: &[&[u8]; N],
     private_count: usize,
 ) -> Result<[(u64, u64); N], String> {
+    bounded_resource_symbols(bytes, names, private_count)?
+        .try_into()
+        .map_err(|_| "resource fixture symbol count differs".into())
+}
+
+fn bounded_resource_symbols(
+    bytes: &[u8],
+    names: &[&[u8]],
+    private_count: usize,
+) -> Result<Vec<(u64, u64)>, String> {
+    if names.is_empty() || names.len() > 71 || private_count > names.len() {
+        return err("resource fixture symbol catalog exceeds bound");
+    }
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
         return err("resource fixture symbols require ELF64");
     }
@@ -1505,7 +1550,7 @@ fn fixed_resource_symbols<const N: usize>(
     if !sym.len().is_multiple_of(24) || sym.len() / 24 > 65536 {
         return err("resource symbol budget exceeded");
     }
-    let mut result = [None; N];
+    let mut result = vec![None; names.len()];
     for symbol in sym.as_chunks::<24>().0 {
         let name = word(symbol, 0, 4)? as usize;
         if name >= strings.len() {
@@ -1539,7 +1584,7 @@ fn fixed_resource_symbols<const N: usize>(
             return err("invalid/ambiguous resource fixture symbol definition");
         }
     }
-    let mut ranges = [(0, 0); N];
+    let mut ranges = vec![(0, 0); names.len()];
     for (dst, r) in ranges.iter_mut().zip(result) {
         *dst = r.ok_or("missing fixed resource fixture definition")?;
     }
@@ -1587,7 +1632,11 @@ pub fn model_closed_resource_fixture_elf(
     }
     Ok(ResourceFixtureObservation {
         elf,
-        events: watch.events,
+        events: watch
+            .events
+            .into_iter()
+            .map(fixed_event)
+            .collect::<Result<Vec<_>, _>>()?,
         allocations_consumed,
         unused_allocations: allocations.len() - allocations_consumed,
         retired: watch.retired,

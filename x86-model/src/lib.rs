@@ -23,10 +23,13 @@ pub use closed_resource_fixture::{
     ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
     ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
     ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,
-    ResourceFixtureValue, TypedSampleBoundary, TypedSampleCallSite, TypedSampleCopy,
+    ResourceFixtureValue, ResourceGraphEvent, ResourceGraphFrame, ResourceGraphObservation,
+    ResourceGraphResult, ResourceGraphReturnOrigin, ResourceGraphSite, ResourceGraphTarget,
+    ResourceGraphValue, TypedSampleBoundary, TypedSampleCallSite, TypedSampleCopy,
     TypedSampleCopyObservation, TypedSampleFixtureFrame, TypedSampleFixtureObservation,
     TypedSampleMarker, TypedSampleOwner, TypedSampleOwnerBinding, TypedSamplePrimitiveObservation,
-    model_closed_resource_fixture_elf, model_closed_typed_sample_fixture_elf,
+    model_closed_resource_fixture_elf, model_closed_resource_graph_elf,
+    model_closed_typed_sample_fixture_elf,
 };
 mod byte_stdio;
 mod closed_stream_fixture;

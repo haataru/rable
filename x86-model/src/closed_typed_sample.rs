@@ -578,8 +578,12 @@ pub fn model_closed_typed_sample_fixture_elf(
     let ranges = symbols(bytes)?;
     let resource = frame_roles(frame, ranges[0].1 - ranges[0].0)?;
     let mut watch = Watch {
-        frames: [(ResourceFixtureFunction::Main, resource)].into(),
-        functions: [(ResourceFixtureFunction::Main, ranges[0])].into(),
+        frames: [(
+            fixed_id(ResourceFixtureFunction::Main),
+            fixed_frame(&resource),
+        )]
+        .into(),
+        functions: [(fixed_id(ResourceFixtureFunction::Main), ranges[0])].into(),
         primitives: PRIMITIVES
             .into_iter()
             .zip(ranges[1..].iter().copied())
@@ -594,6 +598,8 @@ pub fn model_closed_typed_sample_fixture_elf(
         next_id: 1,
         returned: None,
         typed: Some(Trace::new(frame)),
+        root: fixed_id(ResourceFixtureFunction::Main),
+        generic: false,
     };
     let (elf, _, _, _, _) = model_observed(
         bytes,
