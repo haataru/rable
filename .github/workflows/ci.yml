@@ -102,14 +102,41 @@ jobs:
         run: cargo +1.100.1 fmt --all -- --check
       - name: Lint
         run: cargo +1.100.1 clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test compiler and models
-        run: cargo +1.100.1 test --locked --workspace
+      # The CLI and codegen packages run their full default Cargo test
+      # targets in the two independent jobs below; together the three jobs
+      # cover all workspace members without skipping the long native corpus.
+      - name: Test remaining compiler workspace and models
+        run: cargo +1.100.1 test --locked --workspace --exclude rable-cli --exclude rable-codegen
       - name: Compare native buffer runtime and reference model
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Compare native and decoded owner append prefix observations
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_owner_append_reference -- --ignored --nocapture
       - name: Compare native UTF-8 and reference prefix
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_utf8_reference -- --ignored --nocapture
+
+  compiler_cli_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Test complete Rable CLI default suite
+        run: cargo +1.100.1 test --locked -p rable-cli
+
+  compiler_codegen_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Test complete codegen default suite including native observation corpus
+        run: cargo +1.100.1 test --locked -p rable-codegen
 
   integration_memory:
     needs: compiler
@@ -422,6 +449,8 @@ jobs:
       - standalone
       - compiler
       - compiler_tests
+      - compiler_cli_tests
+      - compiler_codegen_tests
       - integration_memory
       - integration_collections
       - integration_text
@@ -434,6 +463,8 @@ jobs:
           STANDALONE: ${{ needs.standalone.result }}
           COMPILER: ${{ needs.compiler.result }}
           COMPILER_TESTS: ${{ needs.compiler_tests.result }}
+          CLI_TESTS: ${{ needs.compiler_cli_tests.result }}
+          CODEGEN_TESTS: ${{ needs.compiler_codegen_tests.result }}
           MEMORY: ${{ needs.integration_memory.result }}
           COLLECTIONS: ${{ needs.integration_collections.result }}
           TEXT: ${{ needs.integration_text.result }}
@@ -441,7 +472,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS MEMORY COLLECTIONS TEXT APPLICATION LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
