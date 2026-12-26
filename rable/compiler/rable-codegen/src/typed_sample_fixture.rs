@@ -1,5 +1,6 @@
-//! Private model-only candidate for the exact closed typed Sample graph.
-//! The ordinary byte runtime is unchanged. No host execution or admission.
+//! Private closed typed graph lowering through the unchanged byte runtime.
+//! Generic candidates are model-only; the existing physical Sample fixture
+//! remains independently bound to its exact source. No public admission.
 use super::*;
 use cranelift_codegen::{
     CompiledCode, FinalizedRelocTarget,
@@ -20,17 +21,21 @@ use rable_logic::{
 };
 use rable_mir::owned_sequence as seq;
 use rable_semantics::{
-    ResourceFixtureAllocation, ResourceFixturePrimitive as P, TypedSampleCallSite, TypedSampleCopy,
+    ResourceFixtureAllocation, ResourceFixturePrimitive as P, TypedGraphFixtureFrame,
+    TypedGraphFixtureObservation, TypedGraphShape, TypedSampleCallSite, TypedSampleCopy,
     TypedSampleFixtureFrame, TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner,
-    model_closed_typed_sample_fixture_elf,
+    model_closed_typed_graph_elf, model_closed_typed_sample_fixture_elf,
 };
 
 #[path = "typed_sample_fixture_cases.rs"]
 mod cases;
+#[path = "typed_graph_fixture_cases.rs"]
+mod graph_cases;
 
 const SAMPLE: &str = include_str!("../../rable-logic/tests/fixtures/native_sequence_sample.rb");
 const CAP: u64 = 64;
 const FUEL: u64 = 5_000_000;
+const MAX_EVENTS: usize = 4096;
 const TRAP: TrapCode = TrapCode::unwrap_user(1);
 const PRIMITIVES: [(P, usize); 7] = [
     (P::New, 0),
@@ -66,8 +71,8 @@ struct Lower<'a, 'p, 'g> {
     plan: &'p PreparedTypedMachineLayout<'g>,
     slot: ir::StackSlot,
     blocks: BTreeMap<usize, ir::Block>,
-    runtime_ids: &'p [FuncId; 7],
-    runtime: &'p [ir::FuncRef; 7],
+    runtime_ids: &'p [Option<FuncId>; 7],
+    runtime: &'p [Option<ir::FuncRef>; 7],
     tags: Vec<Tag>,
     block: usize,
     op: usize,
@@ -231,6 +236,9 @@ impl Lower<'_, '_, '_> {
         self.copy_store(dest, shape, &[v])
     }
     fn source_loc(&mut self, tag: Tag) -> Result<(), String> {
+        if self.tags.len() >= MAX_EVENTS - 2 {
+            return Err("typed fixture source tag budget exceeded".into());
+        }
         let id = u32::try_from(self.tags.len() + 1).map_err(|_| "typed fixture tag budget")?;
         self.tags.push(tag);
         self.b.set_srcloc(ir::SourceLoc::new(id));
@@ -244,6 +252,8 @@ impl Lower<'_, '_, '_> {
         args: &[Value],
     ) -> Result<Value, String> {
         let i = primitive_index(p)?;
+        let id = self.runtime_ids[i].ok_or("typed primitive absent from exact import set")?;
+        let reference = self.runtime[i].ok_or("typed primitive absent from exact caller")?;
         if args.len() != buffer_link::FUNCTIONS[PRIMITIVES[i].1].1 {
             return Err("typed primitive arity mismatch".into());
         }
@@ -260,11 +270,8 @@ impl Lower<'_, '_, '_> {
             .ordinal
             .checked_add(1)
             .ok_or("typed primitive ordinal overflow")?;
-        self.source_loc(Tag::Call {
-            id: self.runtime_ids[i],
-            site,
-        })?;
-        let inst = self.b.ins().call(self.runtime[i], args);
+        self.source_loc(Tag::Call { id, site })?;
+        let inst = self.b.ins().call(reference, args);
         self.b.set_srcloc(ir::SourceLoc::default());
         let [v] = self.b.inst_results(inst) else {
             return Err("typed runtime result arity".into());
@@ -411,6 +418,36 @@ impl Lower<'_, '_, '_> {
         // shape validations have succeeded.
         self.copy_store(dest, shape, &bytes)
     }
+    fn len(&mut self, owner: usize, dest: usize) -> Result<(), String> {
+        let shape = self.owner_shape(owner, false)?;
+        let stride = self.stride(shape)?;
+        let token = self.handle(owner, false)?;
+        let length = self.primitive(P::Len, owner, None, &[token])?;
+        self.multiple(length, stride);
+        // A bounded exact quotient of initialized bytes, with no arbitrary
+        // division or truncated result. The admitted count is at most 64.
+        let mut elements = self.constant(0);
+        for n in 1..=CAP / stride {
+            let present = self.b.ins().icmp_imm(
+                IntCC::UnsignedGreaterThanOrEqual,
+                length,
+                (n * stride) as i64,
+            );
+            let bit = self.b.ins().uextend(I64, present);
+            elements = self.b.ins().iadd(elements, bit);
+        }
+        self.upper(elements, CAP / stride);
+        let result = self.copy_shape(dest)?;
+        if !self.shape_is(result, Ty::U64) {
+            return Err("typed Len result must be u64".into());
+        }
+        let zero = self.constant(0);
+        self.copy_store(
+            dest,
+            result,
+            &[elements, zero, zero, zero, zero, zero, zero, zero],
+        )
+    }
     fn op(&mut self, op: &ByteSequenceInstruction) -> Result<(), String> {
         use ByteSequenceInstruction as I;
         match op {
@@ -450,7 +487,7 @@ impl Lower<'_, '_, '_> {
                 success,
             } => self.push(*owner, value, *success)?,
             I::At { owner, dest, .. } => self.at(*owner, *dest)?,
-            I::Len { .. } => return Err("typed fixture does not yet admit standalone Len".into()),
+            I::Len { owner, dest } => self.len(*owner, *dest)?,
             I::Move { source, dest } => {
                 if self.owner_shape(*source, false)? != self.owner_shape(*dest, false)? {
                     return Err("typed move shape mismatch".into());
@@ -492,12 +529,14 @@ fn lower_frame(
     module: &mut ObjectModule,
     ctx: &mut cranelift_codegen::Context,
     plan: &PreparedTypedMachineLayout<'_>,
-    runtime_ids: &[FuncId; 7],
+    runtime_ids: &[Option<FuncId>; 7],
 ) -> Result<Vec<Tag>, String> {
     let runtime = runtime_ids.map(|id| {
-        let reference = module.declare_func_in_func(id, &mut ctx.func);
-        ctx.func.dfg.ext_funcs[reference].colocated = true;
-        reference
+        id.map(|id| {
+            let reference = module.declare_func_in_func(id, &mut ctx.func);
+            ctx.func.dfg.ext_funcs[reference].colocated = true;
+            reference
+        })
     });
     let extent = plan
         .frame_bytes()
@@ -854,6 +893,85 @@ impl Captured {
         Ok(())
     }
 }
+// Compute the exact reachable operation imports and a conservative static
+// upper bound on the combined call/marker/entry/return observation count.
+// No caller supplies a symbol, a byte address or an operation schedule.
+fn required_primitives(plan: &PreparedTypedMachineLayout<'_>) -> Result<BTreeSet<P>, String> {
+    if plan.capacity_limit() != CAP || plan.max_growth_responses() > 3 {
+        return Err("typed graph outside machine capacity/growth limits".into());
+    }
+    let mut required = BTreeSet::new();
+    let mut event_count = 2usize;
+    let stride = |owner: usize| -> Result<usize, String> {
+        let Some(TypedMachineRole::Owner { shape, .. }) = plan.slots().get(owner).map(|s| s.role())
+        else {
+            return Err("typed graph primitive owner role invalid".into());
+        };
+        let width = plan
+            .graph()
+            .prepared()
+            .layout(shape)
+            .ok_or("typed graph owner shape missing")?
+            .stride();
+        if !(1..=CAP).contains(&width) {
+            return Err("typed graph owner stride outside machine bound".into());
+        }
+        Ok(width as usize)
+    };
+    for &block in plan.schedule() {
+        let body = plan
+            .graph()
+            .blocks()
+            .get(block)
+            .ok_or("typed graph schedule invalid")?;
+        for op in &body.instructions {
+            let calls = match op {
+                ByteSequenceInstruction::Copy { .. }
+                | ByteSequenceInstruction::Project { .. }
+                | ByteSequenceInstruction::Move { .. } => 0,
+                ByteSequenceInstruction::Empty { .. } => {
+                    required.insert(P::New);
+                    1
+                }
+                ByteSequenceInstruction::Reserve { .. } => {
+                    required.extend([P::Cap, P::Grow]);
+                    2
+                }
+                ByteSequenceInstruction::Push { owner, .. } => {
+                    required.extend([P::Cap, P::Len, P::Push]);
+                    2 + stride(*owner)?
+                }
+                ByteSequenceInstruction::At { owner, .. } => {
+                    required.extend([P::Len, P::Read]);
+                    1 + stride(*owner)?
+                }
+                ByteSequenceInstruction::Len { .. } => {
+                    required.insert(P::Len);
+                    1
+                }
+                ByteSequenceInstruction::Drop { .. } => {
+                    required.insert(P::Release);
+                    1
+                }
+            };
+            event_count = event_count
+                .checked_add(1 + calls)
+                .ok_or("typed graph event count overflow")?;
+        }
+        if matches!(&body.exit, ByteSequenceExit::Return(_)) {
+            event_count = event_count
+                .checked_add(1)
+                .ok_or("typed graph event count overflow")?;
+        }
+    }
+    if event_count > MAX_EVENTS || !required.contains(&P::New) || !required.contains(&P::Release) {
+        return Err(
+            "typed graph exceeds static event budget or lacks closed owner operations".into(),
+        );
+    }
+    Ok(required)
+}
+
 fn object(plan: &PreparedTypedMachineLayout<'_>) -> Result<(Vec<u8>, Captured), String> {
     let expected = seq::lower_module(
         &rable_syntax::parse(SAMPLE).map_err(|e| format!("typed fixture parse: {e:?}"))?,
@@ -865,34 +983,45 @@ fn object(plan: &PreparedTypedMachineLayout<'_>) -> Result<(Vec<u8>, Captured), 
     {
         return Err("not the exact sealed private typed Sample fixture".into());
     }
+    let required = required_primitives(plan)?;
+    if required != PRIMITIVES.into_iter().map(|(p, _)| p).collect() {
+        return Err("fixed Sample primitive set changed".into());
+    }
+    object_model(plan, "rable-private-typed-sample", &required)
+}
+
+fn object_model(
+    plan: &PreparedTypedMachineLayout<'_>,
+    name: &'static str,
+    required: &BTreeSet<P>,
+) -> Result<(Vec<u8>, Captured), String> {
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(settings::builder()))
         .map_err(|e| e.to_string())?;
     let mut module = ObjectModule::new(
-        ObjectBuilder::new(isa, "rable-private-typed-sample", default_libcall_names())
-            .map_err(|e| e.to_string())?,
+        ObjectBuilder::new(isa, name, default_libcall_names()).map_err(|e| e.to_string())?,
     );
     let mut sig = ir::Signature::new(isa::CallConv::SystemV);
     sig.returns.push(ir::AbiParam::new(I64));
     let main = module
         .declare_function("rable_main", Linkage::Export, &sig)
         .map_err(|e| e.to_string())?;
-    let mut runtime = Vec::new();
-    for (_, i) in PRIMITIVES {
+    let mut ids = [None; 7];
+    for (index, (op, i)) in PRIMITIVES.into_iter().enumerate() {
+        if !required.contains(&op) {
+            continue;
+        }
         let (name, arity) = buffer_link::FUNCTIONS[i];
         let mut sig = ir::Signature::new(isa::CallConv::SystemV);
         sig.params = vec![ir::AbiParam::new(I64); arity];
         sig.returns.push(ir::AbiParam::new(I64));
-        runtime.push(
+        ids[index] = Some(
             module
                 .declare_function(name, Linkage::Import, &sig)
                 .map_err(|e| e.to_string())?,
         );
     }
-    let ids: [FuncId; 7] = runtime
-        .try_into()
-        .map_err(|_| "missing fixed typed runtime imports")?;
     let mut ctx = module.make_context();
     ctx.func = ir::Function::with_name_signature(ir::UserFuncName::user(0, main.as_u32()), sig);
     let tags = lower_frame(&mut module, &mut ctx, plan, &ids)?;
@@ -913,6 +1042,7 @@ fn object(plan: &PreparedTypedMachineLayout<'_>) -> Result<(Vec<u8>, Captured), 
         &bytes,
         &PRIMITIVES
             .into_iter()
+            .filter(|(p, _)| required.contains(p))
             .map(|(_, i)| buffer_link::FUNCTIONS[i].0)
             .collect(),
         &["rable_main"].into(),
@@ -953,21 +1083,62 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-pub(super) fn prepare_fixture<'p, 'g>(
-    plan: &'p PreparedTypedMachineLayout<'g>,
-) -> Result<PreparedFixture<'p, 'g>, String> {
-    let (object, captured) = object(plan)?;
+struct LinkedImage {
+    bytes: Vec<u8>,
+    frame: TypedSampleFixtureFrame,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+fn link_image(
+    object: &[u8],
+    captured: Captured,
+    name: &'static str,
+) -> Result<LinkedImage, String> {
     let runtime = buffer_link::compile_buffer_runtime(false, false)?;
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let output = directory.path().join("model-only-typed-sample");
-    link_parts(&object, Some(&runtime), None, &output)?;
+    let output = directory.path().join(name);
+    link_parts(object, Some(&runtime), None, &output)?;
     let bytes = read_image(&output)?;
     captured.bind(&bytes, true)?;
     let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
+    check_image(&path, &directory, &bytes)?;
+    Ok(LinkedImage {
+        bytes,
+        frame: captured.frame,
+        directory,
+        path,
+    })
+}
+fn check_image(path: &Path, directory: &tempfile::TempDir, bytes: &[u8]) -> Result<(), String> {
+    if fs::canonicalize(path).map_err(|e| e.to_string())? != path
+        || path.parent()
+            != Some(
+                fs::canonicalize(directory.path())
+                    .map_err(|e| e.to_string())?
+                    .as_path(),
+            )
+        || read_image(path)? != bytes
+    {
+        return Err("typed fixture changed or escaped its private directory".into());
+    }
+    Ok(())
+}
+pub(super) fn prepare_fixture<'p, 'g>(
+    plan: &'p PreparedTypedMachineLayout<'g>,
+) -> Result<PreparedFixture<'p, 'g>, String> {
+    // The existing physical regression may only obtain this fixed type
+    // through the exact Sample source equality gate in `object`.
+    let (object, captured) = object(plan)?;
+    let LinkedImage {
+        bytes,
+        frame,
+        directory,
+        path,
+    } = link_image(&object, captured, "model-only-typed-sample")?;
     let fixture = PreparedFixture {
         plan,
         bytes,
-        frame: captured.frame,
+        frame,
         directory,
         path,
     };
@@ -976,18 +1147,7 @@ pub(super) fn prepare_fixture<'p, 'g>(
 }
 impl PreparedFixture<'_, '_> {
     fn check_bytes(&self) -> Result<(), String> {
-        if fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
-            || self.path.parent()
-                != Some(
-                    fs::canonicalize(self.directory.path())
-                        .map_err(|e| e.to_string())?
-                        .as_path(),
-                )
-            || read_image(&self.path)? != self.bytes
-        {
-            return Err("typed fixture changed or escaped its private directory".into());
-        }
-        Ok(())
+        check_image(&self.path, &self.directory, &self.bytes)
     }
     pub(super) fn observe(
         &self,
@@ -999,6 +1159,108 @@ impl PreparedFixture<'_, '_> {
         self.check_bytes()?;
         let observed =
             model_closed_typed_sample_fixture_elf(&self.bytes, FUEL, &self.frame, schedule);
+        self.check_bytes()?;
+        observed
+    }
+}
+
+/// A separate model-only candidate with no conversion to the exact Sample
+/// physical-test type. Only complete decoded observations can be requested;
+/// there is no executable admission, external output or native-run method.
+pub(super) struct PreparedTypedModelFixture<'p, 'g> {
+    plan: &'p PreparedTypedMachineLayout<'g>,
+    bytes: Vec<u8>,
+    frame: TypedGraphFixtureFrame,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+fn graph_frame(
+    plan: &PreparedTypedMachineLayout<'_>,
+    frame: TypedSampleFixtureFrame,
+) -> Result<TypedGraphFixtureFrame, String> {
+    let mut shapes = Vec::new();
+    let prepared = plan.graph().prepared();
+    // Include the complete exact catalog, even shapes unused by the active
+    // trajectory. The model descriptor is derived, never supplied by a caller.
+    for shape in 0..prepared.verified_module().module().shapes.len() {
+        let layout = prepared
+            .layout(shape)
+            .ok_or("typed graph shape metadata missing")?;
+        let bool_lanes = layout
+            .leaves()
+            .iter()
+            .filter(|leaf| leaf.ty() == &Ty::Bool)
+            .map(|leaf| narrow(leaf.offset() as usize))
+            .collect::<Result<Vec<_>, _>>()?;
+        shapes.push(TypedGraphShape {
+            shape: narrow(shape)?,
+            width: narrow(layout.stride() as usize)?,
+            bool_lanes,
+        });
+    }
+    Ok(TypedGraphFixtureFrame {
+        frame_size: frame.frame_size,
+        slot_offset: frame.slot_offset,
+        slot_words: frame.slot_words,
+        owners: frame.owners,
+        calls: frame.calls,
+        copies: frame.copies,
+        marker_slot: frame.marker_slot,
+        markers: frame.markers,
+        shapes,
+        max_growth_responses: narrow(plan.max_growth_responses())?,
+    })
+}
+pub(super) fn prepare_model_fixture<'p, 'g>(
+    plan: &'p PreparedTypedMachineLayout<'g>,
+) -> Result<PreparedTypedModelFixture<'p, 'g>, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let required = required_primitives(plan)?;
+    let (object, captured) = object_model(plan, "rable-private-typed-graph", &required)?;
+    let LinkedImage {
+        bytes,
+        frame,
+        directory,
+        path,
+    } = link_image(&object, captured, "model-only-typed-graph")?;
+    // The model reads bytes, not a process. Do not retain execute permission
+    // on the generic candidate, even inside its private temporary directory.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).map_err(|e| e.to_string())?;
+    let frame = graph_frame(plan, frame)?;
+    let fixture = PreparedTypedModelFixture {
+        plan,
+        bytes,
+        frame,
+        directory,
+        path,
+    };
+    fixture.check_bytes()?;
+    Ok(fixture)
+}
+impl PreparedTypedModelFixture<'_, '_> {
+    fn check_bytes(&self) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        check_image(&self.path, &self.directory, &self.bytes)?;
+        if fs::symlink_metadata(&self.path)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o111
+            != 0
+        {
+            return Err("model-only typed graph image acquired execute permission".into());
+        }
+        Ok(())
+    }
+    pub(super) fn observe(
+        &self,
+        schedule: &[ResourceFixtureAllocation],
+    ) -> Result<TypedGraphFixtureObservation, String> {
+        if self.plan.capacity_limit() != CAP || schedule.len() > self.plan.max_growth_responses() {
+            return Err("typed graph observation outside sealed bound".into());
+        }
+        self.check_bytes()?;
+        let observed = model_closed_typed_graph_elf(&self.bytes, FUEL, &self.frame, schedule);
         self.check_bytes()?;
         observed
     }
