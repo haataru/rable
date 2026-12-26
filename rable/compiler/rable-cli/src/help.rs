@@ -40,7 +40,7 @@ commands! {
     "generate-portable", "FILE.rb -o OUTPUT.rprf", "Generate and independently replay complete supported linear proof evidence.";
     "check-portable", "FILE.rb ARTIFACT.rprf [--json]", "Independently replay actual source obligations and evidence; no solver.";
     "build-portable", "FILE.rb ARTIFACT.rprf -o OUTPUT", "Build from the independently replayed source admission; no solver fallback.";
-    "build", "FILE.rb [--profile resource] [-o OUTPUT]", "Write a verified Linux x86-64 ELF (default: FILE without .rb). Explicit --profile resource requires -o OUTPUT and admits only bounded standalone byte-owner graphs after proof and finite model/native validation. Never overwrites an existing output.";
+    "build", "FILE.rb [--profile resource|typed-sequence] [-o OUTPUT]", "Write a verified Linux x86-64 ELF (default: FILE without .rb). Explicit profiles require -o OUTPUT: resource admits bounded standalone byte-owner graphs; typed-sequence admits bounded standalone Copy-element sequence graphs. Both require proof and finite model/native validation. Never overwrites an existing output.";
     "build-object", "FILE.rb --entry NAME -o OUTPUT.o", "Emit verified freestanding x86-64 ELF relocatable object.";
     "build-linear-object", "FILE.rb --entry NAME -o OUTPUT.o", "Emit object only after independent linear certification.";
     "build-scalar-object", "FILE.rb --entry NAME -o OUTPUT.o", "Emit the checked external scalar transport ABI.";

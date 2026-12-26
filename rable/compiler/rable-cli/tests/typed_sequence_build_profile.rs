@@ -1,0 +1,352 @@
+//! The explicit typed sequence CLI route checks the native subset separately
+//! from proof-only verification. Positive tests observe the builder gate and
+//! published file; they do not execute the generated image a second time.
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SCALAR: &str = r#"
+#[verified] fn main()->u8 effects [Alloc]
+ensures{result==13 || result==29 || result==73}
+{
+ let mut values:Vec<i16>=vec_empty::<i16>();
+ let ready:bool=vec_try_reserve(&mut values,1);
+ if ready {} else {vec_drop(values);return 13;}
+ let added:bool=vec_try_push(&mut values,-12345);
+ if added {} else {vec_drop(values);return 99;}
+ let grown:bool=vec_try_reserve(&mut values,2);
+ if grown {
+   let added_next:bool=vec_try_push(&mut values,32767);
+   if added_next {} else {vec_drop(values);return 99;}
+   let moved:Vec<i16>=values;
+   let first:i16=vec_at(&moved,0);
+   let second:i16=vec_at(&moved,1);
+   let count:u64=vec_len(&moved);
+   vec_drop(moved);return 73;
+ } else {
+   let retained:i16=vec_at(&values,0);
+   vec_drop(values);return 29;
+ }
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const NOMINALS: &str = r#"
+struct Reading { code:u8, present:bool, value:i16 }
+struct Limit { code:u8, present:bool, value:i16 }
+#[verified] fn main()->u8 effects [Alloc]
+ensures{result==31 || result==37 || result==149}
+{
+ let mut readings:Vec<Reading>=vec_empty::<Reading>();
+ let mut limits:Vec<Limit>=vec_empty::<Limit>();
+ let ready:bool=vec_try_reserve(&mut readings,1);
+ if ready {} else {vec_drop(limits);vec_drop(readings);return 31;}
+ let item:Reading=new Reading{code:149,present:true,value:-32768};
+ let stored:bool=vec_try_push(&mut readings,item);
+ if stored {} else {vec_drop(limits);vec_drop(readings);return 99;}
+ let peer_ready:bool=vec_try_reserve(&mut limits,1);
+ if peer_ready {} else {vec_drop(limits);vec_drop(readings);return 37;}
+ let limit:Limit=new Limit{code:0,present:false,value:32767};
+ let peer_stored:bool=vec_try_push(&mut limits,limit);
+ if peer_stored {} else {vec_drop(limits);vec_drop(readings);return 99;}
+ let saved:Reading=vec_at(&readings,0);
+ let bound:Limit=vec_at(&limits,0);
+ if saved.present {} else {vec_drop(limits);vec_drop(readings);return 99;}
+ if bound.present {vec_drop(limits);vec_drop(readings);return 99;} else {}
+ vec_drop(limits);vec_drop(readings);
+ return saved.code;
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ZERO: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==157}
+{
+ let mut values:Vec<i32>=vec_empty::<i32>();
+ let ready:bool=vec_try_reserve(&mut values,0);
+ if ready {} else {vec_drop(values);return 99;}
+ let count:u64=vec_len(&values);
+ vec_drop(values);
+ return 157;
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const TOO_WIDE: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==91}
+{
+ let mut values:Vec<i16>=vec_empty::<i16>();
+ let ready:bool=vec_try_reserve(&mut values,33);
+ vec_drop(values);return 91;
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const TOO_MANY: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==91}
+{
+ let mut values:Vec<i16>=vec_empty::<i16>();
+ let first:bool=vec_try_reserve(&mut values,1);
+ let second:bool=vec_try_reserve(&mut values,2);
+ let third:bool=vec_try_reserve(&mut values,3);
+ let fourth:bool=vec_try_reserve(&mut values,4);
+ vec_drop(values);return 91;
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ZERO_WIDTH: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==91}
+{
+ let values:Vec<[u8;0]>=vec_empty::<[u8;0]>();
+ vec_drop(values);return 91;
+}
+"#;
+
+fn run(command: &str, source: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rable"))
+        .arg(command)
+        .arg(source)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn build(source: &Path, output: &Path) -> Output {
+    run(
+        "build",
+        source,
+        &[
+            "--profile",
+            "typed-sequence",
+            "-o",
+            output.to_str().unwrap(),
+        ],
+    )
+}
+
+fn rejected(output: Output) {
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(output.stdout.is_empty(), "{}", text(&output));
+}
+
+#[test]
+fn typed_profile_syntax_is_strict_without_source_parsing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.rb");
+    fs::write(&source, "@").unwrap();
+    let output = dir.path().join("output");
+    let out = output.to_str().unwrap();
+    for args in [
+        vec!["--profile"],
+        vec!["--profile", "typed-sequence"],
+        vec!["--profile", "unknown", "-o", out],
+        vec!["--profile=typed-sequence", "-o", out],
+        vec![
+            "--profile",
+            "typed-sequence",
+            "--profile",
+            "typed-sequence",
+            "-o",
+            out,
+        ],
+        vec![
+            "--profile",
+            "typed-sequence",
+            "--profile",
+            "resource",
+            "-o",
+            out,
+        ],
+        vec![
+            "--profile",
+            "resource",
+            "--profile",
+            "typed-sequence",
+            "-o",
+            out,
+        ],
+        vec!["--profile", "typed-sequence", "-o", out, "-o", out],
+        vec!["--profile", "typed-sequence", "-o"],
+        vec!["--profile", "typed-sequence", "-o", ""],
+        vec!["-o", "--profile", "typed-sequence"],
+        vec!["--profile", "typed-sequence", "-o", out, "--entry", "main"],
+        vec!["--profile", "typed-sequence", "-o", out, "--json"],
+        vec!["--profile", "typed-sequence", "-o", out, "other.rb"],
+    ] {
+        let invalid = run("build", &source, &args);
+        assert_eq!(
+            invalid.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&invalid)
+        );
+        assert!(invalid.stdout.is_empty());
+        assert!(!output.exists());
+        assert!(!source.with_extension("").exists());
+    }
+    for command in [
+        "verify",
+        "verify-resource",
+        "verify-sequence",
+        "verify-sequence-module",
+        "build-linear",
+        "build-object",
+        "build-stream-report",
+        "run",
+        "validate",
+    ] {
+        let invalid = run(command, &source, &["--profile", "typed-sequence"]);
+        assert_eq!(
+            invalid.status.code(),
+            Some(2),
+            "{command}: {}",
+            text(&invalid)
+        );
+        assert!(
+            String::from_utf8_lossy(&invalid.stderr)
+                .contains("--profile is supported only by build")
+        );
+    }
+    let no_source = Command::new(env!("CARGO_BIN_EXE_rable"))
+        .args(["build", "--profile", "typed-sequence", "-o", out])
+        .output()
+        .unwrap();
+    assert_eq!(no_source.status.code(), Some(2));
+    assert!(!output.exists());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn assert_proof_only(source: &Path) {
+    let verification = run("verify-sequence-module", source, &["--json"]);
+    assert!(verification.status.success(), "{}", text(&verification));
+    let report = String::from_utf8_lossy(&verification.stdout);
+    assert!(
+        report.contains("\"admitted\":false,\"proof_verified\":true,\"execution_supported\":false"),
+        "{report}"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_profile_builds_scalar_distinct_nominal_and_zero_growth() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source_text, histories, growth, status, reverse_flags) in [
+        ("scalar", SCALAR, 4, 2, 73, false),
+        ("nominals", NOMINALS, 4, 2, 149, true),
+        ("zero", ZERO, 1, 0, 157, false),
+    ] {
+        let source = dir.path().join(format!("{name}.rb"));
+        let output = dir.path().join(name);
+        fs::write(&source, source_text).unwrap();
+        assert_proof_only(&source);
+        assert!(!output.exists());
+        let built = if reverse_flags {
+            run(
+                "build",
+                &source,
+                &[
+                    "-o",
+                    output.to_str().unwrap(),
+                    "--profile",
+                    "typed-sequence",
+                ],
+            )
+        } else {
+            build(&source, &output)
+        };
+        // CLI success is zero, independent of the exact source result.
+        assert_eq!(built.status.code(), Some(0), "{}", text(&built));
+        let report = String::from_utf8(built.stdout).unwrap();
+        assert!(report.contains(&format!("typed-sequence profile; {histories} modeled allocation histories (maximum {growth} positive growth responses); controlled ordinary native exit {status}")), "{report}");
+        assert!(report.contains("not a physical heap trace"), "{report}");
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        assert_ne!(
+            fs::metadata(&output).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        rejected(build(&source, &output));
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_profile_rejects_larger_proofs_wrong_routes_and_no_clobber() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("not-created");
+    let source = dir.path().join("large.rb");
+    for outside in [TOO_WIDE, TOO_MANY, ZERO_WIDTH] {
+        fs::write(&source, outside).unwrap();
+        assert_proof_only(&source);
+        rejected(build(&source, &output));
+        assert!(!output.exists());
+    }
+    fs::write(
+        &source,
+        SCALAR.replace("result==13 || result==29 || result==73", "result==1"),
+    )
+    .unwrap();
+    let false_proof = run("verify-sequence-module", &source, &["--json"]);
+    assert!(!false_proof.status.success(), "{}", text(&false_proof));
+    rejected(build(&source, &output));
+    assert!(!output.exists());
+
+    fs::write(&source, NOMINALS).unwrap();
+    rejected(run("build", &source, &["-o", output.to_str().unwrap()]));
+    rejected(run(
+        "build",
+        &source,
+        &["--profile", "resource", "-o", output.to_str().unwrap()],
+    ));
+    assert!(!output.exists());
+    fs::write(&source, format!("mod helper;\n{SCALAR}")).unwrap();
+    fs::write(dir.path().join("helper.rb"), "").unwrap();
+    rejected(build(&source, &output));
+    assert!(!output.exists());
+
+    let missing_source = dir.path().join("missing.rb");
+    let existing = dir.path().join("sentinel");
+    fs::write(&existing, b"sentinel").unwrap();
+    let invalid = build(&missing_source, &existing);
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("output already exists"));
+    rejected(invalid);
+    assert_eq!(fs::read(&existing).unwrap(), b"sentinel");
+    fs::write(&source, ZERO).unwrap();
+    let dangling = dir.path().join("dangling");
+    let target = dir.path().join("missing-target");
+    std::os::unix::fs::symlink(&target, &dangling).unwrap();
+    rejected(build(&source, &dangling));
+    assert_eq!(fs::read_link(&dangling).unwrap(), target);
+    assert!(!target.exists());
+    let absent_parent = dir.path().join("absent-parent");
+    rejected(build(&source, &absent_parent.join("exe")));
+    assert!(!absent_parent.exists());
+    rejected(build(&missing_source, &output));
+    assert!(!output.exists());
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn typed_profile_has_no_other_host_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.rb");
+    let output = dir.path().join("output");
+    let invalid = build(&source, &output);
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("requires Linux x86-64"));
+    rejected(invalid);
+    assert!(!output.exists());
+}

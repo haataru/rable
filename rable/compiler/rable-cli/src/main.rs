@@ -54,6 +54,12 @@ impl ObjectAbi {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BuildProfile {
+    Resource,
+    TypedSequence,
+}
+
 enum Action {
     VerifyPureByteIo {
         json: bool,
@@ -103,6 +109,7 @@ enum Action {
     },
     Build(PathBuf),
     BuildResource(PathBuf),
+    BuildTypedSequence(PathBuf),
     BuildObject {
         entry: String,
         output: PathBuf,
@@ -453,17 +460,21 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
         if input.as_os_str().is_empty() || input.to_string_lossy().starts_with('-') {
             return Err("build requires an explicit source file path".into());
         }
-        let mut resource = false;
+        let mut profile = None;
         let mut output = None;
         while let Some(arg) = args.next() {
-            if arg == "--profile" && !resource {
-                let profile = args.next().ok_or("missing name after --profile")?;
-                if profile != "resource" {
+            if arg == "--profile" && profile.is_none() {
+                let name = args.next().ok_or("missing name after --profile")?;
+                profile = Some(if name == "resource" {
+                    BuildProfile::Resource
+                } else if name == "typed-sequence" {
+                    BuildProfile::TypedSequence
+                } else {
                     return Err(
-                        "unknown build profile; supported explicit profile: resource".into(),
+                        "unknown build profile; supported explicit profiles: resource, typed-sequence"
+                            .into(),
                     );
-                }
-                resource = true;
+                });
             } else if arg == "-o" && output.is_none() {
                 let path = PathBuf::from(args.next().ok_or("missing output after -o")?);
                 if path.as_os_str().is_empty() || path.to_string_lossy().starts_with('-') {
@@ -474,17 +485,27 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                 return Err("unknown, duplicate or conflicting build arguments".into());
             }
         }
-        if resource {
-            Action::BuildResource(output.ok_or("build --profile resource requires -o OUTPUT")?)
-        } else {
-            let out = match output {
-                Some(out) => out,
-                None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
-                None => {
-                    return Err("specify -o OUTPUT for an input without the .rb extension".into());
-                }
-            };
-            Action::Build(out)
+        match profile {
+            Some(BuildProfile::Resource) => {
+                Action::BuildResource(output.ok_or("build --profile resource requires -o OUTPUT")?)
+            }
+            Some(BuildProfile::TypedSequence) => Action::BuildTypedSequence(
+                output.ok_or("build --profile typed-sequence requires -o OUTPUT")?,
+            ),
+            None => {
+                let out = match output {
+                    Some(out) => out,
+                    None if input.extension().is_some_and(|s| s == "rb") => {
+                        input.with_extension("")
+                    }
+                    None => {
+                        return Err(
+                            "specify -o OUTPUT for an input without the .rb extension".into()
+                        );
+                    }
+                };
+                Action::Build(out)
+            }
         }
     } else if cmd == "build-linear" {
         let out = match args.next() {
@@ -796,6 +817,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
         Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::BuildResource(output) => resource_cli::build(path, &output),
+        Action::BuildTypedSequence(output) => sequence_module_cli::build(path, &output),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),

@@ -1,6 +1,7 @@
 //! Opt-in finite proof for closed sequence modules. This
 //! validates reachable calls from main, not arbitrary helper inputs.
-//! No backend consumes the module proof token.
+//! Verification remains proof-only; the explicit typed-sequence build
+//! separately checks a strict native subset of the same proof token.
 use super::{project, report_json};
 use rable_logic::{
     OwnedSequenceProofError, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleProofError,
@@ -110,7 +111,7 @@ enum Failure {
 
 type Verification = Result<VerifiedSequenceModule, Failure>;
 
-const DESCRIPTION: &str = "Every modeled ordinary path from closed main meets the actual reachable helper and main return relations, with initialized typed ownership and cleanup. Uncalled declarations have static checks only. Helper contracts are not proved for arbitrary inputs. Executable admission is not implemented.";
+const DESCRIPTION: &str = "Every modeled ordinary path from closed main meets the actual reachable helper and main return relations, with initialized typed ownership and cleanup. Uncalled declarations have static checks only. Helper contracts are not proved for arbitrary inputs. This verification command does not admit or emit an executable.";
 
 const COPY_PROFILE: &str = "closed-copy-call-sequence-proof-only";
 const OWNER_PROFILE: &str = "closed-owner-transfer-sequence-proof-only";
@@ -719,6 +720,44 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
             failure.describe()
         )),
     }
+}
+
+/// Explicit build route only. Use the same parsed, lowered and proved module
+/// as verification; no reload, proof bypass or fallback to another profile.
+/// Backend eligibility and executable publication are separate checks.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let proof = checked(path).map_err(|why| match why {
+        Failure::Source(error) => error.human(path),
+        Failure::Proof(failure) => format!(
+            "{}: {}: {}",
+            path.display(),
+            failure.status(),
+            failure.describe()
+        ),
+    })?;
+    let report = rable_codegen::build_typed_sequence_elf(&proof, output)?;
+    println!(
+        "built {}: typed-sequence profile; {} modeled allocation histories (maximum {} positive growth responses); controlled ordinary native exit {}",
+        output.display(),
+        report.modeled_histories,
+        report.max_growth_responses,
+        report.native_status,
+    );
+    println!(
+        "Bounded standalone typed sequence validation only; the native run observes exit status and descriptors, not a physical heap trace."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build --profile typed-sequence requires Linux x86-64".into())
 }
 
 #[cfg(test)]
