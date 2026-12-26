@@ -63,6 +63,11 @@ pub use pure_stream_transition::{
 };
 mod calls;
 mod engine;
+mod native_sequence_layout;
+pub use native_sequence_layout::{
+    NativeSequenceLayout, NativeSequenceLayoutError, NativeSequenceLeaf, PreparedNativeSequence,
+    prepare_native_sequence_layout,
+};
 pub mod owned;
 mod owned_sequence;
 pub use owned_sequence::{
