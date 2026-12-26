@@ -118,6 +118,7 @@ pub struct ElfStreamObservation {
 
 pub(super) struct StreamEnvironment<'a> {
     policy: StreamPolicy<'a>,
+    pub(super) allow_mapping: bool,
     pub(super) reads: Vec<Stdin>,
 }
 impl<'a> StreamEnvironment<'a> {
@@ -127,8 +128,18 @@ impl<'a> StreamEnvironment<'a> {
         }
         Ok(Self {
             policy,
+            allow_mapping: true,
             reads: Vec::new(),
         })
+    }
+    pub(super) fn new_line(reads: &'a [Stdin]) -> Result<Self, String> {
+        let mut env = Self::new(StreamPolicy {
+            reads,
+            max_reads: 17,
+            allow_mmap_at_most: 0,
+        })?;
+        env.allow_mapping = false;
+        Ok(env)
     }
     pub(super) fn read(&mut self) -> Result<(u64, Option<u8>), String> {
         let n = self.reads.len();

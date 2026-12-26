@@ -16,9 +16,13 @@ pub use bulk_stdio::{
     MAX_BULK_BYTES,
 };
 mod byte_stdio;
+mod line_stdio;
 pub use byte_stdio::{
     ElfStdioObservation, ElfStreamObservation, MAX_STREAM_READS, Stdin, StdioPolicy, Stdout,
     StreamPolicy, WriteObservation,
+};
+pub use line_stdio::{
+    ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
 };
 
 /// Result of reaching the modeled Linux exit syscall.
@@ -1025,10 +1029,11 @@ impl Cpu<'_> {
                             self.stdio.as_mut().unwrap().write(byte)?
                         }
                     }
-                    9 if !self
-                        .stdio
-                        .as_ref()
-                        .is_some_and(|env| env.policy.allow_mmap_at_most.is_none()) =>
+                    9 if !self.stream.as_ref().is_some_and(|env| !env.allow_mapping)
+                        && !self
+                            .stdio
+                            .as_ref()
+                            .is_some_and(|env| env.policy.allow_mmap_at_most.is_none()) =>
                     {
                         let args = [
                             self.reg(R::RDI)?,
@@ -1040,10 +1045,11 @@ impl Cpu<'_> {
                         ];
                         self.memory.as_mut().unwrap().map(args)?
                     }
-                    11 if !self
-                        .stdio
-                        .as_ref()
-                        .is_some_and(|env| env.policy.allow_mmap_at_most.is_none()) =>
+                    11 if !self.stream.as_ref().is_some_and(|env| !env.allow_mapping)
+                        && !self
+                            .stdio
+                            .as_ref()
+                            .is_some_and(|env| env.policy.allow_mmap_at_most.is_none()) =>
                     {
                         let (addr, len) = (self.reg(R::RDI)?, self.reg(R::RSI)?);
                         self.memory.as_mut().unwrap().unmap(addr, len)?
@@ -1285,7 +1291,7 @@ pub fn model_linux_pure_byte_stdio_elf(
         None,
         None,
         None,
-        Some(&mut watch),
+        Some(CallWatch::Byte(&mut watch)),
     )?;
     let environment = environment.ok_or("missing pure byte stdio observation")?;
     if watch.calls != u8::from(matches!(stdin, Stdin::Byte(_))) {
@@ -1415,6 +1421,27 @@ fn model<'a>(
     model_observed(bytes, fuel, memory, stdio, stream, bulk, file, None)
 }
 
+enum CallWatch<'w> {
+    Byte(&'w mut ByteCallWatch),
+    Line(&'w mut line_stdio::LineCallWatch),
+}
+
+impl CallWatch<'_> {
+    fn entry(&self) -> u64 {
+        match self {
+            Self::Byte(watch) => watch.entry,
+            Self::Line(watch) => watch.entry,
+        }
+    }
+
+    fn entered(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
+        match self {
+            Self::Byte(watch) => watch.entered(cpu, instruction),
+            Self::Line(watch) => watch.entered(cpu, instruction),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn model_observed<'a>(
     bytes: &'a [u8],
@@ -1424,13 +1451,13 @@ fn model_observed<'a>(
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
     bulk: Option<bulk_stdio::Environment<'a>>,
     file: Option<file_io::Environment<'a>>,
-    mut watch: Option<&mut ByteCallWatch>,
+    mut watch: Option<CallWatch<'_>>,
 ) -> Result<ModelRun<'a>, String> {
     let image = Image::new(bytes, memory.as_mut())?;
     if let Some(watch) = &watch {
-        image.instr(watch.entry)?;
-        if image.entry == watch.entry {
-            return err("pure byte helper cannot be the process entry");
+        image.instr(watch.entry())?;
+        if image.entry == watch.entry() {
+            return err("observed scalar helper cannot be the process entry");
         }
     }
     let mut cpu = Cpu {
@@ -1457,7 +1484,7 @@ fn model_observed<'a>(
             .step(&i)
             .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?;
         if exit.is_none()
-            && let Some(watch) = watch.as_deref_mut()
+            && let Some(watch) = watch.as_mut()
         {
             watch.entered(&cpu, &i)?;
         }

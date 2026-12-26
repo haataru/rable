@@ -228,3 +228,26 @@ to the observed input byte, and requires zero calls on EOF/error. This
 does not extend instruction semantics, host I/O, allocation, or the
 stack/instruction budgets. It neither executes a binary on the host nor
 trusts an externally supplied entry address.
+
+## Experimental bounded line call observation
+
+`model_linux_pure_line_stdio_elf(bytes, fuel, reads)` is a read-only
+concrete observation of the compiler's fixed one-line scalar continuation
+fixture. It uses the existing stream instruction and one-byte read model,
+with at most 17 completed replies, no mapping and no stdout. The caller
+does not supply a helper address, symbol name or machine-state callback.
+The model resolves the linked `rable_entry_scalar` symbol itself and
+observes its two actual calls after a terminal response, inspection first
+and continuation second. Both must return to the modeled caller, and the
+full scalar ABI words are recorded (including the status and value of
+each return). Additional reads, incomplete response schedules and failed
+inspection do not produce successful observations. All existing model
+entrypoints retain their previous policies.
+
+This observation does not infer a proof from the ELF or grant executable
+admission. The caller must independently compare the exact read sequence,
+raw packed words, terminal kind, physical prefix length and returned
+result with the source-level bounded-line reference. The parser's overflow
+sentinel is not a raw transport length. No host stdin or other host I/O is
+performed, and no correctness or liveness claim is made for arbitrary
+machine code or OS behavior.
