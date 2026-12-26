@@ -11,9 +11,16 @@ pub use file_io::{
     FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
 };
 mod byte_memory;
+mod closed_resource_fixture;
 pub use bulk_stdio::{
     BulkReadObservation, BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
     MAX_BULK_BYTES,
+};
+pub use closed_resource_fixture::{
+    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
+    ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
+    ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,
+    ResourceFixtureValue, model_closed_resource_fixture_elf,
 };
 mod byte_stdio;
 mod closed_stream_fixture;
@@ -221,6 +228,8 @@ struct Cpu<'a> {
     // Only the fixed aggregate fixture observer arms this bounded write bitmap.
     fixture_result: Option<closed_stream_fixture::ResultSlot>,
     repeated_state_slot: Option<closed_stream_fixture::ResultSlot>,
+    // Empty except during the fixed private resource fixture observation.
+    resource_frames: Vec<closed_resource_fixture::RoleWrites>,
     memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
@@ -396,6 +405,9 @@ impl Cpu<'_> {
         }
         if let Some(slot) = &mut self.repeated_state_slot {
             slot.note_write(a, w);
+        }
+        for frame in &mut self.resource_frames {
+            frame.note_write(a, w);
         }
         Ok(())
     }
@@ -1460,6 +1472,7 @@ enum CallWatch<'w> {
     Report(&'w mut line_report_stdio::ReportCallWatch),
     ClosedStreamFixture(&'w mut closed_stream_fixture::FixtureWatch),
     RepeatedStreamFixture(&'w mut repeated_stream_fixture::RepeatedWatch),
+    ClosedResource(&'w mut closed_resource_fixture::Watch),
 }
 
 impl CallWatch<'_> {
@@ -1470,6 +1483,7 @@ impl CallWatch<'_> {
             Self::Report(watch) => watch.entry,
             Self::ClosedStreamFixture(watch) => watch.init_entry,
             Self::RepeatedStreamFixture(watch) => watch.init_entry,
+            Self::ClosedResource(watch) => watch.main_entry(),
         }
     }
 
@@ -1478,6 +1492,7 @@ impl CallWatch<'_> {
             Self::Report(watch) => watch.before(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
+            Self::ClosedResource(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1489,6 +1504,7 @@ impl CallWatch<'_> {
             Self::Report(watch) => watch.entered(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.entered(cpu, instruction),
+            Self::ClosedResource(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1530,12 +1546,16 @@ fn model_observed<'a>(
                 return err("observed fixture step cannot be the process entry");
             }
         }
+        if let CallWatch::ClosedResource(resource) = watch {
+            resource.validate_entries(&image)?;
+        }
     }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
         fixture_result: None,
         repeated_state_slot: None,
+        resource_frames: Vec::new(),
         memory,
         stdio,
         stream,

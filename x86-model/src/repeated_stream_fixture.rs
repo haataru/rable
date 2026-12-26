@@ -1099,6 +1099,7 @@ mod tests {
             stack: BTreeMap::new(),
             fixture_result: None,
             repeated_state_slot: None,
+            resource_frames: Vec::new(),
             memory: Some(byte_memory::Memory::new(0).unwrap()),
             stdio: None,
             stream: Some(byte_stdio::StreamEnvironment::new_repeated_report(

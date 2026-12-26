@@ -878,6 +878,7 @@ mod tests {
             stack: BTreeMap::new(),
             fixture_result: None,
             repeated_state_slot: None,
+            resource_frames: Vec::new(),
             memory: None,
             stdio: None,
             stream: None,

@@ -62,7 +62,9 @@ levels of implementation.
   report alone is not evidence that a particular example was executed.
 - The [owner-transfer teaching modules](../tests/spec/owned-sequence-owner-transfer/)
   and [bounded record builder](resource-record-builder-acceptance.md) have
-  abstract contract/reference evidence, not native application evidence. The
+  abstract contract/reference evidence. The record builder additionally has
+  a fixed private compiled/model fixture and controlled Linux regression;
+  it is not a publicly admitted native application. The
   [record-builder proof test](../compiler/rable-logic/tests/resource_record_builder_proof.rs)
   is active despite the historical design fixture name.
   The [file validator](../tests/spec/file-validator/) is a staged application

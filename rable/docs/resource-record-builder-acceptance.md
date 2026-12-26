@@ -245,3 +245,35 @@ features or adding file/host behavior.
 
 
 The repository fixture now passes the separate proof-only command `rable verify-resource tests/spec/resource-record-builder/future-main.rb.txt --json`. The command reports proof verification, not executable admission: `proof_verified: true`, `execution_supported: false`, `admitted: false`. All eight abstract schedules match the independent logical reference. Ordinary `build` still refuses this profile.
+
+## Private compiled and controlled test fixture
+
+The exact closed journal (not a general resource program) also has a
+[private compiler fixture](../compiler/rable-codegen/src/closed_resource_fixture.rs).
+It consumes the sealed preparation of the same proved source graph and
+derives its calls, explicit moves, loans, retirement, and byte-storage
+operations from that graph. A separate bounded x86 model checks the
+actual call/return frame cells, opaque handle identities, live-owner
+coverage and observed transfers, allocation outcomes, initialized
+prefix bytes, and explicit cleanup against every event of the independent
+source reference. All eight finite allocation schedules are exercised;
+missing required responses, a supply beyond the schedule bound, another
+proved graph, and a false contract are negative cases.
+
+The [private physical regression](../compiler/rable-codegen/src/closed_resource_fixture_native.rs)
+requires those literal/source/model comparisons on the same retained ELF
+before it may start a controlled child. One Linux x86-64 run of revision
+`53ab3ca` observed ordinary result 42 and allocation-denial results 20,
+21 and 22; the first-positive denial (20) occurred with a child address-space
+limit of 196608 bytes (192 KiB). These are actual process observations
+with exact unchanged artifact, empty stdout/stderr and untouched input.
+The address-space sweep is bounded and does not inject synthetic
+allocation replies into a real process. The full identity, memory,
+and frame event trace is model evidence, not an observed host syscall
+or ownership trace.
+
+This remains a fixed, private test-only route. It does not expose a
+resource executable build command, admit other resource graphs, or prove
+general compiler/runtime correspondence. The proof-only CLI continues to
+report no executable admission; the ordinary build profile and public
+resource limits have not changed.
