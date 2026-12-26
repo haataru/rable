@@ -26,7 +26,7 @@ pub struct FiniteByteRelationReport {
     pub findings: Vec<Finding>,
 }
 
-fn signature(function: &Function, arity: usize, ret: Ty) -> bool {
+pub(super) fn signature(function: &Function, arity: usize, ret: Ty) -> bool {
     function.verified
         && function.total
         && function.ret == ret

@@ -18,6 +18,8 @@ pub use byte_buffer::{
     VerifiedByteBuffer, VerifiedFileBuffer, verify_byte_buffer, verify_byte_buffer_file,
     verify_byte_buffer_multi,
 };
+mod finite_byte_image;
+pub use finite_byte_image::{FiniteByteImageError, check_finite_byte_image};
 mod finite_byte_relation;
 pub use finite_byte_relation::{
     FiniteByteRelationError, FiniteByteRelationReport, check_finite_byte_relation,

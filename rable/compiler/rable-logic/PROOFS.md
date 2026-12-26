@@ -771,3 +771,18 @@ whole unreachable block with a fail-closed trap, while requiring exact proof
 identities for any check in a visited block. This set is regenerated from the
 same verification traversal on independent portable replay; no serialized
 reachability claim is trusted. The token binds to the exact input MIR.
+
+### Diagnostic image of a total byte function
+
+`check_finite_byte_image(&verified, name)` returns ordinary bytes indexed by every
+`u8` input, or an error. It takes neither a table nor an observation predicate.
+The interpreter proposes one output for each of the 256 inputs to the exact
+verified function graph. A fresh ordinary caller on a clone of that graph must
+then prove, for an unrestricted input, that the pair of input and actual call
+result belongs to exactly those 256 pairs. The private candidate table cannot
+stand in for a missing contract: incomplete evaluation, a refuted obligation
+or an unknown proof produces no image. Evaluation is bounded by 100,000 fuel
+units per input; existing solver and verifier limits remain unchanged.
+
+This is a diagnostic about pure ordinary MIR, not a certificate consumable by
+the backend, proof of an effect, or permission to compile a dynamic I/O call.
