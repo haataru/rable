@@ -410,7 +410,15 @@ and fewer than one full revolution elapsed between samples. Equal readings
 give zero; two samples alone cannot reveal an entire missed revolution.
 
 The inclusive maximum can be `u64::MAX`: no intermediate needs a wider
-integer. The [example](counter_example.rb) measures two consecutive intervals
+integer. For a register spanning its entire unsigned word, import
+[`word_counter::elapsed::<T>(previous, current)`](word_counter.rb) instead.
+Both readings must have the same width (`u8`, `u16`, `u32` or `u64`), so
+a caller cannot accidentally pair a 16-bit reading with an 8-bit period.
+It returns the least nonnegative forward distance as a `u64`; the same
+sampling limitation applies. For a device with a programmable reload value,
+keep using `ticks_since` with that device's limit, not the register width.
+
+The [example](counter_example.rb) measures two consecutive full-width intervals
 on opposite sides of a wrap. Run `bash tests/integration/check-counter.sh`
 from `rable/` to compare with the x86 model and a full-width native oracle.
 

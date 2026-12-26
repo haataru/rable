@@ -40,5 +40,30 @@ def main(library):
     print(f"PASS {cases} full-width native counter results")
 
 
+def check_word(width, library):
+    entry = ctypes.CDLL(library).rable_entry_scalar
+    entry.argtypes = [ctypes.c_uint64] * 2
+    entry.restype = ScalarResult
+    modulus = 1 << width
+    rng = random.Random(5800 + width)
+    if width == 8:
+        pairs = ((a, b) for a in range(modulus) for b in range(modulus))
+    else:
+        edges = [0, 1, modulus // 2 - 1, modulus // 2, modulus - 2, modulus - 1]
+        pairs = [(a, b) for a in edges for b in edges]
+        pairs.extend((rng.randrange(modulus), rng.randrange(modulus)) for _ in range(512))
+    count = 0
+    for a, b in pairs:
+        actual = entry(a, b)
+        expected = (b - a) % modulus
+        if (actual.status, actual.value) != (0, expected):
+            raise AssertionError((width, a, b, expected, actual.status, actual.value))
+        count += 1
+    print(f"PASS {count} u{width} register deltas via native ABI")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) == 2:
+        main(sys.argv[1])
+    else:
+        check_word(int(sys.argv[1]), sys.argv[2])

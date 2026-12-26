@@ -1,5 +1,6 @@
 mod counter;
-use crate::counter::ticks_since;
+mod word_counter;
+use crate::word_counter::elapsed;
 
 // Three observations of the same full-width hardware tick counter.
 #[verified]
@@ -7,9 +8,8 @@ use crate::counter::ticks_since;
 fn main() -> u64
     ensures { result == 15 }
 {
-    let last: u64 = 18446744073709551615;
-    let first = ticks_since(18446744073709551610, 4, last);
-    let second = ticks_since(4, 9, last);
+    let first = elapsed::<u64>(18446744073709551610, 4);
+    let second = elapsed::<u64>(4, 9);
     assert(first == 10 && second == 5);
     return first + second;
 }

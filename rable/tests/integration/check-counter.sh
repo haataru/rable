@@ -21,6 +21,13 @@ cp library/counter.rb library/tests/counter_probe.rb "$tmp/"
 cc -shared -Wl,-z,noexecstack "$tmp/probe.o" -o "$tmp/probe.so"
 python3 library/tests/counter_cases.py "$tmp/probe.so"
 
+cp library/word_counter.rb library/tests/word_counter_probe.rb "$tmp/"
+for bits in 8 16 32 64; do
+    "$driver" build-scalar-object "$tmp/word_counter_probe.rb" --entry "delta$bits" -o "$tmp/word$bits.o"
+    cc -shared -Wl,-z,noexecstack "$tmp/word$bits.o" -o "$tmp/word$bits.so"
+    python3 library/tests/counter_cases.py "$bits" "$tmp/word$bits.so"
+done
+
 for bad in missed_wrap starting_out_of_range ending_out_of_range; do
     case "$bad" in
         missed_wrap) args='255, 0, 255'; claim='result == 0';;
@@ -49,4 +56,36 @@ PY
     fi
     [[ ! -e "$tmp/unadmitted" ]]
     echo "PASS: $bad refuted; no ELF emitted"
+done
+
+# A register's period is its own word width. A wrong wider period is a
+# contract refutation; a signed register is a distinct membership error.
+for width in u8 i8; do
+    cat > "$tmp/word_negative.rb" <<EOF
+mod counter;
+mod word_counter;
+use crate::word_counter::elapsed;
+#[verified]
+#[total]
+fn main() -> u64 ensures { result == 65411 } { return elapsed::<$width>(126,1); }
+EOF
+    if "$driver" verify "$tmp/word_negative.rb" --json > "$tmp/word_failure"; then
+        echo "accepted invalid $width word counter" >&2; exit 1
+    fi
+    python3 - "$width" "$tmp/word_failure" <<'PY'
+import json, sys
+with open(sys.argv[2]) as f:
+    r = json.load(f)
+assert not r["admitted"], r
+if sys.argv[1] == "u8":
+    assert r["status"] == "refuted" and not r["diagnostics"], r
+    assert any(f["function"] == "main" and f["status"] == "refuted" for f in r["findings"]), r
+else:
+    assert r["status"] == "error" and any(d["stage"] == "MIR" and "does not implement required trait bound" in d["message"] for d in r["diagnostics"]), r
+PY
+    if "$driver" build "$tmp/word_negative.rb" -o "$tmp/rejected" > "$tmp/error" 2>&1; then
+        echo "built invalid $width word counter" >&2; exit 1
+    fi
+    [[ ! -e "$tmp/rejected" ]]
+    echo "PASS: invalid $width register case rejected; no ELF emitted"
 done
