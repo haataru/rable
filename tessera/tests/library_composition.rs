@@ -101,11 +101,7 @@ fn no_invalid_or_unchecked_library_even_when_unused() {
         (theorem wrong (eq nat zero (succ zero)) (refl nat zero)))";
     invalid(client, &[invalid_lib], "declaration wrong (kernel check)");
     let dependent_lib = "(module second (use lib n n) (def x nat n))";
-    invalid(
-        client,
-        &[SIMPLE, dependent_lib],
-        "unknown library module lib",
-    );
+    invalid(client, &[dependent_lib], "unknown library module lib");
     invalid(
         "(module client (use lib n n)
            (theorem wrong (eq nat n zero) (refl nat zero)))",
@@ -189,4 +185,100 @@ fn same_export_names_from_distinct_modules_are_selected_deterministically() {
         &[SIMPLE, second],
         "unknown name",
     );
+}
+
+#[test]
+fn explicit_transitive_composition_is_order_independent_and_closed() {
+    let source = include_str!("../examples/classification_transitive_client.rmodule");
+    let a = check_module_with_libraries(source, &[CLIENT, GENERIC], limits()).unwrap();
+    let b = check_module_with_libraries(source, &[GENERIC, CLIENT], limits()).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.name, "classificationReport");
+    let proof = &a.declarations[0];
+    check_closed(&proof.value, &proof.ty, limits()).unwrap();
+    invalid(source, &[CLIENT], "unknown library module genericEquality");
+    // The imported name is not itself exported from the middle library.
+    let alias = "(module aliasClient (use classificationClient retain retain)
+        (def x nat zero))";
+    invalid(alias, &[CLIENT, GENERIC], "unknown declaration retain");
+    let invisible = "(module invisible (use classificationClient keepCertificate cert)
+        (def bad nat retainClassification))";
+    invalid(invisible, &[CLIENT, GENERIC], "unknown name");
+}
+
+#[test]
+fn diamond_dependencies_and_cycle_diagnostics() {
+    let left = "(module left (use lib n base) (def n nat base))";
+    let right = "(module right (use lib n base) (def n nat base))";
+    let client = "(module client (use left n l) (use right n r)
+        (theorem agreement (eq nat l r) (refl nat (succ zero))))";
+    let a = check_module_with_libraries(client, &[right, left, SIMPLE], limits()).unwrap();
+    let b = check_module_with_libraries(client, &[SIMPLE, left, right], limits()).unwrap();
+    assert_eq!(a, b);
+
+    let self_cycle = "(module self (use self n x) (def n nat x))";
+    invalid(
+        "(module client (def x nat zero))",
+        &[self_cycle],
+        "cyclic library dependencies",
+    );
+    let first = "(module first (use second n x) (def n nat x))";
+    let second = "(module second (use first n x) (def n nat x))";
+    let a = check_module_with_libraries(client, &[first, second, left, right, SIMPLE], limits());
+    let b = check_module_with_libraries(client, &[SIMPLE, left, right, second, first], limits());
+    assert_eq!(a, b);
+    assert!(matches!(a, Err(KernelError::Invalid(msg)) if msg.contains("first, second")));
+    let depends_on_client = "(module lib (use client x n) (def n nat zero))";
+    invalid(
+        "(module client (def x nat zero))",
+        &[depends_on_client],
+        "unknown library module client",
+    );
+}
+
+#[test]
+fn topological_check_rejects_bad_unused_modules_and_does_not_leak_names() {
+    let bad_child = "(module child (use lib n n)
+        (theorem wrong (eq nat n zero) (refl nat zero)))";
+    invalid(
+        "(module client (def x nat zero))",
+        &[bad_child, SIMPLE],
+        "declaration wrong (kernel check)",
+    );
+    let unrelated = "(module unrelated (def n nat n))";
+    invalid(
+        "(module client (def x nat zero))",
+        &[unrelated, SIMPLE],
+        "unknown name",
+    );
+    let later_bad = "(module zed (theorem late nat nat))";
+    let earlier_bad = "(module alpha (theorem early nat nat))";
+    for libs in [[later_bad, earlier_bad], [earlier_bad, later_bad]] {
+        invalid(
+            "(module client (def x nat zero))",
+            &libs,
+            "declaration early (kernel check)",
+        );
+    }
+}
+
+#[test]
+fn a_chain_propagates_resource_exhaustion_not_a_partial_admission() {
+    // All individually fit the parser allowance. The chain grows a closed
+    // value until expansion accounting in a later module is exhausted.
+    let base = "(module base (def n nat (succ zero)))";
+    let middle = "(module middle (use base n n)
+        (def x nat (succ (succ (succ n)))))";
+    let top = "(module top (use middle x n) (def x nat (succ (succ (succ n)))))";
+    let client = "(module client (use top x n) (def x nat (succ n)))";
+    let libraries = [top, base, middle];
+    assert!(check_module_with_libraries(client, &libraries, limits()).is_ok());
+    let tight = Limits {
+        max_nodes: 100,
+        ..limits()
+    };
+    assert!(matches!(
+        check_module_with_libraries(client, &libraries, tight),
+        Err(KernelError::ResourceLimit(msg)) if msg.contains("declaration x")
+    ));
 }

@@ -194,15 +194,33 @@ let checked = check_module_with_libraries(
 assert_eq!(checked.declarations.len(), 1);
 ```
 
-The host decides which sources to supply. Each library is rechecked in
-isolation, even if it is unused; no precomputed check result is accepted.
-Libraries do not see one another. Only selected aliases are visible in
-the client and all of them must precede its definitions and theorems.
-Aliases must be unique among client declarations, and module names must
+The host decides which sources to supply. Each library is rechecked, even
+if it is unused; no precomputed check result is accepted. A library may
+select declarations from another supplied library with the same explicit
+`use` form. Tessera checks the resulting acyclic dependency graph in
+topological order, breaking ties by module name; the order of the library
+arguments does not matter. Cycles, missing libraries and unknown exports
+are errors. The client cannot itself serve as a library.
+
+Only selected aliases are visible in each module and all of them must
+precede its definitions and theorems.
+Aliases must be unique among each module's declarations, and module names must
 be unique across the client and the supplied libraries.
 An alias expands to the selected transparent, closed value; it is not an
 opaque type-only interface or a new trusted assumption. Dependencies may
-be present in the expanded term, but their names are not exported.
+be present in the expanded term, but their names are not exported. A
+library must add and check its own declaration to share such a value
+with another library.
+
+For example, the [report client](examples/classification_transitive_client.rmodule)
+uses the certificate exported by `classificationClient`, which itself
+uses a theorem from `genericEquality`:
+
+```sh
+cargo run --locked -- check examples/classification_transitive_client.rmodule \
+  --library examples/classification_client.rmodule \
+  --library examples/generic_equality.rmodule
+```
 
 There is no search path, implicit import or network access. The ordinary
 `tessera check` command without `--library` still checks a single
@@ -212,7 +230,9 @@ describe the client only; any missing, false or exhausted library fails
 the entire check. Standalone explicit theorems (`.rproof`) cannot import
 libraries.
 
-Work and expansion limits are shared across all modules, with up to 16
+Parsing, graph validation and checking work share the overall fuel limit.
+Parser nodes and expanded term nodes retain their separate aggregate
+allowances, including copies of imported terms. There can be up to 16
 libraries and a combined 8 MiB source cap applied while reading. The CLI
 sets a combined limit of 1,000,000 checking steps when libraries are supplied
 and retains the original limits otherwise. Exhausting any limit is

@@ -463,3 +463,36 @@ fn cli_enforces_the_source_limit_across_files_at_read_time() {
     assert!(text.contains("source byte budget exceeded"), "{text}");
     assert!(text.contains("tessera-combined-lib"), "{text}");
 }
+
+#[test]
+fn cli_supplies_transitive_dependencies_explicitly() {
+    let report = "classification_transitive_client.rmodule";
+    let args = [
+        "--json",
+        report,
+        "--library",
+        "classification_client.rmodule",
+        "--library",
+        "generic_equality.rmodule",
+    ];
+    let result = json_check(&args);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(result.stderr.is_empty());
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("\"status\":\"proved\",\"name\":\"classificationReport\",\"declarations\":1")
+    );
+    let incomplete = json_check(&args[..4]);
+    assert_eq!(incomplete.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&incomplete.stdout);
+    assert!(text.contains("\"status\":\"invalid\""), "{text}");
+    assert!(
+        text.contains("unknown library module genericEquality"),
+        "{text}"
+    );
+}

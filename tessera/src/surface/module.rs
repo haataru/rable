@@ -73,6 +73,139 @@ fn header(node: &Node) -> KResult<Declaration<'_>> {
     })
 }
 
+struct Import<'a> {
+    library: &'a str,
+    exported: &'a str,
+    alias: &'a str,
+}
+
+fn import_header(node: &Node) -> KResult<Option<Import<'_>>> {
+    if let NodeKind::List(parts) = &node.kind
+        && matches!(parts.first().map(|n| &n.kind), Some(NodeKind::Atom(k)) if k == "use")
+    {
+        let [_, library, exported, alias] = parts.as_slice() else {
+            return Err(error(
+                node,
+                "use requires module, declaration and local alias",
+            ));
+        };
+        return Ok(Some(Import {
+            library: named(library)?,
+            exported: named(exported)?,
+            alias: named(alias)?,
+        }));
+    }
+    Ok(None)
+}
+
+fn module_header(root: &Node) -> KResult<(&str, &[Node])> {
+    let NodeKind::List(items) = &root.kind else {
+        return Err(error(root, "expected a module list"));
+    };
+    let [kind, name, rest @ ..] = items.as_slice() else {
+        return Err(error(root, "expected module name and declarations"));
+    };
+    if !matches!(&kind.kind, NodeKind::Atom(k) if k == "module") {
+        return Err(error(kind, "expected module"));
+    }
+    let name = named(name)?;
+    if rest.is_empty() {
+        return Err(error(root, "module must contain at least one declaration"));
+    }
+    if rest.len() > MAX_DECLARATIONS {
+        return Err(resource("module declaration limit (256)"));
+    }
+    Ok((name, rest))
+}
+
+fn parse_source(source: &str, limits: Limits) -> KResult<Node> {
+    let _ = Budget::new(limits)?;
+    parse_module_tree(
+        source,
+        Limits {
+            steps: limits.steps / 4,
+            ..limits
+        },
+    )
+}
+
+/// Owns the sole parsed source tree for one module. Graph names are metadata
+/// only; no terms are cloned or admitted during dependency discovery.
+struct ModulePlan {
+    name: String,
+    root: Node,
+    dependencies: BTreeSet<String>,
+    graph_steps: usize,
+}
+
+fn plan_module(source: &str, module_count: usize, limits: Limits) -> KResult<ModulePlan> {
+    let root = parse_source(source, limits)?;
+    let (name, rest) = module_header(&root)?;
+    let name = name.to_owned();
+    let mut dependencies = BTreeSet::new();
+    for node in rest {
+        if let Some(import) = import_header(node)? {
+            dependencies.insert(import.library.to_owned());
+        }
+    }
+    // Reserve conservatively for collecting headers and graph validation,
+    // plus at most module_count scheduling scans of this module's outgoing
+    // dependency set. This is separate from header/elaboration allowances.
+    let graph_steps = 8 * rest.len() + (module_count + 1) * (dependencies.len() + 2);
+    limits
+        .steps
+        .checked_sub(limits.steps / 4)
+        .and_then(|n| n.checked_sub(16 * rest.len()))
+        .and_then(|n| n.checked_sub(graph_steps))
+        .ok_or_else(|| resource("module dependency graph work budget"))?;
+    Ok(ModulePlan {
+        name,
+        root,
+        dependencies,
+        graph_steps,
+    })
+}
+
+fn check_dependencies(plan: &ModulePlan, libraries: &BTreeMap<String, ModulePlan>) -> KResult<()> {
+    for dependency in &plan.dependencies {
+        if !libraries.contains_key(dependency) {
+            return Err(KernelError::Invalid(format!(
+                "module {}: unknown library module {dependency}",
+                plan.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn topological_order(libraries: &BTreeMap<String, ModulePlan>) -> KResult<Vec<String>> {
+    let mut pending: BTreeSet<_> = libraries.keys().cloned().collect();
+    let mut order = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        // Since the set is sorted, ties are broken by module name, not
+        // supply order. All dependency names have been resolved already.
+        let ready = pending
+            .iter()
+            .find(|name| {
+                libraries[*name]
+                    .dependencies
+                    .iter()
+                    .all(|d| !pending.contains(d))
+            })
+            .cloned();
+        let Some(ready) = ready else {
+            let names: Vec<_> = pending.iter().map(String::as_str).collect();
+            return Err(KernelError::Invalid(format!(
+                "cyclic library dependencies (remaining: {})",
+                names.join(", ")
+            )));
+        };
+        pending.remove(&ready);
+        order.push(ready);
+    }
+    Ok(order)
+}
+
 // Recursively charge every retained elaborated node to the module's aggregate
 // expansion allowance. The value is counted again when copied to Globals.
 // The separate traversal consumes part of the same declaration work budget.
@@ -189,14 +322,16 @@ fn count(term: &Term, depth: usize, work: &mut Budget, cap: usize) -> KResult<us
 /// the kernel check. Unused quotas are not borrowed by other declarations.
 /// This bounds total work without unbounded elaborator/kernel retries.
 pub fn check_module(source: &str, limits: Limits) -> KResult<CheckedModule> {
-    check_with_libraries(source, &BTreeMap::new(), limits)
+    let root = parse_source(source, limits)?;
+    check_parsed(&root, &BTreeMap::new(), limits, 0)
 }
 
 /// Check a client with explicitly supplied, independently checked library
 /// sources. A client may select a closed declaration with
 /// `(use module-name declaration-name local-alias)` before its declarations.
 ///
-/// Libraries are checked in isolation, including unused declarations. No
+/// Every library, including unused declarations, is checked in deterministic
+/// dependency order, with only explicitly selected aliases in scope. No
 /// caller-supplied checked term or filesystem path can enter the environment.
 /// Work and retained nodes are divided among all sources, including the
 /// client. Import copies additionally count against the client's budget.
@@ -216,68 +351,66 @@ pub fn check_module_with_libraries(
     if bytes > MAX_SOURCE_BYTES {
         return Err(resource("combined source byte limit"));
     }
+    if libraries.is_empty() {
+        return check_module(source, limits);
+    }
     let share = libraries.len() + 1;
     let per_module = Limits {
         steps: limits.steps / share,
         max_nodes: limits.max_nodes / share,
         ..limits
     };
-    let mut checked = BTreeMap::new();
+    let mut plans = BTreeMap::new();
     for text in libraries {
-        let module = check_module(text, per_module)?;
-        if checked.contains_key(&module.name) {
+        let plan = plan_module(text, share, per_module)?;
+        if plans.contains_key(&plan.name) {
             return Err(KernelError::Invalid(format!(
                 "duplicate library module {}",
-                module.name
+                plan.name
             )));
         }
-        checked.insert(module.name.clone(), module);
+        plans.insert(plan.name.clone(), plan);
     }
-    check_with_libraries(source, &checked, per_module)
-}
-
-fn check_with_libraries(
-    source: &str,
-    libraries: &BTreeMap<String, CheckedModule>,
-    limits: Limits,
-) -> KResult<CheckedModule> {
-    // Check absolute resource caps even if the source is empty.
-    let _ = Budget::new(limits)?;
-    let parse_steps = limits.steps / 4;
-    let root = parse_module_tree(
-        source,
-        Limits {
-            steps: parse_steps,
-            ..limits
-        },
-    )?;
-    let NodeKind::List(items) = &root.kind else {
-        return Err(error(&root, "expected a module list"));
-    };
-    let [kind, name, rest @ ..] = items.as_slice() else {
-        return Err(error(&root, "expected module name and declarations"));
-    };
-    if !matches!(&kind.kind, NodeKind::Atom(k) if k=="module") {
-        return Err(error(kind, "expected module"));
-    }
-    let name = named(name)?.to_owned();
-    if libraries.contains_key(&name) {
+    let client = plan_module(source, share, per_module)?;
+    if plans.contains_key(&client.name) {
         return Err(KernelError::Invalid(format!(
-            "client duplicates library module {name}"
+            "client duplicates library module {}",
+            client.name
         )));
     }
-    if rest.is_empty() {
-        return Err(error(&root, "module must contain at least one declaration"));
+    for plan in plans.values() {
+        check_dependencies(plan, &plans)?;
     }
-    if rest.len() > MAX_DECLARATIONS {
-        return Err(resource("module declaration limit (256)"));
+    check_dependencies(&client, &plans)?;
+    let order = topological_order(&plans)?;
+    let mut checked = BTreeMap::new();
+    for name in order {
+        let plan = plans
+            .remove(&name)
+            .ok_or_else(|| KernelError::Invalid("inconsistent library dependency order".into()))?;
+        let module = check_parsed(&plan.root, &checked, per_module, plan.graph_steps)?;
+        checked.insert(name, module);
     }
+    check_parsed(&client.root, &checked, per_module, client.graph_steps)
+}
+
+fn check_parsed(
+    root: &Node,
+    libraries: &BTreeMap<String, CheckedModule>,
+    limits: Limits,
+    graph_steps: usize,
+) -> KResult<CheckedModule> {
+    let (name, rest) = module_header(root)?;
+    let name = name.to_owned();
     let mut declarations = Vec::with_capacity(rest.len());
     let mut imports = Vec::new();
     let mut seen = BTreeSet::new();
     for node in rest {
-        if let NodeKind::List(parts) = &node.kind
-            && matches!(parts.first().map(|n| &n.kind), Some(NodeKind::Atom(k)) if k == "use")
+        if let Some(Import {
+            library,
+            exported,
+            alias,
+        }) = import_header(node)?
         {
             if !declarations.is_empty() {
                 return Err(error(
@@ -285,13 +418,6 @@ fn check_with_libraries(
                     "use declarations must precede ordinary declarations",
                 ));
             }
-            let [_, library, exported, alias] = parts.as_slice() else {
-                return Err(error(
-                    node,
-                    "use requires module, declaration and local alias",
-                ));
-            };
-            let (library, exported, alias) = (named(library)?, named(exported)?, named(alias)?);
             if !seen.insert(alias) {
                 return Err(error(node, &format!("duplicate declaration {alias}")));
             }
@@ -305,14 +431,15 @@ fn check_with_libraries(
         declarations.push(d);
     }
     if declarations.is_empty() {
-        return Err(error(&root, "module must contain at least one declaration"));
+        return Err(error(root, "module must contain at least one declaration"));
     }
     // Reserve fixed overhead for ordering/validating headers; all expensive
     // traversals below have explicit subbudgets.
     let available = limits
         .steps
-        .checked_sub(parse_steps)
+        .checked_sub(limits.steps / 4)
         .and_then(|n| n.checked_sub(16 * rest.len()))
+        .and_then(|n| n.checked_sub(graph_steps))
         .ok_or_else(|| resource("module work budget"))?;
     let quota = available / rest.len();
     let elab_steps = quota / 8;

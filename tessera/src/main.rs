@@ -15,7 +15,7 @@ Check an explicit theorem (.rproof) or all declarations in a named module
 
 Use --json for a single structured document check result on stdout.
 For a .rmodule only, repeat --library LIBRARY.rmodule to supply explicit
-local sources. All libraries are rechecked independently; the module
+local sources. Libraries are rechecked in dependency order; each module
 must select declarations with use. No library is discovered implicitly.
 
 Exit status:

@@ -1,0 +1,8 @@
+(module classificationReport
+  (use classificationClient keepCertificate keep)
+  (theorem reuseCertificate
+    (pi classify (pi count nat bool)
+      (pi label bool (pi x nat (pi y nat (pi e (eq nat x y)
+        (pi certificate (eq bool (app classify x) label)
+          (eq bool (app classify y) label)))))))
+    keep))
