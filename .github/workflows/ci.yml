@@ -161,6 +161,8 @@ jobs:
         run: bash tests/integration/check-temperature-report.sh target/debug/rable
       - name: Run native hosted measurement-line acceptance
         run: bash tests/integration/check-temperature-line-app.sh target/debug/rable
+      - name: Verify ordinary sustained temperature tracking across batches
+        run: bash tests/integration/check-temperature-tracker.sh target/debug/rable
       - name: Verify finite ASCII transform domain
         run: bash tests/integration/check-ascii-case.sh target/debug/rable
       - name: Verify bounded line accumulator
