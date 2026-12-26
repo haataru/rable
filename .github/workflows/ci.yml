@@ -165,6 +165,8 @@ jobs:
         run: bash tests/integration/check-temperature-tracker.sh target/debug/rable
       - name: Verify finite ASCII transform domain
         run: bash tests/integration/check-ascii-case.sh target/debug/rable
+      - name: Validate reusable native ASCII byte transform ELF
+        run: bash tests/integration/check-ascii-byte-elf.sh target/debug/rable
       - name: Verify bounded line accumulator
         run: bash tests/integration/check-line-accumulator.sh target/debug/rable
       - name: Verify generic delimiter accumulator
