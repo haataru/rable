@@ -1,6 +1,6 @@
 # Typed read-only File capability
 
-Status: the closed, acyclic, one-file/one-byte-read profile is implemented in source lowering, proof, independent reference and native code generation. Decoded validation compares isolated abstract policies without opening host files. See [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md). This is not a general filesystem library, raw fd API, or sandbox. The bounded cyclic validator below has a checked typed graph and symbolic proof, but is not yet executable.
+Status: the closed, acyclic, one-file/one-byte-read profile is implemented in source lowering, proof, independent reference and native code generation. Decoded validation compares isolated abstract policies without opening host files. See [native ABI](../compiler/rable-runtime/native/READONLY-FILE.md). This is not a general filesystem library, raw fd API, or sandbox. The bounded cyclic validator below has a checked typed graph and symbolic proof, with a private test-only native fixture. There is no public cyclic file build or run route.
 The [file validator](file-validator-profile.md) is the intended first
 application. Its reference oracle does not establish compiler correctness.
 
@@ -345,7 +345,38 @@ The structural checking entry points are `byte_buffer::check_file` and
 `byte_buffer::lower_source_file`; legacy check/check_multi and source
 routes reject this profile. Passing the structural gate alone does not
 establish any File proof obligation or native behavior. The cyclic
-validator remains design-only.
+validator has no public executable admission.
 
+## Private bounded-validator regression
 
-The executable [marker example](../examples/readonly-file/) demonstrates the admitted erify, uild, and un profile. Verification compares exact correlated ordinary host-response observations with an independent reference model. Native acceptance tests use private scratch files. `validate` compares decoded ordinary host observations over bounded abstract policies; no native execution is performed by that command and no general backend theorem is claimed.
+The compiler's test-only fixture lowers the actual checked canonical source
+with the fixed relative path `input.txt`. Its separate decoded environment
+models repeated positive reads into the exact remaining initialized-byte
+range and one distinct one-byte probe after the bound is filled. The
+independent reference comparison covers 45 complete cases across bounds
+0, 4 and 4096, including short reads, all abstract open-denial stages,
+maximum one-byte progress, exact-full/oversize probes and both close outcomes.
+Missing, malformed and unsupported schedules reject without a normal
+observation. These are finite observations, not an unrestricted filesystem
+API or a proof of all emitted machine code.
+
+For the 4096-byte fixture, a separate physical regression retains the exact
+original linked image and repeats its model/reference gate before executing
+only scratch-directory files. Ten controlled host cases have passed with
+ordinary exit bytes: missing input (3), empty (0), ASCII (0), valid multibyte
+UTF-8 including NUL data (0), an invalid surrogate (1), a truncated scalar
+(1), exact-bound valid (0), exact-bound invalid (1), one-byte oversize valid
+(4), and one-byte oversize malformed (4). Contents and standard-input
+position are unchanged and there is no stdout/stderr output. The host
+observations do not establish its exact read partition, resource-owner trace,
+or every modeled allocation/read/close error. The fixture has no public
+artifact publication, user-supplied path, general file effect, or native
+admission; the existing one-byte File and ordinary build modes are unchanged.
+
+The executable [marker example](../examples/readonly-file/) demonstrates the
+admitted one-byte File profile through `verify`, `build`, and `run`.
+Verification compares exact correlated ordinary host-response observations
+with an independent reference model. Native acceptance tests use private
+scratch files. `validate` compares decoded ordinary host observations over
+bounded abstract policies; no native execution is performed by that command
+and no general backend theorem is claimed.
