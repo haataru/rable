@@ -1471,6 +1471,7 @@ fn invalid_generic_function_instances_block_emission() {
                 | "inferred_copy_wrong_contract"
                 | "inferred_structural_wrong_contract"
                 | "inferred_method_wrong_contract"
+                | "inferred_nested_wrong_contract"
         ) {
             "refuted"
         } else {
@@ -1513,6 +1514,16 @@ fn invalid_generic_function_instances_block_emission() {
                 "{json}"
             );
             assert!(json.contains("{\"name\":\"x\",\"value\":"), "{json}");
+        }
+        if name == "inferred_nested_wrong_contract" {
+            assert!(
+                json.contains("\"function\":\"__rable_mono_fn_5_wrong_u16\",\"obligation\":\"ensures[1] at bb0\",\"status\":\"refuted\""),
+                "{json}"
+            );
+            assert!(
+                json.contains("{\"name\":\"x.value.value\",\"value\":"),
+                "{json}"
+            );
         }
         let build = rable()
             .arg("build")

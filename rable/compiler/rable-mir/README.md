@@ -397,7 +397,7 @@ nested arrays cannot be supplied as type arguments. A generic function may use i
 annotations, scalar casts, field types of explicit generic record instances,
 and further explicit generic calls. Ordinary non-generic pure callers may
 omit type arguments if every type parameter has exact scalar or typed owned record/array evidence from
-a direct argument or one matching non-const record or literal-length array layer, as described in the [guide](../../docs/guide.md#generic-functions).
+a direct argument or matching nested non-const record and literal-length array shapes within the existing layout budgets, as described in the [guide](../../docs/guide.md#generic-functions).
 The elaborator selects the same concrete specialization as an explicit call.
 No implicit conversion, return-context inference, or generic `main` is added;
 declared static trait bounds still apply.

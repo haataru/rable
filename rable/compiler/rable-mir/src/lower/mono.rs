@@ -330,88 +330,90 @@ impl<'a> Mono<'a> {
         })?)
     }
 
-    /// Match one already-typed aggregate layer. Only direct type binders in
-    /// a non-const record's type argument list or a literal-length array
-    /// element contribute evidence. No recursive constraint solving.
+    /// Match an already-typed closed Copy shape against its formal pattern.
+    /// The caller accumulates witnesses only if the *entire* argument shape
+    /// matches. Recursion visits source types under the existing depth and
+    /// node budget. No inference from physical layouts or mangled names.
     fn structural_evidence<'f>(
         &mut self,
         f: &'f ast::Function,
         formal: &'f Type,
-        actual: TypeEvidence,
+        actual: (&Type, &Type),
         span: Span,
         depth: usize,
-    ) -> R<Vec<(&'f str, TypeEvidence)>> {
+        evidence: &mut Vec<(&'f str, TypeEvidence)>,
+    ) -> R<bool> {
         self.visit(depth, span)?;
-        let binder = |ty: &'f Type| {
-            if let Type::Named(name, children) = ty
-                && children.is_empty()
-                && f.generics.contains(name)
-            {
-                return Some(name.as_str());
-            }
-            None
-        };
-        // Top-level T is the existing inference profile.
-        if let Some(name) = binder(formal) {
-            return Ok(vec![(name, actual)]);
+        let (source, canonical) = actual;
+        if !self.is_copy_evidence(canonical) {
+            return Ok(false);
         }
-        if let Type::Array(elem, length) = formal
-            && let Some(name) = binder(elem)
-            && let Type::Array(canonical_element, actual_length) = &actual.canonical
-            && length == actual_length
-            && let Type::Array(source_element, _) | Type::ArrayConst(source_element, _) =
-                &actual.source
-            && self.is_copy_evidence(canonical_element)
+        if let Type::Named(name, children) = formal
+            && children.is_empty()
+            && f.generics.contains(name)
         {
-            return Ok(vec![(
+            evidence.push((
                 name,
                 TypeEvidence {
-                    source: source_element.as_ref().clone(),
-                    canonical: canonical_element.as_ref().clone(),
+                    source: source.clone(),
+                    canonical: canonical.clone(),
                 },
-            )]);
+            ));
+            return Ok(true);
+        }
+        if scalar_token(formal).is_some() {
+            return Ok(formal == canonical);
+        }
+        if let Type::Array(elem, length) = formal {
+            if let Type::Array(canonical_element, actual_length) = canonical
+                && length == actual_length
+                && let Type::Array(source_element, _) | Type::ArrayConst(source_element, _) = source
+            {
+                return self.structural_evidence(
+                    f,
+                    elem,
+                    (source_element, canonical_element),
+                    span,
+                    depth + 1,
+                    evidence,
+                );
+            }
+            return Ok(false);
         }
         let Type::Named(formal_name, formal_args) = formal else {
-            return Ok(vec![]);
+            return Ok(false);
         };
-        let Type::Named(actual_name, actual_args) = &actual.source else {
-            return Ok(vec![]);
+        let Type::Named(actual_name, actual_args) = source else {
+            return Ok(false);
         };
         if formal_name != actual_name
-            || formal_args.is_empty()
             || formal_args.len() != actual_args.len()
             || !self.structs.get(formal_name.as_str()).is_some_and(|decl| {
                 decl.const_generics.is_empty() && decl.generics.len() == formal_args.len()
             })
-            || !formal_args
-                .iter()
-                .all(|arg| binder(arg).is_some() || scalar_token(arg).is_some())
         {
-            return Ok(vec![]);
+            return Ok(false);
         }
-        // The enclosing annotation was already normalized, so its original
-        // source arguments have valid name resolution. Reuse that same type
-        // resolver to extract each argument's identity, never parse a mangled
-        // name or infer from a physical layout.
-        let mut result = Vec::new();
-        for (expected, source) in formal_args.iter().zip(actual_args) {
-            let canonical = self.ty(source, span, depth + 1)?;
-            if let Some(name) = binder(expected) {
-                if !self.is_copy_evidence(&canonical) {
-                    return Ok(vec![]);
-                }
-                result.push((
-                    name,
-                    TypeEvidence {
-                        source: source.clone(),
-                        canonical,
-                    },
-                ));
-            } else if &canonical != expected {
-                return Ok(vec![]);
+        if formal_args.is_empty() {
+            return Ok(formal == canonical);
+        }
+        // The enclosing annotation was already normalized. Resolve the
+        // source child spelling exactly as the explicit type arguments would
+        // be resolved; its nominal identity may itself be parameterized.
+        for (expected, source_child) in formal_args.iter().zip(actual_args) {
+            let canonical_child = self.ty(source_child, span, depth + 1)?;
+            if !self.structural_evidence(
+                f,
+                expected,
+                (source_child, &canonical_child),
+                span,
+                depth + 1,
+                evidence,
+            )? {
+                return Ok(false);
             }
         }
-        Ok(result)
+        Ok(true)
     }
 
     fn inferred_call(
@@ -466,9 +468,18 @@ impl<'a> Mono<'a> {
         for (param, arg) in f.params.iter().zip(args) {
             self.visit(depth + 1, arg.span)?;
             if let Some(ty) = self.type_evidence(arg) {
-                for (binder, ty) in
-                    self.structural_evidence(f, &param.ty, ty, arg.span, depth + 1)?
-                {
+                let mut candidates = Vec::new();
+                if !self.structural_evidence(
+                    f,
+                    &param.ty,
+                    (&ty.source, &ty.canonical),
+                    arg.span,
+                    depth + 1,
+                    &mut candidates,
+                )? {
+                    continue;
+                }
+                for (binder, ty) in candidates {
                     match evidence.entry(binder) {
                         std::collections::btree_map::Entry::Vacant(slot) => {
                             slot.insert(ty);

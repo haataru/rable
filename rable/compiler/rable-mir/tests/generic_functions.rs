@@ -518,7 +518,7 @@ fn structural_inference_selects_same_specialization_as_explicit_call() {
 }
 
 #[test]
-fn structural_inference_only_admits_exact_single_layer_evidence() {
+fn structural_inference_only_admits_exact_copy_shapes() {
     let prefix = "struct Box<T>{value:T} struct Other<T>{value:T}
         struct Pair<A,B>{a:A,b:B} struct Buf<T,const N:u64>{data:[T;N]}
         enum Maybe<T>{None,Some(T)}
@@ -548,10 +548,7 @@ fn structural_inference_only_admits_exact_single_layer_evidence() {
             "fn f(x:Pair<u8,i8>)->u8{return fixed(x);}",
             "cannot infer type",
         ),
-        (
-            "fn f(x:Box<Box<u8>>)->u8{return nested(x);}",
-            "cannot infer type",
-        ),
+        ("fn f(x:Box<Box<u8>>)->u8{return nested(x);}", ""),
         (
             "fn f(x:Buf<u8,const 2>)->u8{return const_record(x);}",
             "cannot infer type",
@@ -587,6 +584,146 @@ fn structural_inference_respects_resolved_nominal_module_identity() {
         let main = format!(
             "mod a; mod b; use {import} as Reading; use crate::a::unpack;
             #[total] fn sample(x:Reading<u16>)->u16{{return unpack(x);}}"
+        );
+        let units = [
+            ModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: ast::parse_module(&main).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["a".into()],
+                offset: 1000,
+                file: ast::parse_module(a).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["b".into()],
+                offset: 2000,
+                file: ast::parse_module(b).unwrap(),
+            },
+        ];
+        let result = lower(&resolve_modules(&units).unwrap());
+        if ok {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .iter()
+                    .any(|e| e.message.contains("cannot infer type"))
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_record_and_array_patterns_reuse_explicit_specializations() {
+    let source = "
+        struct Box<T>{value:T}
+        struct Pair<A,B>{a:A,b:B}
+        struct Marker{flag:bool}
+        const CAP:u64=2;
+        #[total] fn unpack<T>(x:Box<Box<T>>)->T{return x.value.value;}
+        #[total] fn first<T>(x:[Box<T>;2])->T{return x[0].value;}
+        #[total] fn boxed_array<T>(x:Box<[T;2]>)->T{return x.value[0];}
+        #[total] fn left<T>(x:Pair<Box<T>,Marker>)->T{return x.a.value;}
+        #[total] fn a(x:Box<Box<u16>>)->u16{return unpack(x);}
+        #[total] fn b(x:[Box<u16>;CAP])->u16{return first(x);}
+        #[total] fn c(x:Box<[u16;CAP]>)->u16{return boxed_array(x);}
+        #[total] fn d(x:Pair<Box<u16>,Marker>)->u16{return left(x);}
+    ";
+    let inferred = lower_src(source).unwrap();
+    let mut ast = parse(source);
+    for f in &mut ast.functions[4..] {
+        let ast::StmtKind::Return(Some(e)) = &mut f.body[0].kind else {
+            panic!()
+        };
+        let ast::ExprKind::Call(name, args) = &e.kind else {
+            panic!()
+        };
+        e.kind = ast::ExprKind::GenericCall {
+            name: name.clone(),
+            type_args: vec![ast::Type::U16],
+            args: args.clone(),
+        };
+    }
+    assert_eq!(inferred, lower(&ast).unwrap());
+}
+
+#[test]
+fn nested_evidence_is_atomic_and_respects_existing_shape_limits() {
+    let prefix = "struct Box<T>{value:T} struct Other<T>{value:T}
+        struct Pair<A,B>{a:A,b:B} struct Marker{flag:bool} struct OtherMarker{flag:bool}
+        #[total] fn same<T>(x:Pair<Box<T>,Box<T>>)->T{return x.a.value;}
+        #[total] fn fixed<T>(x:Pair<Box<T>,u8>)->T{return x.a.value;}
+        #[total] fn marked<T>(x:Pair<Box<T>,Marker>)->T{return x.a.value;}
+        #[total] fn both<T>(x:Box<Box<T>>,y:T)->T{return y;}
+        #[total] fn first<T>(x:[Box<T>;2])->T{return x[0].value;}
+        #[total] fn unpack<T>(x:Box<Box<T>>)->T{return x.value.value;}";
+    for (body, needle) in [
+        (
+            "fn f(x:Pair<Box<u8>,Box<i8>>)->u8{return same(x);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(x:Box<Box<u8>>,y:i8)->i8{return both(x,y);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(x:Pair<Box<u8>,i8>)->u8{return fixed(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Pair<Box<u8>,OtherMarker>)->u8{return marked(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Box<Other<u8>>)->u8{return unpack(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:[Box<u8>;3])->u8{return first(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Box<Box<u8>>)->u8{{let x= new Box<Box<u8>>{value:new Box<u8>{value:1}};return unpack(x);}}",
+            "cannot infer type",
+        ),
+    ] {
+        fail(&format!("{prefix} {body}"), needle);
+    }
+    // Exercise the admitted record depth and its first excluded depth,
+    // with an otherwise identical explicit specialization.
+    let mut formal = String::from("T");
+    let mut actual = String::from("u8");
+    for depth in 1..=MAX_RECORD_DEPTH + 1 {
+        formal = format!("Box<{formal}>");
+        actual = format!("Box<{actual}>");
+        let fields = ".value".repeat(depth);
+        let source = format!(
+            "struct Box<T>{{value:T}} #[total] fn unpack<T>(x:{formal})->T{{return x{fields};}}
+             fn sample(x:{actual})->u8{{return unpack(x);}}"
+        );
+        let inferred = lower_src(&source);
+        let explicit = lower_src(&source.replace("unpack(x)", "unpack::<u8>(x)"));
+        if depth <= MAX_RECORD_DEPTH {
+            // This routine has no arithmetic proof checks with different spans.
+            assert_eq!(inferred.unwrap(), explicit.unwrap(), "depth {depth}");
+        } else {
+            assert!(inferred.is_err() && explicit.is_err(), "depth {depth}");
+        }
+    }
+}
+
+#[test]
+fn nested_pattern_resolves_inner_nominal_module_identity() {
+    let a = "pub struct Box<T>{value:T} pub struct Outer<T>{value:T}
+        #[total] pub fn unpack<T>(x:Outer<Box<T>>)->T{return x.value.value;}";
+    let b = "pub struct Box<T>{value:T}";
+    for (import, ok) in [("crate::a::Box", true), ("crate::b::Box", false)] {
+        let main = format!(
+            "mod a; mod b; use {import} as Inner; use crate::a::Outer; use crate::a::unpack;
+            #[total] fn sample(x:Outer<Inner<u16>>)->u16{{return unpack(x);}}"
         );
         let units = [
             ModuleUnit {

@@ -16,6 +16,7 @@ fn inferred_calls_preserve_proof_admission() {
         "examples/generic-functions/inferred_copy_values.rb",
         "examples/generic-functions/inferred_structures.rb",
         "examples/generic-functions/inferred_method_args.rb",
+        "examples/generic-functions/inferred_nested_patterns.rb",
     ] {
         let ok = run(&["verify", source, "--json"]);
         assert!(
@@ -72,6 +73,12 @@ fn inferred_calls_preserve_proof_admission() {
             "conflicting scalar type evidence",
         ),
         ("inferred_method_wrong_contract.rb", "refuted", "ensures[1]"),
+        (
+            "nested_witness_conflict.rb",
+            "error",
+            "conflicting type evidence",
+        ),
+        ("inferred_nested_wrong_contract.rb", "refuted", "ensures[1]"),
     ] {
         let source = format!("examples/generic-functions/negative/{name}");
         let denied = run(&["verify", &source, "--json"]);
