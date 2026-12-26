@@ -973,3 +973,140 @@ fn call_result_inference_still_checks_the_producer_and_nominal_type() {
         fail(&format!("{common} {body}"), needle);
     }
 }
+
+#[test]
+fn declared_copy_record_fields_select_exact_explicit_specializations() {
+    let source = r#"
+        const WIDTH:u64=6;
+        struct TokenSpan{bytes:[u8;WIDTH],start:u64}
+        struct Packed{span:TokenSpan}
+        struct Bank<const N:u64>{used:u8}
+        struct BankState{bank:Bank<const 2>}
+        struct Scalar{code:u16}
+        #[total] fn count<T,const N:u64>(x:[T;N])->u64{return N;}
+        #[total] fn bank_count<const N:u64>(x:Bank<const N>)->u64{return N;}
+        #[total] fn id<T>(x:T)->T{return x;}
+        #[total] fn make()->TokenSpan{return new TokenSpan{bytes:[1,2,3,4,5,6],start:0};}
+        fn a(x:TokenSpan)->u64{return count(x.bytes);}
+        fn b(x:Packed)->u64{let a=x.span.bytes;let b=a;return count(b);}
+        fn c()->u64{let x=make();return count(x.bytes);}
+        fn d(x:BankState)->u64{return bank_count(x.bank);}
+        fn e(x:Scalar)->u16{return id(x.code);}
+    "#;
+    let explicit = source
+        .replace("count(x.bytes)", "count::<u8,const WIDTH>(x.bytes)")
+        .replace("count(b)", "count::<u8,const 6>(b)")
+        .replace("bank_count(x.bank)", "bank_count::<const 2>(x.bank)")
+        .replace("id(x.code)", "id::<u16>(x.code)");
+    let inferred = lower_src(source).unwrap();
+    assert_eq!(inferred, lower_src(&explicit).unwrap());
+    assert_eq!(inferred.functions.len(), 9);
+}
+
+#[test]
+fn field_evidence_does_not_infer_from_untyped_or_unsupported_paths() {
+    fail(
+        "enum Choice{Yes,No} struct Wrapped{choice:Choice} #[total] fn id<T>(x:T)->T{return x;} fn f(x:Wrapped)->Choice{return id(x.choice);}",
+        "cannot infer type",
+    );
+    let prefix = r#"
+        struct A{value:u8}
+        struct B{value:u8}
+        struct Line{bytes:[u8;6],item:A}
+        struct Other{bytes:[u8;5],item:B}
+        struct Box<T>{value:T}
+        #[total] fn id<T>(x:T)->T{return x;}
+        #[total] fn same<T>(x:T,y:T)->T{return x;}
+        #[total] fn count<T,const N:u64>(x:[T;N])->u64{return N;}
+        #[total] fn both<T,const N:u64>(a:[T;N],b:[T;N])->u64{return N;}
+        #[total] fn make()->Line{return new Line{bytes:[1,2,3,4,5,6],item:new A{value:1}};}
+    "#;
+    for (body, needle) in [
+        (
+            "fn f(a:Line,b:Other)->u64{return both(a.bytes,b.bytes);}",
+            "conflicting capacity evidence",
+        ),
+        (
+            "fn f(a:Line,b:Other)->A{return same(a.item,b.item);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f()->u64{return count(make().bytes);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Line)->u64{return count(x.missing);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Box<u8>)->u8{return id(x.value);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Line)->u8{return id(x.bytes[0]);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Line)->u64{{let x=1;return count(x.bytes);}}",
+            "cannot infer type",
+        ),
+        ("fn f(x:Line)->u64{{let x=x;return count(x.bytes);}}", ""),
+        (
+            "fn f(x:&Line)->u64{return count(x.bytes);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f()->u64{let x=new Line{bytes:[true,true,true,true,true,true],item:new A{value:1}};return count(x.bytes);}",
+            "expected U8",
+        ),
+    ] {
+        let source = format!("{prefix} {body}");
+        if needle.is_empty() {
+            lower_src(&source).unwrap();
+        } else {
+            fail(&source, needle);
+        }
+    }
+}
+
+#[test]
+fn field_evidence_preserves_defining_module_capacity_and_nominal_identity() {
+    let child = "const CAP:u64=2; pub struct Tag{v:u8} pub struct Packet{item:Tag,bytes:[u8;CAP]}";
+    let project = |main: &str| {
+        let units = [
+            ModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: ast::parse_module(main).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["a".into()],
+                offset: 1000,
+                file: ast::parse_module(child).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["b".into()],
+                offset: 2000,
+                file: ast::parse_module(child).unwrap(),
+            },
+        ];
+        lower(&resolve_modules(&units).unwrap())
+    };
+    let main = "mod a; mod b; use crate::a::Packet as A; use crate::b::Packet as B;
+        const CAP:u64=3;
+        #[total] fn count<T,const N:u64>(x:[T;N])->u64{return N;}
+        #[total] fn same<T>(x:T,y:T)->T{return x;}
+        fn f(x:A)->u64{return count(x.bytes);}";
+    assert_eq!(
+        project(main).unwrap(),
+        project(&main.replace("count(x.bytes)", "count::<u8,const 2>(x.bytes)")).unwrap()
+    );
+    assert!(
+        project(&format!(
+            "{main} fn g(a:A,b:B){{let z=same(a.item,b.item);}}"
+        ))
+        .unwrap_err()
+        .iter()
+        .any(|e| e.message.contains("conflicting type evidence"))
+    );
+}

@@ -1476,6 +1476,7 @@ fn invalid_generic_function_instances_block_emission() {
                 | "inferred_initializer_wrong_contract"
                 | "inferred_call_result_precondition"
                 | "inferred_nominal_const_precondition"
+                | "inferred_field_precondition"
         ) {
             "refuted"
         } else {
@@ -1539,6 +1540,12 @@ fn invalid_generic_function_instances_block_emission() {
         if name == "inferred_nominal_const_precondition" {
             assert!(
                 json.contains("\"function\":\"main\",\"obligation\":\"bb0:3 call __rable_mono_fn_const_4_free_0_1_c2 requires[1]\",\"status\":\"refuted\""),
+                "{json}"
+            );
+        }
+        if name == "inferred_field_precondition" {
+            assert!(
+                json.contains("\"function\":\"main\",\"obligation\":\"bb0:7 call __rable_mono_fn_const_3_get_1_1_t2_u8_c2 requires[1]\",\"status\":\"refuted\""),
                 "{json}"
             );
         }

@@ -329,16 +329,56 @@ impl<'a> Mono<'a> {
     /// Syntactic evidence only. No expected result, default numeric width,
     /// conversion, or speculative specialization. The typed lowerer still
     /// checks every expression after this pass. Aggregates contribute only
-    /// through a lexical variable whose type has exact evidence.
-    fn type_evidence(&self, expr: &ast::Expr) -> Option<TypeEvidence> {
+    /// through a lexical variable whose type has exact evidence, or its
+    /// explicitly declared non-generic record fields.
+    fn type_evidence(&mut self, expr: &ast::Expr, depth: usize) -> R<Option<TypeEvidence>> {
         if let E::Var(name) = &expr.kind
             && let Some(local) = self.scopes.iter().rev().find_map(|s| s.get(name))
         {
-            return local.clone();
+            return Ok(local.clone());
         }
-        TypeEvidence::scalar(ast::direct_scalar_evidence(expr, |name| {
-            self.constants.get(name).map(|v| v.ty.clone())
-        })?)
+        if let E::Field(base, field) = &expr.kind {
+            // Follow only known lexical Copy records. Charge each projection
+            // to the same structural preprocessing budget. No inference from
+            // a generated name, physical field layout, or arbitrary base.
+            self.visit(depth, expr.span)?;
+            let Some(parent) = self.type_evidence(base, depth + 1)? else {
+                return Ok(None);
+            };
+            let Type::Named(name, args) = &parent.source else {
+                return Ok(None);
+            };
+            if !args.is_empty() || parent.source != parent.canonical {
+                return Ok(None);
+            }
+            let Some(decl) = self.structs.get(name.as_str()).copied() else {
+                return Ok(None);
+            };
+            if !decl.generics.is_empty() || !decl.const_generics.is_empty() {
+                return Ok(None);
+            }
+            let mut fields = decl.fields.iter().filter(|f| f.name == *field);
+            let Some(selected) = fields.next() else {
+                return Ok(None);
+            };
+            if fields.next().is_some() {
+                return Ok(None);
+            }
+            // Use the declaration's source type, whose nominal references
+            // and named capacities have already been resolved. The typed
+            // lowerer still checks the real field access and value copy.
+            let canonical = self.ty(&selected.ty, selected.span, depth + 1)?;
+            return Ok(self.is_copy_evidence(&canonical).then(|| TypeEvidence {
+                source: selected.ty.clone(),
+                canonical,
+            }));
+        }
+        Ok(
+            ast::direct_scalar_evidence(expr, |name| {
+                self.constants.get(name).map(|v| v.ty.clone())
+            })
+            .and_then(TypeEvidence::scalar),
+        )
     }
 
     /// Recover exact evidence from a narrow, already elaborated initializer.
@@ -355,7 +395,7 @@ impl<'a> Mono<'a> {
         if !self.remembers_inference_evidence() {
             return Ok(None);
         }
-        if let Some(ty) = self.type_evidence(source) {
+        if let Some(ty) = self.type_evidence(source, depth)? {
             return Ok(Some(ty));
         }
         if let (
@@ -558,7 +598,7 @@ impl<'a> Mono<'a> {
         let mut capacities = BTreeMap::new();
         for (param, arg) in f.params.iter().zip(args) {
             self.visit(depth + 1, arg.span)?;
-            if let Some(ty) = self.type_evidence(arg) {
+            if let Some(ty) = self.type_evidence(arg, depth + 1)? {
                 let mut candidates = InferenceCandidates::default();
                 // A top-level fixed array supplies its canonical length to
                 // a declared const binder. The element must match the entire
