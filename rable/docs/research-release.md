@@ -11,10 +11,10 @@ decision. The project is not yet a complete general-purpose systems language.
 | Profile | Evidence and boundary |
 | --- | --- |
 | Ordinary executable language | Typed explicit-local MIR, checked fixed-width words, contracts, finite arrays, nominal records and [direct nested Copy sums](nested-copy-sum-acceptance.md), type/const specializations, local modules, nonrecursive calls, bounded slices and scoped loans. The [CLI](cli.md) checks functions and supplies private admission to Cranelift for supported source. Linux ELF and the restricted freestanding scalar object ABI are separate targets; neither is a general OS target. |
-| Closed executable effects | Restricted dynamic byte/String owners, explicit reservation denial and cleanup, one-byte standard I/O, [bounded line reports](bounded-line-output.md#bounded-report-executable), bounded scalar and bulk input loops, and an acyclic one-byte read-only file profile. These are deliberately restricted source profiles, not an unrestricted heap or effectful-call ABI. Host responses and blocking are not universally verified. |
-| Pure stateful composition | [Measurement steps](temperature-stream-step.md) validate typed nested results, a persistent tracker and exact packed output over supplied completed lines. The ordinary initializer and transition are checked pure functions; there is no public repeated native stdin/stdout profile. |
+| Closed executable effects | Restricted dynamic byte/String owners, explicit reservation denial and cleanup, one-byte standard I/O, [bounded line reports](bounded-line-output.md#bounded-report-executable), [bounded repeated stream reports](bounded-stream-public-acceptance.md), bounded scalar and bulk input loops, and an acyclic one-byte read-only file profile. These are deliberately restricted source profiles, not an unrestricted heap or effectful-call ABI. Host responses and blocking are not universally verified. |
+| Pure stateful composition | [Measurement steps](temperature-stream-step.md) validate typed nested results, a persistent tracker and exact packed output over supplied completed lines. The ordinary initializer and transition are checked pure functions. `verify-stream-transition` and supplied-schedule interpretation remain proof/reference-only; the separate `build-stream-report` route admits the bounded Linux stdin/stdout profile only after its decoded and controlled native validation. |
 | Abstract byte-owner proofs | `verify-resource` checks compositional bounded byte-owner contracts and has an independent reference/structural execution-plan layer. It does not emit a native executable. |
-| Abstract typed sequences | `verify-sequence` checks one closed acyclic frame; `verify-sequence-module` checks complete modeled paths from a closed main through actual reached helpers. Concrete initialized scalar/record/array elements, reserve choices, immediate pop/replace outcomes, exact owner transfer/return and direct record field projection are supported within finite bounds. Uncalled helper contracts are not universally proved by module replay. Both commands keep `admitted` and `execution_supported` false even on completed proof. |
+| Abstract typed sequences | `verify-sequence` checks one closed acyclic frame; `verify-sequence-module` checks complete modeled paths from a closed main through actual reached helpers. Concrete initialized scalar/record/array elements, reserve choices, immediate pop/replace outcomes, exact owner transfer/return and direct record field projection are supported within finite bounds. Sealed dense scalar/flat-record byte layouts and mathematical byte transactions prepare a narrower Copy-element representation; they do not allocate native storage or admit executable `Vec<T>`. Uncalled helper contracts are not universally proved by module replay. Both commands keep `admitted` and `execution_supported` false even on completed proof. |
 | Mathematical and machine evidence | Tessera checks explicit dependent proofs independently. Portable linear certificates replay a restricted fragment; ordinary SMT admission still relies on the implemented semantics and solver. Lean establishes theorems about its own models. MIR/model/native validation establishes concrete observations, not a general refinement theorem for Cranelift. |
 
 See the [source library](../library/README.md), [ownership roadmap](core-stdlib-rfc.md)
@@ -35,11 +35,18 @@ levels of implementation.
   input positions. The resulting program needs no host application adapter,
   compiler or solver. This is finite evidence, not a proof of arbitrary I/O.
 - The [stateful temperature library](temperature-stream-step.md) keeps the
-  previous tracker state across supplied completed lines, distinguishes
+  previous tracker state across completed lines, distinguishes
   `Result<Option<BatchTransition>,u8>` outcomes and rejects overlong input
-  without interpreting the truncated prefix. The ordinary root pair in
-  [the stream example](temperature-stream-profile-example.md) does not
-  perform repeated native I/O. It is preparation for a larger application.
+  without interpreting the truncated prefix. Its ordinary root pair in
+  [the stream example](temperature-stream-profile-example.md) can be built
+  through the separate public `build-stream-report` command, as can the
+  [generic binary stream example](../examples/stream-report/main.rb). Each
+  resulting Linux ELF handles multiple real input lines without a C or Python
+  application adapter. The profile admits at most 32 line attempts, 16 stored
+  input bytes and 16 output bytes per line; commits next state only on a
+  complete report; and keeps source status distinct from process stop. Exact
+  finite decoded and controlled native observations are not a general machine
+  or host-I/O correctness theorem.
 - The [measurement report](guide.md#measurement-report-a-composed-executable)
   composes reusable bounded sorted collection functions, nested const-bearing
   record results and exact statistics. It is an ordinary verified executable
@@ -86,13 +93,13 @@ user-facing results and reproducibility evidence for one exact revision.
    warning and [security boundary](../../SECURITY.md). Do not advertise
    unsupported syntax, target capabilities or universal correctness.
 2. **Demonstrate a coherent executable application.** Reuse the one-line
-   measurement executable, fixed-batch report and record journal as bounded
-   baselines. The remaining functional target is a real multi-line or
-   file-processing Rable program with reusable state, meaningful input,
-   checked collections and typed failures, compared to an independent oracle.
-   The pure stateful library is not a repeated native executable; the staged
-   file validator is not an admitted application. Publish their exact native
-   scope only after source, proof, reference and execution agree.
+   measurement executable, bounded multi-line temperature report, fixed-batch
+   report and record journal as bounded baselines, with independent oracle
+   comparisons. The public bounded stream example demonstrates reusable
+   state, real input and typed failures; general file processing and
+   heap-backed typed collection composition remain outside this executable
+   subset. The staged file validator is not an admitted application. Record
+   exact native scope and distinguish model-only cases from observed execution.
 3. **Complete verification of the chosen revision.** Record the release
    candidate commit, pinned tools, clean-source build and complete CI
    outcomes; repeat the project-owned regression and integration checks and
@@ -103,6 +110,11 @@ user-facing results and reproducibility evidence for one exact revision.
    supported target artifact with reproducible installation/build steps,
    license/notice, artifact checksums, examples, compatibility policy and
    known limitations. Test the documented steps in a fresh environment.
+   The [unpacked-artifact smoke](release-acceptance.md#runnable-artifact-smoke)
+   provides up to 38 checks with `--typed-byte-stdio --line-report --stream-report`
+   for candidates exposing all three bounded profiles. Their registration
+   is not evidence that a specific candidate's packaged tools have passed;
+   retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.
 
 The larger MVP still needs general ownership/lifetimes and compositional
