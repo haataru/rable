@@ -527,6 +527,16 @@ trait inference, generic implementers or const parameters in bounded
 functions. See the [trait bounds example](../examples/modules/trait_bounds/main.rb)
 and [profile details](explicit-static-trait-bounds-design.md).
 
+In an ordinary project you may also constrain an inherent method's **receiver
+parameters**, for example `impl<T:Rating> Sample<T>`. The bound applies to each
+method in that block, not to the record itself. A `Sample<bool>` therefore
+remains usable even if no `impl Rating for bool` exists; invoking a method
+from the bounded block then fails. Each parameter requires one named trait,
+and actual receiver arguments must still be scalars (including `bool`).
+Method-local generics, bounded const parameters and overlapping method names
+are not supported. The [bounded methods example](../examples/modules/bounded_methods/main.rb)
+uses an imported record and dispatches to two different concrete implementations.
+
 ### Explicit const-generic record capacities
 
 ```rust

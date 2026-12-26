@@ -269,3 +269,104 @@ fn stale_bound_metadata_cannot_silently_select_other_function() {
             .contains("stale concrete trait implementation signature")
     );
 }
+
+const METHOD: &str = "struct Box<T>{value:T} impl<X:T> Box<X>{#[total] fn score(self:Box<X>)->u64{return <X as T>::f(self.value);}}";
+
+#[test]
+fn unused_bounded_methods_validate_symbolically_without_a_dummy_impl() {
+    let source = format!("{T} {A} {METHOD} fn main()->u64{{return 0;}}");
+    let p = compile(&[("", &source, 0)]).unwrap();
+    assert_eq!(p.functions.len(), 1);
+    for (before, after, reason) in [
+        (
+            "::f(self.value)",
+            "::absent(self.value)",
+            "unknown trait member",
+        ),
+        ("::f(self.value)", "::f()", "expects 1 arguments"),
+        ("<X as T>", "<X as A>", "exact declared trait bound"),
+        ("X:T>", "X:Missing>", "unknown symbol"),
+    ] {
+        rejects(&source.replace(before, after), reason);
+    }
+    let missing = source.replace(
+        "return 0;",
+        "let b:Box<u64>=new Box<u64>{value:4};return b.score();",
+    );
+    rejects(&missing, "does not implement required trait bound");
+    // Monomorphizing the record must not require every method on it to exist.
+    compile(&[("", &missing.replace("b.score()", "b.value"), 0)]).unwrap();
+}
+
+#[test]
+fn bounded_methods_require_membership_even_when_the_body_does_not_dispatch() {
+    let source = format!(
+        "{T} {I} struct Marker<X>{{n:u64}} impl<X:T> Marker<X>{{#[total] fn n(self:Marker<X>)->u64{{return self.n;}}}} fn main()->u64{{let b:Marker<u64>=new Marker<u64>{{n:7}};return b.n();}}"
+    );
+    compile(&[("", &source, 0)]).unwrap();
+    rejects(
+        &source.replace("Marker<u64>", "Marker<bool>"),
+        "does not implement required trait bound",
+    );
+}
+
+#[test]
+fn forwarding_between_methods_checks_the_symbolic_bound_not_the_binder_name() {
+    let source = format!(
+        "{T} {I} {A} {METHOD} impl<Y:T> Box<Y>{{#[total] fn score_again(self:Box<Y>)->u64{{return self.score();}}}} fn main()->u64{{return 0;}}"
+    );
+    compile(&[("", &source, 0)]).unwrap();
+    for new_header in ["impl<Y:A>", "impl<Y>"] {
+        rejects(
+            &source.replace("impl<Y:T>", new_header),
+            "same declared trait bound",
+        );
+    }
+}
+
+#[test]
+fn bounded_method_uses_defining_modules_trait_identity_not_the_callers_alias() {
+    // Both interfaces and methods have identical source names and signatures.
+    let a = "pub trait Item{fn f(self:Self)->u64;} impl Item for u64{#[total] fn f(self:u64)->u64{return self;}}";
+    let b = "pub trait Item{fn f(self:Self)->u64;} impl Item for bool{#[total] fn f(self:bool)->u64{return 0;}}";
+    let c = "use crate::a::Item as Bound; pub struct C<X>{n:X} impl<X:Bound> C<X>{#[total] pub fn get(self:C<X>)->u64{return <X as Bound>::f(self.n);}}";
+    let root = "mod a;mod b;mod c;use crate::b::Item as Bound;use crate::c::C as C; fn main()->u64{let x:C<u64>=new C<u64>{n:7};return x.get();}";
+    let parts = [("", root, 0), ("a", a, 500), ("b", b, 1000), ("c", c, 1500)];
+    let p = compile(&parts).unwrap();
+    assert_eq!(
+        p,
+        compile(&[parts[3], parts[1], parts[0], parts[2]]).unwrap()
+    );
+    let wrong = root.replace("C<u64>", "C<bool>").replace("n:7", "n:true");
+    let err = compile(&[("", &wrong, 0), parts[1], parts[2], parts[3]]).unwrap_err();
+    assert!(
+        err[0]
+            .message
+            .contains("does not implement required trait bound"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn bounded_method_receiver_cannot_silently_change_after_elaboration() {
+    let source = format!("{T} {METHOD} fn main()->u64{{return 0;}}");
+    let file = parse_project_module(&source).unwrap();
+    let mut p = resolve_project_modules(vec![RawModuleUnit {
+        path: vec![],
+        offset: 0,
+        file,
+    }])
+    .unwrap();
+    let method = p
+        .functions
+        .iter_mut()
+        .find(|f| f.name.contains("__rable_value_method_"))
+        .unwrap();
+    method.params[0].ty = rable_syntax::Type::Bool;
+    let err = lower(&p).unwrap_err();
+    assert!(
+        err[0]
+            .message
+            .contains("inconsistent bounded method receiver")
+    );
+}

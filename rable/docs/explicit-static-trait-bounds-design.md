@@ -2,7 +2,7 @@
 
 Status: first closed bound profile implemented. It extends
 the [signature-only trait profile](static-copy-traits-design.md) with symbolic
-selection inside an ordinary generic function. It introduces no abstract
+selection inside an ordinary generic function or a bounded inherent method. It introduces no abstract
 contract assumptions, universal proof, dynamic dispatch or new MIR operation.
 
 ## Surface
@@ -40,13 +40,23 @@ no such guarantees.
 First profile: ordinary project functions explicitly marked `#[total]`,
 effect-free, with 1..=4 type parameters, each with exactly one named trait
 bound. No const parameters in this first bounded profile, multiple bounds,
-where clauses, bounds on records or inherent/trait impls, inference,
+where clauses, bounds on record declarations or generic trait impls, inference,
 associated items, trait objects or blanket impls. Unbounded generic functions
 and const-generic methods retain their existing behavior. Parameter/result
 types in a bounded function are scalar, named nongeneric owned record, bare
 bound type parameter, or unit result. Concrete bound arguments must be the
 scalar/bool or nongeneric owned record types already admitted as explicit
 trait implementers; no borrowed, dynamically owned, array or generic-record arguments.
+
+For an inherent `impl<T:Magnitude> Sample<T>`, the module resolver registers
+each method's receiver bounds under its unique canonical function symbol.
+Each generated signature may use **its own** receiver record with the exact
+binder arguments. This exception is not available in a bounded free function.
+A bounded inherent method still accepts only scalar/bool substitutions for
+its receiver's type arguments, even if a named record also implements the
+trait. The bounds apply to calls, not record construction. Duplicate method
+names remain errors regardless of differing bounds. Methods do not have a
+second independent list of type parameters.
 
 In a bounded body only explicit `<T as Magnitude>::magnitude(x)` for the
 declared bound on T is a new selection. The qualifier is the exact bound

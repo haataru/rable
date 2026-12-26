@@ -100,7 +100,7 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
             traits.declarations.push(item);
             name
         } else if !public && p.eat("impl") {
-            let (types, constants) = p.bounded_generics()?;
+            let (types, constants, impl_bounds) = p.generic_parameters(true)?;
             let receiver = p.ident()?;
             if p.eat("for") {
                 if !types.is_empty() || !constants.is_empty() {
@@ -148,7 +148,7 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                 p.need("fn")?;
                 let (mut function, bounds) = p.func(start, total, verified)?;
                 if !bounds.is_empty() {
-                    return Err(p.err("inherent methods cannot declare bounds"));
+                    return Err(p.err("declare inherent method bounds on the impl header"));
                 }
                 if function.is_generic() {
                     return Err(p.err("method-local generic parameters are not supported"));
@@ -159,6 +159,7 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                 function.const_generics.clone_from(&constants);
                 methods.push(ProjectMethod {
                     receiver: receiver.clone(),
+                    bounds: impl_bounds.clone(),
                     function,
                     public,
                 });
@@ -416,7 +417,7 @@ impl<'s> Parser<'s, '_> {
             Ok(())
         })?;
         if !bounds.is_empty() && (bounds.len() != types.len() || !constants.is_empty()) {
-            return Err(self.err("bounded generic functions require one trait bound per type parameter and no const parameters"));
+            return Err(self.err("bounded templates require one trait bound per type parameter and no const parameters"));
         }
         Ok((types, constants, bounds))
     }

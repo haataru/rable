@@ -25,7 +25,7 @@ impl ProjectTraits {
             .or(self.call_span)
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TypeBound {
     pub parameter: String,
     pub interface: String,
@@ -89,11 +89,17 @@ pub fn implementer_token(t: &Type) -> Option<String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TraitMetadata {
     bounds: BTreeMap<String, BTreeMap<String, String>>,
+    // Only canonical inherent methods may use their generic receiver record
+    // in the bounded signature. Ordinary functions do not gain this ability.
+    method_receivers: BTreeMap<String, Type>,
     interfaces: BTreeMap<String, BTreeMap<String, TraitSignature>>,
     impls: BTreeSet<(String, String)>,
     methods: BTreeMap<(String, String, String), String>,
 }
 impl TraitMetadata {
+    pub(crate) fn set_method_receiver(&mut self, symbol: &str, ty: Type) {
+        self.method_receivers.insert(symbol.to_owned(), ty);
+    }
     pub fn bound(&self, function: &str, parameter: &str) -> Option<&str> {
         self.bounds
             .get(function)?
@@ -156,7 +162,19 @@ impl TraitMetadata {
                     "bounded generic function requires #[total], no effects and one trait per type parameter",
                 ));
             }
+            let receiver = self.method_receivers.get(name);
+            if let Some(ty) = receiver
+                && (!program.scalar_only_generic_functions.contains(name)
+                    || !f
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name == "self" && !p.mutable && &p.ty == ty)
+                    || !matches!(ty, Type::Named(_, args) if *args == crate::methods::binder_arguments(&f.generics, &[])))
+            {
+                return Err(error(f.span, "inconsistent bounded method receiver"));
+            }
             let value = |ty: &Type| match ty {
+                _ if Some(ty) == receiver => true,
                 Type::Named(n, args) => {
                     args.is_empty() && (bounds.contains_key(n) || records.contains(n))
                 }
@@ -370,12 +388,11 @@ pub(crate) fn register(
             return Err(error(span, "missing trait implementation method"));
         }
     }
-    let metadata = TraitMetadata {
+    Ok(TraitMetadata {
         bounds,
+        method_receivers: BTreeMap::new(),
         interfaces: signatures,
         impls: seen,
         methods: methods_by_key,
-    };
-    metadata.validate(program)?;
-    Ok(metadata)
+    })
 }

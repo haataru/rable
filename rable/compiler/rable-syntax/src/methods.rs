@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug)]
 pub struct ProjectMethod {
     pub receiver: String,
+    pub bounds: Vec<TypeBound>,
     pub function: Function,
     pub public: bool,
 }
@@ -204,7 +205,7 @@ fn elaborate_methods(
     impls: Vec<ResolvedTraitImpl>,
     bounds: BTreeMap<String, BTreeMap<String, String>>,
 ) -> P<Program> {
-    let trait_catalog = traits::register(&mut program, traits, impls, &mut origins, bounds)?;
+    let mut trait_catalog = traits::register(&mut program, traits, impls, &mut origins, bounds)?;
     let records = program
         .structs
         .iter()
@@ -296,9 +297,14 @@ fn elaborate_methods(
         if function.is_generic() {
             program.scalar_only_generic_functions.insert(symbol.clone());
         }
+        if trait_catalog.has_bounds(&symbol) {
+            trait_catalog.set_method_receiver(&symbol, receiver_ty);
+        }
         function.name = symbol;
         program.functions.push(function);
     }
+    // All bounded templates, including synthesized methods, are now present.
+    trait_catalog.validate(&program)?;
     let mut pass = Elaborator {
         catalog: &catalog,
         trait_catalog: &trait_catalog,

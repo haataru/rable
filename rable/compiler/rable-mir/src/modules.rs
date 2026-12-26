@@ -364,25 +364,7 @@ fn resolve(
                 .and_then(|table| table.get(&path))
                 .and_then(|local| local.traits.function_bounds.get(&f.name))
             {
-                let mut resolved = BTreeMap::new();
-                for b in bounds {
-                    let span = rewrite.span(b.span)?;
-                    rewrite.visit(1, span)?;
-                    if rewrite.bound.contains_key(&b.interface)
-                        || rewrite.const_bound.contains_key(&b.interface)
-                    {
-                        return Err(error(span, "generic parameter cannot name a trait bound"));
-                    }
-                    let binder = rewrite
-                        .bound
-                        .get(&b.parameter)
-                        .ok_or_else(|| error(span, "unknown bound parameter"))?;
-                    let interface = rewrite.lookup(&b.interface, &[Kind::Trait], span)?;
-                    if resolved.insert(binder.clone(), interface).is_some() {
-                        return Err(error(span, "duplicate trait bound"));
-                    }
-                }
-                trait_bounds.insert(function.name.clone(), resolved);
+                trait_bounds.insert(function.name.clone(), rewrite.trait_bounds(bounds)?);
             }
             if methods_enabled {
                 origins.insert(function.name.clone(), path.clone());
@@ -505,10 +487,14 @@ fn resolve(
                 }
                 let function =
                     rewrite.function_named(&method.function, Some(&method.function.name))?;
+                let symbol = symbol_name(&path, &local_symbol);
+                if !method.bounds.is_empty() {
+                    trait_bounds.insert(symbol.clone(), rewrite.trait_bounds(&method.bounds)?);
+                }
                 methods.push(ast::ResolvedMethod {
                     receiver: record.name.clone(),
                     function,
-                    symbol: symbol_name(&path, &local_symbol),
+                    symbol,
                     owner: path.clone(),
                     public: method.public,
                 });
@@ -538,6 +524,26 @@ struct Rewrite<'a> {
     preserve_methods: bool,
 }
 impl Rewrite<'_> {
+    fn trait_bounds(&mut self, bounds: &[ast::TypeBound]) -> R<BTreeMap<String, String>> {
+        let mut resolved = BTreeMap::new();
+        for b in bounds {
+            let span = self.span(b.span)?;
+            self.visit(1, span)?;
+            if self.bound.contains_key(&b.interface) || self.const_bound.contains_key(&b.interface)
+            {
+                return Err(error(span, "generic parameter cannot name a trait bound"));
+            }
+            let binder = self
+                .bound
+                .get(&b.parameter)
+                .ok_or_else(|| error(span, "unknown bound parameter"))?;
+            let interface = self.lookup(&b.interface, &[Kind::Trait], span)?;
+            if resolved.insert(binder.clone(), interface).is_some() {
+                return Err(error(span, "duplicate trait bound"));
+            }
+        }
+        Ok(resolved)
+    }
     fn visit(&mut self, depth: usize, span: Span) -> R<()> {
         if depth > MAX_DEPTH {
             return Err(error(span, "module AST depth limit exceeded"));

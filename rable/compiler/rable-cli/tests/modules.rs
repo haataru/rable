@@ -776,3 +776,49 @@ fn unused_bound_template_accepts_empty_impl_catalog_but_not_bad_selection() {
     fs::write(&path, source.replace("::f(x)", "::missing(x)")).unwrap();
     expect_error(&path, "unknown trait member");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn bounded_methods_check_concrete_contracts_and_execute_imported_specializations() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/modules/bounded_methods/main.rb");
+    let run = rable().arg("validate").arg(&source).output().unwrap();
+    let report = text(&run);
+    assert!(run.status.success(), "{report}");
+    assert!(
+        report.contains("0x000000000000012a") && report.contains("MIR and native exit agree: 42"),
+        "{report}"
+    );
+}
+
+#[test]
+fn false_bounded_method_and_actual_trait_impl_contracts_do_not_produce_an_elf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.rb");
+    let out = dir.path().join("not-admitted");
+    let src = "trait Rate{fn rate(self:Self)->u64;} impl Rate for u64{#[total] fn rate(self:u64)->u64 requires{self<10} ensures{result==old(self)}{return self;}} struct Box<T>{n:T} impl<X:Rate> Box<X>{#[total] fn get(self:Box<X>)->u64 requires{self.n<10} ensures{result==old(self).n}{return <X as Rate>::rate(self.n);}} fn main()->u64{let b:Box<u64>=new Box<u64>{n:7};return b.get();}";
+    fs::write(&path, src).unwrap();
+    let good = verify(&path);
+    assert!(good.status.success(), "{}", text(&good));
+    for (from, to, reason) in [
+        ("self.n<10", "self.n<20", "requires[1]"),
+        ("{n:7}", "{n:11}", "requires[1]"),
+        ("result==old(self).n", "result==0", "ensures[1]"),
+        ("result==old(self)}", "result==0}", "ensures[1]"),
+    ] {
+        fs::write(&path, src.replace(from, to)).unwrap();
+        let report = text(&verify(&path));
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false") && report.contains(reason),
+            "{report}"
+        );
+        let denied = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+}
