@@ -113,6 +113,32 @@ impl NativeSequenceLayout<'_> {
         }
         (bytes.len() as u64 == self.stride).then_some(bytes)
     }
+
+    /// Inverse on the canonical complete element extent only. A nominal
+    /// value is reconstructed from this immutable type, never from a caller
+    /// supplied tag or the apparent size of a buffer. Invalid bool bytes
+    /// and short or trailing storage are not silently normalized.
+    pub fn decode_copy_bytes(&self, bytes: &[u8]) -> Option<Value> {
+        if bytes.len() as u64 != self.stride {
+            return None;
+        }
+        let mut fields = Vec::with_capacity(self.leaves.len());
+        for leaf in &self.leaves {
+            let start = usize::try_from(leaf.offset).ok()?;
+            let end = usize::try_from(leaf.offset.checked_add(leaf.width)?).ok()?;
+            fields.push(decode_scalar(leaf.ty, bytes.get(start..end)?)?);
+        }
+        let value = match self.ty {
+            Ty::Record { name, .. } => Value::Record {
+                name: name.clone(),
+                fields,
+            },
+            _ if fields.len() == 1 => fields.pop()?,
+            _ => return None,
+        };
+        ir::validate_value(self.ty, &value).ok()?;
+        Some(value)
+    }
 }
 
 fn encode_scalar(value: &Value, bytes: &mut Vec<u8>) -> Option<()> {
@@ -139,6 +165,25 @@ fn scalar_width(ty: &Ty) -> Option<u64> {
         Ty::I64 | Ty::U64 => Some(8),
         _ => None,
     }
+}
+
+fn decode_scalar(ty: &Ty, bytes: &[u8]) -> Option<Value> {
+    Some(match ty {
+        Ty::I8 => Value::I8(i8::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::I16 => Value::I16(i16::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::I32 => Value::I32(i32::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::I64 => Value::I64(i64::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::U8 => Value::U8(u8::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::U16 => Value::U16(u16::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::U32 => Value::U32(u32::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::U64 => Value::U64(u64::from_le_bytes(bytes.try_into().ok()?)),
+        Ty::Bool => Value::Bool(match bytes {
+            [0] => false,
+            [1] => true,
+            _ => return None,
+        }),
+        _ => return None,
+    })
 }
 
 fn layout<'a>(

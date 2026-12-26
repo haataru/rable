@@ -60,6 +60,17 @@ fn canonical_dense_layout_uses_exact_nominal_shape_and_scalar_bytes() {
         record.encode_copy_bytes(&first).unwrap(),
         [255, 255, 255, 255, 255, 255, 255, 255, 0, 128, 1, 42]
     );
+    let bytes = [255, 255, 255, 255, 255, 255, 255, 255, 0, 128, 1, 42];
+    assert_eq!(record.decode_copy_bytes(&bytes), Some(first.clone()));
+    assert!(record.decode_copy_bytes(&bytes[..11]).is_none());
+    assert!(
+        record
+            .decode_copy_bytes(&[bytes.as_slice(), &[0]].concat())
+            .is_none()
+    );
+    let mut invalid_bool = bytes;
+    invalid_bool[10] = 2;
+    assert!(record.decode_copy_bytes(&invalid_bool).is_none());
     let Value::Record { fields, .. } = first else {
         unreachable!()
     };
@@ -193,6 +204,13 @@ fn scalar_layouts_keep_natural_width_and_maximum_byte_capacity() {
         assert_eq!(layout.byte_capacity(), 64 * width);
         assert!(layout.byte_capacity() <= 512);
         assert_eq!(layout.encode_copy_bytes(&value).unwrap(), bytes);
+        assert_eq!(layout.decode_copy_bytes(&bytes), Some(value));
+        assert!(layout.decode_copy_bytes(&[]).is_none());
+        if ty == Ty::Bool {
+            for byte in 2..=255 {
+                assert!(layout.decode_copy_bytes(&[byte]).is_none());
+            }
+        }
     }
 }
 
