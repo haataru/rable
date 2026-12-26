@@ -34,10 +34,10 @@ def elf_target(path):
             "type": {2: "ET_EXEC", 3: "ET_DYN"}[kind]}
 
 
-def observe(cwd, args, expected):
+def observe(cwd, args, expected, timeout=30):
     try:
         process = subprocess.run(
-            args, cwd=cwd, capture_output=True, timeout=30, check=False,
+            args, cwd=cwd, capture_output=True, timeout=timeout, check=False,
             text=True, encoding="utf-8", errors="replace",
             env={**os.environ, "LC_ALL": "C"},
         )
@@ -147,6 +147,116 @@ def smoke_typed_byte_stdio(work, report, check):
     require(failure, not os.path.lexists(rejected), "rejected proof produced an artifact")
 
 
+def observe_line_report_elf(work, elf, original_digest, data, expected, output,
+                            consumed, *, write_error=False):
+    record = {"argv": [f"./{elf.name}"], "stdin_hex": data.hex(),
+              "expected_exit": expected, "expected_stdout_hex": output.hex(),
+              "expected_consumed": consumed, "initial_write_error": write_error,
+              "runtime_path": "", "passed": False}
+    try:
+        require(record, digest(elf) == original_digest, "ELF changed before invocation")
+        if record.get("mismatches"):
+            return record
+        # A private seekable input exposes the actual consumed offset, not
+        # just observed stdout. A read-only stdout controls an initial error.
+        with tempfile.TemporaryDirectory(prefix="line-report-", dir=work) as directory:
+            input_path = Path(directory) / "input"
+            output_path = Path(directory) / "output"
+            input_path.write_bytes(data)
+            output_path.write_bytes(b"")
+            with input_path.open("rb") as inp, output_path.open("rb" if write_error else "wb") as out:
+                process = subprocess.run(record["argv"], cwd=work, stdin=inp, stdout=out,
+                                         stderr=subprocess.PIPE, timeout=5, check=False,
+                                         env={"PATH": "", "LC_ALL": "C"})
+                actual_consumed = inp.tell()
+            actual_output = output_path.read_bytes()
+        record.update(exit=process.returncode, stdout_hex=actual_output.hex(),
+                      stderr_hex=process.stderr.hex(), consumed=actual_consumed,
+                      elf_sha256=digest(elf), passed=True)
+        require(record, process.returncode == expected, "unexpected process exit")
+        require(record, actual_output == output, "unexpected stdout bytes")
+        require(record, actual_consumed == consumed, "unexpected consumed input offset")
+        require(record, not process.stderr, "unexpected stderr bytes")
+        require(record, record["elf_sha256"] == original_digest,
+                "ELF changed after invocation")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        record.update(error=str(error), passed=False)
+    return record
+
+
+def smoke_line_report(work, report, check):
+    path = "rable/examples/line-report/raw_echo.rb"
+    fixture = work / "raw-echo.rb"
+    shutil.copy2(ROOT / path, fixture)
+    report["fixtures"][fixture.name] = {"repository_path": path, "sha256": digest(fixture)}
+    # Strengthen only the returned status contract; LF is not the only
+    # possible completed input. The existing source and runtime stay intact.
+    source = fixture.read_bytes()
+    old = b"ensures { result.status <= 4 }"
+    if source.count(old) != 1:
+        raise ValueError("line-report negative fixture no longer identifies one status contract")
+    negative = work / "invalid-line-report.rb"
+    negative.write_bytes(source.replace(old, b"ensures { result.status == 0 }"))
+    report["fixtures"][negative.name] = {"derived_from": fixture.name,
+                                          "sha256": digest(negative)}
+    proof = check(["./rable", "verify-line-output", fixture.name], 0)
+    require(proof, "proved pure line output continuation and typed extent" in proof.get("stdout", "")
+            and "No actual stdout or executable admission." in proof.get("stdout", ""),
+            "expected the proof-only line-output result")
+    elf = work / "raw-echo"
+    # The public build validates the complete fixed corpus before publishing.
+    # Use the same bounded wall-clock timeout as the public entry test, not a
+    # different proof budget or a skipped runtime validation stage.
+    build = check(["./rable", "build-line-report", fixture.name, "-o", elf.name], 0, timeout=1200)
+    summary = build.get("stdout", "")
+    require(build, "1863 decoded completed reports" in summary
+            and "1838 controlled native completed reports" in summary
+            and "25 prefix read-error cases model-only" in summary,
+            "expected complete dedicated build validation")
+    for label in ("modeled write failures", "modeled incomplete write schedules",
+                  "decoded actual helper calls", "controlled initial write errors"):
+        match = re.search(r"(\d+) " + label, summary)
+        require(build, match is not None and int(match.group(1)) > 0,
+                f"expected positive count of {label}")
+    require(build, elf.is_file(), "expected a generated ELF")
+    # Two packed words, including NUL and high-bit bytes; no LF in the payload.
+    full = bytes((0, 1, 2, 3, 4, 5, 6, 7, 128, 129, 130, 131, 252, 253, 254, 255))
+    cases = [
+        (b"hello\nrest", 0, b"hello", 6, False),
+        (b"abc", 1, b"abc", 3, False),
+        (b"", 2, b"", 0, False),
+        (full + b"\nrest", 0, full, 17, False),
+        (full + b"Xrest", 3, full, 17, False),
+        (b"abc\nrest", 255, b"", 4, True),
+    ]
+    if build["passed"]:
+        sha = digest(elf)
+        metadata = elf_target(elf)
+        report["generated_line_report_elf"] = {"sha256": sha, "elf": metadata}
+        require(build, metadata["type"] == "ET_EXEC", "expected the non-PIE line-report executable")
+        for data, expected, output, consumed, write_error in cases:
+            report["checks"].append(observe_line_report_elf(
+                work, elf, sha, data, expected, output, consumed, write_error=write_error))
+        duplicate = check(["./rable", "build-line-report", fixture.name, "-o", elf.name], 1)
+        duplicate["elf_sha256"] = digest(elf)
+        require(duplicate, "output already exists" in duplicate.get("stderr", "")
+                and not duplicate.get("stdout", "") and duplicate["elf_sha256"] == sha,
+                "existing ELF was not rejected unchanged")
+    else:
+        for data, *_ in cases:
+            report["checks"].append({"argv": [f"./{elf.name}"], "stdin_hex": data.hex(),
+                                     "passed": False, "skipped": "build did not validate"})
+        report["checks"].append({"argv": ["./rable", "build-line-report", fixture.name, "-o", elf.name],
+                                 "passed": False, "skipped": "build did not validate"})
+    failure = check(["./rable", "verify-line-output", negative.name], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold() and not failure.get("stdout", ""),
+            "expected a refuted status contract")
+    rejected = work / "rejected-line-report"
+    failure = check(["./rable", "build-line-report", negative.name, "-o", rejected.name], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold() and not failure.get("stdout", ""),
+            "expected a refuted status contract")
+    require(failure, not os.path.lexists(rejected), "rejected proof produced an artifact")
+
 def run_smoke(options, report):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("smoke requires an x86-64 Linux host (including WSL2)")
@@ -170,8 +280,8 @@ def run_smoke(options, report):
             shutil.copy2(source, fixture)
             report["fixtures"][source.name] = {"repository_path": path, "sha256": digest(fixture)}
 
-        def check(argv, exit_code):
-            record = observe(work, argv, exit_code)
+        def check(argv, exit_code, timeout=30):
+            record = observe(work, argv, exit_code, timeout)
             report["checks"].append(record)
             return record
 
@@ -205,6 +315,8 @@ def run_smoke(options, report):
                 and not negative.get("stdout", ""), "expected rejection of the false proof term")
         if options.typed_byte_stdio:
             smoke_typed_byte_stdio(work, report, check)
+        if options.line_report:
+            smoke_line_report(work, report, check)
 
 
 def main():
@@ -219,6 +331,8 @@ def main():
     parser.add_argument("--tessera-version", required=True, help="packager's Tessera version")
     parser.add_argument("--typed-byte-stdio", action="store_true",
                         help="also smoke the dedicated native typed byte stdio route")
+    parser.add_argument("--line-report", action="store_true",
+                        help="also smoke the dedicated native bounded line report route")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -241,7 +355,7 @@ def main():
         run_smoke(options, report)
     except (OSError, ValueError) as error:
         report["error"] = str(error)
-    expected_checks = 14 if options.typed_byte_stdio else 7
+    expected_checks = 7 + (7 if options.typed_byte_stdio else 0) + (11 if options.line_report else 0)
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))

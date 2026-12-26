@@ -161,6 +161,8 @@ fi
 sha256sum "$work/first/package.tar" "$work/second/package.tar"
 
 # Test both locally created distributions outside the source trees.
+# Current candidates exposing build-line-report also run that bounded profile.
+# Omit --line-report only for older revisions without the public command.
 smoke_failure=0
 for side in first second; do
     unpack="$work/$side"
@@ -173,7 +175,7 @@ for side in first second; do
     if ! python3 "$work/A/rable/tests/integration/research-release-smoke.py" \
         --candidate-sha "$candidate" --rable-version "$rable_version" \
         --tessera-version "$tessera_version" --rable "$bin/rable" \
-        --tessera "$bin/tessera" > "$unpack/smoke.json"; then
+        --tessera "$bin/tessera" --line-report > "$unpack/smoke.json"; then
         smoke_failure=1
     fi
 done

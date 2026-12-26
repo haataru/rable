@@ -173,6 +173,30 @@ the documented Linux host tools; the generated executable needs none of them.
 As with baseline smoke, the source fixture comes from the checked-out
 candidate, not from an externally supplied program or an unpacked archive.
 
+For a candidate that supports [bounded native line reports](bounded-line-output.md#bounded-report-executable),
+append `--line-report`. This adds eleven checks independently of the byte-stdio
+option, without changing the research archive layout. The smoke copies the
+self-contained `raw_echo.rb` fixture from the same checkout, verifies its
+proof-only output continuation, and builds one executable through the public
+checked `build-line-report` command. The full fixed translation-validation
+corpus must complete before the local output is published. The proof, build,
+six controlled runtime observations, no-clobber check,
+and two false-contract checks are recorded individually (eleven additional
+checks in total). The same immutable ELF is exercised with LF and an unread suffix,
+partial and empty EOF, a full 16-byte binary prefix and LF, an overlong line
+that stops at byte 17, and an initial stdout error. Each runtime observation records exact
+stdout bytes, process status, consumed input offset, empty `PATH` and unchanged
+ELF digest. The initial write failure returns 255. Rebuilding to the existing
+output must fail without modifying it. A deliberately false status contract
+must be refuted by verify and build and must not emit any artifact.
+
+This is one-line bounded I/O, not repeated input, arbitrary descriptors,
+general host progress, a native multi-line program or a security audit. It uses
+its existing controlled validation, including model-only cases; the six package
+runtime observations are genuinely native. If both optional profiles are enabled,
+the smoke has 25 checks (7 baseline, 7 byte-stdio, 11 line-report). The dedicated
+line-report compiler build may take several minutes; no proof budget is changed.
+
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the
 recorded ISA, class and byte order; binary hashes identify the supplied
