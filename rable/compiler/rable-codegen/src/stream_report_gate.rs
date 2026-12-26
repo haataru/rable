@@ -724,7 +724,13 @@ fn controlled_case(gate: &ModeledGate<'_, '_>, row: &Recipe) -> Result<(), Strin
         let bounded = file_length(&output_path).is_some_and(|n| n <= row.expected.len() as u64)
             && file_length(&err_path) == Some(0);
         match child.try_wait() {
-            Ok(Some(status)) if bounded => break status,
+            Ok(Some(status))
+                if bounded
+                    && start.elapsed() < CHILD_TIMEOUT
+                    && gate.work.start.elapsed() < VALIDATION_TIME =>
+            {
+                break status;
+            }
             Ok(None)
                 if bounded
                     && start.elapsed() < CHILD_TIMEOUT
