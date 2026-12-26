@@ -475,3 +475,146 @@ fn aggregate_inference_preserves_import_identity_and_constant_aliases() {
     assert_eq!(p.functions.len(), 2);
     assert_eq!(p.functions[0].ret, p.functions[1].ret);
 }
+
+#[test]
+fn structural_inference_selects_same_specialization_as_explicit_call() {
+    let source = "
+        struct Box<T>{value:T}
+        struct Pair<A,B>{a:A,b:B}
+        const CAP:u64=2;
+        #[total] fn unpack<T>(x:Box<T>)->T{return x.value;}
+        #[total] fn first<T>(x:[T;2])->T{return x[0];}
+        #[total] fn left<T>(x:Pair<T,u8>)->T{return x.a;}
+        #[total] fn repeated<T>(x:Pair<T,T>,y:T)->T{return x.b;}
+        #[total] fn a(x:Box<u16>)->u16{return unpack(x);}
+        #[total] fn b(x:[u16;CAP])->u16{return first(x);}
+        #[total] fn c(x:Pair<i8,u8>)->i8{return left(x);}
+        #[total] fn d(x:Pair<u8,u8>,y:u8)->u8{return repeated(x,y);}
+        #[total] fn e(x:[Box<u16>;2])->Box<u16>{return first(x);}
+    ";
+    let inferred = lower_src(source).unwrap();
+    let mut ast = parse(source);
+    let args = [
+        ast::Type::U16,
+        ast::Type::U16,
+        ast::Type::I8,
+        ast::Type::U8,
+        ast::Type::Named("Box".into(), vec![ast::Type::U16]),
+    ];
+    for (i, t) in args.into_iter().enumerate() {
+        let ast::StmtKind::Return(Some(e)) = &mut ast.functions[i + 4].body[0].kind else {
+            panic!()
+        };
+        let ast::ExprKind::Call(name, args) = &e.kind else {
+            panic!()
+        };
+        e.kind = ast::ExprKind::GenericCall {
+            name: name.clone(),
+            type_args: vec![t],
+            args: args.clone(),
+        };
+    }
+    assert_eq!(inferred, lower(&ast).unwrap());
+}
+
+#[test]
+fn structural_inference_only_admits_exact_single_layer_evidence() {
+    let prefix = "struct Box<T>{value:T} struct Other<T>{value:T}
+        struct Pair<A,B>{a:A,b:B} struct Buf<T,const N:u64>{data:[T;N]}
+        enum Maybe<T>{None,Some(T)}
+        #[total] fn unpack<T>(x:Box<T>)->T{return x.value;}
+        #[total] fn first<T>(x:[T;2])->T{return x[0];}
+        #[total] fn same<T>(x:Pair<T,T>)->T{return x.a;}
+        #[total] fn both<T>(x:Box<T>,y:T)->T{return y;}
+        #[total] fn fixed<T>(x:Pair<T,u8>)->T{return x.a;}
+        #[total] fn nested<T>(x:Box<Box<T>>)->T{return x.value.value;}
+        #[total] fn const_record<T>(x:Buf<T,const 2>)->T{return x.data[0];}
+        #[total] fn from_sum<T>(x:Maybe<T>)->bool{return is_variant(x,Maybe::<T>::Some);}";
+    for (body, needle) in [
+        (
+            "fn f(x:Other<u8>)->u8{return unpack(x);}",
+            "cannot infer type",
+        ),
+        ("fn f(x:[u8;3])->u8{return first(x);}", "cannot infer type"),
+        (
+            "fn f(x:Pair<u8,i8>)->u8{return same(x);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(x:Box<u8>,y:i8)->i8{return both(x,y);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(x:Pair<u8,i8>)->u8{return fixed(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Box<Box<u8>>)->u8{return nested(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Buf<u8,const 2>)->u8{return const_record(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(x:Maybe<u8>)->bool{return from_sum(x);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f()->u8{return unpack(new Box<u8>{value:1});}",
+            "cannot infer type",
+        ),
+        ("fn f()->u8{return first([1,2]);}", "cannot infer type"),
+        (
+            "fn f(x:Box<u8>)->i8{{let x:Box<i8>=new Box<i8>{value:-1}; return unpack(x);}}",
+            "",
+        ),
+    ] {
+        let src = format!("{prefix} {body}");
+        if needle.is_empty() {
+            lower_src(&src).unwrap();
+        } else {
+            fail(&src, needle);
+        }
+    }
+}
+
+#[test]
+fn structural_inference_respects_resolved_nominal_module_identity() {
+    let a = "pub struct Box<T>{value:T} #[total] pub fn unpack<T>(x:Box<T>)->T{return x.value;}";
+    let b = "pub struct Box<T>{value:T}";
+    for (import, ok) in [("crate::a::Box", true), ("crate::b::Box", false)] {
+        let main = format!(
+            "mod a; mod b; use {import} as Reading; use crate::a::unpack;
+            #[total] fn sample(x:Reading<u16>)->u16{{return unpack(x);}}"
+        );
+        let units = [
+            ModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: ast::parse_module(&main).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["a".into()],
+                offset: 1000,
+                file: ast::parse_module(a).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["b".into()],
+                offset: 2000,
+                file: ast::parse_module(b).unwrap(),
+            },
+        ];
+        let result = lower(&resolve_modules(&units).unwrap());
+        if ok {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .iter()
+                    .any(|e| e.message.contains("cannot infer type"))
+            );
+        }
+    }
+}

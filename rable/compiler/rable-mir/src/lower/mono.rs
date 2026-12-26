@@ -282,6 +282,15 @@ impl<'a> Mono<'a> {
         }
         Ok(())
     }
+    fn is_copy_evidence(&self, canonical: &Type) -> bool {
+        let leaf = |ty: &Type| {
+            scalar_token(ty).is_some()
+                || matches!(ty, Type::Named(name, args) if args.is_empty() &&
+                    (self.structs.contains_key(name.as_str()) || self.instances.contains_key(name)))
+        };
+        leaf(canonical) || matches!(canonical, Type::Array(elem, _) if leaf(elem))
+    }
+
     fn remember_type(&mut self, name: &str, source: &Type, canonical: &Type) {
         // Only ordinary non-generic callers consult this evidence. Admit the
         // shape, not the layout: the existing owned ABI checks the latter.
@@ -293,12 +302,7 @@ impl<'a> Mono<'a> {
         {
             return;
         }
-        let leaf = |ty: &Type| {
-            scalar_token(ty).is_some()
-                || matches!(ty, Type::Named(name, args) if args.is_empty() &&
-                    (self.structs.contains_key(name.as_str()) || self.instances.contains_key(name)))
-        };
-        if leaf(canonical) || matches!(canonical, Type::Array(elem, _) if leaf(elem)) {
+        if self.is_copy_evidence(canonical) {
             *self
                 .scopes
                 .last_mut()
@@ -328,6 +332,90 @@ impl<'a> Mono<'a> {
             _ => return None,
         };
         TypeEvidence::scalar(ty)
+    }
+
+    /// Match one already-typed aggregate layer. Only direct type binders in
+    /// a non-const record's type argument list or a literal-length array
+    /// element contribute evidence. No recursive constraint solving.
+    fn structural_evidence<'f>(
+        &mut self,
+        f: &'f ast::Function,
+        formal: &'f Type,
+        actual: TypeEvidence,
+        span: Span,
+        depth: usize,
+    ) -> R<Vec<(&'f str, TypeEvidence)>> {
+        self.visit(depth, span)?;
+        let binder = |ty: &'f Type| {
+            if let Type::Named(name, children) = ty
+                && children.is_empty()
+                && f.generics.contains(name)
+            {
+                return Some(name.as_str());
+            }
+            None
+        };
+        // Top-level T is the existing inference profile.
+        if let Some(name) = binder(formal) {
+            return Ok(vec![(name, actual)]);
+        }
+        if let Type::Array(elem, length) = formal
+            && let Some(name) = binder(elem)
+            && let Type::Array(canonical_element, actual_length) = &actual.canonical
+            && length == actual_length
+            && let Type::Array(source_element, _) | Type::ArrayConst(source_element, _) =
+                &actual.source
+            && self.is_copy_evidence(canonical_element)
+        {
+            return Ok(vec![(
+                name,
+                TypeEvidence {
+                    source: source_element.as_ref().clone(),
+                    canonical: canonical_element.as_ref().clone(),
+                },
+            )]);
+        }
+        let Type::Named(formal_name, formal_args) = formal else {
+            return Ok(vec![]);
+        };
+        let Type::Named(actual_name, actual_args) = &actual.source else {
+            return Ok(vec![]);
+        };
+        if formal_name != actual_name
+            || formal_args.is_empty()
+            || formal_args.len() != actual_args.len()
+            || !self.structs.get(formal_name.as_str()).is_some_and(|decl| {
+                decl.const_generics.is_empty() && decl.generics.len() == formal_args.len()
+            })
+            || !formal_args
+                .iter()
+                .all(|arg| binder(arg).is_some() || scalar_token(arg).is_some())
+        {
+            return Ok(vec![]);
+        }
+        // The enclosing annotation was already normalized, so its original
+        // source arguments have valid name resolution. Reuse that same type
+        // resolver to extract each argument's identity, never parse a mangled
+        // name or infer from a physical layout.
+        let mut result = Vec::new();
+        for (expected, source) in formal_args.iter().zip(actual_args) {
+            let canonical = self.ty(source, span, depth + 1)?;
+            if let Some(name) = binder(expected) {
+                if !self.is_copy_evidence(&canonical) {
+                    return Ok(vec![]);
+                }
+                result.push((
+                    name,
+                    TypeEvidence {
+                        source: source.clone(),
+                        canonical,
+                    },
+                ));
+            } else if &canonical != expected {
+                return Ok(vec![]);
+            }
+        }
+        Ok(result)
     }
 
     fn inferred_call(
@@ -381,26 +469,24 @@ impl<'a> Mono<'a> {
         let mut evidence = BTreeMap::new();
         for (param, arg) in f.params.iter().zip(args) {
             self.visit(depth + 1, arg.span)?;
-            let Type::Named(binder, children) = &param.ty else {
-                continue;
-            };
-            if !children.is_empty() || !f.generics.contains(binder) {
-                continue;
-            }
             if let Some(ty) = self.type_evidence(arg) {
-                match evidence.entry(binder.as_str()) {
-                    std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(ty);
-                    }
-                    std::collections::btree_map::Entry::Occupied(slot) => {
-                        let previous: &TypeEvidence = slot.get();
-                        if previous.canonical != ty.canonical {
-                            return Err(error(
-                                arg.span,
-                                format!(
-                                    "conflicting type evidence for '{binder}'; supply explicit type arguments"
-                                ),
-                            ));
+                for (binder, ty) in
+                    self.structural_evidence(f, &param.ty, ty, arg.span, depth + 1)?
+                {
+                    match evidence.entry(binder) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(ty);
+                        }
+                        std::collections::btree_map::Entry::Occupied(slot) => {
+                            let previous: &TypeEvidence = slot.get();
+                            if previous.canonical != ty.canonical {
+                                return Err(error(
+                                    arg.span,
+                                    format!(
+                                        "conflicting type evidence for '{binder}'; supply explicit type arguments"
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
