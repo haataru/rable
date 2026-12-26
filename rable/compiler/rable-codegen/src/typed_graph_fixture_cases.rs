@@ -36,6 +36,8 @@ const SCALARS: &str = r#"
     if full {vec_drop(v);return 99;} else {}
     let lower:bool=vec_try_reserve(&mut v,1);
     if lower {} else {vec_drop(v);return 99;}
+    let zero_no_op:bool=vec_try_reserve(&mut v,0);
+    if zero_no_op {} else {vec_drop(v);return 99;}
     let count:u64=vec_len(&v);
     let first:i16=vec_at(&v,0);let second:i16=vec_at(&v,1);
     let grown:bool=vec_try_reserve(&mut v,3);
@@ -90,6 +92,18 @@ struct Right { flag:bool, reading:i32, code:u8 }
         let sign:i32=original.reading;
         vec_drop(right);vec_drop(moved);return original.code;
     }
+}
+"#;
+
+const ZERO_ONLY: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==83}
+{
+    let mut v:Vec<i16>=vec_empty::<i16>();
+    let ready:bool=vec_try_reserve(&mut v,0);
+    if ready {
+        let n:u64=vec_len(&v);
+        vec_drop(v);return 83;
+    } else {vec_drop(v);return 99;}
 }
 "#;
 
@@ -786,6 +800,33 @@ fn compare_fixture(
         assert_eq!(actual.allocations_consumed, consumed);
         assert_eq!(actual.unused_allocations, schedule.len() - consumed);
         compare_decoded(&module, &steps, &fixture.frame, &actual);
+        if source_text == SCALARS && logical[0] == R::Available {
+            // Both a positive lower reserve and a literal-zero reserve
+            // retain the full prefix, consume no reply and actually issue
+            // one Cap call with their complete source-operation marker.
+            for target in [0, 1] {
+                let (index, step) = steps
+                    .iter()
+                    .enumerate()
+                    .find(|(_, step)| {
+                        matches!(step.event, ByteSequenceEvent::Reserve {
+                        target: n, response: None, success: true, ..
+                    } if n == target)
+                    })
+                    .unwrap();
+                let previous = &actual.boundaries[index - 1];
+                let observed = &actual.boundaries[index];
+                assert_eq!(observed.live, previous.live);
+                assert_eq!(observed.owners, previous.owners);
+                assert_eq!(observed.primitive_count, previous.primitive_count + 1);
+                assert_eq!(
+                    actual.events[previous.primitive_count].site.operation,
+                    P::Cap
+                );
+                assert_eq!(usize::from(observed.site.block), step.site.block);
+                assert_eq!(observed.site.instruction.map(usize::from), step.site.op);
+            }
+        }
         fixture.check_bytes().unwrap();
     }
 }
@@ -798,6 +839,82 @@ fn generic_signed_scalar_graph_matches_source_byte_decoder_all_schedules() {
 #[test]
 fn generic_same_width_distinct_nominal_graph_matches_full_source_and_decoder() {
     compare_fixture(NOMINALS, 3, expected_nominals);
+}
+
+#[test]
+fn generic_literal_zero_reserve_uses_only_cap_and_no_allocation_response() {
+    let module = lower(ZERO_ONLY);
+    let proof = verify_sequence_module(&module).unwrap();
+    let typed = prepare_native_sequence_layout(&proof).unwrap();
+    let graph = lower_byte_sequence_graph(&typed).unwrap();
+    let plan = prepare_typed_machine_layout(&graph).unwrap();
+    assert_eq!(plan.max_growth_responses(), 0);
+    let fixture = prepare_model_fixture(&plan).unwrap();
+    assert_descriptor(&plan, &fixture.frame);
+    assert_eq!(fixture.frame.max_growth_responses, 0);
+    assert!(
+        !fixture
+            .frame
+            .calls
+            .iter()
+            .any(|site| site.operation == P::Grow)
+    );
+    let source = run_module(&module, &[], ir::MAX_WORK as u64).unwrap();
+    assert_eq!(
+        source.completion,
+        ModuleCompletion::Returned(Some(Value::U8(83)))
+    );
+    assert_eq!(source.reserves_consumed, 0);
+    let steps = source_steps(&module, &source);
+    let byte = evaluate_byte_sequence_graph(&graph, &[]);
+    assert_eq!(byte.completion, ByteSequenceCompletion::Returned(83));
+    assert_eq!(byte.steps, steps);
+    assert!(byte.live.is_empty());
+    assert_eq!((byte.responses_consumed, byte.unused_responses), (0, 0));
+    let actual = fixture.observe(&[]).unwrap();
+    assert_eq!(
+        (actual.allocations_consumed, actual.unused_allocations),
+        (0, 0)
+    );
+    assert_eq!((actual.elf.exit_arg, actual.elf.exit), (83, 83));
+    compare_decoded(&module, &steps, &fixture.frame, &actual);
+    assert_eq!(
+        actual
+            .events
+            .iter()
+            .map(|event| event.site.operation)
+            .collect::<Vec<_>>(),
+        [P::New, P::Cap, P::Len, P::Release]
+    );
+    let reserve = steps
+        .iter()
+        .position(|step| {
+            matches!(
+                step.event,
+                ByteSequenceEvent::Reserve {
+                    target: 0,
+                    response: None,
+                    success: true,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let previous = &actual.boundaries[reserve - 1];
+    let observed = &actual.boundaries[reserve];
+    assert_eq!(previous.primitive_count + 1, observed.primitive_count);
+    assert_eq!(
+        actual.events[previous.primitive_count].site.operation,
+        P::Cap
+    );
+    assert_eq!(previous.live, observed.live);
+    assert_eq!(previous.owners, observed.owners);
+    assert!(
+        fixture
+            .observe(&[A::Denied])
+            .unwrap_err()
+            .contains("outside sealed bound")
+    );
 }
 
 #[test]
