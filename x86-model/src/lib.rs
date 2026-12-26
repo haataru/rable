@@ -11,9 +11,16 @@ pub use file_io::{
     FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
 };
 mod byte_memory;
+mod closed_resource_fixture;
 pub use bulk_stdio::{
     BulkReadObservation, BulkResponseKind, BulkStdin, BulkStreamPolicy, ElfBulkStreamObservation,
     MAX_BULK_BYTES,
+};
+pub use closed_resource_fixture::{
+    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
+    ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
+    ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,
+    ResourceFixtureValue, model_closed_resource_fixture_elf,
 };
 mod byte_stdio;
 mod line_report_stdio;
@@ -207,6 +214,8 @@ struct Cpu<'a> {
     image: Image<'a>,
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
+    // Empty except during the fixed private resource fixture observation.
+    resource_frames: Vec<closed_resource_fixture::RoleWrites>,
     memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
@@ -376,6 +385,9 @@ impl Cpu<'_> {
         Self::stack_range(a, w)?;
         for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
             self.stack.insert(a + j as u64, *b);
+        }
+        for frame in &mut self.resource_frames {
+            frame.note_write(a, w);
         }
         Ok(())
     }
@@ -1438,6 +1450,7 @@ enum CallWatch<'w> {
     Byte(&'w mut ByteCallWatch),
     Line(&'w mut line_stdio::LineCallWatch),
     Report(&'w mut line_report_stdio::ReportCallWatch),
+    ClosedResource(&'w mut closed_resource_fixture::Watch),
 }
 
 impl CallWatch<'_> {
@@ -1446,21 +1459,24 @@ impl CallWatch<'_> {
             Self::Byte(watch) => watch.entry,
             Self::Line(watch) => watch.entry,
             Self::Report(watch) => watch.entry,
+            Self::ClosedResource(watch) => watch.main_entry(),
         }
     }
 
     fn before(&self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::Report(watch) => watch.before(cpu, instruction),
+            Self::ClosedResource(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
 
-    fn entered(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
+    fn entered(&mut self, cpu: &mut Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::Byte(watch) => watch.entered(cpu, instruction),
             Self::Line(watch) => watch.entered(cpu, instruction),
             Self::Report(watch) => watch.entered(cpu, instruction),
+            Self::ClosedResource(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1482,10 +1498,14 @@ fn model_observed<'a>(
         if image.entry == watch.entry() {
             return err("observed scalar helper cannot be the process entry");
         }
+        if let CallWatch::ClosedResource(resource) = watch {
+            resource.validate_entries(&image)?;
+        }
     }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
+        resource_frames: Vec::new(),
         memory,
         stdio,
         stream,
@@ -1512,7 +1532,7 @@ fn model_observed<'a>(
         if exit.is_none()
             && let Some(watch) = watch.as_mut()
         {
-            watch.entered(&cpu, &i)?;
+            watch.entered(&mut cpu, &i)?;
         }
         if let Some(exit_arg) = exit {
             if let Some(file) = &cpu.file {

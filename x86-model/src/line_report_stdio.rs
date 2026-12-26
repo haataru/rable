@@ -325,6 +325,7 @@ mod tests {
             },
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
+            resource_frames: Vec::new(),
             memory: Some(byte_memory::Memory::new(0).unwrap()),
             stdio: None,
             stream: Some(byte_stdio::StreamEnvironment::new_report(reads, replies).unwrap()),

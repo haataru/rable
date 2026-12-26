@@ -39,6 +39,12 @@ pub use rable_x86_model::{
 pub use rable_x86_model::{
     ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
 };
+pub use rable_x86_model::{
+    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
+    ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
+    ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,
+    ResourceFixtureValue, model_closed_resource_fixture_elf,
+};
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;
