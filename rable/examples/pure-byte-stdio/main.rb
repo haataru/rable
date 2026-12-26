@@ -1,5 +1,5 @@
 // One standalone typed call from the bounded scalar stdio profile.
-// Proof only: native emission is not implemented for this combined IR.
+// Native build is available only through the dedicated checked stdio gate.
 #[verified] #[total]
 fn uppercase_ascii(value:u8) -> u8
     ensures { value < 97 || value > 122 || result == value - 32 }

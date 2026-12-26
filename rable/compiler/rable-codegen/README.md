@@ -419,3 +419,17 @@ raw non-UTF8 versus strict-path policy. Negative proof cases leave no artifact.
 The host tests use only isolated local temporary files. This is explicitly
 not a claim of host confinement, an immutable file snapshot, or arbitrary
 machine-code refinement; independent decoded validation is separate.
+
+## Dedicated typed pure byte stdio build
+
+The `build-byte-stdio` command is separate from ordinary and byte-buffer
+emission. It consumes the immutable `VerifiedPureByteIo` binding, compiles
+the bound ordinary helper through the existing checked scalar ABI, and
+lowers its typed call to a real runtime call in a scalar-only caller.
+The helper and the stdio support objects are generated internally; no
+foreign object or arbitrary linkage is accepted. Before publishing the
+single ELF, the builder validates all 516 existing modeled stdio
+policies including each actual decoded helper call, and executes the
+same cases with controlled native fixtures on the unchanged candidate.
+There is no general native refinement theorem. See the
+[profile and validation notes](../../docs/typed-pure-byte-stdio.md).

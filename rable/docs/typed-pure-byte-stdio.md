@@ -1,4 +1,4 @@
-# Typed pure byte calls in scalar stdio (proof only)
+# Typed pure byte calls in scalar stdio
 
 The [standalone example](../examples/pure-byte-stdio/main.rb) makes an
 actual typed source call to an ordinary verified helper on the byte
@@ -13,10 +13,11 @@ target/debug/rable verify-byte-stdio examples/pure-byte-stdio/main.rb --json
 This command checks the source-level composition, not an executable.
 A successful report has `proof_verified: true`, `admitted: false`,
 `execution_supported: false` and 514 distinct modeled normal observations.
-The existing verify, build, run, validate and object-emission routes
-do not admit the combined IR; no fallback or generated object is
-used. Runtime helper call emission and module imports remain separate
-work.
+Those fields describe the proof-only invocation; they do not pass the
+separate native gate. The existing verify, build, run, validate and
+object-emission routes do not admit the combined IR. On Linux x86-64,
+the explicit build command below checks one compiler-produced ELF
+before publishing it. Module imports remain separate work.
 
 ## Checked source and typed plan
 
@@ -78,13 +79,69 @@ operations/terminators, consistent with the admitted plan's static
 disagreement is inconclusive, never acceptance.
 
 The immutable proof-only token binds the exact typed plan and its
-ordinary verified graph. No native emitter consumes it. These are
-completed modeled host responses, not evidence that a real host
-operation returns, or a theorem about x86/Cranelift refinement.
-The next stage must consume this typed call boundary through a
-separate verified runtime-call lowering; it must not replace the
-helper by a manual transform or claim this proof as native support.
+ordinary verified graph. Only the dedicated native route described
+below consumes it; the token alone does not grant executable admission.
+
+## Dedicated native build (Linux x86-64)
+
+```sh
+target/debug/rable build-byte-stdio examples/pure-byte-stdio/main.rb -o /tmp/rable-byte
+printf a | /tmp/rable-byte
+printf z | /tmp/rable-byte
+```
+
+This produces one reusable static ELF. The typed call compiles into
+a real runtime call to the compiler-produced ordinary helper object,
+not a constant result, manually reproduced transform, or generated
+lookup table. Its compiler-private scalar ABI accepts one canonical
+64-bit word and returns the status and result as two words. The caller
+checks status zero and the exact u8 range before using the actual
+returned value. It uses only the existing standard byte read/write
+support object and existing Linux start stub. The caller, pure helper,
+and runtime have fixed checked symbol sets; the caller must contain
+exactly one helper relocation. Neither a user-selected symbol nor a
+supplied object or executable can enter this construction.
+
+The build first proves the exact source plan and ordinary graph. It
+then links the candidate in a temporary directory, derives the fixed
+helper entry from that ELF, and independently decodes all 516 supplied
+read/write schedules without enabling allocation or additional I/O.
+The model resolves the linked helper symbol from the candidate itself
+and observes exactly one actual call after each successful read,
+before the write, with the original input byte in the scalar argument
+word. EOF/error must enter the helper zero times. All 512 data-case
+calls and all 514 distinct correlated observations must agree with the
+complete proof/reference relation. The decoder's existing 256 KiB
+stack bound and instruction limits stay unchanged. The caller has a
+64 KiB frame cap, and ordinary helper compilation retains its call-chain
+resource checks.
+
+Only then does the builder execute those same 516 controlled native
+cases, on that unchanged candidate, with private input/output fixtures
+including the existing ordinary read/write denial responses. The full
+decoded return argument and attempted/delivered byte are checked against
+the source proof; real process exit and delivered byte are independently
+checked against decoded observations. It verifies the candidate bytes
+before each case and again before atomic no-clobber publication of that
+same file. Candidate reads are bounded by the existing 16 MiB ELF
+validation limit. The private temporary directory and byte checks
+provide the normal local build binding; they are not a sandbox against
+another hostile process running under the same account. Any incomplete
+proof, unsupported instruction, model/actual
+mismatch, trap, timeout, invalid artifact binding, or existing output
+refuses publication. Ordinary build routes remain unchanged.
+
+This is finite model and controlled native evidence for completed
+one-byte operations, not a theorem about general machine-code refinement,
+general system I/O, arbitrary host states or host liveness. The
+ordinary compiler, Cranelift, fixed runtime, static link and source-level
+semantics remain trusted; the exact candidate is crosschecked on the
+existing supported domain. No owner, allocation, file, network,
+arbitrary effectful call, stream loop or Unicode case conversion is
+added. The dedicated command validates only its internally generated
+artifact and never runs a user-supplied executable.
 
 ```sh
 cargo test --locked -p rable-logic -p rable-cli --test pure_byte_io
+cargo test --locked -p rable-codegen pure_byte_io::tests
 ```

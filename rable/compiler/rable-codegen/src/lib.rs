@@ -1046,6 +1046,19 @@ fn link_parts(
     io_runtime: Option<&[u8]>,
     output: &Path,
 ) -> Result<(), String> {
+    link_parts_with_helper(object, runtime, io_runtime, None, output)
+}
+
+fn link_parts_with_helper(
+    object: &[u8],
+    runtime: Option<&[u8]>,
+    io_runtime: Option<&[u8]>,
+    pure_byte_helper: Option<&[u8]>,
+    output: &Path,
+) -> Result<(), String> {
+    if pure_byte_helper.is_some() && (runtime.is_some() || io_runtime.is_none()) {
+        return Err("pure byte helper linkage requires only the fixed stdio runtime".into());
+    }
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1082,6 +1095,10 @@ fn link_parts(
         fs::write(tmp.path().join("io.o"), io_runtime).map_err(|e| e.to_string())?;
         linker.arg("io.o");
     }
+    if let Some(helper) = pure_byte_helper {
+        fs::write(tmp.path().join("pure-byte-helper.o"), helper).map_err(|e| e.to_string())?;
+        linker.arg("pure-byte-helper.o");
+    }
     run(&mut linker)?;
     fs::rename(tmp.path().join("out"), output)
         .map_err(|e| format!("installing {}: {e}", output.display()))
@@ -1096,6 +1113,10 @@ mod buffer_link;
 mod byte_buffer;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod io_link;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod pure_byte_io;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use pure_byte_io::{PureByteIoArtifactReport, build_pure_byte_stdio_elf};
 
 /// Emit one independently admitted closed entry as a freestanding x86-64
 /// ELF relocatable object. No process wrapper, linker, or runtime is added.

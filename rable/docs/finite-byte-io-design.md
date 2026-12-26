@@ -32,10 +32,12 @@ it is not a native runtime call or a new effect admission rule.
 The [typed pure byte stdio proof profile](typed-pure-byte-stdio.md)
 now lowers an actual ordinary helper call in a standalone scalar I/O
 source to a distinct bound typed call plan. It proves all modeled normal
-observations and checks the independent reference, but does not emit
-the combined executable. The native call gate is still open.
+observations and checks the independent reference. The separate
+`build-byte-stdio` command now checks and publishes a single ELF with an
+actual runtime call to that pure helper on byte input. No general
+ordinary/effect MIR call gate is implied.
 
-## Proposed native runtime-call gate (not implemented)
+## Earlier staged native runtime-call design
 
 Ordinary verified programs and the closed, acyclic effect CFG are currently
 distinct. The latter supports admitted byte I/O operations and checks an
@@ -87,10 +89,10 @@ both successful and failed write outcomes, is the acceptance gate;
 constant-folding the helper or invoking an application wrapper is not
 evidence for the intended composition.
 
-Next extend this exact byte-only gate to the existing one-byte input
-profile. Compare the full read/write/return relation for all data bytes,
+The dedicated native command implements the exact byte-only gate for the existing one-byte input
+profile. It compares the full read/write/return relation for all data bytes,
 EOF, read and write errors against the independent mode of observation.
-Keep the existing finite modeled I/O limits, resource budgets and
+It keeps the existing finite modeled I/O limits, resource budgets and
 conditional termination assumptions; a blocking host operation need
 not return. No general heap, file, arbitrary interprocedural effects,
 or general-purpose stream loop is claimed.

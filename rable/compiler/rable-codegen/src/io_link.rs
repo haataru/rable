@@ -12,7 +12,7 @@ pub(super) fn compile_runtime() -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
-fn fixture() -> Result<Vec<u8>, String> {
+pub(super) fn fixture() -> Result<Vec<u8>, String> {
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(settings::builder()))

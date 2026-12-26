@@ -1,5 +1,5 @@
-//! Proof-only admission of the distinct typed pure byte I/O plan. No
-//! native emitter consumes this token.
+//! Proof admission of the distinct typed pure byte I/O plan. A dedicated
+//! native route must independently validate the exact executable.
 use crate::{
     Finding, FiniteByteImageError, ProofNormalObservation, ProofReadOutcome, ProofValue,
     ProofWriteObservation, Verdict, VerifiedProgram, check_finite_byte_image, verify,
@@ -48,7 +48,7 @@ pub enum PureByteIoError {
 }
 
 /// The exact typed source graph and ordinary proof stay bound in this
-/// proof-only token. No public constructor or executable admission exists.
+/// proof-only token. No public constructor or automatic executable admission exists.
 #[derive(Clone, Debug)]
 pub struct VerifiedPureByteIo {
     plan: PureByteIo,
@@ -62,6 +62,11 @@ impl VerifiedPureByteIo {
     }
     pub fn helper_name(&self) -> &str {
         &self.ordinary.program().functions[self.plan.helper_index()].name
+    }
+    /// The exact ordinary proof already bound to this typed call plan.
+    /// No new ordinary proof can be supplied by a native caller.
+    pub fn ordinary_proof(&self) -> &VerifiedProgram {
+        &self.ordinary
     }
     pub fn observations(&self) -> &[ProofNormalObservation] {
         &self.observations

@@ -6,6 +6,7 @@ license.workspace = true
 [dependencies]
 rable-mir = { path = "../rable-mir" }
 rable-logic = { path = "../rable-logic" }
+rable-semantics = { path = "../rable-semantics" }
 cranelift-codegen = { version = "=0.116.1", default-features = false, features = ["std", "x86"] }
 cranelift-frontend = "=0.116.1"
 cranelift-module = "=0.116.1"
@@ -14,4 +15,3 @@ tempfile = "3"
 
 [dev-dependencies]
 rable-syntax = { path = "../rable-syntax" }
-rable-semantics = { path = "../rable-semantics" }

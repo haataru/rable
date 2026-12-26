@@ -1127,6 +1127,180 @@ pub fn model_linux_stdio_elf(
     })
 }
 
+/// Observation of the existing stdio model plus the actual invocation of one
+/// compiler-linked scalar helper. This adds no decoded instruction, syscall,
+/// memory capability or host execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElfPureByteStdioObservation {
+    pub stdio: ElfStdioObservation,
+    pub helper_calls: u8,
+    pub helper_entry: u64,
+}
+
+struct ByteCallWatch {
+    entry: u64,
+    calls: u8,
+}
+
+impl ByteCallWatch {
+    fn entered(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
+        if cpu.ip != self.entry {
+            return Ok(());
+        }
+        let env = cpu
+            .stdio
+            .as_ref()
+            .ok_or("missing byte-call stdio environment")?;
+        let Some(Stdin::Byte(byte)) = env.read else {
+            return err("pure byte helper entered without a completed data read");
+        };
+        if instruction.mnemonic() != M::Call || self.calls != 0 || env.write.is_some() {
+            return err("pure byte helper must be called exactly once before the write");
+        }
+        if cpu.reg(R::RDI)? != u64::from(byte) {
+            return err("pure byte helper argument differs from the observed read byte");
+        }
+        self.calls = 1;
+        Ok(())
+    }
+}
+
+// Resolve exactly the compiler-private helper symbol from the candidate's
+// own bounded ELF64 symbol/section metadata. No supplied address or symbol
+// name can stand in for the actual linked definition.
+fn pure_byte_helper_entry(bytes: &[u8]) -> Result<u64, String> {
+    const NAME: &[u8] = b"rable_entry_scalar\0";
+    if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
+        return err("pure byte helper symbol requires little-endian ELF64");
+    }
+    let off = usize::try_from(word(bytes, 40, 8)?).map_err(|_| "invalid section offset")?;
+    let count = word(bytes, 60, 2)? as usize;
+    if word(bytes, 58, 2)? != 64 || count == 0 || count > 1024 {
+        return err("unsupported pure byte helper section table");
+    }
+    let table = bytes
+        .get(
+            off..off
+                .checked_add(count * 64)
+                .ok_or("section table overflow")?,
+        )
+        .ok_or("truncated section table")?;
+    let section = |index: usize| -> Result<&[u8], String> {
+        if index >= count {
+            return err("invalid helper section index");
+        }
+        Ok(&table[index * 64..(index + 1) * 64])
+    };
+    let section_data = |header: &[u8]| -> Result<&[u8], String> {
+        let start =
+            usize::try_from(word(header, 24, 8)?).map_err(|_| "invalid section data offset")?;
+        let size =
+            usize::try_from(word(header, 32, 8)?).map_err(|_| "invalid section data size")?;
+        bytes
+            .get(start..start.checked_add(size).ok_or("section data overflow")?)
+            .ok_or_else(|| "truncated section data".to_string())
+    };
+    let mut symbol_table = None;
+    for header in table.as_chunks::<64>().0 {
+        if word(header, 4, 4)? == 2 && symbol_table.replace(header).is_some() {
+            return err("ambiguous pure byte helper symbol tables");
+        }
+    }
+    let symbols = symbol_table.ok_or("missing pure byte helper symbol table")?;
+    if word(symbols, 56, 8)? != 24 {
+        return err("unsupported pure byte ELF symbol entry size");
+    }
+    let strings = section(word(symbols, 40, 4)? as usize)?;
+    if word(strings, 4, 4)? != 3 {
+        return err("invalid pure byte helper string table");
+    }
+    let strings = section_data(strings)?;
+    let table = section_data(symbols)?;
+    if table.len() % 24 != 0 || table.len() / 24 > 65_536 {
+        return err("pure byte helper symbol table outside observation budget");
+    }
+    let mut result = None;
+    for symbol in table.as_chunks::<24>().0 {
+        let name = word(symbol, 0, 4)? as usize;
+        if name >= strings.len() {
+            return err("invalid pure byte ELF symbol name");
+        }
+        if strings.get(name..name.checked_add(NAME.len()).ok_or("symbol name overflow")?)
+            != Some(NAME)
+        {
+            continue;
+        }
+        let info = symbol[4];
+        let section = section(word(symbol, 6, 2)? as usize)?;
+        let address = word(symbol, 8, 8)?;
+        let size = word(symbol, 16, 8)?;
+        let section_address = word(section, 16, 8)?;
+        let section_end = section_address
+            .checked_add(word(section, 32, 8)?)
+            .ok_or("text section overflow")?;
+        if info != 0x12
+            || symbol[5] != 0
+            || word(section, 4, 4)? != 1
+            || word(section, 8, 8)? & 4 == 0
+            || address == 0
+            || size == 0
+            || address < section_address
+            || address
+                .checked_add(size)
+                .is_none_or(|end| end > section_end)
+            || result.replace(address).is_some()
+        {
+            return err("invalid or ambiguous linked pure byte helper definition");
+        }
+    }
+    result.ok_or_else(|| "missing linked pure byte helper definition".to_string())
+}
+
+/// Observe the actual decoded call entry after data input, before stdout.
+/// Independently resolve the fixed helper symbol from the candidate ELF.
+/// Only the existing single-byte stdio policy with no mapping is used.
+pub fn model_linux_pure_byte_stdio_elf(
+    bytes: &[u8],
+    fuel: u64,
+    stdin: Stdin,
+    stdout: Stdout,
+) -> Result<ElfPureByteStdioObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("pure byte stdio model budget exceeded (inconclusive)");
+    }
+    let helper_entry = pure_byte_helper_entry(bytes)?;
+    let mut watch = ByteCallWatch {
+        entry: helper_entry,
+        calls: 0,
+    };
+    let (elf, environment, _, _, _) = model_observed(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(0)?),
+        Some(byte_stdio::Environment::new(StdioPolicy {
+            stdin,
+            stdout,
+            allow_mmap_at_most: None,
+        })),
+        None,
+        None,
+        None,
+        Some(&mut watch),
+    )?;
+    let environment = environment.ok_or("missing pure byte stdio observation")?;
+    if watch.calls != u8::from(matches!(stdin, Stdin::Byte(_))) {
+        return err("decoded helper call count does not match the supplied response");
+    }
+    Ok(ElfPureByteStdioObservation {
+        stdio: ElfStdioObservation {
+            elf,
+            stdin: environment.read,
+            stdout: environment.write,
+        },
+        helper_calls: watch.calls,
+        helper_entry,
+    })
+}
 /// Opt-in finite scheduled stream-read profile (no writes). The decoded
 /// executable must use the existing private one-byte scratch ABI. Missing
 /// responses or requests beyond the specified bound are inconclusive; the
@@ -1232,13 +1406,33 @@ type ModelRun<'a> = (
 fn model<'a>(
     bytes: &'a [u8],
     fuel: u64,
-    mut memory: Option<byte_memory::Memory>,
+    memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
     bulk: Option<bulk_stdio::Environment<'a>>,
     file: Option<file_io::Environment<'a>>,
 ) -> Result<ModelRun<'a>, String> {
+    model_observed(bytes, fuel, memory, stdio, stream, bulk, file, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn model_observed<'a>(
+    bytes: &'a [u8],
+    fuel: u64,
+    mut memory: Option<byte_memory::Memory>,
+    stdio: Option<byte_stdio::Environment>,
+    stream: Option<byte_stdio::StreamEnvironment<'a>>,
+    bulk: Option<bulk_stdio::Environment<'a>>,
+    file: Option<file_io::Environment<'a>>,
+    mut watch: Option<&mut ByteCallWatch>,
+) -> Result<ModelRun<'a>, String> {
     let image = Image::new(bytes, memory.as_mut())?;
+    if let Some(watch) = &watch {
+        image.instr(watch.entry)?;
+        if image.entry == watch.entry {
+            return err("pure byte helper cannot be the process entry");
+        }
+    }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
@@ -1259,10 +1453,15 @@ fn model<'a>(
     }
     for steps in 0..fuel {
         let i = cpu.image.instr(cpu.ip)?;
-        if let Some(exit_arg) = cpu
+        let exit = cpu
             .step(&i)
-            .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+            .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?;
+        if exit.is_none()
+            && let Some(watch) = watch.as_deref_mut()
         {
+            watch.entered(&cpu, &i)?;
+        }
+        if let Some(exit_arg) = exit {
             if let Some(file) = &cpu.file {
                 file.finish()?;
                 if cpu

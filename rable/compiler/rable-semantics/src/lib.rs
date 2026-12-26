@@ -26,9 +26,9 @@ pub use rable_x86_model::{
     model_linux_file_elf,
 };
 pub use rable_x86_model::{
-    ElfObservation, ElfStdioObservation, ElfStreamObservation, Stdin, StdioPolicy, Stdout,
-    StreamPolicy, model_linux_byte_buffer_elf, model_linux_elf, model_linux_stdio_elf,
-    model_linux_stream_elf,
+    ElfObservation, ElfPureByteStdioObservation, ElfStdioObservation, ElfStreamObservation, Stdin,
+    StdioPolicy, Stdout, StreamPolicy, model_linux_byte_buffer_elf, model_linux_elf,
+    model_linux_pure_byte_stdio_elf, model_linux_stdio_elf, model_linux_stream_elf,
 };
 pub use transport::{ScalarObservation, execute_scalar_entry};
 

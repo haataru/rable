@@ -92,6 +92,10 @@ profile, linker and runtime remain unchanged. Actual asynchronous host
 failure, host blocking/liveness, partial effects and native correctness
 remain outside this comparison.
 
+The separate [typed pure byte source call](typed-pure-byte-stdio.md)
+now has its own fully checked native build route; it is not the independent
+fixture compared by this diagnostic.
+
 ## Standalone native input/output example
 
 On Linux x86-64, a user can build the independently expressed effect fixture

@@ -19,6 +19,7 @@ macro_rules! commands {
 
 commands! {
     "verify-byte-stdio", "FILE.rb [--json]", "Check one typed pure byte call within scalar stdio; proof only, no executable admission.";
+    "build-byte-stdio", "FILE.rb -o OUTPUT", "Build a bounded typed pure-byte stdio ELF only after complete decoded and controlled native validation. Linux x86-64 only; never overwrites output.";
     "verify", "FILE.rb [--json] [--emit-vcs OUTPUT.json]", "Parse, typecheck and verify every function. Unknown proofs fail.";
     "verify-resource", "FILE.rb [--json]", "Check compositional byte-owner contracts; proof only, not executable admission.";
     "verify-sequence", "FILE.rb [--json]", "Check the closed initialized-value sequence profile; proof only. No executable admission; unknown or outside-profile proofs fail.";

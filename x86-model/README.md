@@ -218,3 +218,13 @@ byte-buffer, one-byte I/O and counted-read interfaces are unchanged. This
 profile checks concrete mapped writes, counts and traces under supplied
 responses; it is not an end-to-end equivalence theorem or a general Linux
 read/mapping implementation.
+
+The dedicated typed pure byte stdio build additionally observes the
+actual decoded call into the compiler-linked `rable_entry_scalar`
+function. Its model resolves that exact fixed symbol from the candidate
+ELF's bounded symbol metadata, requires one call on each data response
+after the read and before the write, compares the full scalar argument
+to the observed input byte, and requires zero calls on EOF/error. This
+does not extend instruction semantics, host I/O, allocation, or the
+stack/instruction budgets. It neither executes a binary on the host nor
+trusts an externally supplied entry address.

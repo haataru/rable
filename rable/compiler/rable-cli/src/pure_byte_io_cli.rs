@@ -1,4 +1,4 @@
-//! Explicit proof-only driver for typed ordinary byte calls in scalar stdio.
+//! Explicit proof and separately validated native build of typed byte stdio.
 use super::{project, report_json};
 use rable_logic::{
     FiniteByteImageError, PureByteIoError, PureByteIoPathError, Verdict, VerifiedPureByteIo,
@@ -44,7 +44,7 @@ impl Failure {
 
 type Verification = Result<VerifiedPureByteIo, Failure>;
 
-const DESCRIPTION: &str = "The typed source call uses the actual successful read byte, proves the exact ordinary byte image, and agrees with all modeled read/write/return observations in the independent reference. Executable admission is not implemented.";
+const DESCRIPTION: &str = "The typed source call uses the actual successful read byte, proves the exact ordinary byte image, and agrees with all modeled read/write/return observations in the independent reference. This proof-only command grants no executable admission; use the separate build-byte-stdio validation gate.";
 
 fn checked(path: &Path) -> Verification {
     let plan = project::load_pure_byte_io(path).map_err(Failure::Source)?;
@@ -132,4 +132,27 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
             error.describe(path)
         )),
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
+    let proof = checked(path).map_err(|error| error.describe(path))?;
+    let report = rable_codegen::build_pure_byte_stdio_elf(&proof, output)?;
+    println!(
+        "built {}: {} decoded and {} controlled native cases, {} decoded actual helper calls; {} distinct modeled observations agreed",
+        output.display(),
+        report.modeled_cases,
+        report.native_cases,
+        report.modeled_helper_calls,
+        report.distinct_observations
+    );
+    println!(
+        "Bounded ordinary cases only; no general host liveness or machine-code refinement theorem."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build-byte-stdio requires Linux x86-64".into())
 }
