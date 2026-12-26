@@ -37,13 +37,51 @@ errors, and the earliest alarm encoding. CI runs the ten native fixtures.
 The checked-in sample additionally compares MIR,
 decoded x86 and native execution; not every adapter input is model-checked.
 
+## One reusable hosted executable
+
+On x86-64 Linux, build the Rable module once, then link it with the small
+[C text adapter](../examples/temperature-batch/host.c). Run from `rable/`:
+
+```sh
+target/debug/rable build-scalar-object library/temperature_batch_entry.rb \
+    --entry batch_status -o /tmp/batch-status.o
+cc -std=c11 -O2 -no-pie -Wl,-z,noexecstack examples/temperature-batch/host.c \
+    /tmp/batch-status.o -o /tmp/temperature-batch
+printf '%s\n' '-22 91 92 70' '20 80' | /tmp/temperature-batch
+```
+
+This prints an above alarm at index 1, then clear. The same executable
+takes any number of independent batch lines; neither Rable nor Python
+is invoked at run time. Optional positional `LOW HIGH` choose a signed
+16-bit calibration (default `20 80`, in tenths of a degree).
+
+The host reads ASCII signed decimal integers separated by horizontal
+whitespace, one batch per line, up to 256 bytes excluding the newline.
+An empty **line** is an empty batch; an empty stream has no batches.
+The final line need not end in a newline. A malformed reading or an
+overlong line produces a JSON error and the next line is still processed.
+Process exit is 0 for successfully processed batches (including alarms),
+2 for any invalid input, and nonzero on I/O failure.
+
+The [seven-scalar entry](../library/temperature_batch_entry.rb) uses
+the [checked scalar ABI](scalar-external-abi.md), constructs the fixed
+array and calls the same verified Rable assessment used above. C owns
+stdin, tokenization, JSON and the process entry; it does not decide
+whether an alarm occurred. The linked binary requires its system C
+library. The Rable proofs do **not** establish correctness of the C
+adapter or of libc. This is native hosted interoperability, **not** a
+pure Rable I/O program. The integrated acceptance check runs one linked
+binary outside the checkout with no compiler on its PATH.
+
 ## What this application needs next
 
-1. **One installed binary for many real inputs.** Decode an ordinary byte
-   stream, call the reusable numeric module, and emit the report or input
-   error from the same Rable entry point. Production deployment cannot require
-   rebuilding for each input. Neither the adapter nor an independent
-   restricted I/O binary closes [this release gate](release-acceptance.md).
+1. **One ordinary Rable entry point for real input and analysis.** The
+   hosted executable removes per-input compilation, but its C adapter is
+   outside Rable. Admit composition of existing stream operations with
+   ordinary verified library calls and their contracts in a shared program,
+   rather than adding a special-case recognizer for this analyzer. Neither
+   the C adapter nor a separate I/O example closes
+   [this release gate](release-acceptance.md).
 2. **Less friction composing typed outcomes.** The attempted
    `Result<Option<Excursion>, BatchError>` match was rejected during MIR
    lowering: its concrete sum arguments were outside the admitted subset.

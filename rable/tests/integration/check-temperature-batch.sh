@@ -30,3 +30,10 @@ PY
 grep -E 'MIR and decoded ELF model agree on full return \(exit 4, [0-9]+ instructions, bits 0x0000000000000004\)' "$tmp/validate.log"
 grep -F 'MIR and native exit agree: 4' "$tmp/validate.log"
 python3 tools/temperature_batch.py --rable "$driver" --self-test
+
+# Unlike the Python specialization baseline above, this native C/Rable client
+# is linked once. Neither the compiler nor Python is invoked by its process.
+"$driver" build-scalar-object library/temperature_batch_entry.rb --entry batch_status -o "$tmp/status.o"
+cc -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack \
+    examples/temperature-batch/host.c "$tmp/status.o" -o "$tmp/temperature-batch"
+python3 tests/integration/temperature_batch_host.py "$tmp/temperature-batch"
