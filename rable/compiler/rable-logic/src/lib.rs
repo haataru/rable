@@ -5,6 +5,7 @@ mod file_validator;
 pub use file_validator::{
     FileBindingStage, FileValidatorProofError, VerifiedFileValidator, verify_file_validator,
 };
+pub mod file_prefix_rule;
 pub mod file_validator_rule;
 pub use bulk_stream_loop::{
     BulkStreamProofError, VerifiedBulkStreamLoop, verify_bounded_bulk_stream,
