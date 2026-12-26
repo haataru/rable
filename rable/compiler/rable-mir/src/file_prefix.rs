@@ -1,6 +1,7 @@
 //! Staged typed graph for acquiring a bounded, ordinary Copy prefix from one
-//! fixed trusted file. This is a structural description, not source lowering,
-//! proof, executable admission or a public file API.
+//! fixed trusted file. The dedicated source matcher checks this staged shape;
+//! neither source nor structural checking establishes proof, executable
+//! admission or a public file API.
 use crate::byte_buffer::{Exit, LocalType, Op, Operand};
 use crate::file_validator::{
     CORE_BLOCKS, FileValidatorCutpoint, FileValidatorIds, FileValidatorInvariant, FileValidatorOp,
@@ -8,6 +9,8 @@ use crate::file_validator::{
 };
 use crate::{BlockId, LocalId};
 use rable_syntax::Effect;
+
+pub use crate::file_validator::source::prefix::lower_file_prefix_source;
 
 pub const MAX_PREFIX_BYTES: u64 = 16;
 pub const FIXED_PATH: [u8; 9] = *b"input.txt";

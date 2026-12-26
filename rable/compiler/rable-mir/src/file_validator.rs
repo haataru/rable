@@ -5,7 +5,7 @@ use crate::byte_buffer::{Exit, LocalType, Op, Operand};
 use crate::{BlockId, LocalId};
 pub use rable_syntax::Effect;
 
-mod source;
+pub(crate) mod source;
 pub use source::lower_source;
 
 pub const MAX_PATH_BYTES: usize = 32;

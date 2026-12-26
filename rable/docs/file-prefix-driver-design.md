@@ -1,11 +1,14 @@
 # Staged bounded file-prefix acquisition
 
-**Staged graph and local reference only.** `rable_mir::file_prefix::FilePrefixPlan`
-is a separate structural candidate, not an accepted source program, verified
-source proof, native effect or public command. The concrete
-[draft source](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
-records the intended AST contract; its conceptual `file_prefix_snapshot`
-intrinsic is not implemented as ordinary syntax lowering or a host operation.
+**Staged typed-source, graph and local reference checks only.**
+`rable_mir::file_prefix::FilePrefixPlan` is a separate structural candidate.
+The concrete [source fixture](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
+is recognized by the dedicated parsed-source checker
+`lower_file_prefix_source`, which returns only the exact staged graph. It
+does not establish a source proof or admit native effects or a public command.
+The conceptual `file_prefix_snapshot` intrinsic is recognized only at the
+exact EOF-guarded site; it is not implemented as ordinary syntax lowering or
+a host operation.
 The existing [bounded UTF-8 validator](file-capability-language.md#private-bounded-validator-regression)
 and its admission boundary remain unchanged.
 
@@ -48,6 +51,13 @@ No caller-supplied path, shape, snapshot or proof is accepted. Structural
 tests exercise each limit, the disjoint positive probe, exact cleanup and
 mutation rejection.
 
+The dedicated staged source check matches the exact record declaration,
+result construction, snapshot assignment, failure branches and clauses,
+using the shared acquisition/loop role matcher rather than accepting the
+old validator's UTF-8 finisher. It rejects extra statements, wrong roles,
+arbitrary path construction, incorrect snapshot guards and any consumer
+call. Its tests are structural, not execution evidence.
+
 ## Local relation and schedule reference
 
 The independent `rable_logic::file_prefix_rule` checks the local transport,
@@ -66,18 +76,12 @@ native file effect.
 
 ## Required next layers (not implemented)
 
-1. Match the exact typed AST of the new driver, including the record shape,
-   result construction, snapshot assignment and postconditions. Reuse shared
-   acquisition/loop role checks without accepting the old validator's UTF-8
-   finisher or changing its existing proof. Reject extra statements, wrong roles,
-   arbitrary path construction, incorrect snapshot guards and any consumer
-   call before cleanup.
-2. Bind the local acquisition relation and exact snapshot/cleanup obligations
+1. Bind the local acquisition relation and exact snapshot/cleanup obligations
    to the checked source graph: exact observed length and bytes, error
    precedence, initialized Copy lanes, and no live owner/file when a success
    consumer becomes callable. An incomplete or abnormal modeled schedule is
    not an ordinary return, and abstract proof is not native admission.
-3. Add a separate source-bound proof token and connect it to the independent
+2. Add a separate source-bound proof token and connect it to the independent
    staged reference before considering any controlled machine observations. The eventual
    ordinary pure consumer receives only a checked Copy snapshot after
    acquisition. User-selected file paths, an unrestricted file API or a

@@ -1,5 +1,5 @@
-// Staged source design only. No source checker, proof, native build or
-// public file-prefix API accepts this draft. Fixed trusted scratch input.
+// Staged typed-source fixture. The separate structural checker recognizes
+// this shape; no proof, native build or public admission. Fixed scratch input.
 struct FilePrefix {
     lo: u64,
     hi: u64,

@@ -12,6 +12,8 @@ use rable_syntax::{
 };
 use std::collections::BTreeSet;
 
+pub(crate) mod prefix;
+
 fn bytes_ty() -> Type {
     Type::Named("Vec".into(), vec![Type::U8])
 }
@@ -78,6 +80,7 @@ fn path_guard(
     condition: LocalId,
     path: LocalId,
     denied: u8,
+    failure_return: fn(&Stmt, u8) -> Result<()>,
 ) -> Result<()> {
     let (yes, no) = branch(names, stmt, condition)?;
     let [drop, returned] = no else {
@@ -89,7 +92,7 @@ fn path_guard(
         "successful path guard must not perform additional operations",
     )?;
     names.drop_owner(drop, path)?;
-    ret(returned, denied)
+    failure_return(returned, denied)
 }
 fn empty_else<'a>(names: &Names, stmt: &'a Stmt, condition: LocalId) -> Result<&'a [Stmt]> {
     let (yes, no) = branch(names, stmt, condition)?;
@@ -499,7 +502,11 @@ fn classify(names: &mut Names, stmt: &Stmt, ids: &FileValidatorIds) -> Result<()
     assign_number(names, valid, ids.primary, 0)?;
     assign_number(names, invalid, ids.primary, 1)
 }
-fn probe_success(names: &mut Names, stmt: &Stmt, plan: &FileValidatorPlan) -> Result<()> {
+fn probe_acquisition<'a>(
+    names: &mut Names,
+    stmt: &'a Stmt,
+    plan: &FileValidatorPlan,
+) -> Result<&'a Stmt> {
     let ids = &plan.ids;
     let [
         primary,
@@ -523,8 +530,14 @@ fn probe_success(names: &mut Names, stmt: &Stmt, plan: &FileValidatorPlan) -> Re
     number_init(names, actual, ids.actual, &Type::U64, 0)?;
     loop_body(names, loop_stmt, plan)?;
     probe_branch(names, full, probe, plan)?;
-    classify(names, classify_stmt, ids)
+    Ok(classify_stmt)
 }
+
+fn probe_success(names: &mut Names, stmt: &Stmt, plan: &FileValidatorPlan) -> Result<()> {
+    let classifier = probe_acquisition(names, stmt, plan)?;
+    classify(names, classifier, &plan.ids)
+}
+
 fn main_success(names: &mut Names, stmt: &Stmt, plan: &FileValidatorPlan) -> Result<()> {
     let ids = &plan.ids;
     let [
@@ -559,42 +572,25 @@ fn main_success(names: &mut Names, stmt: &Stmt, plan: &FileValidatorPlan) -> Res
     ret(error_return, 7)
 }
 
-fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
-    let span = program
-        .functions
-        .first()
-        .map_or(Span::default(), |f| f.span);
-    require(
-        program.functions.len() == 1
-            && program.structs.is_empty()
-            && program.enums.is_empty()
-            && program.constants.is_empty(),
-        span,
-        "file validator requires a standalone main only",
-    )?;
-    let f = &program.functions[0];
-    require(
-        f.name == "main"
-            && f.verified
-            && !f.total
-            && !f.is_generic()
-            && f.params.is_empty()
-            && f.ret == Type::U8
-            && f.decreases.is_none()
-            && f.effects.len() == 2
-            && f.effects.contains(&ast::Effect::Alloc)
-            && f.effects.contains(&ast::Effect::Io),
-        span,
-        "expected parameterless verified non-total main -> u8 effects [Alloc, Io]",
-    )?;
-    for req in &f.requires {
-        require(
-            req.kind == ExprKind::Bool(true),
-            req.span,
-            "closed validator requires absent or literal true preconditions",
-        )?;
-    }
-    postconditions(f)?;
+/// Shared strict acquisition matcher. The caller must separately check the
+/// complete program declaration, typed return form, success/denial cleanup,
+/// and its classifier or snapshot finisher before returning any staged plan.
+struct AcquisitionHead<'a> {
+    names: Names,
+    plan: FileValidatorPlan,
+    success: &'a Stmt,
+    denied_close: &'a Stmt,
+    denied_drop: &'a Stmt,
+    denied_if: &'a Stmt,
+    error_return: &'a Stmt,
+    err: &'a ast::MatchArm,
+}
+
+fn acquisition_head<'a>(
+    f: &'a ast::Function,
+    failure_return: fn(&Stmt, u8) -> Result<()>,
+) -> Result<AcquisitionHead<'a>> {
+    let span = f.span;
     let [path_decl, path_reserve, path_check, rest @ ..] = f.body.as_slice() else {
         return Err(error(span, "expected path creation and reserve guard"));
     };
@@ -610,7 +606,14 @@ fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
         "literal path construction exceeds 32 bytes",
     )?;
     let ids = FileValidatorIds::canonical(path_len as usize);
-    path_guard(&names, path_check, ids.path_reserved, ids.path, 5)?;
+    path_guard(
+        &names,
+        path_check,
+        ids.path_reserved,
+        ids.path,
+        5,
+        failure_return,
+    )?;
     // Exactly one guarded push per reserved literal byte. No hidden path
     // manufacture, dropped guard, unchecked copy, unexamined extra statement.
     require(
@@ -623,7 +626,7 @@ fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
     for (pair, &success) in build.as_chunks::<2>().0.iter().zip(&ids.path_pushes) {
         let byte = push(&mut names, &pair[0], ids.path, success)?;
         path.push(byte);
-        path_guard(&names, &pair[1], success, ids.path, 5)?;
+        path_guard(&names, &pair[1], success, ids.path, 5, failure_return)?;
     }
     let [path_valid, valid_check, opened, match_stmt] = finish else {
         unreachable!("checked exact length")
@@ -635,7 +638,14 @@ fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
         ids.path,
         "file_path_valid",
     )?;
-    path_guard(&names, valid_check, ids.path_ok, ids.path, 6)?;
+    path_guard(
+        &names,
+        valid_check,
+        ids.path_ok,
+        ids.path,
+        6,
+        failure_return,
+    )?;
     let StmtKind::Let {
         name,
         ty: Some(ty),
@@ -709,11 +719,70 @@ fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
         main_reserve.span,
         "main reserve exceeds 4096 bytes",
     )?;
-    // The following validation checks every remaining AST operation,
-    // condition, literal, reference and proof clause against this plan.
-    // No unchecked source body can select an executable canned graph.
+    // Private intermediate acquisition skeleton. Its caller must still check
+    // every remaining AST operation, condition, literal, reference and clause
+    // before returning either staged graph.
     let plan = FileValidatorPlan::canonical(&path, limit)
         .map_err(|e| error(span, format!("invalid validator bound: {e:?}")))?;
+    Ok(AcquisitionHead {
+        names,
+        plan,
+        success,
+        denied_close,
+        denied_drop,
+        denied_if,
+        error_return,
+        err,
+    })
+}
+
+fn lower(program: &ast::Program) -> Result<FileValidatorPlan> {
+    let span = program
+        .functions
+        .first()
+        .map_or(Span::default(), |f| f.span);
+    require(
+        program.functions.len() == 1
+            && program.structs.is_empty()
+            && program.enums.is_empty()
+            && program.constants.is_empty(),
+        span,
+        "file validator requires a standalone main only",
+    )?;
+    let f = &program.functions[0];
+    require(
+        f.name == "main"
+            && f.verified
+            && !f.total
+            && !f.is_generic()
+            && f.params.is_empty()
+            && f.ret == Type::U8
+            && f.decreases.is_none()
+            && f.effects.len() == 2
+            && f.effects.contains(&ast::Effect::Alloc)
+            && f.effects.contains(&ast::Effect::Io),
+        span,
+        "expected parameterless verified non-total main -> u8 effects [Alloc, Io]",
+    )?;
+    for req in &f.requires {
+        require(
+            req.kind == ExprKind::Bool(true),
+            req.span,
+            "closed validator requires absent or literal true preconditions",
+        )?;
+    }
+    postconditions(f)?;
+    let AcquisitionHead {
+        mut names,
+        plan,
+        success,
+        denied_close,
+        denied_drop,
+        denied_if,
+        error_return,
+        err,
+    } = acquisition_head(f, ret)?;
+    let ids = &plan.ids;
     main_success(&mut names, success, &plan)?;
     // The main-denial branch never created probe, but still consumes File.
     // Same physical capability appears on mutually exclusive close paths.
