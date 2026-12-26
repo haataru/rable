@@ -601,3 +601,93 @@ fn unused_enum_conversion_and_concrete_arguments_stay_in_profile() {
         "ordinary copy values",
     );
 }
+
+#[test]
+fn method_local_scalar_inference_reuses_exact_specialization_keys() {
+    let source = format!(
+        "{PAIR} fn main()->u64{{
+        let p:Pair<u8,const 5>=new Pair<u8,const 5>{{value:1}};
+        let fallback:u64=7;
+        let x:u64=p.select(fallback);
+        if p.select(true) {{return p.cap(cast::<u64>(1))+x;}}return 0;
+    }}"
+    );
+    let explicit = source
+        .replace("p.select(fallback)", "p.select::<u64>(fallback)")
+        .replace("p.select(true)", "p.select::<bool>(true)")
+        .replace("p.cap(cast", "p.cap::<u64>(cast");
+    assert_same_mir(&source, &explicit);
+    // Public method import aliases retain exact receiver type and const ordering.
+    let main="mod a; use crate::a::Pair as P;
+        fn main()->u64{let p:P<u8,const 5>=new P<u8,const 5>{value:1}; let e:u64=42; return p.select(e);}";
+    let explicit = main.replace("p.select(e)", "p.select::<u64>(e)");
+    let a = compile(&[("", main, 0), ("a", PAIR, 1000)]).unwrap();
+    let b = compile(&[("", &explicit, 0), ("a", PAIR, 1000)]).unwrap();
+    assert_eq!(calls(&a), calls(&b));
+}
+
+#[test]
+fn method_local_evidence_is_not_receiver_guessing_or_partial_type_inference() {
+    let decl = "struct Tag<T>{value:T} impl<T> Tag<T>{
+        #[total] fn choose<A,B>(self:Tag<T>,a:A,b:B)->A{return a;}
+        #[total] fn same<A>(self:Tag<T>,a:A,b:A)->A{return a;}
+        #[total] fn other<A>(self:Tag<T>,v:T)->T{return v;}
+        #[total] fn id<A>(self:Tag<T>,a:A)->A{return a;}
+    }";
+    for (body, reason) in [
+        ("let a:u16=42; return t.choose(a,true);", ""),
+        ("let v:u16=1;return t.same(v,0);", ""),
+        (
+            "let a:u16=42;let b:u8=42;return t.same(a,b);",
+            "conflicting scalar type evidence",
+        ),
+        (
+            "return t.choose(cast::<u16>(42),7);",
+            "cannot infer method-local type argument 2",
+        ),
+        (
+            "return t.other(1);",
+            "cannot infer method-local type argument 1",
+        ),
+        (
+            "let a:u16=1;{let a=1;return t.id(a);}",
+            "cannot infer method-local type argument 1",
+        ),
+        (
+            "let a:u8=1;let b:u16=1;return t.choose::<u16>(b,a);",
+            "expects 2 explicit method type arguments",
+        ),
+        (
+            "return t.id(42);",
+            "cannot infer method-local type argument 1",
+        ),
+        (
+            "let a:[u16;1]=[1];return t.id(a);",
+            "cannot infer method-local type argument 1",
+        ),
+    ] {
+        let src = format!("{decl} fn main()->u16{{let t:Tag<u8>=new Tag<u8>{{value:1}};{body}}}");
+        if reason.is_empty() {
+            compile(&[("", &src, 0)]).unwrap();
+        } else {
+            rejects(&src, reason);
+        }
+    }
+    rejects(
+        &format!("{decl} #[total] fn generic<X>(t:Tag<u8>,n:X)->X{{return t.id(n);}}"),
+        "expects 1 explicit method type arguments",
+    );
+}
+
+#[test]
+fn inferred_enum_method_local_scalar_keeps_success_and_error_types_separate() {
+    let source = "enum Option<T>{None,Some(T)} enum Result<T,E>{Ok(T),Err(E)}
+        impl<T> Option<T>{#[total] fn ok_or<E>(self:Option<T>,error:E)->Result<T,E>{
+            match self{Option::<T>::None=>{return Result::<T,E>::Err(error);},
+                Option::<T>::Some(value)=>{return Result::<T,E>::Ok(value);},}
+        }}
+        fn main()->u16{let item:Option<u8>=Option::<u8>::None;let err:u16=42;
+            let res:Result<u8,u16>=item.ok_or(err);return payload(res,Result::<u8,u16>::Err,0);}";
+    let explicit = source.replace("item.ok_or(err)", "item.ok_or::<u16>(err)");
+    assert_same_mir(source, &explicit);
+}

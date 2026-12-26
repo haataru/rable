@@ -25,9 +25,10 @@ fn main() -> u64
     let flag: Maybe<bool> = Maybe::<bool>::Some(true);
     let missing: Maybe<bool> = Maybe::<bool>::None;
     let yes: Result<bool, u64> = require_value::<bool, u64>(flag, 9);
-    let no: Result<bool, u64> = require_value::<bool, u64>(missing, 9);
-    let success: Result<u64, bool> = require_value::<u64, bool>(number, false);
-    let failure: Result<u64, bool> = require_value::<u64, bool>(absent, true);
+    let error_code:u64 = 9;
+    let no: Result<bool, u64> = missing.ok_or(error_code);
+    let success: Result<u64, bool> = number.ok_or(false);
+    let failure: Result<u64, bool> = absent.ok_or(true);
     if !success.is_ok() || success.value_or(0) != 298 { return 0; }
     match failure {
         Result::<u64, bool>::Ok(unexpected) => { return 0; },

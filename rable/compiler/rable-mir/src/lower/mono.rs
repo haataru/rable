@@ -320,18 +320,14 @@ impl<'a> Mono<'a> {
     /// checks every expression after this pass. Aggregates contribute only
     /// through a previously normalized, explicitly typed variable.
     fn type_evidence(&self, expr: &ast::Expr) -> Option<TypeEvidence> {
-        let ty = match &expr.kind {
-            E::Bool(_) => Type::Bool,
-            E::ConstValue { ty, .. } | E::Cast { target: ty, .. } => ty.clone(),
-            E::Var(name) => {
-                if let Some(local) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
-                    return local.clone();
-                }
-                self.constants.get(name)?.ty.clone()
-            }
-            _ => return None,
-        };
-        TypeEvidence::scalar(ty)
+        if let E::Var(name) = &expr.kind
+            && let Some(local) = self.scopes.iter().rev().find_map(|s| s.get(name))
+        {
+            return local.clone();
+        }
+        TypeEvidence::scalar(ast::direct_scalar_evidence(expr, |name| {
+            self.constants.get(name).map(|v| v.ty.clone())
+        })?)
     }
 
     /// Match one already-typed aggregate layer. Only direct type binders in

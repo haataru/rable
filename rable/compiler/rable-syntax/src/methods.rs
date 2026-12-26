@@ -47,6 +47,9 @@ struct Entry {
     public: bool,
     shape: (usize, usize),
     method_types: usize,
+    // Argument positions are relative to the source arguments (exclude self).
+    // Only exact method-local type binders may contribute evidence.
+    witnesses: Vec<Option<usize>>,
 }
 type Catalog = BTreeMap<(String, String), Entry>;
 
@@ -82,6 +85,21 @@ fn scalar(ty: &Type) -> bool {
             | Type::U64
             | Type::Bool
     )
+}
+
+/// Exact syntactic scalar evidence, not expression typing or a default
+/// integer-width rule. The caller supplies its lexical name lookup policy.
+pub fn direct_scalar_evidence(
+    expr: &Expr,
+    lookup: impl FnOnce(&str) -> Option<Type>,
+) -> Option<Type> {
+    let ty = match &expr.kind {
+        ExprKind::Bool(_) => Type::Bool,
+        ExprKind::ConstValue { ty, .. } | ExprKind::Cast { target: ty, .. } => ty.clone(),
+        ExprKind::Var(name) => lookup(name)?,
+        _ => return None,
+    };
+    scalar(&ty).then_some(ty)
 }
 
 type NominalShapes = BTreeMap<String, (usize, usize)>;
@@ -316,6 +334,22 @@ fn elaborate_methods(
                     public,
                     shape,
                     method_types,
+                    witnesses: function
+                        .params
+                        .iter()
+                        .skip(1)
+                        .map(|p| {
+                            if let Type::Named(name, args) = &p.ty
+                                && args.is_empty()
+                            {
+                                function.generics[shape.0..]
+                                    .iter()
+                                    .position(|binder| binder == name)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
                 },
             )
             .is_some()
@@ -346,6 +380,7 @@ fn elaborate_methods(
         function: "",
         scopes: Vec::new(),
         enabled: false,
+        infer_method_types: false,
         origin: &[],
         type_binders: &[],
     };
@@ -370,6 +405,7 @@ fn elaborate_methods(
             && copy_signature(&records)
             && (!f.is_generic() || trait_catalog.has_bounds(&f.name));
         pass.function = &f.name;
+        pass.infer_method_types = !f.is_generic();
         pass.scopes.clear();
         pass.scopes.push(
             f.params
@@ -405,6 +441,7 @@ struct Elaborator<'a> {
     function: &'a str,
     scopes: Vec<BTreeMap<String, Option<Type>>>,
     enabled: bool,
+    infer_method_types: bool,
     origin: &'a [String],
     type_binders: &'a [String],
 }
@@ -416,6 +453,54 @@ impl Elaborator<'_> {
             .rev()
             .find_map(|scope| scope.get(name))
             .and_then(Option::as_ref)
+    }
+
+    fn inferred_method_arguments(&self, entry: &Entry, args: &[Expr], span: Span) -> P<Vec<Type>> {
+        if args.len() != entry.witnesses.len() {
+            return Err(error(
+                span,
+                format!(
+                    "method expects {} value arguments, found {}",
+                    entry.witnesses.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut inferred = vec![None; entry.method_types];
+        for (arg, witness) in args.iter().zip(&entry.witnesses) {
+            if let Some(index) = *witness
+                && let Some(ty) = direct_scalar_evidence(arg, |name| self.binding(name).cloned())
+            {
+                let slot = &mut inferred[index];
+                if let Some(previous) = slot {
+                    if *previous != ty {
+                        return Err(error(
+                            arg.span,
+                            format!(
+                                "conflicting scalar type evidence for method-local type argument {}; supply explicit method type arguments",
+                                index + 1
+                            ),
+                        ));
+                    }
+                } else {
+                    *slot = Some(ty);
+                }
+            }
+        }
+        let mut result = Vec::with_capacity(inferred.len());
+        for (index, ty) in inferred.into_iter().enumerate() {
+            result.push(ty.ok_or_else(|| {
+                error(
+                    span,
+                    format!(
+                        "method expects {} explicit method type arguments; cannot infer method-local type argument {}",
+                        entry.method_types,
+                        index + 1
+                    ),
+                )
+            })?);
+        }
+        Ok(result)
     }
 
     fn block(
@@ -616,6 +701,9 @@ impl Elaborator<'_> {
                         receiver.span,
                         "method receiver requires explicit scalar and const arguments matching its template",
                     ));
+                }
+                if method_args.is_empty() && entry.method_types != 0 && self.infer_method_types {
+                    *method_args = self.inferred_method_arguments(entry, args, *name_span)?;
                 }
                 if method_args.len() != entry.method_types {
                     return Err(error(

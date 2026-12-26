@@ -204,3 +204,17 @@ proof kernel, native ABI, or backend changes are necessary.
 Generic methods are complete only for the documented closed profile;
 the existence of ordinary generic specialization machinery does not
 establish support for arbitrary dependent, owned or borrowed receivers.
+
+
+## Exact method-local inference
+
+After resolving an explicitly typed receiver and its defining module, a
+non-generic caller may omit the complete list of method-local scalar type
+arguments. Only direct argument witnesses for method-local binders
+participate. The shared scalar evidence helper recognizes typed variables,
+boolean literals and scalar casts; unresolved or conflicting evidence is
+an error. Receiver arguments, method arguments, and receiver const arguments
+are then combined in the original explicit specialization order. The
+ordinary typed lowerer and proof obligations are unchanged. Enum conversions
+such as `item.ok_or(error)` use the same path; generic callers still use
+explicit type arguments and the existing method/trait restrictions remain.

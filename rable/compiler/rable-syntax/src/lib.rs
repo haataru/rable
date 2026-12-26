@@ -438,7 +438,9 @@ mod lexer;
 mod methods;
 mod parser;
 mod traits;
-pub use methods::{ProjectMethod, ResolvedMethod, elaborate_resolved_methods};
+pub use methods::{
+    ProjectMethod, ResolvedMethod, direct_scalar_evidence, elaborate_resolved_methods,
+};
 pub use traits::{
     ProjectTraits, ResolvedTraitImpl, TraitDecl, TraitImpl, TraitMetadata, TraitSignature,
     TypeBound, implementer_token,
