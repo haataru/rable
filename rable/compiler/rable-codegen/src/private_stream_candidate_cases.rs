@@ -71,7 +71,7 @@ fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn proof(profile: &str) -> VerifiedStreamTransition {
+pub(super) fn proof(profile: &str) -> VerifiedStreamTransition {
     let mut offset = 0;
     let units = if profile == "temperature" {
         let library = root().join("library");
@@ -110,16 +110,16 @@ fn proof(profile: &str) -> VerifiedStreamTransition {
 }
 
 #[derive(Debug)]
-struct Case {
-    profile: String,
-    name: String,
-    reads: Vec<ReadOutcome>,
-    writes: Vec<WriteReply>,
-    accept: bool,
+pub(super) struct Case {
+    pub(super) profile: String,
+    pub(super) name: String,
+    pub(super) reads: Vec<ReadOutcome>,
+    pub(super) writes: Vec<WriteReply>,
+    pub(super) accept: bool,
     expected: Vec<String>,
 }
 
-fn cases() -> Vec<Case> {
+pub(super) fn cases() -> Vec<Case> {
     // The oracle receives no executable, compiled object or model result.
     let output = Command::new("python3")
         .current_dir(root().join("tests/integration"))
@@ -339,6 +339,34 @@ fn observed_rows(obs: &StreamObservation<'_, '_, CopyStreamState>) -> Vec<String
     rows
 }
 
+pub(super) fn validate_case<'a>(
+    candidate: &super::PreparedCandidate<'_>,
+    case: &'a Case,
+) -> StreamObservation<'a, 'a, CopyStreamState> {
+    // First compare the actual source/reference observation with an outer
+    // independent oracle over supplied replies and literal histories.
+    let expected = candidate
+        .proof
+        .interpret(&case.reads, &case.writes)
+        .unwrap();
+    let got = observed_rows(&expected);
+    assert_eq!(
+        got.len(),
+        case.expected.len(),
+        "{}: trace length",
+        case.name
+    );
+    for (i, (actual, expected)) in got.iter().zip(&case.expected).enumerate() {
+        assert_eq!(actual, expected, "{}: row {i}", case.name);
+    }
+    // Then check exact same bytes through model-only execution and the
+    // proof-bound independent comparison. No successful incomplete or
+    // unsupported one-byte schedule may be fabricated.
+    let result = candidate.compare(&case.reads, &case.writes);
+    assert_eq!(result.is_ok(), case.accept, "{}: {result:?}", case.name);
+    expected
+}
+
 fn check_profile(profile: &str, count: usize) {
     let proof = proof(profile);
     let candidate =
@@ -346,29 +374,11 @@ fn check_profile(profile: &str, count: usize) {
     let cases = cases();
     let mut seen = 0;
     for case in cases.iter().filter(|c| c.profile == profile) {
-        // First compare the actual source/reference observation with an outer
-        // independent oracle over supplied replies and literal histories.
-        let expected = proof.interpret(&case.reads, &case.writes).unwrap();
-        let got = observed_rows(&expected);
-        assert_eq!(
-            got.len(),
-            case.expected.len(),
-            "{}: trace length",
-            case.name
-        );
-        for (i, (actual, expected)) in got.iter().zip(&case.expected).enumerate() {
-            assert_eq!(actual, expected, "{}: row {i}", case.name);
-        }
-        // Then check exact same bytes through model-only execution and the
-        // proof-bound independent comparison. No successful incomplete or
-        // unsupported one-byte schedule may be fabricated.
-        let result = candidate.compare(&case.reads, &case.writes);
-        assert_eq!(result.is_ok(), case.accept, "{}: {result:?}", case.name);
+        validate_case(&candidate, case);
         seen += 1;
     }
     assert_eq!(seen, count);
 }
-
 #[test]
 fn actual_temperature_source_matches_independent_completed_and_rejected_schedules() {
     check_profile("temperature", 14);

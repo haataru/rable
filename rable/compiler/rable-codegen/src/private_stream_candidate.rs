@@ -1,5 +1,6 @@
 //! Private model-only candidate with a bounded repeated line loop.
-//! No public emitter, executable admission or host execution is available.
+//! No public emitter or executable admission; the separate controlled
+//! regression can run only the exact candidate after its full model gate.
 use super::*;
 use cranelift_codegen::{CompiledCode, FinalizedRelocTarget, binemit::Reloc};
 use rable_logic::VerifiedStreamTransition;
@@ -592,11 +593,14 @@ fn object(proof: &VerifiedStreamTransition) -> Result<(Vec<u8>, Captured), Strin
 }
 
 // Test-only sealed proof/object pairing. No caller-supplied path or ELF;
-// temporary linked bytes are read and validated, then the directory drops.
+// the original linked file stays in its own temporary directory. The private
+// model-before-host fixture can only use that exact immutable candidate.
 struct PreparedCandidate<'p> {
     proof: &'p VerifiedStreamTransition,
     bytes: Vec<u8>,
     frame: RepeatedStreamFixtureFrame,
+    directory: tempfile::TempDir,
+    path: PathBuf,
 }
 fn prepare_candidate(proof: &VerifiedStreamTransition) -> Result<PreparedCandidate<'_>, String> {
     let (object, captured) = object(proof)?;
@@ -604,15 +608,49 @@ fn prepare_candidate(proof: &VerifiedStreamTransition) -> Result<PreparedCandida
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = dir.path().join("model-only");
     link_parts(&object, None, Some(&runtime), &output)?;
-    let bytes = read_candidate(&output)?;
+    let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
+    if path.parent()
+        != Some(
+            fs::canonicalize(dir.path())
+                .map_err(|e| e.to_string())?
+                .as_path(),
+        )
+        || !fs::symlink_metadata(&output)
+            .map_err(|e| e.to_string())?
+            .is_file()
+    {
+        return Err("private candidate is not the fixed linked file".into());
+    }
+    let bytes = read_candidate(&path)?;
     captured.bind(&bytes, true)?;
     Ok(PreparedCandidate {
         proof,
         bytes,
         frame: captured.frame,
+        directory: dir,
+        path,
     })
 }
 impl PreparedCandidate<'_> {
+    fn check_bytes(&self) -> Result<(), String> {
+        if !fs::symlink_metadata(&self.path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+            || fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
+            || self.path.parent()
+                != Some(
+                    fs::canonicalize(self.directory.path())
+                        .map_err(|e| e.to_string())?
+                        .as_path(),
+                )
+            || read_candidate(&self.path)? != self.bytes
+        {
+            return Err(
+                "private linked candidate changed or escaped its temporary directory".into(),
+            );
+        }
+        Ok(())
+    }
     fn compare(&self, reads: &[ReadOutcome], writes: &[WriteReply]) -> Result<(), String> {
         let modeled_reads = reads
             .iter()
@@ -634,3 +672,6 @@ impl PreparedCandidate<'_> {
         compare::compare_stream_model(self.proof, reads, writes, &actual)
     }
 }
+
+#[path = "private_stream_native.rs"]
+mod native;

@@ -90,7 +90,7 @@ fn equal<T: PartialEq + std::fmt::Debug>(what: &str, actual: T, expected: T) -> 
 // source status is never reserved, truncated or substituted for it. The
 // actual one-byte runtime maps zero and error to the same failure word;
 // the independent modeled reply still distinguishes those two reasons.
-fn terminal(stop: Stop) -> Result<(RepeatedStreamStop, u64), String> {
+pub(super) fn terminal(stop: Stop) -> Result<(RepeatedStreamStop, u64), String> {
     Ok(match stop {
         Stop::EmptyEof => (RepeatedStreamStop::EmptyEof, 0),
         Stop::PartialEof => (RepeatedStreamStop::PartialEof, 1),
