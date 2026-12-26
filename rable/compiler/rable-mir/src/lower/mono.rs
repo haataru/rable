@@ -199,7 +199,9 @@ struct Mono<'a> {
     in_spec: bool,
     in_ensures: bool,
     loop_depth: usize,
-    scopes: Vec<BTreeSet<String>>,
+    // Every binder is entered, even when its scalar type is not known here.
+    // Unknown inner binders must hide any outer scalar evidence.
+    scopes: Vec<BTreeMap<String, Option<Type>>>,
     constants: constants::Constants,
 }
 impl<'a> Mono<'a> {
@@ -256,12 +258,126 @@ impl<'a> Mono<'a> {
             .scopes
             .last_mut()
             .expect("lexical scope")
-            .insert(n.to_owned());
-        if self.validation_only && !inserted {
+            .insert(n.to_owned(), None);
+        if self.validation_only && inserted.is_some() {
             return Err(error(span, format!("duplicate local '{n}' in this scope")));
         }
         Ok(())
     }
+    fn remember_scalar(&mut self, name: &str, ty: &Type) {
+        if scalar_token(ty).is_some() {
+            *self
+                .scopes
+                .last_mut()
+                .expect("lexical scope")
+                .get_mut(name)
+                .expect("bound local") = Some(ty.clone());
+        }
+    }
+
+    /// Syntactic evidence only. No expected result, default numeric width,
+    /// conversion, or speculative specialization. The typed lowerer still
+    /// checks every expression after this pass.
+    fn scalar_evidence(&self, expr: &ast::Expr) -> Option<Type> {
+        let ty = match &expr.kind {
+            E::Bool(_) => Type::Bool,
+            E::ConstValue { ty, .. } | E::Cast { target: ty, .. } => ty.clone(),
+            E::Var(name) => {
+                if let Some(local) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
+                    return local.clone();
+                }
+                self.constants.get(name)?.ty.clone()
+            }
+            _ => return None,
+        };
+        scalar_token(&ty).map(|_| ty)
+    }
+
+    fn inferred_call(
+        &mut self,
+        f: &ast::Function,
+        args: &[ast::Expr],
+        span: Span,
+        depth: usize,
+    ) -> R<String> {
+        let explicit = || {
+            error(
+                span,
+                format!(
+                    "generic function '{}' requires explicit type arguments",
+                    f.name
+                ),
+            )
+        };
+        if self.validation_only
+            || self.sequence_profile
+            || self.sequence_owner_functions
+            || !self.substitution.is_empty()
+            || !self.const_substitution.is_empty()
+            || !f.const_generics.is_empty()
+            || !f.effects.is_empty()
+            || self.scalar_only_generic_functions.contains(&f.name)
+            || self
+                .functions
+                .get(self.active_template.as_str())
+                .is_some_and(|caller| !caller.effects.is_empty())
+        {
+            return Err(explicit());
+        }
+        if self.in_spec {
+            return Err(error(
+                span,
+                "calls are not supported in pure specifications",
+            ));
+        }
+        if args.len() != f.params.len() {
+            return Err(error(
+                span,
+                format!(
+                    "generic function '{}' expects {} arguments, found {}",
+                    f.name,
+                    f.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut evidence = BTreeMap::new();
+        for (param, arg) in f.params.iter().zip(args) {
+            self.visit(depth + 1, arg.span)?;
+            let Type::Named(binder, children) = &param.ty else {
+                continue;
+            };
+            if !children.is_empty() || !f.generics.contains(binder) {
+                continue;
+            }
+            if let Some(ty) = self.scalar_evidence(arg)
+                && let Some(previous) = evidence.insert(binder.as_str(), ty.clone())
+                && previous != ty
+            {
+                return Err(error(
+                    arg.span,
+                    format!(
+                        "conflicting scalar type evidence for '{binder}'; supply explicit type arguments"
+                    ),
+                ));
+            }
+        }
+        let mut concrete = Vec::with_capacity(f.generics.len());
+        for binder in &f.generics {
+            let ty = evidence.get(binder.as_str()).ok_or_else(|| {
+                error(
+                    span,
+                    format!(
+                        "cannot infer scalar type parameter '{binder}'; generic function '{}' requires explicit type arguments",
+                        f.name
+                    ),
+                )
+            })?;
+            concrete.push(ty.clone());
+        }
+        self.generic_call(&f.name, &concrete, args.len(), span, depth)
+    }
+
     fn array_capacity(&self, name: &str, span: Span) -> R<usize> {
         if let Some(value) = self.const_substitution.get(name) {
             return Ok(*value);
@@ -979,7 +1095,7 @@ impl<'a> Mono<'a> {
             }
             E::Var(n) => {
                 user_name(n, span)?;
-                let bound = self.scopes.iter().rev().any(|scope| scope.contains(n));
+                let bound = self.scopes.iter().rev().any(|scope| scope.contains_key(n));
                 if let Some(n) = self.const_substitution.get(n) {
                     let value = ast::ConstScalar::Int(*n as i128);
                     constants::validated(&Type::U64, value, span)?;
@@ -1018,7 +1134,7 @@ impl<'a> Mono<'a> {
                             "old expects a function parameter name or dereferenced shared parameter",
                         ));
                     };
-                    if self.scopes.iter().rposition(|scope| scope.contains(n)) != Some(0) {
+                    if self.scopes.iter().rposition(|scope| scope.contains_key(n)) != Some(0) {
                         return Err(error(
                             span,
                             "old expects a function parameter, not a local binder",
@@ -1082,10 +1198,11 @@ impl<'a> Mono<'a> {
                     }
                 } else if let Some(f) = self.functions.get(n.as_str()) {
                     if f.is_generic() {
-                        return Err(error(
+                        let name = self.inferred_call(f, xs, span, d)?;
+                        return Ok(ast::Expr {
+                            kind: E::Call(name, self.exprs(xs, d)?),
                             span,
-                            format!("generic function '{n}' requires explicit type arguments"),
-                        ));
+                        });
                     }
                     if self.validation_only
                         && (self.in_spec || xs.len() != f.params.len() || n == "main")
@@ -1305,7 +1422,7 @@ impl<'a> Mono<'a> {
                 let ty = self.ty(ty, span, d)?;
                 let lower = Box::new(self.expr(lower, d)?);
                 let upper = Box::new(self.expr(upper, d)?);
-                self.scopes.push(BTreeSet::new());
+                self.scopes.push(BTreeMap::new());
                 self.bind(name, span)?;
                 let body = self.expr(body, d).map(Box::new);
                 self.scopes.pop();
@@ -1328,7 +1445,7 @@ impl<'a> Mono<'a> {
         x.as_ref().map(|x| self.expr(x, depth)).transpose()
     }
     fn body(&mut self, xs: &[ast::Stmt], depth: usize) -> R<Vec<ast::Stmt>> {
-        self.scopes.push(BTreeSet::new());
+        self.scopes.push(BTreeMap::new());
         let result = xs.iter().map(|s| self.stmt(s, depth)).collect();
         self.scopes.pop();
         result
@@ -1352,6 +1469,9 @@ impl<'a> Mono<'a> {
                     .transpose()?;
                 let value = self.expr(value, d)?;
                 self.bind(name, span)?;
+                if let Some(ty) = &ty {
+                    self.remember_scalar(name, ty);
+                }
                 S::Let {
                     name: name.clone(),
                     ty,
@@ -1410,8 +1530,9 @@ impl<'a> Mono<'a> {
                 // the following invariants and body see the induction name.
                 let start = self.expr(start, d)?;
                 let end = self.expr(end, d)?;
-                self.scopes.push(BTreeSet::new());
+                self.scopes.push(BTreeMap::new());
                 self.bind(name, span)?;
+                self.remember_scalar(name, &ty);
                 self.in_spec = true;
                 let invariants = self.exprs(invariants, d)?;
                 self.in_spec = false;
@@ -1463,7 +1584,7 @@ impl<'a> Mono<'a> {
                         ));
                     }
                     let concrete = self.ty(element, arm.span, d + 1)?;
-                    self.scopes.push(BTreeSet::new());
+                    self.scopes.push(BTreeMap::new());
                     for name in &arm.bindings {
                         self.visit(d + 1, arm.span)?;
                         user_name(name, arm.span)?;
@@ -1547,7 +1668,7 @@ impl<'a> Mono<'a> {
                             "match payload binding count mismatch in generic template",
                         ));
                     }
-                    self.scopes.push(BTreeSet::new());
+                    self.scopes.push(BTreeMap::new());
                     for n in &arm.bindings {
                         self.visit(d + 1, arm.span)?;
                         user_name(n, arm.span)?;
@@ -1632,13 +1753,14 @@ impl<'a> Mono<'a> {
             .cloned()
             .zip(const_args.iter().copied())
             .collect();
-        self.scopes = vec![BTreeSet::new()];
+        self.scopes = vec![BTreeMap::new()];
         let params = f
             .params
             .iter()
             .map(|p| {
                 let p = self.param(p, 1)?;
                 self.bind(&p.name, p.span)?;
+                self.remember_scalar(&p.name, &p.ty);
                 Ok(p)
             })
             .collect::<R<_>>()?;

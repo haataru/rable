@@ -20,6 +20,7 @@ fn direct_ast_specialization_is_concrete_and_deterministic() {
     let mut p = parse(
         "#[total] fn identity<T>(x:T)->T ensures {result==old(x)} {return x;} fn f(x:i16)->i16{return identity(x);}",
     );
+    let inferred = lower(&p).unwrap();
     let ast::StmtKind::Return(Some(e)) = &mut p.functions[1].body[0].kind else {
         panic!()
     };
@@ -32,6 +33,7 @@ fn direct_ast_specialization_is_concrete_and_deterministic() {
         args: args.clone(),
     };
     let lowered = lower(&p).unwrap();
+    assert_eq!(inferred, lowered);
     assert_eq!(lowered.functions.len(), 2);
     let name = "__rable_mono_fn_8_identity_i16";
     assert!(
@@ -297,5 +299,65 @@ fn aggregate_bound_can_be_forwarded_to_a_sum_but_not_nested_in_one() {
     fail(
         &format!("{wrap} fn main()->u8{{let x=wrap::<Maybe<R>>(Maybe::<R>::None);return 0;}}"),
         "generic sum argument has invalid bounded owned layout",
+    );
+}
+
+#[test]
+fn scalar_inference_respects_scope_and_exact_evidence() {
+    let source = "
+        const LIMIT:u32=17;
+        #[total] fn same<T>(left:T,right:T)->T { return left; }
+        #[total] fn choose<A,B>(a:A,b:B)->A { return a; }
+        fn scalar(x:i16)->i16 {
+            let outer = same(x,0);
+            {
+                let x:u8=42;
+                let inner = same(x,42);
+            }
+            return choose(x,true);
+        }
+        fn known()->u32 { return same(LIMIT,cast::<u32>(1)); }";
+    let p = lower_src(source).unwrap();
+    for suffix in ["same_i16", "same_u8", "same_u32", "choose_i16_bool"] {
+        assert!(
+            p.functions.iter().any(|f| f.name.ends_with(suffix)),
+            "{suffix}"
+        );
+    }
+    for (body, needle) in [
+        (
+            "let x:u8=1; let y:i8=1; let a=same(x,y);",
+            "conflicting scalar type evidence",
+        ),
+        (
+            "let x:u8=1; {let x=2; let a=same(x,1);}",
+            "cannot infer scalar",
+        ),
+        (
+            "let x:u8=1; {let x:bool=true; let a=same(x,1);}",
+            "cannot be represented as Bool",
+        ),
+        ("let a=same(1,2);", "explicit type arguments"),
+        (
+            "let a=same(true,cast::<u8>(1));",
+            "conflicting scalar type evidence",
+        ),
+    ] {
+        fail(
+            &format!("#[total] fn same<T>(x:T,y:T)->T{{return x;}} fn f(){{{body}}}"),
+            needle,
+        );
+    }
+    fail(
+        "#[total] fn phantom<T,E>(x:T)->T{return x;} fn f(x:u8)->u8{return phantom(x);}",
+        "cannot infer scalar type parameter 'E'",
+    );
+    fail(
+        "#[total] fn f<T,const N:u64>(x:T)->T{return x;} fn g(x:u8)->u8{return f(x);}",
+        "requires explicit type arguments",
+    );
+    fail(
+        "#[total] fn same<T>(x:T,y:T)->T{return x;} fn g(x:u8)->u8{return same(x,256);}",
+        "cannot be represented as U8",
     );
 }

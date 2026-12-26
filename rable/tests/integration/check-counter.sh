@@ -67,7 +67,11 @@ mod word_counter;
 use crate::word_counter::elapsed;
 #[verified]
 #[total]
-fn main() -> u64 ensures { result == 65411 } { return elapsed::<$width>(126,1); }
+fn main() -> u64 ensures { result == 65411 } {
+    let previous:$width=126;
+    let current:$width=1;
+    return elapsed(previous,current);
+}
 EOF
     if "$driver" verify "$tmp/word_negative.rb" --json > "$tmp/word_failure"; then
         echo "accepted invalid $width word counter" >&2; exit 1

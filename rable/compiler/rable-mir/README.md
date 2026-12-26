@@ -384,7 +384,7 @@ budget is rechecked. Validation-only generic function traversal produces
 no executable instances. There are no new generic MIR types or runtime
 slots, and the canonical artifact encoding remains unchanged.
 
-## Explicit generic functions
+## Generic functions
 
 Generic functions with 1..4 bound type parameters use explicit calls
 such as `identity::<i16>(x)` or `identity::<Box<i64>>(record)`. Closed
@@ -393,8 +393,12 @@ one-dimensional arrays of records use the ordinary private call ABI. Its
 layout checks also apply to phantom arguments. References, slices and
 nested arrays cannot be supplied as type arguments. A generic function may use its parameters in
 annotations, scalar casts, field types of explicit generic record instances,
-and further explicit generic calls. No argument inference, implicit
-conversion, trait system, or generic `main` exists.
+and further explicit generic calls. Ordinary non-generic pure callers may
+omit type arguments if every type parameter has exact scalar evidence from
+a direct argument, as described in the [guide](../../docs/guide.md#generic-functions).
+The elaborator selects the same concrete specialization as an explicit call.
+No implicit conversion, return-context inference, or generic `main` is added;
+declared static trait bounds still apply.
 
 The preprocessing pass checks every template structurally, including
 unused ones: declaration and binding names, type argument references,
