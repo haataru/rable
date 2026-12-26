@@ -475,8 +475,19 @@ admitted, including after substitution in a generic caller. The ordinary
 non-method generic function argument domain is unchanged.
 See the [generic method example](../examples/modules/generic_methods/main.rb).
 
-Scalar extensions, untyped or temporary receivers, method-local generics,
-method calls inside contracts and reference receivers are not supported.
+A method may declare its own explicit type parameters, independently of
+the record's parameters. For example, `fn pick<U>(self:Buffer<T,const N>, value:U)->U`
+inside `impl<T,const N:u64> Buffer<T,const N>` is called as
+`b.pick::<u16>(7)`. The caller supplies only the method-local parameters,
+not the already-known receiver parameters. The owner and method parameters
+must be distinct; their combined count is at most four. The compiler
+requires each type argument to be a scalar (or a forwarded type parameter
+which becomes a scalar). No inference, local const parameters, method-local
+trait bounds, or method-local generics in a bounded impl are supported.
+See the [method-local generic example](../examples/modules/method_local_generics/main.rb).
+
+Scalar extensions, untyped or temporary receivers, method calls inside
+contracts and reference receivers are not supported.
 See the separate static trait interface profile below. See the [local example with contracts](../examples/records/methods.rb)
 and the [multi-module native example](../examples/modules/value_methods/main.rb).
 
@@ -533,8 +544,8 @@ method in that block, not to the record itself. A `Sample<bool>` therefore
 remains usable even if no `impl Rating for bool` exists; invoking a method
 from the bounded block then fails. Each parameter requires one named trait,
 and actual receiver arguments must still be scalars (including `bool`).
-Method-local generics, bounded const parameters and overlapping method names
-are not supported. The [bounded methods example](../examples/modules/bounded_methods/main.rb)
+Method-local generics in a bounded impl, bounded const parameters and
+overlapping method names are not supported. The [bounded methods example](../examples/modules/bounded_methods/main.rb)
 uses an imported record and dispatches to two different concrete implementations.
 
 ### Explicit const-generic record capacities

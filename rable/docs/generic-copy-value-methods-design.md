@@ -62,7 +62,20 @@ record name by a binder, incorrect binder kind/order, missing/repeated
 target arguments and partially specialized impls such as
 `impl Buffer<u8,const 4>`. The method's first parameter remains immutable
 and explicit `self:Buffer<T,const N>`, identical to the impl target.
-No method-local generic parameters, overloads, traits, reference receivers,
+The method-local type extension accepts an explicit `fn pick<U>` in an
+unbounded impl, with call syntax `value.pick::<u16>(...)`. The receiver's
+binders are a distinct prefix of the types in the canonical function
+template; the method's local type binders follow that prefix. All const
+binders remain owner consts and follow the complete type argument list.
+Receiver validation compares only the owner binders; call validation checks
+exact arity and kinds independently for each group. Explicit method-local
+arguments are resolved in the caller, with the same scalar-only check
+applied again after substitution. The combined generic parameter limit is
+four. No inference, local const or trait bounds, or mixed bounded impl and
+method-local parameters are admitted. Existing calls without local type
+arguments use the old syntax.
+
+No overloads, reference receivers,
 temporary receivers, scalar extensions, implicit lifetime/effect changes
 or public methods on private records. The same template cannot declare two
 methods of the same name, even in differently spelled impl blocks.

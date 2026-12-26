@@ -104,6 +104,7 @@ pub enum ExprKind {
         receiver: Box<Expr>,
         name: String,
         name_span: Span,
+        type_args: Vec<Type>,
         args: Vec<Expr>,
     },
     /// Pending explicitly qualified trait call, erased before ordinary MIR.

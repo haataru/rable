@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct ProjectMethod {
     pub receiver: String,
     pub bounds: Vec<TypeBound>,
+    pub owner_shape: (usize, usize),
     pub function: Function,
     pub public: bool,
 }
@@ -31,6 +32,7 @@ impl ProjectMethod {
 /// have already been rewritten by ordinary module resolution.
 pub struct ResolvedMethod {
     pub receiver: String,
+    pub owner_shape: (usize, usize),
     pub function: Function,
     pub symbol: String,
     pub owner: Vec<String>,
@@ -44,6 +46,7 @@ struct Entry {
     owner: Vec<String>,
     public: bool,
     shape: (usize, usize),
+    method_types: usize,
 }
 type Catalog = BTreeMap<(String, String), Entry>;
 
@@ -163,6 +166,7 @@ pub(crate) fn elaborate(
         }
         resolved.push(ResolvedMethod {
             receiver: method.receiver,
+            owner_shape: method.owner_shape,
             function: method.function,
             symbol,
             owner: vec![],
@@ -225,6 +229,7 @@ fn elaborate_methods(
     let mut catalog = Catalog::new();
     for ResolvedMethod {
         receiver,
+        owner_shape: shape,
         mut function,
         symbol,
         owner,
@@ -232,16 +237,26 @@ fn elaborate_methods(
     } in methods
     {
         let span = function.span;
-        let shape = (function.generics.len(), function.const_generics.len());
-        if records.get(&receiver) != Some(&shape) {
+        if records.get(&receiver) != Some(&shape)
+            || shape.0 > function.generics.len()
+            || shape.1 != function.const_generics.len()
+            || function.generics.len() + shape.1 > 4
+        {
             return Err(error(
                 span,
                 "impl arity/kinds must match the locally declared record",
             ));
         }
+        let method_types = function.generics.len() - shape.0;
+        if method_types != 0 && trait_catalog.has_bounds(&symbol) {
+            return Err(error(
+                span,
+                "method-local types with bounded impls are not supported",
+            ));
+        }
         let receiver_ty = Type::Named(
             receiver.clone(),
-            binder_arguments(&function.generics, &function.const_generics),
+            binder_arguments(&function.generics[..shape.0], &function.const_generics),
         );
         if !function
             .params
@@ -282,6 +297,7 @@ fn elaborate_methods(
                     owner: owner.clone(),
                     public,
                     shape,
+                    method_types,
                 },
             )
             .is_some()
@@ -528,6 +544,7 @@ impl Elaborator<'_> {
                 receiver,
                 name,
                 name_span,
+                type_args: method_args,
                 args,
             } => {
                 if !runtime {
@@ -578,7 +595,32 @@ impl Elaborator<'_> {
                         "method receiver requires explicit scalar and const arguments matching its template",
                     ));
                 }
-                let type_args = type_args.clone();
+                if method_args.len() != entry.method_types {
+                    return Err(error(
+                        *name_span,
+                        format!(
+                            "method expects {} explicit method type arguments, found {}",
+                            entry.method_types,
+                            method_args.len()
+                        ),
+                    ));
+                }
+                if !method_args
+                    .iter()
+                    .all(|ty| scalar_or_binder(ty, self.type_binders))
+                {
+                    return Err(error(
+                        *name_span,
+                        "method-local type arguments require scalar types",
+                    ));
+                }
+                // Ordinary monomorphization expects every type before any
+                // const argument, even when the receiver has const binders.
+                let mut combined = Vec::with_capacity(type_args.len() + method_args.len());
+                combined.extend_from_slice(&type_args[..entry.shape.0]);
+                combined.append(method_args);
+                combined.extend_from_slice(&type_args[entry.shape.0..]);
+                let type_args = combined;
                 let symbol = entry.symbol.clone();
                 for arg in args.iter_mut() {
                     self.expr(arg, true)?;

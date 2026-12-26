@@ -822,3 +822,47 @@ fn false_bounded_method_and_actual_trait_impl_contracts_do_not_produce_an_elf() 
         assert!(!denied.status.success() && !out.exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn method_local_generic_arguments_validate_native_and_model() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/modules/method_local_generics/main.rb");
+    let run = rable().arg("validate").arg(&path).output().unwrap();
+    let report = text(&run);
+    assert!(run.status.success(), "{report}");
+    assert!(
+        report.contains("0x000000000000012a") && report.contains("MIR and native exit agree: 42"),
+        "{report}"
+    );
+}
+
+#[test]
+fn each_method_local_specialization_retains_its_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.rb");
+    let out = dir.path().join("not-admitted");
+    let good = "struct Tag{n:u64} impl Tag{#[total] fn add<T>(self:Tag,x:T)->T requires{x<255} ensures{result==old(x)+1}{return x+1;}} fn main()->u16{let t:Tag=new Tag{n:0};return t.add::<u16>(254);}";
+    fs::write(&path, good).unwrap();
+    let output = verify(&path);
+    assert!(output.status.success(), "{}", text(&output));
+    for (source, reason) in [
+        (good.replace("::<u16>(254)", "::<u16>(255)"), "requires[1]"),
+        (good.replace("old(x)+1", "old(x)"), "ensures[1]"),
+    ] {
+        fs::write(&path, &source).unwrap();
+        let report = text(&verify(&path));
+        assert!(
+            report.contains("\"status\":\"refuted\",\"admitted\":false") && report.contains(reason),
+            "{report}"
+        );
+        let denied = rable()
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!denied.status.success() && !out.exists());
+    }
+}

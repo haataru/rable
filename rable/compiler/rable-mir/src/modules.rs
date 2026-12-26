@@ -493,6 +493,7 @@ fn resolve(
                 }
                 methods.push(ast::ResolvedMethod {
                     receiver: record.name.clone(),
+                    owner_shape: method.owner_shape,
                     function,
                     symbol,
                     owner: path.clone(),
@@ -915,6 +916,7 @@ impl Rewrite<'_> {
                 receiver,
                 name,
                 name_span,
+                type_args,
                 args,
             } => {
                 if !self.preserve_methods {
@@ -925,6 +927,7 @@ impl Rewrite<'_> {
                     receiver: Box::new(self.expr(receiver, d)?),
                     name: self.name(name, name_span)?,
                     name_span,
+                    type_args: self.types(type_args, span, d)?,
                     args: self.exprs(args, d)?,
                 }
             }

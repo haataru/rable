@@ -116,7 +116,7 @@ fn invalid_impl_headers_and_unused_declarations_are_not_lost() {
         );
     }
     for (method, err) in [
-        ("fn f<V>(self:Box<T>){}", "method-local"),
+        ("fn f<const C:u64>(self:Box<T>){}", "method-local const"),
         ("fn f(mut self:Box<T>){}", "first parameter"),
         ("fn f(self:Box<u8>){}", "first parameter"),
         ("fn f(self:Box<T>,x:&T){}", "copy values"),
@@ -328,4 +328,151 @@ fn stale_scalar_only_template_metadata_is_rejected() {
                 .contains("must name a generic function template")
         );
     }
+}
+
+const PAIR: &str = "pub struct Pair<T,const N:u64>{value:T} impl<X,const M:u64> Pair<X,const M>{#[total] pub fn select<Y>(self:Pair<X,const M>,fallback:Y)->Y ensures{result==old(fallback)}{return fallback;} #[total] pub fn cap<Y>(self:Pair<X,const M>,fallback:Y)->u64{return M;} }";
+
+#[test]
+fn method_local_types_and_owner_const_arguments_keep_distinct_positions() {
+    let source = format!(
+        "{PAIR} fn main()->u64{{let p:Pair<u8,const 5>=new Pair<u8,const 5>{{value:1}}; let x:u64=p.select::<u64>(7); if p.select::<bool>(true){{return p.cap::<u64>(1)+x;}}return 0;}}"
+    );
+    let p = compile(&[("", &source, 0)]).unwrap();
+    let names = calls(&p);
+    assert_eq!(names.len(), 3);
+    assert_ne!(names[0], names[1]);
+    let free = "pub struct Pair<T,const N:u64>{value:T} #[total] fn __rable_value_method_4_Pair_6_select<X,Y,const M:u64>(self:Pair<X,const M>,fallback:Y)->Y ensures{result==old(fallback)}{return fallback;} #[total] fn __rable_value_method_4_Pair_3_cap<X,Y,const M:u64>(self:Pair<X,const M>,fallback:Y)->u64{return M;} fn main()->u64{let p:Pair<u8,const 5>=new Pair<u8,const 5>{value:1};let x:u64=__rable_value_method_4_Pair_6_select::<u8,u64,const 5>(p,7);if __rable_value_method_4_Pair_6_select::<u8,bool,const 5>(p,true){return __rable_value_method_4_Pair_3_cap::<u8,u64,const 5>(p,1)+x;}return 0;}";
+    let mut ordinary = compile(&[("", free, 0)]).unwrap();
+    let mut method = p;
+    for p in [&mut method, &mut ordinary] {
+        p.functions.sort_by(|a, b| a.name.cmp(&b.name));
+        for f in &mut p.functions {
+            for b in &mut f.blocks {
+                for s in &mut b.statements {
+                    if let Statement::Check { span, .. } = s {
+                        *span = Default::default();
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(method, ordinary);
+}
+
+#[test]
+fn method_local_types_forward_generics_across_modules_and_non_generic_receivers() {
+    let source = "mod a; use crate::a::Pair as P; #[total] fn pass<A,B,const C:u64>(x:P<A,const C>,value:B)->B{return x.select::<B>(value);} struct Tag{n:u64} impl Tag{#[total] fn id<U>(self:Tag,n:U)->U{return n;}} fn main()->u64{let p:P<u8,const 4>=new P<u8,const 4>{value:1};let t:Tag=new Tag{n:0};return t.id::<u64>(pass::<u8,u64,const 4>(p,42));}";
+    let parts = [("", source, 0), ("a", PAIR, 1000)];
+    let p = compile(&parts).unwrap();
+    assert_eq!(p, compile(&[parts[1], parts[0]]).unwrap());
+    assert_eq!(calls(&p).len(), 2);
+}
+
+#[test]
+fn method_local_type_argument_errors_are_not_inferred_or_ignored() {
+    for (call, reason) in [
+        ("p.select(7)", "expects 1 explicit method type arguments"),
+        (
+            "p.select::<u64,bool>(7)",
+            "expects 1 explicit method type arguments",
+        ),
+        ("p.select::<const 4>(7)", "require scalar types"),
+        ("p.select::<[u64;1]>(7)", "require scalar types"),
+        ("p.select::<u64>(true)", "expected U64"),
+    ] {
+        rejects(
+            &format!(
+                "{PAIR} fn main()->u64{{let p:Pair<u8,const 5>=new Pair<u8,const 5>{{value:1}};return {call};}}"
+            ),
+            reason,
+        );
+    }
+    for (declaration, reason) in [
+        (
+            "fn select<X>(self:Pair<X,const M>,x:X)->X",
+            "must not shadow",
+        ),
+        (
+            "fn select<M>(self:Pair<X,const M>,x:M)->M",
+            "must not shadow",
+        ),
+        (
+            "fn select<Pair>(self:Pair<X,const M>,x:Pair)->Pair",
+            "must not shadow",
+        ),
+        (
+            "fn select<const C:u64>(self:Pair<X,const M>,x:u64)->u64",
+            "method-local const",
+        ),
+        (
+            "fn select<A,B,C>(self:Pair<X,const M>,x:A)->A",
+            "combined generic parameters",
+        ),
+    ] {
+        rejects(
+            &format!(
+                "struct Pair<T,const N:u64>{{value:T}} impl<X,const M:u64> Pair<X,const M>{{#[total] {declaration}{{return x;}}}}"
+            ),
+            reason,
+        );
+    }
+    rejects(
+        "trait T{fn f(self:Self)->u64;} struct Box<X>{x:X} impl<X:T> Box<X>{#[total] fn m<Y>(self:Box<X>,y:Y)->Y{return y;}}",
+        "method-local types with bounded impls",
+    );
+    rejects(
+        "trait T{fn f(self:Self)->u64;} struct Box{x:u64} impl Box{#[total] fn m<Y:T>(self:Box,y:Y)->Y{return y;}}",
+        "declare inherent method bounds",
+    );
+    rejects(
+        "struct Box<T>{x:T} impl<X> Box<X>{#[total] fn m<Y>(self:Box<Y>,y:Y)->Y{return y;}}",
+        "exact impl receiver",
+    );
+    assert!(
+        rable_syntax::parse(
+            "struct Box{x:u64} impl Box{#[total] fn m<Y>(self:Box,y:Y)->Y{return y;}}"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn unused_method_local_parameters_still_require_valid_resolution() {
+    compile(&[(
+        "",
+        "struct Box<T>{value:T} impl<T> Box<T>{#[total] fn f<V>(self:Box<T>){} }",
+        0,
+    )])
+    .unwrap();
+    rejects(
+        &format!(
+            "{PAIR} #[total] fn unused<T,const N:u64>(p:Pair<T,const N>)->u64{{return p.select::<Missing>(1);}}"
+        ),
+        "unknown symbol",
+    );
+    rejects(
+        &format!(
+            "{PAIR} #[total] fn unused<T,const N:u64>(p:Pair<T,const N>)->T{{return p.select(1);}}"
+        ),
+        "explicit method type arguments",
+    );
+    rejects(
+        &format!(
+            "{PAIR} #[total] fn unused<T,const N:u64>(p:Pair<T,const N>)->u64 requires{{p.cap::<bool>(true)==0}}{{return 0;}}"
+        ),
+        "pure specifications",
+    );
+}
+
+#[test]
+fn caller_cannot_select_private_method_or_shadow_nominal_identity() {
+    let source = "mod a;mod b;use crate::a::Pair as A;use crate::b::Pair as B; fn main()->u64{let a:A<u8,const 1>=new A<u8,const 1>{value:1};let b:B<u8,const 1>=new B<u8,const 1>{value:2};return a.select::<u64>(3)+b.select::<u64>(4);}";
+    let parts = [("", source, 0), ("a", PAIR, 1000), ("b", PAIR, 2000)];
+    let p = compile(&parts).unwrap();
+    let names = calls(&p);
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+    let hidden = PAIR.replace("pub fn select", "fn select");
+    let err = compile(&[parts[0], parts[1], ("b", &hidden, 2000)]).unwrap_err();
+    assert!(err[0].message.contains("private"));
 }

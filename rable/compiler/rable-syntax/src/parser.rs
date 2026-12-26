@@ -150,16 +150,35 @@ pub(crate) fn module_file(tokens: &[Token<'_>], allow_modules: bool) -> P<RawPro
                 if !bounds.is_empty() {
                     return Err(p.err("declare inherent method bounds on the impl header"));
                 }
-                if function.is_generic() {
-                    return Err(p.err("method-local generic parameters are not supported"));
+                if !function.const_generics.is_empty() {
+                    return Err(p.err("method-local const parameters are not supported"));
                 }
-                // The raw header has been validated. Represent each item as
-                // a function template bound by the impl, not by the caller.
-                function.generics.clone_from(&types);
+                if !function.generics.is_empty() && !impl_bounds.is_empty() {
+                    return Err(p.err("method-local types with bounded impls are not supported"));
+                }
+                if types.len() + constants.len() + function.generics.len() > 4 {
+                    return Err(
+                        p.err("impl and method support at most four combined generic parameters")
+                    );
+                }
+                if function.generics.iter().any(|name| {
+                    name == &receiver || types.contains(name) || constants.contains(name)
+                }) {
+                    return Err(
+                        p.err("method-local binder must not shadow the receiver or impl binders")
+                    );
+                }
+                // The ordinary function template stores owner types, method
+                // types, then owner consts. Keep the receiver arity separate.
+                let owner_shape = (types.len(), constants.len());
+                let mut generics = types.clone();
+                generics.append(&mut function.generics);
+                function.generics = generics;
                 function.const_generics.clone_from(&constants);
                 methods.push(ProjectMethod {
                     receiver: receiver.clone(),
                     bounds: impl_bounds.clone(),
+                    owner_shape,
                     function,
                     public,
                 });
@@ -987,12 +1006,22 @@ impl<'s> Parser<'s, '_> {
                     } else {
                         let name_span = self.peek().span;
                         let name = self.field_ident()?;
-                        if self.eat("(") {
+                        let type_args = if self.eat("::") {
+                            if !self.at("<") {
+                                return Err(self.err("expected explicit method type arguments"));
+                            }
+                            self.type_arguments()?
+                        } else {
+                            vec![]
+                        };
+                        if !type_args.is_empty() || self.at("(") {
+                            self.need("(")?;
                             self.saw_method_call = true;
                             ExprKind::MethodCall {
                                 receiver: Box::new(e),
                                 name,
                                 name_span,
+                                type_args,
                                 args: self.list(")", Self::expr)?,
                             }
                         } else {
