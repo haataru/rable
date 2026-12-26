@@ -336,10 +336,7 @@ fn const_inference_requires_complete_array_evidence_and_existing_layout() {
             "fn f()->u64{return phantom(1);}",
             "cannot infer const parameter",
         ),
-        (
-            "fn f(a:Buffer<u8,const 2>)->u64{return buffer(a);}",
-            "cannot infer type parameter",
-        ),
+        ("fn f(a:Buffer<u8,const 2>)->u64{return buffer(a);}", ""),
         (
             "fn f(a:[u8;33])->u64{return length(a);}",
             "const generic capacity exceeds 32",
@@ -401,4 +398,155 @@ fn const_inference_respects_module_const_aliases_and_binder_order() {
         },
     ];
     assert_eq!(inferred, lower(&resolve_modules(&units).unwrap()).unwrap());
+}
+
+#[test]
+fn nominal_const_shapes_infer_the_same_mir_as_explicit_specializations() {
+    let source = r#"
+        const CAP:u64=2;
+        struct Bank<const N:u64>{tag:u8}
+        struct Buffer<T,const N:u64>{data:[T;N]}
+        struct Box<T>{value:T}
+        struct Tagged<T,const N:u64,const M:u64>{value:T}
+        #[total] fn capacity<const N:u64>(bank:Bank<const N>)->u64{return N;}
+        #[total] fn size<T,const N:u64>(x:Box<Buffer<T,const N>>)->u64{return N;}
+        #[total] fn fixed<T>(x:Buffer<T,const CAP>)->u64{return CAP;}
+        #[total] fn count<T,const N:u64>(x:[Buffer<T,const N>;N])->u64{return N;}
+        #[total] fn order<T,const N:u64,const M:u64>(x:Tagged<T,const M,const N>)->u64{return N;}
+        fn a(x:Bank<const CAP>)->u64{return capacity(x);}
+        fn b()->u64{let bank=new Bank<const 2>{tag:0};return capacity(bank);}
+        fn c(x:Box<Buffer<u8,const 2>>)->u64{return size(x);}
+        fn d(x:Buffer<u8,const 2>)->u64{return fixed(x);}
+        fn e(x:[Buffer<u8,const 2>;2])->u64{return count(x);}
+        fn f(x:Tagged<i16,const 2,const 3>)->u64{return order(x);}
+        fn g(x:Bank<const 0>)->u64{return capacity(x);}
+        fn h(x:Bank<const 32>)->u64{return capacity(x);}
+    "#;
+    let explicit = source
+        .replace("capacity(x);}", "capacity::<const CAP>(x);}")
+        .replace("capacity(bank)", "capacity::<const 2>(bank)")
+        .replace("size(x)", "size::<u8,const 2>(x)")
+        .replace("fixed(x)", "fixed::<u8>(x)")
+        .replace("count(x)", "count::<u8,const 2>(x)")
+        .replace("order(x)", "order::<i16,const 3,const 2>(x)")
+        .replace(
+            "Bank<const 0>)->u64{return capacity::<const CAP>",
+            "Bank<const 0>)->u64{return capacity::<const 0>",
+        )
+        .replace(
+            "Bank<const 32>)->u64{return capacity::<const CAP>",
+            "Bank<const 32>)->u64{return capacity::<const 32>",
+        );
+    let inferred = low(source).unwrap();
+    assert_eq!(inferred, low(&explicit).unwrap());
+    assert_eq!(inferred.functions.len(), 15); // named and literal CAP share one instance
+}
+
+#[test]
+fn nominal_const_witnesses_must_be_complete_and_consistent() {
+    let prefix = r#"
+        struct Bank<const N:u64>{tag:u8}
+        struct Other<const N:u64>{tag:u8}
+        struct Buffer<T,const N:u64>{data:[T;N]}
+        struct Tagged<T,const N:u64,const M:u64>{value:T}
+        #[total] fn capacity<const N:u64>(x:Bank<const N>)->u64{return N;}
+        #[total] fn same<const N:u64>(x:Bank<const N>,y:Bank<const N>)->u64{return N;}
+        #[total] fn fixed<T>(x:Buffer<T,const 2>)->u64{return 2;}
+        #[total] fn repeated<T,const N:u64>(x:Tagged<T,const N,const N>)->u64{return N;}
+        #[total] fn combined<T,const N:u64>(x:Buffer<T,const N>,y:[T;N])->u64{return N;}
+        #[total] fn partial<T,const N:u64>(x:Tagged<T,const N,const 2>)->u64{return N;}
+        #[total] fn partial_capacity<T,const N:u64>(x:Tagged<T,const N,const 2>,v:T)->u64{return N;}
+        #[total] fn count<T,const N:u64>(x:[Buffer<T,const N>;N])->u64{return N;}
+    "#;
+    for (body, needle) in [
+        (
+            "fn f(x:Other<const 2>)->u64{return capacity(x);}",
+            "cannot infer const parameter",
+        ),
+        (
+            "fn f(x:Bank<const 2>,y:Bank<const 3>)->u64{return same(x,y);}",
+            "conflicting capacity evidence",
+        ),
+        (
+            "fn f(x:Buffer<u8,const 3>)->u64{return fixed(x);}",
+            "cannot infer type parameter",
+        ),
+        (
+            "fn f(x:Tagged<u8,const 2,const 3>)->u64{return repeated(x);}",
+            "conflicting capacity evidence",
+        ),
+        (
+            "fn f(x:Buffer<u8,const 2>,a:[u8;3])->u64{return combined(x,a);}",
+            "conflicting capacity evidence",
+        ),
+        (
+            "fn f(x:Buffer<u8,const 2>,a:[i8;2])->u64{return combined(x,a);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(x:Tagged<u8,const 2,const 3>)->u64{return partial(x);}",
+            "cannot infer type parameter",
+        ),
+        (
+            "fn f(x:Tagged<u8,const 2,const 3>,v:u8)->u64{return partial_capacity(x,v);}",
+            "cannot infer const parameter",
+        ),
+        (
+            "fn f(x:[Buffer<u8,const 2>;3])->u64{return count(x);}",
+            "conflicting capacity evidence",
+        ),
+        (
+            "fn f()->u64{return capacity(new Bank<const 2>{tag:0});}",
+            "cannot infer const parameter",
+        ),
+        (
+            "#[total] fn f<const N:u64>(x:Bank<const N>)->u64{return capacity(x);}",
+            "requires explicit type arguments",
+        ),
+        (
+            "fn f(x:Bank<const 33>)->u64{return capacity(x);}",
+            "const generic capacity exceeds 32",
+        ),
+    ] {
+        fail(&format!("{prefix} {body}"), needle);
+    }
+}
+
+#[test]
+fn nominal_const_evidence_preserves_module_identity_and_capacity_aliases() {
+    let a = "pub const CAP:u64=2; pub struct Bank<const N:u64>{tag:u8}
+        #[total] pub fn capacity<const N:u64>(x:Bank<const N>)->u64{return N;}";
+    let b = "pub struct Bank<const N:u64>{tag:u8}";
+    let project = |main: &str| {
+        let units = [
+            ModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: rable_syntax::parse_module(main).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["a".into()],
+                offset: 1000,
+                file: rable_syntax::parse_module(a).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["b".into()],
+                offset: 2000,
+                file: rable_syntax::parse_module(b).unwrap(),
+            },
+        ];
+        lower(&resolve_modules(&units).unwrap())
+    };
+    let main = "mod a; mod b; use crate::a::Bank; use crate::a::CAP as N; use crate::a::capacity;
+        fn f(x:Bank<const N>)->u64{return capacity(x);}";
+    assert_eq!(
+        project(main).unwrap(),
+        project(&main.replace("capacity(x)", "capacity::<const 2>(x)")).unwrap()
+    );
+    assert!(
+        project(&main.replace("crate::a::Bank", "crate::b::Bank"))
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("cannot infer const parameter"))
+    );
 }

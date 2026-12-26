@@ -546,8 +546,9 @@ fn structural_inference_only_admits_exact_copy_shapes() {
             "cannot infer type",
         ),
         ("fn f(x:Box<Box<u8>>)->u8{return nested(x);}", ""),
+        ("fn f(x:Buf<u8,const 2>)->u8{return const_record(x);}", ""),
         (
-            "fn f(x:Buf<u8,const 2>)->u8{return const_record(x);}",
+            "fn f(x:Buf<u8,const 3>)->u8{return const_record(x);}",
             "cannot infer type",
         ),
         (

@@ -18,6 +18,7 @@ fn inferred_calls_preserve_proof_admission() {
         "examples/generic-functions/inferred_method_args.rb",
         "examples/generic-functions/inferred_nested_patterns.rb",
         "examples/generic-functions/inferred_const_capacity.rb",
+        "examples/generic-functions/inferred_nominal_const_capacity.rb",
         "examples/generic-functions/inferred_local_initializers.rb",
         "examples/generic-functions/inferred_call_result.rb",
     ] {
@@ -88,6 +89,16 @@ fn inferred_calls_preserve_proof_admission() {
             "conflicting capacity evidence",
         ),
         ("inferred_const_wrong_contract.rb", "refuted", "ensures[1]"),
+        (
+            "nominal_const_capacity_conflict.rb",
+            "error",
+            "conflicting capacity evidence",
+        ),
+        (
+            "inferred_nominal_const_precondition.rb",
+            "refuted",
+            "requires",
+        ),
         (
             "ambiguous_local_initializer.rb",
             "error",

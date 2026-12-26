@@ -183,6 +183,14 @@ struct TypeEvidence {
     canonical: Type,
 }
 
+/// Tentative witnesses from one argument, discarded together if any part of
+/// its structural pattern fails to match.
+#[derive(Default)]
+struct InferenceCandidates<'f> {
+    types: Vec<(&'f str, TypeEvidence)>,
+    capacities: Vec<(&'f str, usize)>,
+}
+
 impl TypeEvidence {
     fn scalar(ty: Type) -> Option<Self> {
         scalar_token(&ty).map(|_| Self {
@@ -406,7 +414,7 @@ impl<'a> Mono<'a> {
         actual: (&Type, &Type),
         span: Span,
         depth: usize,
-        evidence: &mut Vec<(&'f str, TypeEvidence)>,
+        evidence: &mut InferenceCandidates<'f>,
     ) -> R<bool> {
         self.visit(depth, span)?;
         let (source, canonical) = actual;
@@ -417,7 +425,7 @@ impl<'a> Mono<'a> {
             && children.is_empty()
             && f.generics.contains(name)
         {
-            evidence.push((
+            evidence.types.push((
                 name,
                 TypeEvidence {
                     source: source.clone(),
@@ -451,11 +459,14 @@ impl<'a> Mono<'a> {
         let Type::Named(actual_name, actual_args) = source else {
             return Ok(false);
         };
+        let Some(decl) = self.structs.get(formal_name.as_str()) else {
+            return Ok(false);
+        };
+        let types = decl.generics.len();
+        let consts = decl.const_generics.len();
         if formal_name != actual_name
             || formal_args.len() != actual_args.len()
-            || !self.structs.get(formal_name.as_str()).is_some_and(|decl| {
-                decl.const_generics.is_empty() && decl.generics.len() == formal_args.len()
-            })
+            || formal_args.len() != types + consts
         {
             return Ok(false);
         }
@@ -465,7 +476,7 @@ impl<'a> Mono<'a> {
         // The enclosing annotation was already normalized. Resolve the
         // source child spelling exactly as the explicit type arguments would
         // be resolved; its nominal identity may itself be parameterized.
-        for (expected, source_child) in formal_args.iter().zip(actual_args) {
+        for (expected, source_child) in formal_args[..types].iter().zip(&actual_args[..types]) {
             let canonical_child = self.ty(source_child, span, depth + 1)?;
             if !self.structural_evidence(
                 f,
@@ -475,6 +486,21 @@ impl<'a> Mono<'a> {
                 depth + 1,
                 evidence,
             )? {
+                return Ok(false);
+            }
+        }
+        // The declaration determines which arguments are capacities. Match
+        // these against the exact closed const arguments, not fields, sizes,
+        // or a decoded specialization name. Formal consts that are not
+        // binders must agree too, including named module constants.
+        for (expected, source_child) in formal_args[types..].iter().zip(&actual_args[types..]) {
+            let capacity = self.bounded_const_arg(source_child, span, depth + 1)?;
+            if let Type::ConstArg(ast::ConstArgument::Name(binder)) = expected
+                && f.const_generics.contains(binder)
+            {
+                self.visit(depth + 1, span)?;
+                evidence.capacities.push((binder, capacity));
+            } else if self.bounded_const_arg(expected, span, depth + 1)? != capacity {
                 return Ok(false);
             }
         }
@@ -533,7 +559,7 @@ impl<'a> Mono<'a> {
         for (param, arg) in f.params.iter().zip(args) {
             self.visit(depth + 1, arg.span)?;
             if let Some(ty) = self.type_evidence(arg) {
-                let mut candidates = Vec::new();
+                let mut candidates = InferenceCandidates::default();
                 // A top-level fixed array supplies its canonical length to
                 // a declared const binder. The element must match the entire
                 // formal shape before *either* kind of witness is retained.
@@ -558,16 +584,7 @@ impl<'a> Mono<'a> {
                     )? {
                         continue;
                     }
-                    if let Some(previous) = capacities.insert(binder.as_str(), *length)
-                        && previous != *length
-                    {
-                        return Err(error(
-                            arg.span,
-                            format!(
-                                "conflicting capacity evidence for '{binder}'; supply explicit const arguments"
-                            ),
-                        ));
-                    }
+                    candidates.capacities.push((binder, *length));
                 } else if !self.structural_evidence(
                     f,
                     &param.ty,
@@ -578,7 +595,19 @@ impl<'a> Mono<'a> {
                 )? {
                     continue;
                 }
-                for (binder, ty) in candidates {
+                for (binder, length) in candidates.capacities {
+                    if let Some(previous) = capacities.insert(binder, length)
+                        && previous != length
+                    {
+                        return Err(error(
+                            arg.span,
+                            format!(
+                                "conflicting capacity evidence for '{binder}'; supply explicit const arguments"
+                            ),
+                        ));
+                    }
+                }
+                for (binder, ty) in candidates.types {
                     match evidence.entry(binder) {
                         std::collections::btree_map::Entry::Vacant(slot) => {
                             slot.insert(ty);
