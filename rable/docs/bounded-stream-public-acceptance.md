@@ -1,8 +1,8 @@
 # Bounded stream public acceptance plan
 
-This is a test plan for a candidate that exposes a public bounded stream
-build. It does not declare that a release or public executable profile has
-already been approved. The current [proof-only stream interface](bounded-stream-transition-cli.md)
+This is the public bounded stream build's acceptance procedure. It does
+not declare that a release has been approved or that an arbitrary revision
+has passed the checks. The [proof-only stream interface](bounded-stream-transition-cli.md)
 and private compiled/decoded tests remain separate evidence.
 
 The two actual ordinary source projects are the
@@ -34,12 +34,12 @@ with that candidate's compiled CLI, use:
 python3 -B tests/integration/check-stream-report-entry.py target/debug/rable
 ```
 
-This opt-in harness checks 17 literal native observations and both source
+This harness checks 17 literal native observations and both source
 projects, including the gate-count partition, terminal mapping, existing
-output and broken-link rejection, and one false state contract. It is not a
-default CI smoke until the public profile and this exact test are reviewed.
-Proposed public terminal status mapping (distinct from the step's source
-status): 0 empty EOF, 1 partial EOF, 2 overflow, 3 read error, 4 application
+output and broken-link rejection, and one false state contract. It is
+registered in the compiler CI; a specific candidate still needs its own
+completed result. The public terminal status mapping (distinct from the
+step's source status): 0 empty EOF, 1 partial EOF, 2 overflow, 3 read error, 4 application
 stop, 5 line-attempt limit, 6 unsuccessful completed write. No source status
 is reinterpreted as the process exit; 255 remains legal step data. The
 bounded profile starts at most 32 line attempts, stores at most 16 bytes per

@@ -14,7 +14,9 @@ decision. The project is not yet a complete general-purpose systems language.
 | Closed executable effects | Restricted dynamic byte/String owners, explicit reservation denial and cleanup, one-byte standard I/O, [bounded line reports](bounded-line-output.md#bounded-report-executable), [bounded repeated stream reports](bounded-stream-public-acceptance.md), bounded scalar and bulk input loops, and an acyclic one-byte read-only file profile. These are deliberately restricted source profiles, not an unrestricted heap or effectful-call ABI. Host responses and blocking are not universally verified. |
 | Pure stateful composition | [Measurement steps](temperature-stream-step.md) validate typed nested results, a persistent tracker and exact packed output over supplied completed lines. The ordinary initializer and transition are checked pure functions. `verify-stream-transition` and supplied-schedule interpretation remain proof/reference-only; the separate `build-stream-report` route admits the bounded Linux stdin/stdout profile only after its decoded and controlled native validation. |
 | Abstract byte-owner proofs | `verify-resource` checks compositional bounded byte-owner contracts and has an independent reference/structural execution-plan layer. It does not emit a native executable. |
-| Abstract typed sequences | `verify-sequence` checks one closed acyclic frame; `verify-sequence-module` checks complete modeled paths from a closed main through actual reached helpers. Concrete initialized scalar/record/array elements, reserve choices, immediate pop/replace outcomes, exact owner transfer/return and direct record field projection are supported within finite bounds. Sealed dense scalar/flat-record byte layouts and mathematical byte transactions prepare a narrower Copy-element representation; they do not allocate native storage or admit executable `Vec<T>`. Uncalled helper contracts are not universally proved by module replay. Both commands keep `admitted` and `execution_supported` false even on completed proof. |
+| Abstract typed sequences | `verify-sequence` checks one closed acyclic frame; `verify-sequence-module` checks complete modeled paths from a closed main through actual reached helpers. Concrete initialized scalar/record/array elements, reserve choices, immediate pop/replace outcomes, exact owner transfer/return and direct record field projection are supported within finite bounds. Uncalled helper contracts are not universally proved by module replay. Both commands keep `admitted` and `execution_supported` false even on completed proof. |
+| Checked typed byte graph | A narrower one-frame graph covers nonempty scalar and flat scalar-field record elements, with an ordinary `u8` result. Its exact source-bound plan preserves nominal types, initialized prefixes, explicit owner transfers and little-endian extents; independent typed-source and byte-model observations are compared at operation and return sites. Missing responses or byte-work limits are non-admission. It does not allocate native storage or admit executable `Vec<T>`; see [typed sequence byte representation](generic-owned-sequence-design.md#checked-byte-representation-milestone). |
+| Private bounded cyclic file fixture | The checked fixed-path source has a test-only compiled image, an independent decoded environment and controlled scratch-file regression. The reference corpus covers 45 complete cases across bounds 0, 4 and 4096; ten controlled Linux cases cover the 4096-byte fixture. These are private observations, not a public cyclic file build, general filesystem API or native admission. See [file validator regression](file-capability-language.md#private-bounded-validator-regression). |
 | Mathematical and machine evidence | Tessera checks explicit dependent proofs independently. Portable linear certificates replay a restricted fragment; ordinary SMT admission still relies on the implemented semantics and solver. Lean establishes theorems about its own models. MIR/model/native validation establishes concrete observations, not a general refinement theorem for Cranelift. |
 
 See the [source library](../library/README.md), [ownership roadmap](core-stdlib-rfc.md)
@@ -74,9 +76,14 @@ levels of implementation.
   it is not a publicly admitted native application. The
   [record-builder proof test](../compiler/rable-logic/tests/resource_record_builder_proof.rs)
   is active despite the historical design fixture name.
-  The [file validator](../tests/spec/file-validator/) is a staged application
-  with a typed plan, proof/reference foundation and independent oracle;
-  its future source fixture is not an admitted executable.
+  The [file validator](../tests/spec/file-validator/) has a checked typed
+  cyclic plan, independent decoded/reference observations and a fixed
+  private compiled fixture with controlled scratch-file evidence. Its ten
+  Linux cases exercise missing input, empty and ordinary contents, UTF-8
+  validity, exact capacity and oversize. This is not a publicly buildable
+  cyclic-file application; the existing acyclic one-byte file route is
+  unchanged. Abstract allocation, read and close failures do not all have
+  corresponding physically controlled host observations.
 
 The existing [CI workflow](../../.github/workflows/ci.yml) registers compiler,
 standalone proof/model, formal and integration checks. Their registration
@@ -98,8 +105,9 @@ user-facing results and reproducibility evidence for one exact revision.
    comparisons. The public bounded stream example demonstrates reusable
    state, real input and typed failures; general file processing and
    heap-backed typed collection composition remain outside this executable
-   subset. The staged file validator is not an admitted application. Record
-   exact native scope and distinguish model-only cases from observed execution.
+   subset. The private cyclic file-validator fixture is not a publicly
+   admitted application. Record exact native scope and distinguish model-only
+   cases from observed execution.
 3. **Complete verification of the chosen revision.** Record the release
    candidate commit, pinned tools, clean-source build and complete CI
    outcomes; repeat the project-owned regression and integration checks and

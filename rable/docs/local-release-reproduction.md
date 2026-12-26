@@ -31,6 +31,18 @@ source locations is useful, but it does not normalize Cargo's unit
 identities. The different archive hashes were not just tar metadata or
 a removable build ID.
 
+A later exact combined release-readiness candidate
+`6b812798f9a197efe00f84993cbf39a832bbeb64` completed the canonical-path
+procedure below on the guarded E2 lane. Both fresh locked/offline builds
+produced identical Rable and Tessera binaries and a byte-identical
+12,462,080-byte canonical archive (SHA-256
+`6a550b92564261a935d33adb0a7699fb38f8385310c064394faad34f29113284`).
+All payload members' lengths and SHA-256 values were checked, the first
+archive was independently checked against the second compiled pair, and
+both unpacked distributions passed 38/38 smoke checks. This is historical
+evidence for that exact older revision and the same canonical environment,
+not evidence for the current candidate, arbitrary paths or another host.
+
 Therefore the local release procedure below fixes **both** physical
 source and target paths, extracts an immutable archive afresh for each
 compilation, and retains only compact evidence from each build. This

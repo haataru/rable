@@ -17,6 +17,7 @@ target/debug/rable verify --json examples/verified_calls.rb
 bash tests/integration/check-measurement-report.sh target/debug/rable
 bash tests/integration/check-bulk-stream-source.sh target/debug/rable validate
 python3 -B tests/integration/check-line-report-entry.py target/debug/rable
+python3 -B tests/integration/check-stream-report-entry.py target/debug/rable
 ```
 
 | Gate | What is already exercised | Accept this candidate only when |
@@ -24,6 +25,7 @@ python3 -B tests/integration/check-line-report-entry.py target/debug/rable
 | [ ] Contract checking | [Verified calls](../examples/verified_calls.rb) and [the measurement harness](../tests/integration/check-measurement-report.sh) | The valid program is admitted. Each of the harness's three wrong assertions is **refuted in the intended function**, not merely rejected by parsing. Attempting to build each into a fresh output path leaves it absent. |
 | [ ] Modules, collections and native output | [Measurement source](../library/measurement_report.rb) imports the sorted collection. Its independent oracle also covers absent and repeated values. | From a fresh checkout, the ELF exits with **7** and the MIR and decoded model both return **0xffff8000800a0207**. Retain the native and modeled results separately: Linux exit status exposes only the low byte. |
 | [ ] Real input and output | [Bulk stream](../tests/integration/check-bulk-stream-source.sh) and the [public line report](../tests/integration/check-line-report-entry.py), including actual imported temperature parser and formatter. | Run native and decoded checks for both profiles. Require one built ELF on different benign inputs; exact stdout bytes, status, consumed input and controlled failure; record single-line/bulk bounds and distinguish model-only cases. |
+| [ ] Reusable bounded stream state | [Public stream acceptance](../tests/integration/check-stream-report-entry.py), including the temperature and generic binary report projects. | Build each ordinary checked source once. Compare the 17 literal native observations, source/decoded gate accounting, precise output/status/input position and unchanged artifact, plus false-proof rejection. Distinguish model-only failure schedules from controlled Linux errors. |
 | [ ] Nested typed outcomes | [Direct nested Copy sum acceptance](nested-copy-sum-acceptance.md) exercises guarded `Result<Option<...>,...>` and nested private calls. | Ordinary native/model observations agree; forbidden indirect ownership/aggregate forms, incorrect guards and excess depth or word limits are rejected without an ELF. |
 
 The full [CLI contract](cli.md) matters: an unknown obligation is neither a
@@ -33,7 +35,8 @@ that a user can build.
 
 ## 2. Can one program combine the pieces?
 
-**One bounded line is supported; the broader functional gate remains open.**
+**Bounded one-line and repeated-line reports are supported; the broader
+functional gate remains open.**
 The native [line-report profile](bounded-line-output.md#bounded-report-executable)
 combines real stdin/stdout with an ordinary pure continuation. Its public build
 checks the exact continuation, extent and private calling convention, then
@@ -58,15 +61,41 @@ from cases actually controlled on Linux. For a research candidate, record its
 own completed build and independent oracle results rather than inferring a run
 from the existence of this harness.
 
-The larger systems-language milestone still requires a coherent multi-line or
-file-processing program with reusable state, checked collections and typed
-failures. The ordinary [stateful temperature library](temperature-stream-step.md)
-can already carry a clipped alarm streak between *supplied* completed lines,
-using nested typed results and exact report formatting. Its
-[initializer and transition](temperature-stream-profile-example.md) have no
-host operations. There is no public native repeated-line build profile here.
-The staged [file validator](../tests/spec/file-validator/README.md) is another
-possible target, not an admitted native application.
+The separate [bounded repeated-line profile](bounded-stream-public-acceptance.md)
+combines the ordinary [stateful temperature library](temperature-stream-step.md)
+with real stdin/stdout. Its pure [initializer and transition](temperature-stream-profile-example.md)
+carry the alarm streak across completed lines and compose the same parser,
+typed nested outcomes and report formatter without implementing host operations
+in those ordinary functions. The checked public route supplies the bounded
+transport; one actual native ELF handles multiple lines. At most 32 line
+attempts, 16 stored input bytes and 16 output bytes per line are admitted;
+state commits only after a complete report.
+
+```sh
+target/debug/rable verify-stream-transition library/temperature_stream_profile_example.rb
+target/debug/rable build-stream-report library/temperature_stream_profile_example.rb -o /tmp/temp-stream
+printf '91\n92\n93\n70\n' | /tmp/temp-stream
+```
+
+The expected output is `no new alarm`, `open above 0`, `no new alarm`,
+`no new alarm` on four lines, followed by process stop 0 at empty EOF.
+The [independent acceptance harness](../tests/integration/check-stream-report-entry.py)
+also checks the generic binary report, actual initial descriptor errors,
+terminal precedence, output bounds, artifact identity and unread suffixes.
+The source status remains application data; only the transport stop determines
+the process exit. Failed writes after accepted bytes and incomplete schedules
+remain model-only cases, not simulated physical observations.
+
+The larger systems-language milestone still requires general reusable
+heap-backed typed collections and file-processing composition.
+The [typed byte graph](generic-owned-sequence-design.md#checked-byte-representation-milestone)
+checks a narrower one-frame Copy-element representation without allocating
+native storage or admitting executable `Vec<T>`. The [private cyclic file
+validator](file-capability-language.md#private-bounded-validator-regression)
+has 45 complete decoded/reference cases and ten controlled scratch-file
+Linux cases; it has no public cyclic file build route. Record these
+private/model-only checks separately from the already admitted bounded public
+profiles, and do not list them as user-buildable applications.
 
 - [ ] Specify the input format, resource bound, observable outputs and failure
   outcomes before comparing implementations.

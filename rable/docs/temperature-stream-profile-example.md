@@ -1,8 +1,8 @@
 # Temperature stream profile example (pure boundary)
 
 [`temperature_stream_profile_example.rb`](../library/temperature_stream_profile_example.rb)
-contains two ordinary pure functions for the future bounded multi-line
-profile. It has no effectful entry point. The underlying application behavior
+contains two ordinary pure functions for the bounded multi-line profile.
+It has no ordinary effectful entry point. The underlying application behavior
 is documented in [stateful completed-line transitions](temperature-stream-step.md).
 
 - `stream_init()` initializes the existing flat `Tracker` record to a fixed
@@ -31,10 +31,19 @@ status for a hypothetical host error.
 rable verify library/temperature_stream_profile_example.rb
 ```
 
-This is a root source example for proof preparation, not admission of a
-multi-line executable. A generic stream checker must independently verify
-initializer establishment and step preservation of the state invariant,
-prove every step precondition from that invariant and the complete read
-domain, check the exact output shape and bound, and preserve the original
-ordinary function identities. A later execution profile needs separate
-bounded read/write semantics, failure handling and native correspondence.
+Ordinary verification alone is not admission of a multi-line executable.
+The generic stream checker independently verifies initializer establishment
+and step preservation of the state invariant, proves every step precondition
+from that invariant and the complete read domain, checks the exact output
+shape and bound, and preserves the original ordinary function identities.
+
+```sh
+rable verify-stream-transition library/temperature_stream_profile_example.rb
+rable build-stream-report library/temperature_stream_profile_example.rb -o /tmp/temp-stream
+```
+
+The separate checked build route supplies bounded read/write behavior,
+failure handling and finite decoded/native validation of the exact artifact.
+See the [public acceptance procedure](bounded-stream-public-acceptance.md)
+for independent observations and limits. It does not introduce ordinary
+general-purpose host effects into these two pure functions.
