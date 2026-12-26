@@ -44,6 +44,7 @@ pub use line_report_status::{
 mod pure_byte_io;
 mod pure_line_io;
 mod pure_line_output;
+pub mod pure_prefix_continuation;
 mod pure_stream_reference;
 mod pure_stream_transition;
 pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};

@@ -17,6 +17,7 @@ pub mod ownership;
 pub mod pure_byte_io;
 pub mod pure_line_io;
 pub mod pure_line_output;
+pub mod pure_prefix_continuation;
 pub mod pure_stream_transition;
 pub mod resource_execution;
 pub mod resource_program;
