@@ -1,6 +1,9 @@
 //! Independent model-only acceptance of the fixed checked File source.
-//! No host files, processes, or artifact publication are exercised here.
-use super::prepare_fixture;
+//! Separate child regression uses only the same held checked image and scratch files.
+use super::{PreparedFixture, prepare_fixture};
+
+#[path = "file_validator_fixture_native.rs"]
+mod native;
 use rable_logic::verify_file_validator;
 use rable_mir::file_validator::{FileValidatorPlan, lower_source};
 use rable_semantics::{
@@ -307,10 +310,17 @@ fn private_closed_file_validator_zero_bound_probe_and_literal_transcripts() {
 
 #[test]
 fn private_closed_file_validator_open_stages_allocation_denial_and_maximum_progress() {
-    use FileValidatorRead::{Data, Eof};
     let plan = source_plan(4096);
     let proof = verify_file_validator(&plan).unwrap();
     let fixture = prepare_fixture(&proof).unwrap();
+    check_maximum_model_gate(&plan, &fixture);
+}
+
+// The physical child must repeat this exact comparison on the same held
+// image it will execute, not trust another test's independently linked image.
+fn check_maximum_model_gate(plan: &FileValidatorPlan, fixture: &PreparedFixture<'_>) {
+    use FileValidatorRead::{Data, Eof};
+    assert_eq!(plan.limit, 4096);
     // This profile has a deterministic per-map threshold, not an arbitrary
     // allocation script. With path capacity 9 and probe capacity 1, an
     // independently denied probe after successful main cannot be realized.
@@ -319,7 +329,7 @@ fn private_closed_file_validator_open_stages_allocation_denial_and_maximum_progr
             open: FileOpenPolicy::Deny(stage),
             ..policy(4096, &[Eof])
         };
-        compare(&plan, p, &fixture.observe(p).unwrap(), 3);
+        compare(plan, p, &fixture.observe(p).unwrap(), 3);
     }
     for threshold in [8, 9] {
         for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
@@ -333,20 +343,41 @@ fn private_closed_file_validator_open_stages_allocation_denial_and_maximum_progr
             } else {
                 5
             };
-            compare(&plan, p, &fixture.observe(p).unwrap(), expected);
+            compare(plan, p, &fixture.observe(p).unwrap(), expected);
         }
     }
     let bytes = vec![b'x'; 4096];
     let full = [Data(&bytes), Eof];
     let p = policy(4096, &full);
-    compare(&plan, p, &fixture.observe(p).unwrap(), 0);
+    compare(plan, p, &fixture.observe(p).unwrap(), 0);
     let mut short: Vec<_> = bytes.chunks(1).map(Data).collect();
     short.push(Eof);
     let p = policy(4096, &short);
-    compare(&plan, p, &fixture.observe(p).unwrap(), 0);
+    compare(plan, p, &fixture.observe(p).unwrap(), 0);
     let oversize = [Data(&bytes), Data(b"x")];
     let p = policy(4096, &oversize);
-    compare(&plan, p, &fixture.observe(p).unwrap(), 4);
+    compare(plan, p, &fixture.observe(p).unwrap(), 4);
+    // Fail-closed required read/probe exhaustion and malformed counts on
+    // this same max-bound image, not just another small-cap test binary.
+    let too_large = vec![b'x'; 4097];
+    for schedule in [
+        &[][..],
+        &[Data(b"x")][..],
+        &[Data(&bytes)][..],
+        &[Data(b"")][..],
+        &[Data(&too_large)][..],
+        &[Data(&bytes), Data(b"xx")][..],
+    ] {
+        let p = policy(4096, schedule);
+        let replies = reference_reads(schedule);
+        assert_eq!(
+            run_checked_file_validator(plan, reference_schedule(p, &replies), 100_000)
+                .unwrap()
+                .returned(),
+            None
+        );
+        assert!(fixture.observe(p).is_err());
+    }
 }
 
 #[test]

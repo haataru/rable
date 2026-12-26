@@ -1,6 +1,6 @@
-//! Private decoded-only lowering of the verified canonical fixed-path file
-//! validator. The ordinary acyclic one-byte file route is unchanged. No
-//! host input-file access, executable admission, or caller-selected path.
+//! Private test-only lowering of the verified canonical fixed-path file
+//! validator. The ordinary acyclic one-byte file route is unchanged. Only
+//! controlled scratch-file regression; no executable admission or caller path.
 use super::*;
 use cranelift_object::object::{
     Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
@@ -464,26 +464,24 @@ fn read_sites(bytes: &[u8]) -> Result<usize, String> {
         .sum())
 }
 
-// The linked path is never exposed or executed. Only the exact bounded
-// image bytes and borrowed sealed plan survive private tempdir cleanup.
+// Retain the original linked image inside its private directory. Only the
+// closed test gate may observe or execute it; there is no publication path.
 struct PreparedFixture<'p> {
     proof: &'p VerifiedFileValidator,
     bytes: Vec<u8>,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
 }
-fn prepare_fixture(proof: &VerifiedFileValidator) -> Result<PreparedFixture<'_>, String> {
-    let caller = object(proof)?;
-    let runtime = buffer_link::compile_buffer_runtime_config(true, false, true, true)?;
-    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let output = directory.path().join("model-only-file-validator");
-    link_parts(&caller, Some(&runtime), None, &output)?;
+
+fn read_fixture_image(output: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    if !fs::symlink_metadata(&output)
+    if !fs::symlink_metadata(output)
         .map_err(|e| e.to_string())?
         .is_file()
     {
         return Err("private file-validator candidate is not a regular image".into());
     }
-    let file = fs::File::open(&output).map_err(|e| e.to_string())?;
+    let file = fs::File::open(output).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > MAX_IMAGE {
         return Err("private file-validator image exceeds budget".into());
@@ -495,9 +493,46 @@ fn prepare_fixture(proof: &VerifiedFileValidator) -> Result<PreparedFixture<'_>,
     if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX_IMAGE {
         return Err("private file-validator image length differs".into());
     }
-    Ok(PreparedFixture { proof, bytes })
+    Ok(bytes)
 }
+
+fn prepare_fixture(proof: &VerifiedFileValidator) -> Result<PreparedFixture<'_>, String> {
+    let caller = object(proof)?;
+    let runtime = buffer_link::compile_buffer_runtime_config(true, false, true, true)?;
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = directory.path().join("private-file-validator");
+    link_parts(&caller, Some(&runtime), None, &output)?;
+    let bytes = read_fixture_image(&output)?;
+    let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
+    let fixture = PreparedFixture {
+        proof,
+        bytes,
+        directory,
+        path,
+    };
+    fixture.check_bytes()?;
+    Ok(fixture)
+}
+
 impl PreparedFixture<'_> {
+    fn check_bytes(&self) -> Result<(), String> {
+        if fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
+            || self.path.parent()
+                != Some(
+                    fs::canonicalize(self.directory.path())
+                        .map_err(|e| e.to_string())?
+                        .as_path(),
+                )
+            || read_fixture_image(&self.path)? != self.bytes
+        {
+            return Err(
+                "private file validator candidate changed or escaped its temporary directory"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     fn observe(
         &self,
         policy: FileValidatorPolicy<'_>,
@@ -506,7 +541,10 @@ impl PreparedFixture<'_> {
         if policy.max_bytes != plan.limit {
             return Err("file model limit differs from the exact sealed plan".into());
         }
-        model_closed_file_validator_elf(&self.bytes, FUEL, policy)
+        self.check_bytes()?;
+        let observation = model_closed_file_validator_elf(&self.bytes, FUEL, policy);
+        self.check_bytes()?;
+        observation
     }
 }
 
