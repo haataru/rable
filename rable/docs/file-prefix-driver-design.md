@@ -1,11 +1,14 @@
 # Staged bounded file-prefix acquisition
 
-**Staged typed-source, graph and local reference checks only.**
+**Staged source-bound symbolic acquisition only.**
 `rable_mir::file_prefix::FilePrefixPlan` is a separate structural candidate.
 The concrete [source fixture](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
-is recognized by the dedicated parsed-source checker
-`lower_file_prefix_source`, which returns only the exact staged graph. It
-does not establish a source proof or admit native effects or a public command.
+is recognized by `lower_file_prefix_source`, which returns only the exact
+staged graph. `check_file_prefix_source` instead retains the actual parsed
+source and its immutable checked graph. The separate
+`rable_logic::verify_file_prefix` checker rechecks that binding and the
+symbolic acquisition/cleanup, arbitrary-octet packing and typed outcome
+obligations. Its witness is not an ordinary, native or public CLI admission.
 The conceptual `file_prefix_snapshot` intrinsic is recognized only at the
 exact EOF-guarded site; it is not implemented as ordinary syntax lowering or
 a host operation.
@@ -71,23 +74,54 @@ reachable ordinary outcomes and packed lanes to the local transport rule;
 missing, malformed or incomplete replies never enter that terminal projection.
 The local rule includes structurally required but infeasible fixed-path edges;
 its symbolic reason is not evidence that the actual graph reached that edge.
-These checks establish neither a source-bound proof token nor a public or
-native file effect.
+These finite reference observations do not construct a source-bound proof
+witness or admit a public or native file effect.
+
+## Separate symbolic proof boundary
+
+The checker accepts only the sealed parsed-source binding, not a
+caller-supplied raw graph, rule or snapshot. It first rechecks structural
+identity, then independently binds each actual block, distinct typed role,
+effect and clause to the local FilePrefixRule. It replays the bulk induction
+over arbitrary acknowledged blocks, including the zero-bound positive
+probe, and audits each finite terminal *family* by traversing the actual
+acyclic graph with symbolic prefix contents. The one recurrent Data edge is
+covered by the inductive rule; the terminal audit allocates no concrete
+input bytes. Syntactically infeasible fixed-path denial and zero-bound main
+read edges are also checked for structure and cleanup, but are not reported
+as possible ordinary outcomes.
+
+For the abstract snapshot operation, each extent in 0..N is checked with
+independent symbolic octets, not sample bytes. The two affine lane
+expressions are derived by base-256 recursion. Coefficient-wise Euclidean
+decomposition for each digit and checked range bounds establish the exact
+little-endian representation, zero inactive digits and fit in u64 for
+arbitrary octets. This is a proof of the staged mathematical representation,
+not of native loads or machine-code execution.
+
+The independent terminal audit tracks created and consumed roles, exact
+snapshot provenance, observed EOF versus read/probe failure, close
+precedence and the published Ready/Failed shape. EOF permits a copy of the
+same acknowledged symbolic prefix, but only successful close and all drops
+permit that Copy result to escape. Unknown, incomplete, abnormal or
+non-returning host responses do not establish ordinary return. The
+condition on ordinary host return is not a wall-clock guarantee.
+
+Independent schedule interpretation and differential observations are
+separate evidence, not ingredients that construct the proof witness.
 
 ## Required next layers (not implemented)
 
-1. Bind the local acquisition relation and exact snapshot/cleanup obligations
-   to the checked source graph: exact observed length and bytes, error
-   precedence, initialized Copy lanes, and no live owner/file when a success
-   consumer becomes callable. An incomplete or abnormal modeled schedule is
-   not an ordinary return, and abstract proof is not native admission.
-2. Add a separate source-bound proof token and connect it to the independent
-   staged reference before considering any controlled machine observations. The eventual
-   ordinary pure consumer receives only a checked Copy snapshot after
-   acquisition. User-selected file paths, an unrestricted file API or a
-   generic native effectful calling convention are outside this staged
-   profile.
+1. Bind a separately verified ordinary pure continuation to exactly the
+   acquired Copy snapshot, with preconditions and error projection proved
+   over the entire input domain. No consumer may run while any acquisition
+   resource remains live.
+2. Before considering a public executable route, establish separate native
+   lowering, artifact correspondence, independent decoded and controlled
+   host validation and explicit bounded failure behavior. User-selected file
+   paths, an unrestricted file API or a generic native effectful calling
+   convention are outside this staged profile.
 
-Nothing in this note permits building or running the draft, publishing a
+Nothing in this note permits building or running the fixture, publishing a
 file artifact, loading caller-selected files, or treating interpreter budgets
 as isolation.

@@ -1,5 +1,5 @@
 // Staged typed-source fixture. The separate structural checker recognizes
-// this shape; no proof, native build or public admission. Fixed scratch input.
+// this shape; no ordinary/native build or public admission. Fixed scratch input.
 struct FilePrefix {
     lo: u64,
     hi: u64,

@@ -445,3 +445,43 @@ pub fn check(plan: &FilePrefixPlan) -> Result<(), FilePrefixError> {
     }
     Ok(())
 }
+
+/// Sealed evidence that the actual parsed source matched the dedicated
+/// prefix-source boundary. Its exact staged graph is immutable; neither
+/// this token nor the raw plan establishes a symbolic proof or admission.
+#[derive(Clone, Debug)]
+pub struct CheckedFilePrefixSource {
+    source: rable_syntax::Program,
+    plan: FilePrefixPlan,
+}
+
+/// Only an exhaustive structured source match can construct the source
+/// binding. A caller cannot submit an already constructed graph or replace
+/// a checked plan in this binding.
+pub fn check_file_prefix_source(
+    program: &rable_syntax::Program,
+) -> Result<CheckedFilePrefixSource, Vec<rable_syntax::Diagnostic>> {
+    let plan = lower_file_prefix_source(program)?;
+    Ok(CheckedFilePrefixSource {
+        source: program.clone(),
+        plan,
+    })
+}
+
+impl CheckedFilePrefixSource {
+    pub fn plan(&self) -> &FilePrefixPlan {
+        &self.plan
+    }
+
+    /// Reconstruct the exact staged graph from the retained parsed source
+    /// before passing the binding to an independent proof checker.
+    pub fn recheck(&self) -> Result<(), Vec<rable_syntax::Diagnostic>> {
+        if lower_file_prefix_source(&self.source)? != self.plan {
+            return Err(vec![rable_syntax::Diagnostic {
+                span: rable_syntax::Span::default(),
+                message: "checked file-prefix source binding changed".into(),
+            }]);
+        }
+        Ok(())
+    }
+}
