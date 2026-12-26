@@ -225,6 +225,15 @@ struct PendingMethods {
 /// Resolve raw project inputs, preserving pending method declarations and
 /// calls until ordinary module rewriting has established nominal identities.
 pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program, Vec<Diagnostic>> {
+    resolve_project_modules_with(units, |_, _, _| Ok(()))
+}
+
+// A staged source profile may apply a private, checked transformation before
+// canonical resolution. Ordinary resolution always uses the identity.
+pub(crate) fn resolve_project_modules_with(
+    units: Vec<RawModuleUnit>,
+    mut prepare: impl FnMut(&[String], usize, &mut ast::RawProjectParts) -> Result<(), Vec<Diagnostic>>,
+) -> Result<ast::Program, Vec<Diagnostic>> {
     if units.len() > MAX_FILES {
         return Err(vec![error(Span::default(), "module count limit exceeded")]);
     }
@@ -232,7 +241,8 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
     let units = units
         .into_iter()
         .map(|unit| {
-            let parts = unit.file.into_parts();
+            let mut parts = unit.file.into_parts();
+            prepare(&unit.path, unit.offset, &mut parts)?;
             if parts.method_calls
                 || !parts.methods.is_empty()
                 || parts.traits.pending_span().is_some()
@@ -248,7 +258,7 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
             }
             // This temporary internal representation exists only inside the
             // method-aware resolver. The raw API exposes no incomplete Program.
-            ModuleUnit {
+            Ok(ModuleUnit {
                 path: unit.path,
                 offset: unit.offset,
                 file: ast::ModuleFile {
@@ -264,9 +274,9 @@ pub fn resolve_project_modules(units: Vec<RawModuleUnit>) -> Result<ast::Program
                     imports: parts.imports,
                     public: parts.public,
                 },
-            }
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, Vec<Diagnostic>>>()?;
     resolve(&units, Some(&pending), false).map_err(|d| vec![d])
 }
 

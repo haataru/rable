@@ -1,0 +1,90 @@
+# Bounded line stdio: continuation proof
+
+This is a proof-only source profile and the next staged step after typed
+single-byte stdio. The existing native byte-stdio path is unchanged.
+
+A root program can start with one modeled observation:
+
+```rable
+#[verified]
+fn main() -> u64 effects [Io]
+    ensures { result <= 4 }
+{
+    let mut lo:u64=0;
+    let mut hi:u64=0;
+    let mut used:u64=0;
+    let kind:u8=io_read_line16(&mut lo,&mut hi,&mut used);
+    return cast::<u64>(kind);
+}
+```
+
+Local names are not prescribed. The three distinct mutable u64 destinations,
+in declaration order, must be zero initialized; the read must immediately
+bind an immutable u8 kind. The one modeled observation is defined by a
+completed response, not by a new syscall or an implemented runtime.
+Its intended LF framing semantics are:
+
+| Kind | Meaning | Stored bytes |
+|---|---|---|
+| 0 | LF consumed | 0–16 preceding bytes |
+| 1 | EOF after a partial line | 1–16 preceding bytes |
+| 2 | EOF without a line | zero |
+| 3 | seventeenth successful non-LF byte | first 16 bytes |
+| 4 | read error | 0–16 preceding bytes |
+
+The intended read loop consumes at most 17 completed read responses: each
+non-terminal successful non-LF response appends one byte while there is
+capacity, LF completes without appending, EOF and error complete without
+appending, and a seventeenth non-LF byte completes as overlong rather than
+writing past the prefix. A line with 16 bytes followed by LF is not
+overlong. Pack bytes 0–7 in little-endian order in lo, and 8–15 in hi;
+unused bytes are zero. Overlong preserves the stored prefix and length 16.
+The parser's length-17 sentinel is a separate explicit transformation in
+the caller, not the stored length.
+
+## What this command checks
+
+```sh
+rable verify-line-stdio library/temperature_line_stdio_example.rb --json
+```
+
+The compiler checks the exact source prefix, removes only that prefix and
+lowers its continuation to ordinary typed MIR with the four observed
+values as symbolic parameters. The ordinary canonical module resolver
+checks all local imports, visibility, nominal types and call names. The
+ordinary verifier establishes the continuation under internally generated
+preconditions: kind in 0..4, used at most 16, partial EOF implies positive
+length, empty EOF implies zero length and overlong implies length 16.
+No assumption about the actual byte values or zero padding is made: both
+words range over all u64 values. The proof therefore overapproximates
+the intended completed observations. This is a universal symbolic proof of
+the source continuation's declared postconditions, assertions, ordinary
+call obligations and totality, not enumeration of 256^16 lines.
+
+The example imports the existing ordinary transport, parser and excursion
+functions. It returns 50001 for empty EOF and 50002 for read error without
+calling the parser; ordinary input statuses are 0..6 and parser errors
+40001..40004. It explicitly proves the overlong sentinel and that only
+the overlong case yields parser error 40004. These values are mathematical
+return values, not process exit codes or a stdout protocol.
+
+All lowered ordinary functions must be verified and total. Root main
+itself must not assert totality of host I/O, whose read may block forever.
+Root postconditions in this profile are scalar expressions over result
+only, not references to projected locals. The verifier rejects refuted
+and unknown obligations, and does not issue a native admission token.
+No file, network, arbitrary device or foreign ABI effects are added.
+
+## What remains unproved
+
+This command does not prove that the real host reads actually satisfy the
+framing transition contract, or that a native implementation forwards the
+correct packed words into the ordinary function graph. It does not execute
+the sample, generate machine code for the modeled read, or verify output.
+The JSON report names this separation explicitly with
+`transport_verified:false`, `admitted:false`, and
+`execution_supported:false`. Ordinary verify, build, run, validate, and
+the existing build-byte-stdio command reject this effect profile. The
+future executable path needs independent framing evidence, exact
+compiler-produced call binding, decoded reference agreement and native
+artifact correspondence before any executable admission is considered.

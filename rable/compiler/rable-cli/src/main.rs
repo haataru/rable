@@ -10,6 +10,7 @@ mod mir_file;
 mod portable_commands;
 mod project;
 mod pure_byte_io_cli;
+mod pure_line_io_cli;
 mod report_json;
 mod resource_cli;
 mod sequence_cli;
@@ -56,6 +57,9 @@ enum Action {
         json: bool,
     },
     BuildPureByteIo(PathBuf),
+    VerifyPureLineIo {
+        json: bool,
+    },
     VerifySequenceModule {
         json: bool,
     },
@@ -148,6 +152,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
         || cmd == "verify-sequence"
         || cmd == "verify-sequence-module"
         || cmd == "verify-byte-stdio"
+        || cmd == "verify-line-stdio"
     {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
         let json = match args.next() {
@@ -161,6 +166,8 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
         return Ok(CommandLine::Execute(Invocation {
             action: if cmd == "verify-byte-stdio" {
                 Action::VerifyPureByteIo { json }
+            } else if cmd == "verify-line-stdio" {
+                Action::VerifyPureLineIo { json }
             } else if cmd == "verify-sequence" {
                 Action::VerifySequence { json }
             } else if cmd == "verify-sequence-module" {
@@ -650,6 +657,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
         Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
+        Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::BuildPureByteIo(output) => pure_byte_io_cli::build(path, &output),
         Action::VerifySequence { json } => sequence_cli::verify(path, json),
         Action::VerifySequenceModule { json } => sequence_module_cli::verify(path, json),
