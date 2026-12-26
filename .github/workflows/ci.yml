@@ -85,6 +85,7 @@ jobs:
           name: ${{ steps.identity.outputs.artifact_name }}
           path: rable/target/debug/rable
           if-no-files-found: error
+          retention-days: 3
 
   compiler_tests:
     runs-on: ubuntu-24.04
