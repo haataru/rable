@@ -98,6 +98,11 @@ pub use closed_resource_plan::{
     ClosedResourcePlanError, ClosedResourcePrimitive, PreparedClosedResourcePlan,
     prepare_closed_resource_plan,
 };
+mod bounded_resource_graph;
+pub use bounded_resource_graph::{
+    BoundedResourceGraphError, PreparedBoundedResourceGraph, ResourceObservationBound,
+    prepare_bounded_resource_graph,
+};
 mod resource_execution;
 pub use resource_execution::{
     ResourceExecutionProofError, VerifiedResourceExecutionPlan, bind_resource_execution_plan,
