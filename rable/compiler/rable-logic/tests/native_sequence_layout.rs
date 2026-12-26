@@ -206,10 +206,6 @@ fn proof_only_shapes_remain_verified_but_not_compatible_with_native_preparation(
         Ty::Array(Box::new(Ty::U8), 0),
         Ty::Array(Box::new(Ty::Bool), 2),
         Ty::Record {
-            name: "Empty".into(),
-            fields: vec![],
-        },
-        Ty::Record {
             name: "Nested".into(),
             fields: vec![(
                 "leaf".into(),
@@ -248,6 +244,10 @@ fn proof_only_shapes_remain_verified_but_not_compatible_with_native_preparation(
             variants: vec![("None".into(), vec![]), ("Some".into(), vec![Ty::U8])],
         },
         Ty::Unit,
+        Ty::Record {
+            name: "Empty".into(),
+            fields: vec![],
+        },
     ] {
         let mut bad = module.clone();
         bad.shapes.push(unsupported);
