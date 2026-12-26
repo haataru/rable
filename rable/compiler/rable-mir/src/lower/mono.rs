@@ -329,8 +329,9 @@ impl<'a> Mono<'a> {
     /// Syntactic evidence only. No expected result, default numeric width,
     /// conversion, or speculative specialization. The typed lowerer still
     /// checks every expression after this pass. Aggregates contribute only
-    /// through a lexical variable whose type has exact evidence, or its
-    /// explicitly declared non-generic record fields.
+    /// through a lexical variable whose type has exact evidence, its
+    /// explicitly declared non-generic record fields, or fixed-array elements
+    /// of such known values.
     fn type_evidence(&mut self, expr: &ast::Expr, depth: usize) -> R<Option<TypeEvidence>> {
         if let E::Var(name) = &expr.kind
             && let Some(local) = self.scopes.iter().rev().find_map(|s| s.get(name))
@@ -371,6 +372,25 @@ impl<'a> Mono<'a> {
             return Ok(self.is_copy_evidence(&canonical).then(|| TypeEvidence {
                 source: selected.ty.clone(),
                 canonical,
+            }));
+        }
+        if let E::Index(base, _) = &expr.kind {
+            // Every element of a known fixed Copy array has its declared
+            // element type. Index evidence does not evaluate the index,
+            // assume a bound, infer a length, or inspect a temporary base.
+            // The ordinary lowerer still checks the exact indexed access.
+            self.visit(depth, expr.span)?;
+            let Some(parent) = self.type_evidence(base, depth + 1)? else {
+                return Ok(None);
+            };
+            let (Type::Array(source, _) | Type::ArrayConst(source, _), Type::Array(canonical, _)) =
+                (parent.source, parent.canonical)
+            else {
+                return Ok(None);
+            };
+            return Ok(self.is_copy_evidence(&canonical).then_some(TypeEvidence {
+                source: *source,
+                canonical: *canonical,
             }));
         }
         Ok(

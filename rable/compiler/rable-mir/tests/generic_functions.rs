@@ -1043,7 +1043,7 @@ fn field_evidence_does_not_infer_from_untyped_or_unsupported_paths() {
             "cannot infer type",
         ),
         (
-            "fn f(x:Line)->u8{return id(x.bytes[0]);}",
+            "fn f()->u8{return id(make().bytes[0]);}",
             "cannot infer type",
         ),
         (
@@ -1109,4 +1109,116 @@ fn field_evidence_preserves_defining_module_capacity_and_nominal_identity() {
         .iter()
         .any(|e| e.message.contains("conflicting type evidence"))
     );
+}
+
+fn without_check_source_positions(mut program: Program) -> Program {
+    // Explicit type arguments move source coordinates, not check identities,
+    // predicates, CFG or typed operations. Compare the latter in full.
+    for f in &mut program.functions {
+        for b in &mut f.blocks {
+            for s in &mut b.statements {
+                if let Statement::Check { span, .. } = s {
+                    span.start = 0;
+                    span.end = 0;
+                }
+            }
+        }
+    }
+    program
+}
+
+#[test]
+fn known_copy_array_elements_select_exact_explicit_specializations() {
+    let source = r#"
+        const CAP:u64=3;
+        struct Box<T>{value:T}
+        struct Batch{readings:[i16;CAP]}
+        #[total] fn id<T>(x:T)->T{return x;}
+        #[total] fn unpack<T>(x:Box<T>)->T{return x.value;}
+        fn a(x:[u16;2],i:u64)->u16{return id(x[i]);}
+        fn b(x:Batch,i:i64)->i16{let value=x.readings[i];return id(value);}
+        fn c(x:[Box<u8>;CAP],i:u64)->u8{return unpack(x[i]);}
+    "#;
+    let explicit = source
+        .replace("id(x[i])", "id::<u16>(x[i])")
+        .replace("id(value)", "id::<i16>(value)")
+        .replace("unpack(x[i])", "unpack::<u8>(x[i])");
+    assert_eq!(
+        without_check_source_positions(lower_src(source).unwrap()),
+        without_check_source_positions(lower_src(&explicit).unwrap())
+    );
+}
+
+#[test]
+fn array_element_evidence_retains_canonical_nominal_identity() {
+    let module = "pub struct Tag{v:u8}";
+    let project = |main: &str| {
+        let units = [
+            ModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: ast::parse_module(main).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["a".into()],
+                offset: 1000,
+                file: ast::parse_module(module).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["b".into()],
+                offset: 2000,
+                file: ast::parse_module(module).unwrap(),
+            },
+        ];
+        lower(&resolve_modules(&units).unwrap())
+    };
+    let main = "mod a; mod b; use crate::a::Tag as A; use crate::b::Tag as B;
+        #[total] fn id<T>(x:T)->T{return x;}
+        #[total] fn same<T>(x:T,y:T)->T{return x;}
+        #[total] fn f(x:[A;2],y:[B;2],i:u64)->A{let b=id(y[i]);return id(x[i]);}";
+    assert_eq!(
+        without_check_source_positions(project(main).unwrap()),
+        without_check_source_positions(
+            project(
+                &main
+                    .replace("id(y[i])", "id::<B>(y[i])")
+                    .replace("id(x[i])", "id::<A>(x[i])")
+            )
+            .unwrap()
+        )
+    );
+    assert!(
+        project(&format!(
+            "{main} fn g(x:[A;2],y:[B;2]){{let v=same(x[0],y[0]);}}"
+        ))
+        .unwrap_err()
+        .iter()
+        .any(|e| e.message.contains("conflicting type evidence"))
+    );
+}
+
+#[test]
+fn array_element_evidence_never_guesses_or_changes_index_types() {
+    let prefix = "#[total] fn id<T>(x:T)->T{return x;}
+        #[total] fn same<T>(x:T,y:T)->T{return x;}
+        #[total] fn array()->[u8;2]{return [1,2];}";
+    for (body, needle) in [
+        ("fn f()->u8{return id([1,2][0]);}", "cannot infer type"),
+        ("fn f()->u8{return id(array()[0]);}", "cannot infer type"),
+        (
+            "fn f(x:[u8;2])->u8{{let x=[1,2];return id(x[0]);}}",
+            "cannot infer type",
+        ),
+        ("fn f(x:&[u8;2])->u8{return id(x[0]);}", "cannot infer type"),
+        (
+            "fn f(x:[u8;2],y:[u16;2])->u8{return same(x[0],y[0]);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(x:[u8;2])->u8{return id(x[true]);}",
+            "array index must be i64 or u64",
+        ),
+    ] {
+        fail(&format!("{prefix} {body}"), needle);
+    }
 }

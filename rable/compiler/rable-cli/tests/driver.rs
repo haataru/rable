@@ -1477,6 +1477,7 @@ fn invalid_generic_function_instances_block_emission() {
                 | "inferred_call_result_precondition"
                 | "inferred_nominal_const_precondition"
                 | "inferred_field_precondition"
+                | "inferred_array_bounds"
         ) {
             "refuted"
         } else {
@@ -1548,6 +1549,9 @@ fn invalid_generic_function_instances_block_emission() {
                 json.contains("\"function\":\"main\",\"obligation\":\"bb0:7 call __rable_mono_fn_const_3_get_1_1_t2_u8_c2 requires[1]\",\"status\":\"refuted\""),
                 "{json}"
             );
+        }
+        if name == "inferred_array_bounds" {
+            assert!(json.contains("Bounds check"), "{json}");
         }
         if name == "inferred_initializer_wrong_contract" {
             assert!(

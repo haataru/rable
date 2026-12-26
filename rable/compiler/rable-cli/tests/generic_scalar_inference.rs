@@ -22,6 +22,7 @@ fn inferred_calls_preserve_proof_admission() {
         "examples/generic-functions/inferred_local_initializers.rb",
         "examples/generic-functions/inferred_call_result.rb",
         "examples/generic-functions/inferred_record_fields.rb",
+        "examples/generic-functions/inferred_array_elements.rb",
     ] {
         let ok = run(&["verify", source, "--json"]);
         assert!(
@@ -96,6 +97,7 @@ fn inferred_calls_preserve_proof_admission() {
             "conflicting capacity evidence",
         ),
         ("inferred_field_precondition.rb", "refuted", "requires"),
+        ("inferred_array_bounds.rb", "refuted", "Bounds check"),
         (
             "nominal_const_capacity_conflict.rb",
             "error",
