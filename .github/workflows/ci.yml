@@ -314,6 +314,8 @@ jobs:
         run: python3 -B tests/integration/bounded_line_stdio_cases.py
       - name: Compare checked bounded-line reference with independent oracle
         run: python3 -B tests/integration/check-bounded-line-reference.py target/debug/rable
+      - name: Verify compact line result encoding and reference interpretation
+        run: bash tests/integration/check-temperature-line-compact.sh target/debug/rable
       - name: Verify canonical packed temperature line transport
         run: bash tests/integration/check-temperature-pack.sh target/debug/rable
       - name: Verify exact bounded temperature line report formatting
