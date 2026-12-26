@@ -322,7 +322,7 @@ fn helper_object(proof: &VerifiedPureByteIo) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn helper_entry(bytes: &[u8]) -> Result<u64, String> {
+pub(super) fn helper_entry(bytes: &[u8]) -> Result<u64, String> {
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| e.to_string())?;
     if file.kind() != ObjectKind::Executable

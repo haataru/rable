@@ -31,6 +31,9 @@ pub use rable_x86_model::{
     StdioPolicy, Stdout, StreamPolicy, model_linux_byte_buffer_elf, model_linux_elf,
     model_linux_pure_byte_stdio_elf, model_linux_stdio_elf, model_linux_stream_elf,
 };
+pub use rable_x86_model::{
+    ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
+};
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;

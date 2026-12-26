@@ -1104,6 +1104,9 @@ fn link_parts_with_helper(
         .map_err(|e| format!("installing {}: {e}", output.display()))
 }
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod pure_line_exit;
+
 #[cfg(test)]
 mod tests;
 
