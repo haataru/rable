@@ -449,7 +449,7 @@ pub fn check(plan: &FilePrefixPlan) -> Result<(), FilePrefixError> {
 /// Sealed evidence that the actual parsed source matched the dedicated
 /// prefix-source boundary. Its exact staged graph is immutable; neither
 /// this token nor the raw plan establishes a symbolic proof or admission.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedFilePrefixSource {
     source: rable_syntax::Program,
     plan: FilePrefixPlan,

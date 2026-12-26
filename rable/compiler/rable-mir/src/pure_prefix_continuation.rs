@@ -221,6 +221,17 @@ fn transform(
     Ok(plan)
 }
 
+/// Use the same ordinary lowering and exact private wrapper reconstruction
+/// for an actual standalone pure partition. The caller must retain and
+/// recheck the complete composite source; this is not a public root selector.
+pub(crate) fn lower_standalone(
+    source: &ast::Program,
+    entry: &str,
+    limit: u64,
+) -> Result<PurePrefixContinuation, Vec<Diagnostic>> {
+    transform(source, entry, limit)
+}
+
 /// Select an actual root declaration before module elaboration and resolve
 /// the whole ordinary project. An imported alias or internal canonical name
 /// is not a root declaration. Only a pure symbolic projection is produced.
