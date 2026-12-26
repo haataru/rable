@@ -7,8 +7,11 @@ use std::collections::BTreeMap;
 mod bulk_stdio;
 mod file_io;
 pub use file_io::{
-    DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
-    FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
+    DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
+    FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,
+    FileReadObservation, FileReadPolicy, FileValidatorPolicy, FileValidatorRead,
+    FileValidatorReadObservation, FileValidatorReadRole, FileValidatorResponseKind,
+    MAX_VALIDATOR_BYTES, OpenFailure,
 };
 mod byte_memory;
 mod closed_resource_fixture;
@@ -572,6 +575,14 @@ impl Cpu<'_> {
             3 => self.file.as_mut().unwrap().close(fd),
             0 => {
                 let (addr, requested) = (self.reg(R::RSI)?, self.reg(R::RDX)?);
+                if self.file.as_ref().unwrap().is_validator() {
+                    return self.file.as_mut().unwrap().read_validator(
+                        self.memory.as_mut().unwrap(),
+                        fd,
+                        addr,
+                        requested,
+                    );
+                }
                 if requested != 1 {
                     return err("unsupported positive file read size");
                 }
@@ -1436,6 +1447,31 @@ pub fn model_linux_file_elf(
         close: file.close,
         descriptors: file.descriptors,
     })
+}
+
+/// Internal fixture observation only: the sole relative path is input.txt
+/// and all read and descriptor replies are supplied model values. No public
+/// compiler admission, host file access or execution is implied.
+#[doc(hidden)]
+pub fn model_closed_file_validator_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+) -> Result<ElfFileValidatorObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
+        return err("file validator model budget exceeded (inconclusive)");
+    }
+    let (elf, _, _, _, file) = model(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        None,
+        None,
+        Some(file_io::Environment::new_validator(policy)?),
+    )?;
+    file.ok_or("missing file validator observation")?
+        .finish_validator(elf)
 }
 
 fn xmm_index(r: R) -> Result<usize, String> {

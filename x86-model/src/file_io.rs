@@ -1,6 +1,13 @@
 //! Bounded abstract file environment for a trusted decoded File fixture.
 //! No host filesystem, descriptors or pointers are used.
-use crate::ElfObservation;
+use crate::{ElfObservation, byte_memory::Memory};
+#[path = "file_validator_io.rs"]
+mod validator;
+pub use validator::{
+    ElfFileValidatorObservation, FileValidatorPolicy, FileValidatorRead,
+    FileValidatorReadObservation, FileValidatorReadRole, FileValidatorResponseKind,
+    MAX_VALIDATOR_BYTES,
+};
 
 pub(super) const MAX_PATH_BYTES: usize = 4095;
 const AT_FDCWD: u64 = (-100i64) as u64;
@@ -179,6 +186,7 @@ pub(super) struct Environment<'a> {
     pub(super) read: Option<FileReadObservation>,
     pub(super) close: Option<FileClosePolicy>,
     pub(super) descriptors: Vec<DescriptorEvent>,
+    validator: Option<validator::Validator<'a>>,
 }
 
 impl DescriptorRole {
@@ -213,6 +221,62 @@ impl<'a> Environment<'a> {
             read: None,
             close: None,
             descriptors: Vec::new(),
+            validator: None,
+        })
+    }
+
+    pub(super) fn new_validator(policy: FileValidatorPolicy<'a>) -> Result<Self, String> {
+        let mut env = Self::new(FilePolicy {
+            path: b"input.txt",
+            open: policy.open,
+            read: None,
+            close: policy.close,
+            allow_mmap_at_most: policy.allow_mmap_at_most,
+        })?;
+        env.validator = Some(validator::Validator::new(policy)?);
+        Ok(env)
+    }
+
+    pub(super) fn is_validator(&self) -> bool {
+        self.validator.is_some()
+    }
+
+    pub(super) fn read_validator(
+        &mut self,
+        memory: &mut Memory,
+        fd: u64,
+        addr: u64,
+        requested: u64,
+    ) -> Result<u64, String> {
+        self.require(fd, DescriptorRole::Readable)?;
+        if self.phase != Phase::Ready
+            || self.live[DescriptorRole::Probe.index()]
+            || self.live[DescriptorRole::Directory.index()]
+        {
+            return Err("closed file validator read outside ready descriptor phase".into());
+        }
+        self.validator
+            .as_mut()
+            .ok_or("missing closed file validator policy")?
+            .read(memory, addr, requested)
+    }
+
+    pub(super) fn finish_validator(
+        self,
+        elf: ElfObservation,
+    ) -> Result<ElfFileValidatorObservation, String> {
+        self.finish()?;
+        let validator = self.validator.ok_or("missing file validator observation")?;
+        let reads_consumed = validator.reads.len();
+        let unused_reads = validator.unused_reads();
+        Ok(ElfFileValidatorObservation {
+            elf,
+            open: self.open,
+            reads: validator.reads,
+            close: self.close,
+            descriptors: self.descriptors,
+            reads_consumed,
+            unused_reads,
         })
     }
 
@@ -466,6 +530,7 @@ impl<'a> Environment<'a> {
         self.require(fd, DescriptorRole::Readable)?;
         if self.phase != Phase::Ready
             || requested != 1
+            || self.validator.is_some()
             || self.read.is_some()
             || offset != prefix.len() as u64
         {
@@ -497,6 +562,9 @@ impl<'a> Environment<'a> {
     }
 
     pub(super) fn finish(&self) -> Result<(), String> {
+        if let Some(validator) = &self.validator {
+            validator.finish()?;
+        }
         if self.live.iter().any(|&live| live)
             || !matches!(self.phase, Phase::Initial | Phase::Denied | Phase::Closed)
         {
@@ -526,10 +594,11 @@ mod tests {
 
     fn drive_open(env: &mut Environment<'_>) {
         // Test driver checks only abstract replies and never opens anything.
+        let path = env.policy.path;
         for stage in 0..10 {
             match stage {
                 0 => {
-                    env.openat(AT_FDCWD, b"abstract", O_PATH | O_CLOEXEC | O_NOFOLLOW, 0)
+                    env.openat(AT_FDCWD, path, O_PATH | O_CLOEXEC | O_NOFOLLOW, 0)
                         .unwrap();
                 }
                 1 => {
@@ -662,6 +731,51 @@ mod tests {
                 env.finish().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn validator_policy_only_uses_fixed_path_and_live_readable_role() {
+        let validator_policy = FileValidatorPolicy {
+            max_bytes: 1,
+            open: FileOpenPolicy::Opened,
+            reads: &[FileValidatorRead::Data(&[42]), FileValidatorRead::Eof],
+            close: FileClosePolicy::Error,
+            allow_mmap_at_most: 4096,
+        };
+        let mut env = Environment::new_validator(validator_policy).unwrap();
+        let mut memory = Memory::new(4096).unwrap();
+        let main = memory.map([0, 1, 3, 0x22, u64::MAX, 0]).unwrap();
+        let probe = memory.map([0, 1, 3, 0x22, u64::MAX, 0]).unwrap();
+        assert!(
+            env.openat(AT_FDCWD, b"other", O_PATH | O_CLOEXEC | O_NOFOLLOW, 0)
+                .is_err()
+        );
+        assert!(env.read_validator(&mut memory, READABLE, main, 1).is_err());
+        drive_open(&mut env);
+        assert_eq!(env.open.as_ref().unwrap().path, b"input.txt");
+        assert!(env.read_validator(&mut memory, PROBE, main, 1).is_err());
+        assert!(env.read(READABLE, 1, 0, vec![]).is_err());
+        assert_eq!(env.read_validator(&mut memory, READABLE, main, 1), Ok(1));
+        assert!(env.finish().is_err());
+        assert_eq!(env.read_validator(&mut memory, READABLE, probe, 1), Ok(0));
+        assert_eq!(env.close(READABLE), Ok(EIO));
+        assert!(env.read_validator(&mut memory, READABLE, probe, 1).is_err());
+        env.finish().unwrap();
+        let mut single = Environment::new(policy(
+            FileOpenPolicy::Opened,
+            Some(FileReadPolicy::Eof),
+            FileClosePolicy::Closed,
+        ))
+        .unwrap();
+        drive_open(&mut single);
+        assert!(
+            single
+                .read_validator(&mut memory, READABLE, probe, 1)
+                .is_err()
+        );
+        assert_eq!(single.read(READABLE, 1, 0, vec![]), Ok((0, None)));
+        single.close(READABLE).unwrap();
+        single.finish().unwrap();
     }
 
     #[test]

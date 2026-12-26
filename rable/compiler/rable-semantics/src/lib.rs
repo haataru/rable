@@ -28,9 +28,11 @@ pub use rable_x86_model::{
     model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
 };
 pub use rable_x86_model::{
-    DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
-    FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
-    model_linux_file_elf,
+    DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
+    FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,
+    FileReadObservation, FileReadPolicy, FileValidatorPolicy, FileValidatorRead,
+    FileValidatorReadObservation, FileValidatorReadRole, FileValidatorResponseKind, OpenFailure,
+    model_closed_file_validator_elf, model_linux_file_elf,
 };
 pub use rable_x86_model::{
     ElfObservation, ElfPureByteStdioObservation, ElfStdioObservation, ElfStreamObservation, Stdin,
