@@ -86,6 +86,42 @@ The guarantee comes from the constructor's contract and the match, not a
 claim that every manually constructed `BatchHeader` is valid. The compact
 `assess` and native `status` APIs keep their existing behavior.
 
+
+## Pure numeric token decoding
+
+The ordinary Rable library now includes
+[`parse_tenths`](../library/temperature_token.rb):
+`parse_tenths(src:[u8;6], used:u64) -> Result<i16,u8>`.
+It accepts exactly a supplied ASCII prefix of one to five decimal digits
+with an optional leading plus or minus. Leading zeroes are valid; no
+whitespace is permitted within a token. The result is a signed value in
+tenths of a degree, not a decimal-point floating value. Empty, malformed
+and too-long tokens return `MALFORMED`; an otherwise valid token whose
+value is outside i16 returns `OUT_OF_RANGE`. Syntax takes precedence over
+range failure, and unused suffix cells do not participate. Exact grammar,
+range classification and value relations are contracts, with checked
+arithmetic in the implementation.
+
+The [composed example](../library/temperature_token_batch_example.rb)
+runs the decoder on four already framed byte tokens and calls the same
+verified excursion assessment, returning alarm code 4. It does not read
+stdin or tokenize a line. The hosted C and Python clients above are
+unchanged.
+
+```sh
+target/debug/rable validate library/temperature_token_example.rb
+target/debug/rable validate library/temperature_token_batch_example.rb
+bash tests/integration/check-temperature-token.sh target/debug/rable
+```
+
+The acceptance script compares the native scalar export with a separate
+C grammar and standard decimal conversion oracle over every one-to-five
+digit spelling and sign form, plus every possible replacement byte at
+each position and invalid lengths. It compares the complete modeled
+return values for the two closed examples. A false non-inductive
+arithmetic contract is refuted; a deliberately false caller result
+through the parser loop is currently inconclusive and cannot build.
+Neither test count nor a closed model run is a universal native proof.
 ## What this application needs next
 
 1. **One ordinary Rable entry point for real input and analysis.** The
