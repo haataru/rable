@@ -12,7 +12,7 @@ use rable_logic::{
     prepare_typed_machine_layout, verify_sequence_module,
 };
 use rable_mir::Ty;
-use rable_mir::owned_sequence::{self as ir, LocalKind, Value};
+use rable_mir::owned_sequence::{self as ir, Value};
 use rable_semantics::owned_sequence_reference::{
     Event, ModuleCompletion, ModuleEvent, ModuleReport, ModuleResult, Snapshot, TypedValue,
     run_module,
