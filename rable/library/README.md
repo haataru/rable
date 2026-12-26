@@ -324,6 +324,21 @@ contradictory entry bound and reports fail-closed Unknown (not a
 concrete refutation).
 No host I/O or native artifact is needed by these tests.
 
+### Closed value ranges
+
+[range_query.rb](range_query.rb) adds an inclusive query over the active
+prefix of sorted values (capacity at most eight). For ordered endpoints,
+`count_closed(q, low, high)` returns `Some(CountedRange)`: the first index
+whose value is at least `low`, the first past the end whose value exceeds
+`high`, and their difference. Either index can be `q.used`. Duplicates at
+both endpoints count; an interval with no hits still returns its insertion
+position in `Some`. Only reversed endpoints return `None`. No increment of
+`high` is needed, even at the largest representable value.
+
+The [signed example](range_query_example.rb) shows the required imports and
+how to inspect the result. The [integration test](../tests/integration/check-range-query.sh)
+compares both 64-bit specializations with an independent linear count.
+
 ## Measurement report application
 
 [measurement_report.rb](measurement_report.rb) is an ordinary closed Rable

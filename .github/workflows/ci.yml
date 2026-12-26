@@ -139,6 +139,8 @@ jobs:
         run: bash tests/integration/check-chunks.sh target/debug/rable
       - name: Verify streaming summaries and exact handling of full-width arithmetic
         run: bash tests/integration/check-summary.sh target/debug/rable
+      - name: Check inclusive range queries against a native oracle
+        run: bash tests/integration/check-range-query.sh target/debug/rable
       - name: Verify nearest-rank percentiles and native CDF oracle
         run: bash tests/integration/check-quantiles.sh target/debug/rable
       - name: Verify composed active-time report and full-width native accounting
