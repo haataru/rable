@@ -26,8 +26,10 @@ mod finite_byte_relation;
 pub use finite_byte_relation::{
     FiniteByteRelationError, FiniteByteRelationReport, check_finite_byte_relation,
 };
+mod line_abi;
 mod pure_byte_io;
 mod pure_line_io;
+pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};
 pub use pure_byte_io::{
     PathError as PureByteIoPathError, PureByteIoError, VerifiedPureByteIo, verify_pure_byte_io,
 };

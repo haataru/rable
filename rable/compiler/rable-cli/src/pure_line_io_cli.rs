@@ -184,3 +184,19 @@ pub(super) fn interpret(path: &Path, cases: &[Vec<ReadOutcome>]) -> Result<u8, S
     println!("{out}");
     Ok(0)
 }
+
+/// A separate proof-only diagnostic. It does not emit a native object or open
+/// a host I/O route, even when both ordinary proofs succeed.
+pub(super) fn verify_abi(path: &Path) -> Result<u8, String> {
+    let source = project::load_pure_line_io(path).map_err(|failure| failure.human(path))?;
+    let original = verify_pure_line_io(&source)
+        .map_err(|findings| format!("source line continuation not proved: {findings:?}"))?;
+    let proof = rable_logic::prepare_line_abi(&original)
+        .map_err(|why| format!("pure line scalar ABI not proved: {why:?}"))?;
+    proof.checked_ordinary()?;
+    println!(
+        "{}: verified compiler-owned pure scalar ABI: immutable word parameters, exact domain query and original continuation. No native I/O admission or object emitted.",
+        path.display()
+    );
+    Ok(0)
+}

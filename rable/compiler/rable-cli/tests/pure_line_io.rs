@@ -248,3 +248,24 @@ fn reference_totality_does_not_override_operational_fuel() {
         output.stderr
     );
 }
+
+#[test]
+fn abi_preparation_is_separate_and_requires_the_original_source_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.rb");
+    fs::write(&source, SOURCE).unwrap();
+    let output = run("verify-line-abi", &source, &[]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("No native I/O admission or object emitted")
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    fs::write(&source, SOURCE.replace("result <= 4", "result < 4")).unwrap();
+    let output = run("verify-line-abi", &source, &[]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("source line continuation not proved")
+    );
+}

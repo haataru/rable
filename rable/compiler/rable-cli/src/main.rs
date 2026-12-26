@@ -60,6 +60,7 @@ enum Action {
     VerifyPureLineIo {
         json: bool,
     },
+    VerifyLineAbi,
     InterpretPureLineIo(Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>),
     VerifySequenceModule {
         json: bool,
@@ -148,6 +149,16 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
             return Err(HELP.into());
         }
         return command_help(&cmd);
+    }
+    if cmd == "verify-line-abi" {
+        let input = PathBuf::from(args.next().ok_or(HELP)?);
+        if args.next().is_some() {
+            return Err(HELP.into());
+        }
+        return Ok(CommandLine::Execute(Invocation {
+            action: Action::VerifyLineAbi,
+            input,
+        }));
     }
     if cmd == "interpret-line-stdio" {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
@@ -667,6 +678,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
+        Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
         Action::InterpretPureLineIo(cases) => pure_line_io_cli::interpret(path, &cases),
         Action::BuildPureByteIo(output) => pure_byte_io_cli::build(path, &output),
         Action::VerifySequence { json } => sequence_cli::verify(path, json),

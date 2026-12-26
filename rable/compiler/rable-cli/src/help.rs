@@ -18,6 +18,7 @@ macro_rules! commands {
 }
 
 commands! {
+    "verify-line-abi", "FILE.rb", "Prove the compiler-owned pure scalar ABI adaptation of the line continuation; no native I/O admission.";
     "interpret-line-stdio", "FILE.rb HEX:eof|error|none [CASE ...]", "Interpret supplied bounded line replies through the verified pure continuation; JSON reference results only, no host I/O or native admission.";
     "verify-line-stdio", "FILE.rb [--json]", "Check the pure continuation of one bounded modeled LF-framed read; proof only, no executable admission.";
     "verify-byte-stdio", "FILE.rb [--json]", "Check one typed pure byte call within scalar stdio; proof only, no executable admission.";
