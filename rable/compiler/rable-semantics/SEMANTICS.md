@@ -561,3 +561,56 @@ effectful range endpoints, lexical loan release for loop-body scopes
 and preservation of outer loans, plus rejected out-of-loop syntax
 lowering. These are bounded reference observations, not proof admission
 or a guarantee of generated native correctness.
+
+## Bounded one-line read-reply reference
+
+`bounded_line_reference::observe(&[ReadOutcome])` executes the finite
+one-record framing relation over supplied completed replies, independently
+of compiler plans, proof search, and machine execution. It allocates no
+input-dependent storage; the observed prefix is a zero-initialized array
+of 16 bytes. Its borrowed `unused` slice contains every reply after the
+first terminal response. Up to 17 completed responses are inspected.
+
+| Terminal | Kind code | Attempt consumed byte? | Parser transport |
+| --- | ---: | --- | --- |
+| LF | 0 | Yes, not stored | Exact prefix length |
+| EOF after data | 1 | No | Exact prefix length |
+| EOF before data | 2 | No | None |
+| 17th non-LF byte | 3 | Yes, not stored | Rejected length 17 |
+| Read error | 4 | No | None |
+
+`attempts` counts supplied replies, including terminal EOF/error;
+`consumed` counts only successful data responses, including a terminal
+LF or the rejected seventeenth octet. The stored count is at most 16,
+and a seventeenth response cannot continue: a delimiter at that boundary
+is still a valid line, any other successful data octet is overflow,
+and EOF/error are terminal. An exhausted schedule with no terminal is
+`Err(Incomplete)`, retaining its observed prefix and counts rather than
+pretending that the host returned EOF.
+
+The `lo` and `hi` words are the low-to-high octets of the padded physical
+prefix and remain observable even after overflow or read error. The
+separate `parser_transport()` projection adds the rejected length sentinel
+17 only for overflow and retains those physical words; that sentinel is
+not the original unbounded input length. Empty EOF and read error produce
+no parser input, unlike an empty LF. This observation deliberately differs
+from the pure Rable `pack_line_prefix` error encoding, which clears both
+output words on overflow; both pass the same rejected extent to the parser.
+
+The tests independently locate the first terminal response and reconstruct
+the weighted base-256 digits, rather than replay the implementation's
+incremental byte-array transition. They include shared literal vectors
+from the independent Python line-framing oracle, every possible next octet
+after every prefix length, every EOF/error boundary, exhaustive short
+reply schedules, and seeded longer schedules with untouched suffixes.
+The abstract properties correspond to the independently checked 30 theorems
+in [BoundedLineBytePacking](../../formal/lean/BOUNDED-LINE-BYTE-PACKING.md):
+prefix preservation, zero padding, little-endian word bounds and inverse,
+terminal/no-append distinction, rejected seventeenth byte, and the bound
+on continuing responses. The Rust executable model is not a mechanically
+checked extraction or refinement of those Lean definitions.
+
+Run `cargo test --locked -p rable-semantics --test bounded_line_reference`.
+This model performs no host read, parsing, or output; it grants no proof
+token or executable admission, and says nothing about asynchronous host
+events, liveness, or arbitrary machine behavior.
