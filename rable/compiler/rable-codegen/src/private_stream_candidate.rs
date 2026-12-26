@@ -74,6 +74,11 @@ fn caller_ir(
     let step = module.declare_func_in_func(calls.step, &mut ctx.func);
     let read = module.declare_func_in_func(calls.read, &mut ctx.func);
     let write = module.declare_func_in_func(calls.write, &mut ctx.func);
+    // The two fixed support routines are linked into this same private static
+    // model image. Select the backend's direct PC-relative call form here
+    // rather than accepting arbitrary absolute-address/indirect calls.
+    ctx.func.dfg.ext_funcs[read].colocated = true;
+    ctx.func.dfg.ext_funcs[write].colocated = true;
     let mut fctx = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
     let slot = b.create_sized_stack_slot(ir::StackSlotData::new(
@@ -344,7 +349,10 @@ fn capture(
                 .is_none_or(|b| b != [0xe8, 0, 0, 0, 0])
             || previous.is_some_and(|last| site < last + 5)
         {
-            return Err("invalid private stream direct call relocation".into());
+            return Err(format!(
+                "invalid private stream direct call relocation: {reloc:?}, symbol index {index}, caller bytes {:?}",
+                caller.get(at..at + 5)
+            ));
         }
         previous = Some(site);
         sites[index].push(site);
