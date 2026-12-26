@@ -1,0 +1,273 @@
+use rable_logic::{
+    SequenceByteError as Error, SequenceByteSnapshot, SequenceByteTransactions,
+    prepare_native_sequence_layout, verify_sequence_module,
+};
+use rable_mir::Ty;
+use rable_mir::owned_sequence::{self as ir, LocalKind, Op, Value};
+use rable_semantics::owned_sequence_reference::{Event, ModuleCompletion, ModuleEvent, run_module};
+use rable_semantics::resource_reference::ReserveResponse as R;
+
+const SAMPLE: &str = include_str!("fixtures/native_sequence_sample.rb");
+const A: [u8; 12] = [255, 255, 255, 255, 255, 255, 255, 255, 0, 128, 1, 42];
+const B: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 255, 127, 0, 21];
+const C: [u8; 12] = [7, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 99];
+const PEER: [u8; 2] = [255, 255];
+
+fn sample(tick: u64, reading: i16, active: bool, code: u8) -> Value {
+    Value::Record {
+        name: "Sample".into(),
+        fields: vec![
+            Value::U64(tick),
+            Value::I16(reading),
+            Value::Bool(active),
+            Value::U8(code),
+        ],
+    }
+}
+fn first() -> Value {
+    sample(u64::MAX, i16::MIN, true, 42)
+}
+fn second() -> Value {
+    sample(0, i16::MAX, false, 21)
+}
+fn copied() -> Value {
+    sample(7, -1, false, 99)
+}
+
+// Independent literal byte oracle; deliberately does not call either of
+// the layout's encode/decode helpers, even to construct an expected result.
+fn expected_bytes(value: &Value) -> &[u8] {
+    if value == &first() {
+        &A
+    } else if value == &second() {
+        &B
+    } else if value == &copied() {
+        &C
+    } else if value == &Value::U16(65535) {
+        &PEER
+    } else {
+        panic!("unexpected source fixture value: {value:?}")
+    }
+}
+
+fn fixture() -> ir::SequenceModule {
+    ir::lower_module(&rable_syntax::parse(SAMPLE).unwrap()).unwrap()
+}
+
+fn roles(module: &ir::SequenceModule) -> (usize, usize, usize) {
+    let main = &module.functions[module.entry];
+    let mut moved = None;
+    let mut peer = None;
+    for op in main.blocks.iter().flat_map(|b| &b.ops) {
+        match op {
+            Op::Move { source, dest } => {
+                assert!(moved.replace((*source, *dest)).is_none());
+            }
+            Op::Empty { owner } => {
+                let LocalKind::Owner(shape) = main.locals[*owner].kind else {
+                    panic!()
+                };
+                if module.shapes[shape] == Ty::U16 {
+                    assert!(peer.replace(*owner).is_none());
+                }
+            }
+            _ => (),
+        }
+    }
+    let (source, dest) = moved.unwrap();
+    (source, peer.unwrap(), dest)
+}
+
+#[test]
+fn literal_byte_transactions_match_independent_typed_source_all_schedules() {
+    let module = fixture();
+    let proof = verify_sequence_module(&module).unwrap();
+    let prepared = prepare_native_sequence_layout(&proof).unwrap();
+    let (samples, peer, moved) = roles(&module);
+    for first_response in [R::Denied, R::Available] {
+        for peer_response in [R::Denied, R::Available] {
+            for grow_response in [R::Denied, R::Available] {
+                let mut model = SequenceByteTransactions::new(&prepared);
+                let mut trace = Vec::new();
+                macro_rules! observe {
+                    ($event:literal) => {{
+                        assert!(model.well_formed());
+                        trace.push(($event, model.snapshots()));
+                    }};
+                }
+                model.create(samples).unwrap();
+                observe!("empty");
+                let response = model.reserve_to(samples, 2, Some(first_response)).unwrap();
+                assert!(response.consumed);
+                observe!("reserve");
+                let result = if !response.success {
+                    assert_eq!(model.retire(samples).unwrap().initialized, []);
+                    observe!("drop");
+                    20
+                } else {
+                    assert!(model.push(samples, &first()).unwrap());
+                    observe!("push");
+                    assert!(model.push(samples, &second()).unwrap());
+                    observe!("push");
+                    let before = model.snapshots();
+                    assert!(!model.push(samples, &first()).unwrap());
+                    observe!("push");
+                    assert_eq!(model.snapshots(), before);
+                    let no_op = model.reserve_to(samples, 1, None).unwrap();
+                    assert!(no_op.success && !no_op.consumed);
+                    observe!("reserve");
+                    assert_eq!(model.snapshots(), before);
+                    model.create(peer).unwrap();
+                    observe!("empty");
+                    let p = model.reserve_to(peer, 1, Some(peer_response)).unwrap();
+                    assert!(p.consumed);
+                    observe!("reserve");
+                    if p.success {
+                        assert!(model.push(peer, &Value::U16(65535)).unwrap());
+                        observe!("push");
+                    }
+                    assert_eq!(model.read_copy(samples, 0).unwrap(), first());
+                    observe!("at");
+                    let before = model.snapshots();
+                    let growth = model.reserve_to(samples, 3, Some(grow_response)).unwrap();
+                    assert!(growth.consumed);
+                    observe!("reserve");
+                    if growth.success {
+                        assert!(model.push(samples, &copied()).unwrap());
+                        observe!("push");
+                        model.transfer(samples, moved).unwrap();
+                        observe!("move");
+                        assert_eq!(model.read_copy(moved, 0).unwrap(), first());
+                        observe!("at");
+                        model.retire(peer).unwrap();
+                        observe!("drop");
+                        assert_eq!(model.retire(moved).unwrap().initialized, [A, B, C].concat());
+                        observe!("drop");
+                        42
+                    } else {
+                        assert_eq!(model.snapshots(), before);
+                        assert_eq!(model.read_copy(samples, 1).unwrap(), second());
+                        observe!("at");
+                        model.retire(peer).unwrap();
+                        observe!("drop");
+                        assert_eq!(model.retire(samples).unwrap().initialized, [A, B].concat());
+                        observe!("drop");
+                        21
+                    }
+                };
+                assert!(model.snapshots().is_empty());
+
+                // Only now execute the ordinary typed source reference.
+                // Compare every storage observation, not just final status.
+                let reference = run_module(
+                    &module,
+                    &[first_response, peer_response, grow_response],
+                    ir::MAX_WORK as u64,
+                )
+                .unwrap();
+                assert_eq!(
+                    reference.completion,
+                    ModuleCompletion::Returned(Some(Value::U8(result)))
+                );
+                assert_eq!(
+                    reference.reserves_consumed,
+                    if first_response == R::Denied { 1 } else { 3 }
+                );
+                assert!(reference.live.is_empty());
+                let source_trace: Vec<_> = reference
+                    .steps
+                    .iter()
+                    .filter_map(|step| {
+                        let ModuleEvent::Operation(event) = &step.event else {
+                            return None;
+                        };
+                        let name = match event {
+                            Event::Empty { .. } => "empty",
+                            Event::Reserve { .. } => "reserve",
+                            Event::Push { .. } => "push",
+                            Event::At { .. } => "at",
+                            Event::Move { .. } => "move",
+                            Event::Drop { .. } => "drop",
+                            _ => return None,
+                        };
+                        let mut live: Vec<_> = step
+                            .live
+                            .iter()
+                            .map(|snapshot| {
+                                let source = &snapshot.owner;
+                                let stride = match &module.shapes[source.shape] {
+                                    Ty::U16 => 2,
+                                    Ty::Record { name, .. } if name == "Sample" => 12,
+                                    other => panic!("unexpected owner {other:?}"),
+                                };
+                                SequenceByteSnapshot {
+                                    local: source.local,
+                                    identity: source.id.generation(),
+                                    shape: source.shape,
+                                    byte_capacity: source.capacity * stride,
+                                    initialized: source
+                                        .initialized
+                                        .iter()
+                                        .flat_map(|v| expected_bytes(v).iter().copied())
+                                        .collect(),
+                                }
+                            })
+                            .collect();
+                        live.sort_by_key(|s| s.local);
+                        Some((name, live))
+                    })
+                    .collect();
+                assert_eq!(
+                    trace, source_trace,
+                    "{first_response:?}/{peer_response:?}/{grow_response:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_growth_wrong_nominal_spare_read_and_move_do_not_publish_partial_values() {
+    let module = fixture();
+    let proof = verify_sequence_module(&module).unwrap();
+    let prepared = prepare_native_sequence_layout(&proof).unwrap();
+    let (samples, peer, moved) = roles(&module);
+    let mut model = SequenceByteTransactions::new(&prepared);
+    model.create(samples).unwrap();
+    let before = model.snapshots();
+    assert_eq!(
+        model.reserve_to(samples, 1, None),
+        Err(Error::MissingResponse)
+    );
+    assert_eq!(
+        model.reserve_to(samples, 17, None),
+        Err(Error::OutsideProfile)
+    );
+    assert_eq!(model.snapshots(), before);
+    assert!(
+        model
+            .reserve_to(samples, 2, Some(R::Available))
+            .unwrap()
+            .success
+    );
+    assert!(model.push(samples, &first()).unwrap());
+    let before = model.snapshots();
+    assert_eq!(model.len(samples), Ok(1));
+    assert_eq!(model.read_copy(samples, 1), Err(Error::Uninitialized));
+    assert_eq!(model.push(samples, &Value::U16(42)), Err(Error::WrongType));
+    assert_eq!(model.transfer(samples, peer), Err(Error::WrongType));
+    assert_eq!(
+        model.reserve_to(samples, 3, None),
+        Err(Error::MissingResponse)
+    );
+    assert_eq!(model.snapshots(), before);
+    model.transfer(samples, moved).unwrap();
+    assert_eq!(model.read_copy(samples, 0), Err(Error::NotLive));
+    assert_eq!(model.read_copy(moved, 0), Ok(first()));
+    let retired = model.retire(moved).unwrap();
+    assert_eq!(retired.identity, before[0].identity);
+    assert_eq!(retired.initialized, A);
+    assert_eq!(model.retire(moved), Err(Error::NotLive));
+    assert!(model.well_formed());
+    assert!(model.snapshots().is_empty());
+}

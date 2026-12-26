@@ -68,6 +68,10 @@ pub use native_sequence_layout::{
     NativeSequenceLayout, NativeSequenceLayoutError, NativeSequenceLeaf, PreparedNativeSequence,
     prepare_native_sequence_layout,
 };
+mod native_sequence_transactions;
+pub use native_sequence_transactions::{
+    SequenceByteError, SequenceByteReserve, SequenceByteSnapshot, SequenceByteTransactions,
+};
 pub mod owned;
 mod owned_sequence;
 pub use owned_sequence::{
