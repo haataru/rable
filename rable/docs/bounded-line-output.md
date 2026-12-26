@@ -148,3 +148,26 @@ route. The existing pure reference commands remain unchanged.
 This pure object test does not perform input or output for a Rable
 program; connecting any actual line output still requires separate
 completed-output semantics and native correspondence.
+
+### Distinct prospective write-failure status
+
+The additional pure `prove_line_report_status` gate reserves 255 only
+for a future report-write profile. It does not change the generic
+line-output proof or scalar object verification: in those profiles,
+every u8 (including 255) remains valid data. For the prospective
+report profile the compiler independently strengthens the exact
+aggregate result contract with `result.status != 255`. It also
+checks the propagated nonfailure result for the status selector and
+for the existing scalar ABI's valid value-query branch. Inspection,
+invalid transport and invalid-domain responses retain their existing
+semantics. The complete strengthened ordinary graph must pass; a
+false or inconclusive result does not confer this additional proof.
+The original pure code, domain, and graph identity remain unchanged
+and the additional ordinary proof token is bound to them.
+
+This proves that successful report completion could retain the exact
+source status, including zero, while a future incomplete write could
+have a separate status 255. It does not perform, model or admit an
+actual write, choose a host status by sampling, or add an executable
+route. The actual imported temperature analyzer proves this property
+over its complete symbolic completed-read domain.

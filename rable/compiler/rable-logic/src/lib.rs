@@ -31,7 +31,11 @@ mod line_exit;
 pub use line_exit::{LineExitError, LineExitProof, prove_line_exit};
 mod line_output_abi;
 mod line_output_fields;
+mod line_report_status;
 pub use line_output_abi::{LineOutputAbiError, LineOutputAbiProof, prepare_line_output_abi};
+pub use line_report_status::{
+    LineReportStatusError, LineReportStatusProof, REPORT_WRITE_FAILED, prove_line_report_status,
+};
 mod pure_byte_io;
 mod pure_line_io;
 mod pure_line_output;

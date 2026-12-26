@@ -20,6 +20,10 @@ pub struct LineOutputAbiProof {
 }
 
 impl LineOutputAbiProof {
+    pub(crate) fn plan(&self) -> &LineOutputAbiPlan {
+        &self.plan
+    }
+
     /// This token admits only the bound ordinary pure graph through the
     /// existing scalar-transport gate. It cannot admit an effectful program.
     pub fn checked_ordinary(&self) -> Result<&VerifiedProgram, String> {
