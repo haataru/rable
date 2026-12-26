@@ -368,6 +368,12 @@ fn checked_histories_cover_single_owner_repeated_reader_and_status255() {
     assert_eq!(graph.entry_bound().positive_reserve_sites, 1);
     let fixture = prepare_graph_fixture(&graph).unwrap();
     let histories = super::check::all_histories(&fixture).unwrap();
+    assert_single_owner_histories(&histories);
+    assert!(super::check::check_history(&fixture, &[]).is_err());
+    assert!(super::check::check_history(&fixture, &[A::Available; 2]).is_err());
+}
+
+fn assert_single_owner_histories(histories: &[CheckedHistory]) {
     assert_eq!(histories.len(), 2);
     assert_eq!(
         histories.iter().map(|h| h.result).collect::<Vec<_>>(),
@@ -392,6 +398,7 @@ fn checked_histories_cover_single_owner_repeated_reader_and_status255() {
         .collect();
     assert_eq!(reads, [255, 255]);
     assert_eq!(histories[1].events.iter().filter(|event|matches!(event,MachineEvent::Enter{arguments,..} if arguments==&[Word::Shared(1)])).count(),2);
-    assert!(super::check::check_history(&fixture, &[]).is_err());
-    assert!(super::check::check_history(&fixture, &[A::Available; 2]).is_err());
 }
+
+#[path = "closed_resource_graph_fixture_native.rs"]
+mod native;
