@@ -70,6 +70,11 @@ mod replay;
 mod solver;
 mod stream_loop;
 pub use stream_loop::{StreamProofError, VerifiedStreamLoop, verify_bounded_stream};
+mod closed_resource_plan;
+pub use closed_resource_plan::{
+    ClosedResourcePlanError, ClosedResourcePrimitive, PreparedClosedResourcePlan,
+    prepare_closed_resource_plan,
+};
 mod resource_execution;
 pub use resource_execution::{
     ResourceExecutionProofError, VerifiedResourceExecutionPlan, bind_resource_execution_plan,
