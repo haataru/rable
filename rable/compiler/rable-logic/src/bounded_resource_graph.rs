@@ -22,8 +22,9 @@ pub struct ResourceObservationBound {
     /// path, with every sequential call expanded. A literal zero reserve
     /// cannot grow; other no-op cases are deliberately not inferred.
     pub positive_reserve_sites: usize,
-    /// Upper bound for normalized machine observations and detailed source
-    /// observations, including calls, returns and source-only moves.
+    /// Upper bound for normalized machine, detailed source and lowered-role
+    /// observations, including source-only moves and explicit acceptance of
+    /// a returned owner in its caller's role.
     pub trace_events: usize,
     pub call_depth: usize,
 }
@@ -268,7 +269,15 @@ impl Expansion<'_> {
                         callee: call.callee,
                     });
                 }
-                self.visit(call.callee, depth + 1)?
+                let child = self.visit(call.callee, depth + 1)?;
+                // The independent lowered-role interpreter records the
+                // actual caller's AcceptReturn after an owner-valued call.
+                // Scalar and Unit calls have no corresponding event.
+                if matches!(call.result, ex::CallResult::Owner { .. }) {
+                    child.sequential(trace(1), function)?
+                } else {
+                    child
+                }
             }
         })
     }
@@ -608,6 +617,97 @@ mod tests {
             E::TraceBound {
                 function: callee,
                 bound: 4098
+            }
+        );
+    }
+
+    #[test]
+    fn owner_return_acceptance_is_charged_at_exact_trace_budget_edge() {
+        let program = lower_source(
+            &rable_syntax::parse(
+                r#"
+            #[verified] fn fresh() -> Vec<u8> effects [Alloc]
+            ensures { proof_fresh_owner(result) } {
+                let v: Vec<u8> = vec_empty::<u8>();
+                return v;
+            }
+            #[verified] fn main() -> u8 effects [Alloc] ensures { result == 42 } {
+                let v: Vec<u8> = fresh();
+                vec_drop(v);
+                return 42;
+            }
+        "#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let proof = verify_resource_program(&program).unwrap();
+        let prepared = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
+        let bounded = prepare_bounded_resource_graph(&prepared).unwrap();
+        let plan = prepared.verified_plan().plan();
+        let report = rable_semantics::resource_plan_reference::run(plan, &[], 65_536).unwrap();
+        assert_eq!(
+            report
+                .events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    rable_semantics::resource_plan_reference::Event::AcceptReturn { .. }
+                ))
+                .count(),
+            1
+        );
+        // main Enter/Return, helper Enter/Return+Empty, caller acceptance,
+        // explicit retirement. The exact otherwise resource-free bound is 7.
+        assert_eq!(report.events.len(), 7);
+        assert_eq!(bounded.entry_bound().trace_events, 7);
+        assert_eq!(bounded.entry_bound().positive_reserve_sites, 0);
+
+        let schedules: Vec<_> = (0..plan.frames().len())
+            .map(|id| prepared.frame_schedule(id).unwrap())
+            .collect();
+        let mut frames = plan.frames().to_vec();
+        let root = plan.entry();
+        let body = frames[root]
+            .blocks
+            .iter_mut()
+            .find(|b| {
+                b.instructions
+                    .iter()
+                    .any(|op| matches!(op, Instruction::Retire { .. }))
+            })
+            .unwrap();
+        let one = body
+            .instructions
+            .iter()
+            .find(|op| matches!(op, Instruction::Retire { .. }))
+            .unwrap()
+            .clone();
+        // Pure expansion of a deliberately changed clone (never a new
+        // prepared token) has a one-event operation repeated to the edge.
+        body.instructions
+            .extend(std::iter::repeat_n(one.clone(), MAX_TRACE_EVENTS - 7));
+        assert_eq!(
+            derive(&frames, &schedules, root).unwrap()[root]
+                .unwrap()
+                .trace_events,
+            MAX_TRACE_EVENTS
+        );
+        let body = frames[root]
+            .blocks
+            .iter_mut()
+            .find(|b| {
+                b.instructions
+                    .iter()
+                    .any(|op| matches!(op, Instruction::Retire { .. }))
+            })
+            .unwrap();
+        body.instructions.push(one);
+        assert_eq!(
+            derive(&frames, &schedules, root).unwrap_err(),
+            E::TraceBound {
+                function: root,
+                bound: MAX_TRACE_EVENTS + 1
             }
         );
     }
