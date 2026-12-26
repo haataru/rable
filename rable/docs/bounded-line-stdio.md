@@ -138,3 +138,52 @@ python3 rable/tests/integration/check-bounded-line-reference.py /path/to/rable
 This compares the imported parser result and full framing metadata with
 the separate Python oracle. It is finite reference validation, not a
 machine-code theorem or a statement about blocking host reads.
+
+## Compact scalar process-result protocol
+
+A Linux process exit carries only eight bits; the full mathematical
+continuation result above cannot be observed losslessly as its exit value.
+The pure verified
+[`compact_line_status`](../library/temperature_line_compact.rb) mapping
+therefore supplies a deliberate compact representation, with distinct
+codes for all currently recognized outcomes:
+
+| Meaning | Mathematical code | Compact code |
+|---|---:|---:|
+| Clear, below/above alarm and zero-based position | 0..6 | 0..6 (unchanged) |
+| Malformed number | 40001 | 64 |
+| Numeric value out of range | 40002 | 65 |
+| Invalid sample count | 40003 | 66 |
+| Overlong line | 40004 | 67 |
+| Empty EOF (no line) | 50001 | 80 |
+| Read error | 50002 | 81 |
+| Unsupported code | Any other u64 | 255 |
+
+The function is total on u64; its exact contracts establish both directions
+of the relation, including the unknown-code category. In particular 7/8
+(batch calibration errors not used by this line protocol), other integers
+and u64 maximum do not silently become clear or alarms.
+
+The separate [compact continuation](../library/temperature_line_compact_stdio.rb)
+uses the same imported ordinary parser, transport and assessment as the
+full mathematical continuation, then calls the verified compact helper.
+Its declared `result <= 255` postcondition is proved along with the tighter
+set of recognized codes, ruling out 255 for that continuation. The compact
+value is intended to fit an eventual process exit status, not to convey
+a text report or imply success to a generic shell. For example, 2 means
+an above alarm at position zero, not an application failure code.
+
+```sh
+rable verify-line-stdio library/temperature_line_compact_stdio.rb --json
+rable interpret-line-stdio library/temperature_line_compact_stdio.rb 3931203932:eof :eof :error
+bash tests/integration/check-temperature-line-compact.sh target/debug/rable
+```
+
+The check compares the native scalar mapping helper with an independent
+literal table (including unsupported values), then compares the compact
+source continuation on the supplied line-reference corpus with the
+independent measurement oracle and checks all exact framing fields.
+The latter is an interpretation, not a native line execution. This compact
+mapping is an interim scalar output contract. Human-facing ASCII remains
+a separate pure [formatter](../library/temperature_line_report.rb); no
+stdout or native line admission is provided by this source/library addition.
