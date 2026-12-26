@@ -22,6 +22,9 @@ use rable_semantics::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "typed_sample_fixture_native.rs"]
+mod native;
+
 const SAMPLE: &str = include_str!("../../rable-logic/tests/fixtures/native_sequence_sample.rb");
 
 fn lower(source: &str) -> ir::SequenceModule {
