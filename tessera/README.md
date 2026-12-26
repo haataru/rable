@@ -193,6 +193,9 @@ Libraries do not see one another. Only selected aliases are visible in
 the client and all of them must precede its definitions and theorems.
 Aliases must be unique among client declarations, and module names must
 be unique across the client and the supplied libraries.
+An alias expands to the selected transparent, closed value; it is not an
+opaque type-only interface or a new trusted assumption. Dependencies may
+be present in the expanded term, but their names are not exported.
 
 There is no search path, implicit import or network access. The ordinary
 `tessera check` command still checks a single document in isolation and
