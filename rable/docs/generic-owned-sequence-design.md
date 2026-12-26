@@ -310,3 +310,17 @@ implement them.
 
 Nothing in this note changes native execution, external operations,
 unsafe features or the current claims of the byte-only implementation.
+
+## Checked byte representation milestone
+
+The closed one-frame sequence proof now also has a mathematical packed
+byte graph for nonempty scalar and flat scalar-field record elements, with
+an ordinary `u8` result. Its exact source-bound plan preserves nominal
+types, checked little-endian extents, initialized prefixes and explicit
+owner transfers. Independent typed-source and byte-model observations are
+compared at operation and return sites; branch/goto choices are reflected
+in the resulting site sequence. A missing growth response is incomplete,
+and a byte-work `Limit` is non-admission, not a certified completed-event
+prefix or an ordinary program result. This finite correspondence check is
+not a native runtime refinement, executable admission or host allocation
+guarantee; the broader ownership and layout proposals above remain staged.
