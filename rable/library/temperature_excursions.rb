@@ -53,7 +53,27 @@ pub fn assess(readings:[i16;4], used:u64, low:i16, high:i16) -> Assessment
     ensures { is_variant(result,Assessment::InvalidCount) == (used > 4) }
     ensures { is_variant(result,Assessment::InvertedBand) == (used <= 4 && low > high) }
     ensures { !is_variant(result,Assessment::Alarm) ||
+              payload(result,Assessment::Alarm,0).first + 1 < used &&
               payload(result,Assessment::Alarm,0).first < 3 }
+    ensures { is_variant(result,Assessment::Clear) ==
+        (used <= 4 && low <= high &&
+         forall k:u64 in 0..3 {
+            k + 1 >= used ||
+            !((readings[k] < low && readings[k+1] < low) ||
+              (readings[k] > high && readings[k+1] > high))
+         }) }
+    ensures { forall k:u64 in 0..3 {
+        !is_variant(result,Assessment::Alarm) ||
+        k >= payload(result,Assessment::Alarm,0).first ||
+        !((readings[k] < low && readings[k+1] < low) ||
+          (readings[k] > high && readings[k+1] > high))
+    } }
+    ensures { forall k:u64 in 0..3 {
+        !is_variant(result,Assessment::Alarm) ||
+        k != payload(result,Assessment::Alarm,0).first ||
+        ((payload(result,Assessment::Alarm,0).above && readings[k] > high && readings[k+1] > high) ||
+         (!payload(result,Assessment::Alarm,0).above && readings[k] < low && readings[k+1] < low))
+    } }
 {
     if used > 4 { return Assessment::InvalidCount; }
     if low > high { return Assessment::InvertedBand; }
@@ -69,6 +89,26 @@ pub fn assess(readings:[i16;4], used:u64, low:i16, high:i16) -> Assessment
 #[total]
 pub fn status(readings:[i16;4], used:u64, low:i16, high:i16) -> u64
     ensures { result <= 8 }
+    ensures { (result == 7) == (used > 4) }
+    ensures { (result == 8) == (used <= 4 && low > high) }
+    ensures { (result == 0) ==
+        (used <= 4 && low <= high &&
+         forall k:u64 in 0..3 {
+            k + 1 >= used ||
+            !((readings[k] < low && readings[k+1] < low) ||
+              (readings[k] > high && readings[k+1] > high))
+         }) }
+    ensures { exists k:u64 in 0..3 {
+        result == 0 || result == 7 || result == 8 ||
+        (k + 1 < used &&
+         ((result == 2*k+1 && readings[k] < low && readings[k+1] < low) ||
+          (result == 2*k+2 && readings[k] > high && readings[k+1] > high)) &&
+         forall j:u64 in 0..3 {
+             j >= k ||
+             !((readings[j] < low && readings[j+1] < low) ||
+               (readings[j] > high && readings[j+1] > high))
+         })
+    } }
 {
     let res = assess(readings,used,low,high);
     match res {

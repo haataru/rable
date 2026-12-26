@@ -147,6 +147,8 @@ jobs:
         run: bash tests/integration/check-active-time.sh target/debug/rable
       - name: Verify and execute the ordinary measurement report
         run: bash tests/integration/check-measurement-report.sh target/debug/rable
+      - name: Verify native temperature excursion batch acceptance
+        run: bash tests/integration/check-temperature-batch.sh target/debug/rable
       - name: Verify proof-only record-valued deque contracts
         run: bash tests/integration/check-proof-record-deque.sh target/debug/rable
       - name: Validate pure exclusive window updates and exact writeback

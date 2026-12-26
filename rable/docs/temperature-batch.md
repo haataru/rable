@@ -32,7 +32,9 @@ The [adapter](../tools/temperature_batch.py) **specializes and rebuilds per
 input**. It is not a standalone Rable stdin application. The native regression
 cases cover isolated opposite excursions, a tie at the limit, simultaneous
 candidate pairs (earliest wins), padded inactive cells, both i16 endpoints
-and both typed input errors. The checked-in sample additionally compares MIR,
+and both typed input errors. The public assessment and status contracts also prove exact clearance, typed
+errors, and the earliest alarm encoding. CI runs the ten native fixtures.
+The checked-in sample additionally compares MIR,
 decoded x86 and native execution; not every adapter input is model-checked.
 
 ## What this application needs next
