@@ -693,6 +693,6 @@ fn compact_line_build_matches_all_independent_decoded_and_controlled_cases() {
     );
 }
 
-#[cfg(test)]
 #[path = "pure_line_report.rs"]
 mod report;
+pub use report::{LineReportArtifactReport, build_line_report_elf};

@@ -1,6 +1,6 @@
-//! Test-only candidate for the fixed measurement report. No public emitter.
-//! Build only compiler-owned objects and model the exact bytes before
-//! the controlled local regression can execute them.
+//! Bounded single-line report profile. Build only compiler-owned objects,
+//! validate exact bytes against source reference and decoder before controlled
+//! native validation, then publish atomically without overwriting.
 use super::*;
 use rable_logic::{LineReportStatusProof, REPORT_WRITE_FAILED};
 use rable_semantics::{
@@ -187,6 +187,7 @@ fn build_private(
     Ok((output, bytes))
 }
 
+#[cfg(test)]
 fn source() -> LineReportStatusProof {
     use rable_mir::RawModuleUnit;
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
@@ -226,18 +227,28 @@ struct Expected {
     used: u8,
     attempts: u8,
     consumed: u8,
-    fields: [u64; 4],
+    out_lo: u64,
+    out_hi: u64,
+    out_used: u8,
+    status: u8,
 }
 
 impl Expected {
-    fn status(&self) -> u8 {
-        self.fields[3].try_into().unwrap()
+    fn fields(&self) -> [u64; 4] {
+        [
+            self.out_lo,
+            self.out_hi,
+            u64::from(self.out_used),
+            u64::from(self.status),
+        ]
     }
-    fn target(&self) -> Vec<u8> {
-        let mut bytes = self.fields[0].to_le_bytes().to_vec();
-        bytes.extend(self.fields[1].to_le_bytes());
-        bytes.truncate(self.fields[2].try_into().unwrap());
-        bytes
+    fn target(&self) -> Result<Vec<u8>, String> {
+        let mut bytes = self.out_lo.to_le_bytes().to_vec();
+        bytes.extend(self.out_hi.to_le_bytes());
+        Ok(bytes
+            .get(..usize::from(self.out_used))
+            .ok_or("report extent outside capacity")?
+            .to_vec())
     }
     fn model_only(&self) -> bool {
         self.kind == profile::READ_ERROR && self.used != 0
@@ -271,7 +282,7 @@ fn expected(proof: &LineReportStatusProof, case: &Schedule) -> Result<Expected, 
         .map_err(|why| format!("source report reference: {why:?}"))?;
     let read = observation.input();
     let out = observation.output();
-    if read.unused != &replies[usize::from(read.attempts)..]
+    if replies.get(usize::from(read.attempts)..) != Some(read.unused)
         || out.used() > 16
         || out.status() == REPORT_WRITE_FAILED
     {
@@ -284,12 +295,10 @@ fn expected(proof: &LineReportStatusProof, case: &Schedule) -> Result<Expected, 
         used: read.used,
         attempts: read.attempts,
         consumed: read.consumed,
-        fields: [
-            out.lo(),
-            out.hi(),
-            u64::from(out.used()),
-            u64::from(out.status()),
-        ],
+        out_lo: out.lo(),
+        out_hi: out.hi(),
+        out_used: out.used(),
+        status: out.status(),
     })
 }
 
@@ -301,7 +310,7 @@ fn check_model(
     writes: &[ReportWriteReply],
 ) -> Result<ElfPureLineReportObservation, String> {
     let reads = modeled_reads(case);
-    let target = expected.target();
+    let target = expected.target()?;
     let abstract_replies: Vec<_> = writes
         .iter()
         .map(|r| match r {
@@ -319,17 +328,17 @@ fn check_model(
         _ => return Err("incomplete or malformed abstract report".into()),
     };
     let status = if completion == ReportWriteCompletion::Complete {
-        expected.status()
+        expected.status
     } else {
         REPORT_WRITE_FAILED
     };
     let model = model_linux_pure_line_report_elf(bytes, MODEL_FUEL, &reads, writes)
         .map_err(|why| format!("decoded report {case:?}: {why}"))?;
-    if model.stream.reads != reads[..usize::from(expected.attempts)]
-        || model.unused_reads != reads.len() - usize::from(expected.attempts)
+    if reads.get(..usize::from(expected.attempts)) != Some(model.stream.reads.as_slice())
+        || reads.len().checked_sub(usize::from(expected.attempts)) != Some(model.unused_reads)
         || model.helper_entry != helper_entry
         || model.completion != completion
-        || model.source_status != expected.status()
+        || model.source_status != expected.status
         || model.stream.elf.exit_arg != u64::from(status)
         || model.stream.elf.exit != status
         || model.accepted_bytes() != abstract_observation.delivered
@@ -357,7 +366,7 @@ fn check_model(
                 != if inspect {
                     1
                 } else {
-                    expected.fields[selector]
+                    expected.fields()[selector]
                 }
         {
             return Err(format!(
@@ -374,14 +383,12 @@ fn check_model(
         .zip(&abstract_observation.events)
         .enumerate()
     {
-        let accepted: &[u8] = if actual.reply == ReportWriteReply::Success {
-            &target[i..i + 1]
-        } else {
-            &target[i..i]
-        };
+        let accepted = target
+            .get(i..i + usize::from(actual.reply == ReportWriteReply::Success))
+            .ok_or("decoded report wrote outside active extent")?;
         if abstract_event.offset != i
             || abstract_event.requested.first() != Some(&actual.byte)
-            || actual.reply != writes[i]
+            || Some(&actual.reply) != writes.get(i)
             || abstract_event.accepted != accepted
         {
             return Err(format!(
@@ -394,6 +401,7 @@ fn check_model(
 
 // The independent Python oracle supplies literal numeric/framing values
 // and write observations, never a graph, object path or native target.
+#[cfg(test)]
 struct OracleCase {
     case: Schedule,
     expected: Expected,
@@ -407,6 +415,7 @@ struct OracleCase {
     exit: Option<u8>,
 }
 
+#[cfg(test)]
 fn oracle_rows() -> Vec<OracleCase> {
     let integration = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/integration");
     let script = r#"
@@ -486,14 +495,12 @@ for r in rows(cases):
                 used: used.parse().unwrap(),
                 attempts: attempts.parse().unwrap(),
                 consumed: consumed.parse().unwrap(),
-                fields: [
-                    out_lo.parse().unwrap(),
-                    out_hi.parse().unwrap(),
-                    out_used.parse().unwrap(),
-                    status.parse().unwrap(),
-                ],
+                out_lo: out_lo.parse().unwrap(),
+                out_hi: out_hi.parse().unwrap(),
+                out_used: out_used.parse().unwrap(),
+                status: status.parse().unwrap(),
             };
-            assert_eq!(expected.target(), decode_hex(target));
+            assert_eq!(expected.target().unwrap(), decode_hex(target));
             OracleCase {
                 case: schedule(hex, end).unwrap(),
                 expected,
@@ -522,8 +529,9 @@ for r in rows(cases):
     rows
 }
 
+#[cfg(test)]
 fn abstract_matches_oracle(row: &OracleCase) {
-    let target = row.expected.target();
+    let target = row.expected.target().unwrap();
     let responses: Vec<_> = row
         .writes
         .iter()
@@ -547,25 +555,223 @@ fn abstract_matches_oracle(row: &OracleCase) {
     assert_eq!(&row.writes[observed.events.len()..], row.unused_writes);
 }
 
-/// Finite observation marker for the exact generated bytes and oracle rows.
-/// This is private test evidence, never a public/native admission token.
-struct ModeledFixture<'a> {
-    bytes: &'a [u8],
-    rows: &'a [OracleCase],
+/// Counts of actual finite checks, not a universal machine-code theorem.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineReportArtifactReport {
+    pub modeled_complete_cases: usize,
+    pub modeled_write_failures: usize,
+    pub modeled_incomplete_writes: usize,
+    pub native_complete_cases: usize,
+    pub native_initial_write_errors: usize,
+    pub model_only_prefix_errors: usize,
+    pub modeled_helper_calls: usize,
 }
 
-/// This entire gate uses only the independent decoder and actual pure MIR
-/// reference. The candidate must not be executed on the host here.
-fn validate_model<'a>(
+#[derive(Clone)]
+struct ControlledCase {
+    case: Schedule,
+    expected: Expected,
+    accepted: Vec<u8>,
+    exit: u8,
+    first_error: bool,
+}
+
+impl ControlledCase {
+    /// Select only physically controllable observations from an already
+    /// compared actual decoded trace. There is no externally supplied result.
+    fn from_decoded(
+        case: &Schedule,
+        expected: &Expected,
+        decoded: &ElfPureLineReportObservation,
+    ) -> Result<Option<Self>, String> {
+        if expected.model_only() {
+            return Ok(None);
+        }
+        let accepted = decoded.accepted_bytes();
+        let first_error = match decoded.completion {
+            ReportWriteCompletion::Complete => {
+                if accepted != expected.target()? || decoded.stream.elf.exit != expected.status {
+                    return Err("unmatched decoded success cannot be controlled".into());
+                }
+                false
+            }
+            ReportWriteCompletion::WriteError
+                if decoded.writes.len() == 1
+                    && decoded.writes[0].reply == ReportWriteReply::Error
+                    && accepted.is_empty()
+                    && decoded.stream.elf.exit == REPORT_WRITE_FAILED =>
+            {
+                true
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self {
+            case: case.clone(),
+            expected: expected.clone(),
+            accepted,
+            exit: decoded.stream.elf.exit,
+            first_error,
+        }))
+    }
+}
+
+/// Private marker for the exact generated bytes after every scheduled
+/// pure source/reference/decoder gate has passed. Only its selected
+/// physically controllable observations may reach the local test runner.
+struct ModeledFixture<'a> {
+    bytes: &'a [u8],
+    cases: Vec<ControlledCase>,
+    report: LineReportArtifactReport,
+}
+
+fn check_incomplete_write(
+    bytes: &[u8],
+    case: &Schedule,
+    expected: &Expected,
+    offset: usize,
+) -> Result<(), String> {
+    let target = expected.target()?;
+    if offset >= target.len() {
+        return Err("invalid incomplete report schedule".into());
+    }
+    let abstract_replies = vec![WriteReply::Progress(1); offset];
+    let observation = abstract_write::observe(&target, &abstract_replies)
+        .map_err(|_| "source report exceeds abstract capacity")?;
+    if observation.completion != Completion::Incomplete
+        || observation.delivered != target[..offset]
+        || !observation.unused.is_empty()
+    {
+        return Err("abstract reference did not observe incomplete report".into());
+    }
+    let writes = vec![ReportWriteReply::Success; offset];
+    match model_linux_pure_line_report_elf(bytes, MODEL_FUEL, &modeled_reads(case), &writes) {
+        Err(why) if why.contains("report write schedule exhausted") => Ok(()),
+        Err(why) => Err(format!(
+            "unexpected incomplete report decoder result: {why}"
+        )),
+        Ok(_) => Err("incomplete write schedule produced a decoded exit".into()),
+    }
+}
+
+/// Build expectations only from the actual checked source on the fixed
+/// input corpus, then compare the independently decoded artifact. No
+/// Python, external fixture results, or particular status/text mapping
+/// participates in this production gate.
+fn validate_source_model<'a>(
     proof: &LineReportStatusProof,
     bytes: &'a [u8],
-    rows: &'a [OracleCase],
+) -> Result<ModeledFixture<'a>, String> {
+    let helper_entry = crate::pure_byte_io::helper_entry(bytes)?;
+    let fixed = schedules()?;
+    let mut report = LineReportArtifactReport::default();
+    let mut cases = Vec::new();
+    let mut representative = BTreeMap::<u8, (Schedule, Expected)>::new();
+    for (index, case) in fixed.iter().enumerate() {
+        let expected = expected(proof, case)?;
+        let mut writes = vec![ReportWriteReply::Success; usize::from(expected.out_used)];
+        // Extra completed responses must stay unused after the active
+        // report is complete, including extent zero.
+        writes.extend([ReportWriteReply::ZeroProgress, ReportWriteReply::Error]);
+        let decoded = check_model(bytes, helper_entry, case, &expected, &writes)
+            .map_err(|why| format!("source report case {}: {why}", index + 1))?;
+        if decoded.completion != ReportWriteCompletion::Complete {
+            return Err("source report success schedule did not complete".into());
+        }
+        report.modeled_complete_cases += 1;
+        report.modeled_helper_calls += decoded.calls.len();
+        report.model_only_prefix_errors += usize::from(expected.model_only());
+        if let Some(native) = ControlledCase::from_decoded(case, &expected, &decoded)? {
+            cases.push(native);
+        }
+        // Cover every observed extent, not application-specific statuses.
+        // Prefer a physically controllable representative when possible.
+        // This keeps extra models bounded by 3*(1+...+16)=408.
+        if representative
+            .get(&expected.out_used)
+            .is_none_or(|(_, old)| old.model_only() && !expected.model_only())
+        {
+            representative.insert(expected.out_used, (case.clone(), expected));
+        }
+    }
+    if report.modeled_complete_cases != MODEL_CASES
+        || report.model_only_prefix_errors != MODEL_ONLY_CASES
+        || cases.len() != NATIVE_CASES
+        || representative.is_empty()
+        || representative.len() > 17
+    {
+        return Err("bounded report corpus coverage incomplete".into());
+    }
+    for (extent, (case, expected)) in &representative {
+        for offset in 0..usize::from(*extent) {
+            for reply in [ReportWriteReply::ZeroProgress, ReportWriteReply::Error] {
+                let mut writes = vec![ReportWriteReply::Success; offset];
+                // No retry after unsuccessful completed write.
+                writes.extend([reply, ReportWriteReply::Success, ReportWriteReply::Error]);
+                let decoded = check_model(bytes, helper_entry, case, expected, &writes)?;
+                let want = if reply == ReportWriteReply::Error {
+                    ReportWriteCompletion::WriteError
+                } else {
+                    ReportWriteCompletion::ZeroProgress
+                };
+                if decoded.completion != want {
+                    return Err("source report failed-write schedule did not match".into());
+                }
+                report.modeled_write_failures += 1;
+                report.modeled_helper_calls += decoded.calls.len();
+                if let Some(native) = ControlledCase::from_decoded(case, expected, &decoded)? {
+                    cases.push(native);
+                }
+            }
+            check_incomplete_write(bytes, case, expected, offset)?;
+            report.modeled_incomplete_writes += 1;
+        }
+    }
+    let sum: usize = representative.keys().map(|n| usize::from(*n)).sum();
+    let want_initial = representative
+        .iter()
+        .filter(|(extent, (_, expected))| **extent != 0 && !expected.model_only())
+        .count();
+    if sum > 136
+        || report.modeled_incomplete_writes != sum
+        || report.modeled_write_failures != 2 * sum
+        || report.modeled_helper_calls != 8 * (MODEL_CASES + 2 * sum)
+        || cases.len() != NATIVE_CASES + want_initial
+        || cases.iter().filter(|c| c.first_error).count() != want_initial
+    {
+        return Err("bounded report write corpus coverage incomplete".into());
+    }
+    for read in [&[][..], &[Stdin::Byte(b'X')][..]] {
+        match model_linux_pure_line_report_elf(
+            bytes,
+            MODEL_FUEL,
+            read,
+            &[ReportWriteReply::Success; 16],
+        ) {
+            Err(why) if why.contains("stream read schedule exhausted") => (),
+            Err(why) => return Err(format!("unexpected incomplete read decoder result: {why}")),
+            Ok(_) => return Err("incomplete read schedule produced a decoded report".into()),
+        }
+    }
+    Ok(ModeledFixture {
+        bytes,
+        cases,
+        report,
+    })
+}
+/// This entire gate uses only the independent decoder and actual pure MIR
+/// reference. The candidate must not be executed on the host here.
+#[cfg(test)]
+fn validate_oracle_model<'a>(
+    proof: &LineReportStatusProof,
+    bytes: &'a [u8],
+    rows: &[OracleCase],
 ) -> Result<ModeledFixture<'a>, String> {
     let helper_entry = crate::pure_byte_io::helper_entry(bytes)?;
     let fixed = schedules()?;
     assert_eq!(fixed.len(), MODEL_CASES);
     assert!(fixed.iter().zip(rows).all(|(a, b)| a == &b.case));
     let mut verified: Vec<(&Schedule, Expected)> = Vec::new();
+    let mut cases = Vec::new();
     let mut count_complete = 0;
     let mut count_failed = 0;
     let mut count_incomplete = 0;
@@ -576,7 +782,7 @@ fn validate_model<'a>(
             let value = expected(proof, &row.case)?;
             verified.push((&row.case, value.clone()));
             model_only += usize::from(value.model_only());
-            statuses.insert(value.status());
+            statuses.insert(value.status);
             value
         } else {
             verified
@@ -623,6 +829,9 @@ fn validate_model<'a>(
         );
         assert_eq!(decoded.unused_writes, row.unused_writes.len());
         assert_eq!(decoded.unused_reads, row.unused_reads);
+        if let Some(native) = ControlledCase::from_decoded(&row.case, &expected, &decoded)? {
+            cases.push(native);
+        }
         if row.completion == Completion::Complete {
             count_complete += 1;
         } else {
@@ -651,30 +860,39 @@ fn validate_model<'a>(
     eprintln!(
         "PASS {count_complete} report source/decoded success cases, {count_failed} completed write failures, {count_incomplete} incomplete write schedules, {model_only} model-only read errors; no host execution"
     );
-    Ok(ModeledFixture { bytes, rows })
+    assert_eq!(cases.len(), NATIVE_CASES + 13);
+    assert_eq!(cases.iter().filter(|c| c.first_error).count(), 13);
+    Ok(ModeledFixture {
+        bytes,
+        cases,
+        report: LineReportArtifactReport {
+            modeled_complete_cases: count_complete,
+            modeled_write_failures: count_failed,
+            modeled_incomplete_writes: count_incomplete,
+            modeled_helper_calls: 8 * (count_complete + count_failed),
+            model_only_prefix_errors: model_only,
+            ..Default::default()
+        },
+    })
 }
 
 // Only physically controllable complete reads/writes and a first failed
 // write on a read-only private stdout fixture are executable regressions.
 // A closed/read-error input after a prefix, a partial output failure, and a
 // zero-progress response remain exclusively abstract/model observations.
-fn controlled_case(candidate: &Path, directory: &Path, row: &OracleCase) -> Result<(), String> {
+fn controlled_case(candidate: &Path, directory: &Path, row: &ControlledCase) -> Result<(), String> {
     if row.expected.model_only() {
         return Err("uncontrollable partial read error is model-only".into());
     }
-    let fail = match row.completion {
-        Completion::Complete => false,
-        Completion::WriteError
-            if row.attempted.len() == 1
-                && row.accepted.is_empty()
-                && row.attempted_replies == [ReportWriteReply::Error]
-                && row.exit == Some(REPORT_WRITE_FAILED) =>
-        {
-            true
+    let fail = row.first_error;
+    let exit = row.exit;
+    if fail {
+        if !row.accepted.is_empty() || exit != REPORT_WRITE_FAILED || row.expected.out_used == 0 {
+            return Err("invalid controlled first write error".into());
         }
-        _ => return Err("uncontrollable report write schedule is model-only".into()),
-    };
-    let exit = row.exit.ok_or("incomplete report cannot be executed")?;
+    } else if row.accepted != row.expected.target()? || exit != row.expected.status {
+        return Err("invalid controlled completed report".into());
+    }
     let path = directory.join("stdin");
     let out = directory.join("stdout");
     let err = directory.join("stderr");
@@ -743,26 +961,15 @@ fn controlled_case(candidate: &Path, directory: &Path, row: &OracleCase) -> Resu
     }
 }
 
-fn validate_controlled(directory: &Path, fixture: &ModeledFixture<'_>) -> Result<(), String> {
-    // The test itself creates this fixed candidate in its private directory.
-    // No executable, symbol, runtime object or destination is supplied by
-    // an outside caller. Byte equality is rechecked immediately before and
-    // after each physically controlled observation.
+fn validate_controlled(
+    directory: &Path,
+    fixture: &ModeledFixture<'_>,
+) -> Result<LineReportArtifactReport, String> {
     let candidate =
         fs::canonicalize(directory.join("report-candidate")).map_err(|e| e.to_string())?;
-    let mut complete = 0;
-    let mut initial_failed = 0;
-    let mut failed_classes = BTreeSet::new();
-    for row in fixture.rows {
-        if row.expected.model_only() {
-            continue;
-        }
-        let first_error = row.completion == Completion::WriteError
-            && row.attempted.len() == 1
-            && row.accepted.is_empty();
-        if row.completion != Completion::Complete && !first_error {
-            continue;
-        }
+    let expected_failures = fixture.cases.iter().filter(|c| c.first_error).count();
+    let mut report = fixture.report.clone();
+    for row in &fixture.cases {
         if read_candidate(&candidate)? != fixture.bytes {
             return Err("report candidate changed before controlled regression".into());
         }
@@ -770,24 +977,63 @@ fn validate_controlled(directory: &Path, fixture: &ModeledFixture<'_>) -> Result
         if read_candidate(&candidate)? != fixture.bytes {
             return Err("report candidate changed during controlled regression".into());
         }
-        if first_error {
-            initial_failed += 1;
-            failed_classes.insert(row.expected.status());
+        if row.first_error {
+            report.native_initial_write_errors += 1;
         } else {
-            complete += 1;
+            report.native_complete_cases += 1;
         }
     }
-    if complete != NATIVE_CASES
-        || initial_failed != 13
-        || failed_classes != BTreeSet::from([0, 1, 2, 3, 4, 5, 6, 64, 65, 66, 67, 80, 81])
+    if report.native_complete_cases != NATIVE_CASES
+        || report.native_initial_write_errors != expected_failures
         || read_candidate(&candidate)? != fixture.bytes
     {
         return Err("controlled report coverage incomplete or candidate changed".into());
     }
-    eprintln!(
-        "PASS {complete} controlled Linux report success cases, {initial_failed} controlled initial write errors; exact bytes retained; no public artifact"
-    );
-    Ok(())
+    Ok(report)
+}
+
+fn build_validated(
+    proof: &LineReportStatusProof,
+    output: &Path,
+) -> Result<LineReportArtifactReport, String> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = output.file_name().ok_or("report output must name a file")?;
+    let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let output = parent.join(name);
+    match fs::symlink_metadata(&output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let fixture = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
+    let (path, bytes) = build_private(proof, fixture.path())?;
+    let modeled = validate_source_model(proof, &bytes)?;
+    if read_candidate(&path)? != bytes {
+        return Err("report candidate changed before controlled regression".into());
+    }
+    let report = validate_controlled(fixture.path(), &modeled)?;
+    if read_candidate(&path)? != bytes {
+        return Err("report candidate changed before publication".into());
+    }
+    // Atomic no-clobber publication of only the exact passing bytes.
+    // No earlier validation error leaves a public output.
+    fs::hard_link(&path, &output)
+        .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
+    Ok(report)
+}
+
+/// Build the bounded single-line report using one fixed standard-input and
+/// standard-output profile. Every artifact is checked against finite
+/// independent decoded and controlled native observations before atomic,
+/// no-clobber publication. No caller-supplied symbols, schedules or objects.
+pub fn build_line_report_elf(
+    proof: &LineReportStatusProof,
+    output: &Path,
+) -> Result<LineReportArtifactReport, String> {
+    build_validated(proof, output)
 }
 
 #[test]
@@ -796,10 +1042,119 @@ fn private_report_model_matches_actual_source_and_bounded_write_reference() {
     let temporary = tempfile::tempdir().unwrap();
     let (path, bytes) = build_private(&proof, temporary.path()).unwrap();
     let rows = oracle_rows();
-    let modeled = validate_model(&proof, &bytes, &rows).unwrap();
+    let modeled = validate_oracle_model(&proof, &bytes, &rows).unwrap();
     assert_eq!(read_candidate(&path).unwrap(), bytes);
     // The entire exact candidate decoder/model gate must have succeeded
     // before any real process can observe these controlled fixtures.
-    validate_controlled(temporary.path(), &modeled).unwrap();
+    let actual = validate_controlled(temporary.path(), &modeled).unwrap();
+    assert_eq!(actual.native_complete_cases, NATIVE_CASES);
+    assert_eq!(actual.native_initial_write_errors, 13);
     assert_eq!(read_candidate(&path).unwrap(), bytes);
+}
+
+#[test]
+fn public_report_uses_generic_active_extents_and_never_clobbers() {
+    // One ordinary generic report profile, not an analyzer-specific
+    // eligibility check. Its three real output extents exercise empty
+    // output with nonzero backing, inactive padding, embedded zero bytes,
+    // a full sixteen-byte write, status zero and highest nonreserved 254.
+    let text = r#"
+        struct Output {lo:u64, hi:u64, used:u64, status:u8}
+        #[verified] fn main()->Output effects[Io] ensures{true} {
+            let mut a:u64=0; let mut b:u64=0; let mut c:u64=0;
+            let k:u8=io_read_line16(&mut a,&mut b,&mut c);
+            if k==2 {return new Output {lo:18446744073709551615,hi:18446744073709551615,used:0,status:0};}
+            if k==3 {return new Output {lo:0x004200004100005a,hi:0x010000ff00430000,used:16,status:254};}
+            return new Output {lo:0xa5a5a5a5a5a5a55a,hi:18446744073709551615,used:1,status:42};
+        }
+    "#;
+    let input = rable_mir::pure_line_output::lower_project(vec![rable_mir::RawModuleUnit {
+        path: vec![],
+        offset: 0,
+        file: rable_syntax::parse_project_module(text).unwrap(),
+    }])
+    .unwrap();
+    let proof = rable_logic::prove_line_report_status(
+        rable_logic::verify_pure_line_output(&input).unwrap(),
+    )
+    .unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let output = temporary.path().join("report");
+    let report = build_line_report_elf(&proof, &output).unwrap();
+    assert_eq!(
+        report,
+        LineReportArtifactReport {
+            modeled_complete_cases: 1863,
+            modeled_write_failures: 34,
+            modeled_incomplete_writes: 17,
+            modeled_helper_calls: 8 * (1863 + 34),
+            native_complete_cases: 1838,
+            native_initial_write_errors: 2,
+            model_only_prefix_errors: 25,
+        }
+    );
+    let bytes = read_candidate(&output).unwrap();
+    assert!(build_line_report_elf(&proof, &output).is_err());
+    assert_eq!(read_candidate(&output).unwrap(), bytes);
+    let dangling = temporary.path().join("dangling");
+    std::os::unix::fs::symlink(temporary.path().join("absent"), &dangling).unwrap();
+    assert!(build_line_report_elf(&proof, &dangling).is_err());
+    assert!(
+        fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(!temporary.path().join("absent").exists());
+
+    // Verify literal expected bytes independent of the source reference on
+    // the same published, already modeled artifact, with private fixtures.
+    for (case, expected_bytes, status) in [
+        (
+            Schedule {
+                data: vec![],
+                end: ReadOutcome::Eof,
+            },
+            vec![],
+            0,
+        ),
+        (
+            Schedule {
+                data: vec![b'X'; 17],
+                end: ReadOutcome::Eof,
+            },
+            vec![
+                0x5a, 0, 0, 0x41, 0, 0, 0x42, 0, 0, 0, 0x43, 0, 0xff, 0, 0, 1,
+            ],
+            254,
+        ),
+        (
+            Schedule {
+                data: vec![b'\n'],
+                end: ReadOutcome::Eof,
+            },
+            vec![b'Z'],
+            42,
+        ),
+    ] {
+        let expected = expected(&proof, &case).unwrap();
+        assert_eq!(expected.target().unwrap(), expected_bytes);
+        assert_eq!(expected.status, status);
+        // This artifact already passed the complete source/decoder gate in
+        // build_line_report_elf, and is only observed on our private data.
+        assert_eq!(read_candidate(&output).unwrap(), bytes);
+        controlled_case(
+            &output,
+            temporary.path(),
+            &ControlledCase {
+                case,
+                expected,
+                accepted: expected_bytes,
+                exit: status,
+                first_error: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(read_candidate(&output).unwrap(), bytes);
+    }
 }

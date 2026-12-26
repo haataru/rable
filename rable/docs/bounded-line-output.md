@@ -1,9 +1,11 @@
-# Bounded line output: proof-only returned value
+# Bounded line output and checked report build
 
 The existing bounded input profile can also describe a pure packed output
 value. This separate projection does **not** implement stdout, add a
-native ABI, or admit any new executable route. The existing compact
-`build-line-stdio` profile is unchanged.
+native ABI, or itself admit an executable. A separate [bounded report
+build](#bounded-report-executable) connects the output through the fixed
+stdin/stdout runtime; the existing compact `build-line-stdio` profile
+is unchanged.
 
 A root program specifies an output record with these fields in order;
 its nominal name is chosen by source code:
@@ -143,8 +145,8 @@ test also checks the invalid domain and noncanonical-word partitions.
 All 13 output classes are compared with ordinary ABI interpretation.
 These are finite native checks, not a universal machine-code theorem.
 
-There is no new compiler command or public line-output executable
-route. The existing pure reference commands remain unchanged.
+This scalar preparation does not itself add a command or publish an
+executable. The existing pure reference commands remain unchanged.
 This pure object test does not perform input or output for a Rable
 program; connecting any actual line output still requires separate
 completed-output semantics and native correspondence.
@@ -206,3 +208,69 @@ This finite regression is not a proof of machine behavior for every
 possible line or host response. It neither publishes an executable nor
 adds a Rable command, runtime syscall, external pointer or descriptor
 capability. Existing public profiles retain their previous scope.
+
+## Bounded report executable
+
+`build-line-report` is the distinct Linux x86-64 executable profile for
+an ordinary checked line-output continuation. It loads the actual source
+project and requires all its ordinary proofs, the typed extent bound and
+the exact scalar field/ABI proofs. Its additional status proof reserves
+255 **only for this executable profile**. Proof-only output commands
+continue to accept every u8 status, including 255.
+
+The executable consumes one LF-framed line from stdin, stores at most 16
+bytes and attempts at most 17 completed reads. It writes the proved
+prefix of `lo` and `hi` (little-endian), of length `used`, to stdout in
+order. The format is chosen by source code: binary bytes, an empty output
+or a text report are legal. Successful completed output returns the
+source status, while an unsuccessful completed write returns 255. No
+output syscall is attempted if the proved extent is zero. Arbitrary
+file descriptors, further reads, loops over records, general OS I/O and
+host read/write progress guarantees are not part of this profile.
+
+The compiler emits a private compiler-owned candidate, validates exact
+bytes using independent decoded execution against the actual checked
+pure source and bounded write reference, then performs controlled native
+observations. The fixed completed-read corpus has 1863 model cases
+(1838 controllable native cases, 25 prefix read errors model-only).
+Write failures and incomplete schedules are selected over observed
+output extents; failures after a prefix, zero progress and incomplete
+schedules are model-only, not claimed as controlled host observations.
+Only after all gates succeed is the candidate published atomically,
+without overwriting any existing destination. No C/Python application
+adapter, compiler or solver is needed by the resulting process. This
+is finite translation validation and source-contract checking, not a
+universal machine-code refinement theorem or security audit.
+
+A minimal non-temperature program is [raw_echo.rb](../examples/line-report/raw_echo.rb).
+It returns the actual packed bounded input, output extent and framing
+status without adding anything to the bytes:
+
+```sh
+rable build-line-report examples/line-report/raw_echo.rb -o /tmp/raw-echo
+printf 'hello\n' | /tmp/raw-echo
+# stdout is exactly hello (no LF); successful exit 0.
+```
+
+The same command builds the existing [temperature report](../library/temperature_line_output_example.rb)
+from its imported measurement logic and presentation modules:
+
+```sh
+rable build-line-report library/temperature_line_output_example.rb -o /tmp/temperature-report
+printf '91 92\n' | /tmp/temperature-report
+# stdout: above 0 (with LF); source status 2.
+printf '20 80\n' | /tmp/temperature-report
+# stdout: clear (with LF); source status 0.
+```
+
+The build is done once for each program, not once per input. The public
+acceptance harness uses the actual command, then runs the same ELF on
+independent literal inputs with an empty PATH, compares exact stdout,
+exit and consumed stdin offsets, exercises initial read/write errors
+and checks existing and broken-link destinations remain unchanged:
+
+```sh
+python3 -B tests/integration/check-line-report-entry.py target/debug/rable
+```
+
+The harness is test infrastructure, not a compiler or program dependency.
