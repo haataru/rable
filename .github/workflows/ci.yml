@@ -449,6 +449,7 @@ jobs:
           bash formal/lean/check-temperature-rounding.sh
           bash formal/lean/check-bounded-line-accumulator.sh
           bash formal/lean/check-bounded-line-byte-packing.sh
+          bash formal/lean/check-bounded-report-write.sh
           bash formal/lean/check-pure-byte-observation.sh
           bash formal/lean/check-structured-loop-control.sh
           bash formal/lean/check-owned-record-tables.sh
