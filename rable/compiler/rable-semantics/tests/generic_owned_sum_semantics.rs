@@ -380,6 +380,66 @@ use crate::types::Slot as EntryAlias;
 }
 
 #[test]
+fn direct_nested_specializations_execute_active_values_without_layout_coercion() {
+    // The old layout rejection of Option<Option<u8>> is obsolete. Keep its
+    // exact source as an admitted program and exercise all nested tag states.
+    let old = source("enum Option<T>{None,Some(T)} fn f(x:Option<Option<u8>>)->i64{return 0;}");
+    let t = param(&old, "f", 0);
+    check(&old, "f", &[tagged(t, "None", vec![])], Value::I64(0));
+    let p = source(
+        r#"
+        enum Option<T>{None,Some(T)}
+        #[total] fn wrap(v:u8)->Option<Option<u8>> {
+            return Option::<Option<u8>>::Some(Option::<u8>::Some(v));
+        }
+        #[total] fn inspect(x:Option<Option<u8>>)->u16 {
+            match x {
+                Option::<Option<u8>>::None=>{return 0;},
+                Option::<Option<u8>>::Some(inner)=>{
+                    match inner {
+                        Option::<u8>::None=>{return 1;},
+                        Option::<u8>::Some(v)=>{return 256+cast::<u16>(v);},
+                    }
+                },
+            }
+        }
+    "#,
+    );
+    let p = canonical(&p);
+    let outer = param(&p, "inspect", 0);
+    assert_eq!(outer, ret(&p, "wrap"));
+    let inner = variant_ty(outer, "Some", 0);
+    assert_ne!(outer, inner);
+    assert_eq!(outer.sum_layout().unwrap().words, 3);
+    check(
+        &p,
+        "inspect",
+        &[tagged(outer, "None", vec![])],
+        Value::U16(0),
+    );
+    check(
+        &p,
+        "inspect",
+        &[tagged(outer, "Some", vec![tagged(inner, "None", vec![])])],
+        Value::U16(1),
+    );
+    for value in 0..=u8::MAX {
+        let expected = tagged(
+            outer,
+            "Some",
+            vec![tagged(inner, "Some", vec![Value::U8(value)])],
+        );
+        check(&p, "wrap", &[Value::U8(value)], expected.clone());
+        check(
+            &p,
+            "inspect",
+            &[expected],
+            Value::U16(256 + u16::from(value)),
+        );
+    }
+}
+
+#[test]
 fn explicit_specialization_no_aggregate_equality_or_layout_coercion() {
     for s in [
         "struct S{x:i64} struct T{x:i64} enum Option<U>{None,Some(U)} fn f(x:Option<S>)->Option<T>{return x;}",
@@ -388,7 +448,9 @@ fn explicit_specialization_no_aggregate_equality_or_layout_coercion() {
         "struct S{x:i64} enum Option<U>{None,Some(U)} fn f(x:S)->Option<S>{return Option::Some(x);}",
         "struct S{x:i64} enum Option<U>{None,Some(U)} fn f(x:Option<&S>)->i64{return 0;}",
         "enum Option<T>{None,Some(T)} fn f(x:Option<[[u8;2];2]>)->i64{return 0;}",
-        "enum Option<T>{None,Some(T)} fn f(x:Option<Option<u8>>)->i64{return 0;}",
+        "enum Option<T>{None,Some(T)} fn f(x:Option<[Option<u8>;0]>)->i64{return 0;}",
+        "enum Option<T>{None,Some(T)} #[total] fn f(x:Option<Option<u8>>)->Option<Option<i8>>{return x;}",
+        "enum Option<T>{None,Some(T)} fn f(x:Option<Option<u8>>)->bool{return x==x;}",
     ] {
         let ast = parse(s).unwrap_or_else(|e| panic!("negative fixture syntax: {e:?}"));
         assert!(
