@@ -13,7 +13,7 @@ fn build_help_describes_the_output_without_opening_any_input() {
     // A real file with this name makes the test sensitive to accidentally
     // dispatching the compiler rather than returning help.
     std::fs::write(dir.path().join("--help"), "@").unwrap();
-    let expected = "Usage: rable build FILE.rb [-o OUTPUT]\n\nWrite a verified Linux x86-64 ELF (default: FILE without .rb). Never overwrites an existing output.\n";
+    let expected = "Usage: rable build FILE.rb [--profile resource] [-o OUTPUT]\n\nWrite a verified Linux x86-64 ELF (default: FILE without .rb). Explicit --profile resource requires -o OUTPUT and admits only bounded standalone byte-owner graphs after proof and finite model/native validation. Never overwrites an existing output.\n";
     for args in [["build", "--help"], ["build", "-h"], ["help", "build"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_rable"))
             .current_dir(dir.path())

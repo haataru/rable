@@ -146,8 +146,9 @@ pub(crate) fn load_pure_line_io(
         .map_err(|e| FrontEndFailure::diagnostics("pure-line-stdio", &loader.sources.files, e))
 }
 
-/// Proof-only modular heap-owner source. The existing verify/build paths do
-/// not fall back to this profile, and no executable token is produced here.
+/// Standalone compositional byte-owner source. The ordinary verify/build
+/// paths do not fall back to this profile; loading alone produces no proof
+/// or executable admission. Only explicit resource verification/build use it.
 pub(crate) fn load_resource(
     path: &Path,
 ) -> Result<rable_mir::resource_program::ResourceProgram, FrontEndFailure> {

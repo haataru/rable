@@ -102,6 +102,7 @@ enum Action {
         output: PathBuf,
     },
     Build(PathBuf),
+    BuildResource(PathBuf),
     BuildObject {
         entry: String,
         output: PathBuf,
@@ -140,11 +141,21 @@ fn command_help(name: &std::ffi::OsStr) -> Result<CommandLine, String> {
         })
 }
 
-fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, String> {
-    let mut args = args.peekable();
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, String> {
     let Some(cmd) = args.next() else {
         return Err(HELP.into());
     };
+    // A profile is a build-only admission selection, never an input or
+    // output argument (even on a command whose positional path is flexible).
+    let supplied: Vec<_> = args.collect();
+    if cmd != "build"
+        && supplied
+            .iter()
+            .any(|arg| arg == "--profile" || arg.to_string_lossy().starts_with("--profile="))
+    {
+        return Err("--profile is supported only by build".into());
+    }
+    let mut args = supplied.into_iter().peekable();
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         return match (args.next(), args.next()) {
             (None, None) => Ok(CommandLine::Help(HELP)),
@@ -438,18 +449,51 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
             return Err("build-byte-stdio requires an explicit output file path".into());
         }
         Action::BuildPureByteIo(output)
-    } else if cmd == "build" || cmd == "build-linear" {
+    } else if cmd == "build" {
+        if input.as_os_str().is_empty() || input.to_string_lossy().starts_with('-') {
+            return Err("build requires an explicit source file path".into());
+        }
+        let mut resource = false;
+        let mut output = None;
+        while let Some(arg) = args.next() {
+            if arg == "--profile" && !resource {
+                let profile = args.next().ok_or("missing name after --profile")?;
+                if profile != "resource" {
+                    return Err(
+                        "unknown build profile; supported explicit profile: resource".into(),
+                    );
+                }
+                resource = true;
+            } else if arg == "-o" && output.is_none() {
+                let path = PathBuf::from(args.next().ok_or("missing output after -o")?);
+                if path.as_os_str().is_empty() || path.to_string_lossy().starts_with('-') {
+                    return Err("build requires an explicit output file path after -o".into());
+                }
+                output = Some(path);
+            } else {
+                return Err("unknown, duplicate or conflicting build arguments".into());
+            }
+        }
+        if resource {
+            Action::BuildResource(output.ok_or("build --profile resource requires -o OUTPUT")?)
+        } else {
+            let out = match output {
+                Some(out) => out,
+                None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
+                None => {
+                    return Err("specify -o OUTPUT for an input without the .rb extension".into());
+                }
+            };
+            Action::Build(out)
+        }
+    } else if cmd == "build-linear" {
         let out = match args.next() {
             None if input.extension().is_some_and(|s| s == "rb") => input.with_extension(""),
             None => return Err("specify -o OUTPUT for an input without the .rb extension".into()),
             Some(s) if s == "-o" => PathBuf::from(args.next().ok_or("missing output after -o")?),
             _ => return Err(HELP.into()),
         };
-        if cmd == "build-linear" {
-            Action::BuildLinear(out)
-        } else {
-            Action::Build(out)
-        }
+        Action::BuildLinear(out)
     } else {
         return Err(HELP.into());
     };
@@ -751,6 +795,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
     match i.action {
         Action::Verify { json, vcs } => verify(path, json, vcs.as_deref()),
         Action::VerifyResource { json } => resource_cli::verify(path, json),
+        Action::BuildResource(output) => resource_cli::build(path, &output),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
