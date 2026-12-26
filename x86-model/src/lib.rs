@@ -17,9 +17,14 @@ pub use bulk_stdio::{
 };
 mod byte_stdio;
 mod closed_stream_fixture;
+mod repeated_stream_fixture;
 pub use closed_stream_fixture::{
     ClosedStreamFixtureFrame, ClosedStreamFixtureObservation, StreamFixtureStepObservation,
     model_closed_stream_fixture_elf,
+};
+pub use repeated_stream_fixture::{
+    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, RepeatedStreamLineObservation,
+    RepeatedStreamStop, StreamFixtureScalar, model_repeated_stream_fixture_elf,
 };
 mod line_report_stdio;
 mod line_stdio;
@@ -214,6 +219,7 @@ struct Cpu<'a> {
     stack: BTreeMap<u64, u8>,
     // Only the fixed aggregate fixture observer arms this bounded write bitmap.
     fixture_result: Option<closed_stream_fixture::ResultSlot>,
+    repeated_state_slot: Option<closed_stream_fixture::ResultSlot>,
     memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
@@ -385,6 +391,9 @@ impl Cpu<'_> {
             self.stack.insert(a + j as u64, *b);
         }
         if let Some(slot) = &mut self.fixture_result {
+            slot.note_write(a, w);
+        }
+        if let Some(slot) = &mut self.repeated_state_slot {
             slot.note_write(a, w);
         }
         Ok(())
@@ -1449,6 +1458,7 @@ enum CallWatch<'w> {
     Line(&'w mut line_stdio::LineCallWatch),
     Report(&'w mut line_report_stdio::ReportCallWatch),
     ClosedStreamFixture(&'w mut closed_stream_fixture::FixtureWatch),
+    RepeatedStreamFixture(&'w mut repeated_stream_fixture::RepeatedWatch),
 }
 
 impl CallWatch<'_> {
@@ -1458,6 +1468,7 @@ impl CallWatch<'_> {
             Self::Line(watch) => watch.entry,
             Self::Report(watch) => watch.entry,
             Self::ClosedStreamFixture(watch) => watch.init_entry,
+            Self::RepeatedStreamFixture(watch) => watch.init_entry,
         }
     }
 
@@ -1465,6 +1476,7 @@ impl CallWatch<'_> {
         match self {
             Self::Report(watch) => watch.before(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
+            Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1475,6 +1487,7 @@ impl CallWatch<'_> {
             Self::Line(watch) => watch.entered(cpu, instruction),
             Self::Report(watch) => watch.entered(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.entered(cpu, instruction),
+            Self::RepeatedStreamFixture(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1496,6 +1509,19 @@ fn model_observed<'a>(
         if image.entry == watch.entry() {
             return err("observed scalar helper cannot be the process entry");
         }
+        if let CallWatch::RepeatedStreamFixture(fixture) = watch {
+            for entry in [
+                fixture.main_entry,
+                fixture.step_entry,
+                fixture.read_entry,
+                fixture.write_entry,
+            ] {
+                image.instr(entry)?;
+                if image.entry == entry {
+                    return err("repeated fixture function cannot be process entry");
+                }
+            }
+        }
         if let CallWatch::ClosedStreamFixture(fixture) = watch {
             image.instr(fixture.step_entry)?;
             image.instr(fixture.main_entry)?;
@@ -1508,6 +1534,7 @@ fn model_observed<'a>(
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
         fixture_result: None,
+        repeated_state_slot: None,
         memory,
         stdio,
         stream,

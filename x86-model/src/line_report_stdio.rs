@@ -326,6 +326,7 @@ mod tests {
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
             fixture_result: None,
+            repeated_state_slot: None,
             memory: Some(byte_memory::Memory::new(0).unwrap()),
             stdio: None,
             stream: Some(byte_stdio::StreamEnvironment::new_report(reads, replies).unwrap()),

@@ -81,7 +81,7 @@ struct MainFrame {
     returned: bool,
 }
 
-fn regs(i: &Instruction, mnemonic: M, dst: R, src: R) -> bool {
+pub(super) fn regs(i: &Instruction, mnemonic: M, dst: R, src: R) -> bool {
     i.mnemonic() == mnemonic
         && i.op_count() == 2
         && i.op0_kind() == K::Register
@@ -90,14 +90,14 @@ fn regs(i: &Instruction, mnemonic: M, dst: R, src: R) -> bool {
         && i.op1_register() == src
 }
 
-fn reg_one(i: &Instruction, mnemonic: M, reg: R) -> bool {
+pub(super) fn reg_one(i: &Instruction, mnemonic: M, reg: R) -> bool {
     i.mnemonic() == mnemonic
         && i.op_count() == 1
         && i.op0_kind() == K::Register
         && i.op0_register() == reg
 }
 
-fn stack_adjust(i: &Instruction, mnemonic: M, allocation: u64) -> bool {
+pub(super) fn stack_adjust(i: &Instruction, mnemonic: M, allocation: u64) -> bool {
     i.mnemonic() == mnemonic
         && i.op_count() == 2
         && i.op0_kind() == K::Register
@@ -109,7 +109,7 @@ fn stack_adjust(i: &Instruction, mnemonic: M, allocation: u64) -> bool {
         }
 }
 
-fn save_register(i: &Instruction, register: R, offset: u64) -> bool {
+pub(super) fn save_register(i: &Instruction, register: R, offset: u64) -> bool {
     i.mnemonic() == M::Mov
         && i.op_count() == 2
         && i.op0_kind() == K::Memory
@@ -192,6 +192,46 @@ impl ResultSlot {
         })
     }
 
+    // Only the separate repeated fixture uses a variable 1..13 word
+    // compiler-bound result/committed-state slot, never a public pointer.
+    pub(super) fn new_repeated(addr: u64, words: usize, caller_floor: u64) -> Result<Self, String> {
+        if !(1..=13).contains(&words) || !addr.is_multiple_of(8) || addr < caller_floor {
+            return err("invalid repeated fixture slot");
+        }
+        for i in 0..words {
+            Cpu::stack_range(
+                addr.checked_add((i * 8) as u64)
+                    .ok_or("fixture slot overflow")?,
+                8,
+            )?;
+        }
+        Ok(Self {
+            addr,
+            words,
+            written: 0,
+        })
+    }
+    pub(super) fn dirty(&self) -> bool {
+        self.written != 0
+    }
+    pub(super) fn fresh(&self) -> bool {
+        self.written == (1u128 << (self.words * 8)) - 1
+    }
+    pub(super) fn reset(&mut self) {
+        self.written = 0;
+    }
+    pub(super) fn snapshot(&self, cpu: &Cpu<'_>) -> Result<Vec<u64>, String> {
+        (0..self.words)
+            .map(|i| stack_word(cpu, self.addr + (i * 8) as u64))
+            .collect()
+    }
+    pub(super) fn fresh_words(&self, cpu: &Cpu<'_>) -> Result<Vec<u64>, String> {
+        if !self.fresh() {
+            return err("repeated fixture slot did not freshly write every cell");
+        }
+        self.snapshot(cpu)
+    }
+
     pub(super) fn note_write(&mut self, addr: u64, width: usize) {
         for i in 0..width {
             if let Some(offset) = (addr + i as u64).checked_sub(self.addr)
@@ -216,7 +256,7 @@ impl ResultSlot {
 
 // Internal fixed scalar-cell observation from the existing decoded stack.
 // This never reads a readonly image, mapped memory or a host pointer.
-fn stack_word(cpu: &Cpu<'_>, addr: u64) -> Result<u64, String> {
+pub(super) fn stack_word(cpu: &Cpu<'_>, addr: u64) -> Result<u64, String> {
     Cpu::stack_range(addr, 8)?;
     let mut bytes = [0; 8];
     for (i, byte) in bytes.iter_mut().enumerate() {
@@ -624,7 +664,23 @@ impl FixtureWatch {
 // external name/index/address argument. This is intentionally separate from
 // the existing global scalar helper parser and leaves its behavior intact.
 fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64, u64, u64), String> {
-    const NAMES: [&[u8]; 3] = [b"rable_fn_0\0", b"rable_fn_1\0", b"rable_main\0"];
+    let [(init, _), (step, _), (main, end)] = fixed_fixture_symbols(
+        bytes,
+        [
+            (b"rable_fn_0\0" as &[u8], 0x02),
+            (b"rable_fn_1\0", 0x02),
+            (b"rable_main\0", 0x12),
+        ],
+    )?;
+    Ok((init, step, main, end))
+}
+
+// Internal common metadata parser; callers in this module and the repeated
+// fixture pass only their fixed compiler-owned symbol lists.
+pub(super) fn fixed_fixture_symbols<const N: usize>(
+    bytes: &[u8],
+    names: [(&[u8], u8); N],
+) -> Result<[(u64, u64); N], String> {
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
         return err("fixture symbols require little-endian ELF64");
     }
@@ -679,15 +735,15 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64, u64, u64), String> {
     if !symbols.len().is_multiple_of(24) || symbols.len() / 24 > 65_536 {
         return err("fixture symbol budget exceeded");
     }
-    let mut results = [None, None, None];
+    let mut results = [None; N];
     for symbol in symbols.as_chunks::<24>().0 {
         let name = word(symbol, 0, 4)? as usize;
         if name >= strings.len() {
             return err("invalid fixture symbol name");
         }
-        let Some(index) = NAMES
+        let Some(index) = names
             .iter()
-            .position(|&n| strings.get(name..).is_some_and(|s| s.starts_with(n)))
+            .position(|&(n, _)| strings.get(name..).is_some_and(|s| s.starts_with(n)))
         else {
             continue;
         };
@@ -703,7 +759,7 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64, u64, u64), String> {
             .ok_or("fixture symbol extent overflow")?;
         // Global STT_FUNC for rable_main, local STT_FUNC for the two helpers;
         // default visibility and actual executable section.
-        if symbol[4] != if index == 2 { 0x12 } else { 0x02 }
+        if symbol[4] != names[index].1
             || symbol[5] != 0
             || word(text, 4, 4)? != 1
             || word(text, 8, 8)? & 4 == 0
@@ -716,21 +772,16 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64, u64, u64), String> {
             return err("invalid or ambiguous fixed fixture function definition");
         }
     }
-    let [
-        Some((init, init_end)),
-        Some((step, step_end)),
-        Some((main, main_end)),
-    ] = results
-    else {
-        return err("missing fixed fixture function definition");
-    };
-    if (init < step_end && step < init_end)
-        || (init < main_end && main < init_end)
-        || (step < main_end && main < step_end)
-    {
-        return err("overlapping fixture function definitions");
+    let mut ranges = [(0, 0); N];
+    for (out, entry) in ranges.iter_mut().zip(results) {
+        *out = entry.ok_or("missing fixed fixture function definition")?;
     }
-    Ok((init, step, main, main_end))
+    for (i, &(lo, hi)) in ranges.iter().enumerate() {
+        if ranges[..i].iter().any(|&(a, b)| lo < b && a < hi) {
+            return err("overlapping fixture function definitions");
+        }
+    }
+    Ok(ranges)
 }
 
 /// Independently decode just the fixed private closed stream ABI fixture. The
@@ -826,6 +877,7 @@ mod tests {
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
             fixture_result: None,
+            repeated_state_slot: None,
             memory: None,
             stdio: None,
             stream: None,

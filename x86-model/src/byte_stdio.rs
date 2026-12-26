@@ -133,12 +133,13 @@ pub struct ReportWriteObservation {
 
 pub(super) struct ReportWrites<'a> {
     replies: &'a [ReportWriteReply],
+    max_writes: usize,
     pub(super) events: Vec<ReportWriteObservation>,
 }
 
 impl ReportWrites<'_> {
     pub(super) fn write(&mut self, byte: u8) -> Result<u64, String> {
-        if self.events.len() >= 16 {
+        if self.events.len() >= self.max_writes {
             return Err("report write bound exhausted (inconclusive)".into());
         }
         if self
@@ -195,9 +196,28 @@ impl<'a> StreamEnvironment<'a> {
         let mut env = Self::new_line(reads)?;
         env.report = Some(ReportWrites {
             replies,
+            max_writes: 16,
             events: Vec::new(),
         });
         Ok(env)
+    }
+    // Separate private repeated fixture policy; the existing public stream
+    // and single-report constructors retain their original bounds.
+    pub(super) fn new_repeated_report(reads: &'a [Stdin], replies: &'a [ReportWriteReply]) -> Self {
+        Self {
+            policy: StreamPolicy {
+                reads,
+                max_reads: 544,
+                allow_mmap_at_most: 0,
+            },
+            allow_mapping: false,
+            reads: Vec::new(),
+            report: Some(ReportWrites {
+                replies,
+                max_writes: 512,
+                events: Vec::new(),
+            }),
+        }
     }
     pub(super) fn read(&mut self) -> Result<(u64, Option<u8>), String> {
         let n = self.reads.len();
