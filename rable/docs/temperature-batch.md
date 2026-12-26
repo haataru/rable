@@ -122,6 +122,14 @@ return values for the two closed examples. A false non-inductive
 arithmetic contract is refuted; a deliberately false caller result
 through the parser loop is currently inconclusive and cannot build.
 Neither test count nor a closed model run is a universal native proof.
+## Reusable in-memory line processing
+
+The [line decoder](temperature-line.md) now supports up to four readings in
+16 supplied bytes. It combines the token parser with ordinary verified
+computation; the [signed formatter](signed-decimal.md) produces canonical
+ASCII without a host numerical formatter. These are building blocks, not
+yet the standalone I/O entry point.
+
 ## What this application needs next
 
 1. **One ordinary Rable entry point for real input and analysis.** The

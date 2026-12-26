@@ -153,6 +153,10 @@ jobs:
         run: bash tests/integration/check-temperature-batch.sh target/debug/rable
       - name: Checked temperature token parsing
         run: bash tests/integration/check-temperature-token.sh target/debug/rable
+      - name: Verify ordinary bounded measurement decoding
+        run: bash tests/integration/check-temperature-line.sh target/debug/rable
+      - name: Verify signed decimal formatting
+        run: bash tests/integration/check-signed-decimal.sh target/debug/rable
       - name: Verify fixed-point temperature conversions
         run: bash tests/integration/check-temperature-scale.sh target/debug/rable
       - name: Verify proof-only record-valued deque contracts
@@ -248,6 +252,7 @@ jobs:
           bash formal/lean/check-compositional-byte-api.sh
           bash formal/lean/check-resource-call-frame.sh
           bash formal/lean/check-checked-range-loops.sh
+          bash formal/lean/check-temperature-rounding.sh
           bash formal/lean/check-structured-loop-control.sh
           bash formal/lean/check-owned-record-tables.sh
           bash formal/lean/check-owned-aggregate-sums.sh
