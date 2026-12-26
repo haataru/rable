@@ -91,3 +91,37 @@ currently fails effect lowering. No native artifact is emitted and the
 profile, linker and runtime remain unchanged. Actual asynchronous host
 failure, host blocking/liveness, partial effects and native correctness
 remain outside this comparison.
+
+## Standalone native input/output example
+
+On Linux x86-64, a user can build the independently expressed effect fixture
+once and run it repeatedly with real input:
+
+```sh
+target/debug/rable build examples/ascii-byte-observation/main.rb -o /tmp/rable-byte-example
+printf a | /tmp/rable-byte-example     # A
+printf z | /tmp/rable-byte-example     # Z
+printf 5 | /tmp/rable-byte-example     # 5
+bash tests/integration/check-ascii-byte-elf.sh target/debug/rable
+```
+
+The check scripts verify source admission, the static ELF64 executable and
+the absence of unresolved symbols. The native oracle runs the same built
+executable for each of the 256 input bytes, EOF, and three longer inputs.
+It checks exact exit status and output against independent ASCII-only
+`bytes.upper()` behavior, plus a SHA-256 digest after every invocation.
+The executable is run outside the checkout with an empty PATH. It transforms
+one byte per execution, emits no output at EOF, and does not process a full
+input stream. Python is only a test driver, not part of the executable.
+
+Separately, `rable validate` builds its own temporary artifact and compares
+516 deterministic I/O policies with the proved/reference observations and
+516 controlled native exit/output observations with the decoded policies.
+This covers modeled and controlled I/O failure outcomes; neither check
+is a general theorem about host I/O or native refinement.
+
+The fixture implements the mapping directly via the existing effect
+operations. The ordinary `uppercase_ascii` helper is used in the diagnostic
+relation comparison, not called by this executable. This example therefore
+demonstrates runtime input-dependent native output without C application
+glue, but not runtime ordinary-MIR helper composition.
