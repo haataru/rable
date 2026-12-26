@@ -310,6 +310,10 @@ jobs:
         run: bash tests/integration/check-temperature-report.sh target/debug/rable
       - name: Run native hosted measurement-line acceptance
         run: bash tests/integration/check-temperature-line-app.sh target/debug/rable
+      - name: Check independent bounded one-line stdin oracle
+        run: python3 -B tests/integration/bounded_line_stdio_cases.py
+      - name: Verify canonical packed temperature line transport
+        run: bash tests/integration/check-temperature-pack.sh target/debug/rable
       - name: Verify ordinary sustained temperature tracking across batches
         run: bash tests/integration/check-temperature-tracker.sh target/debug/rable
       - name: Verify bounded per-sensor temperature alarm histories
@@ -394,6 +398,7 @@ jobs:
           bash formal/lean/check-checked-range-loops.sh
           bash formal/lean/check-temperature-rounding.sh
           bash formal/lean/check-bounded-line-accumulator.sh
+          bash formal/lean/check-bounded-line-byte-packing.sh
           bash formal/lean/check-pure-byte-observation.sh
           bash formal/lean/check-structured-loop-control.sh
           bash formal/lean/check-owned-record-tables.sh
