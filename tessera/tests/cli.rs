@@ -29,7 +29,13 @@ fn help_describes_both_input_forms_without_claiming_to_check_a_proof() {
         assert_eq!(out.status.code(), Some(0));
         assert!(out.stderr.is_empty());
         let help = String::from_utf8(out.stdout).unwrap();
-        assert!(help.starts_with("Usage: tessera check FILE.rproof|FILE.rmodule [--json]\n"));
+        assert!(help.starts_with("Usage: tessera check FILE.rproof|FILE.rmodule [--json] "));
+        assert!(
+            help.lines()
+                .next()
+                .unwrap()
+                .ends_with("[--library LIBRARY.rmodule]...")
+        );
         assert!(help.contains("Exit status:"));
         assert!(help.contains("resource exhaustion"));
         if let Some(previous) = &previous {
