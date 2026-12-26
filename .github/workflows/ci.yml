@@ -382,6 +382,8 @@ jobs:
       - *restore_compiler
       - name: Validate the public bounded-line native compiler entry
         run: python3 -B tests/integration/check-line-stdio-entry.py target/debug/rable
+      - name: Compare checked scalar line output fields with independent oracle
+        run: python3 -B tests/integration/check-line-output-reference.py target/debug/rable --fields
 
   lean:
     needs: compiler
