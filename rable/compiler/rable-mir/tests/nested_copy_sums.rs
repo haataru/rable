@@ -245,7 +245,7 @@ fn nested_nominal_identity_preserves_module_aliases() {
 }
 
 #[test]
-fn sequence_profile_catalog_remains_closed_to_nested_sums() {
+fn both_sequence_profiles_remain_closed_to_nested_sum_declarations() {
     let source = include_str!("fixtures/owned_sequence_sample.rb");
     let base = rable_syntax::parse(source).unwrap();
     rable_mir::owned_sequence::lower_source(&base).unwrap();
@@ -253,11 +253,21 @@ fn sequence_profile_catalog_remains_closed_to_nested_sums() {
         "{source} enum Inner{{V(u8)}} enum Outer{{V(Inner)}}"
     ))
     .unwrap();
-    let errors = rable_mir::owned_sequence::lower_source(&nested).unwrap_err();
+    // Both source entry signatures reject enum declarations before the
+    // nominal catalog is reached. The ordinary nested-sum route must not
+    // change either profile's earlier, stricter admission rule.
+    let standalone = rable_mir::owned_sequence::lower_source(&nested).unwrap_err();
     assert!(
-        errors
-            .iter()
-            .any(|e| e.message.contains("requires scalar integer or bool")),
-        "{errors:?}"
+        standalone.iter().any(|e| e
+            .message
+            .contains("owned sequence requires one standalone main and no enum declarations")),
+        "{standalone:?}"
+    );
+    let module = rable_mir::owned_sequence::lower_module(&nested).unwrap_err();
+    assert!(
+        module.iter().any(|e| e.message.contains(
+            "owned sequence module requires bounded function declarations and no enum declarations"
+        )),
+        "{module:?}"
     );
 }
