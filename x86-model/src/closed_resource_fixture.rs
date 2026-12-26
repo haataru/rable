@@ -304,10 +304,10 @@ impl RoleWrites {
     }
     pub(super) fn note_write(&mut self, addr: u64, width: usize) {
         for i in 0..width {
-            if let Some(offset) = (addr + i as u64).checked_sub(self.base) {
-                if let Some(mask) = self.fresh.get_mut((offset / 8) as usize) {
-                    *mask |= 1u8 << (offset % 8);
-                }
+            if let Some(offset) = (addr + i as u64).checked_sub(self.base)
+                && let Some(mask) = self.fresh.get_mut((offset / 8) as usize)
+            {
+                *mask |= 1u8 << (offset % 8);
             }
         }
     }
