@@ -291,15 +291,18 @@ impl<'a> Mono<'a> {
         leaf(canonical) || matches!(canonical, Type::Array(elem, _) if leaf(elem))
     }
 
+    fn remembers_inference_evidence(&self) -> bool {
+        !self.validation_only
+            && !self.sequence_profile
+            && !self.sequence_owner_functions
+            && self.substitution.is_empty()
+            && self.const_substitution.is_empty()
+    }
+
     fn remember_type(&mut self, name: &str, source: &Type, canonical: &Type) {
         // Only ordinary non-generic callers consult this evidence. Admit the
         // shape, not the layout: the existing owned ABI checks the latter.
-        if self.validation_only
-            || self.sequence_profile
-            || self.sequence_owner_functions
-            || !self.substitution.is_empty()
-            || !self.const_substitution.is_empty()
-        {
+        if !self.remembers_inference_evidence() {
             return;
         }
         if self.is_copy_evidence(canonical) {
@@ -318,7 +321,7 @@ impl<'a> Mono<'a> {
     /// Syntactic evidence only. No expected result, default numeric width,
     /// conversion, or speculative specialization. The typed lowerer still
     /// checks every expression after this pass. Aggregates contribute only
-    /// through a previously normalized, explicitly typed variable.
+    /// through a lexical variable whose type has exact evidence.
     fn type_evidence(&self, expr: &ast::Expr) -> Option<TypeEvidence> {
         if let E::Var(name) = &expr.kind
             && let Some(local) = self.scopes.iter().rev().find_map(|s| s.get(name))
@@ -328,6 +331,49 @@ impl<'a> Mono<'a> {
         TypeEvidence::scalar(ast::direct_scalar_evidence(expr, |name| {
             self.constants.get(name).map(|v| v.ty.clone())
         })?)
+    }
+
+    /// Recover exact evidence from a narrow, already elaborated initializer.
+    /// No type is added to the let statement: the ordinary typed lowerer
+    /// must still infer the initializer's type and check its actual value.
+    /// Collect before entering the new binding so `let x = x` uses the
+    /// previous scope, not the newly shadowing name.
+    fn initializer_evidence(
+        &self,
+        source: &ast::Expr,
+        normalized: &ast::Expr,
+    ) -> Option<TypeEvidence> {
+        if !self.remembers_inference_evidence() {
+            return None;
+        }
+        if let Some(ty) = self.type_evidence(source) {
+            return Some(ty);
+        }
+        if let (
+            E::Record {
+                name, type_args, ..
+            },
+            E::Record {
+                name: concrete,
+                type_args: closed,
+                ..
+            },
+        ) = (&source.kind, &normalized.kind)
+            && closed.is_empty()
+        {
+            // The constructor itself was resolved by self.expr, including
+            // canonical specialization. Retain the source type spelling for
+            // the existing explicit generic_call resolver; never turn a
+            // compiler-reserved generated name into source.
+            let canonical = Type::Named(concrete.clone(), vec![]);
+            if self.is_copy_evidence(&canonical) {
+                return Some(TypeEvidence {
+                    source: Type::Named(name.clone(), type_args.clone()),
+                    canonical,
+                });
+            }
+        }
+        None
     }
 
     /// Match an already-typed closed Copy shape against its formal pattern.
@@ -1654,16 +1700,23 @@ impl<'a> Mono<'a> {
                 user_name(name, span)?;
                 let source_ty = ty.as_ref();
                 let ty = source_ty.map(|t| self.local_type(t, span, d)).transpose()?;
-                let value = self.expr(value, d)?;
+                let normalized = self.expr(value, d)?;
+                let inferred = if source_ty.is_none() {
+                    self.initializer_evidence(value, &normalized)
+                } else {
+                    None
+                };
                 self.bind(name, span)?;
                 if let (Some(source), Some(ty)) = (source_ty, &ty) {
                     self.remember_type(name, source, ty);
+                } else if let Some(evidence) = inferred {
+                    self.remember_type(name, &evidence.source, &evidence.canonical);
                 }
                 S::Let {
                     name: name.clone(),
                     ty,
                     mutable: *mutable,
-                    value,
+                    value: normalized,
                 }
             }
             S::Assign { target, value } => {

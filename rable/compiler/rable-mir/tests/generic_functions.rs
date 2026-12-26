@@ -432,10 +432,7 @@ fn aggregate_inference_does_not_infer_nominals_by_layout_or_escape_bounds() {
             "#[total] fn g(a:A)->A{{let a:u8=1;let x=id(a);}return id(a);}",
             "",
         ),
-        (
-            "fn g(a:A){ {let a=new B{x:1}; let v=id(a);} }",
-            "cannot infer type",
-        ),
+        ("fn g(a:A){ {let a=new B{x:1}; let v=id(a);} }", ""),
     ] {
         let src = format!("{prefix} {body}");
         if needle.is_empty() {
@@ -686,7 +683,7 @@ fn nested_evidence_is_atomic_and_respects_existing_shape_limits() {
             "cannot infer type",
         ),
         (
-            "fn f(x:Box<Box<u8>>)->u8{{let x= new Box<Box<u8>>{value:new Box<u8>{value:1}};return unpack(x);}}",
+            "fn f(x:Box<Box<u8>>)->u8{{let x= new Box<Other<u8>>{value:new Other<u8>{value:1}};return unpack(x);}}",
             "cannot infer type",
         ),
     ] {
@@ -724,6 +721,150 @@ fn nested_pattern_resolves_inner_nominal_module_identity() {
         let main = format!(
             "mod a; mod b; use {import} as Inner; use crate::a::Outer; use crate::a::unpack;
             #[total] fn sample(x:Outer<Inner<u16>>)->u16{{return unpack(x);}}"
+        );
+        let units = [
+            ModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: ast::parse_module(&main).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["a".into()],
+                offset: 1000,
+                file: ast::parse_module(a).unwrap(),
+            },
+            ModuleUnit {
+                path: vec!["b".into()],
+                offset: 2000,
+                file: ast::parse_module(b).unwrap(),
+            },
+        ];
+        let result = lower(&resolve_modules(&units).unwrap());
+        if ok {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .iter()
+                    .any(|e| e.message.contains("cannot infer type"))
+            );
+        }
+    }
+}
+
+#[test]
+fn initializer_evidence_preserves_existing_inferred_local_types() {
+    let source = "
+        struct Box<T>{value:T}
+        const CAP:u64=2;
+        const NUMBER:u16=17;
+        #[total] fn id<T>(v:T)->T{return v;}
+        #[total] fn unpack<T>(v:Box<T>)->T{return v.value;}
+        #[total] fn capacity<T,const N:u64>(v:[T;N])->u64{return N;}
+        fn a()->bool{let v=true;let w=v;return id(w);}
+        fn b()->u16{let v=cast::<u16>(42);let w=v;return id(w);}
+        fn c()->u16{let v=new Box<u16>{value:42};let copy=v;return unpack(copy);}
+        fn d()->u64{let v:[u8;CAP]=[1,2];let a=v;let b=a;return capacity(b);}
+        fn e()->u16{let v=NUMBER;let n=v;return id(n);}
+    ";
+    let inferred = lower_src(source).unwrap();
+    let mut ast = parse(source);
+    let args = [
+        vec![ast::Type::Bool],
+        vec![ast::Type::U16],
+        vec![ast::Type::U16],
+        vec![
+            ast::Type::U8,
+            ast::Type::ConstArg(ast::ConstArgument::Literal(2)),
+        ],
+        vec![ast::Type::U16],
+    ];
+    for (f, args) in ast.functions[3..].iter_mut().zip(args) {
+        let ast::StmtKind::Return(Some(e)) = &mut f.body.last_mut().unwrap().kind else {
+            panic!()
+        };
+        let ast::ExprKind::Call(name, value_args) = &e.kind else {
+            panic!()
+        };
+        e.kind = ast::ExprKind::GenericCall {
+            name: name.clone(),
+            type_args: args,
+            args: value_args.clone(),
+        };
+    }
+    assert_eq!(inferred, lower(&ast).unwrap());
+}
+
+#[test]
+fn initializer_evidence_does_not_speculate_or_capture_shadowed_type() {
+    let prefix = "struct A{x:u8} struct B{x:u8} struct Box<T>{value:T}
+        #[total] fn id<T>(x:T)->T{return x;}
+        #[total] fn same<T>(x:T,y:T)->T{return x;}
+        #[total] fn get<T>(x:Box<T>)->T{return x.value;}
+        #[total] fn called()->u8{return 42;}";
+    for (body, needle) in [
+        ("fn f()->u8{let n=1;return id(n);}", "cannot infer type"),
+        (
+            "fn f()->u8{let n=called();return id(n);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f()->u8{let b=new Box<u8>{value:42};let n=b.value;return id(n);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(){let a=[true,false];let z=id(a);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(){let a=cast::<u8>(1);let b=a+1;let z=id(b);}",
+            "cannot infer type",
+        ),
+        (
+            "fn f(a:A,b:B){let x=a;let y=b;let z=same(x,y);}",
+            "conflicting type evidence",
+        ),
+        (
+            "fn f(){let b=new Box<u8>{value:true};let v=get(b);}",
+            "expected U8",
+        ),
+        (
+            "#[total] fn f(x:A)->A{{let x=new B{x:1};return id(x);}}",
+            "expected",
+        ),
+        (
+            "fn f(x:u8)->u8{{let x=1;return id(x);}}",
+            "cannot infer type",
+        ),
+        ("fn f(x:u8)->u8{{let x=x;return id(x);}}", ""),
+        (
+            "fn f(){let mut x=true;let v=id(x);x=false;let w=id(x);}",
+            "",
+        ),
+        (
+            "fn f(){let x=new Box<Box<u8>>{value:new Box<u8>{value:1}};let z=id(x);}",
+            "",
+        ),
+        ("fn f(x:u8)->u8{{let x=cast::<u8>(1);return id(x);}}", ""),
+    ] {
+        let src = format!("{prefix} {body}");
+        if needle.is_empty() {
+            lower_src(&src).unwrap();
+        } else {
+            fail(&src, needle);
+        }
+    }
+}
+
+#[test]
+fn inferred_record_initializer_uses_canonical_defining_module() {
+    let a = "pub struct Box<T>{value:T} #[total] pub fn get<T>(x:Box<T>)->T{return x.value;}";
+    let b = "pub struct Box<T>{value:T}";
+    for (import, ok) in [("crate::a::Box", true), ("crate::b::Box", false)] {
+        let main = format!(
+            "mod a; mod b; use {import} as Item; use crate::a::get;
+            fn sample()->u16{{let item=new Item<u16>{{value:42}};let copy=item;return get(copy);}}"
         );
         let units = [
             ModuleUnit {

@@ -22,7 +22,7 @@ fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A>
 fn main() -> i16
     ensures { result == 42 }
 {
-    let first: Pair<bool, i16> = new Pair<bool, i16> { left: true, right: 42 };
+    let first = new Pair<bool, i16> { left: true, right: 42 };
     let second: Pair<i16, bool> = swap(first);
     let result_box: Box<i16> = make::<i16>(second.left);
     if second.right && first.left {
