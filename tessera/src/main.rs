@@ -7,7 +7,8 @@ use std::{
 };
 use tessera::document::{Kind, check_file_detailed, check_module_files_detailed};
 
-const USAGE: &str = "Usage: tessera check FILE.rproof|FILE.rmodule [--json] [--library LIBRARY.rmodule]...";
+const USAGE: &str =
+    "Usage: tessera check FILE.rproof|FILE.rmodule [--json] [--library LIBRARY.rmodule]...";
 const HELP: &str = "\
 Check an explicit theorem (.rproof) or all declarations in a named module
 (.rmodule). The input must be UTF-8.
