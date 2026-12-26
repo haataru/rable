@@ -37,7 +37,7 @@ pub(super) struct LineCallWatch {
     read_count: Option<usize>,
 }
 
-fn terminal_kind(reads: &[Stdin]) -> Option<u64> {
+pub(super) fn terminal_kind(reads: &[Stdin]) -> Option<u64> {
     let (last, prefix) = reads.split_last()?;
     if prefix.len() > 16
         || !prefix

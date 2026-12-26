@@ -251,3 +251,39 @@ result with the source-level bounded-line reference. The parser's overflow
 sentinel is not a raw transport length. No host stdin or other host I/O is
 performed, and no correctness or liveness claim is made for arbitrary
 machine code or OS behavior.
+
+## Experimental bounded line report observation
+
+`model_linux_pure_line_report_elf(bytes, fuel, reads, replies)` is a separate
+model-only profile for the compiler's fixed six-word packed report ABI. It
+observes selector 0 through 3 in exact order, with inspection followed by
+value for each selector. All eight actual calls must return successfully
+through the fixed linked scalar definition after the same completed input
+line. The model captures all six argument words and both return words on
+each call. It rejects reads after the first terminal input response,
+additional calls, unsuccessful inspection and a report extent over 16 or
+status over 255. No arbitrary helper address or symbol is accepted.
+
+Only after all fields return may the modeled image offer bytes for output;
+the next write must offer the exact next active byte of the two returned
+packed words. It uses the existing one-byte standard output request and
+private scratch convention. There are at most 17 completed reads and 16
+completed writes. The output reply schedule specifies `Success`,
+`ZeroProgress` or `Error`; the model records each attempted byte and reply,
+and positive replies accept exactly one byte. Zero/error stop the report
+with its already accepted prefix; further writes are rejected. No output
+padding is sent, and a completed empty report requires no writes. Missing
+responses and premature successful exits are inconclusive errors. The model
+retains exact completed read/write traces, unused schedule counts and the
+full decoded exit argument; the original returned compact status remains
+separate from that process argument. No status is invented for output
+failure.
+
+The caller must independently compare the actual read tuple, all returned
+fields, accepted prefix, completion category, and full exit observation
+against checked source/pure write reference semantics. The model validates
+concrete completed response schedules only: it performs no host writes,
+reads, executable generation or admission, and supplies no host progress
+or machine-refinement theorem. No new instructions, syscall forms or
+allocation capability are introduced; the existing read-only stream and
+line profiles remain read-only.

@@ -116,10 +116,56 @@ pub struct ElfStreamObservation {
     pub reads: Vec<Stdin>,
 }
 
+/// Abstract completed one-byte stdout responses for the separate line
+/// report profile. Zero progress and error deliver no byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportWriteReply {
+    Success,
+    ZeroProgress,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportWriteObservation {
+    pub byte: u8,
+    pub reply: ReportWriteReply,
+}
+
+pub(super) struct ReportWrites<'a> {
+    replies: &'a [ReportWriteReply],
+    pub(super) events: Vec<ReportWriteObservation>,
+}
+
+impl ReportWrites<'_> {
+    pub(super) fn write(&mut self, byte: u8) -> Result<u64, String> {
+        if self.events.len() >= 16 {
+            return Err("report write bound exhausted (inconclusive)".into());
+        }
+        if self
+            .events
+            .last()
+            .is_some_and(|e| e.reply != ReportWriteReply::Success)
+        {
+            return Err("report write after unsuccessful response".into());
+        }
+        let reply = *self
+            .replies
+            .get(self.events.len())
+            .ok_or("report write schedule exhausted (inconclusive)")?;
+        self.events.push(ReportWriteObservation { byte, reply });
+        Ok(match reply {
+            ReportWriteReply::Success => 1,
+            ReportWriteReply::ZeroProgress => 0,
+            ReportWriteReply::Error => EBADF,
+        })
+    }
+}
+
 pub(super) struct StreamEnvironment<'a> {
     policy: StreamPolicy<'a>,
     pub(super) allow_mapping: bool,
     pub(super) reads: Vec<Stdin>,
+    pub(super) report: Option<ReportWrites<'a>>,
 }
 impl<'a> StreamEnvironment<'a> {
     pub(super) fn new(policy: StreamPolicy<'a>) -> Result<Self, String> {
@@ -130,6 +176,7 @@ impl<'a> StreamEnvironment<'a> {
             policy,
             allow_mapping: true,
             reads: Vec::new(),
+            report: None,
         })
     }
     pub(super) fn new_line(reads: &'a [Stdin]) -> Result<Self, String> {
@@ -139,6 +186,17 @@ impl<'a> StreamEnvironment<'a> {
             allow_mmap_at_most: 0,
         })?;
         env.allow_mapping = false;
+        Ok(env)
+    }
+    pub(super) fn new_report(
+        reads: &'a [Stdin],
+        replies: &'a [ReportWriteReply],
+    ) -> Result<Self, String> {
+        let mut env = Self::new_line(reads)?;
+        env.report = Some(ReportWrites {
+            replies,
+            events: Vec::new(),
+        });
         Ok(env)
     }
     pub(super) fn read(&mut self) -> Result<(u64, Option<u8>), String> {

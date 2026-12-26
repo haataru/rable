@@ -16,10 +16,15 @@ pub use bulk_stdio::{
     MAX_BULK_BYTES,
 };
 mod byte_stdio;
+mod line_report_stdio;
 mod line_stdio;
 pub use byte_stdio::{
-    ElfStdioObservation, ElfStreamObservation, MAX_STREAM_READS, Stdin, StdioPolicy, Stdout,
-    StreamPolicy, WriteObservation,
+    ElfStdioObservation, ElfStreamObservation, MAX_STREAM_READS, ReportWriteObservation,
+    ReportWriteReply, Stdin, StdioPolicy, Stdout, StreamPolicy, WriteObservation,
+};
+pub use line_report_stdio::{
+    ElfPureLineReportObservation, ReportHelperCallObservation, ReportWriteCompletion,
+    model_linux_pure_line_report_elf,
 };
 pub use line_stdio::{
     ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
@@ -996,7 +1001,9 @@ impl Cpu<'_> {
                         return err("stdout unsupported in bulk stream profile");
                     }
                     0 | 1 if self.stdio.is_some() || self.stream.is_some() => {
-                        if number == 1 && self.stream.is_some() {
+                        if number == 1
+                            && self.stream.as_ref().is_some_and(|env| env.report.is_none())
+                        {
                             return err("stdout unsupported in stream loop profile");
                         }
                         let (fd, addr, len) =
@@ -1025,6 +1032,12 @@ impl Cpu<'_> {
                                 self.stack.insert(addr, byte);
                             }
                             value
+                        } else if let Some(stream) = self.stream.as_mut() {
+                            stream
+                                .report
+                                .as_mut()
+                                .ok_or("missing report write schedule")?
+                                .write(byte)?
                         } else {
                             self.stdio.as_mut().unwrap().write(byte)?
                         }
@@ -1424,6 +1437,7 @@ fn model<'a>(
 enum CallWatch<'w> {
     Byte(&'w mut ByteCallWatch),
     Line(&'w mut line_stdio::LineCallWatch),
+    Report(&'w mut line_report_stdio::ReportCallWatch),
 }
 
 impl CallWatch<'_> {
@@ -1431,6 +1445,14 @@ impl CallWatch<'_> {
         match self {
             Self::Byte(watch) => watch.entry,
             Self::Line(watch) => watch.entry,
+            Self::Report(watch) => watch.entry,
+        }
+    }
+
+    fn before(&self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
+        match self {
+            Self::Report(watch) => watch.before(cpu, instruction),
+            _ => Ok(()),
         }
     }
 
@@ -1438,6 +1460,7 @@ impl CallWatch<'_> {
         match self {
             Self::Byte(watch) => watch.entered(cpu, instruction),
             Self::Line(watch) => watch.entered(cpu, instruction),
+            Self::Report(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1480,6 +1503,9 @@ fn model_observed<'a>(
     }
     for steps in 0..fuel {
         let i = cpu.image.instr(cpu.ip)?;
+        if let Some(watch) = &watch {
+            watch.before(&cpu, &i)?;
+        }
         let exit = cpu
             .step(&i)
             .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?;
