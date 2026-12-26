@@ -415,6 +415,23 @@ jobs:
       - name: Validate published bounded line-report raw echo and measurement programs
         run: python3 -B tests/integration/check-line-report-entry.py target/debug/rable
 
+  integration_temperature_stream_step:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
+      - name: Verify ordinary stateful completed temperature stream transitions
+        run: bash tests/integration/check-temperature-stream-step.sh target/debug/rable
+      - name: Verify the pure temperature stream profile example
+        run: target/debug/rable verify library/temperature_stream_profile_example.rb
+
   lean:
     needs: compiler
     runs-on: ubuntu-24.04
@@ -510,6 +527,7 @@ jobs:
       - integration_line_stdio
       - integration_line_output_fields
       - integration_line_report
+      - integration_temperature_stream_step
       - lean
     if: ${{ always() }}
     steps:
@@ -527,10 +545,11 @@ jobs:
           LINE_STDIO: ${{ needs.integration_line_stdio.result }}
           LINE_OUTPUT_FIELDS: ${{ needs.integration_line_output_fields.result }}
           LINE_REPORT: ${{ needs.integration_line_report.result }}
+          TEMPERATURE_STREAM_STEP: ${{ needs.integration_temperature_stream_step.result }}
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
