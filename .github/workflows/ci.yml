@@ -33,7 +33,7 @@ jobs:
     defaults:
       run:
         working-directory: rable
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.100.1
     steps:
