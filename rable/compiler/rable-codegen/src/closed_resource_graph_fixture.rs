@@ -1,0 +1,318 @@
+//! Private opt-in numeric resource graph candidate. Shares the fixed
+//! journal's actual role lowering and relocation/frame capture. No host
+//! execution, caller-selected object/symbol, or public artifact/admission.
+use super::*;
+use rable_logic::PreparedBoundedResourceGraph;
+use rable_semantics::{
+    ResourceGraphFrame, ResourceGraphObservation, ResourceGraphResult, ResourceGraphReturnOrigin,
+    ResourceGraphSite, ResourceGraphTarget, model_closed_resource_graph_elf,
+};
+
+const GRAPH_FRAME_LIMIT: u32 = 4096;
+
+// Derive the precise caller import set from the sealed reachable schedules,
+// not an outside symbol list. The one literal-zero reserve rule still
+// queries actual capacity but cannot call Grow. The existing compiler-owned
+// support object has the same fixed no-std storage-only capabilities.
+fn storage_imports(
+    graph: &PreparedBoundedResourceGraph<'_, '_>,
+) -> Result<BTreeSet<usize>, String> {
+    let prepared = graph.prepared_plan();
+    let plan = prepared.verified_plan().plan();
+    let mut needed = BTreeSet::new();
+    for &function in graph.reachable_functions() {
+        let frame = plan
+            .frames()
+            .get(function)
+            .ok_or("missing checked resource frame")?;
+        let order = prepared
+            .frame_schedule(function)
+            .ok_or("missing checked resource schedule")?;
+        for &block in order {
+            for op in &frame
+                .blocks
+                .get(block)
+                .ok_or("missing checked resource block")?
+                .instructions
+            {
+                match op {
+                    ex::Instruction::Create { .. } => {
+                        needed.insert(Primitive::New.index());
+                    }
+                    ex::Instruction::ReserveTo { capacity, .. } => {
+                        needed.insert(Primitive::Cap.index());
+                        if *capacity != ex::ScalarOperand::U64(0) {
+                            needed.insert(Primitive::Grow.index());
+                        }
+                    }
+                    ex::Instruction::Push { .. } => {
+                        needed.insert(Primitive::Push.index());
+                    }
+                    ex::Instruction::Len { .. } => {
+                        needed.insert(Primitive::Len.index());
+                    }
+                    ex::Instruction::At { .. } => {
+                        needed.insert(Primitive::Read.index());
+                    }
+                    ex::Instruction::Retire { .. } => {
+                        needed.insert(Primitive::Release.index());
+                    }
+                    ex::Instruction::Copy { .. }
+                    | ex::Instruction::Binary { .. }
+                    | ex::Instruction::Not { .. }
+                    | ex::Instruction::Transfer { .. }
+                    | ex::Instruction::Call(_) => (),
+                }
+            }
+        }
+    }
+    if needed.is_empty() {
+        return Err("closed graph has no resource storage operation".into());
+    }
+    // Every selected machine primitive is from the exact authenticated
+    // semantic need set (which may include independently proved dead
+    // functions or conservative growth needs not used in this closure).
+    if needed.iter().any(|&i| {
+        !prepared
+            .required_primitives()
+            .contains(&PRIMITIVES[i].requirement())
+    }) {
+        return Err("resource graph primitive differs from sealed preparation".into());
+    }
+    Ok(needed)
+}
+
+fn graph_object(
+    graph: &PreparedBoundedResourceGraph<'_, '_>,
+) -> Result<(Vec<u8>, Vec<Captured<u16>>), String> {
+    let prepared = graph.prepared_plan();
+    let plan = prepared.verified_plan().plan();
+    let reachable = graph.reachable_functions();
+    if reachable.is_empty()
+        || reachable.len() > 64
+        || !reachable.contains(&plan.entry())
+        || reachable.windows(2).any(|p| p[0] >= p[1])
+    {
+        return Err("invalid sealed resource graph closure".into());
+    }
+    let needed = storage_imports(graph)?;
+    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+        .map_err(|e| e.to_string())?
+        .finish(settings::Flags::new(settings::builder()))
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(
+        ObjectBuilder::new(isa, "rable-private-resource-graph", default_libcall_names())
+            .map_err(|e| e.to_string())?,
+    );
+    // Source function indices are the only identities. Gaps denote
+    // independently proved but unused functions, not additional entry
+    // points. Generate names ourselves, never import source identifiers.
+    let mut functions = vec![None; plan.frames().len()];
+    let mut signatures = vec![None; plan.frames().len()];
+    let mut names = vec![None; plan.frames().len()];
+    for &i in reachable {
+        let frame = plan
+            .frames()
+            .get(i)
+            .ok_or("missing sealed resource graph frame")?;
+        let id = u16::try_from(i).map_err(|_| "resource graph id overflow")?;
+        if i >= 64 || frame.params.len() > 2 || graph.frame_bound(i).is_none() {
+            return Err("unsupported numeric resource graph ABI".into());
+        }
+        let is_entry = i == plan.entry();
+        let symbol = if is_entry {
+            "rable_main".to_owned()
+        } else {
+            format!("rable_resource_fn_{id}")
+        };
+        let mut signature = ir::Signature::new(isa::CallConv::SystemV);
+        signature.params = vec![ir::AbiParam::new(I64); frame.params.len()];
+        signature.returns.push(ir::AbiParam::new(I64));
+        let linkage = if is_entry {
+            Linkage::Export
+        } else {
+            Linkage::Local
+        };
+        let function = module
+            .declare_function(&symbol, linkage, &signature)
+            .map_err(|e| e.to_string())?;
+        functions[i] = Some((id, function));
+        signatures[i] = Some(signature);
+        names[i] = Some(symbol);
+    }
+    let mut runtime_ids = [None; 7];
+    for &i in &needed {
+        let (name, nargs) = PRIMITIVES[i].runtime();
+        let mut sig = ir::Signature::new(isa::CallConv::SystemV);
+        sig.params = vec![ir::AbiParam::new(I64); nargs];
+        sig.returns.push(ir::AbiParam::new(I64));
+        runtime_ids[i] = Some(
+            module
+                .declare_function(name, Linkage::Import, &sig)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+
+    let mut captured = Vec::new();
+    for &i in reachable {
+        let frame = &plan.frames()[i];
+        let (kind, id) = functions[i].ok_or("missing numeric resource graph definition")?;
+        let signature = signatures[i].as_ref().ok_or("missing graph signature")?;
+        let name = names[i]
+            .as_deref()
+            .ok_or("missing generated graph symbol")?;
+        let order = prepared
+            .frame_schedule(i)
+            .ok_or("missing checked graph schedule")?;
+        let mut ctx = module.make_context();
+        ctx.func = ir::Function::with_name_signature(
+            ir::UserFuncName::user(0, id.as_u32()),
+            signature.clone(),
+        );
+        let tags = lower_frame(
+            &mut module,
+            &mut ctx,
+            frame,
+            plan.frames(),
+            order,
+            &functions,
+            &runtime_ids,
+        )?;
+        let before = ctx.func.clone();
+        ctx.verify(module.isa()).map_err(|e| e.to_string())?;
+        module
+            .define_function(id, &mut ctx)
+            .map_err(|e| e.to_string())?;
+        let code = ctx.compiled_code().ok_or("missing compiled graph frame")?;
+        let capture = capture(kind, name, frame, order, &before, code, &tags)?;
+        if capture.frame_size > GRAPH_FRAME_LIMIT || !capture.frame_size.is_multiple_of(16) {
+            return Err("unsupported bounded machine resource frame geometry".into());
+        }
+        captured.push(capture);
+    }
+    let object = module.finish().emit().map_err(|e| e.to_string())?;
+    let imports = needed
+        .into_iter()
+        .map(|i| PRIMITIVES[i].runtime().0)
+        .collect();
+    buffer_link::validate_object(&object, &imports, &["rable_main"].into())?;
+    for capture in &captured {
+        capture.bind(&object, false)?;
+    }
+    Ok((object, captured))
+}
+
+fn graph_frame(
+    captured: Captured<u16>,
+    frame: &ex::FramePlan,
+) -> Result<ResourceGraphFrame, String> {
+    let result = match frame.result {
+        rp::ResultMode::Unit => ResourceGraphResult::Unit,
+        rp::ResultMode::Scalar(ty) => ResourceGraphResult::Scalar(match ty {
+            rp::ScalarType::U8 => ResourceFixtureRole::U8,
+            rp::ScalarType::U64 => ResourceFixtureRole::U64,
+            rp::ScalarType::Bool => ResourceFixtureRole::Bool,
+        }),
+        rp::ResultMode::Owner => ResourceGraphResult::Owner,
+    };
+    let return_origin = match frame.return_identity {
+        None => None,
+        Some(ex::ReturnIdentity::Fresh) => Some(ResourceGraphReturnOrigin::Fresh),
+        Some(ex::ReturnIdentity::TransferParam(slot)) => {
+            Some(ResourceGraphReturnOrigin::TransferParam(
+                u16::try_from(slot.index()).map_err(|_| "graph return formal slot overflow")?,
+            ))
+        }
+    };
+    Ok(ResourceGraphFrame {
+        function: captured.function,
+        frame_size: captured.frame_size,
+        slot_offset: captured.slot_offset,
+        slot_words: captured.slot_words,
+        roles: captured.roles,
+        parameter_slots: captured.parameter_slots,
+        result,
+        return_owner: captured.return_owner,
+        return_origin,
+        calls: captured
+            .calls
+            .into_iter()
+            .map(|site| ResourceGraphSite {
+                offset: site.offset,
+                target: match site.target {
+                    SiteTarget::Function(id) => ResourceGraphTarget::Function(id),
+                    SiteTarget::Primitive(primitive) => ResourceGraphTarget::Primitive(primitive),
+                },
+                owner: site.owner,
+                block: site.block,
+                instruction: site.instruction,
+                arguments: site.arguments,
+                owner_result: site.owner_result,
+            })
+            .collect(),
+    })
+}
+
+struct PreparedGraphFixture<'g, 'p, 'proof> {
+    graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
+    bytes: Vec<u8>,
+    entry: u16,
+    frames: Vec<ResourceGraphFrame>,
+}
+
+fn prepare_graph_fixture<'g, 'p, 'proof>(
+    graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
+) -> Result<PreparedGraphFixture<'g, 'p, 'proof>, String> {
+    let (object, captured) = graph_object(graph)?;
+    let plan = graph.prepared_plan().verified_plan().plan();
+    let runtime = buffer_link::compile_buffer_runtime(false, false)?;
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = directory.path().join("model-only-resource-graph");
+    link_parts(&object, Some(&runtime), None, &output)?;
+    let bytes = read_fixture_image(&output)?;
+    for capture in &captured {
+        capture.bind(&bytes, true)?;
+    }
+    let frames = captured
+        .into_iter()
+        .map(|capture| {
+            let id = usize::from(capture.function);
+            let frame = plan
+                .frames()
+                .get(id)
+                .ok_or("missing exact graph capture frame")?;
+            graph_frame(capture, frame)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let entry = u16::try_from(plan.entry()).map_err(|_| "graph entry id overflow")?;
+    // The path is never exposed or executed. The linked file is dropped;
+    // only its exact sealed proof-bound bytes and relative metadata remain.
+    Ok(PreparedGraphFixture {
+        graph,
+        bytes,
+        entry,
+        frames,
+    })
+}
+
+impl PreparedGraphFixture<'_, '_, '_> {
+    fn observe(
+        &self,
+        schedule: &[ResourceFixtureAllocation],
+    ) -> Result<ResourceGraphObservation, String> {
+        if self.frames.len() != self.graph.reachable_functions().len()
+            || self
+                .frames
+                .iter()
+                .zip(self.graph.reachable_functions())
+                .any(|(frame, &id)| usize::from(frame.function) != id)
+            || usize::from(self.entry) != self.graph.entry()
+        {
+            return Err("resource graph capture differs from immutable closure".into());
+        }
+        model_closed_resource_graph_elf(&self.bytes, FUEL, self.entry, &self.frames, schedule)
+    }
+}
+
+#[path = "closed_resource_graph_fixture_cases.rs"]
+mod cases;
