@@ -213,6 +213,33 @@ runtime observations are genuinely native. If both optional profiles are enabled
 the smoke has 25 checks (7 baseline, 7 byte-stdio, 11 line-report). The dedicated
 line-report compiler build may take several minutes; no proof budget is changed.
 
+For a candidate exposing the [bounded native stream-report command](bounded-stream-public-acceptance.md),
+append `--stream-report`. This adds thirteen independent checks: copy the
+ordinary two-module `examples/stream-report` project into the external smoke
+directory (including its imported `support.rb`), verify its pure transition,
+and build one ELF through the public checked `build-stream-report` command.
+The build's source-derived modeled and controlled native validation must pass;
+its counts must partition correctly, with at most twelve internal controlled
+native cases. The smoke separately runs the same immutable ELF eight times:
+multiple complete lines, empty EOF, binary input followed by partial EOF,
+application stop with unread suffix, overlong input, the 32-line cap,
+initial read error, and initial write error. It checks exact bytes, process
+stop, consumed input offset, empty stderr, empty runtime `PATH` and unchanged
+ELF hash. Source status 255 remains application data; an unsuccessful output
+write is process stop 6, not 255. Rebuilding to the existing path must fail
+unchanged. A concretely false initializer must be refuted by verify and build,
+without an output artifact.
+
+With all three optional profiles the smoke has 38 checks (7 baseline,
+7 byte-stdio, 11 line-report and 13 stream-report). Current research-release
+candidates exposing these commands should enable all three; older candidates
+without an executable profile can retain the corresponding earlier smoke.
+The stream command is restricted to at most 32 line attempts, 16 stored
+input bytes and 16 output bytes per line; it is not unrestricted I/O or a
+general host-progress or backend refinement theorem. Python drives the smoke
+only; the resulting Linux program needs neither Python nor C application
+glue. This is a rehearsal of unpacked release tools, not an official release.
+
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the
 recorded ISA, class and byte order; binary hashes identify the supplied

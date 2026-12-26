@@ -148,11 +148,15 @@ def smoke_typed_byte_stdio(work, report, check):
 
 
 def observe_line_report_elf(work, elf, original_digest, data, expected, output,
-                            consumed, *, write_error=False):
+                            consumed, *, write_error=False, read_error=False):
     record = {"argv": [f"./{elf.name}"], "stdin_hex": data.hex(),
               "expected_exit": expected, "expected_stdout_hex": output.hex(),
               "expected_consumed": consumed, "initial_write_error": write_error,
               "runtime_path": "", "passed": False}
+    if read_error:
+        record["initial_read_error"] = True
+        if data:
+            raise ValueError("initial read-error fixture must have empty input")
     try:
         require(record, digest(elf) == original_digest, "ELF changed before invocation")
         if record.get("mismatches"):
@@ -164,7 +168,7 @@ def observe_line_report_elf(work, elf, original_digest, data, expected, output,
             output_path = Path(directory) / "output"
             input_path.write_bytes(data)
             output_path.write_bytes(b"")
-            with input_path.open("rb") as inp, output_path.open("rb" if write_error else "wb") as out:
+            with input_path.open("wb" if read_error else "rb") as inp, output_path.open("rb" if write_error else "wb") as out:
                 process = subprocess.run(record["argv"], cwd=work, stdin=inp, stdout=out,
                                          stderr=subprocess.PIPE, timeout=5, check=False,
                                          env={"PATH": "", "LC_ALL": "C"})
@@ -257,6 +261,103 @@ def smoke_line_report(work, report, check):
             "expected a refuted status contract")
     require(failure, not os.path.lexists(rejected), "rejected proof produced an artifact")
 
+
+def smoke_stream_report(work, report, check):
+    # Copy the ordinary two-module source project, never rely on imports
+    # being resolved back into the checkout. The program itself is Rable.
+    project = work / "stream-report"
+    project.mkdir()
+    for name in ("main.rb", "support.rb"):
+        path = f"rable/examples/stream-report/{name}"
+        fixture = project / name
+        shutil.copy2(ROOT / path, fixture)
+        report["fixtures"][f"stream-report/{name}"] = {
+            "repository_path": path, "sha256": digest(fixture),
+        }
+    source = (project / "main.rb").read_bytes()
+    old = b"ensures { result.count == 0 }"
+    if source.count(old) != 1:
+        raise ValueError("stream-report negative fixture no longer identifies one initializer contract")
+    negative = project / "invalid.rb"
+    negative.write_bytes(source.replace(old, b"ensures { result.count == 255 }"))
+    report["fixtures"]["stream-report/invalid.rb"] = {
+        "derived_from": "stream-report/main.rb", "sha256": digest(negative),
+    }
+    fixture_name = "stream-report/main.rb"
+    proof = check(["./rable", "verify-stream-transition", fixture_name], 0)
+    require(proof, "proved stream initialization, inductive transition and output extent" in proof.get("stdout", "")
+            and "No host I/O or executable admission." in proof.get("stdout", ""),
+            "expected proof-only stream transition result")
+    elf = work / "raw-stream"
+    command = ["./rable", "build-stream-report", fixture_name, "-o", elf.name]
+    if proof["passed"]:
+        build = check(command, 0, timeout=1800)
+    else:
+        build = {"argv": command, "passed": False, "skipped": "stream transition proof did not validate"}
+        report["checks"].append(build)
+    summary = build.get("stdout", "")
+    match = re.search(
+        r"(\d+) decoded completed streams, (\d+) modeled write failures, "
+        r"(\d+) modeled incomplete schedules; (\d+) controlled native completed streams, "
+        r"(\d+) controlled initial read errors, (\d+) controlled initial write errors; "
+        r"(\d+) model-only completed cases", summary)
+    require(build, match is not None, "expected dedicated bounded stream validation counts")
+    if match is not None:
+        completed, failures, incomplete, native, read_errors, write_errors, model_only = (
+            int(value) for value in match.groups())
+        physical = native + read_errors + write_errors
+        require(build, min(completed, failures, incomplete, native, read_errors, write_errors, model_only) > 0
+                and physical <= 12 and model_only == completed + failures - physical,
+                "expected complete, bounded source-derived validation partition")
+    require(build, "At most 32 line attempts, 16 stored input bytes and 16 output bytes per line" in summary
+            and "0 empty EOF, 1 partial EOF, 2 overflow, 3 read error, 4 application stop, 5 line limit, 6 write failure" in summary
+            and "Source status is internal data." in summary and "Finite translation validation only" in summary,
+            "expected exact bounded profile and distinct terminal status")
+    require(build, elf.is_file(), "expected a generated ELF")
+    full = bytes((0, 1, 2, 3, 4, 5, 6, 7, 128, 129, 130, 131, 252, 253, 254, 255))
+    # Literal independent outputs, consumed positions and process stops.
+    # In particular the source step's status255 must not be a process exit.
+    cases = [
+        (b"abc\nDEF\n", 0, b"abcDEF", 8, False, False),
+        (b"", 0, b"", 0, False, False),
+        (b"\n" + full + b"\nA", 1, full + b"A", 19, False, False),
+        (b"X\nY\n", 4, b"X", 2, False, False),
+        (full + b"Xnext\n", 2, full, 17, False, False),
+        (b"A\n" * 32 + b"Z\n", 5, b"A" * 32, 64, False, False),
+        (b"", 3, b"", 0, False, True),
+        (b"\n" + full + b"\nnext\n", 6, b"", 18, True, False),
+    ]
+    if build["passed"]:
+        sha = digest(elf)
+        metadata = elf_target(elf)
+        report["generated_stream_report_elf"] = {"sha256": sha, "elf": metadata}
+        require(build, metadata["type"] == "ET_EXEC", "expected the non-PIE stream-report executable")
+        if build["passed"]:
+            for data, expected, output, consumed, write_error, read_error in cases:
+                report["checks"].append(observe_line_report_elf(
+                    work, elf, sha, data, expected, output, consumed,
+                    write_error=write_error, read_error=read_error))
+            duplicate = check(["./rable", "build-stream-report", fixture_name, "-o", elf.name], 1)
+            duplicate["elf_sha256"] = digest(elf)
+            require(duplicate, "output already exists" in duplicate.get("stderr", "")
+                    and not duplicate.get("stdout", "") and duplicate["elf_sha256"] == sha,
+                    "existing ELF was not rejected unchanged")
+    if not build["passed"]:
+        for data, *_ in cases:
+            report["checks"].append({"argv": [f"./{elf.name}"], "stdin_hex": data.hex(),
+                                     "passed": False, "skipped": "build did not validate"})
+        report["checks"].append({"argv": ["./rable", "build-stream-report", fixture_name, "-o", elf.name],
+                                 "passed": False, "skipped": "build did not validate"})
+    failure = check(["./rable", "verify-stream-transition", "stream-report/invalid.rb"], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold() and not failure.get("stdout", ""),
+            "expected a concretely refuted initializer contract")
+    rejected = work / "rejected-stream-report"
+    failure = check(["./rable", "build-stream-report", "stream-report/invalid.rb", "-o", rejected.name], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold() and not failure.get("stdout", ""),
+            "expected a concretely refuted initializer contract")
+    require(failure, not os.path.lexists(rejected), "rejected proof produced an artifact")
+
+
 def run_smoke(options, report):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("smoke requires an x86-64 Linux host (including WSL2)")
@@ -317,6 +418,8 @@ def run_smoke(options, report):
             smoke_typed_byte_stdio(work, report, check)
         if options.line_report:
             smoke_line_report(work, report, check)
+        if options.stream_report:
+            smoke_stream_report(work, report, check)
 
 
 def main():
@@ -333,6 +436,8 @@ def main():
                         help="also smoke the dedicated native typed byte stdio route")
     parser.add_argument("--line-report", action="store_true",
                         help="also smoke the dedicated native bounded line report route")
+    parser.add_argument("--stream-report", action="store_true",
+                        help="also smoke the dedicated native bounded stateful stream report route")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -355,7 +460,8 @@ def main():
         run_smoke(options, report)
     except (OSError, ValueError) as error:
         report["error"] = str(error)
-    expected_checks = 7 + (7 if options.typed_byte_stdio else 0) + (11 if options.line_report else 0)
+    expected_checks = (7 + (7 if options.typed_byte_stdio else 0) + (11 if options.line_report else 0)
+                       + (13 if options.stream_report else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
