@@ -1,7 +1,7 @@
 import Lean
 
 /-! Independent checked, half-open range-loop semantics on mathematical
-natural counters and a sequential state. This is not a proof of the Rust
+natural and bounded integer counters and a sequential state. This is not a proof of the Rust
 MIR lowerer, verifier, Cranelift backend, or effect/loan implementation. -/
 namespace CheckedRangeLoopModel
 
@@ -292,6 +292,70 @@ theorem same_name_inner_endpoints (outer : Nat → Nat) (name value : Nat) :
 theorem outer_binding_unchanged (env : Nat → Nat) (name value : Nat) :
     (bind env name value) name=value ∧ env name=env name := by simp [bind]
 
+-- The value zero of the natural machine is the *lower representable value*
+-- of the source type, not necessarily mathematical zero. No conversion to
+-- an unsigned source type takes place in the implementation.
+def offset (floor value : Int) : Nat := (value - floor).toNat
+
+def rank (cursor upper : Int) : Nat := (upper - cursor).toNat
+
+theorem offset_faithful {floor value : Int} (h : floor ≤ value) :
+    floor + (offset floor value : Int) = value := by
+  unfold offset
+  omega
+
+-- On representable endpoints this transports the existing natural entry
+-- semantics, including the distinction between equal and reversed ranges.
+theorem typed_entry {floor lo hi : Int} (hl : floor ≤ lo) (hh : floor ≤ hi)
+    (inv : Bool) :
+    entry (offset floor lo) (offset floor hi) inv =
+      (if hi < lo then .bypass else if !inv then .reject
+       else if lo < hi then .body else .exit) := by
+  have l := offset_faithful hl
+  have r := offset_faithful hh
+  have rev : offset floor hi < offset floor lo ↔ hi < lo := by omega
+  have ord : offset floor lo < offset floor hi ↔ lo < hi := by omega
+  simp only [entry, rev, ord]
+
+-- The count of the existing trace is exact even across signed zero.
+theorem typed_trace_length {floor lo hi : Int} (hl : floor ≤ lo) (hh : floor ≤ hi) :
+    (indices (offset floor lo) (offset floor hi)).length = rank lo hi := by
+  rw [half_open_length]
+  unfold rank offset
+  omega
+
+theorem typed_trace_contains {floor lo hi : Int} (j : Nat)
+    (hl : floor ≤ lo) (hh : floor ≤ hi) :
+    j ∈ indices (offset floor lo) (offset floor hi) ↔
+      lo ≤ floor + (j : Int) ∧ floor + (j : Int) < hi := by
+  rw [half_open_membership]
+  have l := offset_faithful hl
+  have r := offset_faithful hh
+  omega
+
+theorem rank_zero_iff (lo hi : Int) : rank lo hi = 0 ↔ hi ≤ lo := by
+  unfold rank
+  omega
+
+-- Continuing the body is the only path which requires this increment.
+-- Advancing is representable in the *original* type; rank is a separate
+-- mathematical natural and is never truncated to the source type.
+theorem typed_step {floor cursor upper ceiling : Int} (lowerBound : floor ≤ cursor)
+    (guard : cursor < upper) (upperBound : upper ≤ ceiling) :
+    (floor ≤ cursor + 1 ∧ cursor + 1 ≤ ceiling) ∧
+    offset floor (cursor + 1) = offset floor cursor + 1 ∧
+    rank cursor upper = rank (cursor + 1) upper + 1 := by
+  unfold offset rank
+  omega
+
+-- For every signed domain [-m, m-1] with m ≥ 1 the initial full-span
+-- rank is 2*m-1: generally larger than a signed machine value.
+theorem signed_full_span_rank (m : Nat) (positive : 0 < m) :
+    rank (-(m : Int)) ((m : Int) - 1) = 2*m - 1 ∧
+    (m : Int) - 1 < (rank (-(m : Int)) ((m : Int) - 1) : Int) := by
+  unfold rank
+  omega
+
 end CheckedRangeLoopModel
 #print axioms CheckedRangeLoopModel.start_snapshot
 #print axioms CheckedRangeLoopModel.end_observes_left
@@ -329,3 +393,10 @@ end CheckedRangeLoopModel
 #print axioms CheckedRangeLoopModel.unrelated_name_preserved
 #print axioms CheckedRangeLoopModel.same_name_inner_endpoints
 #print axioms CheckedRangeLoopModel.outer_binding_unchanged
+#print axioms CheckedRangeLoopModel.offset_faithful
+#print axioms CheckedRangeLoopModel.typed_entry
+#print axioms CheckedRangeLoopModel.typed_trace_length
+#print axioms CheckedRangeLoopModel.typed_trace_contains
+#print axioms CheckedRangeLoopModel.rank_zero_iff
+#print axioms CheckedRangeLoopModel.typed_step
+#print axioms CheckedRangeLoopModel.signed_full_span_rank

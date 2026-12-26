@@ -1,9 +1,9 @@
 # Independent checked range-loop model
 
-`formal/lean/CheckedRangeLoopModel.lean` checks 36 original theorems under
+`formal/lean/CheckedRangeLoopModel.lean` checks 43 original theorems under
 Lean 4.19.0 (official Linux release, commit `6caaee842e94`).
-It models a sequential state and mathematical natural counters for explicit
-`for i:u64 in lo..hi` loops. The two endpoint state functions are each
+It models sequential state and a natural-valued trace. An order-preserving
+offset embeds every supported integer counter into that trace. The two endpoint state functions are each
 evaluated once, left before right; the lower value is retained even when
 the right expression changes state. The ordered header distinguishes
 reversed ranges (bypass the header), equal endpoints (establish invariant
@@ -16,6 +16,28 @@ A continuing body can advance the induction variable once: if
 valid, and the positive measure `hi-i` decreases by exactly one. Equal
 maximum endpoints do not increment the counter; the interval
 `MAX-1..MAX` has exactly one element.
+
+For signed and unsigned counters, the specified lower bound `floor` is the
+minimum representable value of the type. The natural offset of an endpoint
+is `(value - floor).toNat`. Adding the floor back recovers its exact value:
+a negative input is not clamped to zero. This embedding preserves the entry
+guard above, half-open membership, and trace length. In particular, the
+trace length is zero **exactly** when the endpoints are equal or reversed.
+A continuing step below a representable endpoint increments within the
+original integer type. Separately, its natural ranking function
+`(upper - cursor).toNat` decreases by exactly one. For a signed domain
+`[-m, m-1]` the maximum initial rank is `2*m-1`; for `i64` it is
+`18446744073709551615`, which cannot be stored in an `i64`. It is not a
+machine-width subtraction in the loop body.
+
+The matching [source fixture](../examples/typed_ranges.rb) covers all eight
+counter types, including crossing zero, and exercises the first two iterations
+of the widest signed range with `continue` and `break`. The separate
+[native regression](../tests/integration/check-typed-ranges.sh) checks a
+widened count on all 65,536 pairs of signed-byte endpoints. The arguments in
+Lean apply at any representable bounds and do not depend on either test;
+neither the model nor those examples prove the compiler implements this
+embedding for every program.
 
 The finite operational model returns an exact trace prefix of this list,
 never more steps than its candidate indices. On normal completion the
@@ -50,10 +72,9 @@ cargo build --locked -p rable-cli
 LEAN=/path/to/lean-4.19.0/bin/lean bash formal/lean/check-checked-range-loops.sh
 ~~~
 
-Both stages pass on shared stage36 integration `4497e17`. All 17 source
-fixture files parse, the Lean runner requires every one of the 36 axiom
-reports and permits only standard Lean axioms or none, and five positive
-programs verify and agree among native ELF, decoded ELF and MIR:
+The Lean-only runner requires all 43 axiom reports and permits only standard
+Lean axioms or none. The full runner also compares five positive source
+programs among native ELF, decoded ELF and MIR:
 verified prefix fill and unchanged suffix (42); ordered/reversed/equal
 effectful endpoints with exact left-to-right pre/postconditions (42);
 upper u64 boundary and early return (full bits `0xfffffffffffffffe`,
@@ -63,8 +84,9 @@ otherwise false user invariant and unreachable indexed write (42).
 
 Eleven negatives reject equal and ordered false entry invariants, an
 insufficient inductive invariant, an out-of-bounds index, induction
-variable mutation or mutable loan, an active shared owner loan, signed
-endpoints/counter, escaped binder and an endpoint's failed precondition.
+variable mutation or mutable loan, an active shared owner loan, an `i64`
+endpoint on a `u64` counter, a non-integer counter, an escaped binder and
+an endpoint's failed precondition.
 The insufficient invariant produces **unknown** with an unvalidated
 inductive countermodel, not a claimed concrete counterexample; this
 still denies admission. The bad bounds case is concretely refuted with

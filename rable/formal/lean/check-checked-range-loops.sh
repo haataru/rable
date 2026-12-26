@@ -33,14 +33,14 @@ if ! printf '%s\n' "$lean_output" | awk '
     }
     /does not depend on any axioms$/ { ++count; next }
     { bad=1 }
-    END { if (bad || count != 36) exit 1 }
+    END { if (bad || count != 43) exit 1 }
 '; then
     echo "Unexpected Lean axiom or missing theorem report." >&2
     exit 1
 fi
 
 if [[ "${1:-}" == "--lean-only" ]]; then
-    echo "Lean-only checked range loop cross-check: 36 theorems checked."
+    echo "Lean-only checked range loop cross-check: 43 theorems checked."
     exit 0
 fi
 if [[ ! -x "$rable_bin" ]]; then
@@ -90,4 +90,4 @@ negative negative/signed_endpoint 'expected U64'
 negative negative/non_integer_counter 'fixed-width integer'
 negative negative/escaped_binder 'unknown local|unknown symbol'
 negative negative/endpoint_order 'refuted' 'call finish requires'
-echo "Independent checked range loop check passed: 36 Lean theorems, five validated fixtures and eleven rejections."
+echo "Independent checked range loop check passed: 43 Lean theorems, five validated fixtures and eleven rejections."
