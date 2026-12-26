@@ -16,13 +16,15 @@ cargo build --locked -p rable-cli
 target/debug/rable verify --json examples/verified_calls.rb
 bash tests/integration/check-measurement-report.sh target/debug/rable
 bash tests/integration/check-bulk-stream-source.sh target/debug/rable validate
+python3 -B tests/integration/check-line-report-entry.py target/debug/rable
 ```
 
 | Gate | What is already exercised | Accept this candidate only when |
 | --- | --- | --- |
 | [ ] Contract checking | [Verified calls](../examples/verified_calls.rb) and [the measurement harness](../tests/integration/check-measurement-report.sh) | The valid program is admitted. Each of the harness's three wrong assertions is **refuted in the intended function**, not merely rejected by parsing. Attempting to build each into a fresh output path leaves it absent. |
 | [ ] Modules, collections and native output | [Measurement source](../library/measurement_report.rb) imports the sorted collection. Its independent oracle also covers absent and repeated values. | From a fresh checkout, the ELF exits with **7** and the MIR and decoded model both return **0xffff8000800a0207**. Retain the native and modeled results separately: Linux exit status exposes only the low byte. |
-| [ ] Real input | [Bulk stream harness](../tests/integration/check-bulk-stream-source.sh) builds a distinct, restricted input program. | Run its native and decoded checks using the `validate` argument above; record the tested bounds and observed I/O. This is not evidence that the measurement program accepts external input. |
+| [ ] Real input and output | [Bulk stream](../tests/integration/check-bulk-stream-source.sh) and the [public line report](../tests/integration/check-line-report-entry.py), including actual imported temperature parser and formatter. | Run native and decoded checks for both profiles. Require one built ELF on different benign inputs; exact stdout bytes, status, consumed input and controlled failure; record single-line/bulk bounds and distinguish model-only cases. |
+| [ ] Nested typed outcomes | [Direct nested Copy sum acceptance](nested-copy-sum-acceptance.md) exercises guarded `Result<Option<...>,...>` and nested private calls. | Ordinary native/model observations agree; forbidden indirect ownership/aggregate forms, incorrect guards and excess depth or word limits are rejected without an ELF. |
 
 The full [CLI contract](cli.md) matters: an unknown obligation is neither a
 counterexample nor a successful proof. Abstract typed-sequence commands can
@@ -31,45 +33,59 @@ that a user can build.
 
 ## 2. Can one program combine the pieces?
 
-**Open functional gate.** The two executables above do not establish that
-external input, ordinary reusable modules, a checked collection and typed
-failure handling work *together*. Require one ordinary `.rb` entry point,
-a build command and an independent oracle. Do not hand-specialize the
-compiler for the application's name or substitute a host implementation
-for a missing language feature.
+**One bounded line is supported; the broader functional gate remains open.**
+The native [line-report profile](bounded-line-output.md#bounded-report-executable)
+combines real stdin/stdout with an ordinary pure continuation. Its public build
+checks the exact continuation, extent and private calling convention, then
+validates the candidate on a fixed corpus of decoded and controlled native
+observations. The [temperature example](../library/temperature_line_output_example.rb)
+uses reusable modules for numeric parsing, typed failure and output formatting.
+It is not a general effectful ordinary entry: one attempt stores at most 16 input
+bytes, observes at most 17 completed reads, and writes at most 16 output bytes.
 
-- [ ] Specify the input format, resource bound, observable outputs and
-  failure outcomes before comparing implementations.
+```sh
+target/debug/rable build-line-report library/temperature_line_output_example.rb -o /tmp/temperature-report
+printf '91 92\n' | /tmp/temperature-report  # above 0 (exit 2)
+printf '20 80\n' | /tmp/temperature-report  # clear (exit 0)
+```
+
+Use a fresh output path; the second input uses the same artifact. The public
+[acceptance harness](../tests/integration/check-line-report-entry.py) also checks
+raw binary prefixes, empty/partial EOF, overflow, initial read and write errors,
+exact consumed offsets and no-clobber publication. The build corpus distinguishes
+modeled prefix-read errors, partial/failed writes and incomplete observations
+from cases actually controlled on Linux. For a research candidate, record its
+own completed build and independent oracle results rather than inferring a run
+from the existence of this harness.
+
+The larger systems-language milestone still requires a coherent multi-line or
+file-processing program with reusable state, checked collections and typed
+failures. The ordinary [stateful temperature library](temperature-stream-step.md)
+can already carry a clipped alarm streak between *supplied* completed lines,
+using nested typed results and exact report formatting. Its
+[initializer and transition](temperature-stream-profile-example.md) have no
+host operations. There is no public native repeated-line build profile here.
+The staged [file validator](../tests/spec/file-validator/README.md) is another
+possible target, not an admitted native application.
+
+- [ ] Specify the input format, resource bound, observable outputs and failure
+  outcomes before comparing implementations.
 - [ ] Build **one** native artifact for each stated configuration. Feed it
   different inputs without changing or recompiling its source. Cover empty,
-  typical, exactly-full and over-limit inputs plus a typed failure case.
-  Compare exact output and status, including preservation of input where
-  the contract promises it.
-- [ ] Compare the reference/decoded observations on the same fixtures.
-  Distinguish outcomes induced on Linux from outcomes exercised only in
-  the model. Record any path not yet supported; do not silently skip it.
+  typical, exactly-full and over-limit inputs plus typed failures. Compare
+  precise output, status and preservation of unread input where promised.
+- [ ] Compare the reference/decoded observations on the same fixtures, and
+  distinguish physically controlled Linux outcomes from modeled ones. Record
+  every unsupported path. No application-specific compiler rule or host
+  implementation substitutes for missing language functionality.
 
-The [staged file validator](../tests/spec/file-validator/README.md) is one
-possible target. Its oracle is runnable; its future source sketch is not
-an executable acceptance result. If another application meets this gate,
-link its source, independent oracle and CI invocation instead.
+The one-byte, bounded byte-loop and bulk-loop profiles remain intentionally
+restricted to their own typed operation and control-flow models. They do not
+admit arbitrary reusable numerical aggregation in an effectful loop. The
+ordinary [active-time report](../library/active_time_report.rb) composes verified
+collection modules over a fixed trace. These examples are complementary,
+not evidence of unrestricted I/O or native ownership.
 
-
-Current executable input profiles do not yet close this gate. The
-[one-byte example](../examples/stdio-byte/README.md) uses at most one read
-and one write along each path (including failed requests), as enforced in
-the [effect verifier](../compiler/rable-logic/src/byte_buffer.rs). The
-[bounded byte loop](../examples/bounded-stream/main.rb) and [bulk loop](../examples/bulk-stream/main.rb)
-read up to a fixed bound; their source admission requires exact canonical
-read/count/push or read/count bodies, checked by the
-[byte-loop](../compiler/rable-mir/src/stream_loop/source.rs) and
-[bulk-loop](../compiler/rable-mir/src/bulk_stream_loop/source.rs) recognizers.
-Those bodies do not admit an arbitrary per-item numerical aggregation or
-reusable collection call. The [active-time report](../library/active_time_report.rb)
-composes three ordinary verified modules, but works from a fixed simulated
-trace, not stdin. These are complementary positive baselines, not a
-combined executable with independent user-supplied measurements and
-verified statistics. A richer stdin application remains an open gate.
 ## 3. Can someone reproduce what is being released?
 
 - [ ] Record the candidate SHA, clean source checkout, target triple,

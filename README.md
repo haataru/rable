@@ -3,7 +3,7 @@
 Research preview. Not maintained and not accepting contributions.
 
 > [!WARNING]
-> No comprehensive security audit has been completed. Do not use Rable for deployment or verification of untrusted code.
+> No comprehensive independent security audit has been completed. Do not use Rable for deployment or verification of untrusted code.
 
 Rable is a Rust-like systems language that checks function contracts before compiling to native x86-64 Linux code. Source files use the `.rb` extension.
 
@@ -35,13 +35,15 @@ At a call to `increment`, the caller must establish the two bounds on `x`. Withi
 
 The compiler translates each function into typed control-flow blocks (MIR). It constructs proof obligations for contracts, indexed accesses, arithmetic and loop invariants. For the ordinary verification path, Z3 helps discharge those obligations. A failed or inconclusive obligation blocks code generation. Cranelift compiles the admitted MIR into native code.
 
+Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-acceptance.md), such as `Result<Option<u8>, u16>`. The shared layout allows up to eight direct sum levels and 32 flattened words, including inactive payloads and tags; private call limits still apply. Access requires the correct variant at each level. This does not admit sums embedded inside records or arrays, nested ownership resources, or general aggregate equality.
+
 ## Demos
 
 - **[Owned byte buffer](rable/examples/owned-byte-buffer/).** A closed allocation-effect program verifies both successful reservation and denial, compiles to a static ELF with a private no_std runtime, and releases its buffer before returning. This is a restricted heap profile, not a general allocator or a proof of native equivalence.
 
 - **[One-byte stream](rable/examples/stdio-byte/).** A closed I/O-effect program distinguishes a read byte, end of input and read/write failure. It can echo any byte in a static ELF; its return contract is checked over modeled I/O outcomes, not arbitrary host behavior.
 
-- **[Bounded line analyzer](rable/docs/bounded-line-native-candidate.md).** One native ELF reads a line of up to 16 stored bytes from stdin, calls the ordinary verified measurement parser, and returns a compact status. The explicit build profile proves its exit range and validates the exact artifact on a fixed corpus; it has no stdout or general I/O admission.
+- **[Bounded line report](rable/docs/bounded-line-output.md#bounded-report-executable).** `build-line-report` reads at most one LF-framed line (16 stored bytes, 17 completed read responses), calls an ordinary verified pure continuation and writes up to 16 proved output bytes. The [raw echo](rable/examples/line-report/raw_echo.rb) preserves binary data; the [temperature report](rable/library/temperature_line_output_example.rb) composes the existing parser and formatter. A fixed decoded and controlled native corpus gates the exact ELF before the local output is published. No C or Python application adapter is needed. This is one-line I/O, not an unrestricted effect ABI.
 
 - **[Bounded stream](rable/examples/bounded-stream/).** A canonical invariant-checked loop reads arbitrary bytes into reserved storage and returns the successful byte count. Its symbolic proof checks the initialized prefix and dynamic request bound without enumerating input streams. Native code contains a real backedge; validation compares deterministic modeled and native read/exit observations.
 
@@ -49,7 +51,9 @@ The compiler translates each function into typed control-flow blocks (MIR). It c
 
 - **[Binary search](rable/examples/binary_search.rb).** For any four sorted integers, including repeats, the result partitions the array around a search key. The postcondition describes both sides of that partition; the loop's measure proves termination.
 
-- **[Measurement report](rable/docs/guide.md#measurement-report-a-composed-executable).** An ordinary compiled application composes bounded sorted values, exact typed insertion/removal outcomes and reusable contracts for three signed measurement batches. The modeled full report is `0xffff8000800a0207`; the native Linux exit is 7. The batches are fixed, not a general input/reporting service.
+- **[Fixed-batch statistics](rable/docs/guide.md#measurement-report-a-composed-executable).** An ordinary executable composes bounded sorted values and typed insertion/removal outcomes. Its measurement batches are fixed.
+
+- **[Stateful measurement steps](rable/docs/temperature-stream-step.md).** Pure modules preserve an alarm streak across supplied lines, return typed `Result<Option<BatchTransition>, u8>` outcomes, reset continuity after a rejected complete line, and format exact report bytes. The [stream boundary](rable/docs/temperature-stream-profile-example.md) declares the initializer and state transition; repeated native stdin/stdout is not a public executable profile.
 
 - **[Proof terms](tessera/).** Tessera checks explicit terms for dependent functions and pairs, induction on natural numbers, and equality transport. Its kernel is separate from the compiler: a theorem checked by Tessera cannot by itself authorize an executable.
 - **[Translation checks](x86-model/).** `rable validate` compares the MIR interpreter with a separately decoded execution of a generated binary and the real Linux process. These are observations of that program, not a proof of the backend for every program.
@@ -64,6 +68,16 @@ cargo build --locked -p rable-cli
 target/debug/rable verify examples/verified_calls.rb
 target/debug/rable validate examples/verified_calls.rb
 ```
+
+For a real bounded stdin/stdout example, choose an unused output path:
+
+```sh
+target/debug/rable build-line-report examples/line-report/raw_echo.rb -o /tmp/rable-raw-echo
+printf 'hello\n' | /tmp/rable-raw-echo
+# stdout is exactly hello (no LF); exit 0.
+```
+
+The build checks the ordinary continuation, exact output extent and private calling convention, and compares the candidate with a finite decoded/reference corpus and controlled Linux executions. It is not a universal proof of machine-code correctness.
 
 For a failure you can inspect, run `target/debug/rable verify --json examples/negative/off_by_one.rb` from the same directory. With `x = 1`, the result violates the promised upper bound. See the [language guide](rable/docs/guide.md) for proof replay, freestanding objects and the supported subset.
 

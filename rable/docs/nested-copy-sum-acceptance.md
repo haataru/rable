@@ -1,11 +1,15 @@
 # Direct nested Copy sum acceptance
 
-The staged ordinary value profile admits *direct* payload-bearing sums inside
-payload-bearing sums. This acceptance suite is a source-to-ELF gate for that
-profile, not evidence that the implementation is already admitted or released.
-It does not enlarge the private ABI, add raw layouts or enable nested ownership
-resources, effects, equality, or an external calling convention.
-
+The ordinary value profile supports *direct* payload-bearing sums inside
+payload-bearing sums, such as `Result<Option<u8>,u16>`. The compiler, ordinary
+verifier and independent model use the bounded checked layout; the positive
+fixtures below exercise the actual ordinary native build. The shared layout
+allows up to eight sum levels and 32 flattened words (including all tags and
+inactive payloads); the existing private calling limits still apply. The
+acceptance suite is a source-to-ELF test of that profile, not a release approval
+or a universal theorem about generated binaries. It does not enlarge the
+private ABI, add raw layouts or enable nested ownership resources, indirect
+sums, effects, aggregate sum equality, or an external calling convention.
 ## Positive fixtures
 
 - [`result-library/nested.rb`](../examples/result-library/nested.rb) instantiates
