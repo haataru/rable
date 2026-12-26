@@ -7,6 +7,7 @@ pub use file_validator::{
 };
 mod file_prefix;
 pub mod file_prefix_composite;
+pub mod file_prefix_composite_reference;
 pub mod file_prefix_rule;
 pub use file_prefix::{
     FilePrefixBindingStage, FilePrefixProofError, VerifiedFilePrefix, verify_file_prefix,
