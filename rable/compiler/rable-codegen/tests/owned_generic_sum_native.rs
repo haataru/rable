@@ -160,6 +160,75 @@ fn generic_owned_payloads_modules_aliases_and_named_array_instances_match_native
 }
 
 #[test]
+fn direct_nested_copy_sum_preserves_nominal_payload_native_and_model() {
+    // Retain the former rejected source verbatim: a direct nested Copy sum
+    // is now legal. Also exercise both tags and the active record payload.
+    for (source, expected_bits) in [
+        (
+            "fn main()->u64 {let a=Maybe::<Maybe<Left>>::None;return 0;}",
+            0,
+        ),
+        (
+            r#"
+            #[total] fn nested(tag:u8,x:Left)->Maybe<Maybe<Left>>
+            ensures{
+                (tag==0 && is_variant(result,Maybe::<Maybe<Left>>::None)) ||
+                (tag==1 && is_variant(result,Maybe::<Maybe<Left>>::Some) &&
+                    is_variant(payload(result,Maybe::<Maybe<Left>>::Some,0),Maybe::<Left>::None)) ||
+                (tag>1 && is_variant(result,Maybe::<Maybe<Left>>::Some) &&
+                    is_variant(payload(result,Maybe::<Maybe<Left>>::Some,0),Maybe::<Left>::Some) &&
+                    payload(payload(result,Maybe::<Maybe<Left>>::Some,0),Maybe::<Left>::Some,0).mark==x.mark)
+            } {
+                if tag==0 {return Maybe::<Maybe<Left>>::None;}
+                if tag==1 {return Maybe::<Maybe<Left>>::Some(Maybe::<Left>::None);}
+                return Maybe::<Maybe<Left>>::Some(Maybe::<Left>::Some(x));
+            }
+            #[total] fn selected(tag:u8,x:Left)->u64
+            ensures{(tag==0 && result==0) || (tag==1 && result==1) || (tag>1 && result==x.mark)} {
+                let a=nested(tag,x);
+                match a {
+                    Maybe::<Maybe<Left>>::None=>{return 0;},
+                    Maybe::<Maybe<Left>>::Some(b)=>{
+                        match b {
+                            Maybe::<Left>::None=>{return 1;},
+                            Maybe::<Left>::Some(c)=>{return c.mark;},
+                        }
+                    },
+                }
+            }
+            fn main()->u64 ensures{result==TOP} {
+                let x=new Left{mark:TOP,signed:-301};
+                assert(selected(0,x)==0);
+                assert(selected(1,x)==1);
+                return selected(2,x);
+            }
+            "#,
+            u64::MAX,
+        ),
+    ] {
+        let program = lower(&format!("{PREFIX}{source}")).unwrap();
+        let decoded = decode_program(&encode_program(&program).unwrap()).unwrap();
+        assert_eq!(decoded, program);
+        let report = rable_logic::verify(&decoded);
+        let token = report
+            .verified
+            .unwrap_or_else(|| panic!("{:?}", report.findings));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("nested");
+        rable_codegen::emit_elf(&token, &file).unwrap();
+        let expected = rable_semantics::execute(&decoded, "main", &[], 100000);
+        let model = rable_semantics::model_linux_elf(&fs::read(&file).unwrap(), 100000).unwrap();
+        rable_semantics::compare_model_return(&expected, &model).unwrap();
+        assert_eq!(model.exit_arg, expected_bits);
+        rable_semantics::compare_linux_exit(
+            &expected,
+            Command::new(&file).status().unwrap().code().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn wrong_nominal_array_instance_or_unsupported_owned_payload_never_reaches_native() {
     for source in [
         "fn main()->u64 {let a=Maybe::<Left>::Some(new Left{mark:1,signed:0});let b:Maybe<Right> = a;return 0;}",
@@ -167,7 +236,10 @@ fn wrong_nominal_array_instance_or_unsupported_owned_payload_never_reaches_nativ
         "fn main()->u64 {let a=Reply::<[u64;CAP],bool>::Ok([1,2,3]);match a{Reply::<[u64;2],bool>::Ok(v)=>{return v[0];},Reply::<[u64;2],bool>::Err(flag)=>{return 0;},}}",
         "fn main()->u64 {let a=Maybe::<[Left;0]>::Some([]);let b:Maybe<[Right;0]> = a;return 0;}",
         "fn main()->u64 {let a=Maybe::<[u64;33]>::None;return 0;}",
-        "fn main()->u64 {let a=Maybe::<Maybe<Left>>::None;return 0;}",
+        "fn main()->u64 {let a=Maybe::<Maybe<Left>>::None;let b:Maybe<Maybe<Right>> = a;return 0;}",
+        "fn main()->u64 {let a=Maybe::<[Maybe<Left>;0]>::None;return 0;}",
+        "enum Unit{Only} fn main()->u64 {let a=Maybe::<Unit>::None;return 0;}",
+        "enum Recursive{Next(Recursive)} fn main()->u64 {return 0;}",
     ] {
         assert!(lower(&format!("{PREFIX}{source}")).is_err(), "{source}");
     }
