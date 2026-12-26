@@ -73,6 +73,19 @@ adapter or of libc. This is native hosted interoperability, **not** a
 pure Rable I/O program. The integrated acceptance check runs one linked
 binary outside the checkout with no compiler on its PATH.
 
+## Checking a header once
+
+A consumer that needs more detail than the exit status can match
+`check_header(used, low, high)`. `TooManySamples(n)` preserves the supplied
+count (and takes precedence over an inverted band). `InvertedLimits(lo,hi)`
+preserves the two actual limits. `Ready(h)` preserves all three inputs and
+establishes the preconditions of `first_excursion(readings,h.used,h.low,h.high)`.
+The consumer can now match the resulting `Option<Excursion>` without restating
+those checks; see the [separate client](../library/temperature_header_example.rb).
+The guarantee comes from the constructor's contract and the match, not a
+claim that every manually constructed `BatchHeader` is valid. The compact
+`assess` and native `status` APIs keep their existing behavior.
+
 ## What this application needs next
 
 1. **One ordinary Rable entry point for real input and analysis.** The
@@ -85,7 +98,7 @@ binary outside the checkout with no compiler on its PATH.
 2. **Less friction composing typed outcomes.** The attempted
    `Result<Option<Excursion>, BatchError>` match was rejected during MIR
    lowering: its concrete sum arguments were outside the admitted subset.
-   The four-way application enum is a supported and working alternative.
+   The separate header check and four-way application enum are supported alternatives. See the [nested outcome admission plan](nested-copy-outcomes.md).
 3. **Continuous monitoring if needed.** The present task only needs a
    bounded chronological batch; arbitrary `Vec<T>`, networking, and threads
    are not prerequisites for this tool. A later streaming version should keep

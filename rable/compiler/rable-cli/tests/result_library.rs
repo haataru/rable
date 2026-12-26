@@ -65,6 +65,7 @@ fn wrong_specializations_and_failed_generic_value_proofs_never_build() {
     for (name, status) in [
         ("wrong_specialization.rb", "error"),
         ("wrong_pattern.rb", "error"),
+        ("nested_outcome.rb", "error"),
         ("wrong_arity.rb", "error"),
         ("invalid_template.rb", "error"),
         ("private_import/main.rb", "error"),
@@ -84,6 +85,12 @@ fn wrong_specializations_and_failed_generic_value_proofs_never_build() {
             report.contains(&format!("\"status\":\"{status}\"")),
             "{name}: {report}"
         );
+        if name == "nested_outcome.rb" {
+            assert!(
+                report.contains("cannot contain another enum in the bounded Copy layout"),
+                "{name}: {report}"
+            );
+        }
         if status == "refuted" {
             assert!(
                 report.contains("\"counterexample\":[{\"name\":"),

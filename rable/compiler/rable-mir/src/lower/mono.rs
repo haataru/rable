@@ -401,6 +401,11 @@ impl<'a> Mono<'a> {
                 if args.is_empty() && (allow_array || !matches!(bound, Type::Array(..))) {
                     return Ok(bound.clone());
                 }
+            } else if self.enums.contains_key(name.as_str()) {
+                return Err(error(
+                    span,
+                    "generic sum arguments cannot contain another enum in the bounded Copy layout; match the outer outcome before constructing the next",
+                ));
             } else if self.structs.contains_key(name.as_str()) {
                 if name.len() > MAX_AGGREGATE_NAME_BYTES {
                     return Err(error(

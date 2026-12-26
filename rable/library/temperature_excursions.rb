@@ -43,6 +43,32 @@ pub fn first_excursion(readings:[i16;4], used:u64, low:i16, high:i16) -> Option<
     return Option::<Excursion>::None;
 }
 
+// A checked header can be reused with several equally sized sample buffers.
+// The ready payload preserves the inputs; the two errors carry diagnostic data.
+pub struct BatchHeader { used:u64, low:i16, high:i16 }
+pub enum HeaderCheck { Ready(BatchHeader), TooManySamples(u64), InvertedLimits(i16,i16) }
+
+#[verified]
+#[total]
+pub fn check_header(used:u64, low:i16, high:i16) -> HeaderCheck
+    ensures { is_variant(result,HeaderCheck::TooManySamples) == (used > 4) }
+    ensures { is_variant(result,HeaderCheck::InvertedLimits) == (used <= 4 && low > high) }
+    ensures { is_variant(result,HeaderCheck::Ready) == (used <= 4 && low <= high) }
+    ensures { !is_variant(result,HeaderCheck::TooManySamples) ||
+        payload(result,HeaderCheck::TooManySamples,0) == used }
+    ensures { !is_variant(result,HeaderCheck::InvertedLimits) ||
+        (payload(result,HeaderCheck::InvertedLimits,0) == low &&
+         payload(result,HeaderCheck::InvertedLimits,1) == high) }
+    ensures { !is_variant(result,HeaderCheck::Ready) ||
+        (payload(result,HeaderCheck::Ready,0).used == used &&
+         payload(result,HeaderCheck::Ready,0).low == low &&
+         payload(result,HeaderCheck::Ready,0).high == high) }
+{
+    if used > 4 { return HeaderCheck::TooManySamples(used); }
+    if low > high { return HeaderCheck::InvertedLimits(low,high); }
+    return HeaderCheck::Ready(new BatchHeader { used:used, low:low, high:high });
+}
+
 // External callers can pass an invalid sample count or calibration without
 // having to discharge a precondition. Do not confuse these with "no alarm".
 pub enum Assessment { InvalidCount, InvertedBand, Clear, Alarm(Excursion) }
