@@ -614,3 +614,47 @@ Run `cargo test --locked -p rable-semantics --test bounded_line_reference`.
 This model performs no host read, parsing, or output; it grants no proof
 token or executable admission, and says nothing about asynchronous host
 events, liveness, or arbitrary machine behavior.
+
+## Bounded multi-line stream reference
+
+`bounded_multi_line_reference::observe` composes the independent completed
+line reader and bounded report writer for at most 32 started line
+observations. The supplied schedules contain abstract completed replies,
+not host file descriptors. Each line stores at most 16 bytes, attempts at
+most 17 completed reads and proposes at most 16 output bytes. Across the
+finite stream there are at most 544 completed input responses and 512
+completed output responses or accepted output bytes. Unused reply suffixes
+are retained exactly; exhausting a required schedule is inconclusive, not
+an implicit EOF or failed write.
+
+A trusted deterministic pure transition receives a copy of the current
+application state and only the completed input kind and packed/stored
+prefix. It cannot inspect subsequent input or write replies through this
+argument. The transition proposes a next Copy state, ordinary status,
+stop flag and two packed output words with an active extent. This is a
+mathematical callback assumption; Rust `Fn` and `Copy` do not independently
+prove purity or callback termination. The model contains no application
+classifier or process-exit mapping.
+
+A completed LF, including an empty LF, invokes the transition. A partial
+EOF is processed once. Empty EOF stops without transition or report.
+Overlong or read-error observations may produce one final diagnostic,
+but the model stops regardless of the application flag and never treats
+the unconsumed suffix as a new record. Output failure takes precedence
+when a terminal diagnostic cannot be completed, while the trace still
+records the input's terminal kind. Invalid output extent is rejected
+before consuming any write reply. On valid output, state commits only
+when the complete active prefix was accepted, including an empty report.
+Zero progress, error, incomplete or malformed write leaves the previous
+state unchanged; already accepted bytes remain observed and are never
+rolled back. No retry or following line is started after a failed report.
+
+The result records every started line, pure proposal, exact requested and
+accepted write slices, committed-state flag, source status, total counts,
+concatenated accepted output, and exact unused schedule suffixes. The
+focused `bounded_multi_line_reference` tests compare explicit expected
+values for empty/partial LF and EOF, terminal diagnostics, transactional
+partial-output failure, malformed/incomplete schedules and all 32 maximal
+lines. This is source-only finite reference infrastructure: it introduces
+no compiler admission, executable, runtime/syscall, host liveness claim,
+or machine-code refinement theorem.
