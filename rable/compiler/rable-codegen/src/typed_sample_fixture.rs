@@ -322,6 +322,13 @@ impl Lower<'_, '_, '_> {
         let token = self.handle(owner, true)?;
         let cap = self.primitive(P::Cap, owner, None, &[token])?;
         self.multiple(cap, stride);
+        // Literal zero is always a no-op in this checked unsigned profile.
+        // Do not emit a statically impossible Grow call/tag: the finalized
+        // compiler is free to remove it, and absence is not a missing call.
+        if count == 0 {
+            let yes = self.constant(1);
+            return self.put_bool(dest, yes);
+        }
         let enough = self
             .b
             .ins()
@@ -924,7 +931,7 @@ fn required_primitives(plan: &PreparedTypedMachineLayout<'_>) -> Result<BTreeSet
             .blocks()
             .get(block)
             .ok_or("typed graph schedule invalid")?;
-        for op in &body.instructions {
+        for (index, op) in body.instructions.iter().enumerate() {
             let calls = match op {
                 ByteSequenceInstruction::Copy { .. }
                 | ByteSequenceInstruction::Project { .. }
@@ -934,8 +941,16 @@ fn required_primitives(plan: &PreparedTypedMachineLayout<'_>) -> Result<BTreeSet
                     1
                 }
                 ByteSequenceInstruction::Reserve { .. } => {
-                    required.extend([P::Cap, P::Grow]);
-                    2
+                    required.insert(P::Cap);
+                    let target = plan
+                        .reserve_byte_target(block, index)
+                        .ok_or("typed graph reserve target missing")?;
+                    if target == 0 {
+                        1
+                    } else {
+                        required.insert(P::Grow);
+                        2
+                    }
                 }
                 ByteSequenceInstruction::Push { owner, .. } => {
                     required.extend([P::Cap, P::Len, P::Push]);
