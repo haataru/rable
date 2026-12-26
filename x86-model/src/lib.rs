@@ -24,7 +24,8 @@ pub use closed_stream_fixture::{
 };
 pub use repeated_stream_fixture::{
     RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, RepeatedStreamLineObservation,
-    RepeatedStreamStop, StreamFixtureScalar, model_repeated_stream_fixture_elf,
+    RepeatedStreamModelError, RepeatedStreamStop, StreamFixtureScalar,
+    model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
 };
 mod line_report_stdio;
 mod line_stdio;

@@ -1,6 +1,7 @@
 //! Deterministic ordinary responses for the one-byte stdio profile.
 //! Never accesses a host file descriptor.
 use crate::ElfObservation;
+use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stdin {
@@ -131,9 +132,37 @@ pub struct ReportWriteObservation {
     pub reply: ReportWriteReply,
 }
 
+/// Repeated fixture only. Counters are written at the actual completed
+/// response lookup, not guessed from a supplied trace or diagnostic string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScheduleEnd {
+    Read,
+    Write,
+}
+
+#[derive(Default)]
+pub(super) struct ScheduleProgress {
+    reads: Cell<usize>,
+    writes: Cell<usize>,
+    exhausted: Cell<Option<(ScheduleEnd, usize, usize)>>,
+}
+impl ScheduleProgress {
+    pub(super) fn exhaustion(&self) -> Option<(ScheduleEnd, usize, usize)> {
+        self.exhausted.get()
+    }
+
+    fn mark_exhausted(&self, end: ScheduleEnd) {
+        // Freeze the counts at this exact missing response. The model
+        // immediately returns the error; later observations cannot revise it.
+        self.exhausted
+            .set(Some((end, self.reads.get(), self.writes.get())));
+    }
+}
+
 pub(super) struct ReportWrites<'a> {
     replies: &'a [ReportWriteReply],
     max_writes: usize,
+    progress: Option<&'a ScheduleProgress>,
     pub(super) events: Vec<ReportWriteObservation>,
 }
 
@@ -149,11 +178,19 @@ impl ReportWrites<'_> {
         {
             return Err("report write after unsuccessful response".into());
         }
-        let reply = *self
-            .replies
-            .get(self.events.len())
-            .ok_or("report write schedule exhausted (inconclusive)")?;
+        let Some(&reply) = self.replies.get(self.events.len()) else {
+            // Bounds and any previous failed completion have already been
+            // checked. In the repeated model the syscall/phase watcher and
+            // architectural one-byte request checks also precede this lookup.
+            if let Some(progress) = self.progress {
+                progress.mark_exhausted(ScheduleEnd::Write);
+            }
+            return Err("report write schedule exhausted (inconclusive)".into());
+        };
         self.events.push(ReportWriteObservation { byte, reply });
+        if let Some(progress) = self.progress {
+            progress.writes.set(self.events.len());
+        }
         Ok(match reply {
             ReportWriteReply::Success => 1,
             ReportWriteReply::ZeroProgress => 0,
@@ -165,6 +202,7 @@ impl ReportWrites<'_> {
 pub(super) struct StreamEnvironment<'a> {
     policy: StreamPolicy<'a>,
     pub(super) allow_mapping: bool,
+    progress: Option<&'a ScheduleProgress>,
     pub(super) reads: Vec<Stdin>,
     pub(super) report: Option<ReportWrites<'a>>,
 }
@@ -176,6 +214,7 @@ impl<'a> StreamEnvironment<'a> {
         Ok(Self {
             policy,
             allow_mapping: true,
+            progress: None,
             reads: Vec::new(),
             report: None,
         })
@@ -197,6 +236,7 @@ impl<'a> StreamEnvironment<'a> {
         env.report = Some(ReportWrites {
             replies,
             max_writes: 16,
+            progress: None,
             events: Vec::new(),
         });
         Ok(env)
@@ -211,25 +251,45 @@ impl<'a> StreamEnvironment<'a> {
                 allow_mmap_at_most: 0,
             },
             allow_mapping: false,
+            progress: None,
             reads: Vec::new(),
             report: Some(ReportWrites {
                 replies,
                 max_writes: 512,
+                progress: None,
                 events: Vec::new(),
             }),
         }
     }
+    pub(super) fn new_repeated_report_observed(
+        reads: &'a [Stdin],
+        replies: &'a [ReportWriteReply],
+        progress: &'a ScheduleProgress,
+    ) -> Self {
+        let mut env = Self::new_repeated_report(reads, replies);
+        env.progress = Some(progress);
+        env.report
+            .as_mut()
+            .expect("repeated report policy")
+            .progress = Some(progress);
+        env
+    }
+
     pub(super) fn read(&mut self) -> Result<(u64, Option<u8>), String> {
         let n = self.reads.len();
         if n as u64 >= self.policy.max_reads {
             return Err("stream read bound exhausted (inconclusive)".into());
         }
-        let outcome = *self
-            .policy
-            .reads
-            .get(n)
-            .ok_or("stream read schedule exhausted (inconclusive)")?;
+        let Some(&outcome) = self.policy.reads.get(n) else {
+            if let Some(progress) = self.progress {
+                progress.mark_exhausted(ScheduleEnd::Read);
+            }
+            return Err("stream read schedule exhausted (inconclusive)".into());
+        };
         self.reads.push(outcome);
+        if let Some(progress) = self.progress {
+            progress.reads.set(self.reads.len());
+        }
         Ok(read_response(outcome))
     }
 }

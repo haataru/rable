@@ -894,17 +894,104 @@ impl RepeatedWatch {
     }
 }
 
-/// Decode only the compiler-owned repeated stream candidate with existing
-/// one-byte response semantics and no mapping. The consumed schedules are
-/// bounded; any supplied unused suffix is borrowed, not read or allocated.
-/// Missing responses, traps, fuel exhaustion and unrecognized layouts are
-/// inconclusive errors. This is a finite observation, not native admission.
+/// Typed failure from the fixed repeated stream decoder. Exhaustion is not a
+/// successful machine completion, and neither kind is inferred from error
+/// text. Counts describe only actually completed modeled requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepeatedStreamModelError {
+    ReadScheduleExhausted {
+        completed_reads: usize,
+        completed_writes: usize,
+        diagnostic: String,
+    },
+    WriteScheduleExhausted {
+        completed_reads: usize,
+        completed_writes: usize,
+        diagnostic: String,
+    },
+    Rejected(String),
+}
+impl RepeatedStreamModelError {
+    pub fn into_diagnostic(self) -> String {
+        match self {
+            Self::ReadScheduleExhausted { diagnostic, .. }
+            | Self::WriteScheduleExhausted { diagnostic, .. }
+            | Self::Rejected(diagnostic) => diagnostic,
+        }
+    }
+
+    fn classify(diagnostic: String, progress: &byte_stdio::ScheduleProgress) -> Self {
+        match progress.exhaustion() {
+            Some((byte_stdio::ScheduleEnd::Read, completed_reads, completed_writes)) => {
+                Self::ReadScheduleExhausted {
+                    completed_reads,
+                    completed_writes,
+                    diagnostic,
+                }
+            }
+            Some((byte_stdio::ScheduleEnd::Write, completed_reads, completed_writes)) => {
+                Self::WriteScheduleExhausted {
+                    completed_reads,
+                    completed_writes,
+                    diagnostic,
+                }
+            }
+            None => Self::Rejected(diagnostic),
+        }
+    }
+}
+impl std::fmt::Display for RepeatedStreamModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let diagnostic = match self {
+            Self::ReadScheduleExhausted { diagnostic, .. }
+            | Self::WriteScheduleExhausted { diagnostic, .. }
+            | Self::Rejected(diagnostic) => diagnostic,
+        };
+        f.write_str(diagnostic)
+    }
+}
+impl std::error::Error for RepeatedStreamModelError {}
+
+/// The same bounded observer, with a separate typed diagnostic for an actual
+/// missing read/write response. All other failures remain rejection. No new
+/// response, invented EOF, partial execution value, instruction or syscall
+/// is admitted by this API.
+pub fn model_repeated_stream_fixture_elf_checked(
+    bytes: &[u8],
+    fuel: u64,
+    frame: RepeatedStreamFixtureFrame,
+    reads: &[Stdin],
+    writes: &[ReportWriteReply],
+) -> Result<RepeatedStreamFixtureObservation, RepeatedStreamModelError> {
+    let progress = byte_stdio::ScheduleProgress::default();
+    model_repeated_stream_fixture_inner(bytes, fuel, frame, reads, writes, &progress)
+        .map_err(|why| RepeatedStreamModelError::classify(why, &progress))
+}
+
+/// Compatibility wrapper retaining the original diagnostic strings.
 pub fn model_repeated_stream_fixture_elf(
     bytes: &[u8],
     fuel: u64,
     frame: RepeatedStreamFixtureFrame,
     reads: &[Stdin],
     writes: &[ReportWriteReply],
+) -> Result<RepeatedStreamFixtureObservation, String> {
+    model_repeated_stream_fixture_elf_checked(bytes, fuel, frame, reads, writes)
+        .map_err(RepeatedStreamModelError::into_diagnostic)
+}
+
+/// Decode only the compiler-owned repeated stream candidate with existing
+/// one-byte response semantics and no mapping. The consumed schedules are
+/// bounded; any supplied unused suffix is borrowed, not read or allocated.
+/// Missing responses, traps, fuel exhaustion and unrecognized layouts are
+/// inconclusive errors. This is a finite observation, not native admission.
+fn model_repeated_stream_fixture_inner(
+    bytes: &[u8],
+    fuel: u64,
+    frame: RepeatedStreamFixtureFrame,
+    reads: &[Stdin],
+    writes: &[ReportWriteReply],
+    progress: &byte_stdio::ScheduleProgress,
 ) -> Result<RepeatedStreamFixtureObservation, String> {
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("repeated fixture budget exceeded (inconclusive)");
@@ -925,8 +1012,8 @@ pub fn model_repeated_stream_fixture_elf(
         fuel,
         Some(byte_memory::Memory::new(0)?),
         None,
-        Some(byte_stdio::StreamEnvironment::new_repeated_report(
-            reads, writes,
+        Some(byte_stdio::StreamEnvironment::new_repeated_report_observed(
+            reads, writes, progress,
         )),
         None,
         None,
@@ -1147,6 +1234,112 @@ mod tests {
         }
         assert!(out.write(1).is_err());
     }
+    #[test]
+    fn typed_exhaustion_tracks_only_completed_read_and_write_responses() {
+        let progress = byte_stdio::ScheduleProgress::default();
+        let mut env = byte_stdio::StreamEnvironment::new_repeated_report_observed(
+            &[Stdin::Byte(65)],
+            &[ReportWriteReply::Success],
+            &progress,
+        );
+        env.read().unwrap();
+        env.report.as_mut().unwrap().write(65).unwrap();
+        let diagnostic = env.read().unwrap_err();
+        assert_eq!(env.reads.len(), 1);
+        assert_eq!(env.report.as_ref().unwrap().events.len(), 1);
+        let classified = RepeatedStreamModelError::classify(diagnostic.clone(), &progress);
+        assert_eq!(
+            classified,
+            RepeatedStreamModelError::ReadScheduleExhausted {
+                completed_reads: 1,
+                completed_writes: 1,
+                diagnostic: diagnostic.clone(),
+            }
+        );
+        assert_eq!(classified.to_string(), diagnostic);
+        assert_eq!(classified.into_diagnostic(), diagnostic);
+
+        let progress = byte_stdio::ScheduleProgress::default();
+        let mut env = byte_stdio::StreamEnvironment::new_repeated_report_observed(
+            &[Stdin::Byte(10), Stdin::Byte(65)],
+            &[ReportWriteReply::Success],
+            &progress,
+        );
+        env.read().unwrap();
+        env.read().unwrap();
+        let writes = env.report.as_mut().unwrap();
+        writes.write(1).unwrap();
+        let diagnostic = writes.write(2).unwrap_err();
+        assert_eq!(writes.events.len(), 1);
+        assert_eq!(
+            RepeatedStreamModelError::classify(diagnostic.clone(), &progress),
+            RepeatedStreamModelError::WriteScheduleExhausted {
+                completed_reads: 2,
+                completed_writes: 1,
+                diagnostic,
+            }
+        );
+    }
+
+    #[test]
+    fn other_failures_are_not_typed_schedule_exhaustion() {
+        // Even a coincidentally identical diagnostic cannot grant a typed
+        // exhaustion without an actual missing response lookup.
+        let progress = byte_stdio::ScheduleProgress::default();
+        let text = "stream read schedule exhausted (inconclusive)".to_owned();
+        assert_eq!(
+            RepeatedStreamModelError::classify(text.clone(), &progress),
+            RepeatedStreamModelError::Rejected(text)
+        );
+
+        let reads = vec![Stdin::Byte(1); 544];
+        let writes = vec![ReportWriteReply::Success; 512];
+        let mut env =
+            byte_stdio::StreamEnvironment::new_repeated_report_observed(&reads, &writes, &progress);
+        for _ in 0..544 {
+            env.read().unwrap();
+        }
+        let diagnostic = env.read().unwrap_err();
+        assert_eq!(
+            RepeatedStreamModelError::classify(diagnostic.clone(), &progress),
+            RepeatedStreamModelError::Rejected(diagnostic)
+        );
+        let out = env.report.as_mut().unwrap();
+        for _ in 0..512 {
+            out.write(1).unwrap();
+        }
+        let diagnostic = out.write(1).unwrap_err();
+        assert_eq!(
+            RepeatedStreamModelError::classify(diagnostic.clone(), &progress),
+            RepeatedStreamModelError::Rejected(diagnostic)
+        );
+
+        let progress = byte_stdio::ScheduleProgress::default();
+        let mut env = byte_stdio::StreamEnvironment::new_repeated_report_observed(
+            &[],
+            &[ReportWriteReply::Error],
+            &progress,
+        );
+        let out = env.report.as_mut().unwrap();
+        out.write(1).unwrap();
+        let diagnostic = out.write(1).unwrap_err();
+        assert_eq!(
+            RepeatedStreamModelError::classify(diagnostic.clone(), &progress),
+            RepeatedStreamModelError::Rejected(diagnostic)
+        );
+
+        // The public wrappers retain exact diagnostics for a malformed image
+        // and a budget rejection even with empty schedules.
+        for fuel in [0, 5_000_001] {
+            let typed =
+                model_repeated_stream_fixture_elf_checked(&[], fuel, descriptor(), &[], &[])
+                    .unwrap_err();
+            let legacy =
+                model_repeated_stream_fixture_elf(&[], fuel, descriptor(), &[], &[]).unwrap_err();
+            assert_eq!(typed, RepeatedStreamModelError::Rejected(legacy));
+        }
+    }
+
     #[test]
     fn malformed_descriptor_and_narrow_scalar_reject() {
         let good = descriptor();
