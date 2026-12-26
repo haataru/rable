@@ -1,8 +1,8 @@
 # Staged bounded file-prefix acquisition
 
-**Typed graph only.** `rable_mir::file_prefix::FilePrefixPlan` is a separate
-structural candidate, not an accepted source program, verified proof, native
-effect or public command. The concrete
+**Staged graph and local reference only.** `rable_mir::file_prefix::FilePrefixPlan`
+is a separate structural candidate, not an accepted source program, verified
+source proof, native effect or public command. The concrete
 [draft source](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
 records the intended AST contract; its conceptual `file_prefix_snapshot`
 intrinsic is not implemented as ordinary syntax lowering or a host operation.
@@ -48,6 +48,22 @@ No caller-supplied path, shape, snapshot or proof is accepted. Structural
 tests exercise each limit, the disjoint positive probe, exact cleanup and
 mutation rejection.
 
+## Local relation and schedule reference
+
+The independent `rable_logic::file_prefix_rule` checks the local transport,
+positive probe, lifecycle and consuming-close relation without an application
+classifier. `rable_semantics::file_prefix_reference` rechecks and follows the
+actual staged graph with supplied abstract replies, typed scalar operands and
+independent `FileFrame` buffer/descriptor state. It records exact initialized
+prefixes and evaluates a byte snapshot only after observed EOF; Ready requires
+successful close and all drops. Separate differential regressions compare
+reachable ordinary outcomes and packed lanes to the local transport rule;
+missing, malformed or incomplete replies never enter that terminal projection.
+The local rule includes structurally required but infeasible fixed-path edges;
+its symbolic reason is not evidence that the actual graph reached that edge.
+These checks establish neither a source-bound proof token nor a public or
+native file effect.
+
 ## Required next layers (not implemented)
 
 1. Match the exact typed AST of the new driver, including the record shape,
@@ -56,13 +72,13 @@ mutation rejection.
    finisher or changing its existing proof. Reject extra statements, wrong roles,
    arbitrary path construction, incorrect snapshot guards and any consumer
    call before cleanup.
-2. Independently justify the acquisition rule, snapshot representation and
-   cleanup/projection: exact observed length and bytes, error precedence,
-   initialized Copy lanes, and no live owner/file when a success consumer
-   becomes callable. An incomplete or abnormal modeled schedule is not an
-   ordinary return, and abstract proof is not native admission.
-3. Add a separate source-bound proof token and independent execution model
-   before considering any controlled machine observations. The eventual
+2. Bind the local acquisition relation and exact snapshot/cleanup obligations
+   to the checked source graph: exact observed length and bytes, error
+   precedence, initialized Copy lanes, and no live owner/file when a success
+   consumer becomes callable. An incomplete or abnormal modeled schedule is
+   not an ordinary return, and abstract proof is not native admission.
+3. Add a separate source-bound proof token and connect it to the independent
+   staged reference before considering any controlled machine observations. The eventual
    ordinary pure consumer receives only a checked Copy snapshot after
    acquisition. User-selected file paths, an unrestricted file API or a
    generic native effectful calling convention are outside this staged
