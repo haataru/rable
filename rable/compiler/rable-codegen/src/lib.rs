@@ -1206,6 +1206,9 @@ mod private_stream_fixture;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod closed_resource_fixture;
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod typed_sample_fixture;
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod buffer_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
