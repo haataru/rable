@@ -1,7 +1,8 @@
 use rable_logic::{
+    file_prefix_composite::{VerifiedFilePrefixComposite, verify_file_prefix_composite},
     file_prefix_composite_reference::{
         CompositeCompletion, CompositeRejected, CompositeReport,
-        interpret_staged_prefix_continuation,
+        interpret_staged_prefix_continuation, interpret_verified_file_prefix_composite,
     },
     pure_prefix_continuation::{
         TransportStatus, VerifiedPurePrefixContinuation, verify_pure_prefix_continuation,
@@ -10,6 +11,7 @@ use rable_logic::{
 use rable_mir::{
     RawModuleUnit,
     file_prefix::{FilePrefixError, FilePrefixExit, FilePrefixPlan, lower_file_prefix_source},
+    file_prefix_composite::check_file_prefix_composite_source,
     pure_prefix_continuation::lower_project,
 };
 use rable_semantics::file_prefix_reference::{
@@ -332,5 +334,225 @@ fn incomplete_faulted_or_mismatched_acquisition_cannot_fabricate_helper_input() 
     assert_eq!(
         interpret_staged_prefix_continuation(&bad, schedule(&[Unknown]), &pure, 0),
         Err(CompositeRejected::TypedPlan(FilePrefixError::Graph))
+    );
+}
+
+const COMPOSITE_ENTRY: &str =
+    include_str!("../../rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt");
+fn whole_source(n: u64) -> String {
+    format!("{DRIVER}\n{COMPOSITE_ENTRY}")
+        .replace("\r\n", "\n")
+        .replace(
+            "vec_try_reserve(&mut main_bytes, 16)",
+            &format!("vec_try_reserve(&mut main_bytes, {n})"),
+        )
+        .replace("total < 16", &format!("total < {n}"))
+        .replace("total <= 16", &format!("total <= {n}"))
+        .replace(
+            "proof_cap(&main_bytes) == 16",
+            &format!("proof_cap(&main_bytes) == {n}"),
+        )
+        .replace("16 - total", &format!("{n} - total"))
+        .replace("total == 16", &format!("total == {n}"))
+}
+fn whole_proof(text: &str) -> VerifiedFilePrefixComposite {
+    let source = check_file_prefix_composite_source(&rable_syntax::parse(text).unwrap()).unwrap();
+    verify_file_prefix_composite(&source).unwrap()
+}
+
+#[test]
+fn actual_whole_source_proofs_own_their_distinct_selected_helper_observations() {
+    use ReadResponse::{Data, Eof};
+    let first = whole_source(16);
+    let second = first.replace("ensures { result <= 3 }", "ensures { result <= 12 }")
+        .replace("if used == 0 { return 0; }\n    if lo == hi { return 1; }\n    if lo < hi { return 2; }\n    return 3;", "if used == 0 { return 10; }\n    if lo == 65 { return 11; }\n    return 12;");
+    assert!(second.contains("return 12;"));
+    let first = whole_proof(&first);
+    let second = whole_proof(&second);
+    assert_eq!(first.acquisition().plan(), second.acquisition().plan());
+    assert_ne!(first.continuation().plan(), second.continuation().plan());
+    for (bytes, expected, a, b) in [
+        (
+            &b"A"[..],
+            CopyPrefix {
+                lo: 65,
+                hi: 0,
+                used: 1,
+            },
+            3,
+            11,
+        ),
+        (
+            &b"B"[..],
+            CopyPrefix {
+                lo: 66,
+                hi: 0,
+                used: 1,
+            },
+            3,
+            12,
+        ),
+    ] {
+        let reads = [Data(bytes), Eof, Data(b"unused")];
+        let s = schedule(&reads);
+        let report = interpret_verified_file_prefix_composite(&first, s, 10_000).unwrap();
+        assert_eq!(report.acquisition.unused_reads, 1);
+        assert_app(report, expected, a);
+        assert_app(
+            interpret_verified_file_prefix_composite(&second, s, 10_000).unwrap(),
+            expected,
+            b,
+        );
+    }
+    let empty = [Eof];
+    let copy = CopyPrefix {
+        lo: 0,
+        hi: 0,
+        used: 0,
+    };
+    assert_app(
+        interpret_verified_file_prefix_composite(&first, schedule(&empty), 10_000).unwrap(),
+        copy,
+        0,
+    );
+    assert_app(
+        interpret_verified_file_prefix_composite(&second, schedule(&empty), 10_000).unwrap(),
+        copy,
+        10,
+    );
+}
+
+#[test]
+fn sealed_composite_observes_all_reachable_transport_families_without_fabricating_helper_calls() {
+    use ReadResponse::{Data, Eof, Error};
+    let proof = whole_proof(&whole_source(16));
+    let short = [Data(b"x"), Eof];
+    let full = [Data(b"0123456789abcdef"), Eof];
+    let main_error = [Error];
+    let overflow = [Data(b"0123456789abcdef"), Data(b"x")];
+    let probe_error = [Data(b"0123456789abcdef"), Error];
+    let paths = [
+        (
+            Schedule {
+                path_reserve: ReserveOutcome::Denied,
+                ..schedule(&short)
+            },
+            TransportStatus::AllocationDenied,
+            133,
+        ),
+        (
+            Schedule {
+                open: OpenResponse::Denied,
+                ..schedule(&short)
+            },
+            TransportStatus::OpenDenied,
+            131,
+        ),
+        (
+            Schedule {
+                main_reserve: ReserveOutcome::Denied,
+                ..schedule(&short)
+            },
+            TransportStatus::AllocationDenied,
+            133,
+        ),
+        (
+            Schedule {
+                probe_reserve: ReserveOutcome::Denied,
+                ..schedule(&short)
+            },
+            TransportStatus::AllocationDenied,
+            133,
+        ),
+        (schedule(&main_error), TransportStatus::ReadError, 130),
+        (schedule(&overflow), TransportStatus::Oversize, 132),
+        (schedule(&probe_error), TransportStatus::ReadError, 130),
+    ];
+    for (s, code, tag) in paths {
+        let report = interpret_verified_file_prefix_composite(&proof, s, 10_000).unwrap();
+        let opened = report.acquisition.open.as_ref().is_some_and(|o| {
+            o.outcome == rable_semantics::file_prefix_reference::OpenOutcome::Opened
+        });
+        assert_transport(report, code, tag);
+        if opened {
+            assert_transport(
+                interpret_verified_file_prefix_composite(
+                    &proof,
+                    Schedule {
+                        close: CloseResponse::Error,
+                        ..s
+                    },
+                    10_000,
+                )
+                .unwrap(),
+                TransportStatus::CloseError,
+                135,
+            );
+        }
+    }
+    for s in [schedule(&short), schedule(&full)] {
+        let report = interpret_verified_file_prefix_composite(&proof, s, 10_000).unwrap();
+        assert_eq!(report.helper_calls, 1);
+        assert!(matches!(
+            report.completion,
+            CompositeCompletion::Application(_)
+        ));
+        assert_transport(
+            interpret_verified_file_prefix_composite(
+                &proof,
+                Schedule {
+                    close: CloseResponse::Error,
+                    ..s
+                },
+                10_000,
+            )
+            .unwrap(),
+            TransportStatus::CloseError,
+            135,
+        );
+    }
+    for s in [
+        schedule(&[]),
+        Schedule {
+            open: OpenResponse::Unknown,
+            ..schedule(&short)
+        },
+        Schedule {
+            close: CloseResponse::Unknown,
+            ..schedule(&short)
+        },
+    ] {
+        let report = interpret_verified_file_prefix_composite(&proof, s, 10_000).unwrap();
+        assert!(matches!(
+            report.completion,
+            CompositeCompletion::AcquisitionIncomplete(_)
+        ));
+        assert_eq!(report.helper_calls, 0);
+        assert!(report.helper_input.is_none());
+    }
+    let malformed = [Data(b"")];
+    let report =
+        interpret_verified_file_prefix_composite(&proof, schedule(&malformed), 10_000).unwrap();
+    assert!(matches!(
+        report.completion,
+        CompositeCompletion::AcquisitionFault(_)
+    ));
+    assert_eq!(report.helper_calls, 0);
+    assert!(report.helper_input.is_none());
+
+    let zero = whole_proof(&whole_source(0));
+    assert_app(
+        interpret_verified_file_prefix_composite(&zero, schedule(&[Eof]), 10_000).unwrap(),
+        CopyPrefix {
+            lo: 0,
+            hi: 0,
+            used: 0,
+        },
+        0,
+    );
+    assert_transport(
+        interpret_verified_file_prefix_composite(&zero, schedule(&[Data(b"x")]), 10_000).unwrap(),
+        TransportStatus::Oversize,
+        132,
     );
 }

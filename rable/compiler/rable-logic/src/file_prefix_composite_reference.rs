@@ -1,9 +1,11 @@
 //! Staged composite reference observation: an actual checked FilePrefixPlan
 //! and abstract schedule feed an independently verified ordinary continuation.
-//! No source-bound driver proof, host execution, public command or executable
-//! admission. In particular callers cannot submit a preconstructed Ready value.
+//! The separately sealed composition can also be reference-observed through
+//! its exact retained source partitions. Neither route admits host execution,
+//! a public command, a preconstructed Ready value, or an executable.
 use crate::{
-    file_prefix_rule::{PackedPrefix, check_packed_snapshot},
+    file_prefix_composite::{CompositeCase, CompositeReturn, VerifiedFilePrefixComposite},
+    file_prefix_rule::{CloseOutcome, PackedPrefix, Reason, check_packed_snapshot},
     pure_prefix_continuation::{
         ApplicationStatus, PurePrefixReferenceError, TransportStatus,
         VerifiedPurePrefixContinuation,
@@ -12,7 +14,7 @@ use crate::{
 use rable_mir::file_prefix::{self, FilePrefixError, FilePrefixPlan};
 use rable_semantics::file_prefix_reference::{
     self, CloseStatus, Completion, CopyPrefix, Fault, Incomplete, LiveResources, OpenOutcome,
-    Report, Schedule,
+    Region, Report, Schedule,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,6 +135,16 @@ pub fn interpret_staged_prefix_continuation<'a>(
     continuation: &VerifiedPurePrefixContinuation,
     acquisition_fuel: u64,
 ) -> Result<CompositeReport, CompositeRejected> {
+    observe_composition(plan, schedule, continuation, acquisition_fuel, None)
+}
+
+fn observe_composition<'a>(
+    plan: &'a FilePrefixPlan,
+    schedule: Schedule<'a>,
+    continuation: &VerifiedPurePrefixContinuation,
+    acquisition_fuel: u64,
+    source_proof: Option<&VerifiedFilePrefixComposite>,
+) -> Result<CompositeReport, CompositeRejected> {
     file_prefix::check(plan).map_err(CompositeRejected::TypedPlan)?;
     if plan.limit != continuation.plan().limit() {
         return Err(CompositeRejected::BoundMismatch {
@@ -147,6 +159,11 @@ pub fn interpret_staged_prefix_continuation<'a>(
     let acquisition =
         file_prefix_reference::run_checked_file_prefix(plan, schedule, acquisition_fuel)
             .map_err(CompositeRejected::Acquisition)?;
+    if let Some(proof) = source_proof {
+        // Bind the actual acquisition observation to its sealed symbolic
+        // terminal *before* any helper is invoked.
+        let _ = checked_observed_case(proof, &acquisition)?;
+    }
     let (completion, helper_calls, helper_input) = match acquisition.completion {
         Completion::Ready(input) => {
             recheck_ready(plan, &acquisition, input)?;
@@ -182,6 +199,182 @@ pub fn interpret_staged_prefix_continuation<'a>(
     })
 }
 
+// Determine an actual terminal reason from the independently recorded
+// acquisition events, not from its numeric result or the proof case list.
+// This is an observation check, not another proof constructor.
+fn observed_reason(report: &Report) -> Option<Reason> {
+    if report.path_reserved == Some(false) {
+        return Some(Reason::PathReserveDenied);
+    }
+    if report.open.as_ref()?.outcome == OpenOutcome::Denied {
+        return Some(Reason::OpenDenied);
+    }
+    if report.main_reserved == Some(false) {
+        return Some(Reason::MainReserveDenied);
+    }
+    if report.probe_reserved == Some(false) {
+        return Some(Reason::ProbeReserveDenied);
+    }
+    let last = report.reads.last()?;
+    Some(match (last.region, last.status) {
+        (Region::Main, 1) => Reason::MainEof,
+        (Region::Main, 2) => Reason::MainError,
+        (Region::Probe, 0) => Reason::ProbeData,
+        (Region::Probe, 1) => Reason::ProbeEof,
+        (Region::Probe, 2) => Reason::ProbeError,
+        _ => return None,
+    })
+}
+
+fn checked_observed_case<'p>(
+    proof: &'p VerifiedFilePrefixComposite,
+    report: &Report,
+) -> Result<Option<&'p CompositeCase>, CompositeRejected> {
+    let mismatch = CompositeRejected::Observation(
+        "actual acquisition observation differs from its sealed symbolic cases",
+    );
+    if matches!(
+        report.completion,
+        Completion::Incomplete(_) | Completion::Fault(_)
+    ) {
+        return Ok(None);
+    }
+    if !fully_closed(report) {
+        return Err(mismatch);
+    }
+    let reason = observed_reason(report).ok_or(CompositeRejected::Observation(
+        "ordinary acquisition observation lacks terminal reason",
+    ))?;
+    let close = report.close.map(|value| match value {
+        CloseStatus::Closed => CloseOutcome::Closed,
+        CloseStatus::Error => CloseOutcome::Error,
+    });
+    let mut matching = proof
+        .cases()
+        .iter()
+        .filter(|case| case.reason == reason && case.close == close);
+    let case = matching.next().ok_or(CompositeRejected::Observation(
+        "ordinary acquisition terminal not covered by sealed proof",
+    ))?;
+    if matching.next().is_some() {
+        return Err(mismatch);
+    }
+    match (case.returned, report.completion) {
+        (CompositeReturn::Application { max_used, .. }, Completion::Ready(input))
+            if input.used <= max_used =>
+        {
+            Ok(Some(case))
+        }
+        (CompositeReturn::Transport { code, .. }, Completion::Failed(raw)) if raw == code as u8 => {
+            Ok(Some(case))
+        }
+        _ => Err(mismatch),
+    }
+}
+
+fn recheck_proved_observation(
+    proof: &VerifiedFilePrefixComposite,
+    report: &CompositeReport,
+) -> Result<(), CompositeRejected> {
+    let mismatch = CompositeRejected::Observation(
+        "actual composite observation differs from its sealed symbolic cases",
+    );
+    // Incomplete or abnormal observations have no ordinary return and are
+    // never filled in from a symbolic case. No invocation is permitted here.
+    let Some(case) = checked_observed_case(proof, &report.acquisition)? else {
+        let same = match (report.acquisition.completion, &report.completion) {
+            (
+                Completion::Incomplete(expected),
+                CompositeCompletion::AcquisitionIncomplete(actual),
+            ) => expected == *actual,
+            (Completion::Fault(expected), CompositeCompletion::AcquisitionFault(actual)) => {
+                expected == *actual
+            }
+            _ => false,
+        };
+        return if same && report.helper_calls == 0 && report.helper_input.is_none() {
+            Ok(())
+        } else {
+            Err(mismatch)
+        };
+    };
+    match (
+        case.returned,
+        report.acquisition.completion,
+        &report.completion,
+    ) {
+        (
+            CompositeReturn::Application {
+                max_used,
+                max_result,
+            },
+            Completion::Ready(input),
+            CompositeCompletion::Application(value),
+        ) if input.used <= max_used
+            && value.value() <= max_result
+            && report.helper_calls == 1
+            && report.helper_input == Some(input) =>
+        {
+            Ok(())
+        }
+        // A finite ordinary evaluation can exhaust its observation budget.
+        // Keep this diagnostic distinctly non-returning even when the proof
+        // established the abstract ordinary result relation.
+        (
+            CompositeReturn::Application { max_used, .. },
+            Completion::Ready(input),
+            CompositeCompletion::ContinuationError(_),
+        ) if input.used <= max_used
+            && report.helper_calls == 1
+            && report.helper_input == Some(input) =>
+        {
+            Ok(())
+        }
+        (
+            CompositeReturn::Transport { code, result },
+            Completion::Failed(raw),
+            CompositeCompletion::Transport(actual),
+        ) if raw == code as u8
+            && *actual == code
+            && result == actual.tagged_code()
+            && report.helper_calls == 0
+            && report.helper_input.is_none() =>
+        {
+            Ok(())
+        }
+        _ => Err(mismatch),
+    }
+}
+
+/// Reference-observe an actual sealed standalone composition with supplied
+/// abstract responses. Both exact subproofs come from the retained whole
+/// source; no independent driver, helper or acquired words are supplied.
+/// The result is a finite reference observation (not a new proof or host
+/// action). Ordinary observed terminal classes must agree with the sealed
+/// symbolic proof; incomplete/faulted schedules retain their diagnostics.
+pub fn interpret_verified_file_prefix_composite<'a>(
+    proof: &'a VerifiedFilePrefixComposite,
+    schedule: Schedule<'a>,
+    acquisition_fuel: u64,
+) -> Result<CompositeReport, CompositeRejected> {
+    let plan = proof.acquisition().plan();
+    if plan != proof.source().acquisition().plan()
+        || proof.continuation().plan() != proof.source().continuation()
+    {
+        return Err(CompositeRejected::Observation(
+            "sealed source partitions differ from owned proofs",
+        ));
+    }
+    let report = observe_composition(
+        plan,
+        schedule,
+        proof.continuation(),
+        acquisition_fuel,
+        Some(proof),
+    )?;
+    recheck_proved_observation(proof, &report)?;
+    Ok(report)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
