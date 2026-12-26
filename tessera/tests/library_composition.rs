@@ -282,3 +282,28 @@ fn a_chain_propagates_resource_exhaustion_not_a_partial_admission() {
         Err(KernelError::ResourceLimit(msg)) if msg.contains("declaration x")
     ));
 }
+
+#[test]
+fn shared_suffix_cancels_but_cannot_disguise_a_missing_batch() {
+    let counts = include_str!("../examples/batch_counts.rmodule");
+    let constructors = include_str!("../examples/nat_constructors.rmodule");
+    let balance = include_str!("../examples/batch_balance.rmodule");
+    let client = include_str!("../examples/missing_batch.rmodule");
+    let libraries = [balance, counts, constructors];
+    let checked = check_module_with_libraries(client, &libraries, limits()).unwrap();
+    let [proof] = checked.declarations.as_slice() else {
+        panic!("expected exactly the missing-prefix theorem");
+    };
+    assert!(proof.theorem);
+    assert_eq!(proof.name, "missingNonemptyPrefix");
+    check_closed(&proof.value, &proof.ty, limits()).unwrap();
+
+    // If both prefixes can be one, equal totals no longer imply a contradiction.
+    let wrong = client.replace("(app add zero)", "(app add (succ zero))");
+    assert_ne!(client, wrong);
+    invalid(
+        &wrong,
+        &libraries,
+        "declaration missingNonemptyPrefix (kernel check)",
+    );
+}

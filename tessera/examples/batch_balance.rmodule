@@ -1,0 +1,23 @@
+(module batchBalance
+  (use batchCounts add add)
+  (use natConstructors succInjective peel)
+
+  (def Cancel
+    (pi suffix nat (sort 0))
+    (lam suffix nat (pi x nat (pi y nat
+      (pi totals (eq nat (app (app add x) suffix) (app (app add y) suffix))
+        (eq nat x y))))))
+
+  (theorem cancelSuffix
+    (pi suffix nat (app Cancel suffix))
+    (lam suffix nat
+      (nat-elim Cancel
+        (lam x nat (lam y nat (lam totals (eq nat x y) totals)))
+        (lam n nat (lam ih (app Cancel n)
+          (lam x nat (lam y nat
+            (lam totals (eq nat (succ (app (app add x) n))
+                                (succ (app (app add y) n)))
+              (app (app (app ih x) y)
+                (app (app (app peel (app (app add x) n))
+                          (app (app add y) n)) totals)))))))
+        suffix))))

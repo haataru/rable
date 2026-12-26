@@ -1,0 +1,15 @@
+(module missingBatch
+  (use batchCounts add add)
+  (use batchBalance cancelSuffix cancel)
+  (use natConstructors zeroNotSucc disjoint)
+
+  (theorem missingNonemptyPrefix
+    (pi suffix nat (pi extra nat
+      (pi totals (eq nat (app (app add zero) suffix)
+                         (app (app add (succ extra)) suffix))
+        empty)))
+    (lam suffix nat (lam extra nat
+      (lam totals (eq nat (app (app add zero) suffix)
+                          (app (app add (succ extra)) suffix))
+        (app (app disjoint extra)
+          (app (app (app (app cancel suffix) zero) (succ extra)) totals)))))))

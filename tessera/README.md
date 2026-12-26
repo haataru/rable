@@ -237,3 +237,23 @@ libraries and a combined 8 MiB source cap applied while reading. The CLI
 sets a combined limit of 1,000,000 checking steps when libraries are supplied
 and retains the original limits otherwise. Exhausting any limit is
 inconclusive, not success.
+
+### Counting a common suffix
+
+The [batch balance library](examples/batch_balance.rmodule) proves that
+`x + n = y + n` implies `x = y` for arbitrary natural counts. Induction on
+the common suffix `n` reduces each successor case to the smaller suffix
+using successor injectivity from a separate library.
+The [missing batch client](examples/missing_batch.rmodule) uses this result:
+if one stream has no prefix and the other has a nonempty prefix, appending
+equally many further items cannot make their counts equal.
+
+```sh
+cargo run --locked -- check examples/missing_batch.rmodule \
+  --library examples/batch_balance.rmodule \
+  --library examples/batch_counts.rmodule \
+  --library examples/nat_constructors.rmodule
+```
+
+These theorems concern mathematical natural counts, not wrapping machine
+counters, stream contents, or the correctness of any particular reader.
