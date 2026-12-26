@@ -324,3 +324,25 @@ and a byte-work `Limit` is non-admission, not a certified completed-event
 prefix or an ordinary program result. This finite correspondence check is
 not a native runtime refinement, executable admission or host allocation
 guarantee; the broader ownership and layout proposals above remain staged.
+
+## Private closed Sample machine observation
+
+One exact checked `Vec<Sample>` fixture (a flat 12-byte record containing a
+`u64`, `i16`, `bool` and `u8`) and a distinct `Vec<u16>` peer now have a
+test-only compiled Linux x86-64 image. It uses the existing opaque byte
+runtime without a packed native typed load, with a 64-byte per-owner machine
+profile, explicit complete-element append/read checks and source-site
+completion markers bound to the actual compiled caller frame. The independent
+decoder compares the complete active prefixes, owner identities, typed Copy
+cells and grouped byte-runtime effects against the typed source and byte
+references for all eight allocation schedules, plus an early-denial prefix.
+Missing responses, changed markers and another source graph are rejected.
+
+The separate Linux regression runs the exact retained image only after its
+complete model gate, using private descriptors and child-only allocation
+limits. It requires a normal return of 42 and an actual first allocation
+denial returning 20; it records other valid observed outcomes separately.
+This is a finite controlled regression, not observation of every native heap
+byte, a guarantee of any particular allocation schedule, a general native
+`Vec<T>` build route or a backend correctness theorem. The public sequence
+verification commands remain proof-only.
