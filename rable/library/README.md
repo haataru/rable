@@ -495,3 +495,21 @@ sizes for fixed-size storage blocks, including the maximum-value overflow
 case. Run `bash tests/integration/check-sizes.sh` from `rable/` for the
 native/model comparison, incorrect claims and independent Python big-integer
 oracle over every pair of 8-bit values plus wide boundary and random cases.
+
+## Clipped chunk spans
+
+[`chunks::cover(domain, requested, unit)`](chunks.rb) describes the chunks of
+a zero-anchored grid that intersect the requested range **inside** the domain.
+Both input intervals are ordered and half-open; the chunk size must be positive.
+`covered` contains the two request endpoints clamped to the domain. For a
+nonempty result, `[first, past)` is the smallest span of chunk indices covering
+those positions, and `count` is its length. Empty intersections always return
+`first = past = count = 0` while keeping the clipped position in `covered`.
+
+For example, clipping `[0, 673)` to `[16, 1000)` yields `[16, 673)`. At a
+unit size of 16 this touches chunks 1 through 42, hence `[1, 43)`. The API
+returns indices, not padded byte offsets: even when `past * unit` would not
+fit in a `u64`, the result is exact. This numerical operation neither
+allocates nor performs I/O.
+
+[Example](chunks_example.rb) · [Native checks](../tests/integration/check-chunks.sh)
