@@ -128,7 +128,10 @@ The [line decoder](temperature-line.md) now supports up to four readings in
 16 supplied bytes. It combines the token parser with ordinary verified
 computation; the [signed formatter](signed-decimal.md) produces canonical
 ASCII without a host numerical formatter. These are building blocks, not
-yet the standalone I/O entry point.
+yet the standalone I/O entry point. The [bounded hosted line application](temperature-line-hosted.md)
+uses the Rable decoder for actual input lines via a C I/O adapter. The
+[report formatter](temperature-report.md) independently produces canonical
+status text from the original assessment codes.
 
 ## What this application needs next
 
