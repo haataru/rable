@@ -63,6 +63,13 @@ pub use pure_stream_transition::{
 };
 mod calls;
 mod engine;
+mod native_sequence_graph;
+pub use native_sequence_graph::{
+    ByteSequenceBlock, ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceExit,
+    ByteSequenceInstruction, ByteSequenceOperand, ByteSequenceReport, ByteSequenceStep,
+    PackedSequenceCopy, PreparedByteSequenceGraph, evaluate_byte_sequence_graph,
+    lower_byte_sequence_graph,
+};
 mod native_sequence_layout;
 pub use native_sequence_layout::{
     NativeSequenceLayout, NativeSequenceLayoutError, NativeSequenceLeaf, PreparedNativeSequence,

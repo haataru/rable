@@ -155,12 +155,30 @@ impl<'a> SequenceByteTransactions<'a> {
 
     pub fn push(&mut self, local: LocalId, value: &Value) -> R<bool> {
         let owner = self.owner(local, true)?;
+        let shape = owner.shape;
         let layout = self
             .plan
             .layout(owner.shape)
             .ok_or(SequenceByteError::Invariant)?;
         let bytes = layout
             .encode_copy_bytes(value)
+            .ok_or(SequenceByteError::WrongType)?;
+        self.push_packed(local, shape, &bytes)
+    }
+
+    // Internal mathematical byte operand, not a source address or a runtime
+    // capability. The exact owner shape is checked again at the boundary.
+    pub(crate) fn push_packed(&mut self, local: LocalId, shape: ShapeId, bytes: &[u8]) -> R<bool> {
+        let owner = self.owner(local, true)?;
+        if owner.shape != shape {
+            return Err(SequenceByteError::WrongType);
+        }
+        let layout = self
+            .plan
+            .layout(shape)
+            .ok_or(SequenceByteError::Invariant)?;
+        layout
+            .decode_copy_bytes(bytes)
             .ok_or(SequenceByteError::WrongType)?;
         let old_len = owner.initialized.len() as u64;
         let end = old_len
@@ -179,7 +197,7 @@ impl<'a> SequenceByteTransactions<'a> {
             .owners
             .get_mut(&local)
             .ok_or(SequenceByteError::Invariant)?;
-        for byte in bytes {
+        for &byte in bytes {
             owner.initialized.push(byte);
         }
         Ok(true)
@@ -200,7 +218,17 @@ impl<'a> SequenceByteTransactions<'a> {
     }
 
     pub fn read_copy(&mut self, local: LocalId, index: u64) -> R<Value> {
+        let (shape, bytes) = self.read_packed(local, index)?;
+        self.plan
+            .layout(shape)
+            .ok_or(SequenceByteError::Invariant)?
+            .decode_copy_bytes(&bytes)
+            .ok_or(SequenceByteError::Invariant)
+    }
+
+    pub(crate) fn read_packed(&mut self, local: LocalId, index: u64) -> R<(ShapeId, Vec<u8>)> {
         let owner = self.owner(local, false)?;
+        let shape = owner.shape;
         let layout = self
             .plan
             .layout(owner.shape)
@@ -208,17 +236,17 @@ impl<'a> SequenceByteTransactions<'a> {
         let range = layout
             .initialized_element_range(index, self.len(local)?)
             .ok_or(SequenceByteError::Uninitialized)?;
-        let value = layout
-            .decode_copy_bytes(
-                owner
-                    .initialized
-                    .get(range.start as usize..range.end as usize)
-                    .ok_or(SequenceByteError::Invariant)?,
-            )
+        let bytes = owner
+            .initialized
+            .get(range.start as usize..range.end as usize)
+            .ok_or(SequenceByteError::Invariant)?
+            .to_vec();
+        layout
+            .decode_copy_bytes(&bytes)
             .ok_or(SequenceByteError::Invariant)?;
         let width = layout.stride() as usize;
         self.charge(width)?;
-        Ok(value)
+        Ok((shape, bytes))
     }
 
     pub fn transfer(&mut self, source: LocalId, dest: LocalId) -> R<()> {
