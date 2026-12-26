@@ -942,6 +942,40 @@ pub fn model_closed_typed_sample_fixture_elf(
     })
 }
 
+// Generic typed graphs may use any subset of the existing seven fixed
+// primitives, including none. Only emitted source-bound call sites select
+// these names; extra runtime symbols do not become callable by observation.
+type TypedGraphSymbols = ((u64, u64), BTreeMap<ResourceFixturePrimitive, (u64, u64)>);
+
+fn generic_symbols(
+    bytes: &[u8],
+    calls: &[TypedSampleCallSite],
+) -> Result<TypedGraphSymbols, String> {
+    use ResourceFixturePrimitive as P;
+    let used: BTreeSet<_> = calls.iter().map(|s| s.operation).collect();
+    let mut names: Vec<&[u8]> = vec![b"rable_main\0"];
+    let mut ids = Vec::new();
+    for (p, name) in [
+        (P::New, b"rable_buffer_new\0".as_slice()),
+        (P::Cap, b"rable_buffer_cap\0"),
+        (P::Grow, b"rable_buffer_grow\0"),
+        (P::Push, b"rable_buffer_push\0"),
+        (P::Len, b"rable_buffer_len\0"),
+        (P::Read, b"rable_buffer_read\0"),
+        (P::Release, b"rable_buffer_release\0"),
+    ] {
+        if used.contains(&p) {
+            ids.push(p);
+            names.push(name);
+        }
+    }
+    let ranges = bounded_resource_symbols(bytes, &names, 0)?;
+    Ok((
+        ranges[0],
+        ids.into_iter().zip(ranges[1..].iter().copied()).collect(),
+    ))
+}
+
 /// Separate generic typed graph model diagnostic. It does not publish an
 /// artifact, invoke a host program, infer a type from bytes or replace
 /// the fixed Sample's admission checks. The caller must bind the full
@@ -961,16 +995,16 @@ pub fn model_closed_typed_graph_elf(
     {
         return err("typed graph observation exceeds fixed budget");
     }
-    let ranges = symbols(bytes)?;
-    let (carrier, resource, shapes) = graph_roles(frame, ranges[0].1 - ranges[0].0)?;
+    if frame.calls.len() > MAX_EVENTS {
+        return err("typed graph call catalog exceeds bound");
+    }
+    let (main, primitives) = generic_symbols(bytes, &frame.calls)?;
+    let (carrier, resource, shapes) = graph_roles(frame, main.1 - main.0)?;
     let root = fixed_id(ResourceFixtureFunction::Main);
     let mut watch = Watch {
         frames: [(root, fixed_frame(&resource))].into(),
-        functions: [(root, ranges[0])].into(),
-        primitives: PRIMITIVES
-            .into_iter()
-            .zip(ranges[1..].iter().copied())
-            .collect(),
+        functions: [(root, main)].into(),
+        primitives,
         stack: vec![],
         runtime: None,
         handles: BTreeMap::new(),
