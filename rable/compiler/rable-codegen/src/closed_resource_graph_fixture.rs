@@ -361,6 +361,12 @@ impl PreparedGraphFixture<'_, '_, '_> {
         {
             return Err("resource graph capture differs from immutable closure".into());
         }
+        // The raw observer has a global three-response budget. This sealed
+        // fixture additionally binds the response extent to its exact
+        // graph, while still allowing unused suffixes within that bound.
+        if schedule.len() > self.graph.entry_bound().positive_reserve_sites {
+            return Err("resource graph allocation schedule budget exceeded".into());
+        }
         model_closed_resource_graph_elf(&self.bytes, FUEL, self.entry, &self.frames, schedule)
     }
 }

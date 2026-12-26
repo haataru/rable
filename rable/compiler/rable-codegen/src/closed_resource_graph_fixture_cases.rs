@@ -371,6 +371,30 @@ fn checked_histories_cover_single_owner_repeated_reader_and_status255() {
     assert_single_owner_histories(&histories);
     assert!(super::check::check_history(&fixture, &[]).is_err());
     assert!(super::check::check_history(&fixture, &[A::Available; 2]).is_err());
+    assert!(
+        fixture
+            .observe(&[A::Available; 2])
+            .unwrap_err()
+            .contains("budget exceeded")
+    );
+    // The raw global model deliberately allows an unused response suffix
+    // within its own limit. The sealed fixture must impose its exact K=1.
+    let raw = model_closed_resource_graph_elf(
+        &fixture.bytes,
+        FUEL,
+        fixture.entry,
+        &fixture.frames,
+        &[A::Available; 2],
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            raw.elf.exit,
+            raw.allocations_consumed,
+            raw.unused_allocations
+        ),
+        (255, 1, 1)
+    );
 }
 
 fn assert_single_owner_histories(histories: &[CheckedHistory]) {
