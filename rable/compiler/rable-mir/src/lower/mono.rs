@@ -846,9 +846,17 @@ impl<'a> Mono<'a> {
         }
     }
 
-    /// Resolve sum arguments without entering a nested enum specialization.
-    /// Record templates accept scalar type and explicit bounded const parameters.
-    fn sum_arg(&mut self, t: &Type, span: Span, depth: usize, allow_array: bool) -> R<Type> {
+    /// Resolve bounded owned nominal arguments. Only a direct sum argument
+    /// in the ordinary profile may introduce a nested payload-bearing sum.
+    /// Record arguments and array elements retain their existing restrictions.
+    fn sum_arg(
+        &mut self,
+        t: &Type,
+        span: Span,
+        depth: usize,
+        allow_array: bool,
+        allow_nested_sum: bool,
+    ) -> R<Type> {
         self.visit(depth, span)?;
         if scalar_token(t).is_some() {
             return Ok(t.clone());
@@ -860,10 +868,25 @@ impl<'a> Mono<'a> {
                 if args.is_empty() && (allow_array || !matches!(bound, Type::Array(..))) {
                     return Ok(bound.clone());
                 }
-            } else if self.enums.contains_key(name.as_str()) {
+            } else if let Some(template) = self.enums.get(name.as_str()) {
+                // Unit-only enums and indirect sums remain outside the owned
+                // payload profile. The closed catalog checks every argument
+                // again, including a type forwarded from a generic caller.
+                if allow_nested_sum
+                    && !self.sequence_profile
+                    && template
+                        .variants
+                        .iter()
+                        .any(|(_, fields)| !fields.is_empty())
+                {
+                    return Ok(Type::Named(
+                        self.enum_name(name, args, span, depth + 1)?,
+                        vec![],
+                    ));
+                }
                 return Err(error(
                     span,
-                    "generic sum arguments cannot contain another enum in the bounded Copy layout; match the outer outcome before constructing the next",
+                    "generic sum arguments cannot contain another enum in the bounded Copy layout unless it is a direct payload-bearing sum in the ordinary profile",
                 ));
             } else if self.structs.contains_key(name.as_str()) {
                 if name.len() > MAX_AGGREGATE_NAME_BYTES {
@@ -887,7 +910,7 @@ impl<'a> Mono<'a> {
                     return Err(error(span, "generic sum array argument length exceeds 32"));
                 }
                 return Ok(Type::Array(
-                    Box::new(self.sum_arg(elem, span, depth + 1, false)?),
+                    Box::new(self.sum_arg(elem, span, depth + 1, false, false)?),
                     n,
                 ));
             }
@@ -1104,7 +1127,7 @@ impl<'a> Mono<'a> {
         }
         let concrete_args = args
             .iter()
-            .map(|arg| self.sum_arg(arg, span, depth + 1, true))
+            .map(|arg| self.sum_arg(arg, span, depth + 1, true, true))
             .collect::<R<Vec<_>>>()?;
         let mangled = instance_name("enum", name, &concrete_args, span)?;
         if !self.validation_only && !self.enum_instances.contains_key(&mangled) {
@@ -1208,13 +1231,14 @@ impl<'a> Mono<'a> {
             let concrete_args = args[..type_count]
                 .iter()
                 .map(|arg| {
-                    self.sum_arg(arg, span, depth + 1, true).map_err(|e| {
-                        error(
-                            e.span,
-                            e.message
-                                .replace("generic sum arguments", "generic record arguments"),
-                        )
-                    })
+                    self.sum_arg(arg, span, depth + 1, true, false)
+                        .map_err(|e| {
+                            error(
+                                e.span,
+                                e.message
+                                    .replace("generic sum arguments", "generic record arguments"),
+                            )
+                        })
                 })
                 .collect::<R<Vec<_>>>()?;
             let const_args = args[type_count..]

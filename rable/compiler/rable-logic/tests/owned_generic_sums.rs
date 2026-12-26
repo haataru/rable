@@ -119,10 +119,34 @@ fn module_aliases_canonicalize_concrete_type_before_proof_admission() {
     assert!(verify(&p).verified.is_some());
 }
 #[test]
+fn option_direct_nested_payload_proves_exact_inner_value() {
+    // The previously unsupported direct Option<Inner> is now a bounded
+    // nested sum. Prove an actual selected value through both tag guards,
+    // rather than merely removing the old layout rejection.
+    good(
+        "enum Option<T>{None,Some(T)} enum Inner{A(u8)} fn f(x:Option<Inner>)->bool{return true;}",
+    );
+    let p = good(
+        "enum Option<T>{None,Some(T)} enum Inner{Empty,A(u8)}
+         #[total] fn f(x:Option<Inner>)->u8
+         requires{is_variant(x,Option::<Inner>::Some)&&is_variant(payload(x,Option::<Inner>::Some,0),Inner::A)}
+         ensures{result==payload(payload(old(x),Option::<Inner>::Some,0),Inner::A,0)}
+         {let inner=payload(x,Option::<Inner>::Some,0);return payload(inner,Inner::A,0);}",
+    );
+    let f = &p.functions[0];
+    let ty = &f.locals[f.params[0]].ty;
+    assert_eq!(ty.sum_layout().unwrap().words, 3);
+    assert!(!ty.sum_layout().unwrap().scalar_only);
+}
+#[test]
 fn unsupported_generic_aggregate_arguments_and_wrong_nominal_payloads_fail_closed() {
     for src in [
         "enum Option<T>{None,Some(T)} fn f(x:Option<&[u8;2]>)->bool{return true;}",
-        "enum Option<T>{None,Some(T)} enum Inner{A(u8)} fn f(x:Option<Inner>)->bool{return true;}",
+        // Direct payload-bearing sums are permitted, but not through array
+        // elements (even at zero length), unit enums, or a recursive layout.
+        "enum Option<T>{None,Some(T)} enum Inner{A(u8)} fn f(x:Option<[Inner;0]>)->bool{return true;}",
+        "enum Option<T>{None,Some(T)} enum Inner{A} fn f(x:Option<Inner>)->bool{return true;}",
+        "enum Option<T>{None,Some(T)} enum Inner{A(Inner)} fn f(x:Option<Inner>)->bool{return true;}",
         "enum Option<T>{None,Some(T)} fn f(x:Option<[u8;32]>)->bool{return true;}",
         "struct A{x:i64} struct B{x:i64} enum Option<T>{None,Some(T)} fn f(a:Option<A>)->i64{return payload(a,Option::<B>::Some,0).x;}",
         "struct A{x:i64} struct B{x:i64} enum Option<T>{None,Some(T)} fn f(a:Option<[A;0]>)->u64{return payload(a,Option::<[B;0]>::Some,0).len();}",

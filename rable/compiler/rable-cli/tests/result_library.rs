@@ -20,7 +20,7 @@ fn text(o: &Output) -> String {
 
 #[test]
 fn public_generic_library_verifies_all_modules() {
-    for name in ["main.rb", "wide.rb"] {
+    for name in ["main.rb", "wide.rb", "nested.rb"] {
         let o = rable()
             .arg("verify")
             .arg(fixture(name))
@@ -39,6 +39,7 @@ fn result_and_option_match_native_full_width_observations() {
     for (name, bits, exit) in [
         ("main.rb", "0x000000000000002a", 42),
         ("wide.rb", "0xffffffffffffffff", 255),
+        ("nested.rb", "0xffffffffffffffff", 255),
     ] {
         let exe = dir.path().join(name.trim_end_matches(".rb"));
         let build = rable()

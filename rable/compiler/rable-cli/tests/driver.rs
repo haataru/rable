@@ -1097,6 +1097,8 @@ fn payload_sums_match_returns_and_abi_cross_native_model() {
         ("reply", 242, "0xfffffffffffffff2"),
         ("guarded_projection", 248, "0xfffffffffffffff8"),
         ("full_abi", 42, "0x000000000000002a"),
+        ("nested_payload", 42, "0x000000000000002a"),
+        ("nested_limits", 42, "0x000000000000002a"),
         ("linear_sum", 12, "0x000000000000000c"),
     ] {
         let o = rable()
@@ -1128,7 +1130,12 @@ fn invalid_sum_shapes_and_wrong_variant_access_are_rejected() {
         let name = path.file_stem().unwrap().to_string_lossy();
         let wanted = if matches!(
             name.as_ref(),
-            "false_payload_contract" | "wrong_runtime_variant" | "wrong_spec_variant"
+            "false_payload_contract"
+                | "wrong_runtime_variant"
+                | "wrong_spec_variant"
+                | "nested_wrong_outer_tag"
+                | "nested_wrong_inner_tag"
+                | "nested_wrong_spec_inner_tag"
         ) {
             "refuted"
         } else {

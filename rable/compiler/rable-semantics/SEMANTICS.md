@@ -187,7 +187,7 @@ captured immediately. There are no host pointers in this state.
   an earlier child or entry snapshot. Logical projections from old/current
   and result follow the same immediate-field typing and deep-copy model.
   Whole-record and record-array equality, arrays of arrays,
-  owned references/slices, and nested sum types remain unsupported. Scalar
+  owned references/slices, and sum fields inside records remain unsupported. Scalar
   array fields retain exact element types and extents; deep snapshots,
   projection, Len and relative Index use the ordinary typed array semantics. Independent
   nested-record tests compare against a hand-flattened equivalent across
@@ -469,7 +469,8 @@ typed dead MIR, and actual argument-evaluation order.
 ## Owned aggregate sum payloads
 
 A sum's active variant can now carry exact owned records, one-dimensional
-scalar arrays and arrays of owned records in addition to scalar fields.
+scalar arrays, arrays of owned records and direct nested Copy sums in addition
+to scalar fields. Direct sum depth is at most eight nominal sum nodes.
 The checked shared layout bounds the tag plus all declared flattened
 payload slots to 32 ABI words (at most 15 logical payload fields in
 1..16 variants; zero-sized fields count toward the logical bound).
@@ -485,9 +486,14 @@ specification evaluation; lazy guards remain the supported way to
 test a tag before projection. Native canonical inactive slots are an
 ABI convention, not a way to expose defaults to source code or this
 reference model. Equality remains limited to scalar-only sums: even
-a zero-word aggregate field excludes sum equality. Nested sum payloads,
-reference payloads, arrays of sums and whole-process aggregate return
-remain unsupported. Tests cover exact recursive nominal imports,
+a zero-word aggregate field or direct nested sum excludes sum equality.
+Nested values are recursive active-only trees, not a reconstruction of native
+inactive slots. All direct child nominal layouts are registered across the
+program, including inactive variants; complete metadata trees of nested sum
+annotations are charged once against the global annotation budget. Existing
+nonnested annotation accounting is unchanged. Unit enum payloads, sums inside
+records/arrays, reference payloads and whole-process aggregate return remain
+unsupported. Tests cover exact recursive nominal imports,
 zero-sized payloads, inactive layout conflicts, all active variants
 and hidden-result limits, active payload copy and independent old
 snapshots, tag guards, malformed dead nodes and canonical MIR identity.

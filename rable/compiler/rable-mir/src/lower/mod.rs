@@ -76,6 +76,7 @@ fn lower_concrete(
         record_arguments,
         sum_arguments,
         function_arguments,
+        true,
     ) {
         Ok(nominals) => nominals,
         Err(ds) => {
@@ -106,6 +107,7 @@ fn resolve_nominal_catalog(
     record_arguments: &[(ast::Type, Span)],
     sum_arguments: &[(ast::Type, Span)],
     function_arguments: &[(ast::Type, Span)],
+    allow_nested_sum: bool,
 ) -> Result<Nominals, Vec<Diagnostic>> {
     let mut nominals = records::collect(&program.structs, declarations)?;
     // Phantom type arguments must be valid owned layouts too. The nominal
@@ -118,15 +120,42 @@ fn resolve_nominal_catalog(
             )]);
         }
     }
+    // Validate the old payload argument domain before catalog construction,
+    // retaining diagnostics for invalid phantom record/array arguments.
+    // Defer only exact declared direct payload-bearing sum identities.
+    let nested_candidates: BTreeSet<_> = program
+        .enums
+        .iter()
+        .filter(|item| item.variants.iter().any(|(_, fields)| !fields.is_empty()))
+        .map(|item| item.name.as_str())
+        .collect();
+    let mut deferred_sums = Vec::new();
     for (argument, span) in sum_arguments {
-        if records::closed_owned_value_type(argument, &nominals).is_none() {
+        let pending_sum = allow_nested_sum
+            && matches!(argument, ast::Type::Named(name, args) if args.is_empty() && nested_candidates.contains(name.as_str()));
+        if pending_sum {
+            deferred_sums.push((argument, span));
+        } else if records::closed_owned_value_type(argument, &nominals).is_none() {
             return Err(vec![error(
                 *span,
                 "generic sum argument has invalid bounded owned layout",
             )]);
         }
     }
-    enums::collect(&program.enums, declarations, &mut nominals)?;
+    enums::collect(
+        &program.enums,
+        declarations,
+        &mut nominals,
+        allow_nested_sum,
+    )?;
+    for (argument, span) in deferred_sums {
+        if !enums::valid_payload_argument(argument, &nominals, allow_nested_sum) {
+            return Err(vec![error(
+                *span,
+                "generic sum argument has invalid bounded owned layout",
+            )]);
+        }
+    }
     for (argument, span) in function_arguments {
         // Unit and borrowed values are not in the source type-argument grammar.
         // result_type is the private call ABI's closed owned-value check; unlike

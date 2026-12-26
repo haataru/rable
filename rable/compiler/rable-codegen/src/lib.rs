@@ -140,6 +140,10 @@ fn record_or_array(ty: &Ty) -> bool {
     matches!(ty, Ty::Record { .. }) || record_array(ty)
 }
 
+fn nominal_aggregate(ty: &Ty) -> bool {
+    record_or_array(ty) || matches!(ty, Ty::Sum { .. })
+}
+
 fn record_field(ty: &Ty, index: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = record_layout(ty)?;
     let fields = record_fields(ty)?;
@@ -253,6 +257,14 @@ fn sum_variants(ty: &Ty) -> Result<&[(String, Vec<Ty>)], String> {
 fn sum_words(ty: &Ty) -> Result<usize, String> {
     Ok(sum_layout(ty)?.words)
 }
+/// Only an immediate sum payload may itself be a sum; record fields and
+/// arrays keep their existing element profiles.
+fn sum_payload_words(ty: &Ty) -> Result<usize, String> {
+    match ty {
+        Ty::Sum { .. } => sum_words(ty),
+        _ => record_field_words(ty),
+    }
+}
 fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty), String> {
     let layout = sum_layout(ty)?;
     let variants = sum_variants(ty)?;
@@ -265,7 +277,7 @@ fn sum_field(ty: &Ty, variant: usize, field: usize) -> Result<(usize, usize, &Ty
         .get(variant)
         .and_then(|v| v.1.get(field))
         .ok_or("native sum payload type missing")?;
-    let expected = record_field_words(field_ty)?;
+    let expected = sum_payload_words(field_ty)?;
     if item.offset == 0
         || item.words != expected
         || item
@@ -328,32 +340,71 @@ fn signature_words(f: &Function) -> Result<usize, String> {
 /// MIR annotates every typed occurrence with its nominal layout, including
 /// constructor-only expressions. Reject inconsistent layouts even if a type
 /// only occurs in an untaken branch or a contract.
-fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Result<(), String> {
+fn validate_nominals(p: &Program, names: &BTreeMap<&str, usize>) -> Result<(), String> {
+    validate_nominals_with_type_budget(p, names, 4_000_000)
+}
+
+fn validate_nominals_with_type_budget<'p>(
+    p: &'p Program,
+    names: &BTreeMap<&str, usize>,
+    mut type_budget: usize,
+) -> Result<(), String> {
     let mut layouts: BTreeMap<&'p str, &'p Ty> = BTreeMap::new();
     let mut budget = 4_000_000usize;
-    let mut type_budget = 4_000_000usize;
     fn register<'a>(
         ty: &'a Ty,
         names: &BTreeMap<&str, usize>,
         layouts: &mut BTreeMap<&'a str, &'a Ty>,
         type_budget: &mut usize,
+        charge: bool,
     ) -> Result<(), String> {
-        *type_budget = type_budget
-            .checked_sub(1)
-            .ok_or("native nominal type validation budget")?;
+        let expanded = charge
+            && matches!(ty, Ty::Sum { variants, .. } if variants.iter().any(|(_, fields)|
+                fields.iter().any(|child| matches!(child, Ty::Sum { .. }))));
+        if expanded {
+            // Validate this finite tree before counting its declared type
+            // nodes, including metadata of every zero-width or inactive
+            // field. A word-width estimate does not bound that work.
+            sum_layout(ty)?;
+            let mut work = vec![ty];
+            while let Some(node) = work.pop() {
+                *type_budget = type_budget
+                    .checked_sub(1)
+                    .ok_or("native nested sum layout work budget")?;
+                match node {
+                    Ty::Sum { variants, .. } => {
+                        work.extend(variants.iter().flat_map(|(_, fields)| fields));
+                    }
+                    Ty::Record { fields, .. } => work.extend(fields.iter().map(|(_, ty)| ty)),
+                    Ty::Array(element, _) => work.push(element.as_ref()),
+                    _ => (),
+                }
+            }
+        }
+        // Descendants of this nested tree have already been counted,
+        // but still register their exact identities. Standalone nonnested
+        // annotations retain their previous accounting and checks.
+        let charge = charge && !expanded;
+        if charge {
+            *type_budget = type_budget
+                .checked_sub(1)
+                .ok_or("native nominal type validation budget")?;
+        }
         let name = match ty {
             Ty::Record { name, .. } => {
                 let layout = record_layout(ty)?;
-                let work = layout
-                    .words
-                    .checked_mul(layout.depth + 1)
-                    // Zero-word array fields still contribute bounded layout
-                    // work. Account for all immediate fields at each level.
-                    .and_then(|n| n.checked_mul(1 + 2 * rable_mir::MAX_RECORD_FIELDS))
-                    .ok_or("native nominal type layout work overflow")?;
-                *type_budget = type_budget
-                    .checked_sub(work)
-                    .ok_or("native nominal layout work budget")?;
+                if charge {
+                    let work = layout
+                        .words
+                        .checked_mul(layout.depth + 1)
+                        // Zero-word array fields still contribute bounded layout
+                        // work. Account for all immediate fields at each level.
+                        .and_then(|n| n.checked_mul(1 + 2 * rable_mir::MAX_RECORD_FIELDS))
+                        .ok_or("native nominal type layout work overflow")?;
+                    *type_budget = type_budget
+                        .checked_sub(work)
+                        .ok_or("native nominal layout work budget")?;
+                }
                 name
             }
             Ty::Enum { name, .. } => {
@@ -361,15 +412,19 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 name
             }
             Ty::Sum { name, .. } => {
-                sum_layout(ty)?;
-                *type_budget = type_budget
-                    .checked_sub(1 + rable_mir::MAX_SUM_WORDS)
-                    .ok_or("native sum layout work budget")?;
+                if !expanded {
+                    sum_layout(ty)?;
+                }
+                if charge {
+                    *type_budget = type_budget
+                        .checked_sub(1 + rable_mir::MAX_SUM_WORDS)
+                        .ok_or("native sum layout work budget")?;
+                }
                 name
             }
             Ty::Array(inner, _) if record_array(ty) => {
                 owned_array_words(ty)?;
-                register(inner, names, layouts, type_budget)?;
+                register(inner, names, layouts, type_budget, charge)?;
                 return Ok(());
             }
             Ty::Array(inner, _) => {
@@ -419,14 +474,14 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 Ty::Record { fields, .. } => {
                     for (_, child) in fields {
                         if record_or_array(child) {
-                            register(child, names, layouts, type_budget)?;
+                            register(child, names, layouts, type_budget, charge)?;
                         }
                     }
                 }
                 Ty::Sum { variants, .. } => {
                     for child in variants.iter().flat_map(|(_, fields)| fields) {
-                        if record_or_array(child) {
-                            register(child, names, layouts, type_budget)?;
+                        if nominal_aggregate(child) {
+                            register(child, names, layouts, type_budget, charge)?;
                         }
                     }
                 }
@@ -442,7 +497,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
             .map(|l| &l.ty)
             .chain(std::iter::once(&f.ret))
         {
-            register(ty, names, &mut layouts, &mut type_budget)?;
+            register(ty, names, &mut layouts, &mut type_budget, true)?;
         }
         let mut roots = Vec::<&Expr>::new();
         roots.extend(&f.requires);
@@ -459,10 +514,10 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                                 .locals
                                 .get(*n)
                                 .ok_or("invalid native assignment destination")?;
-                            if (record_or_array(&dest.ty) || record_or_array(&value.ty))
+                            if (nominal_aggregate(&dest.ty) || nominal_aggregate(&value.ty))
                                 && dest.ty != value.ty
                             {
-                                return Err("native record assignment nominal mismatch".into());
+                                return Err("native aggregate assignment nominal mismatch".into());
                             }
                         }
                         if let Place::Index { local, index } = place {
@@ -523,10 +578,8 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
             match &b.terminator {
                 Terminator::Branch { condition, .. } => roots.push(condition),
                 Terminator::Return(e) => {
-                    if (matches!(f.ret, Ty::Record { .. }) || matches!(e.ty, Ty::Record { .. }))
-                        && f.ret != e.ty
-                    {
-                        return Err("native record return nominal mismatch".into());
+                    if (nominal_aggregate(&f.ret) || nominal_aggregate(&e.ty)) && f.ret != e.ty {
+                        return Err("native aggregate return nominal mismatch".into());
                     }
                     roots.push(e);
                 }
@@ -537,7 +590,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
             budget = budget
                 .checked_sub(1)
                 .ok_or("native nominal validation expression budget")?;
-            register(&e.ty, names, &mut layouts, &mut type_budget)?;
+            register(&e.ty, names, &mut layouts, &mut type_budget, true)?;
             match &e.kind {
                 ExprKind::EnumVariant(tag) => {
                     if *tag >= enum_variants(&e.ty)?.len() {
@@ -552,14 +605,16 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                 }
                 ExprKind::Local(n) | ExprKind::Old(n) => {
                     let local = f.locals.get(*n).ok_or("invalid native local expression")?;
-                    if (record_or_array(&e.ty) || record_or_array(&local.ty)) && e.ty != local.ty {
-                        return Err("native record local nominal mismatch".into());
+                    if (nominal_aggregate(&e.ty) || nominal_aggregate(&local.ty))
+                        && e.ty != local.ty
+                    {
+                        return Err("native aggregate local nominal mismatch".into());
                     }
                 }
                 ExprKind::Result
-                    if (record_or_array(&e.ty) || record_or_array(&f.ret)) && e.ty != f.ret =>
+                    if (nominal_aggregate(&e.ty) || nominal_aggregate(&f.ret)) && e.ty != f.ret =>
                 {
-                    return Err("native record result nominal mismatch".into());
+                    return Err("native aggregate result nominal mismatch".into());
                 }
                 ExprKind::Record(values) => {
                     let fields = record_fields(&e.ty)?;
@@ -726,7 +781,7 @@ fn validate_nominals<'p>(p: &'p Program, names: &BTreeMap<&str, usize>) -> Resul
                     roots.push(body);
                 }
                 ExprKind::Fits { ty, value } => {
-                    register(ty, names, &mut layouts, &mut type_budget)?;
+                    register(ty, names, &mut layouts, &mut type_budget, true)?;
                     roots.push(value);
                 }
                 _ => {}
