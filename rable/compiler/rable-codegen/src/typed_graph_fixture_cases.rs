@@ -23,6 +23,9 @@ use rable_semantics::{
     TypedGraphShape, TypedSampleCopy, TypedSampleOwner, model_closed_typed_graph_elf,
 };
 
+#[path = "typed_graph_fixture_native.rs"]
+mod native;
+
 const SCALARS: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==7||result==11||result==173}
 {
