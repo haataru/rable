@@ -171,3 +171,38 @@ have a separate status 255. It does not perform, model or admit an
 actual write, choose a host status by sampling, or add an executable
 route. The actual imported temperature analyzer proves this property
 over its complete symbolic completed-read domain.
+
+### Private report candidate regression
+
+The test-only report candidate uses the exact verified aggregate and
+scalar field adapter, the existing bounded line read framing and the
+existing fixed one-byte stdout runtime. It reads at most 17 completed
+responses, inspects then evaluates each of the four fields (eight
+fixed calls), and uses at most sixteen acyclic write stages. It writes
+only the active prefix, in order, and stops at the first unsuccessful
+write. Successful completion retains the source status; a completed
+zero-progress or error response uses the separately proved reserved
+status 255.
+
+The candidate is created only in a private temporary directory. Before
+any actual process is started, the exact generated ELF is independently
+decoded and compared with the pure source reference, bounded abstract
+write model and the independent literal measurement oracle. All 1863
+complete measurement cases, 252 failure-offset cases and 126 exhausted
+write schedules are checked. Exhausted schedules are inconclusive,
+never modeled as a fabricated exit. The separate generic abstract
+extent fixtures do not claim machine execution of the analyzer.
+
+After this entire gate succeeds, 1838 physically controllable input
+cases and thirteen initial stdout errors are compared on the unchanged
+Linux x86-64 candidate, including exact stdout bytes, process status,
+consumed stdin position and an empty stderr. The initial write-error
+fixture uses an ordinary read-only private stdout descriptor. Partial
+read errors, failures after a written prefix, zero progress and
+incomplete schedules remain model-only. The artifact is checked byte
+for byte before and after each controlled case.
+
+This finite regression is not a proof of machine behavior for every
+possible line or host response. It neither publishes an executable nor
+adds a Rable command, runtime syscall, external pointer or descriptor
+capability. Existing public profiles retain their previous scope.
