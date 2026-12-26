@@ -181,16 +181,40 @@ def rejected_false_contract(cli,root,directory):
     source=root/"examples/stream-report/main.rb"
     (directory/"support.rb").write_bytes((source.parent/"support.rb").read_bytes())
     original=source.read_text(encoding="utf-8")
+
+    # The complex step calls a proved helper. Its countermodel may be
+    # inductively abstracted, so fail-closed Unknown is a valid rejection,
+    # not a claim that the verifier produced a concrete refutation.
     old="ensures { result.next.count <= 32 }"
     assert original.count(old)==1
-    bad=directory/"false_state.rb"
-    bad.write_text(original.replace(old,"ensures { result.next.count == 255 }"),encoding="utf-8")
-    rejected=directory/"rejected"
-    for args in ([cli,"verify-stream-transition",bad],[cli,"build-stream-report",bad,"-o",rejected]):
+    complex_bad=directory/"false_state.rb"
+    complex_bad.write_text(original.replace(old,"ensures { result.next.count == 255 }"),encoding="utf-8")
+    for action in ("verify-stream-transition", "build-stream-report"):
+        denied=directory/"rejected-state"
+        args=[cli,action,complex_bad]
+        if action=="build-stream-report":
+            args.extend(["-o",denied])
+        failure=subprocess.run(args,cwd=directory,capture_output=True,timeout=300)
+        diagnostic=failure.stderr.lower()
+        assert failure.returncode!=0 and not failure.stdout and (b"unknown" in diagnostic or b"refuted" in diagnostic),failure.stderr
+        assert not denied.exists() and not denied.is_symlink()
+        print(f"PASS complex false state contract denied ({action}; may be inconclusive)")
+
+    # A directly contradictory initializer has a concrete literal result;
+    # require actual Refuted in both verify and build and no emitted output.
+    old="ensures { result.count == 0 }"
+    assert original.count(old)==1
+    direct_bad=directory/"false_initializer.rb"
+    direct_bad.write_text(original.replace(old,"ensures { result.count == 255 }"),encoding="utf-8")
+    for action in ("verify-stream-transition", "build-stream-report"):
+        denied=directory/"rejected-initializer"
+        args=[cli,action,direct_bad]
+        if action=="build-stream-report":
+            args.extend(["-o",denied])
         failure=subprocess.run(args,cwd=directory,capture_output=True,timeout=300)
         assert failure.returncode!=0 and not failure.stdout and b"refuted" in failure.stderr.lower(),failure.stderr
-        assert not rejected.exists() and not rejected.is_symlink()
-
+        assert not denied.exists() and not denied.is_symlink()
+        print(f"PASS directly false initializer refuted ({action})")
 
 def main():
     if not __debug__ or len(sys.argv)!=2:
