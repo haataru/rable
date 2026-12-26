@@ -1,5 +1,7 @@
 //! Independent finite reference for repeated bounded line input and output.
 //! No compiler plan, executable, host I/O, or progress theorem is consumed.
+use std::convert::Infallible;
+
 use crate::{bounded_line_reference as read, bounded_report_write as write};
 
 pub use read::{LineKind, ReadOutcome};
@@ -116,6 +118,27 @@ pub fn observe<'r, 'w, S: Copy>(
     writes: &'w [WriteReply],
     transition: impl Fn(S, LineInput) -> Transition<S>,
 ) -> StreamObservation<'r, 'w, S> {
+    match try_observe(initial, reads, writes, |state, line| {
+        Ok::<_, Infallible>(transition(state, line))
+    }) {
+        Ok(observation) => observation,
+        Err(impossible) => match impossible {},
+    }
+}
+
+/// The same finite reference with a fallible pure transition, suitable for a
+/// checked interpreter whose evaluation may fail or be inconclusive. An error
+/// is propagated unchanged, without returning a successful stream observation
+/// or exposing partially simulated state/output as a valid result. No further
+/// input, output or transitions are interpreted after a callback error. This
+/// is independent of observed transport failures, which remain explicit
+/// successful observations with their original stop reasons and traces.
+pub fn try_observe<'r, 'w, S: Copy, E>(
+    initial: S,
+    reads: &'r [ReadOutcome],
+    writes: &'w [WriteReply],
+    transition: impl Fn(S, LineInput) -> Result<Transition<S>, E>,
+) -> Result<StreamObservation<'r, 'w, S>, E> {
     let mut observation = StreamObservation {
         state: initial,
         stop: Stop::LineLimit,
@@ -168,7 +191,7 @@ pub fn observe<'r, 'w, S: Copy>(
                 used: read.used,
                 stored: read.stored,
             },
-        );
+        )?;
         trace.proposed = Some(proposed);
         let bytes = proposed.bytes();
         let Some(target) = usize::try_from(proposed.used)
@@ -237,5 +260,5 @@ pub fn observe<'r, 'w, S: Copy>(
             break;
         }
     }
-    observation
+    Ok(observation)
 }

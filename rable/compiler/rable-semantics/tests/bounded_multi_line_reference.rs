@@ -1,6 +1,6 @@
 use rable_semantics::bounded_multi_line_reference::{
     LineInput, LineKind, MAX_LINES, MAX_OUTPUT_BYTES, MAX_READS, MAX_WRITES, ReadOutcome,
-    ReadTrace, Stop, Transition, WriteCompletion, WriteReply, observe,
+    ReadTrace, Stop, Transition, WriteCompletion, WriteReply, observe, try_observe,
 };
 
 fn bytes(data: &[u8]) -> Vec<ReadOutcome> {
@@ -337,4 +337,91 @@ fn exactly_32_maximum_lines_bound_reads_writes_and_leave_the_next_line_unused() 
             .iter()
             .all(|line| line.committed && line.write.as_ref().unwrap().events.len() == 16)
     );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct EvaluationError {
+    previous_state: u32,
+    first_byte: u8,
+}
+
+#[test]
+fn fallible_transition_preserves_exact_error_and_stops_before_later_calls() {
+    use std::cell::Cell;
+
+    let reads = bytes(b"a\nb\nc\n");
+    let writes = [WriteReply::Progress(1); 3];
+    for fail_at in [0, 1] {
+        let calls = Cell::new(0);
+        let result = try_observe(0, &reads, &writes, |state, line| {
+            calls.set(calls.get() + 1);
+            assert_eq!(state, calls.get() - 1);
+            if state == fail_at {
+                Err(EvaluationError {
+                    previous_state: state,
+                    first_byte: line.stored[0],
+                })
+            } else {
+                Ok(echo(state, line))
+            }
+        });
+        assert_eq!(
+            result,
+            Err(EvaluationError {
+                previous_state: fail_at,
+                first_byte: b'a' + fail_at as u8,
+            })
+        );
+        assert_eq!(calls.get(), fail_at + 1);
+    }
+}
+
+#[test]
+fn successful_fallible_transition_matches_infallible_observation() {
+    let mut reads = bytes(b"a\n\nbc");
+    reads.push(ReadOutcome::Eof);
+    reads.extend(bytes(b"unused\n"));
+    for writes in [
+        vec![WriteReply::Progress(1), WriteReply::Progress(2)],
+        vec![
+            WriteReply::Progress(1),
+            WriteReply::Progress(1),
+            WriteReply::Error,
+        ],
+        vec![WriteReply::ZeroProgress],
+        vec![WriteReply::Progress(0)],
+        vec![],
+    ] {
+        let expected = observe(7, &reads, &writes, echo);
+        let result = try_observe(7, &reads, &writes, |state, line| {
+            Ok::<_, EvaluationError>(echo(state, line))
+        });
+        assert_eq!(result, Ok(expected));
+    }
+}
+
+#[test]
+fn fallible_callback_not_invoked_on_empty_eof_incomplete_read_or_after_write_failure() {
+    let unused_writes = [WriteReply::Error];
+    for (reads, stop) in [
+        (vec![ReadOutcome::Eof], Stop::EmptyEof),
+        (bytes(b"unfinished"), Stop::IncompleteRead),
+    ] {
+        let result = try_observe(0u32, &reads, &unused_writes, |_, _| {
+            panic!("a completed nonempty-EOF observation is required")
+        });
+        let result: Result<_, EvaluationError> = result;
+        assert_eq!(result.unwrap().stop, stop);
+    }
+
+    let reads = bytes(b"a\nb\n");
+    let result = try_observe(0, &reads, &unused_writes, |state, line| {
+        assert_eq!(state, 0);
+        assert_eq!(line.stored[0], b'a');
+        Ok::<_, EvaluationError>(echo(state, line))
+    })
+    .unwrap();
+    assert_eq!(result.stop, Stop::WriteError);
+    assert_eq!(result.state, 0);
+    assert_eq!(result.unused_reads, &reads[2..]);
 }

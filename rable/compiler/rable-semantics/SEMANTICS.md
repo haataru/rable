@@ -636,6 +636,13 @@ mathematical callback assumption; Rust `Fn` and `Copy` do not independently
 prove purity or callback termination. The model contains no application
 classifier or process-exit mapping.
 
+`try_observe` uses that same reference loop with a fallible transition. A
+callback evaluation error is returned unchanged and aborts the observation;
+there is no successful partial stream result and no further transition or
+write observation. This is distinct from an observed transport failure,
+which retains its original stop reason and accepted prefix. `observe` is
+the infallible wrapper using `Infallible`, with identical observations.
+
 A completed LF, including an empty LF, invokes the transition. A partial
 EOF is processed once. Empty EOF stops without transition or report.
 Overlong or read-error observations may produce one final diagnostic,
