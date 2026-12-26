@@ -5,8 +5,9 @@ use super::*;
 use cranelift_codegen::{CompiledCode, FinalizedRelocTarget, binemit::Reloc};
 use rable_logic::VerifiedStreamTransition;
 use rable_semantics::{
-    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, StreamFixtureScalar,
-    bounded_multi_line_reference::WriteReply, model_repeated_stream_fixture_elf,
+    RepeatedStreamFixtureFrame, RepeatedStreamFixtureObservation, RepeatedStreamModelError,
+    StreamFixtureScalar, bounded_multi_line_reference::WriteReply,
+    model_repeated_stream_fixture_elf_checked,
 };
 
 #[cfg(test)]
@@ -663,11 +664,13 @@ impl PreparedCandidate<'_> {
         }
         Ok(())
     }
-    fn observe(
+    // The production finite gate can distinguish only the decoder's typed,
+    // actually observed schedule exhaustion from any other rejection.
+    fn observe_checked(
         &self,
         reads: &[ReadOutcome],
         writes: &[WriteReply],
-    ) -> Result<RepeatedStreamFixtureObservation, String> {
+    ) -> Result<RepeatedStreamFixtureObservation, RepeatedStreamModelError> {
         let modeled_reads = reads
             .iter()
             .copied()
@@ -677,14 +680,26 @@ impl PreparedCandidate<'_> {
             .iter()
             .copied()
             .map(compare::model_write)
-            .collect::<Result<Vec<_>, _>>()?;
-        model_repeated_stream_fixture_elf(
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(RepeatedStreamModelError::Rejected)?;
+        model_repeated_stream_fixture_elf_checked(
             &self.bytes,
             MODEL_FUEL,
             self.frame.clone(),
             &modeled_reads,
             &modeled_writes,
         )
+    }
+
+    // Preserve the private fixture's original diagnostic surface.
+    #[cfg(test)]
+    fn observe(
+        &self,
+        reads: &[ReadOutcome],
+        writes: &[WriteReply],
+    ) -> Result<RepeatedStreamFixtureObservation, String> {
+        self.observe_checked(reads, writes)
+            .map_err(RepeatedStreamModelError::into_diagnostic)
     }
 
     #[cfg(test)]
