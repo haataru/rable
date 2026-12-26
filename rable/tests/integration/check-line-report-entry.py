@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the published bounded line-report command outside the source tree."""
+"""Exercise the published bounded line-report command in a private temporary directory."""
 from pathlib import Path
 import re
 import subprocess

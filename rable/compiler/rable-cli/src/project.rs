@@ -116,7 +116,8 @@ pub(crate) fn load_pure_byte_io(
         .map_err(|e| FrontEndFailure::diagnostics("pure-byte-stdio", &loader.sources.files, e))
 }
 
-/// Distinct pure packed-output continuation; no native route consumes it.
+/// Distinct pure packed-output continuation. The dedicated report build
+/// consumes it only after the additional checked field, ABI and status proofs.
 pub(crate) fn load_pure_line_output(
     path: &Path,
 ) -> Result<rable_mir::pure_line_output::PureLineOutput, FrontEndFailure> {
