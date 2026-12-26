@@ -1,0 +1,805 @@
+//! Test-only candidate for the fixed measurement report. No public emitter.
+//! Build only compiler-owned objects and model the exact bytes before
+//! the controlled local regression can execute them.
+use super::*;
+use rable_logic::{LineReportStatusProof, REPORT_WRITE_FAILED};
+use rable_semantics::{
+    ElfPureLineReportObservation, ReportWriteCompletion, ReportWriteReply,
+    bounded_report_write::{self as abstract_write, Completion, WriteReply},
+    model_linux_pure_line_report_elf,
+};
+
+const WRITE: &str = "rable_io_write_byte";
+
+fn caller_object() -> Result<Vec<u8>, String> {
+    if profile::CAPACITY != 16 || profile::MAX_READS != 17 || abstract_write::CAPACITY != 16 {
+        return Err("unsupported fixed report capacity".into());
+    }
+    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+        .map_err(|e| e.to_string())?
+        .finish(settings::Flags::new(settings::builder()))
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(
+        ObjectBuilder::new(isa, "rable-private-line-report", default_libcall_names())
+            .map_err(|e| e.to_string())?,
+    );
+    let read = import(&mut module, READ, 0, 1)?;
+    let helper = import(&mut module, HELPER, 6, 2)?;
+    let write = import(&mut module, WRITE, 1, 1)?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = ir::Signature::new(isa::CallConv::SystemV);
+    ctx.func.signature.returns.push(ir::AbiParam::new(I64));
+    let entry = module
+        .declare_function("rable_main", Linkage::Export, &ctx.func.signature)
+        .map_err(|e| e.to_string())?;
+    let read = module.declare_func_in_func(read, &mut ctx.func);
+    let helper = module.declare_func_in_func(helper, &mut ctx.func);
+    let write = module.declare_func_in_func(write, &mut ctx.func);
+    let mut fctx = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+
+    // Reuse the exact existing bounded line read framing. At its join
+    // all four immutable words denote one completed read observation.
+    let tuple = framed_line(&mut b, read)?;
+    let [lo, hi, used, kind] = tuple.as_slice() else {
+        return Err("invalid terminal report tuple".into());
+    };
+    let mut fields = Vec::new();
+    for field in 0..4 {
+        let selector = b.ins().iconst(I64, field);
+        let inspect = b.ins().iconst(I64, 1);
+        let q = b
+            .ins()
+            .call(helper, &[*lo, *hi, *used, *kind, selector, inspect]);
+        let [status, value] = b
+            .inst_results(q)
+            .to_vec()
+            .try_into()
+            .map_err(|_| "invalid report query ABI")?;
+        check_equal(&mut b, status, 0);
+        check_equal(&mut b, value, 1);
+        let inspect = b.ins().iconst(I64, 0);
+        let call = b
+            .ins()
+            .call(helper, &[*lo, *hi, *used, *kind, selector, inspect]);
+        let [status, value] = b
+            .inst_results(call)
+            .to_vec()
+            .try_into()
+            .map_err(|_| "invalid report value ABI")?;
+        check_equal(&mut b, status, 0);
+        fields.push(value);
+    }
+    let [out_lo, out_hi, extent, status] = fields.as_slice() else {
+        return Err("missing report fields".into());
+    };
+    // These are independently established by the bound pure proof. Check
+    // full words before the output operation, never silently truncate.
+    let extent_ok = b
+        .ins()
+        .icmp_imm(IntCC::UnsignedLessThanOrEqual, *extent, 16);
+    b.ins().trapz(extent_ok, TRAP);
+    let status_ok = b.ins().icmp_imm(
+        IntCC::UnsignedLessThan,
+        *status,
+        i64::from(REPORT_WRITE_FAILED),
+    );
+    b.ins().trapz(status_ok, TRAP);
+
+    let complete = b.create_block();
+    let failure = b.create_block();
+    b.append_block_param(failure, I64);
+    // Exactly sixteen acyclic write stages. Each stage is reached only
+    // after prior success; if offset == extent, complete without writing.
+    // The full output words are extracted with fixed shifts and a byte mask;
+    // no variable memory index, caller address, or descriptor can occur.
+    for i in 0..16 {
+        let write_byte = b.create_block();
+        let active = b.ins().icmp_imm(IntCC::UnsignedGreaterThan, *extent, i);
+        b.ins().brif(active, write_byte, &[], complete, &[]);
+        b.switch_to_block(write_byte);
+        let word = if i < 8 { *out_lo } else { *out_hi };
+        let shift = (i % 8) * 8;
+        let shifted = if shift == 0 {
+            word
+        } else {
+            b.ins().ushr_imm(word, shift)
+        };
+        let byte = b.ins().band_imm(shifted, 255);
+        let call = b.ins().call(write, &[byte]);
+        let result = b.inst_results(call)[0];
+        let ok = b.ins().icmp_imm(IntCC::Equal, result, 0);
+        let next = if i == 15 { complete } else { b.create_block() };
+        b.ins().brif(ok, next, &[], failure, &[result]);
+        if i != 15 {
+            b.switch_to_block(next);
+        }
+    }
+    b.switch_to_block(complete);
+    b.ins().return_(&[*status]);
+    b.switch_to_block(failure);
+    let result = b.block_params(failure)[0];
+    check_equal(&mut b, result, -1);
+    let code = b.ins().iconst(I64, i64::from(REPORT_WRITE_FAILED));
+    b.ins().return_(&[code]);
+    b.seal_all_blocks();
+    b.finalize();
+    ctx.verify(module.isa()).map_err(|e| e.to_string())?;
+    module
+        .define_function(entry, &mut ctx)
+        .map_err(|e| e.to_string())?;
+    if ctx
+        .compiled_code()
+        .ok_or("missing report caller code")?
+        .frame_size
+        > CALLER_FRAME_LIMIT
+    {
+        return Err("report caller frame exceeds budget".into());
+    }
+    let bytes = module.finish().emit().map_err(|e| e.to_string())?;
+    buffer_link::validate_object(
+        &bytes,
+        &[READ, WRITE, HELPER].into(),
+        &["rable_main"].into(),
+    )?;
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes)
+        .map_err(|e| e.to_string())?;
+    let relocations = |name| {
+        file.sections()
+            .flat_map(|section| section.relocations())
+            .filter(|(_, r)| {
+                if let RelocationTarget::Symbol(id) = r.target() {
+                    file.symbol_by_index(id)
+                        .is_ok_and(|symbol| symbol.name() == Ok(name))
+                } else {
+                    false
+                }
+            })
+            .count()
+    };
+    if relocations(READ) != 17 || relocations(HELPER) != 8 || relocations(WRITE) != 16 {
+        return Err("report relocation counts differ from fixed stages".into());
+    }
+    Ok(bytes)
+}
+
+fn build_private(
+    proof: &LineReportStatusProof,
+    directory: &Path,
+) -> Result<(PathBuf, Vec<u8>), String> {
+    let output = directory.join("report-candidate");
+    let caller = caller_object()?;
+    let ordinary = proof.checked_ordinary()?;
+    let graph = ordinary.program();
+    // Existing ordinary scalar emitter, fixed entry and internal proof token.
+    let selected = rable_mir::freestanding_scalar_entry(graph, "main")?;
+    let helper = object_for_graph(
+        graph,
+        graph_for_entry(graph, selected, true)?,
+        NativeTarget::ScalarFreestanding,
+        |name, id| ordinary.check_proved(name, id),
+        |name, block| ordinary.block_unreachable(name, block),
+    )?;
+    freestanding::validate_scalar(&helper)?;
+    let runtime = io_link::compile_runtime()?;
+    link_parts_with_helper(&caller, None, Some(&runtime), Some(&helper), &output)?;
+    let bytes = read_candidate(&output)?;
+    Ok((output, bytes))
+}
+
+fn source() -> LineReportStatusProof {
+    use rable_mir::RawModuleUnit;
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    let mut units = Vec::new();
+    let mut offset = 0;
+    for (name, root) in [
+        ("temperature_line_output_example", true),
+        ("outcome", false),
+        ("temperature_token", false),
+        ("temperature_line", false),
+        ("temperature_line_transport", false),
+        ("temperature_excursions", false),
+        ("temperature_line_compact", false),
+        ("temperature_line_classification", false),
+        ("temperature_report", false),
+        ("temperature_line_report", false),
+        ("temperature_line_presentation", false),
+    ] {
+        let text = fs::read_to_string(library.join(format!("{name}.rb"))).unwrap();
+        units.push(RawModuleUnit {
+            path: if root { vec![] } else { vec![name.into()] },
+            offset,
+            file: rable_syntax::parse_project_module(&text).unwrap(),
+        });
+        offset += text.len() + 1;
+    }
+    let plan = rable_mir::pure_line_output::lower_project(units).unwrap();
+    let proof = rable_logic::verify_pure_line_output(&plan).unwrap();
+    rable_logic::prove_line_report_status(proof).unwrap()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Expected {
+    kind: u8,
+    lo: u64,
+    hi: u64,
+    used: u8,
+    attempts: u8,
+    consumed: u8,
+    fields: [u64; 4],
+}
+
+impl Expected {
+    fn status(&self) -> u8 {
+        self.fields[3].try_into().unwrap()
+    }
+    fn target(&self) -> Vec<u8> {
+        let mut bytes = self.fields[0].to_le_bytes().to_vec();
+        bytes.extend(self.fields[1].to_le_bytes());
+        bytes.truncate(self.fields[2].try_into().unwrap());
+        bytes
+    }
+    fn model_only(&self) -> bool {
+        self.kind == profile::READ_ERROR && self.used != 0
+    }
+}
+
+fn replies(case: &Schedule) -> Vec<ReadOutcome> {
+    case.data
+        .iter()
+        .copied()
+        .map(ReadOutcome::Byte)
+        .chain([case.end])
+        .collect()
+}
+fn modeled_reads(case: &Schedule) -> Vec<Stdin> {
+    replies(case)
+        .into_iter()
+        .map(|r| match r {
+            ReadOutcome::Byte(n) => Stdin::Byte(n),
+            ReadOutcome::Eof => Stdin::Eof,
+            ReadOutcome::Error => Stdin::Error,
+        })
+        .collect()
+}
+
+fn expected(proof: &LineReportStatusProof, case: &Schedule) -> Result<Expected, String> {
+    let replies = replies(case);
+    let observation = proof
+        .source()
+        .interpret(&replies)
+        .map_err(|why| format!("source report reference: {why:?}"))?;
+    let read = observation.input();
+    let out = observation.output();
+    if read.unused != &replies[usize::from(read.attempts)..]
+        || out.used() > 16
+        || out.status() == REPORT_WRITE_FAILED
+    {
+        return Err("invalid source reference report".into());
+    }
+    Ok(Expected {
+        kind: read.kind.code(),
+        lo: read.lo,
+        hi: read.hi,
+        used: read.used,
+        attempts: read.attempts,
+        consumed: read.consumed,
+        fields: [
+            out.lo(),
+            out.hi(),
+            u64::from(out.used()),
+            u64::from(out.status()),
+        ],
+    })
+}
+
+fn check_model(
+    bytes: &[u8],
+    helper_entry: u64,
+    case: &Schedule,
+    expected: &Expected,
+    writes: &[ReportWriteReply],
+) -> Result<ElfPureLineReportObservation, String> {
+    let reads = modeled_reads(case);
+    let target = expected.target();
+    let abstract_replies: Vec<_> = writes
+        .iter()
+        .map(|r| match r {
+            ReportWriteReply::Success => WriteReply::Progress(1),
+            ReportWriteReply::ZeroProgress => WriteReply::ZeroProgress,
+            ReportWriteReply::Error => WriteReply::Error,
+        })
+        .collect();
+    let abstract_observation = abstract_write::observe(&target, &abstract_replies)
+        .map_err(|_| "source report exceeds abstract capacity")?;
+    let completion = match abstract_observation.completion {
+        Completion::Complete => ReportWriteCompletion::Complete,
+        Completion::ZeroProgress => ReportWriteCompletion::ZeroProgress,
+        Completion::WriteError => ReportWriteCompletion::WriteError,
+        _ => return Err("incomplete or malformed abstract report".into()),
+    };
+    let status = if completion == ReportWriteCompletion::Complete {
+        expected.status()
+    } else {
+        REPORT_WRITE_FAILED
+    };
+    let model = model_linux_pure_line_report_elf(bytes, MODEL_FUEL, &reads, writes)
+        .map_err(|why| format!("decoded report {case:?}: {why}"))?;
+    if model.stream.reads != reads[..usize::from(expected.attempts)]
+        || model.unused_reads != reads.len() - usize::from(expected.attempts)
+        || model.helper_entry != helper_entry
+        || model.completion != completion
+        || model.source_status != expected.status()
+        || model.stream.elf.exit_arg != u64::from(status)
+        || model.stream.elf.exit != status
+        || model.accepted_bytes() != abstract_observation.delivered
+        || model.unused_writes != abstract_observation.unused.len()
+        || model.writes.len() != abstract_observation.events.len()
+    {
+        return Err(format!(
+            "decoded report observation mismatch: {case:?}: {model:?}"
+        ));
+    }
+    for (i, call) in model.calls.iter().enumerate() {
+        let selector = i / 2;
+        let inspect = i % 2 == 0;
+        if [call.lo, call.hi, call.used, call.kind]
+            != [
+                expected.lo,
+                expected.hi,
+                u64::from(expected.used),
+                u64::from(expected.kind),
+            ]
+            || call.selector != selector as u64
+            || call.inspect != u64::from(inspect)
+            || call.status != 0
+            || call.value
+                != if inspect {
+                    1
+                } else {
+                    expected.fields[selector]
+                }
+        {
+            return Err(format!(
+                "decoded report field call mismatch: {case:?}: {call:?}"
+            ));
+        }
+    }
+    // Logical abstract requests are remaining suffixes; the machine
+    // performs only single-byte requests. Each machine attempt refines the
+    // corresponding abstract offset, first byte and accepted prefix.
+    for (i, (actual, abstract_event)) in model
+        .writes
+        .iter()
+        .zip(&abstract_observation.events)
+        .enumerate()
+    {
+        let accepted: &[u8] = if actual.reply == ReportWriteReply::Success {
+            &target[i..i + 1]
+        } else {
+            &target[i..i]
+        };
+        if abstract_event.offset != i
+            || abstract_event.requested.first() != Some(&actual.byte)
+            || actual.reply != writes[i]
+            || abstract_event.accepted != accepted
+        {
+            return Err(format!(
+                "decoded report attempted byte mismatch: {case:?}: {actual:?}"
+            ));
+        }
+    }
+    Ok(model)
+}
+
+// The independent Python oracle supplies literal numeric/framing values
+// and write observations, never a graph, object path or native target.
+struct OracleCase {
+    case: Schedule,
+    expected: Expected,
+    unused_reads: usize,
+    writes: Vec<ReportWriteReply>,
+    completion: Completion,
+    attempted: Vec<u8>,
+    accepted: Vec<u8>,
+    attempted_replies: Vec<ReportWriteReply>,
+    unused_writes: Vec<ReportWriteReply>,
+    exit: Option<u8>,
+}
+
+fn oracle_rows() -> Vec<OracleCase> {
+    let integration = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/integration");
+    let script = r#"
+from bounded_line_report_cases import corpus, rows, self_test
+cases=corpus()
+assert self_test(cases)==(2241,252,126,54)
+for r in rows(cases):
+    if r['fixture'] != 'measurement':
+        continue
+    print(r['input_hex'],r['terminal'],r['kind'],r['lo'],r['hi'],r['used'],
+          r['read_attempts'],r['read_consumed'],r['unused_read_replies'],
+          r['report_lo'],r['report_hi'],r['report_used'],r['source_status'],r['report_hex'],
+          ','.join(r['write_replies']),r['write_completion'],r['attempted_hex'],r['accepted_hex'],
+          ','.join(r['attempted_replies']),','.join(r['unused_write_replies']),r['expected_exit'],sep='\t')
+"#;
+    let result = Command::new("python3")
+        .current_dir(integration)
+        .args(["-B", "-c", script])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let decode_hex = |hex: &str| {
+        assert!(hex.len().is_multiple_of(2) && hex.len() <= 32);
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let decode_writes = |text: &str| {
+        if text.is_empty() {
+            return vec![];
+        }
+        text.split(',')
+            .map(|r| match r {
+                "success" => ReportWriteReply::Success,
+                "zero" => ReportWriteReply::ZeroProgress,
+                "error" => ReportWriteReply::Error,
+                _ => panic!("invalid independent write response {r}"),
+            })
+            .collect()
+    };
+    let out = String::from_utf8(result.stdout).unwrap();
+    let rows: Vec<_> = out
+        .lines()
+        .map(|row| {
+            let [
+                hex,
+                end,
+                kind,
+                lo,
+                hi,
+                used,
+                attempts,
+                consumed,
+                unused_reads,
+                out_lo,
+                out_hi,
+                out_used,
+                status,
+                target,
+                replies,
+                completion,
+                attempted,
+                accepted,
+                attempted_replies,
+                unused_writes,
+                exit,
+            ]: [&str; 21] = row.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let expected = Expected {
+                kind: kind.parse().unwrap(),
+                lo: lo.parse().unwrap(),
+                hi: hi.parse().unwrap(),
+                used: used.parse().unwrap(),
+                attempts: attempts.parse().unwrap(),
+                consumed: consumed.parse().unwrap(),
+                fields: [
+                    out_lo.parse().unwrap(),
+                    out_hi.parse().unwrap(),
+                    out_used.parse().unwrap(),
+                    status.parse().unwrap(),
+                ],
+            };
+            assert_eq!(expected.target(), decode_hex(target));
+            OracleCase {
+                case: schedule(hex, end).unwrap(),
+                expected,
+                unused_reads: unused_reads.parse().unwrap(),
+                writes: decode_writes(replies),
+                completion: match completion {
+                    "complete" => Completion::Complete,
+                    "zero_progress" => Completion::ZeroProgress,
+                    "write_error" => Completion::WriteError,
+                    "incomplete" => Completion::Incomplete,
+                    _ => panic!("invalid independent completion"),
+                },
+                attempted: decode_hex(attempted),
+                accepted: decode_hex(accepted),
+                attempted_replies: decode_writes(attempted_replies),
+                unused_writes: decode_writes(unused_writes),
+                exit: if exit == "None" {
+                    None
+                } else {
+                    Some(exit.parse().unwrap())
+                },
+            }
+        })
+        .collect();
+    assert_eq!(rows.len(), 2241);
+    rows
+}
+
+fn abstract_matches_oracle(row: &OracleCase) {
+    let target = row.expected.target();
+    let responses: Vec<_> = row
+        .writes
+        .iter()
+        .map(|r| match r {
+            ReportWriteReply::Success => WriteReply::Progress(1),
+            ReportWriteReply::ZeroProgress => WriteReply::ZeroProgress,
+            ReportWriteReply::Error => WriteReply::Error,
+        })
+        .collect();
+    let observed = abstract_write::observe(&target, &responses).unwrap();
+    assert_eq!(observed.completion, row.completion);
+    assert_eq!(observed.delivered, row.accepted);
+    assert_eq!(observed.events.len(), row.attempted.len());
+    assert_eq!(observed.unused.len(), row.unused_writes.len());
+    for (i, event) in observed.events.iter().enumerate() {
+        assert_eq!(event.offset, i);
+        assert_eq!(event.requested.first(), Some(&row.attempted[i]));
+        assert_eq!(event.reply, responses[i]);
+        assert_eq!(row.attempted_replies[i], row.writes[i]);
+    }
+    assert_eq!(&row.writes[observed.events.len()..], row.unused_writes);
+}
+
+/// Finite observation marker for the exact generated bytes and oracle rows.
+/// This is private test evidence, never a public/native admission token.
+struct ModeledFixture<'a> {
+    bytes: &'a [u8],
+    rows: &'a [OracleCase],
+}
+
+/// This entire gate uses only the independent decoder and actual pure MIR
+/// reference. The candidate must not be executed on the host here.
+fn validate_model<'a>(
+    proof: &LineReportStatusProof,
+    bytes: &'a [u8],
+    rows: &'a [OracleCase],
+) -> Result<ModeledFixture<'a>, String> {
+    let helper_entry = crate::pure_byte_io::helper_entry(bytes)?;
+    let fixed = schedules()?;
+    assert_eq!(fixed.len(), MODEL_CASES);
+    assert!(fixed.iter().zip(rows).all(|(a, b)| a == &b.case));
+    let mut verified: Vec<(&Schedule, Expected)> = Vec::new();
+    let mut count_complete = 0;
+    let mut count_failed = 0;
+    let mut count_incomplete = 0;
+    let mut model_only = 0;
+    let mut statuses = BTreeSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let expected = if index < MODEL_CASES {
+            let value = expected(proof, &row.case)?;
+            verified.push((&row.case, value.clone()));
+            model_only += usize::from(value.model_only());
+            statuses.insert(value.status());
+            value
+        } else {
+            verified
+                .iter()
+                .find(|(case, _)| *case == &row.case)
+                .ok_or("interruption not grounded in complete read corpus")?
+                .1
+                .clone()
+        };
+        assert_eq!(
+            expected, row.expected,
+            "independent source report mismatch at {index}"
+        );
+        assert_eq!(
+            modeled_reads(&row.case).len() - usize::from(expected.attempts),
+            row.unused_reads
+        );
+        abstract_matches_oracle(row);
+        if row.completion == Completion::Incomplete {
+            assert_eq!(row.exit, None);
+            let error = model_linux_pure_line_report_elf(
+                bytes,
+                MODEL_FUEL,
+                &modeled_reads(&row.case),
+                &row.writes,
+            )
+            .unwrap_err();
+            assert!(error.contains("report write schedule exhausted"), "{error}");
+            count_incomplete += 1;
+            continue;
+        }
+        let decoded = check_model(bytes, helper_entry, &row.case, &expected, &row.writes)
+            .map_err(|why| format!("report case {}: {why}", index + 1))?;
+        assert_eq!(decoded.stream.elf.exit_arg, u64::from(row.exit.unwrap()));
+        assert_eq!(decoded.stream.elf.exit, row.exit.unwrap());
+        assert_eq!(decoded.accepted_bytes(), row.accepted);
+        assert_eq!(
+            decoded.writes.iter().map(|w| w.byte).collect::<Vec<_>>(),
+            row.attempted
+        );
+        assert_eq!(
+            decoded.writes.iter().map(|w| w.reply).collect::<Vec<_>>(),
+            row.attempted_replies
+        );
+        assert_eq!(decoded.unused_writes, row.unused_writes.len());
+        assert_eq!(decoded.unused_reads, row.unused_reads);
+        if row.completion == Completion::Complete {
+            count_complete += 1;
+        } else {
+            count_failed += 1;
+        }
+    }
+    assert_eq!(
+        (count_complete, count_failed, count_incomplete, model_only),
+        (1863, 252, 126, 25)
+    );
+    assert_eq!(
+        statuses,
+        BTreeSet::from([0, 1, 2, 3, 4, 5, 6, 64, 65, 66, 67, 80, 81])
+    );
+    for read in [&[][..], &[Stdin::Byte(b'X')][..]] {
+        assert!(
+            model_linux_pure_line_report_elf(
+                bytes,
+                MODEL_FUEL,
+                read,
+                &[ReportWriteReply::Success; 16]
+            )
+            .is_err()
+        );
+    }
+    eprintln!(
+        "PASS {count_complete} report source/decoded success cases, {count_failed} completed write failures, {count_incomplete} incomplete write schedules, {model_only} model-only read errors; no host execution"
+    );
+    Ok(ModeledFixture { bytes, rows })
+}
+
+// Only physically controllable complete reads/writes and a first failed
+// write on a read-only private stdout fixture are executable regressions.
+// A closed/read-error input after a prefix, a partial output failure, and a
+// zero-progress response remain exclusively abstract/model observations.
+fn controlled_case(candidate: &Path, directory: &Path, row: &OracleCase) -> Result<(), String> {
+    if row.expected.model_only() {
+        return Err("uncontrollable partial read error is model-only".into());
+    }
+    let fail = match row.completion {
+        Completion::Complete => false,
+        Completion::WriteError
+            if row.attempted.len() == 1
+                && row.accepted.is_empty()
+                && row.attempted_replies == [ReportWriteReply::Error]
+                && row.exit == Some(REPORT_WRITE_FAILED) =>
+        {
+            true
+        }
+        _ => return Err("uncontrollable report write schedule is model-only".into()),
+    };
+    let exit = row.exit.ok_or("incomplete report cannot be executed")?;
+    let path = directory.join("stdin");
+    let out = directory.join("stdout");
+    let err = directory.join("stderr");
+    fs::write(&path, &row.case.data).map_err(|e| e.to_string())?;
+    fs::write(&out, []).map_err(|e| e.to_string())?;
+    fs::write(&err, []).map_err(|e| e.to_string())?;
+    let mut input = if row.expected.kind == profile::READ_ERROR {
+        fs::OpenOptions::new().write(true).open(&path)
+    } else {
+        fs::File::open(&path)
+    }
+    .map_err(|e| e.to_string())?;
+    let output = if fail {
+        // Ordinary read-only descriptor, same safe fixture convention as
+        // existing byte stdio validation. No real external output target.
+        fs::File::open(&out)
+    } else {
+        fs::OpenOptions::new().write(true).open(&out)
+    }
+    .map_err(|e| e.to_string())?;
+    let mut child = Command::new(candidate)
+        .env_clear()
+        .current_dir(directory)
+        .stdin(input.try_clone().map_err(|e| e.to_string())?)
+        .stdout(output)
+        .stderr(
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&err)
+                .map_err(|e| e.to_string())?,
+        )
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    loop {
+        // Watchdog for the exact compiler-produced candidate. This is
+        // observable size polling, not an OS quota or an adversarial sandbox.
+        let bounded = fs::metadata(&out).is_ok_and(|m| m.len() <= row.accepted.len() as u64)
+            && fs::metadata(&err).is_ok_and(|m| m.len() == 0);
+        match child.try_wait() {
+            Ok(Some(status)) if bounded => {
+                let consumed = input.stream_position().map_err(|e| e.to_string())?;
+                // Recheck lengths after exit before reading the bounded file.
+                if !fs::metadata(&out).is_ok_and(|m| m.len() == row.accepted.len() as u64)
+                    || !fs::metadata(&err).is_ok_and(|m| m.len() == 0)
+                    || status.code() != Some(i32::from(exit))
+                    || consumed != u64::from(row.expected.consumed)
+                    || fs::read(&out).map_err(|e| e.to_string())? != row.accepted
+                {
+                    return Err(format!(
+                        "controlled native report mismatch: {:?}, status={status:?}, consumed={consumed}",
+                        row.case
+                    ));
+                }
+                return Ok(());
+            }
+            Ok(None) if bounded && start.elapsed() < NATIVE_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("controlled native report failed or exceeded its bounds".into());
+            }
+        }
+    }
+}
+
+fn validate_controlled(directory: &Path, fixture: &ModeledFixture<'_>) -> Result<(), String> {
+    // The test itself creates this fixed candidate in its private directory.
+    // No executable, symbol, runtime object or destination is supplied by
+    // an outside caller. Byte equality is rechecked immediately before and
+    // after each physically controlled observation.
+    let candidate =
+        fs::canonicalize(directory.join("report-candidate")).map_err(|e| e.to_string())?;
+    let mut complete = 0;
+    let mut initial_failed = 0;
+    let mut failed_classes = BTreeSet::new();
+    for row in fixture.rows {
+        if row.expected.model_only() {
+            continue;
+        }
+        let first_error = row.completion == Completion::WriteError
+            && row.attempted.len() == 1
+            && row.accepted.is_empty();
+        if row.completion != Completion::Complete && !first_error {
+            continue;
+        }
+        if read_candidate(&candidate)? != fixture.bytes {
+            return Err("report candidate changed before controlled regression".into());
+        }
+        controlled_case(&candidate, directory, row)?;
+        if read_candidate(&candidate)? != fixture.bytes {
+            return Err("report candidate changed during controlled regression".into());
+        }
+        if first_error {
+            initial_failed += 1;
+            failed_classes.insert(row.expected.status());
+        } else {
+            complete += 1;
+        }
+    }
+    if complete != NATIVE_CASES
+        || initial_failed != 13
+        || failed_classes != BTreeSet::from([0, 1, 2, 3, 4, 5, 6, 64, 65, 66, 67, 80, 81])
+        || read_candidate(&candidate)? != fixture.bytes
+    {
+        return Err("controlled report coverage incomplete or candidate changed".into());
+    }
+    eprintln!(
+        "PASS {complete} controlled Linux report success cases, {initial_failed} controlled initial write errors; exact bytes retained; no public artifact"
+    );
+    Ok(())
+}
+
+#[test]
+fn private_report_model_matches_actual_source_and_bounded_write_reference() {
+    let proof = source();
+    let temporary = tempfile::tempdir().unwrap();
+    let (path, bytes) = build_private(&proof, temporary.path()).unwrap();
+    let rows = oracle_rows();
+    let modeled = validate_model(&proof, &bytes, &rows).unwrap();
+    assert_eq!(read_candidate(&path).unwrap(), bytes);
+    // The entire exact candidate decoder/model gate must have succeeded
+    // before any real process can observe these controlled fixtures.
+    validate_controlled(temporary.path(), &modeled).unwrap();
+    assert_eq!(read_candidate(&path).unwrap(), bytes);
+}
