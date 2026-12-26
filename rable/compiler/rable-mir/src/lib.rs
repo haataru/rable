@@ -9,6 +9,7 @@ pub mod bulk_stream_loop;
 mod effect_loop_source;
 pub mod file_validator;
 pub mod line_abi;
+pub mod line_output_fields;
 pub mod owned_sequence;
 pub mod ownership;
 pub mod pure_byte_io;

@@ -1,5 +1,8 @@
 use crate::project;
-use rable_logic::{LineOutputError, LineOutputProof, Verdict, verify_pure_line_output};
+use rable_logic::{
+    LineOutputError, LineOutputFieldError, LineOutputProof, Verdict, prove_line_output_fields,
+    verify_pure_line_output,
+};
 use rable_semantics::bounded_line_reference::ReadOutcome;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -33,15 +36,45 @@ pub(super) fn verify(path: &Path) -> Result<u8, String> {
     Ok(0)
 }
 
-pub(super) fn interpret(path: &Path, cases: &[Vec<ReadOutcome>]) -> Result<u8, String> {
+pub(super) fn interpret(
+    path: &Path,
+    cases: &[Vec<ReadOutcome>],
+    fields: bool,
+) -> Result<u8, String> {
     let proof = checked(path)?;
+    let field_proof = fields
+        .then(|| prove_line_output_fields(&proof))
+        .transpose()
+        .map_err(|why| match why {
+            LineOutputFieldError::Shape(reason) => reason,
+            LineOutputFieldError::Ordinary(findings) => {
+                let reason = findings
+                    .iter()
+                    .find(|f| f.verdict != Verdict::Proved)
+                    .map_or_else(
+                        || "no complete ordinary proof".into(),
+                        |f| format!("{}: {:?}: {}", f.function, f.verdict, f.obligation),
+                    );
+                format!("line output field projection not proved: {reason}")
+            }
+        })?;
+    let profile = if fields {
+        "bounded-line-output-fields-reference-only"
+    } else {
+        "bounded-line-output-reference-only"
+    };
     let mut out = String::from(
         "{\"schema_version\":1,\"profile\":\"bounded-line-output-reference-only\",\"proof_verified\":true,\"admitted\":false,\"execution_supported\":false,\"transport_verified\":false,\"observations\":[",
     );
+    out = out.replace("bounded-line-output-reference-only", profile);
     for (index, replies) in cases.iter().enumerate() {
-        let evaluated = proof.interpret(replies).map_err(|why| {
+        let evaluated = match &field_proof {
+            Some(fields) => fields.interpret(replies).map_err(|why| format!("{why:?}")),
+            None => proof.interpret(replies).map_err(|why| format!("{why:?}")),
+        }
+        .map_err(|why| {
             format!(
-                "case {}: line output interpretation inconclusive: {why:?}",
+                "case {}: line output interpretation inconclusive: {why}",
                 index + 1
             )
         })?;

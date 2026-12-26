@@ -29,10 +29,15 @@ pub use finite_byte_relation::{
 mod line_abi;
 mod line_exit;
 pub use line_exit::{LineExitError, LineExitProof, prove_line_exit};
+mod line_output_fields;
 mod pure_byte_io;
 mod pure_line_io;
 mod pure_line_output;
 pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};
+pub use line_output_fields::{
+    LineOutputFieldError, LineOutputFieldProof, LineOutputFieldReferenceError,
+    prove_line_output_fields,
+};
 pub use pure_byte_io::{
     PathError as PureByteIoPathError, PureByteIoError, VerifiedPureByteIo, verify_pure_byte_io,
 };

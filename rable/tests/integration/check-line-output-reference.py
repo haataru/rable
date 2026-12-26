@@ -7,17 +7,18 @@ import sys
 sys.dont_write_bytecode = True
 from temperature_line_presentation_cases import corpus, oracle, self_test, MAPPING, KINDS
 
-if len(sys.argv) != 2 or not __debug__:
-    raise SystemExit("usage: python3 check-line-output-reference.py RABLE_CLI")
+if len(sys.argv) not in (2, 3) or not __debug__ or (len(sys.argv) == 3 and sys.argv[2] != "--fields"):
+    raise SystemExit("usage: python3 check-line-output-reference.py RABLE_CLI [--fields]")
 cli = Path(sys.argv[1]).resolve(strict=True)
 source = Path(__file__).resolve().parents[2] / "library/temperature_line_output_example.rb"
 cases = corpus()
 self_test(cases)
-args = [str(cli), "interpret-line-output", str(source),
+fields = len(sys.argv) == 3
+args = [str(cli), "interpret-line-output-fields" if fields else "interpret-line-output", str(source),
         *(case.data.hex() + ":" + case.terminal for case in cases)]
 run = subprocess.run(args, check=True, capture_output=True, timeout=300)
 report = json.loads(run.stdout)
-assert report["profile"] == "bounded-line-output-reference-only"
+assert report["profile"] == ("bounded-line-output-fields-reference-only" if fields else "bounded-line-output-reference-only")
 assert report["proof_verified"] is True
 assert report["admitted"] is report["execution_supported"] is report["transport_verified"] is False
 observations = report["observations"]

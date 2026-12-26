@@ -130,7 +130,7 @@ fn remap_domain(e: &Expr, from: &[LocalId], to: &[LocalId]) -> Result<Expr, Stri
     })
 }
 
-fn remap_requires(source: &Function, params: &[LocalId]) -> Result<Vec<Expr>, String> {
+pub(crate) fn remap_requires(source: &Function, params: &[LocalId]) -> Result<Vec<Expr>, String> {
     source
         .requires
         .iter()

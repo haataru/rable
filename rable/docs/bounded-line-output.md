@@ -78,3 +78,33 @@ python3 rable/tests/integration/check-line-output-reference.py /path/to/rable
 This is exact finite reference interpretation of a mathematically
 checked ordinary continuation, not actual host output or a machine-code
 equivalence theorem.
+
+## Pure scalar field projection
+
+The optional reference command `interpret-line-output-fields` first
+checks the same aggregate continuation, then generates and verifies a
+private pure scalar selector in the exact unchanged ordinary graph.
+The selectors 0, 1, 2 and 3 mean `lo`, `hi`, `used` and `status`.
+Its preconditions are the exact original completed-read domain and
+`selector <= 3`; invalid tuples are outside the function's domain,
+not assigned a reserved data value. Each call invokes the actual checked
+aggregate continuation once, then returns the requested typed field.
+Status is widened losslessly from u8. Ordinary verification also checks
+the selector-specific result bounds (extent <=16, status <=255).
+No source-defined formatter or field value is duplicated.
+
+For each complete supplied reply sequence, this command independently
+executes the original aggregate and all four selector evaluations with
+the same input tuple; any disagreement, trap or exhausted fuel fails
+without a partial report. Its distinct JSON profile identifies this
+comparison. The fixed, compiler-generated transformation and typed
+ordinary call establish field identity in the mathematical model;
+the finite reference comparisons additionally check the implementation.
+
+    rable interpret-line-output-fields library/temperature_line_output_example.rb 3931203932:eof
+    python3 rable/tests/integration/check-line-output-reference.py /path/to/rable --fields
+
+This is a proof-only preparation step. It does not expose a scalar
+foreign ABI, emit an object, execute any native code, or perform a program
+stdout operation. An eventual native interface would need a separate
+domain/transport proof and artifact correspondence.

@@ -64,7 +64,10 @@ enum Action {
     },
     VerifyLineAbi,
     VerifyLineOutput,
-    InterpretLineOutput(Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>),
+    InterpretLineOutput(
+        Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>,
+        bool,
+    ),
     InterpretPureLineIo(Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>),
     VerifySequenceModule {
         json: bool,
@@ -164,11 +167,11 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
             input,
         }));
     }
-    if cmd == "interpret-line-output" {
+    if cmd == "interpret-line-output" || cmd == "interpret-line-output-fields" {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
         let cases = pure_line_io_cli::parse_cases(args)?;
         return Ok(CommandLine::Execute(Invocation {
-            action: Action::InterpretLineOutput(cases),
+            action: Action::InterpretLineOutput(cases, cmd == "interpret-line-output-fields"),
             input,
         }));
     }
@@ -711,7 +714,9 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
         Action::VerifyLineOutput => pure_line_output_cli::verify(path),
-        Action::InterpretLineOutput(cases) => pure_line_output_cli::interpret(path, &cases),
+        Action::InterpretLineOutput(cases, fields) => {
+            pure_line_output_cli::interpret(path, &cases, fields)
+        }
         Action::InterpretPureLineIo(cases) => pure_line_io_cli::interpret(path, &cases),
         Action::BuildPureByteIo(output) => pure_byte_io_cli::build(path, &output),
         Action::BuildLineStdio(output) => pure_line_io_cli::build(path, &output),

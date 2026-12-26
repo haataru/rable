@@ -109,6 +109,7 @@ fn malformed_output_shape_domain_or_false_extent_fails_closed() {
         fs::write(&source, program).unwrap();
         reject(run("verify-line-output", &source, &[]));
         reject(run("interpret-line-output", &source, &["0a:none"]));
+        reject(run("interpret-line-output-fields", &source, &["0a:none"]));
     }
 }
 
@@ -163,4 +164,32 @@ fn real_imported_classification_and_presentation_produce_exact_text_values() {
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }
+}
+
+#[test]
+fn scalar_fields_compare_exactly_and_incomplete_batches_fail_closed() {
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("main.rb");
+    fs::write(&source, SOURCE).unwrap();
+    let answers = ["41:eof", "0a:none", ":error"];
+    let aggregate = success(run("interpret-line-output", &source, &answers));
+    let fields = success(run("interpret-line-output-fields", &source, &answers));
+    assert_eq!(
+        aggregate,
+        fields.replace(
+            "bounded-line-output-fields-reference-only",
+            "bounded-line-output-reference-only"
+        )
+    );
+    reject(run(
+        "interpret-line-output-fields",
+        &source,
+        &["0a:none", "41:none"],
+    ));
+    fs::write(
+        &source,
+        SOURCE.replace("lo=10;", "lo=__rable_module_line_output_field(0,0,0,0,0);"),
+    )
+    .unwrap();
+    reject(run("interpret-line-output-fields", &source, &["0a:none"]));
 }
