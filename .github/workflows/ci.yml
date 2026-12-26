@@ -167,6 +167,8 @@ jobs:
         run: bash tests/integration/check-line-accumulator.sh target/debug/rable
       - name: Verify generic delimiter accumulator
         run: bash tests/integration/check-delimited.sh target/debug/rable
+      - name: Verify typed bounded associative map
+        run: bash tests/integration/check-bounded-map.sh target/debug/rable
       - name: Check pure byte relation proofs
         run: bash tests/integration/check-byte-relation.sh target/debug/rable
       - name: Verify fixed-point temperature conversions
