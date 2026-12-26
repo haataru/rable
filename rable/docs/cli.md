@@ -761,7 +761,7 @@ checks application-level invalid flags, invalid transport words and repeated
 calls. The codec's byte array or owned result are not an external ABI.
 Negative source fixtures assert impossible checksum/truncation acceptance,
 incorrect parsed value or surrounding frame, unsafe index, false invariant
-on an equal range, non-u64 induction type and mutation of the range binder.
+on an equal range, non-integer induction type and mutation of the range binder.
 Ordinary source verification and concrete translation validation do not
 imply universal native equivalence or independent linear certificates for
 all codec queries.

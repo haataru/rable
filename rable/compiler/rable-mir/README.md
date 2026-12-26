@@ -35,10 +35,12 @@ function's contracts and its output is not authorization to omit a check.
 ### Checked half-open ranges
 
 `for i:u64 in start..end invariant { P } { body }` is a bounded range,
-not implicit iterator dispatch. The exact u64 endpoint expressions execute
+not implicit iterator dispatch. Every fixed-width integer induction type is
+allowed in ordinary pure lowering. Exact endpoint expressions execute
 left-to-right once, with each result copied into its own immutable
 compiler-private local before the next expression is evaluated. Then a
-compiler-controlled mutable u64 counter is initialized from the saved start.
+compiler-controlled mutable counter of the declared type is initialized
+from the saved start.
 Only the range scope sees the source induction binding; it is read-only
 and cannot be exclusively borrowed or redeclared in that same scope.
 Nonescaping shared lexical loans remain allowed inside the body and end
@@ -55,10 +57,10 @@ Thus equal endpoints still require the initialization proof but execute
 no body. No generated bound is assumed without the verifier's normal
 invariant initialization and preservation checks.
 
-A live body continuation computes the checked u64 successor, emits the
+A live body continuation computes the checked integer successor, emits the
 explicit overflow `Fits` check, assigns the private counter, and returns to
 the header. Since the counter is source-immutable and the body entered with
-`i < saved_end <= U64_MAX`, the maximum value itself is never incremented.
+`i < saved_end <= TYPE_MAX`, the maximum value itself is never incremented.
 A source `return` exits the function directly (no synthesized increment);
 ordinary function postcondition proof still applies. There is no hidden
 cast, wrapping operation, runtime invariant instruction or new MIR/codec

@@ -97,6 +97,8 @@ jobs:
         run: bash tests/integration/check-owned-arena.sh target/debug/rable
       - name: Validate bounded range buffer codec
         run: bash tests/integration/check-range-buffer-codec.sh target/debug/rable
+      - name: Ordinary typed range loops
+        run: bash tests/integration/check-typed-ranges.sh target/debug/rable
       - name: Validate composed bounded storage journal
         run: bash tests/integration/check-bounded-record-journal.sh target/debug/rable
       - name: Verify and execute the closed owned byte-buffer source profile

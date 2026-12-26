@@ -233,8 +233,14 @@ fn max_u64_successor_checked_and_return_has_no_generated_increment() {
 #[test]
 fn scope_exact_induction_type_and_immutability() {
     for (s, n) in [
-        ("fn f(){for i:i64 in 0..1 {}}", "exactly u64"),
-        ("fn f(){for i:u32 in 0..1 {}}", "exactly u64"),
+        (
+            "fn f(){for i:bool in false..true {}}",
+            "fixed-width integer",
+        ),
+        (
+            "fn f(){for i:u16 in 0..1 {i=0;}}",
+            "immutable range loop binding",
+        ),
         ("fn f(a:i64){for i:u64 in a..1 {}}", "expected U64"),
         ("fn f(){for i:u64 in i..1 {}}", "unknown local"),
         (

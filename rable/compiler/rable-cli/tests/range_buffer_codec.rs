@@ -85,7 +85,7 @@ fn invalid_range_codec_acceptance_frame_and_bounds_claims_never_build() {
         ("negative/range_bounds.rb", "refuted", Some(("i", "7"))),
         ("negative/false_invariant.rb", "refuted", Some(("x", "4"))),
         ("negative/immutable_range_binder.rb", "error", None),
-        ("negative/non_u64_range.rb", "error", None),
+        ("negative/non_integer_range.rb", "error", None),
     ] {
         let path = fixture(name);
         let verify = rable()

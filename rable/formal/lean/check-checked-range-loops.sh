@@ -87,7 +87,7 @@ negative negative/binder_mutation 'immutable range loop binding'
 negative negative/binder_loan 'immutable range loop binding'
 negative negative/outer_loan 'has a live shared loan'
 negative negative/signed_endpoint 'expected U64'
-negative negative/signed_counter 'exactly u64'
+negative negative/non_integer_counter 'fixed-width integer'
 negative negative/escaped_binder 'unknown local|unknown symbol'
 negative negative/endpoint_order 'refuted' 'call finish requires'
 echo "Independent checked range loop check passed: 36 Lean theorems, five validated fixtures and eleven rejections."

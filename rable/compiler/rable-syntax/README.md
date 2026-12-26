@@ -191,7 +191,8 @@ list(X)          = [nonempty-list(X)] ;
   preconditions, termination and expression evaluation order are checked
   downstream, not by syntax.
 - Explicit bounded range loops use `for i: u64 in start..end invariant {...} {...}`.
-  The induction type must resolve to exactly u64, with no implicit conversion.
+  In the ordinary pure profile, the induction type must resolve to a fixed-width
+  integer, with no implicit conversion.
   Endpoints are executable expressions evaluated once, start then end,
   before the induction name enters scope. The range is half-open; reversed
   ranges are empty and bypass the loop proof header. Equal endpoints enter

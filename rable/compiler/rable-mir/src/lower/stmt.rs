@@ -172,17 +172,21 @@ impl Builder<'_> {
             body,
             span,
         } = source;
-        if ty(induction_ty, span, self.nominals)? != Ty::U64 {
-            return Err(error(span, "range loop induction type must be exactly u64"));
+        let induction = ty(induction_ty, span, self.nominals)?;
+        if !induction.is_integer() {
+            return Err(error(
+                span,
+                "range loop induction type must be a fixed-width integer",
+            ));
         }
-        let start_value = self.expr(start, Some(&Ty::U64), Mode::Runtime)?;
+        let start_value = self.expr(start, Some(&induction), Mode::Runtime)?;
         let start = self.materialize(start_value);
-        let end_value = self.expr(end, Some(&Ty::U64), Mode::Runtime)?;
+        let end_value = self.expr(end, Some(&induction), Mode::Runtime)?;
         let end = self.materialize(end_value);
         self.scopes.push(BTreeMap::new());
         let index = self.reserve(
             format!("$range{}_{}", self.f.locals.len(), name),
-            Ty::U64,
+            induction.clone(),
             true,
         );
         self.scopes
@@ -213,8 +217,12 @@ impl Builder<'_> {
         ];
         facts.extend(self.formulas(invariants, Mode::Invariant)?);
         self.f.blocks[header].invariants = facts;
-        self.f.blocks[header].decreases =
-            Some(binary(BinOp::Sub, end.clone(), current.clone(), Ty::U64));
+        self.f.blocks[header].decreases = Some(binary(
+            BinOp::Sub,
+            end.clone(),
+            current.clone(),
+            induction.clone(),
+        ));
         self.finish(Terminator::Branch {
             condition: binary(BinOp::Lt, current.clone(), end, Ty::Bool),
             then_block: body_id,
@@ -240,11 +248,11 @@ impl Builder<'_> {
             self.current = Some(step);
         }
         if self.current.is_some() {
-            // current < end <= u64::MAX at a live body. The source cannot
+            // current < end <= the type maximum at a live body. The source cannot
             // mutate the induction local, so the exact checked successor
             // is representable and decreases the mathematical difference.
             let increment = self.checked_arith(
-                binary(BinOp::Add, current, int(1, Ty::U64), Ty::U64),
+                binary(BinOp::Add, current, int(1, induction.clone()), induction),
                 Mode::Runtime,
                 span,
             )?;

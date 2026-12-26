@@ -26,7 +26,7 @@ fn checked_range_loop_fixtures_are_syntactically_complete() {
         include_str!("../../../formal/lean/fixtures/checked-range-loops/negative/outer_loan.rb"),
         include_str!("../../../formal/lean/fixtures/checked-range-loops/negative/preservation.rb"),
         include_str!(
-            "../../../formal/lean/fixtures/checked-range-loops/negative/signed_counter.rb"
+            "../../../formal/lean/fixtures/checked-range-loops/negative/non_integer_counter.rb"
         ),
         include_str!(
             "../../../formal/lean/fixtures/checked-range-loops/negative/signed_endpoint.rb"

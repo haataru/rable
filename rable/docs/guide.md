@@ -1013,12 +1013,31 @@ for i:u64 in 0..n
 ```
 
 Range endpoints are evaluated once, left to right, and snapped before the
-immutable u64 induction binder enters scope. The half-open range uses
+immutable explicitly typed induction binder enters scope. The half-open
+range uses
 compiler-generated bounds invariants and decreasing measure; equal endpoints
 enter the proof cutpoint but execute no body, and reversed endpoints skip
 the cutpoint/body entirely. Explicit user invariants remain ordinary proof
 obligations. There is no implicit user mutation of the induction binder,
 nor a silent assumption that arbitrary index expressions are safe.
+
+Ordinary pure range loops admit all eight fixed-width integer types
+(`i8/i16/i32/i64/u8/u16/u32/u64`), with both endpoints of the declared
+induction type. Signed iteration crosses zero in signed order; neither
+an endpoint nor the binder is implicitly cast to u64. The automatic
+decreasing measure is mathematical, so a signed range can span more
+than the type's positive maximum without evaluating an overflowing
+machine subtraction. Every executed increment is checked and justified
+by the strict upper bound. This extends only ordinary pure ranges;
+specialized I/O and resource profiles retain their own restrictions.
+
+The [typed-range example](../examples/typed_ranges.rb) checks all widths,
+ordered, empty and reversed ranges, and continue/break at the extrema
+of i64. Its [native acceptance script](../tests/integration/check-typed-ranges.sh)
+also compares all 65,536 signed i8 endpoint pairs with a separate
+integer-count oracle and rejects a false invariant. The independent Lean
+range-loop model still describes its original u64 profile; it is not a
+new theorem about native code for all integer types.
 
 The [bounded storage codec](../examples/range-buffer-codec) uses these loops
 to checksum and copy a fixed seven-byte record. Its layout is version 1,
