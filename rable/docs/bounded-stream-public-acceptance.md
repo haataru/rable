@@ -27,6 +27,17 @@ rable verify-stream-transition examples/stream-report/main.rb
 rable build-stream-report examples/stream-report/main.rb -o /tmp/raw-stream
 ```
 
+For an explicit, independent source/reference and public build acceptance run
+with that candidate's compiled CLI, use:
+
+```sh
+python3 -B tests/integration/check-stream-report-entry.py target/debug/rable
+```
+
+This opt-in harness checks 17 literal native observations and both source
+projects, including the gate-count partition, terminal mapping, existing
+output and broken-link rejection, and one false state contract. It is not a
+default CI smoke until the public profile and this exact test are reviewed.
 Proposed public terminal status mapping (distinct from the step's source
 status): 0 empty EOF, 1 partial EOF, 2 overflow, 3 read error, 4 application
 stop, 5 line-attempt limit, 6 unsuccessful completed write. No source status
