@@ -28,24 +28,30 @@ jobs:
         if: matrix.component == 'tessera'
         run: cargo +1.100.1 run --locked --manifest-path tessera/Cargo.toml -- check tessera/examples/identity.rproof
 
-  verify:
+  # The compiler is built once for all CLI integration/Lean jobs. Rust tests
+  # build their own test binaries independently so they cannot delay those jobs.
+  compiler:
     runs-on: ubuntu-24.04
-    defaults:
+    timeout-minutes: 40
+    defaults: &rable_defaults
       run:
         working-directory: rable
-    timeout-minutes: 40
-    env:
+    env: &rable_env
       RUSTUP_TOOLCHAIN: 1.100.1
+    outputs:
+      source_sha: ${{ steps.identity.outputs.source_sha }}
+      sha256: ${{ steps.identity.outputs.sha256 }}
+      artifact_name: ${{ steps.identity.outputs.artifact_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check deterministic binary packaging
-        run: python3 tests/integration/test-research-package.py
-      - name: Install host dependencies
+      - &install_host
+        name: Install host dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils zstd unzip util-linux
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-      - name: Install pinned Z3
+      - &install_z3
+        name: Install pinned Z3
         run: |
           # Noble's 4.8.12 exhausts the existing budget on the page-flags
           # roundtrip proof; use the tested 4.13.3 release without changing
@@ -61,14 +67,81 @@ jobs:
           ln -s libz3.so "$z3_dir/libz3.so.4"
           echo "LD_LIBRARY_PATH=$z3_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           LD_LIBRARY_PATH="$z3_dir" python3 -c 'import ctypes; z = ctypes.CDLL("libz3.so.4"); z.Z3_get_full_version.restype = ctypes.c_char_p; v = z.Z3_get_full_version(); print(v.decode()); assert v == b"Z3 4.13.3.0"'
+      - name: Build compiler
+        run: cargo +1.100.1 build --locked -p rable-cli
+      - name: Record compiler identity
+        id: identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f target/debug/rable
+          test -x target/debug/rable
+          printf 'source_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          printf 'sha256=%s\n' "$(sha256sum target/debug/rable | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'artifact_name=rable-ci-compiler-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Upload this run's compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.identity.outputs.artifact_name }}
+          path: rable/target/debug/rable
+          if-no-files-found: error
+
+  compiler_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Check deterministic binary packaging
+        run: python3 tests/integration/test-research-package.py
       - name: Format
         run: cargo +1.100.1 fmt --all -- --check
       - name: Lint
         run: cargo +1.100.1 clippy --locked --workspace --all-targets -- -D warnings
       - name: Test compiler and models
         run: cargo +1.100.1 test --locked --workspace
-      - name: Build compiler
-        run: cargo +1.100.1 build --locked -p rable-cli
+      - name: Compare native buffer runtime and reference model
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
+      - name: Compare native and decoded owner append prefix observations
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_owner_append_reference -- --ignored --nocapture
+      - name: Compare native UTF-8 and reference prefix
+        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_utf8_reference -- --ignored --nocapture
+
+  integration_memory:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - &download_compiler
+        name: Download this run's compiler
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.compiler.outputs.artifact_name }}
+          path: ${{ runner.temp }}/rable-ci-compiler
+      - &restore_compiler
+        name: Check compiler identity and restore executable mode
+        env:
+          COMPILER_SOURCE_SHA: ${{ needs.compiler.outputs.source_sha }}
+          COMPILER_SHA256: ${{ needs.compiler.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$COMPILER_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$COMPILER_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          source="$RUNNER_TEMP/rable-ci-compiler/rable"
+          test -f "$source"
+          printf '%s  %s\n' "$COMPILER_SHA256" "$source" | sha256sum --check
+          install -D -m 0755 "$source" target/debug/rable
+          test -x target/debug/rable
+          printf '%s  target/debug/rable\n' "$COMPILER_SHA256" | sha256sum --check
       - name: Validate executable examples
         run: bash tests/integration/check-examples.sh target/debug/rable
       - name: Validate independent linear certificates
@@ -117,16 +190,55 @@ jobs:
         run: target/debug/rable validate compiler/rable-mir/tests/fixtures/byte-buffer/moved-owner.rb
       - name: Validate standalone Linux byte I/O runtime
         run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-byte-io.sh
-      - name: Validate wide decimal parsing and formatting
-        run: bash tests/integration/check-stdlib-wide-decimal.sh target/debug/rable
-      - name: Validate source library text functions
-        run: bash tests/integration/check-stdlib-text.sh target/debug/rable
-      - name: Verify pure Unicode cursor and byte sequence contracts
-        run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
       - name: Validate pure shared-subslice parser, exact windows and negative contracts
         run: bash tests/integration/check-shared-subslice-parser.sh target/debug/rable
       - name: Verify bounded pure byte range operations
         run: bash tests/integration/check-pure-byte-ranges.sh target/debug/rable
+      - name: Verify proof-only record-valued deque contracts
+        run: bash tests/integration/check-proof-record-deque.sh target/debug/rable
+      - name: Validate pure exclusive window updates and exact writeback
+        run: bash tests/integration/check-exclusive-window-update.sh target/debug/rable
+      - name: Validate standalone Linux byte-buffer runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
+      - name: Validate same-kind owner append and partial allocation denial
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owned-append-source.sh target/debug/rable
+      - name: Validate typed String ownership and proof-checked retag
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owned-string-source.sh target/debug/rable
+      - name: Validate verified initialized UTF-8 source
+        run: |
+          bash tests/integration/check-owned-utf8-source.sh target/debug/rable
+          target/debug/rable validate examples/owned-utf8/main.rb
+      - name: Validate opt-in Linux UTF-8 runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-utf8.sh
+      - name: Verify and validate symbolic variable-length bulk stream loop
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-bulk-stream-source.sh target/debug/rable validate
+      - name: Verify and validate the bounded symbolic stream loop profile
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-bounded-stream-source.sh target/debug/rable validate
+      - name: Validate consuming owning UTF-8 Result
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owning-result-source.sh target/debug/rable validate
+      - name: Verify and execute the closed read-only file source profile
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-readonly-file-source.sh target/debug/rable
+      - name: Validate opt-in read-only file capability runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-file-capability.sh
+      - name: Validate repeated native bulk stream reads
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-stream-loop.sh
+      - name: Validate opt-in Linux bounded buffer stream runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-stream.sh
+      - name: Validate opt-in Linux bulk byte-buffer runtime
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-bulk.sh
+
+  integration_collections:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
       - name: Verify pure generic bounded deque and independent descriptor cases
         run: bash tests/integration/check-pure-bounded-deque.sh target/debug/rable
       - name: Verify pure sorted collection bounds, insertion and exact frames
@@ -147,6 +259,42 @@ jobs:
         run: bash tests/integration/check-quantiles.sh target/debug/rable
       - name: Verify composed active-time report and full-width native accounting
         run: bash tests/integration/check-active-time.sh target/debug/rable
+      - name: Verify typed bounded associative map
+        run: bash tests/integration/check-bounded-map.sh target/debug/rable
+
+  integration_text:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
+      - name: Validate wide decimal parsing and formatting
+        run: bash tests/integration/check-stdlib-wide-decimal.sh target/debug/rable
+      - name: Validate source library text functions
+        run: bash tests/integration/check-stdlib-text.sh target/debug/rable
+      - name: Verify pure Unicode cursor and byte sequence contracts
+        run: bash tests/integration/check-pure-text-bytes.sh target/debug/rable
+      - name: Verify pure hexadecimal parsing and formatting
+        run: bash tests/integration/check-pure-hex.sh target/debug/rable
+
+  integration_application:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
       - name: Verify and execute the ordinary measurement report
         run: bash tests/integration/check-measurement-report.sh target/debug/rable
       - name: Verify native temperature excursion batch acceptance
@@ -173,52 +321,23 @@ jobs:
         run: bash tests/integration/check-line-accumulator.sh target/debug/rable
       - name: Verify generic delimiter accumulator
         run: bash tests/integration/check-delimited.sh target/debug/rable
-      - name: Verify typed bounded associative map
-        run: bash tests/integration/check-bounded-map.sh target/debug/rable
       - name: Check pure byte relation proofs
         run: bash tests/integration/check-byte-relation.sh target/debug/rable
       - name: Verify fixed-point temperature conversions
         run: bash tests/integration/check-temperature-scale.sh target/debug/rable
-      - name: Verify proof-only record-valued deque contracts
-        run: bash tests/integration/check-proof-record-deque.sh target/debug/rable
-      - name: Validate pure exclusive window updates and exact writeback
-        run: bash tests/integration/check-exclusive-window-update.sh target/debug/rable
-      - name: Verify pure hexadecimal parsing and formatting
-        run: bash tests/integration/check-pure-hex.sh target/debug/rable
-      - name: Compare native buffer runtime and reference model
-        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
-      - name: Validate standalone Linux byte-buffer runtime
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer.sh
-      - name: Validate same-kind owner append and partial allocation denial
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owned-append-source.sh target/debug/rable
-      - name: Compare native and decoded owner append prefix observations
-        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_owner_append_reference -- --ignored --nocapture
-      - name: Validate typed String ownership and proof-checked retag
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owned-string-source.sh target/debug/rable
-      - name: Validate verified initialized UTF-8 source
-        run: |
-          bash tests/integration/check-owned-utf8-source.sh target/debug/rable
-          target/debug/rable validate examples/owned-utf8/main.rb
-      - name: Compare native UTF-8 and reference prefix
-        run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_utf8_reference -- --ignored --nocapture
-      - name: Validate opt-in Linux UTF-8 runtime
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-utf8.sh
-      - name: Verify and validate symbolic variable-length bulk stream loop
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-bulk-stream-source.sh target/debug/rable validate
-      - name: Verify and validate the bounded symbolic stream loop profile
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-bounded-stream-source.sh target/debug/rable validate
-      - name: Validate consuming owning UTF-8 Result
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-owning-result-source.sh target/debug/rable validate
-      - name: Verify and execute the closed read-only file source profile
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash tests/integration/check-readonly-file-source.sh target/debug/rable
-      - name: Validate opt-in read-only file capability runtime
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-file-capability.sh
-      - name: Validate repeated native bulk stream reads
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-stream-loop.sh
-      - name: Validate opt-in Linux bounded buffer stream runtime
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-stream.sh
-      - name: Validate opt-in Linux bulk byte-buffer runtime
-        run: RUSTUP_TOOLCHAIN=1.100.1 bash compiler/rable-runtime/native/check-linux-buffer-bulk.sh
+
+  lean:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
       - name: Install pinned Lean theorem checker
         run: |
           curl --fail --location --retry 3 https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -281,3 +400,40 @@ jobs:
           lean -DwarningAsError=true formal/lean/OwnedBufferFootprint.lean
           lean -DwarningAsError=true formal/lean/FirstVecProfile.lean
           lean -DwarningAsError=true formal/lean/ExclusiveSubsliceFrame.lean
+
+  # Preserve the existing required-check name. No failed, cancelled or skipped
+  # predecessor (including either standalone matrix member) counts as success.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs:
+      - standalone
+      - compiler
+      - compiler_tests
+      - integration_memory
+      - integration_collections
+      - integration_text
+      - integration_application
+      - lean
+    if: ${{ always() }}
+    steps:
+      - name: Require every verification job to succeed
+        env:
+          STANDALONE: ${{ needs.standalone.result }}
+          COMPILER: ${{ needs.compiler.result }}
+          COMPILER_TESTS: ${{ needs.compiler_tests.result }}
+          MEMORY: ${{ needs.integration_memory.result }}
+          COLLECTIONS: ${{ needs.integration_collections.result }}
+          TEXT: ${{ needs.integration_text.result }}
+          APPLICATION: ${{ needs.integration_application.result }}
+          LEAN: ${{ needs.lean.result }}
+        run: |
+          failed=0
+          for job in STANDALONE COMPILER COMPILER_TESTS MEMORY COLLECTIONS TEXT APPLICATION LEAN; do
+            result="${!job}"
+            printf '%s: %s\n' "$job" "$result"
+            if [[ "$result" != success ]]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
