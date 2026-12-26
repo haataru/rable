@@ -136,30 +136,55 @@ fn outer_guard_zeros_inner_tag_and_every_descendant_in_query_and_portable_witnes
     ] {
         assert!(trace.iter().any(|q| q.smtlib.contains(clause)), "{clause}");
     }
-    let proof = generate_portable(&p).expect("nested sum exact portable script");
-    assert!(check_portable(&p, &proof).is_ok());
-    let qi = proof.queries.iter().position(|q| {
-        matches!(&q.evidence, QueryEvidence::Sat(values) if values.iter().any(|(n,v)|n=="v0"&&v=="1"))
-    }).expect("complete nonvacuum outer Err witness");
-    for (name, val) in [
-        ("v1", "1"), // valid, but not zero inner tag while outer field inactive
-        ("v1", "2"), // invalid inner tag
-        ("v2", "1"), // inner tag zero's active slot must also be zero
-        ("v3", "-1"),
-        ("v4", "true"),
-        ("v5", "256"), // active u8 out of range
+    // The full trace above checks the conjunction over every descendant.
+    // Exercise portable replay independently for each leaf shape, rather than
+    // multiplying unrelated disjunctions past the linear certificate's fixed
+    // DNF budget. In every case the outer Err guard leaves the inner sum
+    // inactive, even when its tag-zero variant itself has an active payload.
+    for (types, mutations) in [
+        (
+            "enum Inner{Zero(u16),Data} enum Outer{Ok(Inner),Err(u8)}",
+            vec![
+                ("v1", "1"),   // valid, but not zero inner tag while outer inactive
+                ("v1", "2"),   // invalid inner tag
+                ("v2", "1"),   // tag-zero variant's active slot must also be zero
+                ("v3", "256"), // active outer u8 out of range
+            ],
+        ),
+        (
+            "enum Inner{Zero,Data(i8)} enum Outer{Ok(Inner),Err}",
+            vec![("v2", "-1")], // inactive signed inner slot
+        ),
+        (
+            "enum Inner{Zero,Data(bool)} enum Outer{Ok(Inner),Err}",
+            vec![("v2", "true")], // inactive bool inner slot
+        ),
     ] {
-        let mut bad = proof.clone();
-        let QueryEvidence::Sat(values) = &mut bad.queries[qi].evidence else {
-            unreachable!()
-        };
-        let row = values
-            .iter_mut()
-            .find(|(n, _)| n == name)
-            .expect("complete typed witness");
-        assert_ne!(row.1, val);
-        row.1 = val.into();
-        assert!(check_portable(&p, &bad).is_err(), "{name}={val}");
+        let small = mir(&format!(
+            "{types} fn f(r:Outer)->u8 requires{{is_variant(r,Outer::Err)}}
+            ensures{{result==0}}{{return 0;}}"
+        ));
+        let proof = generate_portable(&small).expect("nested sum exact portable script");
+        assert!(check_portable(&small, &proof).is_ok(), "{types}");
+        let qi = proof.queries.iter().position(|q| {
+            matches!(&q.evidence, QueryEvidence::Sat(values) if values.iter().any(|(n,v)|n=="v0"&&v=="1"))
+        }).expect("complete nonvacuum outer Err witness");
+        for (name, val) in mutations {
+            let mut bad = proof.clone();
+            let QueryEvidence::Sat(values) = &mut bad.queries[qi].evidence else {
+                unreachable!()
+            };
+            let row = values
+                .iter_mut()
+                .find(|(n, _)| n == name)
+                .expect("complete typed witness");
+            assert_ne!(row.1, val);
+            row.1 = val.into();
+            assert!(
+                check_portable(&small, &bad).is_err(),
+                "{types}: {name}={val}"
+            );
+        }
     }
 }
 
