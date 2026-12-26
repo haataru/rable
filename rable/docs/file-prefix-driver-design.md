@@ -1,0 +1,73 @@
+# Staged bounded file-prefix acquisition
+
+**Typed graph only.** `rable_mir::file_prefix::FilePrefixPlan` is a separate
+structural candidate, not an accepted source program, verified proof, native
+effect or public command. The concrete
+[draft source](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
+records the intended AST contract; its conceptual `file_prefix_snapshot`
+intrinsic is not implemented as ordinary syntax lowering or a host operation.
+The existing [bounded UTF-8 validator](file-capability-language.md#private-bounded-validator-regression)
+and its admission boundary remain unchanged.
+
+## Acquisition and return boundary
+
+A future checked driver may acquire one fixed literal trusted scratch file
+`input.txt` with a literal limit N in 0..16. It uses the existing bounded
+read/probe acquisition skeleton: validate the initialized path, open once,
+reserve main and disjoint one-byte probe owners, read exactly remaining
+positive spare capacity, and observe actual EOF or an ordinary error. At
+exactly N it performs a positive probe, even for N=0; a positively returned
+probe byte means oversize, not a complete prefix.
+
+On observed EOF only, a new staged `SnapshotPrefix` operation copies the
+initialized main prefix into three independent ordinary u64 lanes:
+
+- `used = |prefix| <= N <= 16`.
+- `lo` and `hi` contain bytes 0..7 and 8..15, respectively, in little-endian
+  order; every inactive byte is zero.
+- The snapshot preserves the file and main/probe resources. It is not a
+  borrowed pointer, descriptor, owner token or UTF-8 classification.
+- Close once, consume the file on either ordinary close result, and drop all
+  created owners. Only successful close and exact completed acquisition
+  publish the Copy snapshot; otherwise it is discarded.
+
+The staged typed return is a disjoint `Ready { lo, hi, used }` or
+`Failed { code }` (the intended source return is `Result<FilePrefix,u8>`).
+Codes are 2 read error, 3 open denial, 4 oversize, 5 allocation denial,
+6 invalid path, 7 close failure. A successful observed EOF followed by a
+close failure returns 7, never Ready. Close failure also takes precedence
+over any other primary result for a successfully opened file. No consumer
+function is called in this acquisition graph, including on failure.
+
+The shared acquisition roles and invariants are constructed from the existing
+compiler-owned bounded file-validator skeleton. Its old UTF-8 finisher is
+replaced by the separate EOF-guarded snapshot and post-close result branch.
+The structural check reconstructs the exact new graph and compares typed
+locals, operations, edges, invariants, variant, effects and postconditions.
+No caller-supplied path, shape, snapshot or proof is accepted. Structural
+tests exercise each limit, the disjoint positive probe, exact cleanup and
+mutation rejection.
+
+## Required next layers (not implemented)
+
+1. Match the exact typed AST of the new driver, including the record shape,
+   result construction, snapshot assignment and postconditions. Reuse shared
+   acquisition/loop role checks without accepting the old validator's UTF-8
+   finisher or changing its existing proof. Reject extra statements, wrong roles,
+   arbitrary path construction, incorrect snapshot guards and any consumer
+   call before cleanup.
+2. Independently justify the acquisition rule, snapshot representation and
+   cleanup/projection: exact observed length and bytes, error precedence,
+   initialized Copy lanes, and no live owner/file when a success consumer
+   becomes callable. An incomplete or abnormal modeled schedule is not an
+   ordinary return, and abstract proof is not native admission.
+3. Add a separate source-bound proof token and independent execution model
+   before considering any controlled machine observations. The eventual
+   ordinary pure consumer receives only a checked Copy snapshot after
+   acquisition. User-selected file paths, an unrestricted file API or a
+   generic native effectful calling convention are outside this staged
+   profile.
+
+Nothing in this note permits building or running the draft, publishing a
+file artifact, loading caller-selected files, or treating interpreter budgets
+as isolation.

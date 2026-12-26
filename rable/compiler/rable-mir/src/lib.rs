@@ -7,6 +7,7 @@
 //! See this crate's README for the implemented subset and exact semantics.
 pub mod bulk_stream_loop;
 mod effect_loop_source;
+pub mod file_prefix;
 pub mod file_validator;
 pub mod line_abi;
 pub mod line_output_abi;
