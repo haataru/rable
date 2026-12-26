@@ -237,3 +237,9 @@ It also checks ignored terminal words and all 256 compact values. Neither
 the pure library nor these probes add an I/O effect. The currently tested
 native compact line program remains unchanged; actual native line output
 is still a separate capability.
+
+The separate [bounded line output projection](bounded-line-output.md)
+now binds this pure presentation to the existing modeled line input
+and checks its returned packed words, extent and compact status
+directly. It remains proof-only: the interpreted output value is not
+a host write or an executable admission.

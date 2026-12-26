@@ -19,6 +19,8 @@ macro_rules! commands {
 
 commands! {
     "build-line-stdio", "FILE.rb -o OUTPUT", "Build one LF-framed line reader (16 stored bytes, at most 17 completed reads) with proved compact exit result and no stdout. Fixed finite decoder/native validation; Linux x86-64 only; never overwrites output.";
+    "verify-line-output", "FILE.rb", "Prove the pure packed output record of a bounded line continuation; no actual stdout or executable admission.";
+    "interpret-line-output", "FILE.rb HEX:eof|error|none [CASE ...]", "Interpret supplied line replies and return exact packed output bytes, extent and status as JSON; no host output.";
     "verify-line-abi", "FILE.rb", "Prove the compiler-owned pure scalar ABI adaptation of the line continuation; no native I/O admission.";
     "interpret-line-stdio", "FILE.rb HEX:eof|error|none [CASE ...]", "Interpret supplied bounded line replies through the verified pure continuation; JSON reference results only, no host I/O or native admission.";
     "verify-line-stdio", "FILE.rb [--json]", "Check the pure continuation of one bounded modeled LF-framed read; proof only, no executable admission.";

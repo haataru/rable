@@ -31,12 +31,17 @@ mod line_exit;
 pub use line_exit::{LineExitError, LineExitProof, prove_line_exit};
 mod pure_byte_io;
 mod pure_line_io;
+mod pure_line_output;
 pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};
 pub use pure_byte_io::{
     PathError as PureByteIoPathError, PureByteIoError, VerifiedPureByteIo, verify_pure_byte_io,
 };
 pub use pure_line_io::{
     LineIoProof, LineIoReferenceError, LineIoReferenceResult, verify_pure_line_io,
+};
+pub use pure_line_output::{
+    LineOutputError, LineOutputObservation, LineOutputProof, LineOutputReferenceError,
+    LineOutputValue, verify_pure_line_output,
 };
 mod calls;
 mod engine;

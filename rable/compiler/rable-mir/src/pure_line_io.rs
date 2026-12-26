@@ -49,7 +49,7 @@ fn binary(span: Span, op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
 // Closure-domain deliberately overapproximates initialized content: the proof
 // must hold for ANY packed words with these status/length constraints. In
 // particular, no unproved assertion about the actual host's bytes is assumed.
-fn domain(span: Span, names: &[String; 4]) -> Vec<Expr> {
+pub(crate) fn domain(span: Span, names: &[String; 4]) -> Vec<Expr> {
     let used = || expr(span, ExprKind::Var(names[2].clone()));
     let kind = || expr(span, ExprKind::Var(names[3].clone()));
     let num = |n: u8| expr(span, ExprKind::Int(n.into()));
@@ -81,7 +81,12 @@ fn domain(span: Span, names: &[String; 4]) -> Vec<Expr> {
 // Source main has no parameters. Do not accidentally permit an ensures to
 // refer to its newly projected parameter/local names. This narrow profile
 // accepts only scalar result expressions in root postconditions.
-fn result_contract(e: &Expr, depth: usize, remaining: &mut usize) -> bool {
+pub(crate) fn result_contract(
+    e: &Expr,
+    depth: usize,
+    remaining: &mut usize,
+    allow_fields: bool,
+) -> bool {
     // This walk precedes the ordinary resolver's depth and node checks.
     // Bound it independently so a deeply nested source cannot exhaust the
     // stack during profile recognition.
@@ -92,10 +97,14 @@ fn result_contract(e: &Expr, depth: usize, remaining: &mut usize) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Result => true,
         ExprKind::Binary(_, a, b) => {
-            result_contract(a, depth + 1, remaining) && result_contract(b, depth + 1, remaining)
+            result_contract(a, depth + 1, remaining, allow_fields)
+                && result_contract(b, depth + 1, remaining, allow_fields)
         }
         ExprKind::Unary(_, a) | ExprKind::Cast { operand: a, .. } => {
-            result_contract(a, depth + 1, remaining)
+            result_contract(a, depth + 1, remaining, allow_fields)
+        }
+        ExprKind::Field(base, _) if allow_fields => {
+            result_contract(base, depth + 1, remaining, allow_fields)
         }
         _ => false,
     }
@@ -116,12 +125,22 @@ fn project_main(f: &mut ast::Function, offset: usize) -> Result<(), Vec<Diagnost
         || !f
             .ensures
             .iter()
-            .all(|e| result_contract(e, 1, &mut contract_nodes))
+            .all(|e| result_contract(e, 1, &mut contract_nodes, false))
     {
         return Err(invalid(
             "line stdio requires #[verified] parameterless Io-only main returning u64 with scalar result postconditions; host I/O is not total",
         ));
     }
+    project_read_prefix(f, offset)
+}
+
+/// Shared exact read binding; callers independently validate the source
+/// entry's return type, contract and effects before invoking this step.
+pub(crate) fn project_read_prefix(
+    f: &mut ast::Function,
+    offset: usize,
+) -> Result<(), Vec<Diagnostic>> {
+    let invalid = |message| error(offset, f.span, message);
     let [a, b, c, d, ..] = f.body.as_slice() else {
         return Err(invalid(
             "line stdio requires three initialized word locals and one modeled read binding",
@@ -214,7 +233,10 @@ fn project_main(f: &mut ast::Function, offset: usize) -> Result<(), Vec<Diagnost
     Ok(())
 }
 
-pub fn lower_project(units: Vec<RawModuleUnit>) -> Result<PureLineIo, Vec<Diagnostic>> {
+pub(crate) fn resolve_line_project(
+    units: Vec<RawModuleUnit>,
+    mut project: impl FnMut(&mut ast::Function, usize) -> Result<(), Vec<Diagnostic>>,
+) -> Result<ast::Program, Vec<Diagnostic>> {
     let mut seen = false;
     let resolved = crate::modules::resolve_project_modules_with(units, |path, offset, parts| {
         // A user declaration/import cannot impersonate the modeled intrinsic.
@@ -246,7 +268,7 @@ pub fn lower_project(units: Vec<RawModuleUnit>) -> Result<PureLineIo, Vec<Diagno
                 if seen {
                     return Err(error(offset, f.span, "duplicate line stdio main"));
                 }
-                project_main(f, offset)?;
+                project(f, offset)?;
                 seen = true;
             } else if !f.effects.is_empty() {
                 return Err(error(
@@ -261,6 +283,11 @@ pub fn lower_project(units: Vec<RawModuleUnit>) -> Result<PureLineIo, Vec<Diagno
     if !seen {
         return Err(error(0, Span::default(), "missing root line stdio main"));
     }
+    Ok(resolved)
+}
+
+pub fn lower_project(units: Vec<RawModuleUnit>) -> Result<PureLineIo, Vec<Diagnostic>> {
+    let resolved = resolve_line_project(units, project_main)?;
     let projection = lower(&resolved)?;
     if projection.functions.iter().any(|f| !f.total || !f.verified) {
         return Err(error(

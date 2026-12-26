@@ -116,6 +116,15 @@ pub(crate) fn load_pure_byte_io(
         .map_err(|e| FrontEndFailure::diagnostics("pure-byte-stdio", &loader.sources.files, e))
 }
 
+/// Distinct pure packed-output continuation; no native route consumes it.
+pub(crate) fn load_pure_line_output(
+    path: &Path,
+) -> Result<rable_mir::pure_line_output::PureLineOutput, FrontEndFailure> {
+    let loader = load_sources_as::<RawModuleUnit>(path)?;
+    rable_mir::pure_line_output::lower_project(loader.units)
+        .map_err(|e| FrontEndFailure::diagnostics("pure-line-output", &loader.sources.files, e))
+}
+
 /// Bounded line effect proof profile; never used by native build.
 pub(crate) fn load_pure_line_io(
     path: &Path,

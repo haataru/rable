@@ -11,6 +11,7 @@ mod portable_commands;
 mod project;
 mod pure_byte_io_cli;
 mod pure_line_io_cli;
+mod pure_line_output_cli;
 mod report_json;
 mod resource_cli;
 mod sequence_cli;
@@ -62,6 +63,8 @@ enum Action {
         json: bool,
     },
     VerifyLineAbi,
+    VerifyLineOutput,
+    InterpretLineOutput(Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>),
     InterpretPureLineIo(Vec<Vec<rable_semantics::bounded_line_reference::ReadOutcome>>),
     VerifySequenceModule {
         json: bool,
@@ -150,6 +153,24 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CommandLine, Strin
             return Err(HELP.into());
         }
         return command_help(&cmd);
+    }
+    if cmd == "verify-line-output" {
+        let input = PathBuf::from(args.next().ok_or(HELP)?);
+        if args.next().is_some() {
+            return Err(HELP.into());
+        }
+        return Ok(CommandLine::Execute(Invocation {
+            action: Action::VerifyLineOutput,
+            input,
+        }));
+    }
+    if cmd == "interpret-line-output" {
+        let input = PathBuf::from(args.next().ok_or(HELP)?);
+        let cases = pure_line_io_cli::parse_cases(args)?;
+        return Ok(CommandLine::Execute(Invocation {
+            action: Action::InterpretLineOutput(cases),
+            input,
+        }));
     }
     if cmd == "verify-line-abi" {
         let input = PathBuf::from(args.next().ok_or(HELP)?);
@@ -689,6 +710,8 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),
+        Action::VerifyLineOutput => pure_line_output_cli::verify(path),
+        Action::InterpretLineOutput(cases) => pure_line_output_cli::interpret(path, &cases),
         Action::InterpretPureLineIo(cases) => pure_line_io_cli::interpret(path, &cases),
         Action::BuildPureByteIo(output) => pure_byte_io_cli::build(path, &output),
         Action::BuildLineStdio(output) => pure_line_io_cli::build(path, &output),

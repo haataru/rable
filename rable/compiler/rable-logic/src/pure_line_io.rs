@@ -9,7 +9,7 @@ use rable_semantics::{Outcome, Value, execute};
 
 /// The ordinary reference evaluator uses bounded fuel, not a claim that any
 /// verified total program will finish in this operational budget.
-const REFERENCE_FUEL: u64 = 100_000;
+pub(crate) const REFERENCE_FUEL: u64 = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LineIoReferenceError {
@@ -30,7 +30,7 @@ pub struct LineIoReferenceResult<'a> {
 // Recheck the framing profile boundary, including the exact numeric kind
 // mapping. The interpreter additionally evaluates the actual generated MIR
 // requires, not this check as a substitute for them.
-fn checked_arguments(
+pub(crate) fn checked_arguments(
     observation: &LineObservation<'_>,
 ) -> Result<[Value; 4], LineIoReferenceError> {
     let code = observation.kind.code();
