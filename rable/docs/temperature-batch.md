@@ -5,7 +5,7 @@ find the **first** adjacent pair both below the lower limit or both above the
 upper limit. Bounds are inclusive: a reading exactly at a limit breaks a run.
 This distinguishes a sustained excursion from a single noisy sensor reading.
 It is not a continuous monitor: independent batches do not carry the last
-reading forward.
+reading forward. For a continuous sensor, see [Carrying an alarm across batches](#carrying-an-alarm-across-batches).
 
 From `rable/` on Linux x86-64, with a built Rable driver:
 
@@ -151,3 +151,33 @@ status text from the original assessment codes.
    are not prerequisites for this tool. A later streaming version should keep
    a previous reading across chunk boundaries rather than concatenate all
    samples into an unbounded allocation.
+
+## Carrying an alarm across batches
+
+If two frames belong to the same calibrated sensor, a sustained excursion can
+straddle their boundary. The hosted commands above intentionally treat their
+frames independently. For a continuous series, use the pure Rable
+[tracker](../library/temperature_tracker.rb) instead:
+
+1. Call `start(low, high)` once per sensor, with `low <= high`.
+2. Call `observe(state, reading)` for each chronological reading, carrying
+   `event.next` forward even when neither flag is set. An empty chunk does not
+   call `observe`. Start fresh for a new calibration or after a data gap when
+   continuity is unknown.
+3. On `opened`, `next.streak` is -2 (below) or +2 (above). On `closed`, the
+   old streak identifies the ending alarm. A third reading on the same side
+   does not repeat the opening. The limits themselves are in range.
+
+With band 20..80, frames `[50, 81]` and `[92, 100, -1, 0, 20]` open an above
+alarm at 92, close it at -1, open a below alarm at 0, and close it at 20.
+The [executable example](../library/temperature_tracker_example.rb) checks all
+four edges. The bounded streak, not a growing sample counter, is all the
+history the tracker keeps. It is a reusable computation, not a new stdin
+entry point, and it does not change how existing applications frame batches.
+
+From `rable/` on Linux x86-64:
+
+```sh
+target/debug/rable validate library/temperature_tracker_example.rb
+bash tests/integration/check-temperature-tracker.sh target/debug/rable
+```
