@@ -476,6 +476,162 @@ def smoke_resource_profile(work, report, check):
             "dangling resource output was not rejected unchanged")
 
 
+def verify_typed_sequence_json(record, proved):
+    # This profile is the closed-main Copy sequence proof, not successful
+    # native admission. Negative contracts must actually be refuted.
+    verify_json(record, False, "verified" if proved else "refuted")
+    try:
+        result = json.loads(record.get("stdout", ""))
+        require(record, isinstance(result, dict)
+                and result.get("profile") == "closed-copy-call-sequence-proof-only"
+                and result.get("proof_scope") == "closed-main-reachable-calls"
+                and result.get("proof_verified") is proved
+                and result.get("execution_supported") is False,
+                "expected closed-main proof-only typed sequence verification")
+        if isinstance(result, dict) and proved:
+            require(record, result.get("declaration_count") == 1
+                    and result.get("reachable_function_count") == 1
+                    and result.get("unreached_function_count") == 0
+                    and result.get("modeled_owner_call_events") == 0
+                    and result.get("modeled_owner_return_events") == 0,
+                    "expected one reached closed main, no owner-bearing calls/returns")
+    except ValueError:
+        require(record, False, "typed sequence verification did not produce JSON")
+
+
+def smoke_typed_sequence_profile(work, report, check):
+    # Exact fixed source fixtures from the typed profile CLI acceptance.
+    # A release observation additionally invokes the published ELF itself,
+    # outside the checkout; no arbitrary source/path or FFI is supplied.
+    fixtures = [
+        ("signed-scalar", 4, 2, 73),
+        ("distinct-records", 4, 2, 149),
+        ("zero-growth", 1, 0, 157),
+    ]
+    generated = {}
+    report["generated_typed_sequence_profile_elfs"] = generated
+    for name, histories, growth, expected in fixtures:
+        repository_path = f"rable/examples/closed-typed-sequence/{name}.rb"
+        fixture = work / f"{name}.rb"
+        shutil.copy2(ROOT / repository_path, fixture)
+        report["fixtures"][fixture.name] = {
+            "repository_path": repository_path, "sha256": digest(fixture),
+        }
+        proof = check(["./rable", "verify-sequence-module", fixture.name, "--json"], 0)
+        verify_typed_sequence_json(proof, True)
+        elf = work / name
+        command = ["./rable", "build", fixture.name, "--profile", "typed-sequence", "-o", elf.name]
+        if proof["passed"]:
+            build = check(command, 0, timeout=180)
+        else:
+            build = {"argv": command, "passed": False, "skipped": "sequence proof did not validate"}
+            report["checks"].append(build)
+        # Expected histories, consumed growth bound and ordinary source
+        # result are independent fixture literals. Do not treat physical
+        # status as evidence of which allocation history actually occurred.
+        summary = (
+            f"built {elf.name}: typed-sequence profile; {histories} modeled allocation histories "
+            f"(maximum {growth} positive growth responses); controlled ordinary native exit {expected}\n"
+            "Bounded standalone typed sequence validation only; the native run observes exit status "
+            "and descriptors, not a physical heap trace."
+        )
+        require(build, build.get("stdout", "").strip() == summary and not build.get("stderr", ""),
+                "expected exact complete typed sequence build report and evidence scope")
+        require(build, elf.is_file() and not elf.is_symlink() and (elf.stat().st_mode & 0o111) != 0,
+                "expected a regular executable typed sequence ELF")
+        if build["passed"]:
+            sha = digest(elf)
+            metadata = elf_target(elf)
+            generated[name] = {"sha256": sha, "bytes": elf.stat().st_size, "elf": metadata}
+            require(build, metadata["type"] == "ET_EXEC", "expected the non-PIE typed sequence executable")
+        if build["passed"]:
+            report["checks"].append(observe_line_report_elf(
+                work, elf, sha, b"unused release typed-sequence input", expected, b"", 0))
+            duplicate = check(command, 1)
+            duplicate["elf_sha256"] = digest(elf) if elf.is_file() and not elf.is_symlink() else None
+            require(duplicate, "output already exists" in duplicate.get("stderr", "")
+                    and not duplicate.get("stdout", "") and duplicate["elf_sha256"] == sha,
+                    "existing typed sequence ELF was not rejected unchanged")
+        else:
+            report["checks"].append({"argv": [f"./{elf.name}"], "passed": False,
+                                     "skipped": "typed sequence build did not validate"})
+            report["checks"].append({"argv": command, "passed": False,
+                                     "skipped": "typed sequence build did not validate"})
+
+    valid = work / "signed-scalar.rb"
+    negative = work / "false-typed-sequence-contract.rb"
+    source = valid.read_bytes()
+    old = b"ensures{result==13 || result==29 || result==73}"
+    if source.count(old) != 1:
+        raise ValueError("typed sequence negative fixture no longer identifies one result contract")
+    negative.write_bytes(source.replace(old, b"ensures{result==1}"))
+    report["fixtures"][negative.name] = {"derived_from": valid.name, "sha256": digest(negative)}
+    verify_typed_sequence_json(
+        check(["./rable", "verify-sequence-module", negative.name, "--json"], 1), False)
+    rejected = work / "rejected-typed-sequence-proof"
+    failure = check(["./rable", "build", negative.name, "--profile", "typed-sequence",
+                     "-o", rejected.name], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold()
+            and not failure.get("stdout", "") and not os.path.lexists(rejected),
+            "refuted typed sequence proof must not publish or fall back")
+
+    outside = [
+        ("too-wide", "OutsideByteProfile"),
+        ("four-growth", "IncompleteSchedule"),
+        ("zero-width", "UnsupportedShape"),
+    ]
+    for name, diagnostic in outside:
+        path = f"rable/tests/spec/typed-sequence-build-profile/{name}.rb"
+        overbound = work / f"{name}.rb"
+        shutil.copy2(ROOT / path, overbound)
+        report["fixtures"][overbound.name] = {"repository_path": path, "sha256": digest(overbound)}
+        # A proved source beyond the compiled capacity/response/shape bound
+        # still cannot be used to manufacture a native artifact.
+        verify_typed_sequence_json(
+            check(["./rable", "verify-sequence-module", overbound.name, "--json"], 0), True)
+        rejected = work / f"rejected-typed-sequence-{name}"
+        failure = check(["./rable", "build", overbound.name, "--profile", "typed-sequence",
+                         "-o", rejected.name], 1)
+        require(failure, "typed-sequence " in failure.get("stderr", "")
+                and diagnostic in failure.get("stderr", "")
+                and not failure.get("stdout", "") and not os.path.lexists(rejected),
+                f"proof-only {name} case must not publish or fall back")
+
+    # The distinct nominal Copy records must not leak into other build
+    # routes, and flags cannot select this route ambiguously.
+    nominal = work / "distinct-records.rb"
+    for label, flags in [("default", []), ("resource", ["--profile", "resource"])]:
+        rejected = work / f"typed-sequence-wrong-{label}"
+        failure = check(["./rable", "build", nominal.name, *flags, "-o", rejected.name], 1)
+        require(failure, bool(failure.get("stderr", "")) and not failure.get("stdout", "")
+                and not os.path.lexists(rejected), "wrong build route must reject without artifact")
+
+    # Fresh fixture name for omitted -o: its implicit default output cannot
+    # coincide with an already built specimen and hide an accidental write.
+    flag_source = work / "typed-sequence-flags.rb"
+    shutil.copy2(valid, flag_source)
+    report["fixtures"][flag_source.name] = {"derived_from": valid.name, "sha256": digest(flag_source)}
+    default_output = flag_source.with_suffix("")
+    ambiguous = work / "typed-sequence-ambiguous-output"
+    for args in [
+        ["--profile", "typed-sequence"],
+        ["--profile", "typed-sequence", "--profile", "resource", "-o", ambiguous.name],
+    ]:
+        failure = check(["./rable", "build", flag_source.name, *args], 2)
+        require(failure, bool(failure.get("stderr", "")) and not failure.get("stdout", "")
+                and not os.path.lexists(default_output) and not os.path.lexists(ambiguous),
+                "invalid typed sequence profile flags must fail without any artifact")
+
+    dangling = work / "dangling-typed-sequence"
+    target = "unused-typed-sequence-destination"
+    dangling.symlink_to(target)
+    failure = check(["./rable", "build", valid.name, "--profile", "typed-sequence", "-o", dangling.name], 1)
+    require(failure, "output already exists" in failure.get("stderr", "")
+            and not failure.get("stdout", "") and dangling.is_symlink()
+            and os.readlink(dangling) == target and not os.path.lexists(work / target),
+            "dangling typed sequence output was not rejected unchanged")
+
+
 def run_smoke(options, report):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("smoke requires an x86-64 Linux host (including WSL2)")
@@ -540,6 +696,8 @@ def run_smoke(options, report):
             smoke_stream_report(work, report, check)
         if options.resource_profile:
             smoke_resource_profile(work, report, check)
+        if options.typed_sequence_profile:
+            smoke_typed_sequence_profile(work, report, check)
 
 
 def main():
@@ -560,6 +718,8 @@ def main():
                         help="also smoke the dedicated native bounded stateful stream report route")
     parser.add_argument("--resource-profile", action="store_true",
                         help="also smoke the explicit bounded closed resource build profile")
+    parser.add_argument("--typed-sequence-profile", action="store_true",
+                        help="also smoke the explicit bounded closed typed sequence build profile")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -583,7 +743,8 @@ def main():
     except (OSError, ValueError) as error:
         report["error"] = str(error)
     expected_checks = (7 + (7 if options.typed_byte_stdio else 0) + (11 if options.line_report else 0)
-                       + (13 if options.stream_report else 0) + (13 if options.resource_profile else 0))
+                       + (13 if options.stream_report else 0) + (13 if options.resource_profile else 0)
+                       + (25 if options.typed_sequence_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
