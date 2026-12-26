@@ -83,7 +83,7 @@ fn not(e: Expr) -> Expr {
     }
 }
 
-fn conjunction(predicates: &[Expr]) -> Result<Expr, String> {
+pub(crate) fn conjunction(predicates: &[Expr]) -> Result<Expr, String> {
     if predicates.is_empty() || predicates.iter().any(|e| e.ty != Ty::Bool) {
         return Err("missing or invalid generated line domain".into());
     }
@@ -194,7 +194,12 @@ fn normalize(source: &Function) -> Result<Function, String> {
 // The native ordinary MIR backend requires short-circuit logical
 // operations to be explicit CFG. Derive this acyclic branch graph from
 // the exact same predicate used in the wrapper's checked postconditions.
-fn domain_branch(e: &Expr, yes: usize, no: usize, blocks: &mut Vec<BasicBlock>) -> usize {
+pub(crate) fn domain_branch(
+    e: &Expr,
+    yes: usize,
+    no: usize,
+    blocks: &mut Vec<BasicBlock>,
+) -> usize {
     match &e.kind {
         ExprKind::Binary(BinOp::And, left, right) => {
             let rhs = domain_branch(right, yes, no, blocks);

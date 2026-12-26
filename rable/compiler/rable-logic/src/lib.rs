@@ -29,7 +29,9 @@ pub use finite_byte_relation::{
 mod line_abi;
 mod line_exit;
 pub use line_exit::{LineExitError, LineExitProof, prove_line_exit};
+mod line_output_abi;
 mod line_output_fields;
+pub use line_output_abi::{LineOutputAbiError, LineOutputAbiProof, prepare_line_output_abi};
 mod pure_byte_io;
 mod pure_line_io;
 mod pure_line_output;

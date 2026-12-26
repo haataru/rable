@@ -108,3 +108,43 @@ This is a proof-only preparation step. It does not expose a scalar
 foreign ABI, emit an object, execute any native code, or perform a program
 stdout operation. An eventual native interface would need a separate
 domain/transport proof and artifact correspondence.
+
+### Pure scalar transport preparation
+
+The compiler's internal `prepare_line_output_abi` routine accepts
+only an existing checked field projection. It preserves the exact
+aggregate and selector MIR and appends a single fixed pure scalar
+entry. The existing scalar object signature gate is unchanged:
+the six full-width transport words contain `lo, hi, used, kind,
+selector, inspect_domain`, and the two return words remain
+`(status, value)`. Kind and selector must be canonical u8 words,
+and inspection mode must be a canonical Boolean word.
+
+The original complete input domain and the selector bound determine
+validity. Inspection mode returns `(0, 1)` when the domain holds
+and `(0, 0)` otherwise; it never invokes the continuation. Invalid
+canonical transport returns `(1, 0)` through the existing scalar
+wrapper. A valid value query returns `(0, actual selected field)`
+without narrowing; an out-of-domain value query returns a fallback
+zero that is **not** an indication of validity. In particular, zero
+and every other u64 word remain legitimate field values. Ordinary
+verification rechecks the full generated graph and proves the
+inspection relation, exact call precondition and conditional extent
+and status bounds. The bound proof is checked against the exact
+immutable transformed graph before ordinary scalar object emission.
+
+A private Linux x86-64 integration test uses the real imported
+measurement source, the existing ordinary scalar object compiler,
+and one constant-data host fixture. All 1863 independent oracle input
+tuples are compared with the four full-width fields and validity
+queries on the same generated object. No C code computes the report
+or parses measurements; it only compares returned test values. The
+test also checks the invalid domain and noncanonical-word partitions.
+All 13 output classes are compared with ordinary ABI interpretation.
+These are finite native checks, not a universal machine-code theorem.
+
+There is no new compiler command or public line-output executable
+route. The existing pure reference commands remain unchanged.
+This pure object test does not perform input or output for a Rable
+program; connecting any actual line output still requires separate
+completed-output semantics and native correspondence.

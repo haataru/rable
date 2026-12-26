@@ -34,6 +34,10 @@ pub struct LineOutputFieldProof<'a> {
 }
 
 impl LineOutputFieldProof<'_> {
+    pub(crate) fn fields(&self) -> &LineOutputFields {
+        &self.fields
+    }
+
     /// Compare all four scalar evaluations with the original aggregate
     /// result, on the very same independently modeled completed-read tuple.
     /// No partial field or incomplete observation is returned.
