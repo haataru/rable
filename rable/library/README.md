@@ -528,3 +528,19 @@ fit in a `u64`, the result is exact. This numerical operation neither
 allocates nor performs I/O.
 
 [Example](chunks_example.rb) · [Native checks](../tests/integration/check-chunks.sh)
+
+## Fixed-point temperature conversion
+
+[`temperature_scale`](temperature_scale.rb) converts an `i16` reading in
+tenths of a degree between Celsius and Fahrenheit. Both directions return
+`Converted { tenths:i32, remainder:i32 }`. The widened result accepts every
+input without overflow or saturation. The signed remainder preserves the exact
+conversion: add `remainder / 5` to the Fahrenheit result, or `remainder / 9`
+to the Celsius result, in units of one tenth. These are rational fractions,
+not integer divisions. Each denominator is odd, so nearest rounding never ties.
+
+For example, 4.2 °C gives exactly 39.56 °F. The result is 396 tenths and
+remainder −2: 396 − 2/5 = 395.6 tenths. This is unit arithmetic, not sensor
+calibration or a check for physically plausible readings.
+
+[Example](temperature_scale_example.rb) · [Native checks](../tests/integration/check-temperature-scale.sh)
