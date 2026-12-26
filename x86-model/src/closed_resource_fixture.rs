@@ -432,6 +432,30 @@ fn mem<'a>(cpu: &'a Cpu<'_>) -> Result<&'a byte_memory::Memory, String> {
         .as_ref()
         .ok_or_else(|| "missing resource fixture memory".into())
 }
+// A live handle may be temporarily absent from owner storage only at the
+// exact boundary that transfers it via a checked by-value argument or return
+// register. A prior clear is not enough: the actual outgoing word must be
+// that very token, and the role cell must now be vacant.
+fn cleared_transfer(cell: &Cell, raw: u64) -> Result<u64, String> {
+    if raw == 0 || cell.word != Some(0) || cell.cleared != Some(raw) {
+        return err("resource in-flight owner is not the exact cleared role token");
+    }
+    Ok(raw)
+}
+fn owner_coverage(
+    live: &BTreeSet<u64>,
+    owners: &BTreeSet<u64>,
+    in_flight: &BTreeSet<u64>,
+) -> Result<(), String> {
+    if !owners.is_disjoint(in_flight) || !owners.union(in_flight).copied().eq(live.iter().copied())
+    {
+        return err(
+            "live resource handle not covered by exactly one owning cell or exact in-flight transfer",
+        );
+    }
+    Ok(())
+}
+
 impl Watch {
     fn new(frames: &[ResourceFixtureFrame], ranges: [(u64, u64); 14]) -> Result<Self, String> {
         let functions: BTreeMap<_, _> = FUNCTIONS
@@ -631,7 +655,7 @@ impl Watch {
         }
         Ok(())
     }
-    fn boundary(&self, cpu: &Cpu<'_>, f: &Active) -> Result<(), String> {
+    fn boundary(&self, cpu: &Cpu<'_>, f: &Active, in_flight: &BTreeSet<u64>) -> Result<(), String> {
         if f.accept.is_some() || f.retire.is_some() {
             return err("actual resource owner result/retire slot was not updated");
         }
@@ -673,6 +697,7 @@ impl Watch {
                 }
             }
         }
+        owner_coverage(&self.handles.keys().copied().collect(), &owners, in_flight)?;
         if loans.iter().any(|(token, (shared, exclusive))| {
             !owners.contains(token) || *exclusive > 1 || (*exclusive != 0 && *shared != 0)
         }) {
@@ -804,7 +829,19 @@ impl Watch {
             {
                 return err("resource fixture call is not exact direct site");
             }
-            self.boundary(cpu, f)?;
+            let mut in_flight = BTreeSet::new();
+            // Exactly the ordered Take arguments from the source-bound call
+            // site, carrying the actual machine argument after the clear.
+            let words = Self::actual_args(cpu, site.arguments.len())?;
+            for (&arg, &raw) in site.arguments.iter().zip(&words) {
+                if let ResourceFixtureArgument::Take(slot) = arg {
+                    let token = cleared_transfer(&f.cells[usize::from(slot)], raw)?;
+                    if !in_flight.insert(token) {
+                        return err("duplicate resource in-flight take token");
+                    }
+                }
+            }
+            self.boundary(cpu, f, &in_flight)?;
             self.verify_maps(cpu, None)?;
         } else if i.mnemonic() == M::Add
             && i.op0_kind() == K::Register
@@ -813,8 +850,6 @@ impl Watch {
             if !adjust(i, M::Add, u64::from(desc.frame_size)) {
                 return err("resource frame deallocation mismatch");
             }
-            self.boundary(cpu, f)?;
-            self.verify_maps(cpu, None)?;
             if desc
                 .roles
                 .iter()
@@ -825,12 +860,12 @@ impl Watch {
             }
             let (_, ret) = signature(f.function);
             let raw = cpu.reg(R::RAX)?;
-            if desc
-                .return_owner
-                .is_some_and(|s| f.cells[usize::from(s)].cleared != Some(raw))
-            {
-                return err("actual resource owner return was not cleared from exact slot");
+            let mut in_flight = BTreeSet::new();
+            if let Some(slot) = desc.return_owner {
+                in_flight.insert(cleared_transfer(&f.cells[usize::from(slot)], raw)?);
             }
+            self.boundary(cpu, f, &in_flight)?;
+            self.verify_maps(cpu, None)?;
             if f.function == ResourceFixtureFunction::Identity && f.args.first() != Some(&raw) {
                 return err("actual identity return differs from transferred token");
             }
@@ -1565,5 +1600,59 @@ mod tests {
             owner_result: None,
         });
         assert!(bad.validate(100).is_err());
+    }
+    #[test]
+    fn live_owners_require_disjoint_complete_exact_transfer_coverage() {
+        let live = BTreeSet::from([1, 2]);
+        let all = BTreeSet::from([1, 2]);
+        let empty = BTreeSet::new();
+        assert!(owner_coverage(&live, &all, &empty).is_ok());
+        // Missing owner is rejected except precisely at its checked transfer.
+        assert!(owner_coverage(&live, &BTreeSet::from([2]), &empty).is_err());
+        assert!(owner_coverage(&live, &BTreeSet::from([2]), &BTreeSet::from([1])).is_ok());
+        assert!(owner_coverage(&live, &all, &BTreeSet::from([1])).is_err());
+        assert!(owner_coverage(&live, &BTreeSet::from([2]), &BTreeSet::from([3])).is_err());
+        assert!(owner_coverage(&live, &empty, &BTreeSet::from([1])).is_err());
+    }
+    #[test]
+    fn outgoing_token_requires_actual_clear_of_the_exact_role_cell() {
+        let cleared = Cell {
+            word: Some(0),
+            cleared: Some(7),
+            bound_seen: true,
+        };
+        assert_eq!(cleared_transfer(&cleared, 7), Ok(7));
+        assert!(cleared_transfer(&cleared, 8).is_err());
+        assert!(cleared_transfer(&cleared, 0).is_err());
+        assert!(
+            cleared_transfer(
+                &Cell {
+                    word: Some(7),
+                    ..cleared
+                },
+                7
+            )
+            .is_err()
+        );
+        assert!(
+            cleared_transfer(
+                &Cell {
+                    word: None,
+                    ..cleared
+                },
+                7
+            )
+            .is_err()
+        );
+        assert!(
+            cleared_transfer(
+                &Cell {
+                    cleared: None,
+                    ..cleared
+                },
+                7
+            )
+            .is_err()
+        );
     }
 }
