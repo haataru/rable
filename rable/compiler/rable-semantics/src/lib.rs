@@ -33,6 +33,10 @@ pub use rable_x86_model::{
     model_linux_pure_byte_stdio_elf, model_linux_stdio_elf, model_linux_stream_elf,
 };
 pub use rable_x86_model::{
+    ElfPureLineReportObservation, ReportHelperCallObservation, ReportWriteCompletion,
+    ReportWriteObservation, ReportWriteReply, model_linux_pure_line_report_elf,
+};
+pub use rable_x86_model::{
     ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
 };
 pub use transport::{ScalarObservation, execute_scalar_entry};

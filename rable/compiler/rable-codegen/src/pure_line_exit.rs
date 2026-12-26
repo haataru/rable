@@ -59,30 +59,7 @@ fn terminal(
 /// Stages 0..15 append the next non-LF byte into its vacant octet; stage 16
 /// cannot append or continue. All terminal branches preserve the exact
 /// prefix. No run-time index, address or variable shift is accepted.
-fn caller_object() -> Result<Vec<u8>, String> {
-    if profile::CAPACITY != 16 || profile::MAX_READS != 17 {
-        return Err("unsupported fixed line framing capacity".into());
-    }
-    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
-        .map_err(|e| e.to_string())?
-        .finish(settings::Flags::new(settings::builder()))
-        .map_err(|e| e.to_string())?;
-    let mut module = ObjectModule::new(
-        ObjectBuilder::new(isa, "rable-pure-line-exit", default_libcall_names())
-            .map_err(|e| e.to_string())?,
-    );
-    let read = import(&mut module, READ, 0, 1)?;
-    let helper = import(&mut module, HELPER, 5, 2)?;
-    let mut ctx = module.make_context();
-    ctx.func.signature = ir::Signature::new(isa::CallConv::SystemV);
-    ctx.func.signature.returns.push(ir::AbiParam::new(I64));
-    let entry = module
-        .declare_function("rable_main", Linkage::Export, &ctx.func.signature)
-        .map_err(|e| e.to_string())?;
-    let read = module.declare_func_in_func(read, &mut ctx.func);
-    let helper = module.declare_func_in_func(helper, &mut ctx.func);
-    let mut fctx = FunctionBuilderContext::new();
-    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+fn framed_line(b: &mut FunctionBuilder<'_>, read: ir::FuncRef) -> Result<Vec<Value>, String> {
     let start = b.create_block();
     let mut stages = Vec::new();
     for _ in 0..profile::MAX_READS {
@@ -125,7 +102,7 @@ fn caller_object() -> Result<Vec<u8>, String> {
         );
         let error_kind = b.ins().iconst(I64, i64::from(profile::READ_ERROR));
         let kind = b.ins().select(eof, eof_kind, error_kind);
-        terminal(&mut b, done, lo, hi, i, kind);
+        terminal(b, done, lo, hi, i, kind);
 
         b.switch_to_block(data);
         let lf = b.ins().icmp_imm(IntCC::Equal, word, 10);
@@ -134,12 +111,12 @@ fn caller_object() -> Result<Vec<u8>, String> {
         b.ins().brif(lf, delimiter, &[], non_lf, &[]);
         b.switch_to_block(delimiter);
         let kind = b.ins().iconst(I64, i64::from(profile::LF));
-        terminal(&mut b, done, lo, hi, i, kind);
+        terminal(b, done, lo, hi, i, kind);
 
         b.switch_to_block(non_lf);
         if i == profile::CAPACITY {
             let kind = b.ins().iconst(I64, i64::from(profile::OVERLONG));
-            terminal(&mut b, done, lo, hi, i, kind);
+            terminal(b, done, lo, hi, i, kind);
         } else {
             // word is proven <=255 by the data edge, and the known shift
             // is one of 0,8,...56. It touches exactly one vacant octet.
@@ -159,7 +136,34 @@ fn caller_object() -> Result<Vec<u8>, String> {
     }
 
     b.switch_to_block(done);
-    let args = b.block_params(done).to_vec();
+    Ok(b.block_params(done).to_vec())
+}
+
+fn caller_object() -> Result<Vec<u8>, String> {
+    if profile::CAPACITY != 16 || profile::MAX_READS != 17 {
+        return Err("unsupported fixed line framing capacity".into());
+    }
+    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+        .map_err(|e| e.to_string())?
+        .finish(settings::Flags::new(settings::builder()))
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(
+        ObjectBuilder::new(isa, "rable-pure-line-exit", default_libcall_names())
+            .map_err(|e| e.to_string())?,
+    );
+    let read = import(&mut module, READ, 0, 1)?;
+    let helper = import(&mut module, HELPER, 5, 2)?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = ir::Signature::new(isa::CallConv::SystemV);
+    ctx.func.signature.returns.push(ir::AbiParam::new(I64));
+    let entry = module
+        .declare_function("rable_main", Linkage::Export, &ctx.func.signature)
+        .map_err(|e| e.to_string())?;
+    let read = module.declare_func_in_func(read, &mut ctx.func);
+    let helper = module.declare_func_in_func(helper, &mut ctx.func);
+    let mut fctx = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+    let args = framed_line(&mut b, read)?;
     let [lo, hi, used, kind] = args.as_slice() else {
         return Err("invalid terminal line tuple".into());
     };
@@ -688,3 +692,7 @@ fn compact_line_build_matches_all_independent_decoded_and_controlled_cases() {
         report.modeled_cases, report.native_cases, report.model_only_prefix_errors
     );
 }
+
+#[cfg(test)]
+#[path = "pure_line_report.rs"]
+mod report;
