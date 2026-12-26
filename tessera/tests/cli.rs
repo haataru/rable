@@ -273,3 +273,187 @@ fn equality_supports_generic_classification_but_requires_equal_inputs() {
         "{error}"
     );
 }
+
+#[test]
+fn cli_checks_composed_libraries_only_when_explicitly_supplied() {
+    let absent = json_check(&["classification_client.rmodule", "--json"]);
+    assert_eq!(absent.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&absent.stdout).contains("unknown library module genericEquality")
+    );
+
+    let expected = r#"{"kind":"module","path":"classification_client.rmodule","status":"proved","name":"classificationClient","declarations":1,"diagnostic":null}"#;
+    for args in [
+        vec![
+            "classification_client.rmodule",
+            "--library",
+            "generic_equality.rmodule",
+            "--json",
+        ],
+        vec![
+            "--library",
+            "identity.rmodule",
+            "--json",
+            "--library",
+            "generic_equality.rmodule",
+            "classification_client.rmodule",
+        ],
+    ] {
+        let out = json_check(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), expected);
+    }
+    let out = json_check(&[
+        "classification_client.rmodule",
+        "--library",
+        "generic_equality.rmodule",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(": classificationClient (1 declarations)")
+    );
+}
+
+#[test]
+fn cli_rejects_bad_libraries_without_partial_success() {
+    for (libs, status, diagnostic) in [
+        (
+            vec!["identity.rmodule"],
+            "invalid",
+            "unknown library module genericEquality",
+        ),
+        (
+            vec!["generic_equality.rmodule", "generic_equality.rmodule"],
+            "invalid",
+            "duplicate library module genericEquality",
+        ),
+        (
+            vec!["generic_equality.rmodule", "false_classification.rmodule"],
+            "invalid",
+            "declaration ignoreCount (kernel check)",
+        ),
+        (
+            vec!["generic_equality.rmodule", "not-a-library.rmodule"],
+            "io_error",
+            "library not-a-library.rmodule",
+        ),
+    ] {
+        let mut args = vec!["--json", "classification_client.rmodule"];
+        for library in libs {
+            args.extend(["--library", library]);
+        }
+        let out = json_check(&args);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stderr.is_empty());
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains(&format!("\"status\":\"{status}\"")), "{text}");
+        assert!(
+            text.contains("\"name\":null,\"declarations\":null"),
+            "{text}"
+        );
+        assert!(text.contains(diagnostic), "{text}");
+    }
+
+    let mut args = vec!["--json", "classification_client.rmodule"];
+    for _ in 0..17 {
+        args.extend(["--library", "not-read.rmodule"]);
+    }
+    let out = json_check(&args);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\"status\":\"inconclusive\""), "{text}");
+    assert!(text.contains("library limit (16)"), "{text}");
+}
+
+#[test]
+fn cli_library_option_misuse_is_a_command_line_error() {
+    for args in [
+        vec!["--library"],
+        vec!["--library", "generic_equality.rmodule"],
+        vec!["classification_client.rmodule", "--library"],
+        vec!["classification_client.rmodule", "--library", "--json"],
+        vec![
+            "classification_client.rmodule",
+            "--library",
+            "identity.rproof",
+        ],
+        vec!["identity.rproof", "--library", "identity.rmodule"],
+        vec![
+            "--json",
+            "classification_client.rmodule",
+            "--library",
+            "generic_equality.rmodule",
+            "--json",
+        ],
+    ] {
+        let out = json_check(&args);
+        assert_eq!(out.status.code(), Some(2), "{options:?}", options = args);
+        assert!(out.stdout.is_empty());
+        assert!(!out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn cli_enforces_the_source_limit_across_files_at_read_time() {
+    let dir = std::env::temp_dir();
+    let client_path = dir.join(format!(
+        "tessera-combined-client-{}.rmodule",
+        std::process::id()
+    ));
+    let lib_path = dir.join(format!(
+        "tessera-combined-lib-{}.rmodule",
+        std::process::id()
+    ));
+    let client = b"(module client (use lib n n) (def n1 nat n))";
+    let library = b"(module lib (def n nat zero))";
+    // Exactly 8 MiB together; each document fits individually.
+    let half = 4 * 1024 * 1024;
+    for (path, body) in [(&client_path, &client[..]), (&lib_path, &library[..])] {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        file.write_all(body).unwrap();
+        file.write_all(&vec![b' '; half - body.len()]).unwrap();
+    }
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_tessera"))
+            .arg("check")
+            .arg("--json")
+            .arg(&client_path)
+            .arg("--library")
+            .arg(&lib_path)
+            .output()
+            .unwrap()
+    };
+    let exact = run();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&lib_path)
+        .unwrap()
+        .write_all(b" ")
+        .unwrap();
+    let excess = run();
+    for path in [&client_path, &lib_path] {
+        std::fs::remove_file(path).unwrap();
+    }
+    assert_eq!(
+        exact.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exact.stdout)
+    );
+    assert_eq!(excess.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&excess.stdout);
+    assert!(text.contains("\"status\":\"inconclusive\""), "{text}");
+    assert!(text.contains("source byte budget exceeded"), "{text}");
+    assert!(text.contains("tessera-combined-lib"), "{text}");
+}

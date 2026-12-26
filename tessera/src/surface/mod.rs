@@ -5,6 +5,7 @@ mod module;
 mod parse;
 
 pub use module::{CheckedDeclaration, CheckedModule, check_module, check_module_with_libraries};
+pub(crate) use module::{MAX_LIBRARIES, MAX_SOURCE_BYTES};
 pub(crate) use parse::{Node, NodeKind, parse_module_tree};
 
 use crate::kernel::Term;

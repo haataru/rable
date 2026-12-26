@@ -162,9 +162,14 @@ that a particular application calculates its count or classification correctly.
 
 ## Reuse a separately checked module
 
-A Rust host can reuse a closed theorem without copying its source into
-the client. The host supplies the exact source text of each library and
-the client selects declarations explicitly:
+A client can reuse a closed theorem without copying its source. Supply
+each library explicitly on the command line:
+
+```sh
+cargo run --locked -- check examples/classification_client.rmodule --library examples/generic_equality.rmodule
+```
+
+The client selects declarations explicitly:
 
     (use genericEquality retainClassification retain)
 
@@ -172,6 +177,8 @@ This selects `retainClassification` from the module named
 `genericEquality` and introduces the alias `retain`. See
 [the complete client](examples/classification_client.rmodule), which uses
 the selected theorem to check a dependent certificate.
+
+A Rust host can instead supply source text through the same checking API.
 
 ```rust
 use tessera::kernel::Limits;
@@ -198,8 +205,15 @@ opaque type-only interface or a new trusted assumption. Dependencies may
 be present in the expanded term, but their names are not exported.
 
 There is no search path, implicit import or network access. The ordinary
-`tessera check` command still checks a single document in isolation and
-does not load dependencies. This composition facility is an API for
-hosts, not a package manager. Work and expansion limits are shared across
-all modules, with up to 16 libraries and a combined 8 MiB source cap.
-Exhausting any limit is inconclusive, not success.
+`tessera check` command without `--library` still checks a single
+document in isolation. For a named module, repeat `--library FILE.rmodule`
+to select additional local sources. The JSON report and declaration count
+describe the client only; any missing, false or exhausted library fails
+the entire check. Standalone explicit theorems (`.rproof`) cannot import
+libraries.
+
+Work and expansion limits are shared across all modules, with up to 16
+libraries and a combined 8 MiB source cap applied while reading. The CLI
+sets a combined limit of 1,000,000 checking steps when libraries are supplied
+and retains the original limits otherwise. Exhausting any limit is
+inconclusive, not success.

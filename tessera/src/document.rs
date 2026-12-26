@@ -1,9 +1,9 @@
 //! File interface shared by the standalone checker and the Rable CLI.
 use crate::kernel::{KernelError, Limits, check_closed, parse_theorem};
-use crate::surface::check_module;
+use crate::surface::{MAX_LIBRARIES, MAX_SOURCE_BYTES, check_module, check_module_with_libraries};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -63,26 +63,28 @@ pub fn check_file(path: &Path, kind: Kind) -> Result<Summary, String> {
     check_file_detailed(path, kind).map_err(|error| error.diagnostic)
 }
 
-/// Read at most one byte past the common parser limit to distinguish
+/// Read at most one byte past the remaining allowance to distinguish
 /// exhaustion from EOF. Invalid UTF-8 is not a term.
-pub fn check_file_detailed(path: &Path, kind: Kind) -> Result<Summary, Failure> {
-    const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+fn read_source(path: &Path, remaining: usize) -> Result<String, Failure> {
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|f| f.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes))
+        .and_then(|f| f.take(remaining as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| Failure {
             kind: FailureKind::Io,
             diagnostic: e.to_string(),
         })?;
-    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+    if bytes.len() > remaining {
         return Err(KernelError::ResourceLimit("source byte budget exceeded".into()).into());
     }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| KernelError::Invalid("source must be UTF-8".into()))?;
+    String::from_utf8(bytes).map_err(|_| KernelError::Invalid("source must be UTF-8".into()).into())
+}
+
+pub fn check_file_detailed(path: &Path, kind: Kind) -> Result<Summary, Failure> {
+    let text = read_source(path, MAX_SOURCE_BYTES)?;
     let limits = Limits::default();
     match kind {
         Kind::Theorem => {
-            let theorem = parse_theorem(text, limits)?;
+            let theorem = parse_theorem(&text, limits)?;
             check_closed(&theorem.proof, &theorem.ty, limits).map_err(|error| {
                 let mut failure = Failure::from(error);
                 failure.diagnostic = format!("{}: {}", theorem.name, failure.diagnostic);
@@ -91,11 +93,44 @@ pub fn check_file_detailed(path: &Path, kind: Kind) -> Result<Summary, Failure> 
             Ok(Summary::Theorem(theorem.name))
         }
         Kind::Module => {
-            let module = check_module(text, limits)?;
+            let module = check_module(&text, limits)?;
             Ok(Summary::Module {
                 name: module.name,
                 declarations: module.declarations.len(),
             })
         }
     }
+}
+
+/// Check a named module with caller-selected local library files. The file
+/// layer enforces the aggregate byte limit while reading, before passing
+/// any source to the checker. The single-document entry point is unchanged.
+pub fn check_module_files_detailed(path: &Path, libraries: &[PathBuf]) -> Result<Summary, Failure> {
+    if libraries.is_empty() {
+        return check_file_detailed(path, Kind::Module);
+    }
+    if libraries.len() > MAX_LIBRARIES {
+        return Err(KernelError::ResourceLimit("module library limit (16)".into()).into());
+    }
+    let text = read_source(path, MAX_SOURCE_BYTES)?;
+    let mut remaining = MAX_SOURCE_BYTES - text.len();
+    let mut sources = Vec::with_capacity(libraries.len());
+    for library in libraries {
+        let source = read_source(library, remaining).map_err(|mut failure| {
+            failure.diagnostic = format!("library {}: {}", library.display(), failure.diagnostic);
+            failure
+        })?;
+        remaining -= source.len();
+        sources.push(source);
+    }
+    let library_texts: Vec<_> = sources.iter().map(String::as_str).collect();
+    let limits = Limits {
+        steps: 1_000_000,
+        ..Limits::default()
+    };
+    let module = check_module_with_libraries(&text, &library_texts, limits)?;
+    Ok(Summary::Module {
+        name: module.name,
+        declarations: module.declarations.len(),
+    })
 }

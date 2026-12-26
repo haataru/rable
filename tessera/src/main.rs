@@ -1,7 +1,11 @@
 mod report;
 
-use std::{env, path::Path, process::ExitCode};
-use tessera::document::{Kind, check_file_detailed};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use tessera::document::{Kind, check_file_detailed, check_module_files_detailed};
 
 const USAGE: &str = "Usage: tessera check FILE.rproof|FILE.rmodule [--json]";
 const HELP: &str = "\
@@ -9,6 +13,9 @@ Check an explicit theorem (.rproof) or all declarations in a named module
 (.rmodule). The input must be UTF-8.
 
 Use --json for a single structured document check result on stdout.
+For a .rmodule only, repeat --library LIBRARY.rmodule to supply explicit
+local sources. All libraries are rechecked independently; the module
+must select declarations with use. No library is discovered implicitly.
 
 Exit status:
   0  Checking succeeded, or help was displayed
@@ -27,24 +34,46 @@ fn main() -> ExitCode {
         println!("{USAGE}\n\n{HELP}");
         return ExitCode::SUCCESS;
     }
-    if command != "check" || !(1..=2).contains(&args.len()) {
+    if command != "check" {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let first = args.next().expect("checked argument count");
-    let (file, json) = match args.next() {
-        Some(second) if first == "--json" => (second, true),
-        Some(second) if second == "--json" => (first, true),
-        Some(_) => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
-        None => (first, false),
-    };
-    if !json && (file == "--help" || file == "-h") {
+    let mut args = args.peekable();
+    if args.len() == 1
+        && args
+            .peek()
+            .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
         println!("{USAGE}\n\n{HELP}");
         return ExitCode::SUCCESS;
     }
+    let mut file = None;
+    let mut json = false;
+    let mut libraries = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--json" && !json {
+            json = true;
+        } else if arg == "--library" {
+            let Some(library) = args.next().map(PathBuf::from) else {
+                eprintln!("--library requires a .rmodule file");
+                return ExitCode::from(2);
+            };
+            if library.extension().and_then(|ext| ext.to_str()) != Some("rmodule") {
+                eprintln!("{}: --library requires a .rmodule file", library.display());
+                return ExitCode::from(2);
+            }
+            libraries.push(library);
+        } else if arg == "--json" || arg == "--help" || arg == "-h" || file.is_some() {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        } else {
+            file = Some(arg);
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
     let path = Path::new(&file);
     let kind = match path.extension().and_then(|ext| ext.to_str()) {
         Some("rproof") => Kind::Theorem,
@@ -54,7 +83,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let checked = check_file_detailed(path, kind);
+    if kind == Kind::Theorem && !libraries.is_empty() {
+        eprintln!("--library is only valid for a .rmodule client");
+        return ExitCode::from(2);
+    }
+    let checked = if libraries.is_empty() {
+        check_file_detailed(path, kind)
+    } else {
+        check_module_files_detailed(path, &libraries)
+    };
     if json {
         println!("{}", report::json(path, kind, &checked));
         return if checked.is_ok() {

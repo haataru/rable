@@ -5,8 +5,8 @@ use crate::kernel::{Budget, KResult, KernelError, Limits, Term, check_closed};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DECLARATIONS: usize = 256;
-const MAX_LIBRARIES: usize = 16;
-const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_LIBRARIES: usize = 16;
+pub(crate) const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedDeclaration {
