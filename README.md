@@ -53,10 +53,10 @@ Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-ac
 
 - **[Fixed-batch statistics](rable/docs/guide.md#measurement-report-a-composed-executable).** An ordinary executable composes bounded sorted values and typed insertion/removal outcomes. Its measurement batches are fixed.
 
-- **[Stateful measurement steps](rable/docs/temperature-stream-step.md).** Pure modules preserve an alarm streak across supplied lines, return typed `Result<Option<BatchTransition>, u8>` outcomes, reset continuity after a rejected complete line, and format exact report bytes. The [stream boundary](rable/docs/temperature-stream-profile-example.md) declares the initializer and state transition; repeated native stdin/stdout is not a public executable profile.
+- **[Bounded stream report](rable/docs/bounded-stream-public-acceptance.md).** `build-stream-report` combines an ordinary verified initializer and state transition with real stdin/stdout in one ELF. The [temperature example](rable/docs/temperature-stream-profile-example.md) preserves an alarm streak across lines, uses typed `Result<Option<BatchTransition>, u8>` outcomes in its library and formats exact report bytes. The [binary example](rable/examples/stream-report/main.rb) uses the same transport for raw bytes. At most 32 line attempts, 16 stored input bytes and 16 output bytes per line are admitted. State commits only after a complete report; the checked build validates the exact artifact before publication.
 
 - **[Proof terms](tessera/).** Tessera checks explicit terms for dependent functions and pairs, induction on natural numbers, and equality transport. Its kernel is separate from the compiler: a theorem checked by Tessera cannot by itself authorize an executable.
-- **[Translation checks](x86-model/).** `rable validate` compares the MIR interpreter with a separately decoded execution of a generated binary and the real Linux process. These are observations of that program, not a proof of the backend for every program.
+- **[Translation checks](x86-model/).** For ordinary executable programs, `rable validate` compares the MIR interpreter with separately decoded machine execution and the real Linux process. Some effect profiles compare only modeled host responses. These are observations of the supported program, not a proof of the backend for every program.
 
 ## Getting started
 
@@ -77,7 +77,21 @@ printf 'hello\n' | /tmp/rable-raw-echo
 # stdout is exactly hello (no LF); exit 0.
 ```
 
-The build checks the ordinary continuation, exact output extent and private calling convention, and compares the candidate with a finite decoded/reference corpus and controlled Linux executions. It is not a universal proof of machine-code correctness.
+The build checks the ordinary continuation, exact output extent and private calling convention, and compares the candidate with a finite decoded/reference corpus and controlled Linux executions.
+
+For a stateful example, build once and supply multiple lines:
+
+```sh
+target/debug/rable build-stream-report library/temperature_stream_profile_example.rb -o /tmp/rable-temp-stream
+printf '91\n92\n93\n70\n' | /tmp/rable-temp-stream
+# no new alarm
+# open above 0
+# no new alarm
+# no new alarm
+# exit 0 (empty EOF).
+```
+
+These finite checks are not a universal proof of machine-code correctness or arbitrary host behavior.
 
 For a failure you can inspect, run `target/debug/rable verify --json examples/negative/off_by_one.rb` from the same directory. With `x = 1`, the result violates the promised upper bound. See the [language guide](rable/docs/guide.md) for proof replay, freestanding objects and the supported subset.
 

@@ -7,7 +7,7 @@ Rable checks contracts over typed MIR and emits native Linux x86-64 code for the
 1. The parser and type checker lower source to typed control flow with explicit checks for bounds, arithmetic and other safety conditions. Rable's MIR uses typed locals; it is not an SSA language.
 2. Preconditions describe legal inputs, postconditions constrain the result, and loop invariants must hold initially and after an iteration. A total loop also needs a decreasing measure. An `unknown` result is not a successful proof.
 3. The verifier checks every function, including those unreachable from `main`. Code generation consumes the admitted MIR rather than an arbitrary success flag.
-4. The Cranelift backend emits the entry point and reachable helpers. Translation validation compares one concrete execution with independent observations; it does not prove a general theorem about the backend.
+4. The Cranelift backend emits the entry point and reachable helpers. Translation validation compares concrete executions or supported modeled host responses with independent observations; it does not prove a general theorem about the backend.
 
 ## Build and run
 
@@ -28,6 +28,17 @@ target/debug/rable validate examples/answer.rb
 
 Use a fresh output filename for each `build`. To inspect a rejected contract, run `target/debug/rable verify --json examples/negative/off_by_one.rb`. The [CLI reference](docs/cli.md) explains the distinction between an invalid program, a counterexample and an inconclusive obligation.
 
+For checked bounded stdin/stdout, use the separate build routes:
+
+```sh
+target/debug/rable build-line-report examples/line-report/raw_echo.rb -o out/echo-line
+printf 'hello\n' | out/echo-line
+target/debug/rable build-stream-report library/temperature_stream_profile_example.rb -o out/temp-stream
+printf '91\n92\n' | out/temp-stream
+```
+
+The first reads one bounded line; the second retains state across up to 32 line attempts. Both use verified ordinary pure continuations with a separate bounded transport (up to 16 stored input bytes and 16 output bytes per line). The public build gates use finite decoded and controlled native observations. See the [line profile](docs/bounded-line-output.md#bounded-report-executable) and [stream profile](docs/bounded-stream-public-acceptance.md) for precise stop/error behavior.
+
 ## Reading the implementation
 
 | Path | Start here for |
@@ -41,6 +52,6 @@ Use a fresh output filename for each `build`. To inspect a rejected contract, ru
 | [Tessera](../tessera/) | Standalone explicit proof checking, distinct from MIR verification. |
 | [x86 model](../x86-model/) | The supported machine semantics used by translation validation. |
 
-The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented. The [closed owned byte-buffer example](examples/owned-byte-buffer/) additionally verifies and compiles a restricted `Vec<u8>` profile to a static native binary with explicit allocation failure. The [one-byte stream example](examples/stdio-byte/) adds explicit fallible stdin/stdout to the closed profile. The [owned String example](examples/owned-string/) adds proof-checked consuming conversions between byte and text owners, with no copy or native retag. The [consuming UTF-8 Result example](examples/owning-result/) adds a typed failure branch returning the original byte owner unchanged. The [read-only file marker](examples/readonly-file/) adds a linear local `File` resource with a single bounded byte read and explicit close; decoded validation checks isolated abstract file policies without opening user files. A general allocator interface, arbitrary raw memory access, general source I/O and a bootable kernel are not supported.
+The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented. The [closed owned byte-buffer example](examples/owned-byte-buffer/) additionally verifies and compiles a restricted `Vec<u8>` profile to a static native binary with explicit allocation failure. The [one-byte stream example](examples/stdio-byte/) adds explicit fallible stdin/stdout to the closed profile. The [owned String example](examples/owned-string/) adds proof-checked consuming conversions between byte and text owners, with no copy or native retag. The [consuming UTF-8 Result example](examples/owning-result/) adds a typed failure branch returning the original byte owner unchanged. The [read-only file marker](examples/readonly-file/) adds a linear local `File` resource with a single bounded byte read and explicit close; decoded validation checks isolated abstract file policies without opening user files. The [cyclic file-validator fixture](docs/file-capability-language.md#private-bounded-validator-regression) adds private decoded and controlled scratch-file observations, but no public cyclic file build. The [typed sequence byte graph](docs/generic-owned-sequence-design.md#checked-byte-representation-milestone) checks a narrower Copy-element representation without admitting native `Vec<T>`. A general allocator interface, arbitrary raw memory access, general source I/O and a bootable kernel are not supported.
 
 The [core and standard library expansion](docs/core-stdlib-rfc.md) documents the next ownership and heap integration stages. General ownership, heap and I/O integration remains incomplete; the closed profile (up to four distinct byte owners) is deliberately separate from ordinary pure MIR admission.

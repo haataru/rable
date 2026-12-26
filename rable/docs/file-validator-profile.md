@@ -1,11 +1,18 @@
-# Proposed read-only file UTF-8 validator
+# Read-only file UTF-8 validator
 
-**Application specification only.** This is a target for the first useful
-local file program written entirely in Rable, not an admitted file API,
-owning Result, native example or general CLI. The independent Python
-oracle uses scripted host replies and files it creates in its own scratch
-directory. It exercises application semantics without requiring compiler
-changes. It neither compiles Rable source nor tests the native file ABI.
+**Application specification and private fixture.** The checked fixed-path
+source has a typed cyclic plan, symbolic proof, independent decoded/reference
+observations and a test-only compiled image with controlled scratch-file
+regression. See [private bounded-validator evidence](file-capability-language.md#private-bounded-validator-regression):
+45 complete model/reference cases across bounds 0, 4 and 4096 and ten
+controlled Linux cases for the 4096-byte fixture. The fixture uses the fixed
+relative path `input.txt`; there is no public cyclic file build, caller-selected
+path interface or general filesystem API.
+
+The independent Python oracle separately uses scripted host replies and
+files it creates in its own scratch directory. It exercises application
+semantics, not Rable compilation or the native file ABI. The public
+acyclic one-byte [File profile](../examples/readonly-file/) remains separate.
 
 ## Application contract
 
@@ -56,18 +63,19 @@ or the native abnormal boundary fails closed.
 
 ## Ownership and operational sequence
 
-Use an exclusive FileRead-like owner, not a scalar file descriptor. The
-name and exact public error type remain to be decided with the file
-capability design. Open's successful variant creates a distinct file
-identity. A failed open creates none and issues no user-visible close.
-Private path-buffer ownership must be preserved through open and consumed
-on every branch when no longer needed. Adjacent exhaustive consuming
-Result matching is the intended future model, as opposed to extracting an
-owner from an unchecked status flag or leaving payloads moved twice.
+Use an exclusive file owner, not a scalar file descriptor. The private
+fixture uses the typed `File` resource and an adjacent exhaustive consuming
+`Result<File,u8>` match. Open's successful variant creates a distinct file
+identity; a failed open creates none and issues no user-visible close.
+Private path-buffer ownership is preserved through open and consumed on
+every branch when no longer needed. A general reusable public File/error
+interface remains outside this profile; no owner is extracted from an
+unchecked status flag or used after consumption.
 
 Steps:
 
-1. Validate the initialized path. No open, reserve or read if invalid.
+1. Validate the initialized path. No open, main/probe reserve or read if
+   invalid; construction of the path owner itself may require allocation.
 2. Open read-only exactly once. On error, return OpenError, release any
    path state and never read or close a nonexistent file.
 3. Create and pre-reserve a raw-byte main owner for N, and then a distinct
@@ -89,23 +97,23 @@ Steps:
    A multibyte scalar may be split across arbitrary positive reads. The
    bytes owner remains a byte owner until the completed encoding is
    validated. Do not validate each chunk separately. The existing
-   checked UTF-8 predicate is an appropriate future operation. If
+   checked UTF-8 predicate is used by the private fixture. If
    construction of String is used instead, the consuming conversion
    must transfer the same owner into the matched Ok (Text) or Err
    (Bytes) payload and explicitly consume each arm-local owner;
    there is no unchecked text coercion or duplicate payload. See the
-   separate owning-Result design when integrated.
+   separate [owning Result profile](owning-result-profile.md).
 7. Close the unique file once before returning, report an ordinary
    close error even if the primary result is already available,
    and release both created buffer identities. No default automatic
    retry, missing cleanup branch, or implicit external write.
 
-Within the currently implemented prefix-loop architecture only steps
-that concern bounded byte-stream input are established; opening a local
-file, a second owner/probe after a cyclic loop, file close and complete
-UTF-8 classification are additional typed, proof, native and translation
-validation requirements. The proposed application cannot inherit
-admission simply by substituting a file read name for stdin.
+The private checked fixture combines opening a fixed local file, the
+bounded cyclic buffer/probe sequence, explicit close and complete UTF-8
+classification. Its separate typed, proof and native/model checks do not
+inherit executable admission from stdin merely by substituting a file
+read operation. General public file composition and user-selected startup
+paths require their own checked source and execution boundary.
 
 ## Mathematical obligations
 
@@ -182,9 +190,15 @@ Actual partial-read, open failure, stale-token and close-error behavior
 at the native file ABI requires its independent suite. An application
 read may update host atime, which is not content mutation.
 
-When the compiler supports this profile, compare the same named results
-and exact model traces with decoded ELF execution, then build and run
-the genuinely source-authored program on scratch files with no C glue.
-Check explicit close and absence of file writes and stdout; require
-valid and invalid source cases before registering CI. Until then this
-oracle is a test of the proposed application contract alone.
+The private checked source fixture is now compared with a distinct
+decoded environment and independent reference traces. Its fixed linked
+image is separately run on controlled scratch files with no C application
+glue, checking exit status, unchanged input contents and stdin position,
+and empty stdout/stderr. These executions do not prove the actual host's
+read partition, every modeled failure or general resource behavior.
+
+Before admitting a public cyclic file route, require an exact source-bound
+proof and artifact gate, relevant positive and rejected source cases,
+independent modeled and controlled native observations and candidate-specific
+CI. A public caller-selected path and broader File effects remain separate
+work.

@@ -1,6 +1,6 @@
 # Security
 
-Rable is a research compiler, not a sandbox or a production safety certification. Use trusted source files, proof terms, proof artifacts, binaries and development tools. In particular, `rable run` and `rable validate` execute a freshly generated binary on the host. A step budget in the interpreter is not process isolation.
+Rable is a research compiler, not a sandbox or a production safety certification. Use trusted source files, proof terms, proof artifacts, binaries and development tools. In particular, `rable run` and ordinary executable `rable validate` can execute a freshly generated binary on the host. Some effect-profile validation routes observe only modeled responses. The dedicated `build-byte-stdio`, `build-line-report` and `build-stream-report` commands also execute their checked candidate on controlled local fixtures before publishing an output. Those finite validation cases are not a sandbox for hostile code or a guarantee about arbitrary host behavior. A step budget in the interpreter is not process isolation.
 
 ## Audit status
 
