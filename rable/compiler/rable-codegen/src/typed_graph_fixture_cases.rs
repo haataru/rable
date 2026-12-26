@@ -67,7 +67,7 @@ struct Right { flag:bool, reading:i32, code:u8 }
     if added {} else {vec_drop(left);return 99;}
     let mut right:Vec<Right>=vec_empty::<Right>();
     let peer_ready:bool=vec_try_reserve(&mut right,1);
-    if peer_ready {} else {let old:Left=vec_at(&left,0);vec_drop(right);vec_drop(left);return 52;}
+    if peer_ready {} else {let retained_item:Left=vec_at(&left,0);vec_drop(right);vec_drop(left);return 52;}
     let right_item:Right=new Right{flag:true,reading:-2147483648,code:199};
     let peer_added:bool=vec_try_push(&mut right,right_item);
     if peer_added {} else {vec_drop(right);vec_drop(left);return 99;}
