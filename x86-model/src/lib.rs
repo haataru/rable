@@ -16,6 +16,10 @@ pub use bulk_stdio::{
     MAX_BULK_BYTES,
 };
 mod byte_stdio;
+mod closed_stream_fixture;
+pub use closed_stream_fixture::{
+    ClosedStreamFixtureObservation, StreamFixtureStepObservation, model_closed_stream_fixture_elf,
+};
 mod line_report_stdio;
 mod line_stdio;
 pub use byte_stdio::{
@@ -207,6 +211,8 @@ struct Cpu<'a> {
     image: Image<'a>,
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
+    // Only the fixed aggregate fixture observer arms this bounded write bitmap.
+    fixture_result: Option<closed_stream_fixture::ResultSlot>,
     memory: Option<byte_memory::Memory>,
     stdio: Option<byte_stdio::Environment>,
     stream: Option<byte_stdio::StreamEnvironment<'a>>,
@@ -376,6 +382,9 @@ impl Cpu<'_> {
         Self::stack_range(a, w)?;
         for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
             self.stack.insert(a + j as u64, *b);
+        }
+        if let Some(slot) = &mut self.fixture_result {
+            slot.note_write(a, w);
         }
         Ok(())
     }
@@ -1438,6 +1447,7 @@ enum CallWatch<'w> {
     Byte(&'w mut ByteCallWatch),
     Line(&'w mut line_stdio::LineCallWatch),
     Report(&'w mut line_report_stdio::ReportCallWatch),
+    ClosedStreamFixture(&'w mut closed_stream_fixture::FixtureWatch),
 }
 
 impl CallWatch<'_> {
@@ -1446,6 +1456,7 @@ impl CallWatch<'_> {
             Self::Byte(watch) => watch.entry,
             Self::Line(watch) => watch.entry,
             Self::Report(watch) => watch.entry,
+            Self::ClosedStreamFixture(watch) => watch.init_entry,
         }
     }
 
@@ -1456,11 +1467,12 @@ impl CallWatch<'_> {
         }
     }
 
-    fn entered(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
+    fn entered(&mut self, cpu: &mut Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::Byte(watch) => watch.entered(cpu, instruction),
             Self::Line(watch) => watch.entered(cpu, instruction),
             Self::Report(watch) => watch.entered(cpu, instruction),
+            Self::ClosedStreamFixture(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1482,10 +1494,17 @@ fn model_observed<'a>(
         if image.entry == watch.entry() {
             return err("observed scalar helper cannot be the process entry");
         }
+        if let CallWatch::ClosedStreamFixture(fixture) = watch {
+            image.instr(fixture.step_entry)?;
+            if image.entry == fixture.step_entry {
+                return err("observed fixture step cannot be the process entry");
+            }
+        }
     }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
+        fixture_result: None,
         memory,
         stdio,
         stream,
@@ -1512,7 +1531,7 @@ fn model_observed<'a>(
         if exit.is_none()
             && let Some(watch) = watch.as_mut()
         {
-            watch.entered(&cpu, &i)?;
+            watch.entered(&mut cpu, &i)?;
         }
         if let Some(exit_arg) = exit {
             if let Some(file) = &cpu.file {
