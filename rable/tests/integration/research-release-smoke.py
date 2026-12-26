@@ -67,6 +67,86 @@ def verify_json(record, admitted, status):
         require(record, False, "verify did not produce a JSON document")
 
 
+def verify_byte_json(record, proved):
+    verify_json(record, False, "verified" if proved else "refuted")
+    try:
+        result = json.loads(record.get("stdout", ""))
+        require(record, isinstance(result, dict)
+                and result.get("profile") == "typed-pure-byte-stdio-proof-only"
+                and result.get("proof_verified") is proved
+                and result.get("execution_supported") is False
+                and result.get("normal_paths") == (514 if proved else None),
+                "expected proof-only typed byte stdio result")
+    except ValueError:
+        require(record, False, "typed byte verification did not produce JSON")
+
+
+def observe_byte_elf(work, elf, original_digest, data, expected, output):
+    record = {"argv": [f"./{elf.name}"], "stdin_hex": data.hex(),
+              "expected_exit": expected, "expected_stdout_hex": output.hex(),
+              "runtime_path": "", "passed": False}
+    try:
+        require(record, digest(elf) == original_digest, "ELF changed before invocation")
+        if record.get("mismatches"):
+            return record
+        process = subprocess.run(record["argv"], cwd=work, input=data,
+                                 capture_output=True, timeout=5, check=False,
+                                 env={"PATH": "", "LC_ALL": "C"})
+        record.update(exit=process.returncode, stdout_hex=process.stdout.hex(),
+                      stderr_hex=process.stderr.hex(), elf_sha256=digest(elf),
+                      passed=True)
+        require(record, process.returncode == expected, "unexpected process exit")
+        require(record, process.stdout == output, "unexpected stdout bytes")
+        require(record, not process.stderr, "unexpected stderr bytes")
+        require(record, record["elf_sha256"] == original_digest,
+                "ELF changed after invocation")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        record.update(error=str(error), passed=False)
+    return record
+
+
+def smoke_typed_byte_stdio(work, report, check):
+    path = "rable/examples/pure-byte-stdio/main.rb"
+    fixture = work / "pure-byte-stdio.rb"
+    shutil.copy2(ROOT / path, fixture)
+    report["fixtures"][fixture.name] = {"repository_path": path, "sha256": digest(fixture)}
+    # Deliberately falsify exactly one existing helper body, leaving its
+    # contracts and the checked I/O program unchanged.
+    source = fixture.read_bytes()
+    old = b"return value - 32;"
+    if source.count(old) != 1:
+        raise ValueError("typed byte stdio negative fixture no longer identifies one helper body")
+    negative = work / "invalid-byte-stdio.rb"
+    negative.write_bytes(source.replace(old, b"return value;"))
+    report["fixtures"][negative.name] = {"derived_from": fixture.name,
+                                          "sha256": digest(negative)}
+    verify_byte_json(check(["./rable", "verify-byte-stdio", fixture.name, "--json"], 0), True)
+    elf = work / "pure-byte-stdio"
+    build = check(["./rable", "build-byte-stdio", fixture.name, "-o", elf.name], 0)
+    require(build, "516 decoded and 516 controlled native cases" in build.get("stdout", "")
+            and "512 decoded actual helper calls" in build.get("stdout", "")
+            and "514 distinct modeled observations" in build.get("stdout", ""),
+            "expected complete dedicated build validation")
+    require(build, elf.is_file(), "expected a generated ELF")
+    if build["passed"]:
+        sha = digest(elf)
+        report["generated_typed_byte_elf"] = {"sha256": sha, "elf": elf_target(elf)}
+        # Build once. Reuse the same artifact with different input and no
+        # compiler/tool lookup (PATH is empty); compare exact bytes and SHA.
+        for data, expected, output in [(b"a", 0, b"A"), (b"z", 0, b"Z"), (b"", 1, b"")]:
+            report["checks"].append(observe_byte_elf(work, elf, sha, data, expected, output))
+    else:
+        for data in [b"a", b"z", b""]:
+            report["checks"].append({"argv": [f"./{elf.name}"], "stdin_hex": data.hex(),
+                                     "passed": False, "skipped": "build did not validate"})
+    verify_byte_json(check(["./rable", "verify-byte-stdio", negative.name, "--json"], 1), False)
+    rejected = work / "rejected-byte-stdio"
+    failure = check(["./rable", "build-byte-stdio", negative.name, "-o", rejected.name], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold(),
+            "expected a refuted contract")
+    require(failure, not os.path.lexists(rejected), "rejected proof produced an artifact")
+
+
 def run_smoke(options, report):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("smoke requires an x86-64 Linux host (including WSL2)")
@@ -123,6 +203,8 @@ def run_smoke(options, report):
         negative = check(["./tessera", "check", "wrong_refl.rproof"], 1)
         require(negative, "invalid proof term" in negative.get("stderr", "")
                 and not negative.get("stdout", ""), "expected rejection of the false proof term")
+        if options.typed_byte_stdio:
+            smoke_typed_byte_stdio(work, report, check)
 
 
 def main():
@@ -135,6 +217,8 @@ def main():
                         help="packager's target triple (only x86-64 Linux supported)")
     parser.add_argument("--rable-version", required=True, help="packager's Rable version")
     parser.add_argument("--tessera-version", required=True, help="packager's Tessera version")
+    parser.add_argument("--typed-byte-stdio", action="store_true",
+                        help="also smoke the dedicated native typed byte stdio route")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -157,7 +241,8 @@ def main():
         run_smoke(options, report)
     except (OSError, ValueError) as error:
         report["error"] = str(error)
-    report["passed"] = ("error" not in report and len(report["checks"]) == 7
+    expected_checks = 14 if options.typed_byte_stdio else 7
+    report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report["passed"] else 1

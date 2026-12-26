@@ -160,6 +160,19 @@ an invalid Tessera proof must be rejected, not merely fail to open a file.
 The script exits 0 only when all checks pass; any missing artifact,
 unsupported host or failed check produces failure evidence and exit 1.
 
+For a candidate that supports [typed pure byte stdio](typed-pure-byte-stdio.md),
+append `--typed-byte-stdio` to the same smoke command. This adds seven checks
+to the seven baseline checks without changing the research archive layout:
+copy the standalone source from this checkout, verify it without executable
+admission, perform one dedicated checked native build, and run the very same
+ELF with inputs `a`, `z`, and EOF. The runtime checks use an empty `PATH`,
+exact output bytes `A`, `Z`, and no output, and unchanged ELF hashes. The
+derived false helper must be refuted and leave no output file when built.
+This opt-in profile requires the compiler's pinned Rust toolchain as well as
+the documented Linux host tools; the generated executable needs none of them.
+As with baseline smoke, the source fixture comes from the checked-out
+candidate, not from an externally supplied program or an unpacked archive.
+
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the
 recorded ISA, class and byte order; binary hashes identify the supplied
