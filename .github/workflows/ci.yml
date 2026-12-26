@@ -364,6 +364,21 @@ jobs:
       - name: Verify fixed-point temperature conversions
         run: bash tests/integration/check-temperature-scale.sh target/debug/rable
 
+  integration_line_stdio:
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - *download_compiler
+      - *restore_compiler
+      - name: Validate the public bounded-line native compiler entry
+        run: python3 -B tests/integration/check-line-stdio-entry.py target/debug/rable
+
   lean:
     needs: compiler
     runs-on: ubuntu-24.04
@@ -455,6 +470,7 @@ jobs:
       - integration_collections
       - integration_text
       - integration_application
+      - integration_line_stdio
       - lean
     if: ${{ always() }}
     steps:
@@ -469,10 +485,11 @@ jobs:
           COLLECTIONS: ${{ needs.integration_collections.result }}
           TEXT: ${{ needs.integration_text.result }}
           APPLICATION: ${{ needs.integration_application.result }}
+          LINE_STDIO: ${{ needs.integration_line_stdio.result }}
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
