@@ -18,7 +18,8 @@ pub use bulk_stdio::{
 mod byte_stdio;
 mod closed_stream_fixture;
 pub use closed_stream_fixture::{
-    ClosedStreamFixtureObservation, StreamFixtureStepObservation, model_closed_stream_fixture_elf,
+    ClosedStreamFixtureFrame, ClosedStreamFixtureObservation, StreamFixtureStepObservation,
+    model_closed_stream_fixture_elf,
 };
 mod line_report_stdio;
 mod line_stdio;
@@ -1463,6 +1464,7 @@ impl CallWatch<'_> {
     fn before(&self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::Report(watch) => watch.before(cpu, instruction),
+            Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1496,7 +1498,8 @@ fn model_observed<'a>(
         }
         if let CallWatch::ClosedStreamFixture(fixture) = watch {
             image.instr(fixture.step_entry)?;
-            if image.entry == fixture.step_entry {
+            image.instr(fixture.main_entry)?;
+            if image.entry == fixture.step_entry || image.entry == fixture.main_entry {
                 return err("observed fixture step cannot be the process entry");
             }
         }
