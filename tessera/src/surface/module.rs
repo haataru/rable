@@ -2,9 +2,11 @@
 //! enter the elaboration environment; the environment contains no assumptions.
 use super::{Globals, Node, NodeKind, elaborate::elaborate, parse_module_tree, valid_name};
 use crate::kernel::{Budget, KResult, KernelError, Limits, Term, check_closed};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DECLARATIONS: usize = 256;
+const MAX_LIBRARIES: usize = 16;
+const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedDeclaration {
@@ -187,6 +189,58 @@ fn count(term: &Term, depth: usize, work: &mut Budget, cap: usize) -> KResult<us
 /// the kernel check. Unused quotas are not borrowed by other declarations.
 /// This bounds total work without unbounded elaborator/kernel retries.
 pub fn check_module(source: &str, limits: Limits) -> KResult<CheckedModule> {
+    check_with_libraries(source, &BTreeMap::new(), limits)
+}
+
+/// Check a client with explicitly supplied, independently checked library
+/// sources. A client may select a closed declaration with
+/// `(use module-name declaration-name local-alias)` before its declarations.
+///
+/// Libraries are checked in isolation, including unused declarations. No
+/// caller-supplied checked term or filesystem path can enter the environment.
+/// Work and retained nodes are divided among all sources, including the
+/// client. Import copies additionally count against the client's budget.
+pub fn check_module_with_libraries(
+    source: &str,
+    libraries: &[&str],
+    limits: Limits,
+) -> KResult<CheckedModule> {
+    let _ = Budget::new(limits)?;
+    if libraries.len() > MAX_LIBRARIES {
+        return Err(resource("module library limit (16)"));
+    }
+    let bytes = libraries.iter().try_fold(source.len(), |sum, library| {
+        sum.checked_add(library.len())
+            .ok_or_else(|| resource("combined source byte limit"))
+    })?;
+    if bytes > MAX_SOURCE_BYTES {
+        return Err(resource("combined source byte limit"));
+    }
+    let share = libraries.len() + 1;
+    let per_module = Limits {
+        steps: limits.steps / share,
+        max_nodes: limits.max_nodes / share,
+        ..limits
+    };
+    let mut checked = BTreeMap::new();
+    for text in libraries {
+        let module = check_module(text, per_module)?;
+        if checked.contains_key(&module.name) {
+            return Err(KernelError::Invalid(format!(
+                "duplicate library module {}",
+                module.name
+            )));
+        }
+        checked.insert(module.name.clone(), module);
+    }
+    check_with_libraries(source, &checked, per_module)
+}
+
+fn check_with_libraries(
+    source: &str,
+    libraries: &BTreeMap<String, CheckedModule>,
+    limits: Limits,
+) -> KResult<CheckedModule> {
     // Check absolute resource caps even if the source is empty.
     let _ = Budget::new(limits)?;
     let parse_steps = limits.steps / 4;
@@ -207,6 +261,11 @@ pub fn check_module(source: &str, limits: Limits) -> KResult<CheckedModule> {
         return Err(error(kind, "expected module"));
     }
     let name = named(name)?.to_owned();
+    if libraries.contains_key(&name) {
+        return Err(KernelError::Invalid(format!(
+            "client duplicates library module {name}"
+        )));
+    }
     if rest.is_empty() {
         return Err(error(&root, "module must contain at least one declaration"));
     }
@@ -214,28 +273,88 @@ pub fn check_module(source: &str, limits: Limits) -> KResult<CheckedModule> {
         return Err(resource("module declaration limit (256)"));
     }
     let mut declarations = Vec::with_capacity(rest.len());
+    let mut imports = Vec::new();
     let mut seen = BTreeSet::new();
     for node in rest {
+        if let NodeKind::List(parts) = &node.kind
+            && matches!(parts.first().map(|n| &n.kind), Some(NodeKind::Atom(k)) if k == "use")
+        {
+            if !declarations.is_empty() {
+                return Err(error(
+                    node,
+                    "use declarations must precede ordinary declarations",
+                ));
+            }
+            let [_, library, exported, alias] = parts.as_slice() else {
+                return Err(error(
+                    node,
+                    "use requires module, declaration and local alias",
+                ));
+            };
+            let (library, exported, alias) = (named(library)?, named(exported)?, named(alias)?);
+            if !seen.insert(alias) {
+                return Err(error(node, &format!("duplicate declaration {alias}")));
+            }
+            imports.push((node, library, exported, alias));
+            continue;
+        }
         let d = header(node)?;
         if !seen.insert(d.name) {
             return Err(error(node, &format!("duplicate declaration {}", d.name)));
         }
         declarations.push(d);
     }
+    if declarations.is_empty() {
+        return Err(error(&root, "module must contain at least one declaration"));
+    }
     // Reserve fixed overhead for ordering/validating headers; all expensive
     // traversals below have explicit subbudgets.
     let available = limits
         .steps
         .checked_sub(parse_steps)
-        .and_then(|n| n.checked_sub(16 * declarations.len()))
+        .and_then(|n| n.checked_sub(16 * rest.len()))
         .ok_or_else(|| resource("module work budget"))?;
-    let quota = available / declarations.len();
+    let quota = available / rest.len();
     let elab_steps = quota / 8;
     let count_steps = quota / 8;
     let check_steps = quota - 2 * elab_steps - count_steps;
 
     let mut globals = Globals::new();
     let mut remaining_nodes = limits.max_nodes;
+    for (node, library, exported, alias) in imports {
+        // The independently checked library retains its own copy. Charge
+        // every imported node (and the clone) to the client before exposing it.
+        let mut work = Budget::new(Limits {
+            steps: quota,
+            ..limits
+        })?;
+        let module = libraries
+            .get(library)
+            .ok_or_else(|| error(node, &format!("unknown library module {library}")))?;
+        let mut value = None;
+        for declaration in &module.declarations {
+            work.tick(0)
+                .map_err(|e| contextual(e, alias, "library lookup"))?;
+            if declaration.name == exported {
+                value = Some(&declaration.value);
+                break;
+            }
+        }
+        let value = value.ok_or_else(|| {
+            error(
+                node,
+                &format!("unknown declaration {exported} in library {library}"),
+            )
+        })?;
+        let nodes = count(value, 0, &mut work, remaining_nodes)
+            .map_err(|e| contextual(e, alias, "library import"))?;
+        remaining_nodes -= nodes;
+        for _ in 0..nodes {
+            work.tick(0)
+                .map_err(|e| contextual(e, alias, "library import copy"))?;
+        }
+        globals.insert(alias.to_owned(), value.clone());
+    }
     let mut checked = Vec::with_capacity(declarations.len());
     for d in declarations {
         let map = |e, p| contextual(e, d.name, p);

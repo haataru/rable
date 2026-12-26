@@ -4,7 +4,7 @@ mod elaborate;
 mod module;
 mod parse;
 
-pub use module::{CheckedDeclaration, CheckedModule, check_module};
+pub use module::{CheckedDeclaration, CheckedModule, check_module, check_module_with_libraries};
 pub(crate) use parse::{Node, NodeKind, parse_module_tree};
 
 use crate::kernel::Term;

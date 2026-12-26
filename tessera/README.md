@@ -157,5 +157,46 @@ The [false classification](examples/false_classification.rmodule) module
 tries to equate the emptiness classifications of arbitrary counts, without
 an equality premise. The checker rejects it: a batch of size zero is empty
 and a batch of size one is not. These lemmas are reusable within named
-modules; Tessera does not yet support module imports. They do not prove
+modules or through explicit library composition (below). They do not prove
 that a particular application calculates its count or classification correctly.
+
+## Reuse a separately checked module
+
+A Rust host can reuse a closed theorem without copying its source into
+the client. The host supplies the exact source text of each library and
+the client selects declarations explicitly:
+
+    (use genericEquality retainClassification retain)
+
+This selects `retainClassification` from the module named
+`genericEquality` and introduces the alias `retain`. See
+[the complete client](examples/classification_client.rmodule), which uses
+the selected theorem to check a dependent certificate.
+
+```rust
+use tessera::kernel::Limits;
+use tessera::surface::check_module_with_libraries;
+
+let library = std::fs::read_to_string("examples/generic_equality.rmodule")?;
+let client = std::fs::read_to_string("examples/classification_client.rmodule")?;
+let checked = check_module_with_libraries(
+    &client,
+    &[&library],
+    Limits { steps: 1_000_000, ..Limits::default() },
+)?;
+assert_eq!(checked.declarations.len(), 1);
+```
+
+The host decides which sources to supply. Each library is rechecked in
+isolation, even if it is unused; no precomputed check result is accepted.
+Libraries do not see one another. Only selected aliases are visible in
+the client and all of them must precede its definitions and theorems.
+Aliases must be unique among client declarations, and module names must
+be unique across the client and the supplied libraries.
+
+There is no search path, implicit import or network access. The ordinary
+`tessera check` command still checks a single document in isolation and
+does not load dependencies. This composition facility is an API for
+hosts, not a package manager. Work and expansion limits are shared across
+all modules, with up to 16 libraries and a combined 8 MiB source cap.
+Exhausting any limit is inconclusive, not success.
