@@ -1,8 +1,13 @@
 //! Private, model-only regression of the existing owned Copy aggregate
 //! calling convention. This module is absent from production builds.
 use super::*;
+use cranelift_codegen::{CompiledCode, FinalizedRelocTarget, binemit::Reloc};
+use cranelift_object::object::{
+    Object, ObjectSection, ObjectSymbol, SymbolKind, read::elf::ElfFile64,
+};
 use rable_logic::{StreamScalar, VerifiedStreamTransition, verify_pure_stream_transition};
 use rable_mir::{BasicBlock, Local, RawModuleUnit, pure_stream_transition};
+use rable_semantics::ClosedStreamFixtureFrame;
 use rable_semantics::{
     bounded_multi_line_reference::{LineKind, ReadOutcome, ReadTrace, Stop, WriteReply},
     model_closed_stream_fixture_elf,
@@ -80,12 +85,229 @@ fn decl(name: String, ty: &Ty) -> Local {
     }
 }
 
+/// Captured only in the same private compiler invocation which emits the
+/// ordinary fixture. The descriptor comes from exact CLIF identity and
+/// finalized caller metadata; no guessed slot index or host address.
+struct CapturedFrame {
+    frame: ClosedStreamFixtureFrame,
+    caller: Vec<u8>,
+}
+
+fn external_id(f: &ir::Function, name: &ir::ExternalName) -> Result<u32, String> {
+    let ir::ExternalName::User(id) = name else {
+        return Err("fixture call does not name a compiler-owned local function".into());
+    };
+    let user = f
+        .params
+        .user_named_funcs()
+        .get(*id)
+        .ok_or("missing fixture external name")?;
+    if user.namespace != 0 {
+        return Err("unexpected fixture external name namespace".into());
+    }
+    Ok(user.index)
+}
+
+fn capture_frame(before: &ir::Function, code: &CompiledCode) -> Result<CapturedFrame, String> {
+    if !code.dynamic_stackslot_offsets.is_empty()
+        || code.sized_stackslot_offsets.len() != before.sized_stack_slots.len()
+    {
+        return Err("unexpected dynamic or missing fixture frame slots".into());
+    }
+    // Validate every explicit slot interval, including ordinary locals.
+    // The four call result slots must not overlap any other source slot.
+    let mut intervals = Vec::new();
+    for (slot, data) in before.sized_stack_slots.iter() {
+        let start = *code
+            .sized_stackslot_offsets
+            .get(slot)
+            .ok_or("missing compiled fixture slot")?;
+        let end = start
+            .checked_add(data.size)
+            .filter(|n| *n <= code.frame_size)
+            .ok_or("fixture slot outside compiled frame")?;
+        if data.kind != ir::StackSlotKind::ExplicitSlot
+            || data.size == 0
+            || !start.is_multiple_of(8)
+            || data.align_shift < 3
+        {
+            return Err("invalid compiled fixture explicit slot".into());
+        }
+        intervals.push((start, end));
+    }
+    intervals.sort_unstable();
+    if intervals.windows(2).any(|p| p[0].1 > p[1].0) {
+        return Err("overlapping fixture slots".into());
+    }
+    let mut scratch_slots = BTreeSet::new();
+    let mut scratch_offsets = Vec::new();
+    let mut scratch_sizes = Vec::new();
+    for block in before.layout.blocks() {
+        for inst in before.layout.block_insts(block) {
+            let ir::InstructionData::Call {
+                func_ref,
+                opcode: ir::Opcode::Call,
+                ..
+            } = before.dfg.insts[inst]
+            else {
+                continue;
+            };
+            let index = scratch_offsets.len();
+            let wanted = match index {
+                0 => 0,
+                1..=3 => 1,
+                _ => return Err("unexpected additional fixture call".into()),
+            };
+            let args = before.dfg.inst_args(inst);
+            if external_id(before, &before.dfg.ext_funcs[func_ref].name)? != wanted
+                || args.len() != if index == 0 { 1 } else { 13 }
+            {
+                return Err("fixture CLIF call identity or arity mismatch".into());
+            }
+            let ir::ValueDef::Result(def, _) = before.dfg.value_def(args[0]) else {
+                return Err(
+                    "fixture result pointer is not a compiler-produced slot address".into(),
+                );
+            };
+            let ir::InstructionData::StackLoad {
+                opcode: ir::Opcode::StackAddr,
+                stack_slot,
+                offset,
+            } = before.dfg.insts[def]
+            else {
+                return Err("fixture result pointer is not a direct stack_addr".into());
+            };
+            if i32::from(offset) != 0 || !scratch_slots.insert(stack_slot) {
+                return Err(
+                    "fixture result pointer has an offset or aliased scratch identity".into(),
+                );
+            }
+            let slot = before
+                .sized_stack_slots
+                .get(stack_slot)
+                .ok_or("missing fixture scratch declaration")?;
+            if slot.size != if index == 0 { 64 } else { 104 } {
+                return Err("fixture scratch size mismatch".into());
+            }
+            scratch_offsets.push(
+                *code
+                    .sized_stackslot_offsets
+                    .get(stack_slot)
+                    .ok_or("missing fixture scratch metadata")?,
+            );
+            scratch_sizes.push(slot.size);
+        }
+    }
+
+    // Finalized x86 relocations independently identify the four direct
+    // calls. A PC-relative four-byte displacement begins one byte after
+    // the actual CALL opcode. No other relocation may alter caller bytes.
+    let mut relocs = code.buffer.relocs().iter().collect::<Vec<_>>();
+    relocs.sort_unstable_by_key(|r| r.offset);
+    if relocs.len() != 4 || scratch_offsets.len() != 4 {
+        return Err("fixture must have exactly four compiler-owned calls".into());
+    }
+    let caller = code.code_buffer();
+    let mut call_sites = Vec::new();
+    for (i, reloc) in relocs.into_iter().enumerate() {
+        let FinalizedRelocTarget::ExternalName(name) = &reloc.target else {
+            return Err("unexpected fixture relocation target".into());
+        };
+        let site = reloc
+            .offset
+            .checked_sub(1)
+            .ok_or("fixture call relocation lacks opcode")?;
+        let at = usize::try_from(site).map_err(|_| "fixture call offset overflow")?;
+        if reloc.kind != Reloc::X86CallPCRel4
+            || reloc.addend != -4
+            || external_id(before, name)? != if i == 0 { 0 } else { 1 }
+            || caller
+                .get(at..at + 5)
+                .is_none_or(|b| b != [0xe8, 0, 0, 0, 0])
+            || call_sites.last().is_some_and(|last| site < last + 5)
+        {
+            return Err("fixture finalized call relocation mismatch".into());
+        }
+        call_sites.push(site);
+    }
+    Ok(CapturedFrame {
+        frame: ClosedStreamFixtureFrame {
+            frame_size: code.frame_size,
+            scratch_offsets: scratch_offsets
+                .try_into()
+                .map_err(|_| "missing scratch offsets")?,
+            scratch_sizes: scratch_sizes
+                .try_into()
+                .map_err(|_| "missing scratch sizes")?,
+            call_sites: call_sites.try_into().map_err(|_| "missing call sites")?,
+        },
+        caller: caller.to_vec(),
+    })
+}
+
+impl CapturedFrame {
+    /// Bind the captured exact caller to the object and subsequently its
+    /// linked image. Only the four compiler-identified CALL displacement
+    /// immediates may change at link time. The independent model additionally
+    /// checks actual resolved local targets, prologue and slot addresses.
+    fn bind_caller(&self, image: &[u8], linked: bool) -> Result<(), String> {
+        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+            .map_err(|e| e.to_string())?;
+        let mut symbols = file.symbols().filter(|s| s.name() == Ok("rable_main"));
+        let main = symbols
+            .next()
+            .ok_or("missing exact fixture caller symbol")?;
+        if symbols.next().is_some()
+            || !main.is_definition()
+            || !main.is_global()
+            || main.kind() != SymbolKind::Text
+        {
+            return Err("fixture caller symbol identity mismatch".into());
+        }
+        let section = file
+            .section_by_index(
+                main.section_index()
+                    .ok_or("missing fixture caller section")?,
+            )
+            .map_err(|e| e.to_string())?;
+        let actual = section
+            .data_range(main.address(), main.size())
+            .map_err(|e| e.to_string())?
+            .ok_or("fixture caller outside its section")?;
+        if actual.len() != self.caller.len() {
+            return Err("fixture caller size differs from captured code".into());
+        }
+        let mut expected = self.caller.clone();
+        if linked {
+            for site in self.frame.call_sites {
+                let start = usize::try_from(site)
+                    .map_err(|_| "fixture call offset overflow")?
+                    .checked_add(1)
+                    .ok_or("fixture call offset overflow")?;
+                let end = start.checked_add(4).ok_or("fixture call length overflow")?;
+                expected
+                    .get_mut(start..end)
+                    .ok_or("fixture call outside captured code")?
+                    .copy_from_slice(
+                        actual
+                            .get(start..end)
+                            .ok_or("fixture call outside linked code")?,
+                    );
+            }
+        }
+        if actual != expected {
+            return Err("fixture caller bytes differ from captured compiler output".into());
+        }
+        Ok(())
+    }
+}
+
 // The only caller is the closed test below; no externally selected entry,
 // raw pointer, graph, destination or uncontrolled data can be supplied.
 fn fixture_object(
     proof: &VerifiedStreamTransition,
     inputs: &[[u64; 4]; 3],
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, CapturedFrame), String> {
     let abi = proof.private_abi()?;
     let entries = abi.entries();
     let expected_fields = [
@@ -203,16 +425,39 @@ fn fixture_object(
         return Err("private stream fixture proof identity mismatch".into());
     }
     let p = sealed.program();
-    object_for_graph(
+    let proved = |name: &str, id| {
+        sealed.check_proved(name, id) && (name == "main" || abi.check_proved(name, id))
+    };
+    let unreachable = |name: &str, block| {
+        sealed.block_unreachable(name, block)
+            && (name == "main" || abi.block_unreachable(name, block))
+    };
+    let mut captured = None;
+    let mut observer = |f: &Function, before: &ir::Function, code: &CompiledCode| {
+        if f.name == "main" {
+            if captured.is_some() {
+                return Err("fixture caller compiled twice".into());
+            }
+            captured = Some(capture_frame(before, code)?);
+        }
+        Ok(())
+    };
+    let object = object_for_graph_impl(
         p,
         graph(p)?,
         NativeTarget::Linux,
-        |name, id| sealed.check_proved(name, id) && (name == "main" || abi.check_proved(name, id)),
-        |name, block| {
-            sealed.block_unreachable(name, block)
-                && (name == "main" || abi.block_unreachable(name, block))
-        },
-    )
+        proved,
+        unreachable,
+        Some(&mut observer),
+    )?;
+    let capture = captured.ok_or("fixture caller metadata missing")?;
+    // The observed emitter must produce exactly the ordinary emitter's
+    // object, not a separately compiled replacement for the fixture.
+    if object != object_for_graph(p, graph(p)?, NativeTarget::Linux, proved, unreachable)? {
+        return Err("observed fixture differs from ordinary emitted object".into());
+    }
+    capture.bind_caller(&object, false)?;
+    Ok((object, capture))
 }
 
 #[test]
@@ -267,7 +512,7 @@ fn private_stream_aggregate_words_match_exact_independent_reference() {
         outputs.push(<[u64; 13]>::try_from(words).unwrap());
     }
     let inputs: [[u64; 4]; 3] = inputs.try_into().unwrap();
-    let object = fixture_object(&proof, &inputs).unwrap();
+    let (object, capture) = fixture_object(&proof, &inputs).unwrap();
     buffer_link::validate_object(&object, &BTreeSet::new(), &["rable_main"].into()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("closed");
@@ -275,7 +520,8 @@ fn private_stream_aggregate_words_match_exact_independent_reference() {
     let bytes = fs::read(&image).unwrap();
     // Only the independent mathematical machine model observes this
     // private image. No host execution or artifact publication.
-    let actual = model_closed_stream_fixture_elf(&bytes, 5_000_000).unwrap();
+    capture.bind_caller(&bytes, true).unwrap();
+    let actual = model_closed_stream_fixture_elf(&bytes, 5_000_000, capture.frame).unwrap();
     assert_eq!(actual.elf.exit_arg, 42);
     assert_eq!(actual.initial, initial);
     let mut previous = initial;
@@ -286,4 +532,17 @@ fn private_stream_aggregate_words_match_exact_independent_reference() {
         previous.copy_from_slice(&want[..8]);
     }
     assert_eq!(previous, state_words(expected.state.fields()));
+
+    // An aligned location elsewhere in the modeled caller frame is not
+    // interchangeable with the exact compiler-declared result slot.
+    let mut wrong_slot = capture.frame;
+    wrong_slot.scratch_offsets[0] -= 8;
+    assert!(model_closed_stream_fixture_elf(&bytes, 5_000_000, wrong_slot).is_err());
+    let mut wrong_site = capture.frame;
+    wrong_site.call_sites[1] += 1;
+    assert!(model_closed_stream_fixture_elf(&bytes, 5_000_000, wrong_site).is_err());
+    let mut wrong_capture = capture;
+    wrong_capture.caller[0] ^= 1;
+    assert!(wrong_capture.bind_caller(&object, false).is_err());
+    assert!(wrong_capture.bind_caller(&bytes, true).is_err());
 }

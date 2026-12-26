@@ -20,9 +20,9 @@ pub mod stream_loop_reference;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
 pub use rable_x86_model::{
-    BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureObservation,
-    ElfBulkStreamObservation, StreamFixtureStepObservation, model_closed_stream_fixture_elf,
-    model_linux_bulk_stream_elf,
+    BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
+    ClosedStreamFixtureObservation, ElfBulkStreamObservation, StreamFixtureStepObservation,
+    model_closed_stream_fixture_elf, model_linux_bulk_stream_elf,
 };
 pub use rable_x86_model::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,

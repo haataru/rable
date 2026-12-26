@@ -1,13 +1,125 @@
 //! Decoded observation of one compiler-owned closed aggregate fixture.
 //! No caller-selected symbol, address, schema, line sequence, memory map,
 //! instruction extension, real I/O or native execution is involved.
-use super::{CallWatch, Cpu, ElfObservation, Instruction, M, R, err, model_observed, word};
+use super::{CallWatch, Cpu, ElfObservation, Instruction, K, M, R, err, model_observed, word};
 
 const STATE_WORDS: usize = 8;
 const RESULT_WORDS: usize = STATE_WORDS + 5;
 const STEPS: usize = 3;
 const EXIT: u64 = 42;
 const FIXTURE_LINES: [&[u8]; STEPS] = [b"", b"A", b"0123456789ABCDEF"];
+
+const OUTGOING_BYTES: u64 = 64;
+const SAVED_REGS: [R; 4] = [R::RBX, R::R12, R::R14, R::R15];
+const SAVED_BYTES: u64 = 32;
+const CALLS: usize = STEPS + 1;
+
+/// Relative compiler metadata for this exact private fixture: no machine
+/// addresses, arbitrary locations or externally selected symbols. The
+/// observer verifies the actual supported frame and call identities before
+/// any result-slot observation. The private compiler test also binds these
+/// offsets to the same compiled object used to link the candidate image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosedStreamFixtureFrame {
+    pub frame_size: u32,
+    pub scratch_offsets: [u32; CALLS],
+    pub scratch_sizes: [u32; CALLS],
+    pub call_sites: [u32; CALLS],
+}
+
+impl ClosedStreamFixtureFrame {
+    fn validate(self, main_size: u64) -> Result<(), String> {
+        let frame = u64::from(self.frame_size);
+        if !(SAVED_BYTES..=4096).contains(&frame)
+            || !frame.is_multiple_of(16)
+            || self.scratch_sizes != [64, 104, 104, 104]
+        {
+            return err("unsupported closed fixture frame metadata");
+        }
+        let storage = frame - SAVED_BYTES;
+        let mut previous_end = 0;
+        let mut previous_call_end = 0;
+        for ((offset, size), call) in self
+            .scratch_offsets
+            .into_iter()
+            .zip(self.scratch_sizes)
+            .zip(self.call_sites)
+        {
+            let start = u64::from(offset);
+            let end = start + u64::from(size);
+            let call = u64::from(call);
+            if !start.is_multiple_of(8)
+                || start < previous_end
+                || end > storage
+                || call < previous_call_end
+                || call + 5 > main_size
+            {
+                return err("closed fixture frame slots/call sites overlap or exceed their extent");
+            }
+            previous_end = end;
+            previous_call_end = call + 5;
+        }
+        Ok(())
+    }
+
+    fn allocation(self) -> u64 {
+        u64::from(self.frame_size) + OUTGOING_BYTES
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MainFrame {
+    entry_sp: u64,
+    return_ip: u64,
+    saved_rbp: u64,
+    saved: [u64; 4],
+    rbp: u64,
+    base: u64,
+    prologue: usize,
+    next_ip: u64,
+    closing: usize,
+    returned: bool,
+}
+
+fn regs(i: &Instruction, mnemonic: M, dst: R, src: R) -> bool {
+    i.mnemonic() == mnemonic
+        && i.op_count() == 2
+        && i.op0_kind() == K::Register
+        && i.op1_kind() == K::Register
+        && i.op0_register() == dst
+        && i.op1_register() == src
+}
+
+fn reg_one(i: &Instruction, mnemonic: M, reg: R) -> bool {
+    i.mnemonic() == mnemonic
+        && i.op_count() == 1
+        && i.op0_kind() == K::Register
+        && i.op0_register() == reg
+}
+
+fn stack_adjust(i: &Instruction, mnemonic: M, allocation: u64) -> bool {
+    i.mnemonic() == mnemonic
+        && i.op_count() == 2
+        && i.op0_kind() == K::Register
+        && i.op0_register() == R::RSP
+        && match i.op1_kind() {
+            K::Immediate8to64 => i.immediate8to64() as u64 == allocation,
+            K::Immediate32to64 => i.immediate32to64() as u64 == allocation,
+            _ => false,
+        }
+}
+
+fn save_register(i: &Instruction, register: R, offset: u64) -> bool {
+    i.mnemonic() == M::Mov
+        && i.op_count() == 2
+        && i.op0_kind() == K::Memory
+        && i.op1_kind() == K::Register
+        && i.op1_register() == register
+        && i.memory_base() == R::RSP
+        && i.memory_index() == R::None
+        && i.memory_displacement64() == offset
+        && i.memory_size().size() == 8
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamFixtureStepObservation {
@@ -125,20 +237,230 @@ struct Pending {
 pub(super) struct FixtureWatch {
     pub(super) init_entry: u64,
     pub(super) step_entry: u64,
+    pub(super) main_entry: u64,
+    main_end: u64,
+    descriptor: ClosedStreamFixtureFrame,
+    frame: Option<MainFrame>,
     pending: Option<Pending>,
     initial: Option<[u64; STATE_WORDS]>,
     steps: Vec<StreamFixtureStepObservation>,
 }
 
 impl FixtureWatch {
-    fn new(init_entry: u64, step_entry: u64) -> Self {
-        Self {
+    fn new(
+        init_entry: u64,
+        step_entry: u64,
+        main_entry: u64,
+        main_end: u64,
+        descriptor: ClosedStreamFixtureFrame,
+    ) -> Result<Self, String> {
+        descriptor.validate(
+            main_end
+                .checked_sub(main_entry)
+                .ok_or("invalid fixture main extent")?,
+        )?;
+        Ok(Self {
             init_entry,
             step_entry,
+            main_entry,
+            main_end,
+            descriptor,
+            frame: None,
             pending: None,
             initial: None,
             steps: Vec::new(),
+        })
+    }
+
+    fn main_enter(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if self.frame.is_some()
+            || i.mnemonic() != M::Call
+            || i.ip() != cpu.image.entry
+            || i.op0_kind() != K::NearBranch64
+            || i.near_branch64() != self.main_entry
+        {
+            return err("fixture main must be called directly from the process entry exactly once");
         }
+        let entry_sp = cpu.reg(R::RSP)?;
+        if entry_sp.checked_add(8) != Some(super::STACK_TOP)
+            || stack_word(cpu, entry_sp)? != i.next_ip()
+        {
+            return err("fixture main entry return slot differs from actual direct call");
+        }
+        let rbp = entry_sp
+            .checked_sub(8)
+            .ok_or("fixture frame pointer underflow")?;
+        let base = rbp
+            .checked_sub(self.descriptor.allocation())
+            .ok_or("fixture frame allocation underflow")?;
+        Cpu::stack_range(base, 8)?;
+        let saved = [
+            cpu.reg(SAVED_REGS[0])?,
+            cpu.reg(SAVED_REGS[1])?,
+            cpu.reg(SAVED_REGS[2])?,
+            cpu.reg(SAVED_REGS[3])?,
+        ];
+        self.frame = Some(MainFrame {
+            entry_sp,
+            return_ip: i.next_ip(),
+            saved_rbp: cpu.reg(R::RBP)?,
+            saved,
+            rbp,
+            base,
+            prologue: 0,
+            next_ip: self.main_entry,
+            closing: 0,
+            returned: false,
+        });
+        Ok(())
+    }
+
+    fn in_main(&self, ip: u64) -> bool {
+        (self.main_entry..self.main_end).contains(&ip)
+    }
+
+    pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if !self.in_main(i.ip()) {
+            return Ok(());
+        }
+        let f = self
+            .frame
+            .as_ref()
+            .ok_or("fixture main instruction without direct entry")?;
+        if f.returned || self.pending.is_some() {
+            return err("fixture main executed outside its active caller frame");
+        }
+        if f.prologue < 7 {
+            let expected = match f.prologue {
+                0 => reg_one(i, M::Push, R::RBP),
+                1 => regs(i, M::Mov, R::RBP, R::RSP),
+                2 => stack_adjust(i, M::Sub, self.descriptor.allocation()),
+                n => save_register(
+                    i,
+                    SAVED_REGS[n - 3],
+                    self.descriptor.allocation() - SAVED_BYTES + ((n - 3) * 8) as u64,
+                ),
+            };
+            if !expected || i.ip() != f.next_ip {
+                return err("unsupported actual fixture main prologue");
+            }
+            return Ok(());
+        }
+        if f.closing != 0 {
+            let expected = match f.closing {
+                1 => regs(i, M::Mov, R::RSP, R::RBP),
+                2 => reg_one(i, M::Pop, R::RBP),
+                3 => i.mnemonic() == M::Ret && i.op_count() == 0 && i.next_ip() == self.main_end,
+                _ => false,
+            };
+            if !expected || i.ip() != f.next_ip {
+                return err("unsupported actual fixture main epilogue");
+            }
+            return Ok(());
+        }
+        if cpu.reg(R::RSP)? != f.base || cpu.reg(R::RBP)? != f.rbp {
+            return err("actual fixture main frame changed before a body instruction");
+        }
+        if i.mnemonic() == M::Call {
+            let index = usize::from(self.initial.is_some()) + self.steps.len();
+            let call = self
+                .descriptor
+                .call_sites
+                .get(index)
+                .ok_or("unexpected extra fixture main call")?;
+            let target = if index == 0 {
+                self.init_entry
+            } else {
+                self.step_entry
+            };
+            if i.ip() != self.main_entry + u64::from(*call)
+                || i.next_ip() != i.ip() + 5
+                || i.op0_kind() != K::NearBranch64
+                || i.near_branch64() != target
+            {
+                return err("fixture main call does not match compiler-bound call identity");
+            }
+        } else if i.mnemonic() == M::Add
+            && i.op0_kind() == K::Register
+            && i.op0_register() == R::RSP
+        {
+            if self.steps.len() != STEPS || !stack_adjust(i, M::Add, self.descriptor.allocation()) {
+                return err("unsupported fixture frame deallocation or premature epilogue");
+            }
+        } else if i.mnemonic() == M::Ret {
+            return err("fixture main returned without its supported epilogue");
+        }
+        Ok(())
+    }
+
+    fn main_after(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        let f = self
+            .frame
+            .as_mut()
+            .ok_or("missing active fixture main frame")?;
+        if f.prologue < 7 {
+            let valid = match f.prologue {
+                0 => cpu.reg(R::RSP)? == f.rbp && stack_word(cpu, f.rbp)? == f.saved_rbp,
+                1 => cpu.reg(R::RBP)? == f.rbp && cpu.reg(R::RSP)? == f.rbp,
+                2 => cpu.reg(R::RSP)? == f.base && cpu.reg(R::RBP)? == f.rbp,
+                n => {
+                    cpu.reg(R::RSP)? == f.base
+                        && cpu.reg(R::RBP)? == f.rbp
+                        && stack_word(
+                            cpu,
+                            f.base + self.descriptor.allocation() - SAVED_BYTES
+                                + ((n - 3) * 8) as u64,
+                        )? == f.saved[n - 3]
+                }
+            };
+            if !valid || cpu.ip != i.next_ip() {
+                return err("actual fixture main prologue frame/register state differs");
+            }
+            f.prologue += 1;
+            f.next_ip = i.next_ip();
+            return Ok(());
+        }
+        if f.closing == 0 && stack_adjust(i, M::Add, self.descriptor.allocation()) {
+            if cpu.reg(R::RSP)? != f.rbp || cpu.reg(R::RBP)? != f.rbp {
+                return err("fixture frame deallocation differs");
+            }
+            f.closing = 1;
+            f.next_ip = i.next_ip();
+            return Ok(());
+        }
+        if f.closing != 0 {
+            let valid = match f.closing {
+                1 => {
+                    cpu.reg(R::RSP)? == f.rbp && cpu.reg(R::RBP)? == f.rbp && cpu.ip == i.next_ip()
+                }
+                2 => {
+                    cpu.reg(R::RSP)? == f.entry_sp
+                        && cpu.reg(R::RBP)? == f.saved_rbp
+                        && cpu.ip == i.next_ip()
+                }
+                3 => {
+                    cpu.reg(R::RSP)? == f.entry_sp + 8
+                        && cpu.reg(R::RBP)? == f.saved_rbp
+                        && cpu.ip == f.return_ip
+                        && cpu.reg(R::RAX)? == EXIT
+                        && SAVED_REGS
+                            .into_iter()
+                            .zip(f.saved)
+                            .all(|(reg, w)| cpu.reg(reg).is_ok_and(|v| v == w))
+                }
+                _ => false,
+            };
+            if !valid {
+                return err("actual fixture main restoration/return differs");
+            }
+            if f.closing == 3 {
+                f.returned = true;
+            } else {
+                f.closing += 1;
+                f.next_ip = i.next_ip();
+            }
+        }
+        Ok(())
     }
 
     fn begin(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
@@ -147,6 +469,32 @@ impl FixtureWatch {
         }
         let entry_sp = cpu.reg(R::RSP)?;
         let result_ptr = cpu.reg(R::RDI)?;
+        let frame = self
+            .frame
+            .as_ref()
+            .ok_or("fixture call without observed main frame")?;
+        let index = usize::from(self.initial.is_some()) + self.steps.len();
+        let offset = self
+            .descriptor
+            .scratch_offsets
+            .get(index)
+            .ok_or("missing fixed fixture result slot")?;
+        let site = self.descriptor.call_sites[index];
+        let expected = frame
+            .base
+            .checked_add(OUTGOING_BYTES + u64::from(*offset))
+            .ok_or("fixture result offset overflow")?;
+        if frame.prologue != 7
+            || frame.closing != 0
+            || frame.returned
+            || cpu.reg(R::RBP)? != frame.rbp
+            || entry_sp.checked_add(8) != Some(frame.base)
+            || i.ip() != self.main_entry + u64::from(site)
+            || i.next_ip() != i.ip() + 5
+            || result_ptr != expected
+        {
+            return err("actual fixture caller frame or exact compiler result slot differs");
+        }
         let floor = entry_sp
             .checked_add(8)
             .ok_or("fixture return stack overflow")?;
@@ -217,6 +565,12 @@ impl FixtureWatch {
     }
 
     pub(super) fn entered(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if cpu.ip == self.main_entry {
+            self.main_enter(cpu, i)?;
+        }
+        if self.in_main(i.ip()) {
+            self.main_after(cpu, i)?;
+        }
         if let Some(pending) = &self.pending
             && cpu.ip == pending.return_ip
         {
@@ -265,12 +619,12 @@ impl FixtureWatch {
     }
 }
 
-// Resolve only the two compiler-owned local function definitions. These
+// Resolve only the compiler-owned main and two local function definitions. These
 // exact private symbols are obtained from the linked image, never from an
 // external name/index/address argument. This is intentionally separate from
 // the existing global scalar helper parser and leaves its behavior intact.
-fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64), String> {
-    const NAMES: [&[u8]; 2] = [b"rable_fn_0\0", b"rable_fn_1\0"];
+fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64, u64, u64), String> {
+    const NAMES: [&[u8]; 3] = [b"rable_fn_0\0", b"rable_fn_1\0", b"rable_main\0"];
     if bytes.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
         return err("fixture symbols require little-endian ELF64");
     }
@@ -325,7 +679,7 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64), String> {
     if !symbols.len().is_multiple_of(24) || symbols.len() / 24 > 65_536 {
         return err("fixture symbol budget exceeded");
     }
-    let mut results = [None, None];
+    let mut results = [None, None, None];
     for symbol in symbols.as_chunks::<24>().0 {
         let name = word(symbol, 0, 4)? as usize;
         if name >= strings.len() {
@@ -347,8 +701,9 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64), String> {
         let end = start
             .checked_add(size)
             .ok_or("fixture symbol extent overflow")?;
-        // STB_LOCAL/STT_FUNC, default visibility, actual executable section.
-        if symbol[4] != 0x02
+        // Global STT_FUNC for rable_main, local STT_FUNC for the two helpers;
+        // default visibility and actual executable section.
+        if symbol[4] != if index == 2 { 0x12 } else { 0x02 }
             || symbol[5] != 0
             || word(text, 4, 4)? != 1
             || word(text, 8, 8)? & 4 == 0
@@ -361,13 +716,21 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64), String> {
             return err("invalid or ambiguous fixed fixture function definition");
         }
     }
-    let [Some((init, init_end)), Some((step, step_end))] = results else {
+    let [
+        Some((init, init_end)),
+        Some((step, step_end)),
+        Some((main, main_end)),
+    ] = results
+    else {
         return err("missing fixed fixture function definition");
     };
-    if init < step_end && step < init_end {
+    if (init < step_end && step < init_end)
+        || (init < main_end && main < init_end)
+        || (step < main_end && main < step_end)
+    {
         return err("overlapping fixture function definitions");
     }
-    Ok((init, step))
+    Ok((init, step, main, main_end))
 }
 
 /// Independently decode just the fixed private closed stream ABI fixture. The
@@ -378,12 +741,13 @@ fn fixture_entries(bytes: &[u8]) -> Result<(u64, u64), String> {
 pub fn model_closed_stream_fixture_elf(
     bytes: &[u8],
     fuel: u64,
+    frame: ClosedStreamFixtureFrame,
 ) -> Result<ClosedStreamFixtureObservation, String> {
     if bytes.len() > 16 * 1024 * 1024 || fuel > 5_000_000 {
         return err("closed stream fixture budget exceeded (inconclusive)");
     }
-    let (init_entry, step_entry) = fixture_entries(bytes)?;
-    let mut watch = FixtureWatch::new(init_entry, step_entry);
+    let (init_entry, step_entry, main_entry, main_end) = fixture_entries(bytes)?;
+    let mut watch = FixtureWatch::new(init_entry, step_entry, main_entry, main_end, frame)?;
     let (elf, _, _, _, _) = model_observed(
         bytes,
         fuel,
@@ -394,7 +758,7 @@ pub fn model_closed_stream_fixture_elf(
         None,
         Some(CallWatch::ClosedStreamFixture(&mut watch)),
     )?;
-    if watch.pending.is_some() || elf.exit_arg != EXIT {
+    if watch.pending.is_some() || !watch.frame.is_some_and(|f| f.returned) || elf.exit_arg != EXIT {
         return err("closed stream fixture did not finish its calls and expected exit");
     }
     let initial = watch
@@ -422,8 +786,22 @@ mod tests {
     const CALLER: u64 = 0x100;
     const INIT: u64 = 0x200;
     const STEP: u64 = 0x300;
-    const SP: u64 = STACK_TOP - 256;
-    const SLOT: u64 = STACK_TOP - 112;
+    const MAIN: u64 = 0x500;
+    const MAIN_END: u64 = MAIN + 0x61b;
+    const FRAME: ClosedStreamFixtureFrame = ClosedStreamFixtureFrame {
+        frame_size: 784,
+        scratch_offsets: [376, 440, 544, 648],
+        scratch_sizes: [64, 104, 104, 104],
+        call_sites: [0x33, 0x149, 0x302, 0x4c7],
+    };
+    const RBP: u64 = STACK_TOP - 16;
+    const SP: u64 = RBP - 848;
+    fn slot(index: usize) -> u64 {
+        SP + OUTGOING_BYTES + u64::from(FRAME.scratch_offsets[index])
+    }
+    fn test_watch() -> FixtureWatch {
+        FixtureWatch::new(INIT, STEP, MAIN, MAIN_END, FRAME).unwrap()
+    }
     const STATE: [u64; STATE_WORDS] = [
         0,
         (-128i64) as u64,
@@ -457,9 +835,40 @@ mod tests {
             flags: Flags::default(),
             ip: CALLER,
         };
-        cpu.setreg(R::RSP, SP).unwrap();
-        cpu.setreg(R::RDI, SLOT).unwrap();
+        cpu.setreg(R::RSP, STACK_TOP).unwrap();
+        cpu.setreg(R::RBP, 0).unwrap();
+        for reg in SAVED_REGS {
+            cpu.setreg(reg, 0).unwrap();
+        }
         cpu
+    }
+
+    fn decoded(cpu: &mut Cpu<'_>, watch: &mut FixtureWatch, code: &[u8]) -> Result<(), String> {
+        let i = Decoder::with_ip(64, code, cpu.ip, DecoderOptions::NONE).decode();
+        watch.before(cpu, &i)?;
+        assert_eq!(cpu.step(&i)?, None);
+        watch.entered(cpu, &i)
+    }
+
+    fn prologue(cpu: &mut Cpu<'_>, watch: &mut FixtureWatch) {
+        call(cpu, watch, MAIN).unwrap();
+        for code in [
+            &[0x55][..],
+            &[0x48, 0x89, 0xe5],
+            &[0x48, 0x81, 0xec, 0x50, 0x03, 0, 0],
+            &[0x48, 0x89, 0x9c, 0x24, 0x30, 0x03, 0, 0],
+            &[0x4c, 0x89, 0xa4, 0x24, 0x38, 0x03, 0, 0],
+            &[0x4c, 0x89, 0xb4, 0x24, 0x40, 0x03, 0, 0],
+            &[0x4c, 0x89, 0xbc, 0x24, 0x48, 0x03, 0, 0],
+        ] {
+            decoded(cpu, watch, code).unwrap();
+        }
+        assert_eq!(cpu.reg(R::RSP).unwrap(), SP);
+        assert_eq!(cpu.reg(R::RBP).unwrap(), RBP);
+    }
+    fn site(cpu: &mut Cpu<'_>, index: usize) {
+        cpu.ip = MAIN + u64::from(FRAME.call_sites[index]);
+        cpu.setreg(R::RDI, slot(index)).unwrap();
     }
 
     fn call(cpu: &mut Cpu<'_>, watch: &mut FixtureWatch, target: u64) -> Result<(), String> {
@@ -467,35 +876,33 @@ mod tests {
         let rel = i32::try_from(target as i64 - (ip + 5) as i64).unwrap();
         let mut code = [0xe8, 0, 0, 0, 0];
         code[1..].copy_from_slice(&rel.to_le_bytes());
-        let i = Decoder::with_ip(64, &code, ip, DecoderOptions::NONE).decode();
-        assert_eq!(cpu.step(&i)?, None);
-        watch.entered(cpu, &i)
+        decoded(cpu, watch, &code)
     }
 
     fn ret(cpu: &mut Cpu<'_>, watch: &mut FixtureWatch) -> Result<(), String> {
         cpu.setreg(R::RAX, 0)?;
-        let i = Decoder::with_ip(64, &[0xc3], cpu.ip, DecoderOptions::NONE).decode();
-        assert_eq!(cpu.step(&i)?, None);
-        watch.entered(cpu, &i)
+        decoded(cpu, watch, &[0xc3])
     }
 
-    fn store(cpu: &mut Cpu<'_>, words: &[u64]) {
+    fn store(cpu: &mut Cpu<'_>, index: usize, words: &[u64]) {
         for (i, &word) in words.iter().enumerate() {
-            cpu.setmem(SLOT + (i * 8) as u64, 8, word).unwrap();
+            cpu.setmem(slot(index) + (i * 8) as u64, 8, word).unwrap();
         }
     }
 
     fn init(cpu: &mut Cpu<'_>, watch: &mut FixtureWatch) {
+        prologue(cpu, watch);
+        site(cpu, 0);
         call(cpu, watch, INIT).unwrap();
-        store(cpu, &STATE);
+        store(cpu, 0, &STATE);
         ret(cpu, watch).unwrap();
     }
 
-    fn args(cpu: &mut Cpu<'_>, state: [u64; STATE_WORDS], input: [u64; 4]) {
+    fn args(cpu: &mut Cpu<'_>, index: usize, state: [u64; STATE_WORDS], input: [u64; 4]) {
         let mut all = [0; STATE_WORDS + 4];
         all[..STATE_WORDS].copy_from_slice(&state);
         all[STATE_WORDS..].copy_from_slice(&input);
-        cpu.setreg(R::RDI, SLOT).unwrap();
+        site(cpu, index);
         for (&value, reg) in all.iter().zip([R::RSI, R::RDX, R::RCX, R::R8, R::R9]) {
             cpu.setreg(reg, value).unwrap();
         }
@@ -514,19 +921,19 @@ mod tests {
     #[test]
     fn exact_init_and_three_completed_calls_read_every_fresh_result_word() {
         let mut cpu = fixture_cpu();
-        let mut watch = FixtureWatch::new(INIT, STEP);
+        let mut watch = test_watch();
         init(&mut cpu, &mut watch);
         assert_eq!(watch.initial, Some(STATE));
         let mut state = STATE;
         for index in 0..STEPS {
             let input = fixture_input(index);
-            args(&mut cpu, state, input);
+            args(&mut cpu, index + 1, state, input);
             call(&mut cpu, &mut watch, STEP).unwrap();
             let mut next = state;
             next[0] += 1;
             next[7] ^= 1;
             let output = result(next, input);
-            store(&mut cpu, &output);
+            store(&mut cpu, index + 1, &output);
             ret(&mut cpu, &mut watch).unwrap();
             assert_eq!(
                 watch.steps[index],
@@ -539,28 +946,42 @@ mod tests {
             state = next;
         }
         assert!(watch.pending.is_none() && cpu.fixture_result.is_none());
-        args(&mut cpu, state, fixture_input(0));
-        assert!(call(&mut cpu, &mut watch, STEP).is_err());
+        // Observe the actual supported restoration sequence and main return.
+        cpu.ip = MAIN_END - 12;
+        cpu.setreg(R::RAX, EXIT).unwrap();
+        for code in [
+            &[0x48, 0x81, 0xc4, 0x50, 0x03, 0, 0][..],
+            &[0x48, 0x89, 0xec],
+            &[0x5d],
+            &[0xc3],
+        ] {
+            decoded(&mut cpu, &mut watch, code).unwrap();
+        }
+        assert!(watch.frame.unwrap().returned);
     }
 
     #[test]
     fn stale_slot_and_noncaller_slot_are_rejected() {
         let mut cpu = fixture_cpu();
-        let mut watch = FixtureWatch::new(INIT, STEP);
-        store(&mut cpu, &STATE); // all bytes initialized, but before call
+        let mut watch = test_watch();
+        prologue(&mut cpu, &mut watch);
+        site(&mut cpu, 0);
+        store(&mut cpu, 0, &STATE); // all bytes initialized, but before call
         call(&mut cpu, &mut watch, INIT).unwrap();
-        store(&mut cpu, &STATE[..STATE_WORDS - 1]); // one omitted cell, despite stale bytes
+        store(&mut cpu, 0, &STATE[..STATE_WORDS - 1]); // one omitted cell, despite stale bytes
         assert!(ret(&mut cpu, &mut watch).is_err());
-        for pointer in [SP - 8, SP + 1, STACK_TOP - 8] {
+        for pointer in [SP - 8, SP + 1, STACK_TOP - 8, slot(1), slot(0) + 8] {
             let mut cpu = fixture_cpu();
-            let mut watch = FixtureWatch::new(INIT, STEP);
+            let mut watch = test_watch();
+            prologue(&mut cpu, &mut watch);
+            site(&mut cpu, 0);
             cpu.setreg(R::RDI, pointer).unwrap();
             assert!(call(&mut cpu, &mut watch, INIT).is_err());
         }
         let mut cpu = fixture_cpu();
-        let mut watch = FixtureWatch::new(INIT, STEP);
+        let mut watch = test_watch();
         init(&mut cpu, &mut watch);
-        args(&mut cpu, STATE, fixture_input(0));
+        args(&mut cpu, 1, STATE, fixture_input(0));
         cpu.setreg(R::RDI, SP + 8).unwrap(); // overlaps spilled argument words
         assert!(call(&mut cpu, &mut watch, STEP).is_err());
     }
@@ -568,12 +989,13 @@ mod tests {
     #[test]
     fn wrong_order_state_input_or_canonical_result_is_rejected() {
         let mut cpu = fixture_cpu();
-        let mut watch = FixtureWatch::new(INIT, STEP);
-        args(&mut cpu, STATE, fixture_input(0));
+        let mut watch = test_watch();
+        prologue(&mut cpu, &mut watch);
+        args(&mut cpu, 1, STATE, fixture_input(0));
         assert!(call(&mut cpu, &mut watch, STEP).is_err());
         for bad_index in 0..STATE_WORDS + 4 {
             let mut cpu = fixture_cpu();
-            let mut watch = FixtureWatch::new(INIT, STEP);
+            let mut watch = test_watch();
             init(&mut cpu, &mut watch);
             let mut state = STATE;
             let mut input = fixture_input(0);
@@ -582,7 +1004,7 @@ mod tests {
             } else {
                 input[bad_index - STATE_WORDS] ^= 1;
             }
-            args(&mut cpu, state, input);
+            args(&mut cpu, 1, state, input);
             assert!(call(&mut cpu, &mut watch, STEP).is_err());
         }
         for (index, value) in [
@@ -597,14 +1019,64 @@ mod tests {
             (12, 2),
         ] {
             let mut cpu = fixture_cpu();
-            let mut watch = FixtureWatch::new(INIT, STEP);
+            let mut watch = test_watch();
             init(&mut cpu, &mut watch);
-            args(&mut cpu, STATE, fixture_input(0));
+            args(&mut cpu, 1, STATE, fixture_input(0));
             call(&mut cpu, &mut watch, STEP).unwrap();
             let mut out = result(STATE, fixture_input(0));
             out[index] = value;
-            store(&mut cpu, &out);
+            store(&mut cpu, 1, &out);
             assert!(ret(&mut cpu, &mut watch).is_err());
         }
+    }
+
+    #[test]
+    fn descriptor_and_actual_frame_or_call_site_mismatch_fail_closed() {
+        for bad in [
+            ClosedStreamFixtureFrame {
+                frame_size: 16,
+                ..FRAME
+            },
+            ClosedStreamFixtureFrame {
+                scratch_offsets: [376, 400, 544, 648],
+                ..FRAME
+            },
+            ClosedStreamFixtureFrame {
+                scratch_offsets: [376, 440, 544, 656],
+                ..FRAME
+            },
+            ClosedStreamFixtureFrame {
+                scratch_sizes: [64, 104, 104, 96],
+                ..FRAME
+            },
+            ClosedStreamFixtureFrame {
+                call_sites: [0x33, 0x33, 0x302, 0x4c7],
+                ..FRAME
+            },
+        ] {
+            assert!(FixtureWatch::new(INIT, STEP, MAIN, MAIN_END, bad).is_err());
+        }
+        let mut cpu = fixture_cpu();
+        let mut watch = test_watch();
+        call(&mut cpu, &mut watch, MAIN).unwrap();
+        assert!(decoded(&mut cpu, &mut watch, &[0x53]).is_err()); // wrong saved frame register
+        let mut cpu = fixture_cpu();
+        let mut watch = test_watch();
+        prologue(&mut cpu, &mut watch);
+        site(&mut cpu, 0);
+        cpu.setreg(R::RSP, SP + 8).unwrap();
+        assert!(call(&mut cpu, &mut watch, INIT).is_err());
+        let mut cpu = fixture_cpu();
+        let mut watch = test_watch();
+        prologue(&mut cpu, &mut watch);
+        site(&mut cpu, 0);
+        cpu.ip += 1;
+        assert!(call(&mut cpu, &mut watch, INIT).is_err());
+        let mut cpu = fixture_cpu();
+        let mut watch = test_watch();
+        prologue(&mut cpu, &mut watch);
+        site(&mut cpu, 0);
+        cpu.setreg(R::RBP, RBP + 8).unwrap();
+        assert!(call(&mut cpu, &mut watch, INIT).is_err());
     }
 }
