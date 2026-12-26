@@ -10,6 +10,9 @@ const TRAP: TrapCode = TrapCode::unwrap_user(1);
 mod bulk_stream_lower;
 mod stream_lower;
 
+#[cfg(test)]
+mod file_validator_fixture;
+
 fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
     let targets = match *exit {
         Exit::Goto(next) => [Some(next), None],
