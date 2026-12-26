@@ -3,15 +3,15 @@
 //! Physical outcomes are just normal exits and empty untouched stdio, not
 //! a claim of host allocation histories or machine trace equivalence.
 use super::super::{
-    LinkedImage, check_image, graph_compare, graph_frame, link_image, object_model,
-    required_primitives,
+    LinkedImage, TypedGraphFixtureObservation, check_image, graph_compare, graph_frame, link_image,
+    object_model, required_primitives,
 };
 use super::{
     A, ByteSequenceCompletion, FUEL, ModuleCompletion, NOMINALS, P, R, SCALARS,
-    TypedGraphFixtureFrame, TypedGraphFixtureObservation, Value, ZERO_ONLY, descriptor_roles_match,
-    evaluate_byte_sequence_graph, expected_nominals, expected_scalars, ir, lower,
-    lower_byte_sequence_graph, model_closed_typed_graph_elf, prepare_native_sequence_layout,
-    prepare_typed_machine_layout, response, run_module, verify_sequence_module,
+    TypedGraphFixtureFrame, ZERO_ONLY, descriptor_roles_match, evaluate_byte_sequence_graph,
+    expected_nominals, expected_scalars, ir, lower, lower_byte_sequence_graph,
+    model_closed_typed_graph_elf, prepare_native_sequence_layout, prepare_typed_machine_layout,
+    response, run_module, verify_sequence_module,
 };
 use rable_logic::{PreparedTypedMachineLayout, SequenceByteError};
 use rable_semantics::owned_sequence_reference::Incomplete;
