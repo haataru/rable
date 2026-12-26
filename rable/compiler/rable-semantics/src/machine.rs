@@ -2178,8 +2178,8 @@ fn validate_reference_expr(f: &Function, e: &Expr, mode: Mode, context: RefConte
     }
 }
 /// Keep the same nominal declaration shape for every name throughout
-/// direct MIR. Recursively register each nested record declaration rather
-/// than considering only its enclosing aggregate. All previously stored
+/// direct MIR. Recursively register each nested record and direct sum
+/// declaration rather than considering only its enclosing aggregate. All previously stored
 /// trees have passed the shared finite-depth/word layout check, so exact
 /// structural equality is bounded as well.
 struct NominalRegistry<'a> {
@@ -2195,11 +2195,49 @@ impl<'a> NominalRegistry<'a> {
             remaining: 4_000_000,
         }
     }
-    fn register(&mut self, ty: &'a Ty) -> Result<()> {
+    fn charge(&mut self) -> Result<()> {
         self.remaining = self
             .remaining
             .checked_sub(1)
             .ok_or_else(|| Stop::Trap("nominal annotation budget exceeded".into()))?;
+        Ok(())
+    }
+
+    fn register(&mut self, ty: &'a Ty) -> Result<()> {
+        let expanded = matches!(ty, Ty::Sum { variants, .. } if variants.iter().any(|(_, fields)|
+            fields.iter().any(|child| matches!(child, Ty::Sum { .. }))));
+        if expanded {
+            // Validate the shared per-tree depth, metadata and word bounds
+            // before walking the full type. Count every declared type node
+            // against the existing whole-program annotation budget, including
+            // inactive variants and zero-length arrays. This extra expanded
+            // charge is confined to the new direct nested-sum profile.
+            if sum_layout(ty).is_none() {
+                return trap("invalid sum layout");
+            }
+            let mut work = vec![ty];
+            while let Some(node) = work.pop() {
+                self.charge()?;
+                match node {
+                    Ty::Sum { variants, .. } => {
+                        work.extend(variants.iter().flat_map(|(_, fields)| fields));
+                    }
+                    Ty::Record { fields, .. } => work.extend(fields.iter().map(|(_, ty)| ty)),
+                    Ty::Array(element, _) => work.push(element.as_ref()),
+                    _ => (),
+                }
+            }
+        }
+        self.register_inner(ty, !expanded)
+    }
+
+    /// In an expanded nested sum, child nodes have already been charged for
+    /// this annotation; register their identities without charging twice.
+    /// Existing nonnested annotations retain their former accounting.
+    fn register_inner(&mut self, ty: &'a Ty, charge: bool) -> Result<()> {
+        if charge {
+            self.charge()?;
+        }
         let name = match ty {
             Ty::Record { .. } => {
                 record_fields(ty)
@@ -2210,7 +2248,7 @@ impl<'a> NominalRegistry<'a> {
                 if ty.owned_record_array_layout().is_none() {
                     return trap("invalid owned record array layout");
                 }
-                return self.register(element);
+                return self.register_inner(element, charge);
             }
             Ty::Enum { .. } => {
                 enum_variants(ty)
@@ -2257,7 +2295,7 @@ impl<'a> NominalRegistry<'a> {
             }
             for (_, child) in fields {
                 if contains_record(child) {
-                    self.register(child)?;
+                    self.register_inner(child, charge)?;
                 }
             }
         } else if let Ty::Sum { variants, .. } = ty {
@@ -2265,8 +2303,8 @@ impl<'a> NominalRegistry<'a> {
             // not conditional on the variant reached during execution.
             for (_, fields) in variants {
                 for child in fields {
-                    if contains_record(child) {
-                        self.register(child)?;
+                    if matches!(child, Ty::Sum { .. }) || contains_record(child) {
+                        self.register_inner(child, charge)?;
                     }
                 }
             }
@@ -2913,5 +2951,55 @@ fn invoke(
             }
             Terminator::Unreachable => return trap("unreachable executed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod nested_sum_registry_tests {
+    use super::*;
+
+    #[test]
+    fn expanded_nested_annotation_counts_inactive_zero_width_metadata_once() {
+        let element = Ty::Record {
+            name: "Element".into(),
+            fields: vec![("byte".into(), Ty::U8)],
+        };
+        let inner = Ty::Sum {
+            name: "Inner".into(),
+            variants: vec![
+                ("Empty".into(), vec![]),
+                ("Zero".into(), vec![Ty::Array(Box::new(element), 0)]),
+            ],
+        };
+        let outer = Ty::Sum {
+            name: "Outer".into(),
+            variants: vec![("Absent".into(), vec![]), ("Present".into(), vec![inner])],
+        };
+        // Outer, Inner, array, nominal record, scalar. Even the zero-length
+        // inactive array charges its full type tree. Internal registration of
+        // child identities does not charge it a second time.
+        let mut registry = NominalRegistry::new();
+        registry.remaining = 5;
+        registry.register(&outer).unwrap();
+        assert_eq!(registry.remaining, 0);
+        assert_eq!(registry.types.len(), 3);
+        assert!(registry.types.contains_key("Inner"));
+        assert!(registry.types.contains_key("Element"));
+        assert!(registry.register(&outer).is_err());
+        let mut insufficient = NominalRegistry::new();
+        insufficient.remaining = 4;
+        assert!(insufficient.register(&outer).is_err());
+        assert!(insufficient.types.is_empty());
+
+        // The preexisting nonnested sum still charges one annotation, not
+        // its scalar field metadata separately.
+        let scalar = Ty::Sum {
+            name: "Scalar".into(),
+            variants: vec![("Data".into(), vec![Ty::U8])],
+        };
+        let mut ordinary = NominalRegistry::new();
+        ordinary.remaining = 1;
+        ordinary.register(&scalar).unwrap();
+        assert_eq!(ordinary.remaining, 0);
     }
 }

@@ -297,7 +297,10 @@ fn inactive_nominal_children_and_zero_width_payloads_validate_full_layout() {
     );
     for invalid in [
         sum("Wide", vec![("A", vec![array(slot(), 16)])]), // 1+32
-        sum("Nested", vec![("A", vec![layout.clone()])]),
+        sum(
+            "IndirectNested",
+            vec![("A", vec![array(layout.clone(), 1)])],
+        ),
         sum("NestedArray", vec![("A", vec![array(array(Ty::U8, 1), 1)])]),
         sum(
             "Reference",
@@ -667,4 +670,427 @@ enum Reply{Empty,Ready(Table),Bytes([u16;2]),Zero([Slot;0])}
             "unexpected admitted source {bad}"
         );
     }
+}
+
+// Direct sum children are represented by exact active values, not the
+// native union's inactive slots or flattened representation.
+fn nested_inner() -> Ty {
+    sum(
+        "Inner",
+        vec![("None", vec![]), ("Value", vec![Ty::I16, Ty::Bool])],
+    )
+}
+fn nested_outer(inner: Ty) -> Ty {
+    sum(
+        "Envelope",
+        vec![
+            ("Empty", vec![]),
+            ("Wrapped", vec![inner]),
+            ("Error", vec![Ty::U8]),
+        ],
+    )
+}
+fn tagged(name: &str, variant: &str, fields: Vec<Value>) -> Value {
+    Value::Sum {
+        name: name.into(),
+        variant: variant.into(),
+        fields,
+    }
+}
+fn nested_payload(base: ExprKind) -> Expr {
+    let inner = nested_inner();
+    let outer = nested_outer(inner.clone());
+    payload(
+        &inner,
+        payload(&outer, base, 1, 0, inner.clone()).kind,
+        1,
+        0,
+        Ty::I16,
+    )
+}
+
+#[test]
+fn direct_nested_active_tree_roundtrips_and_constructs_exact_nominal_children() {
+    let inner = nested_inner();
+    let outer = nested_outer(inner.clone());
+    let mut echo = function(local(&outer, 0));
+    echo.locals.push(decl("v", outer.clone(), false));
+    echo.params.push(0);
+    echo.ensures.push(bin(
+        BinOp::Eq,
+        tag(&outer, ExprKind::Result),
+        tag(&outer, ExprKind::Old(0)),
+    ));
+    let mut callee = echo.clone();
+    callee.name = "identity".into();
+    let mut caller = function(local(&outer, 1));
+    caller.locals = vec![
+        decl("input", outer.clone(), false),
+        decl("returned", outer.clone(), false),
+    ];
+    caller.params.push(0);
+    caller.blocks[0].statements.push(Statement::Call {
+        function: "identity".into(),
+        dest: 1,
+        args: vec![local(&outer, 0)],
+    });
+    let via_call = Program {
+        functions: vec![callee, caller],
+    };
+    let program = p(echo);
+    for number in [i16::MIN, -301, 0, i16::MAX] {
+        for flag in [false, true] {
+            let active = tagged(
+                "Envelope",
+                "Wrapped",
+                vec![tagged(
+                    "Inner",
+                    "Value",
+                    vec![Value::I16(number), Value::Bool(flag)],
+                )],
+            );
+            assert_eq!(
+                execute(&program, "run", std::slice::from_ref(&active), 1000),
+                Outcome::Returned(active.clone())
+            );
+            assert_eq!(
+                execute(&via_call, "run", std::slice::from_ref(&active), 1000),
+                Outcome::Returned(active.clone())
+            );
+            let child = e(
+                inner.clone(),
+                ExprKind::SumVariant {
+                    variant: 1,
+                    fields: vec![
+                        num(Ty::I16, i128::from(number)),
+                        e(Ty::Bool, ExprKind::Bool(flag)),
+                    ],
+                },
+            );
+            let constructor = e(
+                outer.clone(),
+                ExprKind::SumVariant {
+                    variant: 1,
+                    fields: vec![child],
+                },
+            );
+            assert_eq!(
+                execute(&p(function(constructor)), "run", &[], 1000),
+                Outcome::Returned(active)
+            );
+        }
+    }
+    for active in [
+        tagged("Envelope", "Empty", vec![]),
+        tagged("Envelope", "Wrapped", vec![tagged("Inner", "None", vec![])]),
+        tagged("Envelope", "Error", vec![Value::U8(255)]),
+    ] {
+        assert_eq!(
+            execute(&program, "run", std::slice::from_ref(&active), 1000),
+            Outcome::Returned(active)
+        );
+    }
+    for (malformed, why) in [
+        (
+            tagged(
+                "Envelope",
+                "Wrapped",
+                vec![tagged(
+                    "Other",
+                    "Value",
+                    vec![Value::I16(1), Value::Bool(true)],
+                )],
+            ),
+            "sum argument type mismatch",
+        ),
+        (
+            tagged(
+                "Envelope",
+                "Wrapped",
+                vec![tagged("Inner", "Missing", vec![])],
+            ),
+            "unknown sum variant",
+        ),
+        (
+            tagged(
+                "Envelope",
+                "Wrapped",
+                vec![tagged("Inner", "None", vec![Value::I16(1)])],
+            ),
+            "sum argument payload shape mismatch",
+        ),
+        (
+            tagged(
+                "Envelope",
+                "Wrapped",
+                vec![tagged(
+                    "Inner",
+                    "Value",
+                    vec![Value::U16(1), Value::Bool(true)],
+                )],
+            ),
+            "argument type mismatch",
+        ),
+        (
+            tagged("Envelope", "Empty", vec![tagged("Inner", "None", vec![])]),
+            "sum argument payload shape mismatch",
+        ),
+    ] {
+        trap(&program, &[malformed], why);
+    }
+}
+
+#[test]
+fn every_projection_demands_its_own_active_tag_and_child_copy_preserves_entry() {
+    let inner = nested_inner();
+    let outer = nested_outer(inner.clone());
+    let empty = tagged("Envelope", "Empty", vec![]);
+    let absent = tagged("Envelope", "Wrapped", vec![tagged("Inner", "None", vec![])]);
+    let ready = tagged(
+        "Envelope",
+        "Wrapped",
+        vec![tagged(
+            "Inner",
+            "Value",
+            vec![Value::I16(-301), Value::Bool(false)],
+        )],
+    );
+    let mut run = function(nested_payload(ExprKind::Local(0)));
+    run.locals.push(decl("v", outer.clone(), false));
+    run.params.push(0);
+    let program = p(run.clone());
+    for bad in [&empty, &absent] {
+        trap(
+            &program,
+            std::slice::from_ref(bad),
+            "sum payload variant mismatch",
+        );
+    }
+    assert_eq!(
+        execute(&program, "run", std::slice::from_ref(&ready), 1000),
+        Outcome::Returned(Value::I16(-301))
+    );
+    let child = payload(&outer, ExprKind::Local(0), 1, 0, inner.clone());
+    run.locals.push(decl("copy", inner.clone(), true));
+    run.blocks[0].statements = vec![
+        Statement::Assign {
+            place: Place::Local(1),
+            value: child.clone(),
+        },
+        Statement::Assign {
+            place: Place::Local(1),
+            value: e(
+                inner.clone(),
+                ExprKind::SumVariant {
+                    variant: 0,
+                    fields: vec![],
+                },
+            ),
+        },
+    ];
+    run.ensures.push(bin(
+        BinOp::Eq,
+        e(Ty::I16, ExprKind::Result),
+        nested_payload(ExprKind::Old(0)),
+    ));
+    assert_eq!(
+        execute(&p(run), "run", std::slice::from_ref(&ready), 1000),
+        Outcome::Returned(Value::I16(-301))
+    );
+
+    let mut guarded = function(num(Ty::I16, 0));
+    guarded.locals.push(decl("v", outer.clone(), false));
+    guarded.params.push(0);
+    let predicate = bin(
+        BinOp::Eq,
+        nested_payload(ExprKind::Local(0)),
+        num(Ty::I16, 0),
+    );
+    guarded.ensures = vec![predicate.clone()];
+    trap(
+        &p(guarded.clone()),
+        std::slice::from_ref(&absent),
+        "sum payload variant mismatch",
+    );
+    guarded.ensures = vec![bin(
+        BinOp::Or,
+        bin(BinOp::Ne, tag(&outer, ExprKind::Local(0)), num(Ty::U64, 1)),
+        bin(
+            BinOp::Or,
+            bin(
+                BinOp::Ne,
+                e(Ty::U64, ExprKind::SumTag(Box::new(child))),
+                num(Ty::U64, 1),
+            ),
+            predicate,
+        ),
+    )];
+    for passed in [&empty, &absent] {
+        assert_eq!(
+            execute(
+                &p(guarded.clone()),
+                "run",
+                std::slice::from_ref(passed),
+                1000
+            ),
+            Outcome::Returned(Value::I16(0))
+        );
+    }
+    trap(&p(guarded), &[ready], "postcondition false");
+}
+
+#[test]
+fn direct_nested_nominal_conflicts_and_malformed_dead_annotations_are_rejected() {
+    let inner = nested_inner();
+    let outer = nested_outer(inner.clone());
+    let other = sum(
+        "Other",
+        vec![("None", vec![]), ("Value", vec![Ty::I16, Ty::Bool])],
+    );
+    let conflict = sum(
+        "Inner",
+        vec![("None", vec![]), ("Value", vec![Ty::U16, Ty::Bool])],
+    );
+    let mut root = function(num(Ty::I64, 42));
+    root.locals.push(decl("inactive", outer.clone(), false));
+    let mut unused = function(num(Ty::I64, 0));
+    unused.name = "unused".into();
+    unused.locals.push(decl(
+        "also_inactive",
+        sum(
+            "Unrelated",
+            vec![("Empty", vec![]), ("Another", vec![conflict])],
+        ),
+        false,
+    ));
+    trap(
+        &Program {
+            functions: vec![root.clone(), unused],
+        },
+        &[],
+        "inconsistent nominal sum layout",
+    );
+
+    let other_value = e(
+        other,
+        ExprKind::SumVariant {
+            variant: 0,
+            fields: vec![],
+        },
+    );
+    let wrong = e(
+        outer.clone(),
+        ExprKind::SumVariant {
+            variant: 1,
+            fields: vec![other_value],
+        },
+    );
+    let absent = ExprKind::SumVariant {
+        variant: 0,
+        fields: vec![],
+    };
+    for (bad, why) in [
+        (wrong, "sum constructor payload type mismatch"),
+        (
+            e(
+                outer.clone(),
+                ExprKind::SumVariant {
+                    variant: 99,
+                    fields: vec![],
+                },
+            ),
+            "sum variant out of range",
+        ),
+        (
+            payload(&outer, absent.clone(), 1, 1, inner.clone()),
+            "sum payload field index out of range",
+        ),
+        (
+            payload(&outer, absent.clone(), 1, 0, Ty::U64),
+            "sum payload field type mismatch",
+        ),
+        (
+            bin(
+                BinOp::Eq,
+                e(outer.clone(), absent.clone()),
+                e(outer.clone(), absent.clone()),
+            ),
+            "equality type mismatch",
+        ),
+        (
+            bin(
+                BinOp::Ne,
+                e(outer.clone(), absent.clone()),
+                e(outer.clone(), absent),
+            ),
+            "equality type mismatch",
+        ),
+    ] {
+        let mut f = root.clone();
+        f.blocks.push(block(vec![], bad));
+        trap(&p(f), &[], why);
+    }
+}
+
+#[test]
+fn direct_nested_depth_and_full_word_bounds_and_indirect_positions() {
+    fn chain(depth: usize) -> Ty {
+        let mut child = sum("Layer0", vec![("Data", vec![Ty::U8])]);
+        for i in 1..depth {
+            child = sum(&format!("Layer{i}"), vec![("Data", vec![child])]);
+        }
+        child
+    }
+    let full = sum(
+        "OuterWide",
+        vec![(
+            "Data",
+            vec![sum("WideInner", vec![("Data", vec![array(Ty::U8, 30)])])],
+        )],
+    );
+    for ty in [chain(8), full] {
+        let mut f = function(num(Ty::I64, 42));
+        f.locals.push(decl("unused", ty, false));
+        assert_eq!(
+            execute(&p(f), "run", &[], 1000),
+            Outcome::Returned(Value::I64(42))
+        );
+    }
+    let inner = nested_inner();
+    let overwide = sum(
+        "OuterWide",
+        vec![(
+            "Data",
+            vec![sum("WideInner", vec![("Data", vec![array(Ty::U8, 31)])])],
+        )],
+    );
+    for ty in [
+        chain(9),
+        overwide,
+        sum("Indirect", vec![("Data", vec![array(inner.clone(), 1)])]),
+        sum(
+            "UnitEnumPayload",
+            vec![(
+                "Data",
+                vec![Ty::Enum {
+                    name: "UnitOnly".into(),
+                    variants: vec!["Tag".into()],
+                }],
+            )],
+        ),
+    ] {
+        let mut f = function(num(Ty::I64, 42));
+        f.locals.push(decl("unused", ty, false));
+        trap(&p(f), &[], "invalid sum layout");
+    }
+    let mut f = function(num(Ty::I64, 42));
+    f.locals.push(decl(
+        "unused",
+        record("ContainsSum", vec![("sum", inner.clone())]),
+        false,
+    ));
+    trap(&p(f), &[], "invalid record layout");
+    let mut f = function(num(Ty::I64, 42));
+    f.locals.push(decl("unused", array(inner, 1), false));
+    trap(&p(f), &[], "nested enums unsupported");
 }
