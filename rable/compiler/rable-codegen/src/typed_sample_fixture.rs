@@ -10,11 +10,9 @@ use rable_semantics::{
     model_closed_typed_sample_fixture_elf,
 };
 
-#[path = "typed_sequence_kernel.rs"]
-mod kernel;
 // Keep the existing private fixture names for sibling/descendant test modules;
 // no kernel type is exported at the crate boundary.
-use kernel::{
+use super::typed_sequence_kernel::{
     CAP, Captured, LinkedImage, PRIMITIVES, check_image, graph_frame, link_image, object_model,
     required_primitives,
 };
@@ -23,8 +21,7 @@ use kernel::{
 mod cases;
 #[path = "typed_graph_fixture_cases.rs"]
 mod graph_cases;
-#[path = "typed_graph_compare.rs"]
-mod graph_compare;
+use super::typed_graph_compare as graph_compare;
 
 const SAMPLE: &str = include_str!("../../rable-logic/tests/fixtures/native_sequence_sample.rb");
 const FUEL: u64 = 5_000_000;

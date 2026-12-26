@@ -1,7 +1,7 @@
 //! Compiler-owned typed sequence kernel shared by the private fixtures.
-//! This module is still reachable only under the test-only parent. It has no
-//! execution gate, user artifact destination or public compilation API.
-use super::super::*;
+//! It has no execution gate or public compilation API; all emitted images
+//! remain private until a separate exact observation gate authorizes output.
+use super::*;
 use cranelift_codegen::{
     CompiledCode, FinalizedRelocTarget,
     binemit::Reloc,
@@ -1069,13 +1069,25 @@ pub(super) struct LinkedImage {
     pub(super) directory: tempfile::TempDir,
     pub(super) path: std::path::PathBuf,
 }
+#[cfg(test)]
 pub(super) fn link_image(
     object: &[u8],
     captured: Captured,
     name: &'static str,
 ) -> Result<LinkedImage, String> {
-    let runtime = buffer_link::compile_buffer_runtime(false, false)?;
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    link_image_in(object, captured, name, directory)
+}
+
+/// The directory is created privately by the caller on the desired output
+/// filesystem. No public path is passed to the linker.
+pub(super) fn link_image_in(
+    object: &[u8],
+    captured: Captured,
+    name: &'static str,
+    directory: tempfile::TempDir,
+) -> Result<LinkedImage, String> {
+    let runtime = buffer_link::compile_buffer_runtime(false, false)?;
     let output = directory.path().join(name);
     link_parts(object, Some(&runtime), None, &output)?;
     let bytes = read_image(&output)?;
