@@ -378,3 +378,369 @@ fn mutated_typed_plan_is_rejected_before_any_schedule_is_used() {
         Err(Rejected::TypedPlan(FileValidatorError::Graph))
     );
 }
+
+// These are fixed application observations, not generated from the
+// FileFrame interpreter or the platform UTF-8 implementation.
+#[test]
+fn literal_complete_read_transcripts_and_close_precedence() {
+    use rable_semantics::file_validator_reference::{Point, ReadObservation};
+
+    fn row(region: Region, requested: u64, status: u8, bytes: &[u8]) -> ReadObservation {
+        ReadObservation {
+            region,
+            requested,
+            actual: bytes.len() as u64,
+            status,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    struct Case {
+        name: &'static str,
+        primary: Primary,
+        code: u8,
+        replies: Vec<ReadResponse<'static>>,
+        rows: Vec<ReadObservation>,
+        main: &'static [u8],
+        probe: &'static [u8],
+        classifies: bool,
+    }
+
+    use Region::{Main, Probe};
+    let cases = [
+        Case {
+            name: "four-byte scalar fragmented into three chunks, exact cap",
+            primary: Primary::ValidUtf8,
+            code: 0,
+            replies: vec![
+                ReadResponse::Data(b"\xf0"),
+                ReadResponse::Data(b"\x9f\x98"),
+                ReadResponse::Data(b"\x80"),
+                ReadResponse::Eof,
+            ],
+            rows: vec![
+                row(Main, 4, 0, b"\xf0"),
+                row(Main, 3, 0, b"\x9f\x98"),
+                row(Main, 1, 0, b"\x80"),
+                row(Probe, 1, 1, b""),
+            ],
+            main: b"\xf0\x9f\x98\x80",
+            probe: b"",
+            classifies: true,
+        },
+        Case {
+            name: "NUL valid in contents, early EOF",
+            primary: Primary::ValidUtf8,
+            code: 0,
+            replies: vec![
+                ReadResponse::Data(b"a\0"),
+                ReadResponse::Data(b"b"),
+                ReadResponse::Eof,
+            ],
+            rows: vec![
+                row(Main, 4, 0, b"a\0"),
+                row(Main, 2, 0, b"b"),
+                row(Main, 1, 1, b""),
+            ],
+            main: b"a\0b",
+            probe: b"",
+            classifies: true,
+        },
+        Case {
+            name: "surrogate scalar across chunks, early EOF",
+            primary: Primary::InvalidUtf8,
+            code: 1,
+            replies: vec![
+                ReadResponse::Data(b"\xed"),
+                ReadResponse::Data(b"\xa0\x80"),
+                ReadResponse::Eof,
+            ],
+            rows: vec![
+                row(Main, 4, 0, b"\xed"),
+                row(Main, 3, 0, b"\xa0\x80"),
+                row(Main, 1, 1, b""),
+            ],
+            main: b"\xed\xa0\x80",
+            probe: b"",
+            classifies: true,
+        },
+        Case {
+            name: "truncated scalar at exact cap",
+            primary: Primary::InvalidUtf8,
+            code: 1,
+            replies: vec![ReadResponse::Data(b"ab\xe2\x82"), ReadResponse::Eof],
+            rows: vec![row(Main, 4, 0, b"ab\xe2\x82"), row(Probe, 1, 1, b"")],
+            main: b"ab\xe2\x82",
+            probe: b"",
+            classifies: true,
+        },
+        Case {
+            name: "read error after malformed prefix, no UTF-8 classification",
+            primary: Primary::ReadError,
+            code: 2,
+            replies: vec![ReadResponse::Data(b"\xff"), ReadResponse::Error],
+            rows: vec![row(Main, 4, 0, b"\xff"), row(Main, 3, 2, b"")],
+            main: b"\xff",
+            probe: b"",
+            classifies: false,
+        },
+        Case {
+            name: "positive probe completes a scalar beyond cap, still oversize",
+            primary: Primary::TooLong,
+            code: 4,
+            replies: vec![
+                ReadResponse::Data(b"ab\xe2\x82"),
+                ReadResponse::Data(b"\xac"),
+            ],
+            rows: vec![row(Main, 4, 0, b"ab\xe2\x82"), row(Probe, 1, 0, b"\xac")],
+            main: b"ab\xe2\x82",
+            probe: b"\xac",
+            classifies: false,
+        },
+        Case {
+            name: "probe error after exactly full valid prefix",
+            primary: Primary::ReadError,
+            code: 2,
+            replies: vec![ReadResponse::Data(b"abcd"), ReadResponse::Error],
+            rows: vec![row(Main, 4, 0, b"abcd"), row(Probe, 1, 2, b"")],
+            main: b"abcd",
+            probe: b"",
+            classifies: false,
+        },
+    ];
+
+    let p = plan(b"x", 4);
+    for mut case in cases {
+        // If a terminal is accidentally interpreted as progress, the
+        // unsupported next response must not be hidden by a normal return.
+        case.replies.push(ReadResponse::Unknown);
+        for close in [CloseResponse::Closed, CloseResponse::Error] {
+            let r = run(
+                &p,
+                Schedule {
+                    close,
+                    ..schedule(&case.replies)
+                },
+            );
+            assert_eq!(r.primary, Some(case.primary), "{}", case.name);
+            let (code, close_status) = if close == CloseResponse::Error {
+                (7, CloseStatus::Error)
+            } else {
+                (case.code, CloseStatus::Closed)
+            };
+            assert_eq!(r.completion, Completion::Returned(code), "{}", case.name);
+            assert_eq!(r.close, Some(close_status), "{}", case.name);
+            assert_eq!(r.reads, case.rows, "{}", case.name);
+            let main = r.main_prefix.as_ref().unwrap();
+            let probe = r.probe_prefix.as_ref().unwrap();
+            assert_eq!((main.capacity, main.bytes.as_slice()), (4, case.main));
+            assert_eq!((probe.capacity, probe.bytes.as_slice()), (1, case.probe));
+            let path = r.path_prefix.as_ref().unwrap();
+            assert_eq!((path.capacity, path.bytes.as_slice()), (1, b"x".as_slice()));
+            assert_ne!(main.allocation, probe.allocation);
+            assert_ne!(path.allocation, main.allocation);
+            assert_ne!(path.allocation, probe.allocation);
+            assert_eq!(
+                r.checkpoints
+                    .iter()
+                    .filter(|x| x.point == Point::Classification)
+                    .count(),
+                usize::from(case.classifies),
+                "{}",
+                case.name,
+            );
+            let last = r.checkpoints.last().unwrap();
+            assert_eq!(last.point, Point::Cleanup);
+            assert_eq!(last.total, case.main.len() as u64);
+            assert_eq!(
+                last.main_requests,
+                case.rows.iter().filter(|x| x.region == Main).count() as u64
+            );
+            assert_eq!(
+                last.probe_requests,
+                case.rows.iter().filter(|x| x.region == Probe).count() as u64
+            );
+            all_closed(&r);
+        }
+    }
+}
+
+#[test]
+fn unfinished_probe_and_cleanup_never_claim_a_normal_return() {
+    use rable_semantics::{byte_vec, file_reference};
+
+    let p = plan(b"x", 2);
+    // Exact cap has been filled. An invalid, absent, or unknown probe
+    // must not be conflated with an ordinary EOF or read error.
+    let prefix = ReadResponse::Data(b"ab");
+    for (tail, expected) in [
+        (
+            None,
+            Completion::Incomplete(Incomplete::MissingReadResponse),
+        ),
+        (
+            Some(ReadResponse::Unknown),
+            Completion::Incomplete(Incomplete::File(file_reference::Inconclusive::ReadResponse)),
+        ),
+        (
+            Some(ReadResponse::Data(b"")),
+            Completion::Fault(Fault::MalformedData {
+                requested: 1,
+                actual: 0,
+            }),
+        ),
+        (
+            Some(ReadResponse::Data(b"cd")),
+            Completion::Fault(Fault::MalformedData {
+                requested: 1,
+                actual: 2,
+            }),
+        ),
+    ] {
+        let mut reads = vec![prefix];
+        reads.extend(tail);
+        let r = run(&p, schedule(&reads));
+        assert_eq!(r.completion, expected);
+        assert_eq!(r.returned(), None);
+        assert_eq!(r.primary, None);
+        assert_eq!(r.close, None);
+        assert_eq!(r.reads.len(), 1);
+        assert_eq!(r.main_prefix.as_ref().unwrap().bytes, b"ab");
+        assert!(r.probe_prefix.as_ref().unwrap().bytes.is_empty());
+        assert_eq!(
+            r.live_resources,
+            LiveResources {
+                path: false,
+                main: true,
+                probe: true,
+                files: 1
+            }
+        );
+    }
+
+    // Ordinary close error retires the logical file; an unknown close
+    // response does not. No success is manufactured from a known primary.
+    let r = run(
+        &p,
+        Schedule {
+            close: CloseResponse::Unknown,
+            ..schedule(&[prefix, ReadResponse::Eof])
+        },
+    );
+    assert_eq!(
+        r.completion,
+        Completion::Incomplete(Incomplete::File(
+            file_reference::Inconclusive::CloseResponse
+        ))
+    );
+    assert_eq!(r.primary, Some(Primary::ValidUtf8));
+    assert_eq!(r.close, None);
+    assert_eq!(
+        r.live_resources,
+        LiveResources {
+            path: false,
+            main: true,
+            probe: true,
+            files: 1
+        }
+    );
+    assert_eq!(r.returned(), None);
+
+    // In this reference schedule the same release response is supplied
+    // to each drop. The first positive owner is the path, already opened
+    // but not dropped when release is failed/unknown.
+    for (release, expected) in [
+        (
+            ReleaseOutcome::Failed,
+            Completion::Fault(Fault::Buffer(byte_vec::Fault::MappingReleaseFailed)),
+        ),
+        (
+            ReleaseOutcome::Unknown,
+            Completion::Incomplete(Incomplete::Buffer(byte_vec::Inconclusive::Release)),
+        ),
+    ] {
+        let r = run(
+            &p,
+            Schedule {
+                release,
+                ..schedule(&[ReadResponse::Unknown])
+            },
+        );
+        assert_eq!(r.completion, expected);
+        assert_eq!(r.open.as_ref().unwrap().outcome, OpenOutcome::Opened);
+        assert_eq!(r.path_prefix.as_ref().unwrap().bytes, b"x");
+        assert!(r.main_prefix.is_none() && r.probe_prefix.is_none());
+        assert_eq!(r.primary, None);
+        assert_eq!(r.close, None);
+        assert!(r.reads.is_empty());
+        assert_eq!(r.returned(), None);
+        assert_eq!(
+            r.live_resources,
+            LiveResources {
+                path: true,
+                main: false,
+                probe: false,
+                files: 1
+            }
+        );
+    }
+}
+
+#[test]
+fn literal_early_denials_do_not_consume_later_responses() {
+    // All unread later responses are intentionally unknown or erroneous.
+    // Open denial must not be changed into close error, and invalid path
+    // must not be changed into open denial.
+    for (path, path_reserve, open, validity, primary, code) in [
+        (
+            b"x".as_slice(),
+            ReserveOutcome::Denied,
+            OpenResponse::Unknown,
+            None,
+            Primary::AllocationDenied,
+            5,
+        ),
+        (
+            b"x\0".as_slice(),
+            ReserveOutcome::Available,
+            OpenResponse::Denied,
+            Some(false),
+            Primary::InvalidPath,
+            6,
+        ),
+        (
+            b"x".as_slice(),
+            ReserveOutcome::Available,
+            OpenResponse::Denied,
+            Some(true),
+            Primary::OpenDenied,
+            3,
+        ),
+    ] {
+        let p = plan(path, 4);
+        let r = run(
+            &p,
+            Schedule {
+                path_reserve,
+                open,
+                main_reserve: ReserveOutcome::Unknown,
+                probe_reserve: ReserveOutcome::Unknown,
+                close: CloseResponse::Error,
+                ..schedule(&[ReadResponse::Unknown])
+            },
+        );
+        assert_eq!(r.completion, Completion::Returned(code));
+        assert_eq!(r.path_valid, validity);
+        assert_eq!(r.primary, Some(primary));
+        assert_eq!(
+            r.open.as_ref().map(|o| (o.path.as_slice(), o.outcome)),
+            (primary == Primary::OpenDenied).then_some((path, OpenOutcome::Denied))
+        );
+        assert_eq!(r.main_reserved, None);
+        assert_eq!(r.probe_reserved, None);
+        assert!(r.main_prefix.is_none() && r.probe_prefix.is_none());
+        assert_eq!(r.close, None);
+        assert!(r.reads.is_empty() && r.checkpoints.is_empty());
+        all_closed(&r);
+    }
+}
