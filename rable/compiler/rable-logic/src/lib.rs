@@ -41,8 +41,6 @@ mod pure_line_io;
 mod pure_line_output;
 mod pure_stream_reference;
 mod pure_stream_transition;
-pub use pure_stream_reference::{CopyStreamState,StreamScalar,StreamTransitionReferenceError};
-pub use pure_stream_transition::{StreamTransitionError,VerifiedStreamTransition,verify_pure_stream_transition};
 pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};
 pub use line_output_fields::{
     LineOutputFieldError, LineOutputFieldProof, LineOutputFieldReferenceError,
@@ -57,6 +55,10 @@ pub use pure_line_io::{
 pub use pure_line_output::{
     LineOutputError, LineOutputObservation, LineOutputProof, LineOutputReferenceError,
     LineOutputValue, LineOutputWriteObservation, verify_pure_line_output,
+};
+pub use pure_stream_reference::{CopyStreamState, StreamScalar, StreamTransitionReferenceError};
+pub use pure_stream_transition::{
+    StreamTransitionError, VerifiedStreamTransition, verify_pure_stream_transition,
 };
 mod calls;
 mod engine;

@@ -50,11 +50,19 @@ impl VerifiedStreamTransition {
 pub fn verify_pure_stream_transition(
     plan: &PureStreamTransition,
 ) -> Result<VerifiedStreamTransition, StreamTransitionError> {
-    let entries = plan.checked_entries().map_err(StreamTransitionError::Shape)?;
+    let entries = plan
+        .checked_entries()
+        .map_err(StreamTransitionError::Shape)?;
     let report = verify(plan.projection());
-    if !report.findings.iter().all(|finding| finding.verdict == Verdict::Proved)
+    if !report
+        .findings
+        .iter()
+        .all(|finding| finding.verdict == Verdict::Proved)
         || ![&entries.init.name, &entries.step.name].iter().all(|name| {
-            report.findings.iter().any(|finding| &finding.function == *name)
+            report
+                .findings
+                .iter()
+                .any(|finding| &finding.function == *name)
         })
     {
         return Err(StreamTransitionError::Ordinary(report.findings));
@@ -67,7 +75,9 @@ pub fn verify_pure_stream_transition(
         ordinary,
         findings: report.findings,
     };
-    proof.checked_entries().map_err(StreamTransitionError::Shape)?;
+    proof
+        .checked_entries()
+        .map_err(StreamTransitionError::Shape)?;
     Ok(proof)
 }
 
@@ -87,8 +97,14 @@ mod tests {
         return new Step {next:new State {count},report:new Report {lo,hi,used},status:0,stop:false};
     "#;
 
-    fn plan(initializer: &str, body: &str, extra_requires: &str, extra: &str) -> PureStreamTransition {
-        let source = format!(r#"
+    fn plan(
+        initializer: &str,
+        body: &str,
+        extra_requires: &str,
+        extra: &str,
+    ) -> PureStreamTransition {
+        let source = format!(
+            r#"
             {TYPES}
             #[verified] #[total]
             fn stream_init()->State ensures{{true}} {{ {initializer} }}
@@ -100,21 +116,33 @@ mod tests {
                 ensures{{true}}
             {{ {body} }}
             {extra}
-        "#);
+        "#
+        );
         rable_mir::pure_stream_transition::lower_project(vec![RawModuleUnit {
-            path: vec![], offset: 0,
+            path: vec![],
+            offset: 0,
             file: rable_syntax::parse_project_module(&source).unwrap(),
-        }]).unwrap()
+        }])
+        .unwrap()
     }
 
     fn good(initial: u8) -> PureStreamTransition {
-        plan(&format!("return new State {{count:{initial}}};"),GOOD_BODY,"","")
+        plan(
+            &format!("return new State {{count:{initial}}};"),
+            GOOD_BODY,
+            "",
+            "",
+        )
     }
 
     fn rejects(plan: &PureStreamTransition) -> Vec<Finding> {
         match verify_pure_stream_transition(plan) {
             Err(StreamTransitionError::Ordinary(findings)) => {
-                assert!(findings.iter().any(|finding| finding.verdict != Verdict::Proved));
+                assert!(
+                    findings
+                        .iter()
+                        .any(|finding| finding.verdict != Verdict::Proved)
+                );
                 findings
             }
             other => panic!("expected failed ordinary stream proof, got {other:?}"),
@@ -125,11 +153,16 @@ mod tests {
     fn exact_initial_and_inductive_step_graph_is_bound() {
         let source = good(0);
         let mut proof = verify_pure_stream_transition(&source).unwrap();
-        assert_eq!(proof.projection(),source.projection());
+        assert_eq!(proof.projection(), source.projection());
         let entries = proof.checked_entries().unwrap();
-        assert_eq!(entries.init.name,"stream_init");
-        assert_ne!(entries.step.name,"stream_step");
-        assert!(proof.findings().iter().all(|finding| finding.verdict == Verdict::Proved));
+        assert_eq!(entries.init.name, "stream_init");
+        assert_ne!(entries.step.name, "stream_step");
+        assert!(
+            proof
+                .findings()
+                .iter()
+                .all(|finding| finding.verdict == Verdict::Proved)
+        );
 
         // Even a separately sound proof for the same nominal state and
         // entry names cannot be substituted for this exact graph.
@@ -140,23 +173,40 @@ mod tests {
 
     #[test]
     fn invalid_initializer_and_next_state_invariant_are_rejected() {
-        assert!(rejects(&good(11)).iter().any(|f| f.verdict==Verdict::Refuted));
+        assert!(
+            rejects(&good(11))
+                .iter()
+                .any(|f| f.verdict == Verdict::Refuted)
+        );
         let bad_step = r#"
             let count=s.count+1;
             return new Step {next:new State {count},report:new Report {lo,hi,used},status:0,stop:false};
         "#;
-        assert!(rejects(&plan("return new State {count:0};",bad_step,"",""))
-            .iter().any(|f| f.verdict==Verdict::Refuted));
+        assert!(
+            rejects(&plan("return new State {count:0};", bad_step, "", ""))
+                .iter()
+                .any(|f| f.verdict == Verdict::Refuted)
+        );
     }
 
     #[test]
     fn mixed_precondition_is_not_assumed_and_extent_is_proved() {
-        let restricted = plan("return new State {count:0};",GOOD_BODY,
-            "requires{kind==0 || s.count==0}","");
+        let restricted = plan(
+            "return new State {count:0};",
+            GOOD_BODY,
+            "requires{kind==0 || s.count==0}",
+            "",
+        );
         rejects(&restricted);
-        let overlong = GOOD_BODY.replace("report:new Report {lo,hi,used}", "report:new Report {lo,hi,used:17}");
-        assert!(rejects(&plan("return new State {count:0};",&overlong,"",""))
-            .iter().any(|f| f.verdict==Verdict::Refuted));
+        let overlong = GOOD_BODY.replace(
+            "report:new Report {lo,hi,used}",
+            "report:new Report {lo,hi,used:17}",
+        );
+        assert!(
+            rejects(&plan("return new State {count:0};", &overlong, "", ""))
+                .iter()
+                .any(|f| f.verdict == Verdict::Refuted)
+        );
     }
 
     #[test]
@@ -165,7 +215,7 @@ mod tests {
             #[verified] #[total] fn copy(x:u8)->u8 ensures{true}{return x;}
             #[verified] #[total] fn unknown()->u8 ensures{result==0}{return copy(0);}
         "#;
-        let f = rejects(&plan("return new State {count:0};",GOOD_BODY,"",extra));
-        assert!(f.iter().any(|finding| finding.verdict==Verdict::Unknown));
+        let f = rejects(&plan("return new State {count:0};", GOOD_BODY, "", extra));
+        assert!(f.iter().any(|finding| finding.verdict == Verdict::Unknown));
     }
 }
