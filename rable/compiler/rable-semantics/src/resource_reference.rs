@@ -129,6 +129,57 @@ pub struct Report {
     pub fuel_used: u64,
 }
 
+/// The actual source-local access role at a completed storage query.
+/// This is an observation, not a permission token or physical handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageReadRole {
+    Owned,
+    Shared,
+    Exclusive,
+}
+
+/// Identity of the executed typed source operation, not a helper name or
+/// a caller-supplied machine location. The same source site may occur in
+/// different activations of an ordinary reusable function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageReadSite {
+    pub activation: u64,
+    pub function: usize,
+    pub block: usize,
+    pub instruction: usize,
+    pub owner: LocalId,
+    pub dest: LocalId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageRead {
+    Len { result: u64 },
+    At { index: u64, result: u8 },
+}
+
+/// Exact completed read of the current logical buffer. A detached snapshot
+/// retains its opaque identity and initialized prefix, never executable
+/// storage addresses or new ownership. `legacy_events_before` is the number
+/// of already recorded ordinary events: insert this observation before
+/// the legacy event at that index (or at the end). Consecutive reads at
+/// the same position retain their actual order in `DetailedReport::reads`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageReadEvent {
+    pub legacy_events_before: usize,
+    pub site: StorageReadSite,
+    pub role: StorageReadRole,
+    pub owner: BufferSnapshot,
+    pub operation: StorageRead,
+}
+
+/// Opt-in detailed trace. Ordinary reports and their existing event/fuel
+/// accounting remain unchanged; read snapshots have their own fixed budget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailedReport {
+    pub report: Report,
+    pub reads: Vec<StorageReadEvent>,
+}
+
 type Progress<T> = Result<T, Completion>;
 
 fn fault<T>(reason: Fault) -> Progress<T> {
@@ -322,6 +373,29 @@ enum Returned {
     Owner(Identity),
 }
 
+#[derive(Clone, Copy)]
+struct OperationSite {
+    function: usize,
+    block: usize,
+    instruction: usize,
+}
+impl OperationSite {
+    fn read(self, activation: u64, owner: LocalId, dest: LocalId) -> StorageReadSite {
+        StorageReadSite {
+            activation,
+            function: self.function,
+            block: self.block,
+            instruction: self.instruction,
+            owner,
+            dest,
+        }
+    }
+}
+
+// Matches the finite event budget of the closed resource observer; an
+// opt-in trace cannot accumulate unbounded additional snapshots.
+const MAX_STORAGE_READ_EVENTS: usize = 4096;
+
 struct Machine<'a> {
     program: &'a ResourceProgram,
     heap: BTreeMap<Identity, Buffer>,
@@ -333,6 +407,7 @@ struct Machine<'a> {
     fuel: u64,
     initial_fuel: u64,
     events: Vec<Event>,
+    read_trace: Option<Vec<StorageReadEvent>>,
     peak_owners: usize,
     peak_capacity: u64,
 }
@@ -349,6 +424,49 @@ impl Machine<'_> {
     fn event(&mut self, event: Event) -> Progress<()> {
         self.charge(1)?;
         self.events.push(event);
+        Ok(())
+    }
+
+    fn record_storage_read(
+        &mut self,
+        frame: &Frame,
+        site: StorageReadSite,
+        id: Identity,
+        operation: StorageRead,
+    ) -> Progress<()> {
+        let Some(reads) = &self.read_trace else {
+            // No snapshot, charge, or event added to the legacy path.
+            return Ok(());
+        };
+        if reads.len() >= MAX_STORAGE_READ_EVENTS {
+            return incomplete(Incomplete::OutsideProfile);
+        }
+        let role = match frame.slot(site.owner)? {
+            Slot::Owner(owner) if owner == id => StorageReadRole::Owned,
+            Slot::Borrow(owner, Permission::Shared) if owner == id => StorageReadRole::Shared,
+            Slot::Borrow(owner, Permission::Exclusive) if owner == id => StorageReadRole::Exclusive,
+            _ => return fault(Fault::Identity),
+        };
+        // Access and the typed destination assignment already succeeded.
+        // Clone only the bounded initialized contents, in a separate trace
+        // budget so the legacy execution fuel is identical.
+        let buffer = self.buffer(id)?;
+        let owner = BufferSnapshot {
+            id,
+            capacity: buffer.capacity,
+            bytes: buffer.bytes.clone(),
+        };
+        let observed = StorageReadEvent {
+            legacy_events_before: self.events.len(),
+            site,
+            role,
+            owner,
+            operation,
+        };
+        self.read_trace
+            .as_mut()
+            .ok_or(Completion::Fault(Fault::Identity))?
+            .push(observed);
         Ok(())
     }
 
@@ -501,6 +619,7 @@ impl Machine<'_> {
         frame: &mut Frame,
         op: &ResourceOp,
         depth: usize,
+        site: OperationSite,
     ) -> Progress<()> {
         match *op {
             ResourceOp::Assign { dest, value } => {
@@ -623,10 +742,13 @@ impl Machine<'_> {
             }
             ResourceOp::Len { owner, dest } => {
                 let id = self.access(frame, owner, false)?;
-                frame.put_scalar(
-                    function,
-                    dest,
-                    Value::U64(self.buffer(id)?.bytes.len() as u64),
+                let result = self.buffer(id)?.bytes.len() as u64;
+                frame.put_scalar(function, dest, Value::U64(result))?;
+                self.record_storage_read(
+                    frame,
+                    site.read(frame.activation, owner, dest),
+                    id,
+                    StorageRead::Len { result },
                 )
             }
             ResourceOp::At { owner, index, dest } => {
@@ -641,7 +763,16 @@ impl Machine<'_> {
                     )
                     .copied()
                     .ok_or(Completion::Fault(Fault::IndexOutsidePrefix))?;
-                frame.put_scalar(function, dest, Value::U8(value))
+                frame.put_scalar(function, dest, Value::U8(value))?;
+                self.record_storage_read(
+                    frame,
+                    site.read(frame.activation, owner, dest),
+                    id,
+                    StorageRead::At {
+                        index,
+                        result: value,
+                    },
+                )
             }
             ResourceOp::Drop { owner } => {
                 let id = self.owned(frame, owner)?;
@@ -729,9 +860,19 @@ impl Machine<'_> {
                 .blocks
                 .get(block)
                 .ok_or(Completion::Fault(Fault::Type))?;
-            for op in &current.ops {
+            for (instruction, op) in current.ops.iter().enumerate() {
                 self.charge(1)?;
-                self.op(function, &mut frame, op, depth)?;
+                self.op(
+                    function,
+                    &mut frame,
+                    op,
+                    depth,
+                    OperationSite {
+                        function: id,
+                        block,
+                        instruction,
+                    },
+                )?;
             }
             match current.exit {
                 ResourceExit::Goto(next) => block = next,
@@ -835,6 +976,28 @@ pub fn run(
     responses: &[ReserveResponse],
     fuel: u64,
 ) -> Result<Report, Rejected> {
+    run_internal(program, responses, fuel, false).map(|detailed| detailed.report)
+}
+
+/// Independently interpret the same checked source and allocation schedule,
+/// recording actual completed Len/At queries at their executed typed sites.
+/// This does not grant native admission or infer operations from function
+/// names, contracts, return values, or any foreign trace. A detailed trace
+/// outside its fixed additional budget is incomplete, not a normal return.
+pub fn run_detailed(
+    program: &ResourceProgram,
+    responses: &[ReserveResponse],
+    fuel: u64,
+) -> Result<DetailedReport, Rejected> {
+    run_internal(program, responses, fuel, true)
+}
+
+fn run_internal(
+    program: &ResourceProgram,
+    responses: &[ReserveResponse],
+    fuel: u64,
+    detailed: bool,
+) -> Result<DetailedReport, Rejected> {
     ir::check(program).map_err(Rejected::Structural)?;
     let entry = program
         .functions
@@ -855,6 +1018,7 @@ pub fn run(
         fuel,
         initial_fuel: fuel,
         events: vec![],
+        read_trace: detailed.then(Vec::new),
         peak_owners: 0,
         peak_capacity: 0,
     };
@@ -877,13 +1041,16 @@ pub fn run(
             bytes: b.bytes.clone(),
         })
         .collect();
-    Ok(Report {
-        completion,
-        events: machine.events,
-        live,
-        peak_owners: machine.peak_owners,
-        peak_capacity: machine.peak_capacity,
-        reserves_consumed: machine.cursor,
-        fuel_used: machine.initial_fuel - machine.fuel,
+    Ok(DetailedReport {
+        report: Report {
+            completion,
+            events: machine.events,
+            live,
+            peak_owners: machine.peak_owners,
+            peak_capacity: machine.peak_capacity,
+            reserves_consumed: machine.cursor,
+            fuel_used: machine.initial_fuel - machine.fuel,
+        },
+        reads: machine.read_trace.unwrap_or_default(),
     })
 }
