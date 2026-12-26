@@ -109,10 +109,12 @@ theorem signed_word_roundtrip (w : Width) (word : Nat) (h : word < modulus w) :
   have enc := signed_word_cast w (signedValue w word) fit
   by_cases msb : signBit w ≤ word
   · have neg : signedValue w word < 0 := by simp [signedValue, msb]; omega
-    simp [neg, signedValue, msb] at enc
+    simp only [if_pos neg] at enc
+    simp only [signedValue, if_pos msb] at enc ⊢
     omega
   · have nonneg : ¬ signedValue w word < 0 := by simp [signedValue, msb]
-    simp [nonneg, signedValue, msb] at enc
+    simp only [if_neg nonneg] at enc
+    simp only [signedValue, if_neg msb] at enc ⊢
     omega
 
 def encodeSigned (w : Width) (v : Int) : List Nat := encodeUnsigned w (signedWord w v)
