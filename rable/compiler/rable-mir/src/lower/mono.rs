@@ -437,7 +437,6 @@ impl<'a> Mono<'a> {
             || self.sequence_owner_functions
             || !self.substitution.is_empty()
             || !self.const_substitution.is_empty()
-            || !f.const_generics.is_empty()
             || !f.effects.is_empty()
             || self.scalar_only_generic_functions.contains(&f.name)
             || self
@@ -465,11 +464,46 @@ impl<'a> Mono<'a> {
             ));
         }
         let mut evidence = BTreeMap::new();
+        let mut capacities = BTreeMap::new();
         for (param, arg) in f.params.iter().zip(args) {
             self.visit(depth + 1, arg.span)?;
             if let Some(ty) = self.type_evidence(arg) {
                 let mut candidates = Vec::new();
-                if !self.structural_evidence(
+                // A top-level fixed array supplies its canonical length to
+                // a declared const binder. The element must match the entire
+                // formal shape before *either* kind of witness is retained.
+                if let Type::ArrayConst(element, binder) = &param.ty
+                    && f.const_generics.contains(binder)
+                {
+                    self.visit(depth + 1, arg.span)?;
+                    let (
+                        Type::Array(canonical_element, length),
+                        Type::Array(source_element, _) | Type::ArrayConst(source_element, _),
+                    ) = (&ty.canonical, &ty.source)
+                    else {
+                        continue;
+                    };
+                    if !self.structural_evidence(
+                        f,
+                        element,
+                        (source_element, canonical_element),
+                        arg.span,
+                        depth + 2,
+                        &mut candidates,
+                    )? {
+                        continue;
+                    }
+                    if let Some(previous) = capacities.insert(binder.as_str(), *length)
+                        && previous != *length
+                    {
+                        return Err(error(
+                            arg.span,
+                            format!(
+                                "conflicting capacity evidence for '{binder}'; supply explicit const arguments"
+                            ),
+                        ));
+                    }
+                } else if !self.structural_evidence(
                     f,
                     &param.ty,
                     (&ty.source, &ty.canonical),
@@ -499,7 +533,7 @@ impl<'a> Mono<'a> {
                 }
             }
         }
-        let mut concrete = Vec::with_capacity(f.generics.len());
+        let mut concrete = Vec::with_capacity(f.generics.len() + f.const_generics.len());
         for binder in &f.generics {
             let ty = evidence.get(binder.as_str()).ok_or_else(|| {
                 error(
@@ -513,6 +547,22 @@ impl<'a> Mono<'a> {
             // Resolve the original source spelling through explicit generic
             // call machinery, including trait checks and the ABI sidecar.
             concrete.push(ty.source.clone());
+        }
+        for binder in &f.const_generics {
+            let capacity = capacities.get(binder.as_str()).ok_or_else(|| {
+                error(
+                    span,
+                    format!(
+                        "cannot infer const parameter '{binder}'; generic function '{}' requires explicit const arguments",
+                        f.name
+                    ),
+                )
+            })?;
+            let value = u64::try_from(*capacity)
+                .map_err(|_| error(span, "inferred capacity cannot be represented as u64"))?;
+            // Use an ordinary const literal so the existing specialization
+            // resolver enforces the same capacity and layout limits.
+            concrete.push(Type::ConstArg(ast::ConstArgument::Literal(value)));
         }
         self.generic_call(&f.name, &concrete, args.len(), span, depth)
     }

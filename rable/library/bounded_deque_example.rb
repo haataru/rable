@@ -14,7 +14,8 @@ use crate::bounded_deque::drop_back;
 fn main() -> u64
     ensures { result == 42 }
 {
-    let start = empty::<u16,const 3>([1,2,3]);
+    let backing:[u16;3]=[1,2,3];
+    let start = empty(backing);
     let a = push_front::<u16,const 3>(start,10);
     let b = push_back::<u16,const 3>(a,20);
     let full = push_front::<u16,const 3>(b,30);

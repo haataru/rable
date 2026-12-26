@@ -354,7 +354,7 @@ fn scalar_inference_respects_scope_and_exact_evidence() {
     );
     fail(
         "#[total] fn f<T,const N:u64>(x:T)->T{return x;} fn g(x:u8)->u8{return f(x);}",
-        "requires explicit type arguments",
+        "cannot infer const parameter",
     );
     fail(
         "#[total] fn same<T>(x:T,y:T)->T{return x;} fn g(x:u8)->u8{return same(x,256);}",
