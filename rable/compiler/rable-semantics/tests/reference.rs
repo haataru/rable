@@ -2054,6 +2054,14 @@ fn payload_partiality_applies_in_runtime_and_contracts_with_lazy_guards() {
 #[test]
 fn malformed_sum_shape_and_annotations_are_rejected_including_unreachable() {
     let ty = reply_ty("Reply");
+    // A direct nested sum is now a valid type annotation, even when unused.
+    let nested = Ty::Sum {
+        name: "Nested".into(),
+        variants: vec![("A".into(), vec![ty.clone()])],
+    };
+    let mut valid = fun(int(0));
+    valid.locals.push(local("nested", nested));
+    assert_eq!(run(valid, &[], 100), Outcome::Returned(Value::I64(0)));
     let malformed = [
         Ty::Sum {
             name: "NoPayload".into(),
@@ -2071,7 +2079,13 @@ fn malformed_sum_shape_and_annotations_are_rejected_including_unreachable() {
             ],
         },
         Ty::Sum {
-            name: "Nested".into(),
+            name: "NestedArray".into(),
+            variants: vec![("A".into(), vec![Ty::Array(Box::new(ty.clone()), 0)])],
+        },
+        Ty::Sum {
+            // Same nominal identity as a contained declaration, with a
+            // different shape: not a valid finite direct nested sum.
+            name: "Reply".into(),
             variants: vec![("A".into(), vec![ty.clone()])],
         },
         Ty::Sum {
