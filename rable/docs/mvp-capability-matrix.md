@@ -17,6 +17,11 @@ by the [hardening gate](mvp-hardening-plan.md).
   `6920160686042b9353fedcbd4379a3102141bbbb`. These isolated results require
   full integrated acceptance before publication; they do not widen ownership
   or I/O admission.
+- **Dynamic associative semantics candidate:** exact isolated reference and
+  theorem sources from `c62dd3d8c8fc616b298814f2e384d809241fbd46` are integrated
+  atop the standard-library candidate. This is a bounded host-language
+  logical owner model, not an ordinary Rable source collection or a new
+  compiler admission. Integrated acceptance is still pending.
 - Evidence rows describe the admitted source paths and recorded exact
   fixtures. They do not extrapolate a successful bounded case to an
   unrestricted implementation of the corresponding feature.
@@ -152,6 +157,21 @@ allocated storage, generic key-law admission or a heap allocator. Allocation
 availability is an explicit model input, not a physical allocation response.
 No new executable ownership profile is introduced here.
 
+The separate `dynamic_map_reference` in the semantics crate models a
+logical dynamically sized `u64` map backed by initialized slots, with a
+bounded simulation horizon, distinct owner/backing/loan identities,
+transactional allocation answers, move/drop, shared/exclusive loans and
+a shared cursor bound to its exact originating store and live loan.
+Denied growth preserves the prior map and all peers; successful growth
+uses fresh backing and retires the old allocation identity exactly once.
+Five isolated Rust semantic tests cover 32 complete allocation-choice
+vectors, growth, collisions and negative authority/frame cases. The
+independent Lean placement-trace model has 16 axiom-audited theorem reports;
+it proves exact counts for accepted placements, not a refinement of the
+Rust model or a target allocator. This is not a native heap implementation,
+a generic key/hash law admission, a Rable source `HashMap<K,V>`, a native
+borrowed iterator or a public executable build profile.
+
 ## Functional work still needed before the intended MVP
 
 1. **Unified ordinary/effectful composition.** A verified ordinary function
@@ -171,7 +191,8 @@ No new executable ownership profile is introduced here.
    rejection. Implement heap-backed `HashMap<K,V>` and `HashSet<T>` with
    explicit admissible key/value shapes and equality/hash semantics, checked
    membership/uniqueness, exact update/removal, resize/rehash and allocation
-   failure preserving the prior collection. The fixed inline map and set models establish an initial
+   failure preserving the prior collection. The inline map/set and dynamic
+   logical owner models establish an initial
    semantic contract, not the heap-backed ownership, generic equality/hash
    laws, borrowed iteration or native allocation gate.
 3. **Borrowed iteration and lifetimes.** Advance the copied-value cursor
