@@ -144,9 +144,13 @@ pub fn check_text_append_observation(
                     if suffix_accesses.len() != src.bytes.len() * 2 {
                         return Err(bad());
                     }
-                    for (i, pair) in suffix_accesses.chunks_exact(2).enumerate() {
+                    let (pairs, remainder) = suffix_accesses.as_chunks::<2>();
+                    if !remainder.is_empty() {
+                        return Err(bad());
+                    }
+                    for (i, pair) in pairs.iter().enumerate() {
                         let byte = src.bytes[i];
-                        if pair
+                        if *pair
                             != [
                                 TextAppendAccess::SourceRead {
                                     id: b.id,
