@@ -253,7 +253,7 @@ impl Validated<'_, '_, '_> {
     }
 }
 
-fn destination(output: &Path) -> Result<PathBuf, String> {
+pub(super) fn destination(output: &Path) -> Result<PathBuf, String> {
     let name = output
         .file_name()
         .ok_or("typed-sequence output requires a file name")?;
