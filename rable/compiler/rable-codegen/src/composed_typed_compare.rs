@@ -635,7 +635,7 @@ fn descriptor_inner(
 // must supply each actual lane, ordinal and before/after global snapshot.
 struct Group<'a, 'b> {
     step: &'a ComposedByteStep,
-    frame: &'a ComposedTypedFixtureFrame,
+    primitives: &'a [rable_semantics::TypedSampleCallSite],
     owners: Vec<ComposedTypedOwnerBinding>,
     live: Vec<ResourceFixtureSnapshot>,
     ordinal: usize,
@@ -678,7 +678,7 @@ impl Group<'_, '_> {
             return Err("missing expected primitive".into());
         };
         let site = &actual.site;
-        need!(self.frame.primitives.contains(site));
+        need!(self.primitives.contains(site));
         same!(actual.activation, self.step.site.activation as u64);
         same!(usize::from(actual.function), self.step.site.function);
         same!(
@@ -887,7 +887,7 @@ pub(super) fn compare_scoped_local_group<'a>(
     module: &ir::SequenceModule,
     prior: &[ComposedByteOwner],
     step: &'a ComposedByteStep,
-    frame: &'a ComposedTypedFixtureFrame,
+    primitives: &'a [rable_semantics::TypedSampleCallSite],
     event: &E,
     decoded: &'a [ComposedTypedEvent],
 ) -> Result<Vec<ResourceGraphEvent>> {
@@ -895,7 +895,7 @@ pub(super) fn compare_scoped_local_group<'a>(
     let mut resource = Vec::new();
     Group {
         step,
-        frame,
+        primitives,
         owners: owner_bindings(module, prior)?,
         live: memory(prior)?,
         ordinal: 0,
@@ -976,7 +976,7 @@ fn compare_decoded(
             C::Operation(event) => {
                 let group = Group {
                     step,
-                    frame,
+                    primitives: &frame.primitives,
                     owners: owner_bindings(module, &previous_live)?,
                     live: memory(&previous_live)?,
                     ordinal: 0,

@@ -731,7 +731,12 @@ fn compare_complete(
             .ok_or("scoped primitive group chronology differs")?;
         let copy = if let E::Operation(event) = &step.event {
             expected_primitives.extend(crate::composed_typed_compare::compare_scoped_local_group(
-                module, prior, step, frame, event, primitives,
+                module,
+                prior,
+                step,
+                &frame.primitives,
+                event,
+                primitives,
             )?);
             crate::composed_typed_compare::copy_write(module, step, event)?
         } else {
@@ -812,6 +817,13 @@ fn compare_reference(
     byte: &rable_logic::ComposedByteReport,
     reference: &rable_semantics::owned_sequence_reference::ModuleReport,
 ) -> Result<(), String> {
+    compare_reference_graph(plan.graph(), byte, reference)
+}
+pub(super) fn compare_reference_graph(
+    graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
+    byte: &rable_logic::ComposedByteReport,
+    reference: &rable_semantics::owned_sequence_reference::ModuleReport,
+) -> Result<(), String> {
     use rable_logic::{
         ByteSequenceEvent as B, ComposedByteEvent as E, ComposedByteReturn as BR,
         ScopedByteArgument as BA,
@@ -819,7 +831,7 @@ fn compare_reference(
     use rable_semantics::owned_sequence_reference::{
         Event as N, ModuleArgument as RA, ModuleEvent as M, ModuleResult as RR, ModuleSite,
     };
-    let module = plan.graph().verified_module().module();
+    let module = graph.verified_module().module();
     if reference.steps.len() != byte.steps.len()
         || byte.responses_consumed != reference.reserves_consumed
         || reference.live.len() != byte.live.len()

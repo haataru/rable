@@ -48,6 +48,11 @@ enum FramePlan<'p, 'g> {
         graph: &'p rable_logic::PreparedScopedLoanByteGraph<'g>,
         frame: &'p rable_logic::ScopedLoanMachineFrame,
     },
+    #[cfg(test)]
+    Pair {
+        graph: &'p rable_logic::PreparedScopedLoanByteGraph<'g>,
+        frame: &'p rable_logic::ScopedPairMachineFrame,
+    },
 }
 impl FramePlan<'_, '_> {
     fn slot_count(&self) -> usize {
@@ -55,12 +60,20 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.slots().len(),
             Self::Composed { frame, .. } => frame.slots().len(),
             Self::Scoped { frame, .. } => frame.slots().len(),
+            #[cfg(test)]
+            Self::Pair { frame, .. } => frame.slots().len(),
         }
     }
     fn slot_info(&self, local: usize) -> Result<(TypedMachineRole, u32, u32), String> {
-        if let Self::Scoped { frame, .. } = self {
+        let scoped = match self {
+            Self::Scoped { frame, .. } => Some(frame.slots()),
+            #[cfg(test)]
+            Self::Pair { frame, .. } => Some(frame.slots()),
+            _ => None,
+        };
+        if let Some(slots) = scoped {
             use rable_logic::ScopedLoanMachineRole as R;
-            let s = frame.slots().get(local).ok_or("missing scoped slot")?;
+            let s = slots.get(local).ok_or("missing scoped slot")?;
             let role = match s.role() {
                 R::Copy { shape, mutable } => TypedMachineRole::Copy { shape, mutable },
                 R::Owner { shape, mutable } => TypedMachineRole::Owner { shape, mutable },
@@ -75,6 +88,8 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.slots().get(local),
             Self::Composed { frame, .. } => frame.slots().get(local),
             Self::Scoped { .. } => unreachable!(),
+            #[cfg(test)]
+            Self::Pair { .. } => unreachable!(),
         }
         .ok_or("missing typed slot")?;
         Ok((s.role(), s.offset(), s.width()))
@@ -84,6 +99,8 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
             Self::Composed { graph, .. } => graph.layout(shape),
             Self::Scoped { graph, .. } => graph.layout(shape),
+            #[cfg(test)]
+            Self::Pair { graph, .. } => graph.layout(shape),
         }
     }
     fn frame_bytes(&self) -> u32 {
@@ -91,12 +108,22 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.frame_bytes(),
             Self::Composed { frame, .. } => frame.marker_offset(),
             Self::Scoped { frame, .. } => frame.marker_offset(),
+            #[cfg(test)]
+            Self::Pair { frame, .. } => frame.marker_offset(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
         match self {
             Self::Single(plan) => plan.reserve_byte_target(block, op),
             Self::Scoped { frame, .. } => {
+                frame.reserve_byte_target(rable_logic::ScopedLoanMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
+            #[cfg(test)]
+            Self::Pair { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ScopedLoanMachineSite {
                     function: frame.function(),
                     block: narrow(block).ok()?,
@@ -122,6 +149,12 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
+            #[cfg(test)]
+            Self::Pair { frame, .. } => frame.read_byte_range(rable_logic::ScopedLoanMachineSite {
+                function: frame.function(),
+                block: narrow(block).ok()?,
+                op: Some(narrow(op).ok()?),
+            }),
             Self::Composed { frame, .. } => {
                 frame.read_byte_range(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -168,6 +201,11 @@ enum Tag {
         site: rable_semantics::ComposedTypedCallSite,
     },
     ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
+    #[cfg(test)]
+    PairHelper {
+        id: FuncId,
+        site: rable_semantics::PairMachineCallSite,
+    },
 }
 
 struct Lower<'a, 'p, 'g> {
