@@ -63,6 +63,12 @@ pub use pure_stream_transition::{
 };
 mod calls;
 mod composed_byte_sequence;
+mod composed_typed_machine_layout;
+pub use composed_typed_machine_layout::{
+    ComposedMachineAbi, ComposedMachineCall, ComposedMachineFrame, ComposedMachineLayoutError,
+    ComposedMachineMarker, ComposedMachinePhase, ComposedMachineSite,
+    PreparedComposedTypedMachineLayout, prepare_composed_typed_machine_layout,
+};
 mod engine;
 pub use composed_byte_sequence::{
     ComposedByteBlock, ComposedByteCompletion, ComposedByteEvent, ComposedByteExit,
