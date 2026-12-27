@@ -255,10 +255,11 @@ impl Scratch {
         if !written.iter().all(|v| *v) {
             return err("file fold did not initialize every state byte");
         }
-        let result = bytes
-            .chunks_exact(8)
-            .map(|p| u64::from_le_bytes(p.try_into().unwrap()))
-            .collect::<Vec<_>>();
+        let (words, remainder) = bytes.as_chunks::<8>();
+        if !remainder.is_empty() {
+            return err("file fold state slot is not word aligned");
+        }
+        let result = words.iter().map(|p| u64::from_le_bytes(*p)).collect::<Vec<_>>();
         self.last = result.clone();
         self.phase = Phase::Between;
         if !init {
