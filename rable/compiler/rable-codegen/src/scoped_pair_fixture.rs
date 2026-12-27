@@ -1,5 +1,8 @@
 //! Exact private pair-loan emitter and byte-for-byte captured model tests.
-//! No process launch or public admission.
+//! No public admission. The separate ignored fixed fixture requires full model admission.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[path = "scoped_pair_fixture_native.rs"]
+mod native;
 use super::*;
 use rable_logic::{
     PreparedScopedPairMachineLayout, ScopedLoanMachinePhase, ScopedLoanMachineRole,
