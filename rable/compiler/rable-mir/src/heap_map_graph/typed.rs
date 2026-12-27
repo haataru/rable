@@ -81,7 +81,7 @@ impl TypedGraph {
     }
 }
 
-fn map_type(ty: &Type) -> Option<CollectionType> {
+pub(super) fn map_type(ty: &Type) -> Option<CollectionType> {
     let Type::Named(name, args) = ty else {
         return None;
     };
@@ -97,7 +97,7 @@ fn map_type(ty: &Type) -> Option<CollectionType> {
     })
 }
 
-fn result_type(ty: &Type) -> Option<TypedResultKind> {
+pub(super) fn result_type(ty: &Type) -> Option<TypedResultKind> {
     let Type::Named(name, args) = ty else {
         return None;
     };
@@ -116,7 +116,7 @@ fn result_type(ty: &Type) -> Option<TypedResultKind> {
 /// Typed source integer operands require explicit literal casts. Reject
 /// truncation, double casts, dynamic expressions, negative unsigned values,
 /// implicit coercion, and alternate signed bit representations.
-fn literal(expr: &Expr, kind: ScalarKind) -> Result<u64, ProjectionError> {
+pub(super) fn literal(expr: &Expr, kind: ScalarKind) -> Result<u64, ProjectionError> {
     let scalar = match (&expr.kind, kind) {
         (ExprKind::Bool(value), ScalarKind::Bool) => Some(Scalar::Bool(*value)),
         (ExprKind::Cast { target, operand }, _) if ScalarKind::from_syntax(target) == Ok(kind) => {
@@ -145,7 +145,7 @@ fn literal(expr: &Expr, kind: ScalarKind) -> Result<u64, ProjectionError> {
         })
 }
 
-fn contract(
+pub(super) fn contract(
     expr: &Expr,
     kind: ScalarKind,
     values: &mut BTreeSet<u64>,
@@ -179,13 +179,13 @@ fn contract(
 }
 
 #[derive(Default)]
-struct TypedLower {
-    raw: Lower,
-    owners: Vec<CollectionType>,
+pub(super) struct TypedLower {
+    pub(super) raw: Lower,
+    pub(super) owners: Vec<CollectionType>,
     results: Vec<TypedResultKind>,
 }
 impl TypedLower {
-    fn let_owner(
+    pub(super) fn let_owner(
         &mut self,
         name: &str,
         value: &Expr,
@@ -210,7 +210,7 @@ impl TypedLower {
         (key, value)
     }
 
-    fn let_result(
+    pub(super) fn let_result(
         &mut self,
         name: &str,
         kind: TypedResultKind,
