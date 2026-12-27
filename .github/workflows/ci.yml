@@ -152,15 +152,12 @@ jobs:
       - uses: actions/checkout@v4
       - *install_host
       - *install_z3
-      - name: Verify isolated compact-line and report proof corpora
+      - name: Verify isolated line-report proof corpus
         run: |
           set -euo pipefail
-          compact='pure_line_exit::compact_line_build_matches_all_independent_decoded_and_controlled_cases'
           report='pure_line_exit::report::private_report_model_matches_actual_source_and_bounded_write_reference'
           listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
-          grep -Fx "$compact: test" <<< "$listed"
           grep -Fx "$report: test" <<< "$listed"
-          cargo +1.100.1 test --locked -p rable-codegen --lib -- "$compact" --exact --test-threads=1
           cargo +1.100.1 test --locked -p rable-codegen --lib -- "$report" --exact --test-threads=1
 
   compiler_codegen_stream_corpus:
@@ -172,14 +169,17 @@ jobs:
       - uses: actions/checkout@v4
       - *install_host
       - *install_z3
-      - name: Verify isolated repeated-stream temperature model and controlled native corpora
+      - name: Verify isolated compact-line and repeated-stream model and native corpora
         run: |
           set -euo pipefail
+          compact='pure_line_exit::compact_line_build_matches_all_independent_decoded_and_controlled_cases'
           model='pure_line_exit::private_stream_candidate::cases::actual_temperature_source_matches_independent_completed_and_rejected_schedules'
           native='pure_line_exit::private_stream_candidate::native::private_repeated_stream_matches_controlled_native_after_all_model_cases'
           listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          grep -Fx "$compact: test" <<< "$listed"
           grep -Fx "$model: test" <<< "$listed"
           grep -Fx "$native: test" <<< "$listed"
+          cargo +1.100.1 test --locked -p rable-codegen --lib -- "$compact" --exact --test-threads=1
           cargo +1.100.1 test --locked -p rable-codegen --lib -- "$model" --exact --test-threads=1
           cargo +1.100.1 test --locked -p rable-codegen --lib -- "$native" --exact --test-threads=1
 
@@ -334,8 +334,6 @@ jobs:
         run: bash tests/integration/check-active-time.sh target/debug/rable
       - name: Verify typed bounded associative map
         run: bash tests/integration/check-bounded-map.sh target/debug/rable
-      - name: Verify transactionally accepted temperature batches against independent native oracle
-        run: bash tests/integration/check-temperature-batch-tracker.sh target/debug/rable
 
   integration_text:
     needs: compiler
@@ -390,8 +388,6 @@ jobs:
         run: python3 -B tests/integration/bounded_line_stdio_cases.py
       - name: Compare checked bounded-line reference with independent oracle
         run: python3 -B tests/integration/check-bounded-line-reference.py target/debug/rable
-      - name: Verify compact line result encoding and reference interpretation
-        run: bash tests/integration/check-temperature-line-compact.sh target/debug/rable
       - name: Verify canonical packed temperature line transport
         run: bash tests/integration/check-temperature-pack.sh target/debug/rable
       - name: Verify exact bounded temperature line report formatting
@@ -427,6 +423,10 @@ jobs:
       - *restore_compiler
       - name: Validate the public bounded-line native compiler entry
         run: python3 -B tests/integration/check-line-stdio-entry.py target/debug/rable
+      - name: Verify compact line result encoding and reference interpretation
+        run: bash tests/integration/check-temperature-line-compact.sh target/debug/rable
+      - name: Verify transactionally accepted temperature batches against independent native oracle
+        run: bash tests/integration/check-temperature-batch-tracker.sh target/debug/rable
 
   integration_line_output_fields:
     needs: compiler
@@ -472,8 +472,6 @@ jobs:
       - *restore_compiler
       - name: Verify ordinary stateful completed temperature stream transitions
         run: bash tests/integration/check-temperature-stream-step.sh target/debug/rable
-      - name: Verify the pure temperature stream profile example
-        run: target/debug/rable verify library/temperature_stream_profile_example.rb
 
   integration_stream_reference:
     needs: compiler
@@ -506,6 +504,8 @@ jobs:
       - *restore_compiler
       - name: Validate published bounded stream-report generic and measurement programs
         run: python3 -B tests/integration/check-stream-report-entry.py target/debug/rable
+      - name: Verify the pure temperature stream profile example
+        run: target/debug/rable verify library/temperature_stream_profile_example.rb
 
   lean:
     needs: compiler
