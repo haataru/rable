@@ -9,7 +9,7 @@ use rable_semantics::model_closed_typed_mutation_elf;
 use std::{
     fs,
     io::Seek,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -75,6 +75,7 @@ struct Retained<'p, 'g> {
     frame: TypedMutationFixtureFrame,
     directory: tempfile::TempDir,
     path: PathBuf,
+    held: fs::File,
     device: u64,
     inode: u64,
 }
@@ -107,6 +108,7 @@ impl<'p, 'g> Retained<'p, 'g> {
         captured.bind(&bytes, true)?;
         check_descriptor(plan, &captured.frame)?;
         let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let held = fs::File::open(&path).map_err(|e| e.to_string())?;
         let result = Self {
             kind,
             plan,
@@ -114,6 +116,7 @@ impl<'p, 'g> Retained<'p, 'g> {
             frame: captured.frame,
             directory,
             path,
+            held,
             device: meta.dev(),
             inode: meta.ino(),
         };
@@ -121,14 +124,28 @@ impl<'p, 'g> Retained<'p, 'g> {
         Ok(result)
     }
     fn check(&self) -> R<()> {
+        let exact_meta = |meta: &fs::Metadata| {
+            meta.is_file()
+                && meta.dev() == self.device
+                && meta.ino() == self.inode
+                && meta.nlink() == 1
+                && meta.len() == self.bytes.len() as u64
+                && meta.permissions().mode() & 0o7777 == 0o500
+        };
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
-        if !meta.is_file()
-            || meta.dev() != self.device
-            || meta.ino() != self.inode
-            || meta.nlink() != 1
-            || meta.permissions().mode() & 0o7777 != 0o500
-        {
+        if !exact_meta(&meta) || !exact_meta(&self.held.metadata().map_err(|e| e.to_string())?) {
             return Err("original mutation fixture identity or mode differs".into());
+        }
+        // Keep the original open read-only until after the controlled
+        // process. Inode reuse cannot substitute a different linked image.
+        let mut held_bytes = vec![0u8; self.bytes.len()];
+        self.held
+            .read_exact_at(&mut held_bytes, 0)
+            .map_err(|e| e.to_string())?;
+        if held_bytes != self.bytes
+            || !exact_meta(&self.held.metadata().map_err(|e| e.to_string())?)
+        {
+            return Err("held mutation fixture bytes or identity differ".into());
         }
         check_image(&self.path, &self.directory, &self.bytes)
     }
