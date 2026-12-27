@@ -46,8 +46,8 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
 
 /// The explicit standalone profile never falls back to ordinary lowering
 /// or unchecked execution. The codegen gate separately checks the closed
-/// bounded graph, complete decoded histories, one controlled ordinary run
-/// and atomic no-clobber publication of the exact candidate.
+/// bounded graph, complete decoded histories and atomic no-clobber
+/// publication of the exact candidate, without a generated process.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     match std::fs::symlink_metadata(output) {
@@ -65,15 +65,15 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     })?;
     let report = rable_codegen::build_closed_resource_elf(&proof, output)?;
     println!(
-        "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; controlled ordinary native exit {}",
+        "built {}: resource profile; {} modeled allocation histories (maximum {} positive reserve sites), modeled exit statuses {:?}; modeled all-available exit {}",
         output.display(),
         report.modeled_histories,
         report.max_positive_reserve_sites,
         report.modeled_exit_codes,
-        report.native_exit
+        report.modeled_all_available_exit
     );
     println!(
-        "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; the native run observes exit status and descriptors, not a physical heap trace.",
+        "{} modeled events, {} allocation responses, {} retired owners, {} accepted owner returns. Bounded closed byte-owner validation only; no generated process during compilation; not a physical heap trace.",
         report.modeled_events,
         report.modeled_allocation_responses,
         report.modeled_retired_owners,

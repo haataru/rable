@@ -406,8 +406,9 @@ def smoke_resource_profile(work, report, check):
         # from a process exit or from the compiler's own reported values.
         require(build, f"resource profile; {1 << width} modeled allocation histories "
                 f"(maximum {width} positive reserve sites), modeled exit statuses {codes}; "
-                f"controlled ordinary native exit {expected}" in summary,
-                "expected complete resource-history count, source outcomes and ordinary exit")
+                f"modeled all-available exit {expected}" in summary
+                and "no generated process during compilation" in summary,
+                "expected complete resource-history count, source outcomes and modeled exit")
         events, responses, retired, accepted = totals
         require(build, f"{events} modeled events, {responses} allocation responses, "
                 f"{retired} retired owners, {accepted} accepted owner returns." in summary

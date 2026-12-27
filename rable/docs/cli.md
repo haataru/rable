@@ -833,12 +833,15 @@ Choose exactly one explicit profile and an unused explicit output path. `resourc
 accepts the narrower closed compositional byte-owner graph; `typed-sequence`
 accepts the narrower one-frame initialized Copy-scalar/flat-record profile.
 Each checks the exact source proof, bounded plan and every complete modeled
-allocation schedule, then observes one controlled ordinary process on the exact
-original ELF before same-filesystem no-clobber publication. The build returns
+allocation schedule before same-filesystem no-clobber publication.
+The `resource` build does not execute its generated program and labels its
+all-available result as modeled; fixed native regressions remain separate.
+The original typed-sequence route still observes one controlled ordinary
+process on the exact original ELF. The build returns
 CLI 0 on publication; source `u8` returns (including 255) are process statuses,
 not CLI failures. Unknown, unsupported shape, invalid model, failed process or
 publication errors reject without backend fallback. Ordinary default `build`,
-`run`, `validate`, File and I/O profiles are unchanged. The controlled process
+`run`, `validate`, File and I/O profiles are unchanged. The typed-sequence controlled process
 observes exit and descriptors rather than a physical allocator trace; neither
 profile is an adversarial sandbox. See the [resource limits](bounded-resource-build-profile.md)
 and [typed-sequence limits](bounded-typed-sequence-build-profile.md).

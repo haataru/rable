@@ -1,26 +1,16 @@
 //! Production gate for the narrow closed compositional byte-owner profile.
 //! Exact verified graph, fixed runtime, exhaustively checked bounded model
-//! histories, one controlled ordinary process observation, then publication.
+//! histories, then model-only publication without a generated process.
 use super::{PreparedGraphFixture, RetainedGraphImage, check, link_graph_candidate_in};
 use rable_logic::{
     VerifiedResourceProgram, prepare_bounded_resource_graph, prepare_closed_resource_plan,
 };
-use std::{
-    collections::BTreeSet,
-    fs,
-    io::Seek,
-    path::Path,
-    process::Command,
-    time::{Duration, Instant},
-};
-
-const PER_CHILD: Duration = Duration::from_secs(5);
-const INPUT: &[u8] = b"unused closed resource build input";
+use std::{collections::BTreeSet, fs, path::Path};
 
 /// Evidence for the exact published image. The modeled counts include every
 /// full bounded allocator-response schedule, even schedules with unused
-/// suffixes or identical return values. Native evidence is one ordinary
-/// process exit and unchanged test descriptors, not a physical heap trace.
+/// suffixes or identical return values. The all-available exit is modeled,
+/// not a physical process observation or allocator trace.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClosedResourceArtifactReport {
     pub max_positive_reserve_sites: usize,
@@ -30,13 +20,11 @@ pub struct ClosedResourceArtifactReport {
     pub modeled_allocation_responses: usize,
     pub modeled_retired_owners: usize,
     pub modeled_return_acceptances: usize,
-    pub native_exit: u8,
+    pub modeled_all_available_exit: u8,
 }
 
-// Private preparation marker. The only host launch below requires this
-// exact retained, checked candidate. No supplied native status or output
-// from another image can construct this marker.
-struct NativeReady<'a, 'g, 'p, 'proof> {
+// Exact model-matched publication marker. No generated process route.
+struct ModelMatched<'a, 'g, 'p, 'proof> {
     fixture: &'a PreparedGraphFixture<'g, 'p, 'proof>,
     image: &'a RetainedGraphImage,
     summary: ClosedResourceArtifactReport,
@@ -52,7 +40,7 @@ fn total(
     })
 }
 
-impl<'a, 'g, 'p, 'proof> NativeReady<'a, 'g, 'p, 'proof> {
+impl<'a, 'g, 'p, 'proof> ModelMatched<'a, 'g, 'p, 'proof> {
     fn new(
         fixture: &'a PreparedGraphFixture<'g, 'p, 'proof>,
         image: &'a RetainedGraphImage,
@@ -84,8 +72,7 @@ impl<'a, 'g, 'p, 'proof> NativeReady<'a, 'g, 'p, 'proof> {
             modeled_allocation_responses: total(&histories, |h| h.consumed)?,
             modeled_retired_owners: total(&histories, |h| h.retired.len())?,
             modeled_return_acceptances: total(&histories, |h| h.accepted.len())?,
-            // Not returned publicly until the actual native status agrees.
-            native_exit: expected,
+            modeled_all_available_exit: expected,
         };
         Ok(Self {
             fixture,
@@ -94,107 +81,21 @@ impl<'a, 'g, 'p, 'proof> NativeReady<'a, 'g, 'p, 'proof> {
         })
     }
 
-    fn complete(self) -> Result<ClosedResourceArtifactReport, String> {
-        self.image.check(&self.fixture.bytes)?;
-        let observed = run_original(&self);
-        self.image.check(&self.fixture.bytes)?;
-        let observed = observed?;
-        if observed != self.summary.native_exit {
-            return Err(format!(
-                "closed resource ordinary process returned {observed}, expected {}",
-                self.summary.native_exit
-            ));
-        }
+    fn publish(self, output: &Path) -> Result<ClosedResourceArtifactReport, String> {
+        self.image.change_mode(&self.fixture.bytes, 0o400, 0o500)?;
+        fs::hard_link(&self.image.path, output)
+            .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
         Ok(self.summary)
     }
-}
-
-fn file_length(path: &Path) -> Option<u64> {
-    let info = fs::symlink_metadata(path).ok()?;
-    info.is_file().then_some(info.len())
-}
-
-// Ordinary process observation on the exact model-checked retained image.
-// This fixed child setup has no caller-controlled input, command-line args,
-// runtime, containing directory, environment, or additional host effects.
-// Polling and deadlines are regression guards, not an adversarial sandbox.
-fn run_original(gate: &NativeReady<'_, '_, '_, '_>) -> Result<u8, String> {
-    let directory = tempfile::tempdir_in(gate.image.directory.path()).map_err(|e| e.to_string())?;
-    let input_path = directory.path().join("stdin");
-    let stdout_path = directory.path().join("stdout");
-    let stderr_path = directory.path().join("stderr");
-    fs::write(&input_path, INPUT).map_err(|e| e.to_string())?;
-    fs::write(&stdout_path, []).map_err(|e| e.to_string())?;
-    fs::write(&stderr_path, []).map_err(|e| e.to_string())?;
-    let mut input = fs::File::open(&input_path).map_err(|e| e.to_string())?;
-    let stdout = fs::OpenOptions::new()
-        .write(true)
-        .open(&stdout_path)
-        .map_err(|e| e.to_string())?;
-    let stderr = fs::OpenOptions::new()
-        .write(true)
-        .open(&stderr_path)
-        .map_err(|e| e.to_string())?;
-
-    // Fixed trusted utility disables core dumps only for this process.
-    // No AS sweep, shell, external command choice or user data.
-    let mut command = Command::new("/usr/bin/prlimit");
-    command
-        .args(["--core=0:0", "--"])
-        .arg(&gate.image.path)
-        .env_clear()
-        .env("PATH", "")
-        .current_dir(directory.path())
-        .stdin(input.try_clone().map_err(|e| e.to_string())?)
-        .stdout(stdout)
-        .stderr(stderr);
-    let deadline = Instant::now() + PER_CHILD;
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let status = loop {
-        let bounded = file_length(&stdout_path) == Some(0)
-            && file_length(&stderr_path) == Some(0)
-            && file_length(&input_path) == Some(INPUT.len() as u64);
-        match child.try_wait() {
-            Ok(Some(status)) if bounded && Instant::now() < deadline => break status,
-            Ok(None) if bounded && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(1))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(
-                    "closed resource ordinary child failed or exceeded time/output bounds".into(),
-                );
-            }
-        }
-    };
-    if file_length(&stdout_path) != Some(0)
-        || file_length(&stderr_path) != Some(0)
-        || file_length(&input_path) != Some(INPUT.len() as u64)
-        || input.stream_position().map_err(|e| e.to_string())? != 0
-        || fs::read(&input_path).map_err(|e| e.to_string())? != INPUT
-        || Instant::now() >= deadline
-    {
-        return Err(
-            "closed resource ordinary descriptor observation mismatch or deadline exceeded".into(),
-        );
-    }
-    status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .ok_or_else(|| {
-            format!("closed resource ordinary child did not return normally: {status:?}")
-        })
 }
 
 /// Build a Linux x86-64 ELF for the exact verified, bounded closed
 /// compositional `Vec<u8>` graph. The public caller cannot select a runtime,
 /// allocation schedule, machine image, frame descriptor or host input.
-/// The exact original ELF must pass every finite modeled history and one
-/// controlled ordinary process check before same-filesystem no-clobber
-/// publication. This is not a general machine-code equivalence proof,
-/// security audit, or claim that the ordinary child took any particular
-/// physical allocation path (matching exits can conceal that distinction).
+/// The exact original ELF must pass every finite modeled history before
+/// same-filesystem no-clobber publication. No generated process is executed
+/// during compilation. This is not a general machine-code equivalence proof,
+/// security audit, or claim about any physical allocation path.
 pub fn build_closed_resource_elf(
     proof: &VerifiedResourceProgram,
     output: &Path,
@@ -222,9 +123,70 @@ pub fn build_closed_resource_elf(
         .map_err(|why| format!("closed resource graph admission: {why:?}"))?;
     let directory = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
     let (fixture, image) = link_graph_candidate_in(&graph, directory)?;
-    let report = NativeReady::new(&fixture, &image)?.complete()?;
-    image.check(&fixture.bytes)?;
-    fs::hard_link(&image.path, &output)
-        .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
-    Ok(report)
+    ModelMatched::new(&fixture, &image)?.publish(&output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn public_resource_model_marker_rejects_changed_held_image_and_no_clobber() {
+        let source = include_str!("../../../examples/closed-resource/fresh-reader.rb");
+        let program =
+            rable_mir::resource_program::lower_source(&rable_syntax::parse(source).unwrap())
+                .unwrap();
+        let proof = rable_logic::verify_resource_program(&program).unwrap();
+        let plan = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
+        let graph = prepare_bounded_resource_graph(&plan).unwrap();
+        let outer = tempfile::tempdir().unwrap();
+        let output = outer.path().join("output");
+        for variation in 0..5 {
+            let private = tempfile::tempdir_in(outer.path()).unwrap();
+            let (fixture, image) = link_graph_candidate_in(&graph, private).unwrap();
+            let matched = ModelMatched::new(&fixture, &image).unwrap();
+            assert_eq!(image.file.metadata().unwrap().mode() & 0o7777, 0o400);
+            assert_eq!(matched.summary.modeled_all_available_exit, 173);
+            match variation {
+                0 => image
+                    .file
+                    .set_permissions(fs::Permissions::from_mode(0o500))
+                    .unwrap(),
+                1 => {
+                    image
+                        .file
+                        .set_permissions(fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                    let mut changed = fixture.bytes.clone();
+                    changed[0] ^= 1;
+                    fs::write(&image.path, changed).unwrap();
+                    image
+                        .file
+                        .set_permissions(fs::Permissions::from_mode(0o400))
+                        .unwrap();
+                }
+                2 => {
+                    fs::rename(&image.path, image.path.with_extension("held")).unwrap();
+                    fs::write(&image.path, &fixture.bytes).unwrap();
+                    fs::set_permissions(&image.path, fs::Permissions::from_mode(0o400)).unwrap();
+                }
+                3 => {
+                    let old = image.path.with_extension("held");
+                    fs::rename(&image.path, &old).unwrap();
+                    std::os::unix::fs::symlink(old, &image.path).unwrap();
+                }
+                4 => {
+                    fs::write(&output, b"existing").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(matched.publish(&output).is_err());
+            if variation == 4 {
+                assert_eq!(fs::read(&output).unwrap(), b"existing");
+            } else {
+                assert!(!output.exists());
+            }
+        }
+    }
 }

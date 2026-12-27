@@ -165,8 +165,9 @@ impl<'a, 'g, 'p, 'proof> NativeReady<'a, 'g, 'p, 'proof> {
 
     fn run_checked(&self, total_deadline: Instant) -> Result<u8, String> {
         self.check_bytes()?;
+        self.image.change_mode(&self.fixture.bytes, 0o400, 0o500)?;
         let observed = run_original(self, total_deadline);
-        self.check_bytes()?;
+        self.image.change_mode(&self.fixture.bytes, 0o500, 0o400)?;
         let observed = observed?;
         if observed != self.case.expected() {
             return Err(format!(
@@ -292,7 +293,7 @@ fn private_resource_graphs_run_only_after_both_complete_model_gates() {
 
 #[test]
 fn private_resource_graph_native_marker_rejects_wrong_case_or_changed_image() {
-    use std::io::Write;
+    use std::{io::Write, os::unix::fs::PermissionsExt};
     let source = lower(Case::SingleOwnerRepeatedReader.source());
     let proof = verify_resource_program(&source).unwrap();
     let plan = prepare_closed_resource_plan(proof.execution_plan().unwrap()).unwrap();
@@ -301,11 +302,19 @@ fn private_resource_graph_native_marker_rejects_wrong_case_or_changed_image() {
     assert!(NativeReady::new(Case::TwoOwnerTransfer, &fixture, &image).is_err());
     // Tamper only with this test-owned file. Neither case can obtain a
     // marker for a changed image; this test never launches a process.
+    image
+        .file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .unwrap();
     fs::OpenOptions::new()
         .append(true)
         .open(&image.path)
         .unwrap()
         .write_all(&[0])
+        .unwrap();
+    image
+        .file
+        .set_permissions(fs::Permissions::from_mode(0o400))
         .unwrap();
     assert!(NativeReady::new(Case::SingleOwnerRepeatedReader, &fixture, &image).is_err());
 }

@@ -43,17 +43,20 @@ result, and an unknown obligation does not count as a proof.
 Compilation binds the exact verified graph and original linked image. It
 exhausts all `2^K` bounded allocation response schedules for the sealed
 upper bound `K`, compares complete source/role traces against actual decoded
-machine observations, and rejects incomplete or unknown checks. A separate
-controlled ordinary Linux process checks the expected source exit, unchanged
-unused input and empty output. This physical observation does not establish
-which allocation decisions the host actually took, nor a physical heap trace.
+machine observations, and rejects incomplete or unknown checks. The private image stays
+read-only and non-executable until model admission; its held descriptor,
+identity and bytes must agree before and after the permission transition.
+The reported all-available exit is modeled. Compilation does not launch a
+generated program. Separate fixed-source Linux regression and packaged
+example executions check ordinary exits, unchanged unused input and empty
+output, not physical allocation paths or a physical heap trace.
 It is finite translation validation of the supported profile, not a universal
 machine-code equivalence proof, general lifetime guarantee, hostile-process
 sandbox, or security audit.
 
 The original validated ELF is atomically installed without replacing an
-existing file or symlink. Invalid proof, unsupported graph, model mismatch,
-failed process observation or publication failure produces no new artifact;
+existing file or symlink. Invalid proof, unsupported graph, model mismatch
+or publication failure produces no new artifact;
 no different backend is tried automatically.
 
 ## Candidate release smoke
