@@ -3,7 +3,11 @@
 //! Every graph comes from exact source bytes; clients cannot install operations.
 use rable_syntax::{BinOp, Effect, Expr, ExprKind, Span, StmtKind, Type};
 use std::collections::{BTreeMap, BTreeSet};
+mod set;
 mod typed;
+pub use set::{
+    SetField, SetGraph, SetOperation, SetResultKind, SetReturnValue, SetSite, lower_set_source,
+};
 pub use typed::{TypedGraph, TypedResultKind, lower_typed_source};
 
 pub type OwnerId = usize;
