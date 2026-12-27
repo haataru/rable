@@ -1,7 +1,7 @@
 //! Exhaustive finite return-contract proof for the private heap-map graph.
 //! Independent elementary table model, deliberately separate from the
 //! dynamic_map_reference Store. No target execution or public admission.
-use rable_mir::heap_map_graph::{self as graph, Field, Graph, Operation, ReturnValue};
+use rable_mir::heap_map_graph::{self as graph, Field, Graph, HeapMapTier, Operation, ReturnValue};
 use rable_semantics::resource_reference::ReserveResponse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +87,7 @@ type R<T> = Result<T, ProofError>;
 
 #[derive(Default)]
 struct State {
+    tier: HeapMapTier,
     owners: BTreeMap<usize, OwnerSnapshot>,
     retired_owners: BTreeSet<u64>,
     retired_backings: BTreeSet<u64>,
@@ -152,7 +153,7 @@ impl State {
         }
         for (&place, owner) in &self.owners {
             if place != owner.place
-                || !graph::CAPACITIES.contains(&(owner.slots.len() as u64))
+                || !self.tier.allows_capacity(owner.slots.len() as u64)
                 || owner.backing.is_none() != owner.slots.is_empty()
                 || members(&owner.slots)?.len() != owner.len
             {
@@ -233,24 +234,29 @@ impl State {
                 dest,
             } => {
                 let old = self.owner(owner)?.clone();
+                if !self.tier.allows_capacity(target)
+                    || target.checked_mul(graph::SLOT_BYTES).is_none()
+                {
+                    return Err(ProofError::Invariant);
+                }
                 if target <= old.slots.len() as u64 {
                     pair(dest, 0, 0)
                 } else {
+                    let peak = self
+                        .owners
+                        .values()
+                        .map(|o| o.slots.len())
+                        .sum::<usize>()
+                        .checked_add(target as usize)
+                        .ok_or(ProofError::Invariant)?;
+                    if peak as u64 > self.tier.peak_slots() {
+                        return Err(ProofError::Invariant);
+                    }
                     let response = responses.get(*consumed).ok_or(ProofError::Invariant)?;
                     *consumed += 1;
                     match response {
                         ReserveResponse::Denied => pair(dest, 2, 0),
                         ReserveResponse::Available => {
-                            let peak = self
-                                .owners
-                                .values()
-                                .map(|o| o.slots.len())
-                                .sum::<usize>()
-                                .checked_add(target as usize)
-                                .ok_or(ProofError::Invariant)?;
-                            if peak > 24 || !graph::CAPACITIES.contains(&target) {
-                                return Err(ProofError::Invariant);
-                            }
                             let mut slots = vec![Slot::default(); target as usize];
                             for entry in old.slots.iter().filter(|s| s.tag == 1) {
                                 let i = vacancy(&slots, entry.key).ok_or(ProofError::Invariant)?;
@@ -343,7 +349,10 @@ impl State {
 }
 
 fn history(graph: &Graph, responses: Vec<ReserveResponse>) -> R<History> {
-    let mut state = State::default();
+    let mut state = State {
+        tier: graph.tier(),
+        ..State::default()
+    };
     let mut consumed = 0;
     let mut steps = Vec::new();
     let mut results = vec![None; graph.result_count()];
@@ -413,7 +422,13 @@ fn history(graph: &Graph, responses: Vec<ReserveResponse>) -> R<History> {
 /// graph, exact return contract and all history observations are sealed
 /// together. Proof remains limited to this elementary one-frame model.
 pub fn verify(source: &str) -> R<VerifiedHeapMap> {
-    let graph = graph::lower_source(source).map_err(ProofError::Projection)?;
+    verify_with_tier(source, HeapMapTier::Slots8)
+}
+
+/// Explicit private tier proof: source and tier are sealed together. No
+/// wider tier is inferred on rejection and no response history is skipped.
+pub fn verify_with_tier(source: &str, tier: HeapMapTier) -> R<VerifiedHeapMap> {
+    let graph = graph::lower_source_with_tier(source, tier).map_err(ProofError::Projection)?;
     let mut histories = Vec::new();
     for len in 0..=graph.positive_reserve_sites() {
         for mask in 0..(1 << len) {

@@ -15,6 +15,8 @@ pub const MAX_GROWTH_SITES: usize = 3;
 
 use std::collections::BTreeSet;
 
+pub use rable_x86_model::HeapMapTier;
+
 pub type Place = usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,11 +91,63 @@ pub struct MissingBoundary {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Evaluation {
+    tier: HeapMapTier,
     pub steps: Vec<Step>,
     pub completion: Completion,
     pub missing: Option<MissingBoundary>,
     pub allocations_consumed: usize,
     pub unused_allocations: usize,
+}
+
+impl Evaluation {
+    /// A wide evaluation cannot be re-labelled as the legacy narrow profile.
+    pub fn tier(&self) -> HeapMapTier {
+        self.tier
+    }
+}
+
+/// The tier selector is shared vocabulary only; reference bounds and
+/// eligibility are defined independently of decoder/runtime geometry.
+fn max_slots(tier: HeapMapTier) -> u64 {
+    match tier {
+        HeapMapTier::Slots8 => 8,
+        HeapMapTier::Slots16 => 16,
+        HeapMapTier::Slots64 => 64,
+    }
+}
+
+fn peak_bytes(tier: HeapMapTier) -> u64 {
+    3 * max_slots(tier) * SLOT_BYTES
+}
+
+fn event_limit(tier: HeapMapTier, reserve: bool) -> Option<usize> {
+    match (tier, reserve) {
+        // Preserve the old narrow reference and decoder work bounds.
+        (HeapMapTier::Slots8, _) => None,
+        (HeapMapTier::Slots16, true) => Some(1_058),
+        (HeapMapTier::Slots16, false) => Some(424),
+        (HeapMapTier::Slots64, true) => Some(7_298),
+        (HeapMapTier::Slots64, false) => Some(1_576),
+    }
+}
+
+fn total_event_limit(tier: HeapMapTier) -> Option<usize> {
+    match tier {
+        HeapMapTier::Slots8 => None,
+        HeapMapTier::Slots16 => Some(32_768),
+        HeapMapTier::Slots64 => Some(131_072),
+    }
+}
+
+fn event_count(events: &[Event]) -> Result<usize, Error> {
+    events.iter().try_fold(0usize, |n, event| {
+        n.checked_add(if matches!(event, Event::Lane { .. }) {
+            8
+        } else {
+            1
+        })
+        .ok_or(Error::OutsideProfile)
+    })
 }
 
 fn owner(snapshot: &Snapshot, place: Place) -> Result<&OwnerSnapshot, Error> {
@@ -104,8 +158,8 @@ fn owner(snapshot: &Snapshot, place: Place) -> Result<&OwnerSnapshot, Error> {
         .ok_or(Error::UnknownPlace)
 }
 
-fn valid_cap(cap: u64) -> bool {
-    matches!(cap, 0 | 2 | 4 | 8)
+fn valid_cap(tier: HeapMapTier, cap: u64) -> bool {
+    cap == 0 || (2..=max_slots(tier)).contains(&cap) && cap.is_power_of_two()
 }
 
 fn lane_bytes(e: Entry) -> [u8; SLOT_BYTES as usize] {
@@ -119,10 +173,14 @@ fn lane_bytes(e: Entry) -> [u8; SLOT_BYTES as usize] {
 /// Project all allocated bytes, including stale lanes of every vacant slot.
 /// Empty owners have no mapping; equal sizes or contents don't imply identity.
 pub fn mappings(snapshot: &Snapshot) -> Result<Vec<Mapping>, Error> {
+    mappings_tier(HeapMapTier::Slots8, snapshot)
+}
+
+pub fn mappings_tier(tier: HeapMapTier, snapshot: &Snapshot) -> Result<Vec<Mapping>, Error> {
     let mut result = Vec::new();
     for o in &snapshot.owners {
         let cap = o.initialized.len() as u64;
-        if !valid_cap(cap) || (cap == 0) != o.backing.is_none() {
+        if !valid_cap(tier, cap) || (cap == 0) != o.backing.is_none() {
             return Err(Error::OutsideProfile);
         }
         if let Some(backing) = o.backing {
@@ -137,7 +195,7 @@ pub fn mappings(snapshot: &Snapshot) -> Result<Vec<Mapping>, Error> {
         return Err(Error::Invariant);
     }
     if result.len() > 2
-        || result.iter().map(|m| m.bytes.len() as u64).sum::<u64>() > MAX_LIVE_AND_TEMPORARY_BYTES
+        || result.iter().map(|m| m.bytes.len() as u64).sum::<u64>() > peak_bytes(tier)
     {
         return Err(Error::OutsideProfile);
     }
@@ -249,6 +307,14 @@ fn pair(status: u64, value: u64) -> Outcome {
 /// inconclusive and expose only the completed prefix, not a fictional denial.
 /// A full run must drop every owner. No native return or source-proof claim.
 pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Evaluation, Error> {
+    evaluate_tier(HeapMapTier::Slots8, ops, responses)
+}
+
+pub fn evaluate_tier(
+    tier: HeapMapTier,
+    ops: &[Operation],
+    responses: &[ReserveResponse],
+) -> Result<Evaluation, Error> {
     if ops.len() > MAX_OPERATIONS
         || responses.len() > MAX_GROWTH_SITES
         || ops
@@ -258,7 +324,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
             > MAX_GROWTH_SITES
         || ops
             .iter()
-            .any(|o| matches!(o, Operation::Reserve { target, .. } if !valid_cap(*target)))
+            .any(|o| matches!(o, Operation::Reserve { target, .. } if !valid_cap(tier,*target)))
     {
         return Err(Error::OutsideProfile);
     }
@@ -307,14 +373,15 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
         return Err(Error::Invariant);
     }
     let mut store = Store::new(Limits {
-        table_slots: MAX_SLOTS,
-        live_and_temporary_slots: MAX_LIVE_AND_TEMPORARY_BYTES / SLOT_BYTES,
+        table_slots: max_slots(tier),
+        live_and_temporary_slots: peak_bytes(tier) / SLOT_BYTES,
         owners: 2,
         loans: 0,
         generations: MAX_OPERATIONS as u64,
     })?;
     let mut steps = Vec::new();
     let mut used = 0;
+    let mut event_total = 0usize;
     for (site, &operation) in ops.iter().enumerate() {
         let before = store.snapshot();
         let mut events = Vec::new();
@@ -329,7 +396,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
                 let old = owner(&before, place)?;
                 let wants_growth = target > old.initialized.len() as u64;
                 if wants_growth {
-                    let live: u64 = mappings(&before)?
+                    let live: u64 = mappings_tier(tier, &before)?
                         .iter()
                         .map(|m| m.bytes.len() as u64)
                         .sum();
@@ -339,7 +406,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
                                 .checked_mul(SLOT_BYTES)
                                 .ok_or(Error::OutsideProfile)?,
                         )
-                        .is_none_or(|n| n > MAX_LIVE_AND_TEMPORARY_BYTES)
+                        .is_none_or(|n| n > peak_bytes(tier))
                     {
                         return Err(Error::OutsideProfile);
                     }
@@ -348,6 +415,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
                 let growth = match store.try_reserve(place, target, response) {
                     Err(Error::MissingResponse) => {
                         return Ok(Evaluation {
+                            tier,
                             steps,
                             completion: Completion::MissingResponse { site },
                             missing: Some(MissingBoundary {
@@ -460,7 +528,17 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
             }
         };
         let after = store.snapshot();
-        mappings(&after)?;
+        mappings_tier(tier, &after)?;
+        let count = event_count(&events)?;
+        event_total = event_total
+            .checked_add(count)
+            .ok_or(Error::OutsideProfile)?;
+        if event_limit(tier, matches!(operation, Operation::Reserve { .. }))
+            .is_some_and(|max| count > max)
+            || total_event_limit(tier).is_some_and(|max| event_total > max)
+        {
+            return Err(Error::OutsideProfile);
+        }
         steps.push(Step {
             operation,
             outcome,
@@ -473,6 +551,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
         return Err(Error::Invariant);
     }
     Ok(Evaluation {
+        tier,
         steps,
         completion: Completion::Finished,
         missing: None,

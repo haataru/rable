@@ -96,7 +96,8 @@ pub use rable_x86_model::{
 pub use rable_x86_model::{
     HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapModelRun,
     HeapMapObservation, HeapMapOperation, HeapMapOperationObservation, HeapMapPlan, HeapMapSite,
-    HeapMapTableState, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
+    HeapMapTableState, HeapMapTier, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
+    model_closed_heap_map_elf_tier, model_closed_heap_map_elf_tier_checked,
 };
 pub use rable_x86_model::{
     TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,
