@@ -1,5 +1,5 @@
-//! Fixed private set model shell. These source fixtures exercise SetGraph
-//! rather than MapPut. No compiler path, native linker or public authority.
+//! Fixed private set model gate. These source fixtures exercise SetGraph
+//! and its separate retained machine image, rather than MapPut. No process or public authority.
 use rable_logic::heap_map_proof::{
     SetCompletion, SetHistory, SetProofOutcome, SetProofResult, VerifiedHeapSet, verify_set,
 };
@@ -220,4 +220,214 @@ fn private_set_fixed_source_exact_proof_and_reference_histories_without_launch()
             result: SetProofResult::ContainsPresent(true)
         }
     );
+}
+
+use crate::typed_sequence_kernel::heap_map_fixture::{LinkedHeapSet, link_heap_set};
+use rable_semantics::{
+    HeapMapEvent, HeapMapMode, HeapMapModelRun, HeapMapTier as ModelTier, HeapSetKeyKind,
+    ResourceFixtureAllocation as A, heap_set_comparison::compare_set_machine,
+    model_closed_heap_map_elf_tier_checked, model_closed_heap_set_elf_checked,
+};
+const FUEL: u64 = 1_000_000;
+
+fn proof_return(history: &SetHistory) -> Option<Scalar> {
+    match history.completion {
+        SetCompletion::Returned(ret) => Some(ret),
+        SetCompletion::MissingResponse { .. } => None,
+    }
+}
+fn check_binding(proof: &VerifiedHeapSet, artifact: &LinkedHeapSet) -> Result<(), String> {
+    if proof.graph() != artifact.graph() {
+        return Err("set retained graph/source identity differs".into());
+    }
+    artifact.check()
+}
+fn observe(
+    artifact: &LinkedHeapSet,
+    responses: &[ReserveResponse],
+) -> Result<HeapMapModelRun, String> {
+    if responses.len() > artifact.graph().positive_reserve_sites() {
+        return Err("set allocation schedule outside source catalog".into());
+    }
+    let choices: Vec<_> = responses
+        .iter()
+        .map(|r| match r {
+            Available => A::Available,
+            Denied => A::Denied,
+        })
+        .collect();
+    model_closed_heap_set_elf_checked(artifact.bytes(), FUEL, artifact.plan(), &choices)
+}
+fn match_all(
+    proof: &VerifiedHeapSet,
+    artifact: &LinkedHeapSet,
+) -> Result<Vec<HeapMapModelRun>, String> {
+    check_binding(proof, artifact)?;
+    if proof.histories().len() != 15 || proof.references().len() != 15 {
+        return Err("fixed set proof/ref extent differs".into());
+    }
+    let retained = artifact.bytes().to_vec();
+    // The identical linked original can never acquire Map ABI authority.
+    if model_closed_heap_map_elf_tier_checked(
+        artifact.bytes(),
+        FUEL,
+        &artifact.plan().plan,
+        &[],
+        ModelTier::Slots8,
+    )
+    .is_ok()
+    {
+        return Err("set ELF acquired map mode".into());
+    }
+    let mut runs = Vec::new();
+    for (h, expected) in proof.histories().iter().zip(proof.references()) {
+        artifact.check()?;
+        let actual = observe(artifact, &h.responses)?;
+        compare_set_machine(
+            proof.graph(),
+            &h.responses,
+            expected,
+            proof_return(h),
+            artifact.plan(),
+            &actual,
+        )
+        .map_err(|e| format!("set exact decoded comparison: {e:?}"))?;
+        artifact.check()?;
+        if artifact.bytes() != retained {
+            return Err("set retained original bytes differ".into());
+        }
+        runs.push(actual);
+    }
+    if observe(artifact, &[Available; 4]).is_ok() {
+        return Err("set overlong response accepted".into());
+    }
+    Ok(runs)
+}
+
+#[test]
+fn private_set_fixed_source_exact_same_image_all_decoded_histories_without_launch() {
+    let mut counts = (0, 0);
+    for kind in [SetFixture::Collision, SetFixture::Refill] {
+        let proof = prepare_fixed(kind).unwrap();
+        let artifact = link_heap_set(&proof).unwrap();
+        let runs = match_all(&proof, &artifact).unwrap();
+        for (h, actual) in proof.histories().iter().zip(runs) {
+            match actual {
+                HeapMapModelRun::Complete(actual) => {
+                    assert_eq!(actual.mode, HeapMapMode::Set);
+                    assert_eq!(
+                        actual.elf.exit_arg,
+                        proof
+                            .graph()
+                            .return_kind()
+                            .encode(kind.expected_return(&h.responses))
+                            .unwrap()
+                    );
+                    if h.responses == [Available, Available, Available] {
+                        assert_eq!(actual.elf.exit, 1);
+                        assert!(!actual.operations[6].events.is_empty());
+                        assert!(
+                            actual.operations[6]
+                                .events
+                                .iter()
+                                .all(|e| matches!(e, HeapMapEvent::Access { write: false, .. }))
+                        );
+                    }
+                    counts.0 += 1;
+                }
+                HeapMapModelRun::MissingResponse(actual) => {
+                    assert_eq!(actual.mode, HeapMapMode::Set);
+                    assert_eq!(
+                        actual.site as usize,
+                        kind.missing_sites()[h.responses.len()]
+                    );
+                    counts.1 += 1;
+                }
+            }
+        }
+        artifact.check().unwrap();
+    }
+    assert_eq!(counts, (16, 14));
+}
+
+#[test]
+fn private_set_rejects_relabelled_source_mode_role_or_tampered_actual_without_launch() {
+    let proof = prepare_fixed(SetFixture::Collision).unwrap();
+    let artifact = link_heap_set(&proof).unwrap();
+    let runs = match_all(&proof, &artifact).unwrap();
+    let changed = verify_set(&format!("\n{COLLISION}")).unwrap();
+    assert!(check_binding(&changed, &artifact).is_err());
+    let index = proof
+        .histories()
+        .iter()
+        .position(|h| h.responses == [Available, Available, Available])
+        .unwrap();
+    let h = &proof.histories()[index];
+    let r = &proof.references()[index];
+    let actual = &runs[index];
+    let compare = |plan, actual| {
+        compare_set_machine(
+            proof.graph(),
+            &h.responses,
+            r,
+            proof_return(h),
+            plan,
+            actual,
+        )
+    };
+    let mut wrong = artifact.plan().clone();
+    wrong.owner_keys[0] = HeapSetKeyKind::U8;
+    assert!(compare(&wrong, actual).is_err());
+    let mut wrong = artifact.plan().clone();
+    wrong.plan.sites[6].value = Some(wrong.plan.sites[6].status.unwrap() + 1);
+    assert!(compare(&wrong, actual).is_err());
+    let mut wrong = artifact.plan().clone();
+    wrong.plan.sites[6].operation = rable_semantics::HeapMapOperation::Put;
+    assert!(compare(&wrong, actual).is_err());
+    let HeapMapModelRun::Complete(normal) = actual else {
+        panic!("expected complete set fixture");
+    };
+    let mut changed = normal.clone();
+    changed.mode = HeapMapMode::Map;
+    assert!(compare(artifact.plan(), &HeapMapModelRun::Complete(changed)).is_err());
+    let mut changed = normal.clone();
+    changed.operations[6].result[1] = 1;
+    assert!(compare(artifact.plan(), &HeapMapModelRun::Complete(changed)).is_err());
+    let mut changed = normal.clone();
+    let first = changed.operations[6].events.first_mut().unwrap();
+    let HeapMapEvent::Access { write, .. } = first else {
+        panic!("duplicate must read");
+    };
+    *write = true;
+    assert!(compare(artifact.plan(), &HeapMapModelRun::Complete(changed)).is_err());
+    let mut changed = normal.clone();
+    changed.operations[6].offset ^= 1;
+    assert!(compare(artifact.plan(), &HeapMapModelRun::Complete(changed)).is_err());
+    let mut changed = normal.clone();
+    // A vacant stale lane still has a zero neutral payload. Corrupt it.
+    let row = changed.operations[9]
+        .after
+        .iter_mut()
+        .flat_map(|m| m.bytes.as_chunks_mut::<24>().0)
+        .find(|row| row[0..8] == 0u64.to_le_bytes() && row[8..16] == 65535u64.to_le_bytes())
+        .unwrap();
+    row[16] = 1;
+    assert!(compare(artifact.plan(), &HeapMapModelRun::Complete(changed)).is_err());
+    let HeapMapModelRun::MissingResponse(missing) = &runs[0] else {
+        panic!("expected missing");
+    };
+    let mut changed = missing.clone();
+    changed.requested_bytes ^= 1;
+    assert!(
+        compare_set_machine(
+            proof.graph(),
+            &proof.histories()[0].responses,
+            &proof.references()[0],
+            None,
+            artifact.plan(),
+            &HeapMapModelRun::MissingResponse(changed)
+        )
+        .is_err()
+    );
+    artifact.check().unwrap();
 }
