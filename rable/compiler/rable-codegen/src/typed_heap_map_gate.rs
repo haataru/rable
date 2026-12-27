@@ -1,6 +1,6 @@
-//! Private typed heap-map machine admission tests. No generated process,
-//! no public output path, no legacy proof/Graph conversion. The same held
-//! nonexecutable image is decoded for every finite allocation schedule.
+//! Private typed heap-map machine admission tests. This module never launches
+//! a generated process, admits a public path, or converts to a legacy Graph.
+//! The same held nonexecutable image is decoded for every allocation schedule.
 use crate::typed_sequence_kernel::heap_map_fixture::{LinkedTypedHeapMap, link_typed_heap_map};
 use rable_logic::heap_map_proof::{
     TypedCompletion, TypedHistory, VerifiedTypedHeapMap, verify_typed,
@@ -225,6 +225,135 @@ fn match_all(
         runs.push(actual);
     }
     Ok(runs)
+}
+
+// Only these two exact sources can construct the separate physical token.
+// Neither a caller-supplied source nor a pre-existing typed image can do so.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FixedTypedMapNativeKind {
+    Status,
+    Payload,
+}
+impl FixedTypedMapNativeKind {
+    fn source(self) -> &'static str {
+        match self {
+            Self::Status => STATUS,
+            Self::Payload => PAYLOAD,
+        }
+    }
+    pub(crate) fn normal(self) -> u8 {
+        match self {
+            Self::Status => 1,
+            Self::Payload => 73,
+        }
+    }
+    fn returned(self, responses: &[ReserveResponse]) -> u64 {
+        match self {
+            Self::Status => u64::from(responses[0] == Available),
+            Self::Payload => {
+                if responses[1] == Available {
+                    73
+                } else {
+                    0
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct FixedTypedMapPreflight {
+    kind: FixedTypedMapNativeKind,
+    artifact: LinkedTypedHeapMap,
+}
+impl FixedTypedMapPreflight {
+    pub(crate) fn kind(&self) -> FixedTypedMapNativeKind {
+        self.kind
+    }
+    pub(crate) fn artifact(&self) -> &LinkedTypedHeapMap {
+        &self.artifact
+    }
+}
+
+pub(crate) fn prepare_fixed_typed_physical(
+    kind: FixedTypedMapNativeKind,
+) -> Result<FixedTypedMapPreflight, String> {
+    let proof = verify_typed(kind.source()).map_err(|e| format!("fixed typed map proof: {e:?}"))?;
+    let graph = proof.graph();
+    if graph.source() != kind.source()
+        || graph.tier() != graph::HeapMapTier::Slots8
+        || graph.sites().len() != 15
+        || graph.positive_reserve_sites() != 3
+        || proof.histories().len() != 15
+        || proof.references().len() != 15
+    {
+        return Err("fixed typed map exact source/profile/coverage differs".into());
+    }
+    let artifact = link_typed_heap_map(&proof)?;
+    let retained = artifact.bytes().to_vec();
+    let runs = match_all(&proof, &artifact)?;
+    // Enumerate the expected complete and shorter schedules independently;
+    // matching counts alone would allow repeated/omitted histories.
+    let schedules = (0..=3).flat_map(|len| {
+        (0..(1 << len)).map(move |mask| {
+            (0..len)
+                .map(|bit| {
+                    if mask & (1 << bit) == 0 {
+                        Available
+                    } else {
+                        Denied
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let mut complete = 0;
+    let mut missing = 0;
+    let mut normal = 0;
+    if runs.len() != 15 {
+        return Err("fixed typed map decoded history count differs".into());
+    }
+    for ((h, actual), expected) in proof.histories().iter().zip(&runs).zip(schedules) {
+        if h.responses != expected {
+            return Err("fixed typed map response schedule differs".into());
+        }
+        match actual {
+            HeapMapModelRun::Complete(actual) => {
+                if expected.len() != 3
+                    || actual.allocations_consumed != 3
+                    || actual.unused_allocations != 0
+                    || actual.elf.exit_arg != kind.returned(&expected)
+                    || u64::from(actual.elf.exit) != actual.elf.exit_arg
+                {
+                    return Err("fixed typed map exact full history literal differs".into());
+                }
+                complete += 1;
+                if expected == [Available, Available, Available] {
+                    if actual.elf.exit != kind.normal() {
+                        return Err("fixed typed map normal literal differs".into());
+                    }
+                    normal += 1;
+                }
+            }
+            HeapMapModelRun::MissingResponse(actual) => {
+                if expected.len() >= 3
+                    || actual.allocations_consumed != expected.len()
+                    || actual.site != [2, 3, 9][expected.len()]
+                {
+                    return Err("fixed typed map exact short history literal differs".into());
+                }
+                missing += 1;
+            }
+        }
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("fixed typed map original bytes changed".into());
+        }
+    }
+    if (complete, missing, normal) != (8, 7, 1) {
+        return Err("fixed typed map exact full/short/normal coverage differs".into());
+    }
+    artifact.check()?;
+    Ok(FixedTypedMapPreflight { kind, artifact })
 }
 
 fn fixture(
