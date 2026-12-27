@@ -155,11 +155,13 @@ fn explicit_slots256_proves_every_history_and_exact_wide_rehash() {
 }
 
 #[test]
-fn slots256_remains_explicit_only_and_rejects_bad_capacities_and_contracts() {
+fn slots256_selection_and_explicit_proof_reject_bad_capacities_and_contracts() {
     use HeapMapTier::*;
     assert!(graph::lower_source(SOURCE).is_err());
-    assert!(graph::lower_source_minimum_tier(SOURCE).is_err());
-    assert!(heap_map_proof::verify_minimum_tier(SOURCE).is_err());
+    let selected = heap_map_proof::verify_minimum_tier(SOURCE).unwrap();
+    let explicit = heap_map_proof::verify_with_tier(SOURCE, Slots256).unwrap();
+    assert_eq!(selected.graph(), explicit.graph());
+    assert_eq!(selected.histories(), explicit.histories());
     for tier in [Slots8, Slots16, Slots64] {
         assert!(graph::lower_source_with_tier(SOURCE, tier).is_err());
         assert!(heap_map_proof::verify_with_tier(SOURCE, tier).is_err());

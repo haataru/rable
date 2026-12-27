@@ -34,8 +34,7 @@ fn validate_object_kind(
     exports: &BTreeSet<&str>,
     map_tier: Option<u64>,
 ) -> Result<(), String> {
-    let admitted =
-        matches!(map_tier, None | Some(8 | 16 | 64)) || (cfg!(test) && map_tier == Some(256));
+    let admitted = matches!(map_tier, None | Some(8 | 16 | 64 | 256));
     if !admitted {
         return Err("unknown map object tier".into());
     }
@@ -153,7 +152,6 @@ pub(super) enum HeapMapRuntimeTier {
     Slots8,
     Slots16,
     Slots64,
-    #[cfg(test)]
     Slots256,
 }
 impl HeapMapRuntimeTier {
@@ -162,7 +160,6 @@ impl HeapMapRuntimeTier {
             Self::Slots8 => 8,
             Self::Slots16 => 16,
             Self::Slots64 => 64,
-            #[cfg(test)]
             Self::Slots256 => 256,
         }
     }
@@ -171,7 +168,6 @@ impl HeapMapRuntimeTier {
             Self::Slots8 => None,
             Self::Slots16 => Some("rable_buffer_heap_map_slots16"),
             Self::Slots64 => Some("rable_buffer_heap_map_slots64"),
-            #[cfg(test)]
             Self::Slots256 => Some("rable_buffer_heap_map_slots256"),
         }
     }

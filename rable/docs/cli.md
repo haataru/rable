@@ -1073,7 +1073,7 @@ The standalone verified main has no parameters, returns u64 with an explicit
 finite exit-domain contract, and declares only Alloc. This first native
 associative owner admits exactly `HashMap<u64,u64>` with literal operations,
 direct call-scoped owner borrows and explicit move/drop. Capacities exactly
-0/2/4/8/16/32/64, minimum runtime tier selected deterministically from the
+0/2/4/8/16/32/64/128/256, minimum runtime tier selected deterministically from the
 largest stored literal reserve site, at most two live owners, at most three positive reserve sites and
 64 operations. See [the precise staged source model](heap-map-private-profile.md)
 for intrinsic results and supported source shape.

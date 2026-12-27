@@ -595,8 +595,7 @@ impl LinkedHeapMap {
         matched: &crate::heap_map_gate::ModelMatched<'_>,
         output: &Path,
     ) -> Result<(), String> {
-        if self.tier == HeapMapTier::Slots256
-            || !self.selected_for_public
+        if !self.selected_for_public
             || self.tier != matched.tier()
             || !std::ptr::eq(self, matched.artifact())
         {
@@ -702,7 +701,7 @@ pub(crate) fn link_heap_map_in(
     if proof.graph().tier() != HeapMapTier::Slots8 {
         return Err("wide map proof requires the explicit private wide emitter".into());
     }
-    link_exact_heap_map(proof, directory, true)
+    link_exact_heap_map(proof, directory, LinkAdmission::LegacyNarrow)
 }
 
 /// Only a source-selected proof with independently matched pure histories
@@ -715,8 +714,9 @@ pub(crate) fn link_heap_map_selected_in(
     let proof = selected.proof();
     match proof.graph().tier() {
         HeapMapTier::Slots8 => link_heap_map_in(proof, directory),
-        HeapMapTier::Slots16 | HeapMapTier::Slots64 => link_exact_heap_map(proof, directory, true),
-        HeapMapTier::Slots256 => Err("Slots256 is private-only; no selected/public emitter".into()),
+        HeapMapTier::Slots16 | HeapMapTier::Slots64 | HeapMapTier::Slots256 => {
+            link_exact_heap_map(proof, directory, LinkAdmission::Selected(selected))
+        }
     }
 }
 
@@ -728,35 +728,39 @@ pub(crate) fn link_heap_map_wide(
         return Err("ordinary map proof is not an explicit wide tier".into());
     }
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    link_exact_heap_map(proof, directory, false)
+    link_exact_heap_map(proof, directory, LinkAdmission::ExplicitPrivate)
+}
+
+// A boolean must not authorize public linkage of an explicit wider proof.
+// The only production wide route supplies the checked, sealed selected inputs.
+enum LinkAdmission<'a> {
+    LegacyNarrow,
+    Selected(&'a crate::heap_map_gate::SelectedMapInputs),
+    #[cfg(test)]
+    ExplicitPrivate,
 }
 
 fn link_exact_heap_map(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
     directory: tempfile::TempDir,
-    selected_for_public: bool,
+    admission: LinkAdmission<'_>,
 ) -> Result<LinkedHeapMap, String> {
     use buffer_link::HeapMapRuntimeTier as Runtime;
     let graph = proof.graph();
     let tier = graph.tier();
-    if tier == HeapMapTier::Slots256 && (selected_for_public || !cfg!(test)) {
-        return Err("Slots256 is private-only; no public compilation".into());
-    }
+    let selected_for_public = match admission {
+        LinkAdmission::LegacyNarrow if tier == HeapMapTier::Slots8 => true,
+        LinkAdmission::Selected(selected) if std::ptr::eq(proof, selected.proof()) => true,
+        #[cfg(test)]
+        LinkAdmission::ExplicitPrivate if tier != HeapMapTier::Slots8 => false,
+        _ => return Err("heap map proof lacks the exact link admission".into()),
+    };
     let (object, capture) = object(graph)?;
     let runtime = match tier {
         HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
         HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
         HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
-        HeapMapTier::Slots256 => {
-            #[cfg(test)]
-            {
-                buffer_link::compile_heap_map_runtime_tier(Runtime::Slots256)?
-            }
-            #[cfg(not(test))]
-            {
-                return Err("Slots256 is test-only".into());
-            }
-        }
+        HeapMapTier::Slots256 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots256)?,
     };
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -888,7 +892,7 @@ fn private_slots256_linker_rejects_selected_mode_and_cross_tier_identity_without
     // object emission, not just the ordinary narrow wrapper.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().to_path_buf();
-    assert!(link_exact_heap_map(&proof, directory, true).is_err());
+    assert!(link_exact_heap_map(&proof, directory, LinkAdmission::LegacyNarrow).is_err());
     assert!(!path.exists());
     assert!(link_heap_map(&proof).is_err());
     let image = link_heap_map_wide(&proof).unwrap();

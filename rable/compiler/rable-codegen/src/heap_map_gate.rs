@@ -270,9 +270,6 @@ impl SelectedMapInputs {
 }
 fn prepare_selected(source: &str) -> Result<SelectedMapInputs, String> {
     let verified = proof::verify_minimum_tier(source).map_err(|e| format!("map proof: {e:?}"))?;
-    if verified.graph().tier() == graph::HeapMapTier::Slots256 {
-        return Err("private Slots256 is not public heap-map admission".into());
-    }
     Ok(SelectedMapInputs {
         inputs: prepare_verified(source, verified)?,
     })
@@ -671,8 +668,7 @@ impl<'a> ModelMatched<'a> {
         let inputs = &selected.inputs;
         let graph = selected.proof().graph();
         let tier = decoded_tier(graph.tier());
-        if graph.tier() == graph::HeapMapTier::Slots256
-            || !artifact.is_public_candidate()
+        if !artifact.is_public_candidate()
             || artifact.source() != graph.source()
             || artifact.tier() != graph.tier()
         {
@@ -742,7 +738,7 @@ impl<'a> ModelMatched<'a> {
                     .max_total_events()
                     .is_some_and(|max| ops.iter().map(|o| o.events.len()).sum::<usize>() > max)
                 || ops.iter().any(|op| {
-                    op.events.len() > 16_384
+                    op.events.len() > tier.max_operation_events()
                         || [&op.before, &op.after].into_iter().any(|maps| {
                             maps.len() > 2
                                 || maps
@@ -2185,12 +2181,22 @@ pub(crate) fn prepare_fixed_slots256_physical(
         return Err("sparse 256 map fixed tier/normal literal differs".into());
     }
     let inputs = prepare_wide(w)?;
-    if link_heap_map(&inputs.verified).is_ok() || prepare_selected(w.fixture.source).is_ok() {
-        return Err("sparse 256 map acquired legacy/public route".into());
+    if link_heap_map(&inputs.verified).is_ok() {
+        return Err("sparse 256 map acquired legacy route".into());
+    }
+    // Public minimum source classification is now supported, but this
+    // separately prepared fixed physical artifact remains private.
+    let selected = prepare_selected(w.fixture.source)?;
+    if selected.proof().graph() != inputs.verified.graph()
+        || selected.proof().histories() != inputs.verified.histories()
+        || selected.proof().graph().tier() != Slots256
+    {
+        return Err("sparse 256 map selected source, tier or proof differs".into());
     }
     let artifact = link_heap_map_wide(&inputs.verified)?;
     if artifact.is_public_candidate()
         || artifact.tier() != Slots256
+        || ModelMatched::check(&selected, &artifact).is_ok()
         || check_wide_artifact(w, &inputs, &artifact)? != kind.counts()
     {
         return Err("sparse 256 map private exact history coverage differs".into());
@@ -2203,6 +2209,8 @@ pub(crate) fn prepare_fixed_slots256_physical(
 const PUBLIC_WIDE16: &str = include_str!("../tests/fixtures/public_heap_map_16.rb");
 #[cfg(test)]
 const PUBLIC_WIDE64: &str = include_str!("../tests/fixtures/public_heap_map_64.rb");
+#[cfg(test)]
+const PUBLIC_WIDE256: &str = include_str!("../tests/fixtures/public_heap_map_256.rb");
 
 #[test]
 fn candidate_heap_map_public_wide_model_only_same_image_publication() {
@@ -2213,6 +2221,7 @@ fn candidate_heap_map_public_wide_model_only_same_image_publication() {
     for (source, tier, k, normal, shorter) in [
         (PUBLIC_WIDE16, Slots16, 1, 61, 1),
         (PUBLIC_WIDE64, Slots64, 3, 107, 7),
+        (PUBLIC_WIDE256, Slots256, 2, 113, 3),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("published");
@@ -2268,15 +2277,31 @@ fn candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper() {
         PUBLIC_WIDE64.replace("&mut table,64", "&mut table,18446744073709551615"),
         PUBLIC_WIDE64.replace("HashMap<u64,u64>", "HashMap<u8,u64>"),
         PUBLIC_WIDE64.replace("map_drop(table);", ""),
+        PUBLIC_WIDE256.replace("result==0 || result==113", "result==0"),
+        PUBLIC_WIDE256.replace("&mut measurements,128", "&mut measurements,129"),
+        PUBLIC_WIDE256.replace("&mut measurements,256", "&mut measurements,257"),
+        PUBLIC_WIDE256.replace("&mut measurements,256", "&mut measurements,128+128"),
+        PUBLIC_WIDE256.replace("HashMap<u64,u64>", "HashMap<u8,u64>"),
+        PUBLIC_WIDE256.replace("map_drop(result_map);", ""),
     ] {
         assert!(build_heap_map_elf(&source, &target).is_err());
         assert!(!target.exists());
     }
-    let selected = prepare_selected(PUBLIC_WIDE16).unwrap();
-    // Identical source/graph (other than explicit tier) cannot accept a
-    // valid but wrong runtime tier. No private test artifact can forge
-    // the selected public proof tier.
-    let wider = proof::verify_with_tier(PUBLIC_WIDE16, Slots64).unwrap();
+    let previous_selected = prepare_selected(PUBLIC_WIDE16).unwrap();
+    let previous_wrong = proof::verify_with_tier(PUBLIC_WIDE16, Slots64).unwrap();
+    let previous_wrong =
+        crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_wide(&previous_wrong)
+            .unwrap();
+    assert_eq!(
+        previous_wrong.source(),
+        previous_selected.proof().graph().source()
+    );
+    assert!(ModelMatched::check(&previous_selected, &previous_wrong).is_err());
+    let selected = prepare_selected(PUBLIC_WIDE256).unwrap();
+    // Even identical source, graph and runtime tier are insufficient:
+    // an explicitly linked private test image is not a public candidate.
+    // The full model gate separately rejects other runtime tier markers.
+    let wider = proof::verify_with_tier(PUBLIC_WIDE256, Slots256).unwrap();
     let wrong = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_wide(&wider).unwrap();
     assert_eq!(wrong.source(), selected.proof().graph().source());
     assert!(ModelMatched::check(&selected, &wrong).is_err());
@@ -2285,7 +2310,7 @@ fn candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper() {
         tempfile::tempdir_in(dir.path()).unwrap(),
     )
     .unwrap();
-    let changed_source = prepare_selected(&format!("\n{PUBLIC_WIDE16}")).unwrap();
+    let changed_source = prepare_selected(&format!("\n{PUBLIC_WIDE256}")).unwrap();
     assert!(ModelMatched::check(&changed_source, &artifact).is_err());
     let matched = ModelMatched::check(&selected, &artifact).unwrap();
     fs::write(&target, b"late").unwrap();
@@ -2483,11 +2508,17 @@ fn private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch() {
         for tier in [Slots8, Slots16, Slots64] {
             assert!(proof::verify_with_tier(w.fixture.source, tier).is_err());
         }
-        assert!(proof::verify_minimum_tier(w.fixture.source).is_err());
-        assert!(prepare_selected(w.fixture.source).is_err());
-        assert!(build_heap_map_elf(w.fixture.source, &target).is_err());
-        assert!(!target.exists());
+        let selected = prepare_selected(w.fixture.source).unwrap();
+        assert_eq!(selected.proof().graph().tier(), Slots256);
         let inputs = prepare_wide(w).unwrap();
+        // An explicitly linked private image is deliberately not public,
+        // even at the exact same source, selected tier and verified graph.
+        let private = link_heap_map_wide(&inputs.verified).unwrap();
+        assert_eq!(private.source(), selected.proof().graph().source());
+        assert_eq!(private.tier(), selected.proof().graph().tier());
+        assert!(!private.is_public_candidate());
+        assert!(ModelMatched::check(&selected, &private).is_err());
+        assert!(!target.exists());
         assert!(
             link_heap_map_in(&inputs.verified, tempfile::tempdir_in(dir.path()).unwrap()).is_err()
         );

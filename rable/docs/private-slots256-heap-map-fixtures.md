@@ -148,7 +148,9 @@ A conservative event-work bound under the existing source horizon is:
 Bind the source-owned graph, proved tier, retained linked ELF and readonly
 tier marker, actual site/ABI descriptors, independent reference and exact
 decoded events/state. Reject both sources under Slots64 before emission;
-public minimum tier must still reject 128/256. Independently reject
+minimum selection in the separate public activation candidate must select
+Slots256. A raw explicitly linked private fixture remains unable to
+publish even at that same selected tier. Independently reject
 capacity1,65,129,257,u64::MAX, changed tier or source, false contract,
 changed site/result/trace/mapping, and exact missing-response mismatch.
 Check every full/short schedule, no-op/denial state and untouched peer
