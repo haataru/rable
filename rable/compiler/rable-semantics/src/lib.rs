@@ -70,6 +70,13 @@ pub use rable_x86_model::{
     model_closed_resource_graph_elf, model_closed_typed_graph_elf,
     model_closed_typed_sample_fixture_elf,
 };
+pub use rable_x86_model::{
+    TextTypedAbi, TextTypedBoundary, TextTypedConversion, TextTypedConversionSite, TextTypedEvent,
+    TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
+    TextTypedObservation, TextTypedOwner, TextTypedOwnerBinding, TextTypedPhase,
+    TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
+    model_closed_text_typed_elf,
+};
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
 use rable_mir::Program;

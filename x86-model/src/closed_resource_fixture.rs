@@ -14,6 +14,9 @@ pub use typed::*;
 #[path = "closed_composed_typed.rs"]
 mod composed;
 pub use composed::*;
+#[path = "closed_text_typed.rs"]
+mod text;
+pub use text::*;
 #[path = "closed_resource_graph.rs"]
 mod graph;
 pub use graph::*;
@@ -390,6 +393,7 @@ pub(super) struct Watch {
     returned: Option<u64>,
     typed: Option<typed::Trace>,
     composed: Option<composed::Trace>,
+    text: Option<text::Trace>,
     root: u16,
     generic: bool,
 }
@@ -515,6 +519,7 @@ impl Watch {
             returned: None,
             typed: None,
             composed: None,
+            text: None,
             root: fixed_id(ResourceFixtureFunction::Main),
             generic: false,
         })
@@ -785,7 +790,7 @@ impl Watch {
             state: self.snapshot(),
         })?;
         let mut tracker = RoleWrites::new(activation, slot, role_len);
-        if self.typed.is_some() || self.composed.is_some() {
+        if self.typed.is_some() || self.composed.is_some() || self.text.is_some() {
             tracker.recent = Some(vec![0; role_len]);
         }
         cpu.resource_frames.push(tracker);
@@ -814,6 +819,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.enter_frame(self);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.text.take() {
+            let result = trace.enter_frame(self);
+            self.text = Some(trace);
             result?;
         }
         Ok(())
@@ -868,6 +878,12 @@ impl Watch {
             return Ok(());
         }
         if i.mnemonic() == M::Call {
+            if let Some(trace) = &self.text
+                && trace.before_utf8_call(self, cpu, i, f)?
+            {
+                return Ok(());
+            }
+
             let site = self.site(i)?;
             if i.op0_kind() != K::NearBranch64
                 || i.next_ip() != i.ip() + 5
@@ -1042,6 +1058,11 @@ impl Watch {
                     self.composed = Some(trace);
                     result?;
                 }
+                if let Some(mut trace) = self.text.take() {
+                    let result = trace.return_frame(self, &f, &tracker, raw);
+                    self.text = Some(trace);
+                    result?;
+                }
             } else {
                 f.closing += 1;
                 f.next_ip = i.next_ip();
@@ -1088,6 +1109,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.enter_helper(self, cpu, i, target, &site, &args);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.text.take() {
+            let result = trace.enter_helper(self, cpu, i, target, &site, &args);
+            self.text = Some(trace);
             result?;
         }
         self.enter_frame(cpu, i, target, args, site.owner_result)
@@ -1165,6 +1191,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.enter_primitive(self, i, role, op);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.text.take() {
+            let result = trace.enter_primitive(self, i, role, op);
+            self.text = Some(trace);
             result?;
         }
         self.runtime = Some(Runtime {
@@ -1413,6 +1444,11 @@ impl Watch {
             self.composed = Some(trace);
             checked?;
         }
+        if let Some(mut trace) = self.text.take() {
+            let checked = trace.finish_primitive(self, p.op, id, p.arg, result, p.before.clone());
+            self.text = Some(trace);
+            checked?;
+        }
         self.record(ResourceGraphEvent::Primitive {
             operation: p.op,
             owner: id,
@@ -1423,7 +1459,16 @@ impl Watch {
         })
     }
     pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if let Some(trace) = &self.text
+            && trace.utf8_pending()
+        {
+            return trace.before_utf8_instruction(self, cpu, i);
+        }
+
         if let Some(trace) = &self.composed {
+            trace.check_suspended(self, cpu)?;
+        }
+        if let Some(trace) = &self.text {
             trace.check_suspended(self, cpu)?;
         }
         if i.mnemonic() == M::Syscall {
@@ -1438,6 +1483,14 @@ impl Watch {
         Ok(())
     }
     pub(super) fn entered(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if self.text.as_ref().is_some_and(text::Trace::utf8_pending) {
+            let mut trace = self.text.take().ok_or("text trace absent")?;
+            let checked = trace.after_utf8_instruction(self, cpu, i);
+            self.text = Some(trace);
+            checked?;
+            return Ok(());
+        }
+
         if i.mnemonic() == M::Syscall {
             // Syscall RAX has already become its result; exact pending
             // operation and observed mapping distinguish the fixed requests.
@@ -1462,6 +1515,9 @@ impl Watch {
             if let Some(trace) = &self.composed {
                 trace.check_suspended(self, cpu)?;
             }
+            if let Some(trace) = &self.text {
+                trace.check_suspended(self, cpu)?;
+            }
             return Ok(());
         }
         if self.stack.last().is_some_and(|f| {
@@ -1479,6 +1535,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.observe_marker(self, cpu, i);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.text.take() {
+            let result = trace.observe_marker(self, cpu, i);
+            self.text = Some(trace);
             result?;
         }
         if let Some((&function, _)) = self.functions.iter().find(|(_, r)| r.0 == cpu.ip) {
@@ -1500,6 +1561,10 @@ impl Watch {
             }
             let site = self.site(i)?;
             self.enter_runtime(cpu, i, op, site)?;
+        } else if let Some(mut trace) = self.text.take() {
+            let result = trace.enter_utf8_if_target(self, cpu, i);
+            self.text = Some(trace);
+            result?;
         }
         Ok(())
     }

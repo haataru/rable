@@ -41,6 +41,13 @@ pub use closed_resource_fixture::{
     model_closed_resource_fixture_elf, model_closed_resource_graph_elf,
     model_closed_typed_graph_elf, model_closed_typed_sample_fixture_elf,
 };
+pub use closed_resource_fixture::{
+    TextTypedAbi, TextTypedBoundary, TextTypedConversion, TextTypedConversionSite, TextTypedEvent,
+    TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
+    TextTypedObservation, TextTypedOwner, TextTypedOwnerBinding, TextTypedPhase,
+    TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
+    model_closed_text_typed_elf,
+};
 mod byte_stdio;
 mod closed_stream_fixture;
 mod repeated_stream_fixture;
