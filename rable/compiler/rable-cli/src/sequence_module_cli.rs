@@ -763,8 +763,8 @@ mod tests {
             #[verified] fn main()->u8 effects [Alloc] ensures{result==42}
             {
               let values:Vec<i16>=vec_empty::<i16>();
-              let result:u8=inspect(&values);
-              vec_drop(values);return result;
+              let answer:u8=inspect(&values);
+              vec_drop(values);return answer;
             }
         "#;
         let module =
