@@ -17,7 +17,7 @@ use cranelift_object::object::{
 };
 use rable_logic::{
     ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand, NativeSequenceLayout,
-    PreparedTypedMachineLayout, TypedMachineRole, TypedMachineSlot,
+    PreparedTypedMachineLayout, TypedMachineRole,
 };
 use rable_semantics::{
     ResourceFixturePrimitive as P, TypedGraphFixtureFrame, TypedGraphShape, TypedSampleCallSite,
@@ -51,13 +51,28 @@ enum FramePlan<'p, 'g> {
         graph: &'p rable_logic::PreparedComposedTextGraph<'g>,
         frame: &'p rable_logic::TextMachineFrame,
     },
+    #[cfg(test)]
+    Scoped {
+        graph: &'p rable_logic::PreparedScopedLoanByteGraph<'g>,
+        frame: &'p rable_logic::ScopedLoanMachineFrame,
+    },
 }
 impl FramePlan<'_, '_> {
-    fn slot_info(&self, local: usize) -> Option<(TypedMachineRole, u32, u32)> {
+    fn slot_count(&self) -> usize {
+        match self {
+            Self::Single(plan) => plan.slots().len(),
+            Self::Composed { frame, .. } => frame.slots().len(),
+            #[cfg(test)]
+            Self::Text { frame, .. } => frame.slots().len(),
+            #[cfg(test)]
+            Self::Scoped { frame, .. } => frame.slots().len(),
+        }
+    }
+    fn slot_info(&self, local: usize) -> Result<(TypedMachineRole, u32, u32), String> {
         #[cfg(test)]
         if let Self::Text { frame, .. } = self {
             use rable_logic::TextMachineRole as R;
-            let s = frame.slots().get(local)?;
+            let s = frame.slots().get(local).ok_or("missing text slot")?;
             let role = match s.role() {
                 R::Owner { owner, mutable } => TypedMachineRole::Owner {
                     shape: owner.shape,
@@ -65,24 +80,30 @@ impl FramePlan<'_, '_> {
                 },
                 R::Copy { shape, mutable } => TypedMachineRole::Copy { shape, mutable },
             };
-            return Some((role, s.offset(), s.width()));
+            return Ok((role, s.offset(), s.width()));
         }
-        let slots: &[TypedMachineSlot] = match self {
-            Self::Single(plan) => plan.slots(),
-            Self::Composed { frame, .. } => frame.slots(),
-            #[cfg(test)]
-            Self::Text { .. } => return None,
-        };
-        let s = slots.get(local)?;
-        Some((s.role(), s.offset(), s.width()))
-    }
-    fn slot_count(&self) -> usize {
-        match self {
-            Self::Single(plan) => plan.slots().len(),
-            Self::Composed { frame, .. } => frame.slots().len(),
-            #[cfg(test)]
-            Self::Text { frame, .. } => frame.slots().len(),
+        #[cfg(test)]
+        if let Self::Scoped { frame, .. } = self {
+            use rable_logic::ScopedLoanMachineRole as R;
+            let s = frame.slots().get(local).ok_or("missing scoped slot")?;
+            let role = match s.role() {
+                R::Copy { shape, mutable } => TypedMachineRole::Copy { shape, mutable },
+                R::Owner { shape, mutable } => TypedMachineRole::Owner { shape, mutable },
+                R::Holder { shape, mode } => TypedMachineRole::Owner {
+                    shape,
+                    mutable: mode == rable_mir::owned_sequence::LoanMode::Exclusive,
+                },
+            };
+            return Ok((role, s.offset(), s.width()));
         }
+        let s = match self {
+            Self::Single(plan) => plan.slots().get(local),
+            Self::Composed { frame, .. } => frame.slots().get(local),
+            #[cfg(test)]
+            Self::Scoped { .. } | Self::Text { .. } => unreachable!(),
+        }
+        .ok_or("missing typed slot")?;
+        Ok((s.role(), s.offset(), s.width()))
     }
     fn layout(&self, shape: usize) -> Option<&NativeSequenceLayout<'_>> {
         match self {
@@ -90,6 +111,8 @@ impl FramePlan<'_, '_> {
             Self::Composed { graph, .. } => graph.layout(shape),
             #[cfg(test)]
             Self::Text { graph, .. } => graph.layout(shape),
+            #[cfg(test)]
+            Self::Scoped { graph, .. } => graph.layout(shape),
         }
     }
     fn frame_bytes(&self) -> u32 {
@@ -98,11 +121,21 @@ impl FramePlan<'_, '_> {
             Self::Composed { frame, .. } => frame.marker_offset(),
             #[cfg(test)]
             Self::Text { frame, .. } => frame.marker_offset(),
+            #[cfg(test)]
+            Self::Scoped { frame, .. } => frame.marker_offset(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
         match self {
             Self::Single(plan) => plan.reserve_byte_target(block, op),
+            #[cfg(test)]
+            Self::Scoped { frame, .. } => {
+                frame.reserve_byte_target(rable_logic::ScopedLoanMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
             Self::Composed { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -121,6 +154,14 @@ impl FramePlan<'_, '_> {
     fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
         match self {
             Self::Single(plan) => plan.read_byte_range(block, op),
+            #[cfg(test)]
+            Self::Scoped { frame, .. } => {
+                frame.read_byte_range(rable_logic::ScopedLoanMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
             Self::Composed { frame, .. } => {
                 frame.read_byte_range(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -216,9 +257,7 @@ impl Lower<'_, '_, '_> {
         self.require(ok);
     }
     fn slot_info(&self, local: usize) -> Result<(TypedMachineRole, u32, u32), String> {
-        self.plan
-            .slot_info(local)
-            .ok_or("missing typed slot".into())
+        self.plan.slot_info(local)
     }
     fn owner_shape(&self, local: usize, write: bool) -> Result<usize, String> {
         #[cfg(test)]

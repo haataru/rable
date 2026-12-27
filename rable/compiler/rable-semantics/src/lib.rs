@@ -34,7 +34,9 @@ pub use rable_x86_model::{
     ComposedTypedAbi, ComposedTypedBoundary, ComposedTypedCallSite, ComposedTypedCopyBinding,
     ComposedTypedEvent, ComposedTypedFixtureFrame, ComposedTypedFixturePlan,
     ComposedTypedMarkerSite, ComposedTypedObservation, ComposedTypedOwnerBinding,
-    ComposedTypedPhase, ComposedTypedPrimitiveObservation, model_closed_composed_typed_elf,
+    ComposedTypedPhase, ComposedTypedPrimitiveObservation, ScopedMachineAccess,
+    ScopedMachineBinding, ScopedMachineBoundary, ScopedMachineEdge, ScopedMachineHelper,
+    ScopedMachineObservation, model_closed_composed_typed_elf, model_closed_scoped_typed_elf,
 };
 pub use rable_x86_model::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,

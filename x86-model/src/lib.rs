@@ -56,6 +56,10 @@ pub use closed_resource_fixture::{
     TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
     model_closed_text_typed_elf,
 };
+pub use closed_resource_fixture::{
+    ScopedMachineAccess, ScopedMachineBinding, ScopedMachineBoundary, ScopedMachineEdge,
+    ScopedMachineHelper, ScopedMachineObservation, model_closed_scoped_typed_elf,
+};
 mod byte_stdio;
 mod closed_stream_fixture;
 mod repeated_stream_fixture;
