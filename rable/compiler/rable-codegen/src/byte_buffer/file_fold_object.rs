@@ -714,23 +714,100 @@ pub(super) fn report_image(
     let output = dir.path().join("model-only-file-fold-report");
     let abi = proof.private_abi()?;
     let (image, frame) = link_inner(abi.fold(), Some(&abi), &output, 0o400)?;
+    Ok((image, report_frame(frame)?))
+}
+
+#[cfg(test)]
+fn report_frame(frame: Frame) -> Result<rable_semantics::FileFoldReportFrame, String> {
     let [formatter_site, write_site] = frame.report_sites.ok_or("missing report descriptor")?;
-    Ok((
-        image,
-        rable_semantics::FileFoldReportFrame {
-            fold: rable_semantics::FileFoldFrame {
-                frame_size: frame.frame_size,
-                slot_offset: frame.slot_offset,
-                state_types: frame.state_types,
-                read_site: frame.read_site,
-                init_site: frame.init_site,
-                step_site: frame.step_site,
-                finish_site: frame.finish_site,
-            },
-            formatter_site,
-            write_site,
+    Ok(rable_semantics::FileFoldReportFrame {
+        fold: rable_semantics::FileFoldFrame {
+            frame_size: frame.frame_size,
+            slot_offset: frame.slot_offset,
+            state_types: frame.state_types,
+            read_site: frame.read_site,
+            init_site: frame.init_site,
+            step_site: frame.step_site,
+            finish_site: frame.finish_site,
         },
-    ))
+        formatter_site,
+        write_site,
+    })
+}
+
+/// Fresh retained compiler image, only in controlled Linux fixture tests.
+/// No API accepts arbitrary input ELF bytes; the proof and original file are
+/// kept live for the complete no-launch model gate and optional child test.
+#[cfg(test)]
+pub(super) struct ReportOriginal<'p> {
+    pub(super) proof: &'p rable_logic::file_fold::VerifiedFileFoldReport,
+    pub(super) image: Vec<u8>,
+    pub(super) frame: rable_semantics::FileFoldReportFrame,
+    pub(super) directory: tempfile::TempDir,
+    pub(super) path: std::path::PathBuf,
+    file: fs::File,
+    id: (u64, u64),
+}
+
+#[cfg(test)]
+impl<'p> ReportOriginal<'p> {
+    pub(super) fn new(
+        proof: &'p rable_logic::file_fold::VerifiedFileFoldReport,
+    ) -> Result<Self, String> {
+        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let path = directory.path().join("held-file-fold-report");
+        let abi = proof.private_abi()?;
+        let (image, frame) = link_inner(abi.fold(), Some(&abi), &path, 0o500)?;
+        let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let m = file.metadata().map_err(|e| e.to_string())?;
+        let original = Self {
+            proof,
+            image,
+            frame: report_frame(frame)?,
+            directory,
+            path,
+            file,
+            id: (m.dev(), m.ino()),
+        };
+        original.check()?;
+        Ok(original)
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
+        let m = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let fd = self.file.metadata().map_err(|e| e.to_string())?;
+        let parent = fs::canonicalize(self.directory.path()).map_err(|e| e.to_string())?;
+        let parent_m = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
+        let meta_ok = |m: &fs::Metadata| {
+            m.is_file()
+                && m.nlink() == 1
+                && (m.dev(), m.ino()) == self.id
+                && m.len() == self.image.len() as u64
+                && m.permissions().mode() & 0o7777 == 0o500
+        };
+        if !meta_ok(&m)
+            || !meta_ok(&fd)
+            || !parent_m.is_dir()
+            || parent_m.permissions().mode() & 0o7777 != 0o700
+            || self.path.parent() != Some(parent.as_path())
+            || fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
+            || read_image(&self.path)? != self.image
+        {
+            return Err("retained file fold report path or inode differs".into());
+        }
+        let mut bytes = vec![0; self.image.len()];
+        self.file
+            .read_exact_at(&mut bytes, 0)
+            .map_err(|e| e.to_string())?;
+        if bytes != self.image || !meta_ok(&self.file.metadata().map_err(|e| e.to_string())?) {
+            return Err("retained file fold report fd differs".into());
+        }
+        Ok(())
+    }
 }
 
 /// The physical fixture gets one fresh retained original. There is no

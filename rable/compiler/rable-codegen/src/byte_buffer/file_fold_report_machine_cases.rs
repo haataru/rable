@@ -51,7 +51,7 @@ fn check(
     policy: FileValidatorPolicy<'_>,
     writes: &[ReportWriteReply],
     data: Option<&[u8]>,
-) {
+) -> u8 {
     let reads = policy
         .reads
         .iter()
@@ -124,6 +124,7 @@ fn check(
         assert!(actual.writes.is_empty());
         assert_eq!(actual.unused_writes, writes.len());
     }
+    actual.fold.file.elf.exit
 }
 
 // Negative copies are exclusively in-memory model inputs. Replace the exact
@@ -284,3 +285,6 @@ fn bounded_file_fold_private_emitted_report_same_image_all_write_positions() {
         }
     }
 }
+
+#[path = "file_fold_report_physical.rs"]
+mod physical;
