@@ -239,7 +239,7 @@ fn candidate_composed_mutation_rejects_unsupported_and_late_occupants_no_launch(
     assert_eq!(classify(&ordinary).unwrap(), Route::Ordinary);
     // Proof-valid composition with Replace only, Pop path replaced by exact
     // element read. Old unsupported one-kind multi-frame behavior retained.
-    let one_kind=SOURCE.replace("\r\n","\n").replace("match vec_try_pop(&mut returned){\n        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},\n        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},\n    }","let item:Sample=vec_at(&returned,0);let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;");
+    let one_kind=SOURCE.replace("\r\n","\n").replace("match vec_try_pop(&mut returned){\n        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},\n        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},\n    }","let remaining:Sample=vec_at(&returned,0);let code:u8=remaining.code;vec_drop(returned);vec_drop(peers);return code;");
     let one = proof(&one_kind);
     assert_eq!(classify(&one).unwrap(), Route::UnsupportedOneKind);
     let variable = SOURCE.replace(

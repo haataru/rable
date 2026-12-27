@@ -650,7 +650,7 @@ fn typed_composed_mutation_rejects_one_kind_dynamic_and_false_contract_without_l
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("input.rb");
     let output = dir.path().join("program");
-    let one_kind=COMPOSED_MIXED.replace("\r\n","\n").replace("match vec_try_pop(&mut returned){\n        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},\n        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},\n    }","let item:Sample=vec_at(&returned,0);let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;");
+    let one_kind=COMPOSED_MIXED.replace("\r\n","\n").replace("match vec_try_pop(&mut returned){\n        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},\n        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},\n    }","let remaining:Sample=vec_at(&returned,0);let code:u8=remaining.code;vec_drop(returned);vec_drop(peers);return code;");
     let variable = COMPOSED_MIXED.replace(
         "match vec_try_replace(&mut buffer,0,next)",
         "let idx:u64=0;match vec_try_replace(&mut buffer,idx,next)",
