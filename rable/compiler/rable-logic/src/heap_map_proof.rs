@@ -4,7 +4,12 @@
 use rable_mir::heap_map_graph::{self as graph, Field, Graph, HeapMapTier, Operation, ReturnValue};
 use rable_semantics::resource_reference::ReserveResponse;
 use std::collections::{BTreeMap, BTreeSet};
+mod iterator;
 mod typed;
+pub use iterator::{
+    MapIteratorProofError, MapIteratorProofHistory, MapIteratorProofStep, VerifiedMapIterator,
+    verify_map_iterator,
+};
 pub use typed::{
     TypedCompletion, TypedHistory, TypedProofError, TypedProofResult, TypedProofStep,
     VerifiedTypedHeapMap, verify_typed,

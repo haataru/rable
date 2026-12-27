@@ -231,14 +231,14 @@ fn check_catalog(graph: &TypedGraph) -> R<()> {
 }
 
 #[derive(Default)]
-struct ProofState {
-    raw: State,
-    witnesses: BTreeMap<u64, CollectionType>,
+pub(super) struct ProofState {
+    pub(super) raw: State,
+    pub(super) witnesses: BTreeMap<u64, CollectionType>,
 }
 impl ProofState {
     // Observation data types only are shared with the independent Store.
     // These values come from the elementary State, not the reference replay.
-    fn snapshot(&self, catalog: &[CollectionType]) -> R<observation::Snapshot> {
+    pub(super) fn snapshot(&self, catalog: &[CollectionType]) -> R<observation::Snapshot> {
         self.raw.check().map_err(|_| TypedProofError::Invariant)?;
         if !self.witnesses.keys().copied().eq(0..self.raw.next_owner) {
             return Err(TypedProofError::Invariant);
@@ -347,7 +347,7 @@ impl ProofState {
     }
 }
 
-fn typed_pair(kind: TypedResultKind, pair: OperationResult) -> R<TypedProofResult> {
+pub(super) fn typed_pair(kind: TypedResultKind, pair: OperationResult) -> R<TypedProofResult> {
     let value = match kind {
         TypedResultKind::Reserve if pair.status <= 2 && pair.value == 0 => None,
         TypedResultKind::Put(v) if pair.status <= 2 && (pair.status == 1 || pair.value == 0) => {
@@ -448,7 +448,7 @@ fn history(graph: &TypedGraph, responses: Vec<ReserveResponse>) -> R<TypedHistor
     })
 }
 
-fn role(kind: TypedResultKind) -> bridge::ResultRole {
+pub(super) fn role(kind: TypedResultKind) -> bridge::ResultRole {
     match kind {
         TypedResultKind::Reserve => bridge::ResultRole::Reserve,
         TypedResultKind::Put(v) => bridge::ResultRole::Put(v),
