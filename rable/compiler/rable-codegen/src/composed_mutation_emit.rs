@@ -17,6 +17,9 @@ use rable_semantics::{
 #[path = "composed_mutation_native.rs"]
 mod native;
 
+#[path = "composed_mutation_publication.rs"]
+mod publication;
+
 pub(super) const EXTRAS: [&str; 2] = ["rable_buffer_write", "rable_buffer_truncate_tail"];
 type Extras = [Option<(FuncId, ir::FuncRef)>; 2];
 
@@ -321,9 +324,18 @@ impl<'p, 'g> Retained<'p, 'g> {
         plan: &'p PreparedComposedMutationMachineLayout<'g>,
         mode: RetainedMode,
     ) -> Result<Self, String> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let (object, captured) = object_inner(Plan::Mutation(plan))?;
         let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        Self::link_original_in(plan, mode, directory)
+    }
+    fn link_original_in(
+        plan: &'p PreparedComposedMutationMachineLayout<'g>,
+        mode: RetainedMode,
+        directory: tempfile::TempDir,
+    ) -> Result<Self, String> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let (object, captured) = object_inner(Plan::Mutation(plan))?;
         let path = directory.path().join(mode.name());
         let runtime = compile_mutation_runtime(TypedMutationProfile::Mixed)?;
         link_parts(&object, Some(&runtime), None, &path)?;
@@ -356,6 +368,9 @@ impl<'p, 'g> Retained<'p, 'g> {
         Ok(result)
     }
     fn check_bytes(&self) -> Result<(), String> {
+        self.check_mode(self.mode.mode())
+    }
+    fn check_mode(&self, mode: u32) -> Result<(), String> {
         use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
         let exact_meta = |meta: &fs::Metadata| {
             meta.is_file()
@@ -363,7 +378,7 @@ impl<'p, 'g> Retained<'p, 'g> {
                 && meta.ino() == self.inode
                 && meta.nlink() == 1
                 && meta.len() == self.bytes.len() as u64
-                && meta.permissions().mode() & 0o7777 == self.mode.mode()
+                && meta.permissions().mode() & 0o7777 == mode
         };
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
         if !exact_meta(&meta) || !exact_meta(&self.file.metadata().map_err(|e| e.to_string())?) {
