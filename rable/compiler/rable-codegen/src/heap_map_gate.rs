@@ -2125,6 +2125,80 @@ pub(crate) fn prepare_fixed_wide_physical(
     Ok(FixedWideMapPreflight { kind, artifact })
 }
 
+// Strictly the two sparse 256-slot fixtures. DENSE256 has no physical kind
+// or constructor, and remains model-only.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FixedSlots256MapNativeKind {
+    Collision256,
+    Peer256,
+}
+#[cfg(test)]
+impl FixedSlots256MapNativeKind {
+    fn fixture(self) -> WideFixture {
+        SLOTS256_FIXTURES[match self {
+            Self::Collision256 => 0,
+            Self::Peer256 => 1,
+        }]
+    }
+    pub(crate) fn normal(self) -> u8 {
+        match self {
+            Self::Collision256 => 105,
+            Self::Peer256 => 77,
+        }
+    }
+    fn counts(self) -> (usize, usize) {
+        match self {
+            Self::Collision256 => (10, 5),
+            Self::Peer256 => (8, 7),
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) struct FixedSlots256MapPreflight {
+    kind: FixedSlots256MapNativeKind,
+    artifact: crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap,
+}
+#[cfg(test)]
+impl FixedSlots256MapPreflight {
+    pub(crate) fn kind(&self) -> FixedSlots256MapNativeKind {
+        self.kind
+    }
+    pub(crate) fn artifact(
+        &self,
+    ) -> &crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap {
+        &self.artifact
+    }
+}
+#[cfg(test)]
+pub(crate) fn prepare_fixed_slots256_physical(
+    kind: FixedSlots256MapNativeKind,
+) -> Result<FixedSlots256MapPreflight, String> {
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map, link_heap_map_wide};
+    let w = kind.fixture();
+    // Both sparse fixtures require exactly three potential positive reserve
+    // sites and their literal expected normal exits. No tier/source parameter.
+    if w.tier != Slots256
+        || w.fixture.k != 3
+        || w.fixture.complete_returns.last().copied() != Some(u64::from(kind.normal()))
+    {
+        return Err("sparse 256 map fixed tier/normal literal differs".into());
+    }
+    let inputs = prepare_wide(w)?;
+    if link_heap_map(&inputs.verified).is_ok() || prepare_selected(w.fixture.source).is_ok() {
+        return Err("sparse 256 map acquired legacy/public route".into());
+    }
+    let artifact = link_heap_map_wide(&inputs.verified)?;
+    if artifact.is_public_candidate()
+        || artifact.tier() != Slots256
+        || check_wide_artifact(w, &inputs, &artifact)? != kind.counts()
+    {
+        return Err("sparse 256 map private exact history coverage differs".into());
+    }
+    artifact.check()?;
+    Ok(FixedSlots256MapPreflight { kind, artifact })
+}
+
 #[cfg(test)]
 const PUBLIC_WIDE16: &str = include_str!("../tests/fixtures/public_heap_map_16.rb");
 #[cfg(test)]
