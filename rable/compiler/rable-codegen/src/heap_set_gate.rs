@@ -1,5 +1,6 @@
 //! Fixed private set model gate. These source fixtures exercise SetGraph
-//! and its separate retained machine image, rather than MapPut. No process or public authority.
+//! and its separate retained machine image, rather than MapPut. This module
+//! never launches a process or grants public publication authority.
 use rable_logic::heap_map_proof::{
     SetCompletion, SetHistory, SetProofOutcome, SetProofResult, VerifiedHeapSet, verify_set,
 };
@@ -17,7 +18,7 @@ const REFILL: &str = include_str!("heap_map_gate_fixtures/set_u8_u64_refill.rb")
 
 // Only the two fixed source constants reach this private fixture shell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SetFixture {
+pub(crate) enum SetFixture {
     Collision,
     Refill,
 }
@@ -44,6 +45,11 @@ impl SetFixture {
         match self {
             Self::Collision => Scalar::U64(if responses[0] == Available { 1 } else { 2 }),
             Self::Refill => Scalar::Bool(responses[0] == Available),
+        }
+    }
+    pub(crate) fn normal(self) -> u8 {
+        match self {
+            Self::Collision | Self::Refill => 1,
         }
     }
 }
@@ -307,50 +313,113 @@ fn match_all(
     Ok(runs)
 }
 
+fn checked_fixed_set_artifact(kind: SetFixture) -> Result<(LinkedHeapSet, (usize, usize)), String> {
+    let proof = prepare_fixed(kind)?;
+    let artifact = link_heap_set(&proof)?;
+    let retained = artifact.bytes().to_vec();
+    let runs = match_all(&proof, &artifact)?;
+    let mut counts = (0, 0);
+    let mut normal = 0;
+    if runs.len() != 15 {
+        return Err("fixed set decoded history extent differs".into());
+    }
+    for (h, actual) in proof.histories().iter().zip(runs) {
+        match actual {
+            HeapMapModelRun::Complete(actual) => {
+                if h.responses.len() != 3 {
+                    return Err("fixed set short history unexpectedly completed".into());
+                }
+                let expected = proof
+                    .graph()
+                    .return_kind()
+                    .encode(kind.expected_return(&h.responses))
+                    .map_err(|e| format!("fixed set literal return: {e:?}"))?;
+                if actual.mode != HeapMapMode::Set
+                    || actual.tier != ModelTier::Slots8
+                    || actual.elf.exit_arg != expected
+                    || u64::from(actual.elf.exit) != expected
+                    || actual.allocations_consumed != 3
+                    || actual.unused_allocations != 0
+                {
+                    return Err("fixed set complete literal history differs".into());
+                }
+                if h.responses == [Available, Available, Available] {
+                    let duplicate = actual
+                        .operations
+                        .get(6)
+                        .ok_or("fixed set duplicate site missing")?;
+                    if actual.elf.exit != kind.normal()
+                        || duplicate.events.is_empty()
+                        || !duplicate
+                            .events
+                            .iter()
+                            .all(|e| matches!(e, HeapMapEvent::Access { write: false, .. }))
+                    {
+                        return Err("fixed set normal exit/duplicate read differs".into());
+                    }
+                    normal += 1;
+                }
+                counts.0 += 1;
+            }
+            HeapMapModelRun::MissingResponse(actual) => {
+                if h.responses.len() >= 3
+                    || actual.mode != HeapMapMode::Set
+                    || actual.tier != ModelTier::Slots8
+                    || actual.site as usize != kind.missing_sites()[h.responses.len()]
+                    || actual.allocations_consumed != h.responses.len()
+                {
+                    return Err("fixed set short missing history differs".into());
+                }
+                counts.1 += 1;
+            }
+        }
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("fixed set retained original bytes differ".into());
+        }
+    }
+    if counts != (8, 7) || normal != 1 {
+        return Err("fixed set exact full/short/normal coverage differs".into());
+    }
+    artifact.check()?;
+    Ok((artifact, counts))
+}
+
 #[test]
 fn private_set_fixed_source_exact_same_image_all_decoded_histories_without_launch() {
     let mut counts = (0, 0);
     for kind in [SetFixture::Collision, SetFixture::Refill] {
-        let proof = prepare_fixed(kind).unwrap();
-        let artifact = link_heap_set(&proof).unwrap();
-        let runs = match_all(&proof, &artifact).unwrap();
-        for (h, actual) in proof.histories().iter().zip(runs) {
-            match actual {
-                HeapMapModelRun::Complete(actual) => {
-                    assert_eq!(actual.mode, HeapMapMode::Set);
-                    assert_eq!(
-                        actual.elf.exit_arg,
-                        proof
-                            .graph()
-                            .return_kind()
-                            .encode(kind.expected_return(&h.responses))
-                            .unwrap()
-                    );
-                    if h.responses == [Available, Available, Available] {
-                        assert_eq!(actual.elf.exit, 1);
-                        assert!(!actual.operations[6].events.is_empty());
-                        assert!(
-                            actual.operations[6]
-                                .events
-                                .iter()
-                                .all(|e| matches!(e, HeapMapEvent::Access { write: false, .. }))
-                        );
-                    }
-                    counts.0 += 1;
-                }
-                HeapMapModelRun::MissingResponse(actual) => {
-                    assert_eq!(actual.mode, HeapMapMode::Set);
-                    assert_eq!(
-                        actual.site as usize,
-                        kind.missing_sites()[h.responses.len()]
-                    );
-                    counts.1 += 1;
-                }
-            }
-        }
-        artifact.check().unwrap();
+        let (_, observed) = checked_fixed_set_artifact(kind).unwrap();
+        counts.0 += observed.0;
+        counts.1 += observed.1;
     }
     assert_eq!(counts, (16, 14));
+}
+
+// Separate fixed-source physical token. No caller-supplied source or already
+// linked artifact can manufacture it. The shared model regression above uses
+// exactly the same proof/reference/byte/decoder gate before returning the
+// original nonexecutable image.
+pub(crate) struct FixedSetPreflight {
+    kind: SetFixture,
+    artifact: LinkedHeapSet,
+}
+impl FixedSetPreflight {
+    pub(crate) fn kind(&self) -> SetFixture {
+        self.kind
+    }
+    pub(crate) fn artifact(&self) -> &LinkedHeapSet {
+        &self.artifact
+    }
+}
+
+pub(crate) fn prepare_fixed_set_physical(kind: SetFixture) -> Result<FixedSetPreflight, String> {
+    let (artifact, counts) = checked_fixed_set_artifact(kind)?;
+    if counts != (8, 7) || artifact.graph().source() != kind.source() {
+        return Err("fixed set exact private preflight differs".into());
+    }
+    artifact.check()?;
+    Ok(FixedSetPreflight { kind, artifact })
 }
 
 #[test]

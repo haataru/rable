@@ -1326,7 +1326,8 @@ fn check_linked_set_mode(bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Private set artifact retains the exact sealed source graph and plan; no
-/// raw LinkedHeapMap getter, chmod, output publication or host capability.
+/// exposed raw LinkedHeapMap getter, chmod or output publication. Only the
+/// fixed-source physical test child may act on its preflight-matched original.
 #[cfg(test)]
 pub(crate) struct LinkedHeapSet {
     inner: LinkedHeapMap,
