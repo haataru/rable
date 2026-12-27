@@ -70,12 +70,14 @@ enum ExactPhysical<'a> {
     Narrow(&'a Ready),
     Wide(&'a WideReady),
     Slots256(&'a Slots256Ready),
+    Slots4096(&'a Slots4096Ready),
 }
 fn run_original(gate: ExactPhysical<'_>) -> Result<u8> {
     let f = match gate {
         ExactPhysical::Narrow(g) => g.preflight.artifact(),
         ExactPhysical::Wide(g) => g.preflight.artifact(),
         ExactPhysical::Slots256(g) => g.preflight.artifact(),
+        ExactPhysical::Slots4096(g) => g.preflight.artifact(),
     };
     let dir = tempfile::tempdir_in(f.directory.path()).map_err(|e| e.to_string())?;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
@@ -443,6 +445,136 @@ fn private_slots256_heap_map_collision256_native_after_exact_gate() {
 fn private_slots256_heap_map_peer256_native_after_exact_gate() {
     assert_eq!(
         Slots256Ready::new(Slots256Kind::Peer256)
+            .unwrap()
+            .run()
+            .unwrap(),
+        77
+    );
+}
+
+use crate::heap_map_gate::{
+    FixedSlots4096MapNativeKind as Slots4096Kind, FixedSlots4096MapPreflight,
+    prepare_fixed_slots4096_physical,
+};
+struct Slots4096Ready {
+    preflight: FixedSlots4096MapPreflight,
+}
+impl Slots4096Ready {
+    fn new(kind: Slots4096Kind) -> Result<Self> {
+        let preflight = prepare_fixed_slots4096_physical(kind)?;
+        if preflight.kind() != kind {
+            return Err("sparse 4096 map fixed kind differs".into());
+        }
+        let ready = Self { preflight };
+        ready.check()?;
+        Ok(ready)
+    }
+    fn check(&self) -> Result<()> {
+        let f = self.preflight.artifact();
+        if f.tier() != rable_mir::heap_map_graph::HeapMapTier::Slots4096 || f.is_public_candidate()
+        {
+            return Err("sparse 4096 map exact private tier differs".into());
+        }
+        f.check()
+    }
+    fn run(self) -> Result<u8> {
+        self.check()?;
+        let f = self.preflight.artifact();
+        // All seven exact full/short histories for this retained original
+        // have been matched; only this inode receives executable permission.
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = f.check_mode(0o500) {
+            let _ = f
+                .original
+                .set_permissions(fs::Permissions::from_mode(0o400));
+            return Err(e);
+        }
+        let actual = run_original(ExactPhysical::Slots4096(&self));
+        let unchanged = f.check_mode(0o500);
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|e| e.to_string())?;
+        unchanged?;
+        self.check()?;
+        let status = actual?;
+        if status != self.preflight.kind().normal() {
+            return Err(format!(
+                "sparse 4096 map normal child exit differs: {status}"
+            ));
+        }
+        Ok(status)
+    }
+}
+
+#[test]
+fn private_slots4096_heap_map_physical_both_preflight_without_launch() {
+    for kind in [Slots4096Kind::Rehash4096, Slots4096Kind::Peer4096] {
+        let ready = Slots4096Ready::new(kind).unwrap();
+        ready.check().unwrap();
+        let f = ready.preflight.artifact();
+        assert_eq!(
+            f.original.metadata().unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        assert_eq!(
+            fs::metadata(&f.path).unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+    }
+}
+
+#[test]
+fn private_slots4096_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch()
+{
+    let ready = Slots4096Ready::new(Slots4096Kind::Rehash4096).unwrap();
+    let f = ready.preflight.artifact();
+    let sibling = f.directory.path().join("retained-link");
+    fs::hard_link(&f.path, &sibling).unwrap();
+    assert!(ready.check().is_err());
+    fs::remove_file(&sibling).unwrap();
+    ready.check().unwrap();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(ready.check().is_err());
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    ready.check().unwrap();
+    let old = f.directory.path().join("retained-original");
+    fs::rename(&f.path, &old).unwrap();
+    fs::copy(&old, &f.path).unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), f.bytes);
+    assert!(ready.check().is_err());
+
+    let ready = Slots4096Ready::new(Slots4096Kind::Peer4096).unwrap();
+    let f = ready.preflight.artifact();
+    let last = f.bytes.len() - 1;
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut write = fs::OpenOptions::new().write(true).open(&f.path).unwrap();
+    write.seek(std::io::SeekFrom::Start(last as u64)).unwrap();
+    write.write_all(&[f.bytes[last] ^ 1]).unwrap();
+    drop(write);
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert_eq!(fs::metadata(&f.path).unwrap().len(), f.bytes.len() as u64);
+    assert!(ready.check().is_err());
+}
+
+#[test]
+#[ignore = "explicit controlled Linux sparse 4096-slot HashMap rehash fixture; no default launch"]
+fn private_slots4096_heap_map_rehash4096_native_after_exact_gate() {
+    assert_eq!(
+        Slots4096Ready::new(Slots4096Kind::Rehash4096)
+            .unwrap()
+            .run()
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "explicit controlled Linux sparse 4096-slot HashMap peer fixture; no default launch"]
+fn private_slots4096_heap_map_peer4096_native_after_exact_gate() {
+    assert_eq!(
+        Slots4096Ready::new(Slots4096Kind::Peer4096)
             .unwrap()
             .run()
             .unwrap(),
