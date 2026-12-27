@@ -268,3 +268,6 @@ fn fold_finish(s:State)->u8
         assert_eq!(distinct.len(), if limit == 0 { 2 } else { 4 });
     }
 }
+
+#[path = "file_fold_model_cases.rs"]
+mod model_cases;
