@@ -131,6 +131,11 @@ pub use native_sequence_layout::{
     prepare_native_sequence_layout,
 };
 mod composed_text_append;
+mod composed_text_append_machine;
+pub use composed_text_append_machine::{
+    PreparedComposedTextAppendSites, TextAppendMachineCoverage, TextAppendMachineSite,
+    TextAppendRole, prepare_composed_text_append_sites,
+};
 mod native_sequence_transactions;
 pub use composed_text_append::{ComposedTextAppend, TextAppendOutcome, model_composed_text_append};
 pub use native_sequence_transactions::{

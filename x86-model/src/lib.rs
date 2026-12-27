@@ -5,6 +5,11 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod closed_text_append_observation;
+pub use closed_text_append_observation::{
+    TextAppendAccess, TextAppendAllocation, TextAppendCallSite, TextAppendObservation,
+    TextAppendOwner, TextAppendRoute, check_text_append_observation,
+};
 mod file_io;
 mod file_prefix_composite;
 pub use file_io::{
