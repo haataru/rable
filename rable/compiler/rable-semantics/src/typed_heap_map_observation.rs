@@ -71,11 +71,12 @@ fn word(bytes: &[u8]) -> u64 {
 }
 
 fn slots(bytes: &[u8], key: ScalarKind, value: ScalarKind) -> Result<()> {
-    if !bytes.len().is_multiple_of(24) {
+    let (rows, remainder) = bytes.as_chunks::<24>();
+    if !remainder.is_empty() {
         return Err(Error::Extent);
     }
     let mut keys = BTreeSet::new();
-    for row in bytes.chunks_exact(24) {
+    for row in rows {
         let occupancy = word(&row[..8]);
         let k = word(&row[8..16]);
         let v = word(&row[16..24]);
