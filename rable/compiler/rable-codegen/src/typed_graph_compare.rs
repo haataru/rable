@@ -822,10 +822,7 @@ fn proof_observation(source: &ModuleReport) -> R<SequenceModuleObservation> {
                 | Event::Move { .. },
             ) => (),
             ModuleEvent::Operation(Event::Drop { retired })
-                if retired.flavor == ir::OwnerFlavor::Vector =>
-            {
-                ()
-            }
+                if retired.flavor == ir::OwnerFlavor::Vector => {}
             _ => return Err("non-closed proof reference history".into()),
         }
     }
