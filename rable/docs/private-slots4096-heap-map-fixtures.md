@@ -1,4 +1,4 @@
-# Private Slots4096 sparse source/proof and fixed model fixtures
+# Private Slots4096 sparse source/proof and fixed correspondence fixtures
 
 This is a deliberately narrower closed graph experiment at a larger
 capacity, not general HashMap or unrestricted 4096-element membership.
@@ -21,9 +21,10 @@ work exhaustion must not become modeled allocation denial or admission.
 
 The general mathematical geometry in
 [DynamicMapPowerTwo.lean](../formal/lean/DynamicMapPowerTwo.lean) is
-separate. The source-owned graph and finite proof do not establish native
-backend correspondence: the retained exact source/reference/decoder
-gate is a later obligation.
+separate. The source-owned graph and finite proof alone do not establish native
+backend correspondence. The retained exact source/reference/decoder gate
+now compares all 17 finite fixture histories, including every observed byte
+access and allocation transition, before any fixed physical test.
 
 ## Fixed literal model-only oracle
 
@@ -111,6 +112,21 @@ Before proof reject nonpowers/1, capacity4097 or overflowing literal,
 17 operations and a third positive reserve (even if it would be
 a no-op). Smaller explicit tiers and public minimum classification
 must reject these wide sources; false contracts must be refuted.
-All three fixtures are for the private fixed exact model-only gate.
-No physical constructor, generated host execution, public publication
-or broader source capability follows from these proofs.
+All three fixtures are covered by the private fixed exact model gate.
+With the original 1,000,000-instruction fuel, the highest completed
+observation used 338,256 instructions (ordinary probe) and 525,954
+byte-expanded events; the two-map peer reached 196,608 simultaneous
+mapped bytes. These are measured fixture observations, not a theorem
+that every 4096-slot program fits the same budget.
+
+Two fixed physical regressions separately retain and compare the
+original linked image against all seven proof/reference/decoded
+histories before the one ordinary Linux launch each. The 2048→4096
+rehash returns application status 1 and the two-map peer returns 77.
+Both exact controlled tests passed locally. Only these two fixed
+fixtures are eligible; the maximum ordinary probe remains model-only.
+Allocator denial and response exhaustion are modeled, not physically
+swept. Public compilation still selects capacities only through 256
+slots, with no 4096 fallback, and does not execute generated programs.
+This evidence is not unrestricted table membership, arbitrary source
+admission, or operating-system refinement.
