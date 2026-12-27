@@ -1044,7 +1044,7 @@ mod tests {
                 target,
             } => {
                 let w = wire(&ev.final_state, ev.final_cursor);
-                HeapMapIteratorModelRun::MissingResponse(HeapMapIteratorMissingResponse {
+                HeapMapIteratorModelRun::MissingResponse(Box::new(HeapMapIteratorMissingResponse {
                     site: site as u32,
                     offset: p.sites[site].offset,
                     args: [owner as u64 + 1, target, 0, 0],
@@ -1056,7 +1056,7 @@ mod tests {
                     mappings: w.maps,
                     cursor: w.cursor,
                     revisions: w.revisions,
-                })
+                }))
             }
         }
     }
@@ -1171,7 +1171,7 @@ mod tests {
         };
         assert_eq!(a.site, 6);
         assert_eq!(a.cursor.as_ref().unwrap().position, 2);
-        let reject = |m: HeapMapIteratorMissingResponse, mismatch| {
+        let reject = |m: Box<HeapMapIteratorMissingResponse>, mismatch| {
             assert_eq!(
                 compare_iterator_machine(
                     &g,

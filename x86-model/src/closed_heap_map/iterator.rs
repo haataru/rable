@@ -262,10 +262,10 @@ impl HeapMapIteratorPlan {
                 return err("iterator result frame extent differs");
             }
             let i = image.instr(main.0 + u64::from(s.offset))?;
-            if let Some(idx) = s.operation.index() {
-                if !direct(&i, funcs[idx].0) || i.next_ip() > main.0 + u64::from(s.marker.start) {
-                    return err("iterator actual call capture differs");
-                }
+            if let Some(idx) = s.operation.index()
+                && (!direct(&i, funcs[idx].0) || i.next_ip() > main.0 + u64::from(s.marker.start))
+            {
+                return err("iterator actual call capture differs");
             }
         }
         if !live.is_empty()
@@ -401,7 +401,7 @@ pub struct HeapMapIteratorMissingResponse {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HeapMapIteratorModelRun {
     Complete(HeapMapIteratorObservation),
-    MissingResponse(HeapMapIteratorMissingResponse),
+    MissingResponse(Box<HeapMapIteratorMissingResponse>),
 }
 fn cursor_binding(plan: &HeapMapIteratorPlan, words: &[u64], side: &Sidecar) -> Result<(), String> {
     let active = plan
@@ -736,8 +736,7 @@ impl IterPending {
         side: &Sidecar,
     ) -> Result<(), String> {
         let mut want = self.side.clone();
-        let offsets: Vec<u16>;
-        match self.site.operation {
+        let offsets: Vec<u16> = match self.site.operation {
             I::Map(op) => {
                 let p = self.raw.as_ref().ok_or("iterator raw pending absent")?;
                 verify_runtime(p, after, maps, [result[0], result[1]], events, descriptor)?;
@@ -778,11 +777,11 @@ impl IterPending {
                         .checked_add(1)
                         .ok_or("iterator revision overflow")?;
                 }
-                offsets = if changed {
+                if changed {
                     vec![(idx * 8) as u16]
                 } else {
                     vec![]
-                };
+                }
             }
             I::Begin | I::Next | I::End => {
                 if self.control.rows != after.rows
@@ -792,7 +791,7 @@ impl IterPending {
                 {
                     return err("iterator helper mutated owner/descriptor");
                 }
-                offsets = match self.site.operation {
+                match self.site.operation {
                     I::Begin => {
                         let &(idx, t) = self
                             .control
@@ -845,7 +844,7 @@ impl IterPending {
                     _ => unreachable!(),
                 }
             }
-        }
+        };
         if *side != want || writes != write_bytes(&offsets) {
             return err("iterator exact sidecar write order/state differs");
         }
@@ -1192,7 +1191,7 @@ pub fn model_closed_heap_map_iterator_elf_checked(
                             }
                             no_role_writes(&mut cpu)?;
                             no_extra_frame_writes(&mut cpu, plan)?;
-                            return Ok(HeapMapIteratorModelRun::MissingResponse(
+                            return Ok(HeapMapIteratorModelRun::MissingResponse(Box::new(
                                 HeapMapIteratorMissingResponse {
                                     site: u32::from(p.site.marker.value) - 1,
                                     offset: p.site.offset,
@@ -1206,7 +1205,7 @@ pub fn model_closed_heap_map_iterator_elf_checked(
                                     cursor: p.side.active,
                                     revisions: p.side.revisions,
                                 },
-                            ));
+                            )));
                         }
                     }
                     if i.mnemonic() == M::Ret {
@@ -1469,7 +1468,9 @@ mod tests {
         let (r, p, e) = expected_next(cursor(0x1000, 0), &maps).unwrap();
         assert_eq!((r, p), ([1, 3, 32768], 2));
         let addresses = e
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| match c[0] {
                 HeapMapEvent::Access {
                     address,
