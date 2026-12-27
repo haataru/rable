@@ -790,7 +790,7 @@ impl Watch {
             state: self.snapshot(),
         })?;
         let mut tracker = RoleWrites::new(activation, slot, role_len);
-        if self.typed.is_some() || self.composed.is_some() {
+        if self.typed.is_some() || self.composed.is_some() || self.mutation.is_some() {
             tracker.recent = Some(vec![0; role_len]);
         }
         cpu.resource_frames.push(tracker);

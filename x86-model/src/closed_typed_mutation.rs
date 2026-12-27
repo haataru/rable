@@ -644,7 +644,7 @@ impl Trace {
         watch.verify_maps(cpu, None)?;
         Ok(true)
     }
-    fn recent(cpu: &Cpu<'_>) -> Result<&[u8], String> {
+    fn recent<'a>(cpu: &'a Cpu<'_>) -> Result<&'a [u8], String> {
         cpu.resource_frames
             .last()
             .and_then(|f| f.recent.as_deref())
