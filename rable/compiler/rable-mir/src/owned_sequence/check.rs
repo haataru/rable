@@ -70,6 +70,17 @@ impl<'a> Frame<'a> {
             _ => Err(Issue::WrongType),
         }
     }
+    /// Borrowed storage supports a smaller primitive subset than owning
+    /// roles. Keep owner_shape strictly owner-only for all transfers.
+    fn storage_shape(&self, id: LocalId, write: bool) -> R<ShapeId> {
+        let local = self.local(id)?;
+        match local.kind {
+            LocalKind::Shared(shape) if !write => Ok(shape),
+            LocalKind::Shared(_) => Err(Issue::UnsupportedLoan),
+            LocalKind::Exclusive(shape) => Ok(shape),
+            _ => self.owner_shape(id, write),
+        }
+    }
     fn operand_shape(&self, o: &Operand, metadata: &mut usize) -> R<ShapeId> {
         match o {
             Operand::Local(id) => self.copy_shape(*id),
@@ -126,7 +137,7 @@ impl<'a> Frame<'a> {
                 target,
                 success,
             } => {
-                self.owner_shape(*owner, true)?;
+                self.storage_shape(*owner, true)?;
                 self.operand_type(target, &Ty::U64, metadata)?;
                 self.scalar_dest(*success, &Ty::Bool)?;
                 Some(*success)
@@ -137,7 +148,7 @@ impl<'a> Frame<'a> {
                 success,
             } => {
                 require(
-                    self.owner_shape(*owner, true)? == self.operand_shape(value, metadata)?,
+                    self.storage_shape(*owner, true)? == self.operand_shape(value, metadata)?,
                     Issue::WrongType,
                 )?;
                 self.scalar_dest(*success, &Ty::Bool)?;
@@ -145,14 +156,14 @@ impl<'a> Frame<'a> {
             }
             Op::At { owner, index, dest } => {
                 require(
-                    self.owner_shape(*owner, false)? == self.copy_shape(*dest)?,
+                    self.storage_shape(*owner, false)? == self.copy_shape(*dest)?,
                     Issue::WrongType,
                 )?;
                 self.operand_type(index, &Ty::U64, metadata)?;
                 Some(*dest)
             }
             Op::Len { owner, dest } => {
-                self.owner_shape(*owner, false)?;
+                self.storage_shape(*owner, false)?;
                 self.scalar_dest(*dest, &Ty::U64)?;
                 Some(*dest)
             }
@@ -178,7 +189,7 @@ impl<'a> Frame<'a> {
                 require(args.len() == target.params.len(), Issue::InvalidParameter)?;
                 shape::charge(metadata, args.len())?;
                 let formal = Frame::function(self.shapes, target);
-                let mut taken = BTreeSet::new();
+                let mut resources = BTreeSet::new();
                 for (arg, param) in args.iter().zip(&target.params) {
                     match arg {
                         CallArg::Copy(operand) => require(
@@ -186,10 +197,25 @@ impl<'a> Frame<'a> {
                             Issue::WrongType,
                         )?,
                         CallArg::Take(id) => {
-                            require(taken.insert(*id), Issue::Alias)?;
+                            require(resources.insert(*id), Issue::Alias)?;
                             require(
                                 self.owner_shape(*id, false)?
                                     == formal.owner_shape(*param, false)?,
+                                Issue::WrongType,
+                            )?;
+                        }
+                        CallArg::Share(id) | CallArg::Mut(id) => {
+                            require(resources.insert(*id), Issue::Alias)?;
+                            let mode = if matches!(arg, CallArg::Mut(_)) {
+                                LoanMode::Exclusive
+                            } else {
+                                LoanMode::Shared
+                            };
+                            // Owner-only lookup rejects forwarding/reborrowing
+                            // a formal. Exclusive actuals must be mutable.
+                            let shape = self.owner_shape(*id, mode == LoanMode::Exclusive)?;
+                            require(
+                                formal.local(*param)?.kind.loan() == Some((mode, shape)),
                                 Issue::WrongType,
                             )?;
                         }
@@ -199,7 +225,7 @@ impl<'a> Frame<'a> {
                     CallDest::Unit => (FunctionResult::Unit, None),
                     CallDest::Copy(id) => (FunctionResult::Copy(self.copy_shape(id)?), Some(id)),
                     CallDest::Owner(id) => {
-                        require(!taken.contains(&id), Issue::Alias)?;
+                        require(!resources.contains(&id), Issue::Alias)?;
                         (
                             FunctionResult::Owner(self.owner_shape(id, false)?),
                             Some(id),
@@ -314,11 +340,15 @@ fn preflight(
 ) -> Checked<(Vec<BlockId>, usize)> {
     let setup = |issue| diag(None, None, issue);
     require(p.entry < p.blocks.len(), Issue::InvalidEntry).map_err(setup)?;
-    for local in p.locals {
-        let id = match local.kind {
-            LocalKind::Value(id) | LocalKind::Owner(id) => id,
-        };
-        p.ty(id).map_err(setup)?;
+    for (id, local) in p.locals.iter().enumerate() {
+        p.ty(local.kind.shape()).map_err(setup)?;
+        if local.kind.loan().is_some() {
+            require(
+                module.is_some() && p.params.contains(&id) && !local.mutable,
+                Issue::UnsupportedLoan,
+            )
+            .map_err(setup)?;
+        }
     }
     if let FunctionResult::Copy(id) | FunctionResult::Owner(id) = p.result {
         p.ty(id).map_err(setup)?;
@@ -386,7 +416,14 @@ enum Origin {
 #[derive(Clone, Debug, Default)]
 struct Flow {
     owners: BTreeMap<LocalId, Origin>,
+    /// Fixed exact formal loan roles. They never enter the owning map,
+    /// cannot be taken and cannot be introduced by a local operation.
+    loans: BTreeMap<LocalId, (LoanMode, ShapeId)>,
     values: BTreeSet<LocalId>,
+}
+struct CallPacket {
+    taken: Vec<Option<Origin>>,
+    lent: Vec<(LocalId, Origin)>,
 }
 impl Flow {
     fn read(&self, o: &Operand) -> R<()> {
@@ -398,9 +435,21 @@ impl Flow {
     fn owner(&self, id: LocalId) -> R<Origin> {
         self.owners.get(&id).copied().ok_or(Issue::OwnerNotLive)
     }
+    fn storage(&self, id: LocalId, write: bool) -> R<()> {
+        if let Some((mode, _)) = self.loans.get(&id) {
+            require(
+                !write || *mode == LoanMode::Exclusive,
+                Issue::UnsupportedLoan,
+            )
+        } else {
+            self.owner(id).map(|_| ())
+        }
+    }
     fn put(&mut self, id: LocalId, origin: Origin) -> R<()> {
         require(
-            !self.owners.contains_key(&id) && !self.owners.values().any(|&v| v == origin),
+            !self.loans.contains_key(&id)
+                && !self.owners.contains_key(&id)
+                && !self.owners.values().any(|&v| v == origin),
             Issue::Alias,
         )?;
         self.owners.insert(id, origin);
@@ -425,7 +474,7 @@ impl Flow {
                 target,
                 success,
             } => {
-                self.owner(*owner)?;
+                self.storage(*owner, true)?;
                 self.read(target)?;
                 self.values.insert(*success);
             }
@@ -434,17 +483,17 @@ impl Flow {
                 value,
                 success,
             } => {
-                self.owner(*owner)?;
+                self.storage(*owner, true)?;
                 self.read(value)?;
                 self.values.insert(*success);
             }
             Op::At { owner, index, dest } => {
-                self.owner(*owner)?;
+                self.storage(*owner, false)?;
                 self.read(index)?;
                 self.values.insert(*dest);
             }
             Op::Len { owner, dest } => {
-                self.owner(*owner)?;
+                self.storage(*owner, false)?;
                 self.values.insert(*dest);
             }
             Op::Move { source, dest } => {
@@ -458,34 +507,49 @@ impl Flow {
         }
         Ok(())
     }
-    fn take_call_args(&mut self, args: &[CallArg]) -> R<Vec<Option<Origin>>> {
-        let mut origins = Vec::with_capacity(args.len());
-        let mut taken = BTreeSet::new();
-        // Validate the entire packet before moving any owner authority.
+    fn take_call_args(&mut self, args: &[CallArg]) -> R<CallPacket> {
+        let mut packet = CallPacket {
+            taken: Vec::with_capacity(args.len()),
+            lent: Vec::new(),
+        };
+        let mut resources = BTreeSet::new();
+        // Validate the entire packet before moving or suspending any
+        // live owner. Loans cannot be forwarded from formal storage.
         for arg in args {
-            origins.push(match arg {
+            packet.taken.push(match arg {
                 CallArg::Copy(value) => {
                     self.read(value)?;
                     None
                 }
                 CallArg::Take(owner) => {
-                    require(taken.insert(*owner), Issue::Alias)?;
+                    require(resources.insert(*owner), Issue::Alias)?;
                     Some(self.owner(*owner)?)
+                }
+                CallArg::Share(owner) | CallArg::Mut(owner) => {
+                    require(resources.insert(*owner), Issue::Alias)?;
+                    packet.lent.push((*owner, self.owner(*owner)?));
+                    None
                 }
             });
         }
-        for owner in taken {
+        // Remove the lent origins only for the callee peak measurement.
+        // They are not consumed as Take arguments; normal return must
+        // restore the same origin at the same caller local.
+        for owner in resources {
             self.take(owner)?;
         }
-        Ok(origins)
+        Ok(packet)
     }
     fn return_from_call(
         &mut self,
         target: &SequenceFunction,
-        args: &[Option<Origin>],
+        packet: &CallPacket,
         dest: CallDest,
         created: Origin,
     ) -> R<()> {
+        for &(local, origin) in &packet.lent {
+            self.put(local, origin)?;
+        }
         match dest {
             CallDest::Unit => {}
             CallDest::Copy(id) => {
@@ -503,7 +567,9 @@ impl Flow {
                             .iter()
                             .position(|&id| id == param)
                             .ok_or(Issue::InvalidOrigin)?;
-                        args.get(pos)
+                        packet
+                            .taken
+                            .get(pos)
                             .copied()
                             .flatten()
                             .ok_or(Issue::InvalidOrigin)?
@@ -522,21 +588,44 @@ impl Flow {
         cells: &mut usize,
         extra: (usize, usize),
     ) -> R<()> {
-        let count = self.owners.len().checked_add(extra.0).ok_or(Issue::Limit)?;
+        let count = self
+            .owners
+            .len()
+            .checked_add(self.loans.len())
+            .and_then(|n| n.checked_add(extra.0))
+            .ok_or(Issue::Limit)?;
         require(count <= MAX_LIVE_OWNERS, Issue::ResourcePeak)?;
-        let total = self.owners.keys().try_fold(extra.1, |sum, id| {
-            let shape = p.owner_shape(*id, false)?;
-            let s = shapes.get(shape).ok_or(Issue::InvalidShape)?;
-            let cost = s.cost.checked_mul(s.cap as usize).ok_or(Issue::Limit)?;
-            sum.checked_add(cost).ok_or(Issue::Limit)
-        })?;
+        let total = self
+            .owners
+            .keys()
+            .chain(self.loans.keys())
+            .try_fold(extra.1, |sum, id| {
+                let shape = p.storage_shape(*id, false)?;
+                let s = shapes.get(shape).ok_or(Issue::InvalidShape)?;
+                let cost = s.cost.checked_mul(s.cap as usize).ok_or(Issue::Limit)?;
+                sum.checked_add(cost).ok_or(Issue::Limit)
+            })?;
         require(total <= MAX_LIVE_CELLS, Issue::ResourcePeak)?;
         *peak = (*peak).max(count);
         *cells = (*cells).max(total);
         Ok(())
     }
+    /// Fixed loan formals are never consumed, absent or replaced at a
+    /// return. Independently check the complete formal role set before
+    /// the suspended caller's descriptors can be restored.
+    fn check_return_loans(&self, p: &Frame<'_>) -> R<()> {
+        let expected = p
+            .params
+            .iter()
+            .filter_map(|&id| p.locals[id].kind.loan().map(|mode_shape| (id, mode_shape)))
+            .collect::<BTreeMap<_, _>>();
+        require(self.loans == expected, Issue::UnsupportedLoan)
+    }
     fn merge(&mut self, other: Self) -> R<()> {
-        require(self.owners == other.owners, Issue::OwnerJoin)?;
+        require(
+            self.owners == other.owners && self.loans == other.loans,
+            Issue::OwnerJoin,
+        )?;
         self.values.retain(|id| other.values.contains(id));
         Ok(())
     }
@@ -597,6 +686,16 @@ fn check_flow(
             LocalKind::Owner(_) => entry
                 .put(param, Origin::Param(param))
                 .map_err(|issue| diag(None, None, issue))?,
+            kind @ (LocalKind::Shared(_) | LocalKind::Exclusive(_)) => {
+                let mode_shape = kind
+                    .loan()
+                    .ok_or_else(|| diag(None, None, Issue::UnsupportedLoan))?;
+                require(
+                    entry.loans.insert(param, mode_shape).is_none(),
+                    Issue::Alias,
+                )
+                .map_err(|issue| diag(None, None, issue))?;
+            }
         }
     }
     entry
@@ -619,9 +718,10 @@ fn check_flow(
                 let target = module
                     .and_then(|m| m.functions.get(*callee))
                     .ok_or_else(|| at(Issue::UnsupportedCall))?;
-                // Count caller prestate, then suspended owners plus the
-                // callee peak (which includes its taken parameters), then
-                // the caller poststate. Each transferred owner counts once.
+                // Count caller prestate, then suspended nonpassed owners
+                // and formal loans plus the callee peak (which includes
+                // its taken and lent parameters), then caller poststate
+                // after exact restoration. Each backing owner counts once.
                 flow.measure(p, shapes, &mut peak, &mut cells, (0, 0))
                     .map_err(at)?;
                 let packet = flow.take_call_args(args).map_err(at)?;
@@ -677,6 +777,7 @@ fn check_flow(
                     flow.read(o).map_err(at)?;
                 }
                 require(flow.owners.is_empty(), Issue::OutstandingOwner).map_err(at)?;
+                flow.check_return_loans(p).map_err(at)?;
                 None
             }
             Exit::ReturnOwner(id) => {
@@ -690,6 +791,7 @@ fn check_flow(
                 };
                 require(matches, Issue::InvalidOrigin).map_err(at)?;
                 require(flow.owners.is_empty(), Issue::OutstandingOwner).map_err(at)?;
+                flow.check_return_loans(p).map_err(at)?;
                 None
             }
         };
@@ -839,9 +941,9 @@ fn function_name(name: &str) -> bool {
 fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<FunctionId>> {
     let mut edges = BTreeSet::new();
     let mut alloc = matches!(f.result, FunctionResult::Owner(_))
-        || f.params
-            .iter()
-            .any(|&p| matches!(f.locals[p].kind, LocalKind::Owner(_)));
+        || f.params.iter().any(|&p| {
+            matches!(f.locals[p].kind, LocalKind::Owner(_)) || f.locals[p].kind.loan().is_some()
+        });
     for block in &f.blocks {
         for op in &block.ops {
             match op {
@@ -1028,6 +1130,12 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
 pub fn check_copy_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceModule> {
     let checked = check_module(module)?;
     for (id, f) in module.functions.iter().enumerate() {
+        if f.locals.iter().any(|local| local.kind.loan().is_some())
+            || f.blocks.iter().flat_map(|b| &b.ops).any(|op| matches!(op,
+                Op::Call { args, .. } if args.iter().any(|arg| matches!(arg, CallArg::Share(_) | CallArg::Mut(_)))))
+        {
+            return Err(module_issue(Some(id), Issue::UnsupportedLoan));
+        }
         if matches!(f.result, FunctionResult::Owner(_))
             || f.params
                 .iter()

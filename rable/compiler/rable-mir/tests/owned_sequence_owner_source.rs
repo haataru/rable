@@ -160,7 +160,7 @@ fn multiple_owned_actuals_and_unit_take() {
     assert_eq!(check_module(&p).unwrap().peak_owners, 3);
     rejects(
         &MULTI.replace("keep(left,right)", "keep(left,left)"),
-        "use after move",
+        "call resource actuals must be distinct",
     );
     rejects(
         &MULTI.replace("retire(peer);", "retire(peer);vec_drop(peer);"),
