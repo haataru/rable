@@ -169,15 +169,27 @@ observes **15 actual decoded helper calls and 42 terminal no-call outcomes**.
 These are decoded model observations of machine code, not host file
 execution, physical cleanup traces, or proof of arbitrary machine behavior.
 
+## Controlled private physical Linux regression
+
+For the exact two benign N=16 analyzer fixtures, the physical regression
+separately links executable images (the model-only images remain
+nonexecutable). Each held image passes the complete success and transport
+corpora, nonordinary and source-rejection controls, and independent literal
+predictions for the physical cases before either child runs. Observed
+**20 normal Linux exits** match the literal source classifications across
+empty, missing, ASCII, non-UTF-8, exact-bound and oversized scratch inputs.
+The private input file, unused stdin and empty stdout/stderr remain
+unchanged. This is ordinary exit and fixture-integrity evidence, not proof
+of host read partitions, memory cleanup or universal machine refinement.
+
 ## Remaining boundary
 
-The composite has not yet been validated through controlled physical Linux
-execution and has no public build or executable admission route. Before a
-public route is considered, separately validate the exact held artifact on
-controlled ordinary host runs and retain explicit bounded failure behavior.
-User-selected file paths, an unrestricted file API and a generic native
-effectful calling convention remain outside this staged profile.
+The composite has no public build or executable admission route. The
+private physical result covers only the exact fixed scratch-file sources
+and tested ordinary host responses. User-selected file paths, an
+unrestricted file API and a generic native effectful calling convention
+remain outside this staged profile.
 
-Nothing in this note permits building or running the fixture, publishing a
-file artifact, loading caller-selected files, or treating interpreter budgets
+Nothing in this note permits publishing a file artifact, loading
+caller-selected files, or treating interpreter budgets or test deadlines
 as isolation.
