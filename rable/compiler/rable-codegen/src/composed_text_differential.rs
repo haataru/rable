@@ -4,14 +4,14 @@
 use super::{PreparedFixture, prepare_fixture};
 use rable_logic::{
     ByteSequenceEvent as B, ComposedByteEvent as E, ComposedByteOwner, ComposedByteReturn,
-    ComposedByteStep, PackedSequenceCopy, PreparedComposedTextMachineLayout, SequenceByteSnapshot,
-    SequenceModuleSite, SequenceSite, TextConversionKind as K, TypedByteOwnerSnapshot,
+    ComposedByteStep, PackedSequenceCopy, SequenceByteSnapshot, SequenceModuleSite, SequenceSite,
+    TextConversionKind as K, TypedByteOwnerSnapshot,
 };
 #[cfg(test)]
 use rable_logic::{
-    ComposedByteCompletion, SequenceByteError, evaluate_composed_text_graph,
-    prepare_composed_byte_graph, prepare_composed_text_graph, prepare_composed_text_machine_layout,
-    verify_sequence_module,
+    ComposedByteCompletion, PreparedComposedTextMachineLayout, SequenceByteError,
+    evaluate_composed_text_graph, prepare_composed_byte_graph, prepare_composed_text_graph,
+    prepare_composed_text_machine_layout, verify_sequence_module,
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{self as ir, CallDest, LocalKind, OwnerFlavor, Value};

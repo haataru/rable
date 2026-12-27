@@ -512,7 +512,15 @@ fn lower_text<'p, 'g>(
                     {
                         return Err("append exact source roles differ".into());
                     }
-                    let a = lower.handle(*dst, true)?;
+                    // The sealed TextAppend site, not a raw Vector mutation,
+                    // authorizes this exact mutable descriptor role.
+                    if !matches!(
+                        frame.slots().get(*dst).map(|s| s.role()),
+                        Some(TextMachineRole::Owner { mutable: true, .. })
+                    ) {
+                        return Err("append destination must be mutable".into());
+                    }
+                    let a = lower.handle(*dst, false)?;
                     let b = lower.handle(*src, false)?;
                     let distinct = lower.b.ins().icmp(IntCC::NotEqual, a, b);
                     lower.require(distinct);
@@ -533,7 +541,7 @@ fn lower_text<'p, 'g>(
                     lower.b.ins().brif(fits, call, &[], refuse, &[]);
                     lower.b.switch_to_block(refuse);
                     let no = lower.constant(0);
-                    lower.b.ins().jump(join, &[no.into()]);
+                    lower.b.ins().jump(join, &[no]);
                     lower.b.switch_to_block(call);
                     let zero = lower.constant(0);
                     lower.source_loc(Tag::AppendCall {
@@ -565,7 +573,7 @@ fn lower_text<'p, 'g>(
                     let valid = lower.b.ins().bor(yes, denied);
                     lower.require(valid);
                     let yes = lower.b.ins().uextend(I64, yes);
-                    lower.b.ins().jump(join, &[yes.into()]);
+                    lower.b.ins().jump(join, &[yes]);
                     lower.b.switch_to_block(join);
                     let result = lower.b.block_params(join)[0];
                     let shape = lower.copy_shape(*success)?;
