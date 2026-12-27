@@ -208,6 +208,26 @@ jobs:
             grep -Fx "$test: test" <<< "$ignored"
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact --ignored
           done
+      - name: Check private bounded file fold before controlled Linux fixture
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --ignored --list)
+          model_tests=(
+            byte_buffer::file_fold_fixture::bounded_file_fold_private_linked_machine_geometry_without_execution
+            byte_buffer::file_fold_fixture::model_cases::bounded_file_fold_private_same_image_source_reference_and_decoded_machine
+            byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_retained_physical_marker_without_launch
+            byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_changed_original_refused_before_launch
+          )
+          native='byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model'
+          for test in "${model_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$listed"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
+          # Fixed proof, fixed input.txt in fresh private scratch directories,
+          # exact acquisition/cleanup, transport and original-image gate.
+          grep -Fx "$native: test" <<< "$ignored"
+          cargo +1.100.1 test --locked -p rable-codegen --lib -- "$native" --exact --ignored
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
           cargo +1.100.1 test --locked -p rable-codegen --
@@ -236,6 +256,11 @@ jobs:
           --skip typed_sequence_kernel::composed_text_fixture::native::private_text_valid_native_after_exact_model_gate
           --skip typed_sequence_kernel::composed_text_fixture::native::private_text_invalid_native_after_exact_model_gate
           --skip typed_sequence_kernel::composed_text_fixture::native::private_text_recovered_native_after_exact_model_gate
+          --skip byte_buffer::file_fold_fixture::bounded_file_fold_private_linked_machine_geometry_without_execution
+          --skip byte_buffer::file_fold_fixture::model_cases::bounded_file_fold_private_same_image_source_reference_and_decoded_machine
+          --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_retained_physical_marker_without_launch
+          --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_changed_original_refused_before_launch
+          --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
