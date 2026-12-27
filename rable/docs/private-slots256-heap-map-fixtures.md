@@ -155,3 +155,26 @@ Check every full/short schedule, no-op/denial state and untouched peer
 bytes using one retained non-executable image per fixture. No generated
 host execution, public widening or 4096-slot admission follows from the
 source fixtures or arithmetic.
+
+## Separate maximal-work model-only fixture
+
+`wide_dense256.rb` consumes exactly 64 graph operations: one create,
+one 128-slot reserve, sixty distinct puts with keys 255+256*i and values
+i+1, one reserve256, one drop. Its two positive reserve sites require
+seven full/short response lists (four complete, three missing). Complete
+DD,DA,AD,AA results are 2,1,2,1 (the second reserve's status); the empty
+list is missing at site1, either single response is missing at site62.
+No additional operation or physical test is admitted by this fixture.
+
+With both responses available, slots127,0..58 of the 128-slot table
+contain those sixty entries in insertion order. All share home255 in the
+256-slot table. Ascending old-slot order rehashes key511 first at255,
+keys767 through15359 into slots0..57, then key255 into slot58. Every
+other new slot is initialized vacant. Literal growth cost is 768 zero
+lanes +128 old tags +120 old key/value lanes +1830 cyclic probes
+(1+2+...+60) +180 installation lanes =3026 aligned u64 lane events,
+plus allocation and retirement events. Expanded machine event count
+3026*8+2 = **24210**. This exceeds the old per-op limit16384 and is
+within private Slots256's32768; no weakening of the observed events
+or old tier policy is needed. This is a maximal collision workload
+under the closed 64-operation gate, not a full256 table.

@@ -68,6 +68,7 @@ fn decoded_tier(tier: graph::HeapMapTier) -> rable_semantics::HeapMapTier {
         G::Slots8 => M::Slots8,
         G::Slots16 => M::Slots16,
         G::Slots64 => M::Slots64,
+        G::Slots256 => M::Slots256,
     }
 }
 
@@ -269,6 +270,9 @@ impl SelectedMapInputs {
 }
 fn prepare_selected(source: &str) -> Result<SelectedMapInputs, String> {
     let verified = proof::verify_minimum_tier(source).map_err(|e| format!("map proof: {e:?}"))?;
+    if verified.graph().tier() == graph::HeapMapTier::Slots256 {
+        return Err("private Slots256 is not public heap-map admission".into());
+    }
     Ok(SelectedMapInputs {
         inputs: prepare_verified(source, verified)?,
     })
@@ -667,7 +671,8 @@ impl<'a> ModelMatched<'a> {
         let inputs = &selected.inputs;
         let graph = selected.proof().graph();
         let tier = decoded_tier(graph.tier());
-        if !artifact.is_public_candidate()
+        if graph.tier() == graph::HeapMapTier::Slots256
+            || !artifact.is_public_candidate()
             || artifact.source() != graph.source()
             || artifact.tier() != graph.tier()
         {
@@ -694,6 +699,7 @@ impl<'a> ModelMatched<'a> {
             graph::HeapMapTier::Slots8,
             graph::HeapMapTier::Slots16,
             graph::HeapMapTier::Slots64,
+            graph::HeapMapTier::Slots256,
         ] {
             if other != graph.tier() {
                 let mismatch = rable_semantics::model_closed_heap_map_elf_tier_checked(
@@ -1453,7 +1459,7 @@ fn candidate_heap_map_rejects_changed_original_source_and_late_occupant() {
 }
 
 #[cfg(test)]
-use graph::HeapMapTier::{Slots8, Slots16, Slots64};
+use graph::HeapMapTier::{Slots8, Slots16, Slots64, Slots256};
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -1497,6 +1503,43 @@ const WIDE_FIXTURES: [WideFixture; 3] = [
     },
 ];
 
+#[cfg(test)]
+const SLOTS256_FIXTURES: [WideFixture; 2] = [
+    WideFixture {
+        fixture: Fixture {
+            name: "wide_collision256",
+            source: include_str!("heap_map_gate_fixtures/wide_collision256.rb"),
+            k: 3,
+            complete_returns: &[0, 0, 105, 105, 105, 105, 105, 105],
+        },
+        tier: Slots256,
+        operations: 19,
+    },
+    WideFixture {
+        fixture: Fixture {
+            name: "wide_peer256",
+            source: include_str!("heap_map_gate_fixtures/wide_peer256.rb"),
+            k: 3,
+            complete_returns: &[0, 0, 77, 77, 0, 0, 77, 77],
+        },
+        tier: Slots256,
+        operations: 21,
+    },
+];
+
+// This is an independent boundary-work fixture, not a physical fixture.
+#[cfg(test)]
+const DENSE256: WideFixture = WideFixture {
+    fixture: Fixture {
+        name: "wide_dense256",
+        source: include_str!("heap_map_gate_fixtures/wide_dense256.rb"),
+        k: 2,
+        complete_returns: &[2, 1, 2, 1],
+    },
+    tier: Slots256,
+    operations: 64,
+};
+
 // Literal oracle for completed AND incomplete histories. The return and
 // missing-site observations are deliberately not inferred from proof or
 // reference state. Consumption includes no-op reserve history differences.
@@ -1533,6 +1576,23 @@ fn wide_literal(
         ("wide_peer64", [_]) => (None, Some(3), 1),
         ("wide_peer64", [_, _]) => (None, Some(9), 2),
         ("wide_peer64", [_, _, _]) => (Some(f.complete_returns[mask]), None, 3),
+        ("wide_collision256", []) => (None, Some(1), 0),
+        ("wide_collision256", [Denied]) => (None, Some(2), 1),
+        ("wide_collision256", [Available]) => (None, Some(13), 1),
+        ("wide_collision256", [Denied, _]) => (None, Some(13), 2),
+        ("wide_collision256", [Available, _]) => (Some(105), None, 2),
+        ("wide_collision256", [first, _, _]) => (
+            Some(f.complete_returns[mask]),
+            None,
+            if *first == Available { 2 } else { 3 },
+        ),
+        ("wide_peer256", []) => (None, Some(2), 0),
+        ("wide_peer256", [_]) => (None, Some(3), 1),
+        ("wide_peer256", [_, _]) => (None, Some(12), 2),
+        ("wide_peer256", [_, _, _]) => (Some(f.complete_returns[mask]), None, 3),
+        ("wide_dense256", []) => (None, Some(1), 0),
+        ("wide_dense256", [_]) => (None, Some(62), 1),
+        ("wide_dense256", [_, _]) => (Some(f.complete_returns[mask]), None, 2),
         _ => {
             return Err(format!(
                 "unknown wide fixture history: {} {responses:?}",
@@ -1787,7 +1847,7 @@ fn check_wide_artifact(
     if compare_catalog(graph, &wrong_catalog).is_ok() {
         return Err("wide map altered catalog accepted".into());
     }
-    for other in [Slots8, Slots16, Slots64] {
+    for other in [Slots8, Slots16, Slots64, Slots256] {
         if other != w.tier {
             let mismatch = model_closed_heap_map_elf_tier_checked(
                 artifact.bytes(),
@@ -1827,7 +1887,7 @@ fn check_wide_artifact(
             return Err("wide map observed tier/event bound differs".into());
         }
         for op in ops {
-            if op.events.len() > 16_384 {
+            if op.events.len() > tier.max_operation_events() {
                 return Err("wide map operation event bound exceeded".into());
             }
             for maps in [&op.before, &op.after] {
@@ -1880,6 +1940,14 @@ fn check_wide_artifact(
                     if normal || o.elf.exit_arg != expected || u64::from(o.elf.exit) != expected {
                         return Err("wide map literal normal result differs".into());
                     }
+                    if let Some((site, events)) = match w.fixture.name {
+                        "wide_collision256" => Some((13, 7_506)),
+                        "wide_peer256" => Some((12, 6_762)),
+                        "wide_dense256" => Some((62, 24_210)),
+                        _ => None,
+                    } && o.operations.get(site).is_none_or(|op| op.events.len() != events) {
+                        return Err("wide map literal byte event count differs".into());
+                    }
                     normal = true;
                 }
             }
@@ -1918,6 +1986,9 @@ fn check_wide_artifact(
         "wide_collision16" => (5, 2),
         "wide_grow64" => (10, 5),
         "wide_peer64" => (8, 7),
+        "wide_collision256" => (10, 5),
+        "wide_peer256" => (8, 7),
+        "wide_dense256" => (4, 3),
         _ => return Err("unknown fixed wide map".into()),
     };
     if !normal
@@ -2150,4 +2221,174 @@ fn candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper() {
     assert_eq!(fs::read(artifact.private_path()).unwrap(), artifact.bytes());
     assert!(matched.publish(&target2).is_err());
     assert!(!target2.exists());
+}
+
+#[test]
+fn private_slots256_fixed_literal_sparse_and_maximal_collision_histories() {
+    use rable_semantics::dynamic_map_reference::Entry;
+    use rable_semantics::heap_map_reference::Event;
+    let member = |key, value| Entry { occupied: true, key, value };
+    let pair = |status, value| Outcome::Pair { status, value };
+    let mut totals = (0,0);
+    for w in SLOTS256_FIXTURES.into_iter().chain([DENSE256]) {
+        let inputs = prepare_wide(w).unwrap();
+        for row in &inputs.histories {
+            if row.returned.is_some() {
+                totals.0 += 1;
+            } else {
+                totals.1 += 1;
+            }
+        }
+        let row = inputs.histories.iter().find(|h| h.responses == vec![Available; w.fixture.k]).unwrap();
+        let steps = &row.expected.steps;
+        match w.fixture.name {
+            "wide_collision256" => {
+                let mut old = vec![Entry::default(); 128];
+                for (i,key) in [127,255,383,511,639].into_iter().enumerate() {
+                    old[i] = member(key, 102+i as u64);
+                }
+                old[127] = member(u64::MAX,101);
+                assert_eq!(steps[8].after.owners[0].initialized,old);
+                assert!(steps[2].events.is_empty());
+                assert_eq!(steps[9].outcome,pair(1,101));
+                assert_eq!(steps[9].after.owners[0].initialized[127],Entry {
+                    occupied:false,key:u64::MAX,value:101
+                });
+                assert_eq!(steps[10].outcome,pair(1,105));
+                assert_eq!(steps[11].outcome,pair(1,105));
+                assert!(matches!(steps[11].events.last(),Some(Event::Lane {
+                    offset:88,value:105,write:true,..
+                })));
+                old[127] = member(767,107);
+                assert_eq!(steps[12].after.owners[0].initialized,old);
+                let mut rehashed = vec![Entry::default();256];
+                for (i, dst) in [127,255,128,0,129].into_iter().enumerate() {
+                    rehashed[dst] = old[i];
+                }
+                rehashed[1] = old[127];
+                assert_eq!(steps[13].after.owners[0].initialized,rehashed);
+                assert_eq!(steps[13].events.len(),940);
+                assert!(matches!(steps[13].events.first(),Some(Event::Allocate {
+                    bytes:6144,backing:Some(_)
+                })));
+                assert!(matches!(steps[13].events.last(),Some(Event::Release {
+                    bytes:3072,..
+                })));
+                assert_eq!(steps[14].outcome,pair(1,105));
+                rehashed[2] = member(u64::MAX,108);
+                assert_eq!(steps[15].after.owners[0].initialized,rehashed);
+                assert_eq!(steps[16].outcome,pair(1,108));
+                assert_eq!(steps[17].outcome,pair(0,0));
+            }
+            "wide_peer256" => {
+                let growth = &steps[12];
+                assert_eq!(growth.before.owners[0].initialized.len(),64);
+                assert_eq!(growth.before.owners[1].initialized.len(),256);
+                assert_eq!(growth.before.owners[1],growth.after.owners[1]);
+                let mut left = vec![Entry::default();256];
+                left[63] = member(63,51);
+                left[64] = member(319,53);
+                assert_eq!(growth.after.owners[0].initialized,left);
+                assert_eq!(growth.events.len(),847);
+                assert!(matches!(growth.events.first(),Some(Event::Allocate {
+                    bytes:6144,backing:Some(_)
+                })));
+                assert!(matches!(growth.events.last(),Some(Event::Release {
+                    bytes:1536,..
+                })));
+                assert_eq!(steps[13].outcome,pair(1,53));
+                assert_eq!(steps[14].outcome,pair(1,79));
+                assert_eq!(steps[16].outcome,pair(1,77));
+                assert_eq!(steps[18].outcome,pair(1,77));
+                assert_eq!(steps[19].outcome,pair(1,0));
+            }
+            "wide_dense256" => {
+                assert_eq!(steps.len(),64);
+                let growth = &steps[62];
+                let mut old = vec![Entry::default();128];
+                old[127] = member(255,1);
+                for (i, slot) in old[..59].iter_mut().enumerate() {
+                    *slot = member(511+256*i as u64,2+i as u64);
+                }
+                assert_eq!(growth.before.owners[0].initialized,old);
+                let mut next = vec![Entry::default();256];
+                next[255] = old[0];
+                next[..58].copy_from_slice(&old[1..59]);
+                next[58] = old[127];
+                assert_eq!(growth.after.owners[0].initialized,next);
+                assert_eq!(growth.events.len(),3028);
+                assert_eq!(growth.events.iter().map(|event| {
+                    if matches!(event,Event::Lane {..}) {8} else {1}
+                }).sum::<usize>(),24_210);
+                assert_eq!(growth.outcome,pair(1,0));
+            }
+            _ => panic!("unexpected Slots256 fixture"),
+        }
+    }
+    assert_eq!(totals,(22,15));
+}
+
+#[test]
+fn private_slots256_sparse_exact_same_retained_image_all_histories() {
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map,link_heap_map_wide};
+    let mut totals=(0,0);
+    for w in SLOTS256_FIXTURES {
+        let inputs=prepare_wide(w).unwrap();
+        assert!(link_heap_map(&inputs.verified).is_err());
+        let artifact=link_heap_map_wide(&inputs.verified).unwrap();
+        assert!(!artifact.is_public_candidate());
+        let (complete,incomplete)=check_wide_artifact(w,&inputs,&artifact).unwrap();
+        totals.0+=complete;
+        totals.1+=incomplete;
+    }
+    assert_eq!(totals,(18,12));
+}
+
+#[test]
+fn private_slots256_dense_collision_exact_byte_work_boundary_model_only() {
+    use crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_wide;
+    let inputs=prepare_wide(DENSE256).unwrap();
+    let artifact=link_heap_map_wide(&inputs.verified).unwrap();
+    assert!(!artifact.is_public_candidate());
+    assert_eq!(check_wide_artifact(DENSE256,&inputs,&artifact).unwrap(),(4,3));
+}
+
+#[test]
+fn private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch() {
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map_in,link_heap_map_wide};
+    let dir=tempfile::tempdir().unwrap();
+    let target=dir.path().join("not-published");
+    for w in SLOTS256_FIXTURES.into_iter().chain([DENSE256]) {
+        for tier in [Slots8,Slots16,Slots64] {
+            assert!(proof::verify_with_tier(w.fixture.source,tier).is_err());
+        }
+        assert!(proof::verify_minimum_tier(w.fixture.source).is_err());
+        assert!(prepare_selected(w.fixture.source).is_err());
+        assert!(build_heap_map_elf(w.fixture.source,&target).is_err());
+        assert!(!target.exists());
+        let inputs=prepare_wide(w).unwrap();
+        assert!(link_heap_map_in(&inputs.verified,tempfile::tempdir_in(dir.path()).unwrap()).is_err());
+        let (clause, false_clause)=match w.fixture.name {
+            "wide_collision256"=>("result==0 || result==105","result==0"),
+            "wide_peer256"=>("result==0 || result==77","result==0"),
+            _=>("result==1 || result==2","result==0"),
+        };
+        let invalid=w.fixture.source.replace(clause,false_clause);
+        assert!(matches!(proof::verify_with_tier(&invalid,Slots256),Err(proof::ProofError::Refuted {..})));
+        let original=if w.fixture.name=="wide_peer256" {"map_try_reserve(&mut left,64)"} else {"map_try_reserve(&mut m,128)"};
+        assert!(w.fixture.source.contains(original));
+        for cap in [1,65,129,257,u64::MAX] {
+            let replaced=if w.fixture.name=="wide_peer256" {original.replace(",64)",&format!(",{cap})"))} else {original.replace(",128)",&format!(",{cap})"))};
+            let invalid=w.fixture.source.replace(original,&replaced);
+            assert!(matches!(proof::verify_with_tier(&invalid,Slots256),Err(proof::ProofError::Projection(_))));
+        }
+    }
+    let public=prepare_selected(PUBLIC_WIDE64).unwrap();
+    let wider=proof::verify_with_tier(PUBLIC_WIDE64,Slots256).unwrap();
+    let private=link_heap_map_wide(&wider).unwrap();
+    assert_eq!(private.source(),public.proof().graph().source());
+    assert!(!private.is_public_candidate());
+    assert!(ModelMatched::check(&public,&private).is_err());
+    assert!(!target.exists());
+    private.check().unwrap();
 }
