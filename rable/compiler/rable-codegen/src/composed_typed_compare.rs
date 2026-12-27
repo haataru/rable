@@ -54,7 +54,6 @@ macro_rules! same {
 }
 #[path = "composed_mutation_compare.rs"]
 mod mutation;
-#[cfg(test)]
 pub(super) use mutation::compare_mixed_all;
 fn narrow(n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| "numeric source role outside bound".into())

@@ -1,7 +1,6 @@
 //! Exact source/reference/byte/decoder correspondence for composed mutations.
 //! This path has no process or publication authority.
 use super::*;
-#[cfg(test)]
 use rable_semantics::ComposedMutationObservation;
 use rable_semantics::{
     ComposedMutationFixtureFrame, TypedMutationCallGuard as G, TypedMutationExitKind,
@@ -260,7 +259,6 @@ pub(super) fn compare_group(
         None => Ok(None),
     }
 }
-#[cfg(test)]
 fn check_descriptor_mixed(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,
@@ -352,7 +350,79 @@ fn check_descriptor_mixed(
     same!(frames.len(), desc.mutations.len());
     Ok(())
 }
-#[cfg(test)]
+// Bind shorter complete and incomplete histories to *every* continuation
+// of the same response prefix. Machine decoder reports only an exact
+// exhaustion error, never a partial trace.
+fn shorter_prefix(
+    plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
+    logical: &[R],
+    short: &rable_logic::ComposedByteReport,
+) -> Result<()> {
+    let tail = plan
+        .max_growth_responses()
+        .checked_sub(logical.len())
+        .filter(|n| (1..=3).contains(n))
+        .ok_or("shorter prefix bound differs")?;
+    let stopped = match &short.completion {
+        ComposedByteCompletion::Returned(_) => None,
+        ComposedByteCompletion::Stopped {
+            site,
+            error: SequenceByteError::MissingResponse,
+        } => {
+            let op = site.site.op.ok_or("response stop absent op")?;
+            let at = plan
+                .graph()
+                .frames()
+                .get(site.function)
+                .and_then(|f| f.blocks.get(site.site.block))
+                .and_then(|b| b.instructions.get(op));
+            need!(matches!(
+                at,
+                Some(rable_logic::ComposedByteInstruction::Local(
+                    rable_logic::ByteSequenceInstruction::Reserve { .. }
+                ))
+            ));
+            need!(short.responses_consumed == logical.len() && short.unused_responses == 0);
+            Some(*site)
+        }
+        _ => return Err("nonordinary shorter mutation history".into()),
+    };
+    for extra in schedules(tail) {
+        let mut extension = logical.to_vec();
+        extension.extend(extra.into_iter().map(response));
+        let full = rable_logic::evaluate_composed_mutation_graph(plan.graph(), &extension);
+        need!(matches!(
+            full.completion,
+            ComposedByteCompletion::Returned(_)
+        ));
+        need!(
+            full.steps.starts_with(&short.steps)
+                && full.responses_consumed >= short.responses_consumed
+        );
+        if let Some(site) = stopped {
+            let next = full
+                .steps
+                .get(short.steps.len())
+                .ok_or("missing continued Reserve")?;
+            same!(next.site, site);
+            need!(matches!(
+                &next.event,
+                C::Operation(E::Reserve {
+                    response: Some(_),
+                    ..
+                })
+            ));
+            need!(short.steps.last().is_some_and(|s| s.live == short.live));
+        } else {
+            same!(full.completion, short.completion);
+            same!(full.steps, short.steps);
+            same!(full.live, short.live);
+            same!(full.responses_consumed, short.responses_consumed);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn compare_mixed_all(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,
@@ -389,6 +459,9 @@ pub(crate) fn compare_mixed_all(
                 .checked_sub(source.reserves_consumed)
                 .ok_or("response extent differs")?;
             same!(byte.unused_responses, unused);
+            if length < k {
+                shorter_prefix(plan, &logical, &byte)?;
+            }
             match source.completion {
                 ModuleCompletion::Returned(Some(Value::U8(status))) => {
                     same!(byte.completion, ComposedByteCompletion::Returned(status));

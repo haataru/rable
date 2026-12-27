@@ -13,7 +13,6 @@ use rable_semantics::{
     model_closed_composed_typed_elf,
 };
 
-#[cfg(test)]
 use rable_semantics::ResourceFixtureAllocation;
 
 #[path = "scoped_loan_fixture.rs"]
@@ -29,14 +28,13 @@ mod build;
 mod cases;
 pub(super) use build::build_composed;
 
-#[cfg(test)]
 #[path = "composed_mutation_emit.rs"]
 mod mutation;
+pub use mutation::{build_composed_mixed_mutation_elf, composed_mixed_mutation_profile};
 
 #[derive(Clone, Copy)]
 enum Plan<'p, 'g> {
     Ordinary(&'p PreparedComposedTypedMachineLayout<'g>),
-    #[cfg(test)]
     Mutation(&'p rable_logic::PreparedComposedMutationMachineLayout<'g>),
 }
 macro_rules! plan_access {
@@ -44,7 +42,6 @@ macro_rules! plan_access {
         fn $name(self) -> $ty {
             match self {
                 Self::Ordinary(p) => p.$name(),
-                #[cfg(test)]
                 Self::Mutation(p) => p.$name(),
             }
         }
@@ -61,21 +58,18 @@ impl<'p, 'g> Plan<'p, 'g> {
     fn bodies(self) -> &'p [rable_logic::ComposedByteFrame] {
         match self {
             Self::Ordinary(p) => p.graph().frames(),
-            #[cfg(test)]
             Self::Mutation(p) => p.graph().frames(),
         }
     }
     fn module(self) -> &'p rable_mir::owned_sequence::SequenceModule {
         match self {
             Self::Ordinary(p) => p.graph().verified_module().module(),
-            #[cfg(test)]
             Self::Mutation(p) => p.graph().verified_module().module(),
         }
     }
     fn layout(self, shape: usize) -> Option<&'p NativeSequenceLayout<'p>> {
         match self {
             Self::Ordinary(p) => p.graph().layout(shape),
-            #[cfg(test)]
             Self::Mutation(p) => p.graph().layout(shape),
         }
     }
@@ -85,7 +79,6 @@ impl<'p, 'g> Plan<'p, 'g> {
                 graph: p.graph(),
                 frame,
             },
-            #[cfg(test)]
             Self::Mutation(p) => FramePlan::ComposedMutation {
                 graph: p.graph(),
                 frame,
@@ -263,7 +256,6 @@ fn required(plan: Plan<'_, '_>, live: &BTreeSet<usize>) -> Result<BTreeSet<P>, S
                     }
                 }
             }
-            #[cfg(test)]
             if matches!(plan, Plan::Mutation(_))
                 && let Some(meta) = frame.mutation(source_site(frame, block, None)?)
             {
@@ -299,7 +291,7 @@ fn lower_composed<'p, 'g>(
     frame: &'p ComposedMachineFrame,
     functions: &BTreeMap<usize, FuncId>,
     runtime_ids: &'p [Option<FuncId>; 7],
-    #[cfg(test)] extra: [Option<FuncId>; 2],
+    extra: [Option<FuncId>; 2],
 ) -> Result<Vec<Tag>, String> {
     let body = &plan.bodies()[usize::from(frame.function())];
     let runtime = runtime_ids.map(|id| {
@@ -309,7 +301,6 @@ fn lower_composed<'p, 'g>(
             reference
         })
     });
-    #[cfg(test)]
     let extras = extra.map(|id| {
         id.map(|id| {
             let reference = module.declare_func_in_func(id, &mut ctx.func);
@@ -531,7 +522,6 @@ fn lower_composed<'p, 'g>(
                 lower.clear(*local)?;
                 lower.b.ins().return_(&[token]);
             }
-            #[cfg(test)]
             ComposedByteExit::Mutation(exit) if matches!(plan, Plan::Mutation(_)) => {
                 let meta = frame
                     .mutation(at)
@@ -554,7 +544,6 @@ fn lower_composed<'p, 'g>(
 struct CapturedFrame {
     frame: ComposedTypedFixtureFrame,
     bytes: Vec<u8>,
-    #[cfg(test)]
     mutation: Option<rable_semantics::ComposedMutationFixtureFrame>,
 }
 fn capture_composed(
@@ -576,7 +565,6 @@ fn capture_composed(
     if !geometry.pair_calls.is_empty() {
         return Err("pair call outside composed capture".into());
     }
-    #[cfg(test)]
     let mutation = if matches!(plan, Plan::Mutation(_)) {
         let exits = frame
             .mutations()
@@ -600,13 +588,8 @@ fn capture_composed(
         }
         None
     };
-    let captured = capture_from_geometry(frame.function(), abi(frame)?, geometry);
-    #[cfg(test)]
-    let mut captured = captured;
-    #[cfg(test)]
-    {
-        captured.mutation = mutation;
-    }
+    let mut captured = capture_from_geometry(frame.function(), abi(frame)?, geometry);
+    captured.mutation = mutation;
     Ok(captured)
 }
 #[allow(clippy::too_many_arguments)]
@@ -624,7 +607,6 @@ fn capture_frame(
     if !geometry.pair_calls.is_empty() {
         return Err("pair call outside single-token capture".into());
     }
-    #[cfg(test)]
     if !geometry.mutation_calls.is_empty() || !geometry.mutation_markers.is_empty() {
         return Err("mutation call outside single-token capture".into());
     }
@@ -650,7 +632,6 @@ fn capture_from_geometry(
             abi: physical_abi,
         },
         bytes: geometry.bytes,
-        #[cfg(test)]
         mutation: None,
     }
 }
@@ -665,9 +646,7 @@ struct CapturedGeometry {
     primitives: Vec<TypedSampleCallSite>,
     calls: Vec<ComposedTypedCallSite>,
     pair_calls: Vec<rable_semantics::PairMachineCallSite>,
-    #[cfg(test)]
     mutation_calls: Vec<rable_semantics::TypedMutationCallSite>,
-    #[cfg(test)]
     mutation_markers: Vec<rable_semantics::TypedMutationMarkerSite>,
     bytes: Vec<u8>,
 }
@@ -748,7 +727,6 @@ fn capture_geometry(
                 let id = match tag {
                     Some(Tag::Call { id, .. } | Tag::Helper { id, .. }) => id,
                     Some(Tag::PairHelper { id, .. }) => id,
-                    #[cfg(test)]
                     Some(Tag::MutationCall { id, .. }) => id,
                     _ => return Err("composed call lacks exact source tag".into()),
                 };
@@ -759,7 +737,6 @@ fn capture_geometry(
                 }
             } else if let Some(tag) = tag {
                 let marker = matches!(tag, Tag::ComposedMarker(_));
-                #[cfg(test)]
                 let marker = marker || matches!(tag, Tag::MutationMarker(_));
                 if !marker {
                     return Err("unexpected composed source tag on instruction".into());
@@ -792,7 +769,6 @@ fn capture_geometry(
     let mut primitives = Vec::new();
     let mut calls = Vec::new();
     let mut pair_calls = Vec::new();
-    #[cfg(test)]
     let mut mutation_calls = Vec::new();
     let mut relocs = code.buffer.relocs().iter().collect::<Vec<_>>();
     relocs.sort_unstable_by_key(|r| r.offset);
@@ -836,7 +812,6 @@ fn capture_geometry(
                 pair_calls.push(site);
                 id
             }
-            #[cfg(test)]
             Some(Tag::MutationCall { id, site }) => {
                 let mut site = *site;
                 site.offset = start;
@@ -857,11 +832,9 @@ fn capture_geometry(
         }
     }
     let mut markers = Vec::new();
-    #[cfg(test)]
     let mut mutation_markers = Vec::new();
     for (index, tag) in tags.iter().enumerate() {
         let marker = matches!(tag, Tag::ComposedMarker(_));
-        #[cfg(test)]
         let marker = marker || matches!(tag, Tag::MutationMarker(_));
         if !marker {
             continue;
@@ -882,7 +855,6 @@ fn capture_geometry(
                 m.end = l.end;
                 markers.push(m);
             }
-            #[cfg(test)]
             Tag::MutationMarker(m) => {
                 let mut m = *m;
                 m.start = l.start;
@@ -903,7 +875,6 @@ fn capture_geometry(
         .chain(markers.iter().map(|m| (m.start, m.end)))
         .collect::<Vec<_>>();
     ranges.extend(pair_calls.iter().map(|p| (p.offset, p.offset + 5)));
-    #[cfg(test)]
     {
         ranges.extend(mutation_calls.iter().map(|s| (s.offset, s.offset + 5)));
         ranges.extend(mutation_markers.iter().map(|s| (s.start, s.end)));
@@ -924,9 +895,7 @@ fn capture_geometry(
         calls,
         pair_calls,
         bytes: bytes.to_vec(),
-        #[cfg(test)]
         mutation_calls,
-        #[cfg(test)]
         mutation_markers,
     })
 }
@@ -938,7 +907,6 @@ impl CapturedFrame {
             .iter()
             .map(|p| p.offset)
             .chain(self.frame.calls.iter().map(|c| c.offset));
-        #[cfg(test)]
         let offsets = offsets.chain(
             self.mutation
                 .iter()
@@ -1060,11 +1028,8 @@ fn object_inner(plan: Plan<'_, '_>) -> Result<(Vec<u8>, Vec<CapturedFrame>), Str
                 .map_err(|e| e.to_string())?,
         );
     }
-    #[cfg(test)]
     let mut extra = [None; 2];
-    #[cfg(test)]
     let mut extra_imports = BTreeSet::new();
-    #[cfg(test)]
     if matches!(plan, Plan::Mutation(_)) {
         use rable_logic::TypedMutationPrimitive as M;
         for &function in &live {
@@ -1111,7 +1076,6 @@ fn object_inner(plan: Plan<'_, '_>) -> Result<(Vec<u8>, Vec<CapturedFrame>), Str
             frame,
             &functions,
             &runtime_ids,
-            #[cfg(test)]
             extra,
         )?;
         let before = ctx.func.clone();
@@ -1133,7 +1097,6 @@ fn object_inner(plan: Plan<'_, '_>) -> Result<(Vec<u8>, Vec<CapturedFrame>), Str
         .into_iter()
         .filter(|(p, _)| imports.contains(p))
         .map(|(_, i)| buffer_link::FUNCTIONS[i].0);
-    #[cfg(test)]
     let required = required.chain(extra_imports);
     buffer_link::validate_object(&bytes, &required.collect(), &["rable_main"].into())?;
     for c in &captured {

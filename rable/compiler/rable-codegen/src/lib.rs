@@ -1252,6 +1252,10 @@ pub use typed_sequence::{TypedSequenceArtifactReport, build_typed_sequence_elf};
 pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use typed_sequence_kernel::{TextArtifactReport, build_text_elf};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use typed_sequence_kernel::{
+    build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
+};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_mutation_fixture;

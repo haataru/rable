@@ -30,6 +30,9 @@ pub use composed_text_fixture::{TextArtifactReport, build_text_elf};
 #[path = "composed_typed_fixture.rs"]
 mod composed_typed_fixture;
 pub use composed_typed_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+pub use composed_typed_fixture::{
+    build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
+};
 
 pub(super) fn build_composed_typed_sequence_elf(
     verified: &rable_logic::VerifiedSequenceModule,
@@ -43,7 +46,6 @@ pub(super) fn build_composed_typed_sequence_elf(
 // sealed composed metadata for the exact same lowering.
 enum FramePlan<'p, 'g> {
     Single(&'p PreparedTypedMachineLayout<'g>),
-    #[cfg(test)]
     ComposedMutation {
         graph: &'p rable_logic::PreparedComposedMutationGraph<'g>,
         frame: &'p rable_logic::ComposedMachineFrame,
@@ -73,7 +75,6 @@ impl FramePlan<'_, '_> {
             Self::Text { frame, .. } => frame.slots().len(),
             Self::Scoped { frame, .. } => frame.slots().len(),
             Self::Pair { frame, .. } => frame.slots().len(),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => frame.slots().len(),
         }
     }
@@ -111,7 +112,6 @@ impl FramePlan<'_, '_> {
         let s = match self {
             Self::Single(plan) => plan.slots().get(local),
             Self::Composed { frame, .. } => frame.slots().get(local),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => frame.slots().get(local),
             Self::Scoped { .. } => unreachable!(),
             Self::Text { .. } => unreachable!(),
@@ -127,7 +127,6 @@ impl FramePlan<'_, '_> {
             Self::Text { graph, .. } => graph.layout(shape),
             Self::Scoped { graph, .. } => graph.layout(shape),
             Self::Pair { graph, .. } => graph.layout(shape),
-            #[cfg(test)]
             Self::ComposedMutation { graph, .. } => graph.layout(shape),
         }
     }
@@ -138,7 +137,6 @@ impl FramePlan<'_, '_> {
             Self::Text { frame, .. } => frame.marker_offset(),
             Self::Scoped { frame, .. } => frame.marker_offset(),
             Self::Pair { frame, .. } => frame.marker_offset(),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => frame.marker_offset(),
         }
     }
@@ -171,7 +169,6 @@ impl FramePlan<'_, '_> {
                 block: narrow(block).ok()?,
                 op: Some(narrow(op).ok()?),
             }),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -208,7 +205,6 @@ impl FramePlan<'_, '_> {
                 block: narrow(block).ok()?,
                 op: Some(narrow(op).ok()?),
             }),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => {
                 frame.read_byte_range(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -264,12 +260,10 @@ enum Tag {
         id: FuncId,
         site: rable_semantics::PairMachineCallSite,
     },
-    #[cfg(test)]
     MutationCall {
         id: FuncId,
         site: rable_semantics::TypedMutationCallSite,
     },
-    #[cfg(test)]
     MutationMarker(rable_semantics::TypedMutationMarkerSite),
     AppendCall {
         id: FuncId,

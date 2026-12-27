@@ -497,7 +497,6 @@ pub(super) fn object_pair(
             ctx.compiled_code().ok_or("pair compiled frame absent")?,
             &tags,
         )?;
-        #[cfg(test)]
         if !geometry.mutation_calls.is_empty() || !geometry.mutation_markers.is_empty() {
             return Err("mutation call outside pair fixture capture".into());
         }
