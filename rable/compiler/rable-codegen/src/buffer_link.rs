@@ -199,7 +199,10 @@ pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<
         "rable_buffer_heap_map",
     ]);
     if let Some(flag) = tier.cfg() {
-        command.args(["--cfg", flag]);
+        // The wider exact capacity match must not introduce an indirect jump
+        // table into the bounded independent decoder's direct-control profile.
+        // Leave the original Slots8 compiler arguments unchanged.
+        command.args(["--cfg", flag, "-C", "jump-tables=no"]);
     }
     run(command.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
