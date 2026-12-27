@@ -169,6 +169,14 @@ enum Phase {
     Closed,
 }
 
+// Only the new composite watcher consumes this read-only phase summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValidatorOpenPhase {
+    NotStarted,
+    InProgress,
+    Completed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StatFields {
     pub mask: u32,
@@ -239,6 +247,14 @@ impl<'a> Environment<'a> {
 
     pub(super) fn is_validator(&self) -> bool {
         self.validator.is_some()
+    }
+
+    pub(super) fn validator_open_phase(&self) -> ValidatorOpenPhase {
+        match self.phase {
+            Phase::Initial => ValidatorOpenPhase::NotStarted,
+            Phase::Ready | Phase::Denied | Phase::Closed => ValidatorOpenPhase::Completed,
+            _ => ValidatorOpenPhase::InProgress,
+        }
     }
 
     pub(super) fn validator_progress(
@@ -655,6 +671,35 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn composite_open_phase_waits_for_failed_open_cleanup() {
+        let mut env = Environment::new_validator(FileValidatorPolicy {
+            max_bytes: 1,
+            open: FileOpenPolicy::Deny(OpenFailure::ProbeStat),
+            reads: &[],
+            close: FileClosePolicy::Closed,
+            allow_mmap_at_most: 64,
+        })
+        .unwrap();
+        assert_eq!(env.validator_open_phase(), ValidatorOpenPhase::NotStarted);
+        assert_eq!(
+            env.openat(AT_FDCWD, b"input.txt", O_PATH | O_NOFOLLOW | O_CLOEXEC, 0),
+            Ok(PROBE)
+        );
+        assert_eq!(env.validator_open_phase(), ValidatorOpenPhase::InProgress);
+        assert_eq!(
+            env.statx(PROBE, b"", 0x1100, STATX_TYPE_INO),
+            Ok((EIO, None))
+        );
+        // A denial observation exists before the descriptor is consumed.
+        assert!(env.open.is_some());
+        assert_eq!(env.validator_open_phase(), ValidatorOpenPhase::InProgress);
+        assert!(env.finish().is_err());
+        assert_eq!(env.close(PROBE), Ok(0));
+        assert_eq!(env.validator_open_phase(), ValidatorOpenPhase::Completed);
+        env.finish().unwrap();
     }
 
     #[test]

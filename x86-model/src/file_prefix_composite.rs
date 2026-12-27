@@ -264,12 +264,18 @@ impl Watch {
             return err("file prefix allocation outside exact acquisition order");
         }
         match role {
-            FilePrefixAllocationRole::Path if file.open.is_none() => (),
+            FilePrefixAllocationRole::Path
+                if file.validator_open_phase() == file_io::ValidatorOpenPhase::NotStarted
+                    && file.open.is_none() =>
+            {
+                ()
+            }
             FilePrefixAllocationRole::Main | FilePrefixAllocationRole::Probe
                 if file
                     .open
                     .as_ref()
                     .is_some_and(|o| o.outcome == FileOpenOutcome::Opened)
+                    && file.validator_open_phase() == file_io::ValidatorOpenPhase::Completed
                     && self.live[FilePrefixAllocationRole::Path.index()].is_none() =>
             {
                 ()
@@ -300,7 +306,12 @@ impl Watch {
         }
         let (prefix, _, reads) = file.validator_progress()?;
         let expected = match role {
-            FilePrefixAllocationRole::Path if file.open.is_some() => PATH,
+            FilePrefixAllocationRole::Path
+                if file.open.is_some()
+                    && file.validator_open_phase() == file_io::ValidatorOpenPhase::Completed =>
+            {
+                PATH
+            }
             FilePrefixAllocationRole::Probe if file.close.is_some() => reads
                 .iter()
                 .find(|r| r.role == FileValidatorReadRole::Probe)
@@ -345,6 +356,28 @@ impl Watch {
         Ok(())
     }
 
+    fn path_for_open(&self, memory: &byte_memory::Memory) -> Result<(), String> {
+        if self.allocations.as_slice()
+            != [FilePrefixAllocationObservation {
+                role: FilePrefixAllocationRole::Path,
+                size: PATH.len() as u64,
+                response: A::Available,
+            }]
+        {
+            return err("file prefix open requires its exact successful path allocation first");
+        }
+        let base = self.live[FilePrefixAllocationRole::Path.index()]
+            .ok_or("file prefix open requires live path allocation")?;
+        if memory
+            .resource_snapshot(base, PATH.len() as u64, PATH.len())?
+            .0
+            != PATH
+        {
+            return err("file prefix open path allocation does not contain initialized input.txt");
+        }
+        Ok(())
+    }
+
     pub(super) fn before(&mut self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         if i.mnemonic() != M::Syscall {
             return Ok(());
@@ -363,14 +396,20 @@ impl Watch {
             return err("file prefix process exit before ordinary main return");
         }
         let file = cpu.file.as_ref().ok_or("missing file prefix environment")?;
-        self.memory_consistency(cpu.memory.as_ref().ok_or("missing file prefix memory")?)?;
+        let memory = cpu.memory.as_ref().ok_or("missing file prefix memory")?;
+        self.memory_consistency(memory)?;
         match number {
             9 => self.before_map(cpu, file),
             11 => self.before_drop(cpu, file),
             0 => self.before_read(cpu, file),
             // Existing fixed file environment independently validates these
             // exact descriptor phases and path; no syscall is added here.
-            3 | 138 | 257 | 332 => Ok(()),
+            3 | 138 | 257 | 332 => {
+                if file.validator_open_phase() != file_io::ValidatorOpenPhase::Completed {
+                    self.path_for_open(memory)?;
+                }
+                Ok(())
+            }
             _ => err("unsupported file prefix composite effect"),
         }
     }
@@ -760,6 +799,27 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn composite_open_requires_live_initialized_path_before_any_descriptor_step() {
+        let mut memory = byte_memory::Memory::new_resource_fixture(&[A::Available]).unwrap();
+        let mut watch = Watch::new(1, (100, 110), (200, 210));
+        assert!(watch.path_for_open(&memory).is_err());
+        let base = memory
+            .map([0, PATH.len() as u64, 3, 0x22, u64::MAX, 0])
+            .unwrap();
+        watch.allocations.push(a(F::Path, 1, A::Available));
+        watch.live[F::Path.index()] = Some(base);
+        assert!(watch.path_for_open(&memory).is_err());
+        assert!(memory.write(base, PATH));
+        assert!(watch.path_for_open(&memory).is_ok());
+        assert!(memory.write(base, b"x"));
+        assert!(watch.path_for_open(&memory).is_err());
+        assert!(memory.write(base, PATH));
+        memory.unmap(base, PATH.len() as u64).unwrap();
+        watch.live[F::Path.index()] = None;
+        assert!(watch.path_for_open(&memory).is_err());
+    }
+
     #[test]
     fn policy_bounds_include_unused_replies_and_zero_capacity_allocations() {
         let policy = FilePrefixCompositePolicy {
