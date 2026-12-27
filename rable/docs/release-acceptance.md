@@ -347,6 +347,21 @@ modeled checksum/status set. The smoke never starts these four generated
 executables; separate fixed native tests and actual candidate acceptance
 remain required to claim physical execution. The model-only extensions add
 16 checks (118 with all thirteen opt-ins), without changing the prior 102.
+
+For a candidate exposing the public heap-map capacity tiers, the additional
+`--heap-map-profile` switch adds 16 compiler-only checks (134 with all
+fourteen opt-ins). It copies four separately named fixed sources outside the
+checkout: narrow collision/move and retry (tier 8, modeled ordinary
+statuses 37 and 11), plus the tier-16 and tier-64 sources (61 and 107).
+Each requires the exact two-line model-only report, selected tier, complete
+and shorter allocation-history counts, and modeled exit set. The four
+ELFs must be regular singly linked mode-0500 x86-64 ET_EXEC files with
+unchanged identities, modes and SHA-256 across the refusal checks
+(existing output, false contract, dangling output). No generated map ELF
+is executed by this smoke; separately controlled native fixtures are
+distinct evidence. Registration of this switch does not establish that a
+packaged candidate has passed it.
+
 Package assembly itself remains offline and never invokes the packaged tools.
 
 The SHA, version and target triple are packager assertions, not extracted

@@ -265,6 +265,10 @@ PY
        grep -Fq 'file-fold profile;' compiler/rable-cli/src/file_fold_cli.rs; then
         smoke_flags+=(--file-fold-profile)
     fi
+    if [[ "$help" == *--heap-map-profile* ]] &&
+       grep -Fq 'selected tier {} slots;' compiler/rable-cli/src/heap_map_cli.rs; then
+        smoke_flags+=(--heap-map-profile)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \

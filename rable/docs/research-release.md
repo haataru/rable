@@ -142,8 +142,11 @@ user-facing results and reproducibility evidence for one exact revision.
    opt-ins (`--text-profile`, `--mixed-typed-sequence-profile`,
    `--scoped-loan-profile` and `--file-fold-profile`) add four compile/metadata
    and refusal checks each, for 118 when all thirteen are enabled; those
-   generated artifacts are not executed in the smoke. Their registration
-   is not evidence that a specific candidate's packaged tools have passed;
+   generated artifacts are not executed in the smoke. The additional
+   `--heap-map-profile` opt-in adds 16 compile/inspection/refusal checks for
+   four fixed model-only programs across tiers 8, 16 and 64 (134 with all
+   fourteen opt-ins); none of those four generated ELFs is executed.
+   Registration is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.
 

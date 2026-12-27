@@ -980,14 +980,15 @@ def smoke_file_prefix_profile(work, report, check):
 
 
 def smoke_model_build_profile(work, report, check, profile, repository_path,
-                              old, false, summary, marker, fixed_file=False):
+                              old, false, summary, marker, fixed_file=False, case_name=None):
     """Compile and inspect only; never start this profile's generated ELF."""
-    directory = work / f"model-{profile}"
+    label = case_name if case_name is not None else profile
+    directory = work / f"model-{label}"
     directory.mkdir()
     fixture = directory / "fixture.rb"
     shutil.copy2(ROOT / repository_path, fixture)
     source_sha = digest(fixture)
-    name = f"model-{profile}/fixture.rb"
+    name = f"model-{label}/fixture.rb"
     report["fixtures"][name] = {
         "repository_path": repository_path, "sha256": source_sha,
     }
@@ -1026,8 +1027,9 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
         require(built, target["type"] == "ET_EXEC" and meta.st_nlink == 1
                 and (meta.st_mode & 0o7777) == 0o500,
                 "expected fresh static-profile executable artifact")
-        identity = (meta.st_dev, meta.st_ino, meta.st_size, digest(elf))
-        report.setdefault("generated_model_artifacts", {})[profile] = {
+        identity = (meta.st_dev, meta.st_ino, meta.st_size, digest(elf),
+                    meta.st_mode & 0o7777, meta.st_nlink)
+        report.setdefault("generated_model_artifacts", {})[label] = {
             "sha256": identity[3], "bytes": identity[2], "elf": target,
             "execution": "not executed by this smoke; compiler model validation reported",
         }
@@ -1036,12 +1038,18 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
     unchanged_input(built)
 
     # Guard the actual published bytes; no-clobber must not reroute.
+    def unchanged_output(record):
+        actual = None
+        if elf.is_file() and not elf.is_symlink():
+            meta = elf.lstat()
+            actual = (meta.st_dev, meta.st_ino, meta.st_size, digest(elf),
+                      meta.st_mode & 0o7777, meta.st_nlink)
+        require(record, identity is not None and actual == identity,
+                "published model artifact identity, mode or hash changed")
+
     duplicate = run(fixture.name, elf.name, 1)
-    actual = None
-    if elf.is_file() and not elf.is_symlink():
-        meta = elf.lstat()
-        actual = (meta.st_dev, meta.st_ino, meta.st_size, digest(elf))
-    require(duplicate, identity is not None and actual == identity
+    unchanged_output(duplicate)
+    require(duplicate, identity is not None
             and "already exists" in duplicate.get("stderr", "")
             and not duplicate.get("stdout", ""),
             "existing model artifact was not rejected unchanged")
@@ -1052,7 +1060,7 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
     if original.count(old) != 1:
         raise ValueError(f"{profile}: false contract fixture no longer identifies one clause")
     bad.write_bytes(original.replace(old, false))
-    report["fixtures"][f"model-{profile}/false-contract.rb"] = {
+    report["fixtures"][f"model-{label}/false-contract.rb"] = {
         "derived_from": name, "sha256": digest(bad),
     }
     rejected = directory / "rejected"
@@ -1062,6 +1070,7 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
             and not os.path.lexists(bad.with_suffix("")),
             "false model contract was not refuted without producing an artifact")
     unchanged_input(negative)
+    unchanged_output(negative)
 
     dangling = directory / "dangling"
     unused = directory / "unused-output"
@@ -1072,6 +1081,41 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
             and os.readlink(dangling) == unused.name and not os.path.lexists(unused),
             "dangling model output was not rejected unchanged")
     unchanged_input(collision)
+    unchanged_output(collision)
+
+
+def smoke_heap_map_profile(work, report, check):
+    """Inspect four fixed public map builds; none of their ELFs is invoked."""
+    fixture_root = "rable/compiler/rable-codegen/tests/fixtures/"
+    marker = (
+        "Exact finite source/reference/decoded image validation; the generated ELF "
+        "was not executed during compilation. Not arbitrary heap, generic HashMap, "
+        "or OS/allocator refinement."
+    )
+    # Literal source-derived oracle: selected maximum, number of positive
+    # reserve sites, short completion/incompletion counts and normal exit.
+    # No value is taken from a compiler-generated report or the emitted ELF.
+    fixtures = [
+        ("collision", "public_heap_map_collision.rb", 8, 1, 0, 1, 37),
+        ("retry", "public_heap_map_retry.rb", 8, 2, 1, 2, 11),
+        ("16", "public_heap_map_16.rb", 16, 1, 0, 1, 61),
+        ("64", "public_heap_map_64.rb", 64, 3, 0, 7, 107),
+    ]
+    for case, path, tier, growth, complete, incomplete, status in fixtures:
+        summary = (
+            "built program: bounded heap-map profile; u64/u64 Copy keys/values, "
+            "capacities 0/2/4/8/16/32/64; "
+            f"selected tier {tier} slots; {1 << growth} full modeled allocation histories "
+            f"(maximum {growth} positive reserve sites), {complete} shorter complete "
+            f"and {incomplete} shorter incomplete histories; modeled ordinary exit {status}; "
+            f"modeled exits [0, {status}]\n{marker}"
+        )
+        smoke_model_build_profile(
+            work, report, check, "heap-map", fixture_root + path,
+            f"result==0 || result=={status}".encode(), b"result==0",
+            r"\A" + re.escape(summary) + r"\n?\Z", marker,
+            case_name=f"heap-map-{case}",
+        )
 
 
 def smoke_new_model_profiles(options, work, report, check):
@@ -1195,6 +1239,8 @@ def run_smoke(options, report):
         if options.utf8_owner_proof:
             smoke_utf8_owner_proof(work, report, check)
         smoke_new_model_profiles(options, work, report, check)
+        if options.heap_map_profile:
+            smoke_heap_map_profile(work, report, check)
 
 
 def main():
@@ -1233,6 +1279,8 @@ def main():
                         help="also compile and inspect the bounded model-only scoped-loan profile")
     parser.add_argument("--file-fold-profile", action="store_true",
                         help="also compile and inspect the sampled model-only fixed file-fold profile")
+    parser.add_argument("--heap-map-profile", action="store_true",
+                        help="also compile and inspect four bounded model-only heap-map programs")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1265,7 +1313,8 @@ def main():
                        + (4 if options.text_profile else 0)
                        + (4 if options.mixed_typed_sequence_profile else 0)
                        + (4 if options.scoped_loan_profile else 0)
-                       + (4 if options.file_fold_profile else 0))
+                       + (4 if options.file_fold_profile else 0)
+                       + (16 if options.heap_map_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
