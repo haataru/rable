@@ -52,6 +52,23 @@ checks denial and invalid requests leave stale fields intact, and compares
 iteration's full key/value map. A false allocation-denial success contract
 must be refuted. Tests use typed source/MIR and no generated executable.
 
+## Fixed decoded ordinary model correspondence
+
+The separate `compiler/rable-codegen/tests/associative_model.rs` fixture
+resolves `hash_map_model`, `hash_set_model` and the actual
+`library/associative_model_probe.rb` source, verifies that exact ordinary
+MIR, and emits one fixed ELF for observation in the independent CPU model.
+A Rust `BTreeMap`/`BTreeSet` oracle constructs 30 bounded observation cells
+(63 packed bits): membership, insertion/replacement/removal outcomes,
+capacity denial/growth, old values, and snapshot cursor values/positions.
+MIR and the exact full-width decoded return agree, including each packed
+cell. This test passes on isolated candidate `6920160686042b9353fedcbd4379a3102141bbbb`.
+The image is retained non-executable for modeled observation and is never
+launched as a generated host process. This demonstrates fixed ordinary
+machine-code correspondence, not allocator-backed storage, arbitrary key
+widths, a new ownership build profile, or physical allocation evidence.
+The heap-backed milestones below therefore remain open.
+
 ## Owned `HashMap<K,V>` / `HashSet<T>` milestones
 
 1. Reuse typed owner layout and allocation semantics rather than add a
@@ -125,8 +142,9 @@ covers 0 and maximal u64 keys, collisions, full duplicate insertion and
 allocation-denial rollback, and refutes a false duplicate-insertion claim.
 The combined resolved map/set source contracts and 181 set-oracle histories
 pass in the isolated model candidate; the false duplicate-insertion contract
-is refuted. Nothing here allocates real storage or admits a generated native
-artifact.
+is refuted. Nothing here allocates real heap storage or admits a new native
+associative-owner profile. The fixed ordinary decoded fixture above is
+separate from this mathematical source/reference evidence.
 
 A future `HashMap<K,V>`/`HashSet<K>` must not accept an unchecked
 `Eq`/`Hash` declaration as a proof axiom. Begin with a closed set of

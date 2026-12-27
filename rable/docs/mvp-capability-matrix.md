@@ -5,12 +5,18 @@ a release announcement or a new definition of MVP. The acceptance target
 remains [functional MVP acceptance](mvp-acceptance.md), followed separately
 by the [hardening gate](mvp-hardening-plan.md).
 
-- **Published source baseline:** `4a4712a46fce1350dd5ec1cc7933dab9e538e230`
+- **Published source baseline:** `9e2582fc9e68ad5720ef1322736bdca4af8e9672`
   (main at the time of this inventory).
 - **Integration candidate:** `81f27a1398ff34c2fd623eeb12350205db01eb47`.
   Candidate-only changes are labeled below; their presence at that revision
   is not a claim that main, the complete integration CI, packaged acceptance
   or an official release has been updated.
+- **Following standard-library candidate:** based on the integration revision
+  above, incorporating scalar-window decoding `7340d302`, associative source
+  models `a71f82a5` / `53f6644b`, and the separately tested fixed decoded model
+  `6920160686042b9353fedcbd4379a3102141bbbb`. These isolated results require
+  full integrated acceptance before publication; they do not widen ownership
+  or I/O admission.
 - Evidence rows describe the admitted source paths and recorded exact
   fixtures. They do not extrapolate a successful bounded case to an
   unrestricted implementation of the corresponding feature.
@@ -68,8 +74,8 @@ unrelated profile.
 | `build-object`, scalar object, and corresponding linear object commands | Verified freestanding or scalar transport object; supported ordinary instructions without OS startup wrapper. | Only documented low-level ABI; no general heap, interrupts, scheduler, device layer, or arbitrary operating-system calls. | Hosted object/reference checks and a separate fixed verified journal QEMU component boot with assembly bootstrap; no general Rable bootloader/OS or hardware certification. |
 
 The supported profile names are the actual specific commands in each
-revision's help; **automatic profile selection is not part of either pinned
-revision's public interface**. A future planner must choose a single checked
+revision's help; **automatic profile selection is not part of the published baseline or either
+candidate interface**. A future planner must choose a single checked
 whole-source route, reject ambiguous/unsupported programs and never silently
 combine the independently admitted effects. Automatic selection would reduce
 the user's routing burden, not by itself expand what programs can compile.
@@ -121,6 +127,31 @@ comparisons are present at the candidate revision. It does not store a
 reference, establish an iterator lifetime, or provide a general
 `Iterator` implementation, heap-vector traversal or mutating iterator.
 
+**Following standard-library candidate:** The [scalar UTF-8 window](utf8-window-scalar.md)
+adds `utf8_window_decode([u8;4], used)` to the existing pure boundary test.
+It recovers the exact Unicode scalar value and width for a complete first
+scalar, distinguishes incomplete/empty/malformed/outside-extent outcomes,
+and leaves inactive or later bytes irrelevant. Isolated source contracts,
+independent standard-library Unicode oracles and fixed decoded machine
+checks completed. This is not a borrowed or owned String iterator,
+Unicode normalization or streaming I/O implementation.
+
+The [associative collection models](associative-owned-collections-design.md)
+add pure four-slot `HashMapModel` and a `HashSetModel` facade with exact
+`u64` keys and `u64` Copy values (set payload neutral), logical capacity
+0..4, checked collision placement, lookup/replacement, remove, snapshot
+cursor and modeled growth. A denied or invalid growth preserves every old
+initialized field; strict successful growth preserves the precise
+key/value relation across fresh placement. Isolated source proof/reference
+checks cover 540 map histories, 181 set histories and rejected false
+contracts. A fixed emitted ordinary ELF test compares 30 independently
+packed observation cells (63 bits) from both actual modules against MIR
+and the decoded machine, with no generated process. Lookup is deliberately
+linear scan and storage is initialized inline Copy backing, not dynamically
+allocated storage, generic key-law admission or a heap allocator. Allocation
+availability is an explicit model input, not a physical allocation response.
+No new executable ownership profile is introduced here.
+
 ## Functional work still needed before the intended MVP
 
 1. **Unified ordinary/effectful composition.** A verified ordinary function
@@ -140,8 +171,9 @@ reference, establish an iterator lifetime, or provide a general
    rejection. Implement heap-backed `HashMap<K,V>` and `HashSet<T>` with
    explicit admissible key/value shapes and equality/hash semantics, checked
    membership/uniqueness, exact update/removal, resize/rehash and allocation
-   failure preserving the prior collection. A compact fixed array map
-   alone does not meet that gate.
+   failure preserving the prior collection. The fixed inline map and set models establish an initial
+   semantic contract, not the heap-backed ownership, generic equality/hash
+   laws, borrowed iteration or native allocation gate.
 3. **Borrowed iteration and lifetimes.** Advance the copied-value cursor
    toward real borrowed collection iterators with explicit lender identity,
    validity and scope, disallow stale use after mutation or reallocation,
