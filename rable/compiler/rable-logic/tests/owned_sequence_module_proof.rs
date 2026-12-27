@@ -57,7 +57,9 @@ fn proof_site(site: ModuleSite) -> SequenceModuleSite {
 fn copy_argument(arg: &ModuleArgument) -> &TypedValue {
     match arg {
         ModuleArgument::Copy(v) => v,
-        ModuleArgument::Take(_) => panic!("copy teaching profile received owner argument"),
+        ModuleArgument::Take(_) | ModuleArgument::Share(_) | ModuleArgument::Mut(_) => {
+            panic!("copy teaching profile received resource argument")
+        }
     }
 }
 
@@ -85,6 +87,7 @@ fn argument(arg: &ModuleArgument) -> SequenceModuleArgument {
             value: v.value.clone(),
         },
         ModuleArgument::Take(s) => SequenceModuleArgument::Take(snapshot(s)),
+        ModuleArgument::Share(_) | ModuleArgument::Mut(_) => panic!("old fixture received a loan"),
     }
 }
 
@@ -124,6 +127,9 @@ fn return_shapes(
             ModuleArgument::Take(s) => {
                 validate_owner(s);
                 LocalKind::Owner(s.shape)
+            }
+            ModuleArgument::Share(_) | ModuleArgument::Mut(_) => {
+                panic!("old fixture received a loan")
             }
         };
         assert_eq!(function.locals[*param].kind, kind);
@@ -206,6 +212,9 @@ fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObse
                     arguments: arguments.iter().map(argument).collect(),
                     return_value: outcome(value),
                 });
+            }
+            ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
+                panic!("old fixture received a loan event")
             }
             _ => {}
         }
@@ -484,8 +493,10 @@ fn exact_reachable_helper_body_replay_and_global_growth_return_order() {
         let mut returns = Vec::new();
         for event in &row.events {
             match event {
-                SequenceModuleEvent::OwnerCall { .. } => {
-                    panic!("copy-only fixture has no owner call")
+                SequenceModuleEvent::OwnerCall { .. }
+                | SequenceModuleEvent::LoanStart { .. }
+                | SequenceModuleEvent::LoanEnd { .. } => {
+                    panic!("copy-only fixture has no resource call")
                 }
                 SequenceModuleEvent::Growth { site, outcome } => {
                     growths.push((site.activation, *outcome))
@@ -704,6 +715,9 @@ fn uncalled_false_relation_is_not_proved_but_malformed_unreachable_metadata_reje
                     SequenceModuleEvent::Growth { site, .. }
                     | SequenceModuleEvent::Return { site, .. }
                     | SequenceModuleEvent::OwnerCall { site, .. } => site,
+                    SequenceModuleEvent::LoanStart { .. } | SequenceModuleEvent::LoanEnd { .. } => {
+                        panic!("old fixture received a loan")
+                    }
                 };
                 site.function != 4
             })
@@ -835,6 +849,9 @@ fn teaching_arguments(
                     "take({})",
                     teaching_snapshot(module, caller.activation, owner, names, ids)
                 )
+            }
+            ModuleArgument::Share(_) | ModuleArgument::Mut(_) => {
+                panic!("old teaching fixture received a loan")
             }
         })
         .collect::<Vec<_>>()
