@@ -293,7 +293,9 @@ fn typed_map_rejects_relabelled_source_plan_stale_bits_and_return() {
     let h = &proof.histories()[index];
     let reference = &proof.references()[index];
     let actual = &runs[index];
-    let compare = |plan: &HeapMapPlan, actual: &HeapMapModelRun| compare_decoded(proof.graph(), plan, h, reference, actual);
+    let compare = |plan: &HeapMapPlan, actual: &HeapMapModelRun| {
+        compare_decoded(proof.graph(), plan, h, reference, actual)
+    };
     let mut plan = image.plan().clone();
     plan.sites[7].owner = 1;
     assert!(compare(&plan, actual).is_err());
