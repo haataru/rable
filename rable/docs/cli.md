@@ -906,16 +906,30 @@ A source program accepted here is not thereby admitted for execution.
 
 `rable verify-sequence-module FILE.rb [--json]` is a separate, opt-in proof-only
 checker for a standalone closed sequence module with direct verified helper
-calls, initialized copy arguments/results, and explicitly transferred `Vec<T>`
-owners. The module uses one coherent nominal type catalog and the same bounded
+calls, initialized copy arguments/results, explicitly transferred `Vec<T>`
+owners, and direct call-scoped whole-owner loans. The module uses one coherent
+nominal type catalog and the same bounded
 initialized-value sequence operations as `verify-sequence`. A by-value owner
 parameter consumes the caller's binding; an owner result installs one fresh
 or transferred descriptor at a new caller binding. Untaken caller owners are
 suspended and framed, never copied, and all other owners must be explicitly
-retired. Main still returns only unit or a copy value. There are no borrowed
-formals, stored outcome wrappers, recursive calls or CFG loops. Unit helpers
-and copy-only helpers with no Alloc effect are supported when their declared
-effect set is exact.
+retired. Main still returns only unit or a copy value. A helper may receive
+`&Vec<T>` or `&mut Vec<T>` from a distinct initialized caller owner with
+exact nominal element type; the latter also requires a mutable owner binding.
+The direct `&owner` / `&mut owner` loan lasts for that synchronous call only.
+Shared formals may use `vec_len` and `vec_at` directly; exclusive formals
+may additionally reserve and push. A normal return restores the original
+owner at the lender binding, with the exact identity, unchanged shared
+capacity and initialized values, or the exclusive loan's actual capacity and
+prefix after its permitted updates. The original owner is inaccessible while
+lent, and distinct caller peers remain framed. Repeated owner actuals (even
+two shared loans of the same owner), loan forwarding/reborrowing, escaping
+or returning a loan, dropping/moving a borrowed formal, and pop/replace on
+a loan are rejected. There are no stored outcome wrappers, recursive calls
+or CFG loops. Unit helpers and copy-only helpers with no Alloc effect are
+supported when their declared effect set is exact. This is a restricted
+closed-call model, not general lifetime inference or a native borrowed-owner
+ABI.
 
 For every modeled ordinary path from parameterless main, the checker replays
 the actual reachable helper bodies with the captured argument values and checks
@@ -938,8 +952,10 @@ proof exhaustion. JSON uses schema 1 and proof scope
 `closed-main-reachable-calls`. The profile remains
 `closed-copy-call-sequence-proof-only` for typed modules without owner-bearing
 signatures; typed owner-taking/returning modules are reported as
-`closed-owner-transfer-sequence-proof-only`. Front-end errors have no typed
-module and keep the original command-family label. The fields `admitted` and
+`closed-owner-transfer-sequence-proof-only`. Modules containing whole-owner
+loan formals use `closed-whole-owner-loan-sequence-proof-only`. Front-end
+errors have no typed module and keep the original command-family label. The
+fields `admitted` and
 `execution_supported` are always false. Only a complete proof sets
 `proof_verified` true. Successful reports distinguish complete main paths,
 distinct main returns, static declaration count, reached function count,
@@ -950,8 +966,9 @@ summed over the complete modeled paths, not distinct static sites or real
 allocations. Complete-proof statistics are null on failure. Modeled rejection
 diagnostics include the failing function, activation, block and operation where
 available. A failed owner-bearing return relation has a structured
-`modeled_owner_return` with caller sites, ordered captured copy/take arguments,
-and actual unit/copy/owner result; owner snapshots expose logical identity,
+`modeled_owner_return` with caller sites, ordered captured copy/take/share/mut
+arguments, and actual unit/copy/owner result; owner snapshots expose logical
+identity,
 shape, capacity and the entire initialized prefix. Integer element values
 are typed decimal strings to preserve exact full-width values in JSON.
 These are abstract proof observations, not a complete reserve-response
@@ -970,7 +987,8 @@ if the diagnostic cannot be associated with an original declaration.
 
 Neither proof-only command changes ordinary verification, build, run or other
 execution routes. See the [copy-helper design](owned-sequence-copy-helpers-design.md)
-and [owner-transfer design and complete source example](owned-sequence-owner-transfer-design.md).
+and [owner-transfer design and complete source example](owned-sequence-owner-transfer-design.md),
+plus the [whole-owner loan example and scope](owned-sequence-whole-owner-loans.md).
 
 ## Bounded line report executable
 
