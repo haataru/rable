@@ -282,6 +282,26 @@ impl<'a, 'p, 'g> ModelMatched<'a, 'p, 'g> {
             expected,
         })
     }
+    fn publish_mixed(self, output: &Path) -> R<MixedMutationArtifactReport> {
+        let candidate = self.candidate;
+        if candidate.mode != 0o400 || candidate.plan.profile() != Profile::Mixed {
+            return Err("mixed mutation model-only authority differs".into());
+        }
+        candidate.check()?;
+        // Only the exact checked original is made executable on publication.
+        fs::set_permissions(&candidate.path, fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        candidate.check_mode(0o500)?;
+        fs::hard_link(&candidate.path, output)
+            .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
+        Ok(MixedMutationArtifactReport {
+            modeled_full_histories: self.full,
+            modeled_short_complete: self.shorter_complete,
+            modeled_short_incomplete: self.shorter_incomplete,
+            max_growth_responses: candidate.plan.max_growth_responses(),
+            modeled_normal_status: self.expected,
+        })
+    }
     fn controlled(self) -> R<Validated<'a, 'p, 'g>> {
         if self.candidate.plan.profile() == Profile::Mixed || self.candidate.mode != 0o500 {
             return Err("mixed mutation has no build-time host execution authority".into());
@@ -441,23 +461,7 @@ pub fn build_mixed_mutation_elf(
         .map_err(|e| format!("typed Mixed machine preparation: {e:?}"))?;
     let candidate = Candidate::new(&plan, parent)?;
     let matched = ModelMatched::check(&candidate)?;
-    if candidate.mode != 0o400 || candidate.plan.profile() != Profile::Mixed {
-        return Err("mixed mutation model-only authority differs".into());
-    }
-    candidate.check()?;
-    // Only the exact checked original is made executable on publication.
-    fs::set_permissions(&candidate.path, fs::Permissions::from_mode(0o500))
-        .map_err(|e| e.to_string())?;
-    candidate.check_mode(0o500)?;
-    fs::hard_link(&candidate.path, &output)
-        .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
-    Ok(MixedMutationArtifactReport {
-        modeled_full_histories: matched.full,
-        modeled_short_complete: matched.shorter_complete,
-        modeled_short_incomplete: matched.shorter_incomplete,
-        max_growth_responses: candidate.plan.max_growth_responses(),
-        modeled_normal_status: matched.expected,
-    })
+    matched.publish_mixed(&output)
 }
 
 #[cfg(test)]
@@ -507,6 +511,25 @@ mod tests {
         );
         assert!(fs::symlink_metadata(&dangling).unwrap().is_symlink());
         assert!(!dir.path().join("missing").exists());
+        // A collision created after the model match is still preserved.
+        let candidate = Candidate::new(&plan, dir.path()).unwrap();
+        let checked = ModelMatched::check(&candidate).unwrap();
+        let late = dir.path().join("late-output");
+        fs::write(&late, b"sentinel late collision").unwrap();
+        assert!(checked.publish_mixed(&late).is_err());
+        assert_eq!(fs::read(&late).unwrap(), b"sentinel late collision");
+
+        // A different inode with byte-identical contents cannot reuse
+        // earlier authorization of the held original.
+        let candidate = Candidate::new(&plan, dir.path()).unwrap();
+        let checked = ModelMatched::check(&candidate).unwrap();
+        let substitute = candidate.directory.path().join("substitute");
+        fs::write(&substitute, &candidate.bytes).unwrap();
+        fs::set_permissions(&substitute, fs::Permissions::from_mode(0o400)).unwrap();
+        fs::rename(&substitute, &candidate.path).unwrap();
+        let output = dir.path().join("must-not-exist");
+        assert!(checked.publish_mixed(&output).is_err());
+        assert!(!output.exists());
     }
 
     #[test]
