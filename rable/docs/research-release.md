@@ -134,7 +134,9 @@ user-facing results and reproducibility evidence for one exact revision.
    checks (85 with all six original optional profiles). The additional
    `--composed-typed-sequence-profile` and `--whole-owner-loan-proof` switches
    add 13 and two checks (100 with all eight); the loan extension is
-   verification-only. Their registration
+   verification-only. The optional `--utf8-owner-proof` adds two further
+   verification-only checks (102) only for candidates exposing the explicit
+   UTF-8 owner proof profile. Their registration
    is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.

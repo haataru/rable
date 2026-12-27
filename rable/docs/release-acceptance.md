@@ -312,8 +312,18 @@ but outside-native helper reserve are denied; existing and dangling outputs
 remain unchanged. The separate `--whole-owner-loan-proof` adds two checks:
 the documented shared/exclusive source and a refuted return contract both
 report proof-only JSON, never building or running a loan executable.
-All eight opt-ins therefore specify 100 checks; registration alone is not
-evidence of successful unpacked acceptance on any candidate.
+All eight opt-ins therefore specify 100 checks. For a candidate exposing the
+explicit `closed-utf8-owner-sequence-proof-only` profile, `--utf8-owner-proof`
+adds two more verification-only checks (102 total). The fixed
+`utf8-owner-roundtrip.rb` source combines the independently checked truncated
+UTF-8 repair and String-return relations: `E2 82` rejects and preserves its raw
+owner, then an appended `AC` completes the character, a consuming helper
+returns the same String and `string_into_bytes` recovers the raw owner.
+The positive JSON must show two modeled paths and three conversions, the
+negative helper capacity contract a refuted old/actual `utf8-text` snapshot
+with identical capacity and initialized bytes. No String executable is
+built or run. Registration alone is not evidence of successful unpacked
+acceptance on any candidate.
 
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the

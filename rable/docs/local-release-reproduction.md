@@ -239,6 +239,14 @@ PY
     if [[ "$help" == *--whole-owner-loan-proof* ]]; then
         smoke_flags+=(--whole-owner-loan-proof)
     fi
+    # The smoke source may precede the compiler feature. Enable this proof
+    # extension only when the immutable extracted candidate exposes its
+    # explicit UTF-8 owner profile, then require the actual JSON proof checks.
+    if [[ "$help" == *--utf8-owner-proof* ]] &&
+       grep -Fq 'const TEXT_PROFILE: &str = "closed-utf8-owner-sequence-proof-only";' \
+           compiler/rable-cli/src/sequence_module_cli.rs; then
+        smoke_flags+=(--utf8-owner-proof)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \
@@ -282,6 +290,9 @@ checks, for 85 on a candidate exposing all six original optional profiles.
 The independent `--composed-typed-sequence-profile` and
 `--whole-owner-loan-proof` extensions add 13 and two checks respectively,
 for 100 with all eight opt-ins. The loan switch does not build or execute an ELF.
+Once the immutable candidate also exposes the explicit UTF-8 owner proof
+profile, `--utf8-owner-proof` adds two more proof-only checks, for 102.
+The script flag alone does not establish support in an older compiler.
 These are expected counts, not results for an untested archive. Report actual
 checks and feature scope; each exposed profile must pass its acceptance and
 package smoke on the exact candidate before publication.

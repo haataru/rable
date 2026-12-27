@@ -99,7 +99,13 @@ refuted main contract and a proved helper whose capacity exceeds the native
 The independent `--whole-owner-loan-proof` adds two verification-only checks
 for the documented scoped shared/exclusive example and its false contract;
 no loan executable is produced. All eight optional switches in the complete
-smoke give 100 expected checks. The two extensions are source candidates
+smoke give 100 expected checks. The separate `--utf8-owner-proof` opt-in is
+only for a compiler exposing the explicit UTF-8 owner sequence proof profile;
+it adds two source-proof checks, for 102, without admitting native String
+calls. The proof-only source combines truncation repair, a checked String
+owner return and explicit `string_into_bytes`; the false capacity contract
+must be refuted with the exact text flavor and initialized prefix. The new
+extensions are source candidates
 until the exact packaged binaries are exercised. Record actual observed
 results and exact candidate SHA after that rehearsal; this document makes
 no claim of an official release or package publication.

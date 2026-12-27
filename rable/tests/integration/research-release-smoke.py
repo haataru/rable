@@ -633,7 +633,7 @@ def smoke_typed_sequence_profile(work, report, check):
 
 
 def verify_owner_sequence_json(record, profile, proved, *, declarations=None,
-                               returns=None, owner_calls=None, owner_returns=None):
+                               returns=None, owner_calls=None, owner_returns=None, normal_paths=3):
     verify_json(record, False, "verified" if proved else "refuted")
     try:
         result = json.loads(record.get("stdout", ""))
@@ -647,7 +647,7 @@ def verify_owner_sequence_json(record, profile, proved, *, declarations=None,
             require(record, result.get("declaration_count") == declarations
                     and result.get("reachable_function_count") == declarations
                     and result.get("unreached_function_count") == 0
-                    and result.get("normal_paths") == 3
+                    and result.get("normal_paths") == normal_paths
                     and result.get("observed_return_count") == returns
                     and result.get("modeled_owner_call_events") == owner_calls
                     and result.get("modeled_owner_return_events") == owner_returns,
@@ -788,6 +788,62 @@ def smoke_whole_owner_loan_proof(work, report, check):
     verify_owner_sequence_json(refuted, profile, False)
     require(refuted, not os.path.lexists(negative.with_suffix("")),
             "refuted proof-only loan command produced an artifact")
+
+
+
+def smoke_utf8_owner_proof(work, report, check):
+    # This fixture combines the proved truncated-then-repaired UTF-8 bytes
+    # E2 82 -> E2 82 AC with the exact identity-preserving String helper.
+    # It runs the proof-only command, never a build or a native String child.
+    path = "rable/examples/closed-typed-sequence/utf8-owner-roundtrip.rb"
+    fixture = work / "utf8-owner-roundtrip.rb"
+    shutil.copy2(ROOT / path, fixture)
+    source_sha = digest(fixture)
+    report["fixtures"][fixture.name] = {"repository_path": path, "sha256": source_sha}
+    profile = "closed-utf8-owner-sequence-proof-only"
+    proof = check(["./rable", "verify-sequence-module", fixture.name, "--json"], 0)
+    verify_owner_sequence_json(proof, profile, True, declarations=2, returns=2,
+                               owner_calls=1, owner_returns=1, normal_paths=2)
+    try:
+        result = json.loads(proof.get("stdout", ""))
+        require(proof, isinstance(result, dict) and result.get("modeled_text_conversion_events") == 3,
+                "expected Err, repaired Ok and explicit into-bytes on the one successful growth path")
+    except ValueError:
+        require(proof, False, "UTF-8 proof did not produce JSON")
+    require(proof, digest(fixture) == source_sha and not os.path.lexists(fixture.with_suffix("")),
+            "proof-only UTF-8 command changed the source or produced an artifact")
+
+    negative = work / "false-utf8-owner-contract.rb"
+    source = fixture.read_bytes()
+    old = b"proof_cap(result)==proof_cap(old(text))"
+    if source.count(old) != 1:
+        raise ValueError("UTF-8 owner negative no longer identifies one helper capacity contract")
+    negative.write_bytes(source.replace(old, b"proof_cap(result)==0"))
+    negative_sha = digest(negative)
+    report["fixtures"][negative.name] = {"derived_from": fixture.name, "sha256": negative_sha}
+    refuted = check(["./rable", "verify-sequence-module", negative.name, "--json"], 1)
+    verify_owner_sequence_json(refuted, profile, False)
+    try:
+        result = json.loads(refuted.get("stdout", ""))
+        finding, = result["findings"]
+        snapshot = finding["modeled_owner_return"]
+        argument, = snapshot["arguments"]
+        actual = snapshot["actual"]
+        original = argument["owner"]
+        returned = actual["owner"]
+        prefix = [{"kind": "u8", "value": str(b)} for b in (226, 130, 172)]
+        require(refuted, result.get("modeled_text_conversion_events") is None
+                and finding["function"] == "keep" and finding["status"] == "refuted"
+                and argument["mode"] == "take" and actual["mode"] == "owner"
+                and original == returned
+                and original["identity"] == 0 and original["flavor"] == "utf8-text"
+                and original["shape"] == "U8" and original["capacity"] == 3
+                and original["initialized_length"] == 3 and original["initialized_prefix"] == prefix,
+                "expected the refuted helper's actual unchanged UTF-8 owner and initialized prefix")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        require(refuted, False, "UTF-8 counterexample did not include a typed old/actual owner snapshot")
+    require(refuted, digest(negative) == negative_sha and not os.path.lexists(negative.with_suffix("")),
+            "refuted proof-only UTF-8 command changed the source or produced an artifact")
 
 
 
@@ -993,6 +1049,8 @@ def run_smoke(options, report):
             smoke_composed_typed_sequence_profile(work, report, check)
         if options.whole_owner_loan_proof:
             smoke_whole_owner_loan_proof(work, report, check)
+        if options.utf8_owner_proof:
+            smoke_utf8_owner_proof(work, report, check)
 
 
 def main():
@@ -1021,6 +1079,8 @@ def main():
                         help="also smoke closed fresh-owner and Take/return typed sequence helpers")
     parser.add_argument("--whole-owner-loan-proof", action="store_true",
                         help="also smoke proof-only shared/exclusive typed sequence calls")
+    parser.add_argument("--utf8-owner-proof", action="store_true",
+                        help="also smoke proof-only scoped UTF-8 owner conversion and helper return")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1048,7 +1108,8 @@ def main():
                        + (25 if options.typed_sequence_profile else 0)
                        + (9 if options.file_prefix_profile else 0)
                        + (13 if options.composed_typed_sequence_profile else 0)
-                       + (2 if options.whole_owner_loan_proof else 0))
+                       + (2 if options.whole_owner_loan_proof else 0)
+                       + (2 if options.utf8_owner_proof else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
