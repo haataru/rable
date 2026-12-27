@@ -161,7 +161,7 @@ impl Memory {
         if s.event_exhausted.get()
             || op_len
                 .checked_add(n)
-                .is_none_or(|v| v > super::closed_heap_map::MAX_MAP_EVENTS)
+                .is_none_or(|v| v > s.tier.max_operation_events())
             || s.tier
                 .max_total_events()
                 .is_some_and(|limit| total.is_none_or(|v| v > limit))
@@ -712,9 +712,9 @@ mod tests {
     fn heap_map_tiers_allow_only_explicit_capacities_and_exact_last_lane() {
         use super::super::closed_heap_map::HeapMapTier::*;
         use ResourceFixtureAllocation::{Available, Denied};
-        for (tier, max) in [(Slots8, 8), (Slots16, 16), (Slots64, 64)] {
-            for slots in 0u64..=128 {
-                let allowed = [2, 4, 8, 16, 32, 64].contains(&slots) && slots <= max;
+        for (tier, max) in [(Slots8, 8), (Slots16, 16), (Slots64, 64), (Slots256, 256)] {
+            for slots in 0u64..=512 {
+                let allowed = [2, 4, 8, 16, 32, 64, 128, 256].contains(&slots) && slots <= max;
                 let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
                 m.begin_heap_map_events().unwrap();
                 let result = m.map(args(slots * 24));
@@ -760,7 +760,7 @@ mod tests {
     fn heap_map_wide_aggregate_budget_is_exact_and_narrow_per_operation_unchanged() {
         use super::super::closed_heap_map::{HeapMapTier::*, MAX_MAP_EVENTS};
         use ResourceFixtureAllocation::Available;
-        for tier in [Slots8, Slots16, Slots64] {
+        for tier in [Slots8, Slots16, Slots64, Slots256] {
             let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
             m.begin_heap_map_events().unwrap();
             let base = m.map(args(48)).unwrap();
@@ -770,7 +770,7 @@ mod tests {
             // eight-byte lanes and each operation is within its old ceiling.
             let mut remaining = (limit - 1) / 8;
             while remaining != 0 {
-                let chunk = remaining.min(MAX_MAP_EVENTS / 8);
+                let chunk = remaining.min(tier.max_operation_events() / 8);
                 m.begin_heap_map_events().unwrap();
                 for _ in 0..chunk {
                     assert!(m.read(base, &mut [0; 8]));
@@ -791,6 +791,40 @@ mod tests {
         }
         assert!(!m.read(base, &mut [0; 8]));
         assert!(m.heap_map_event_exhausted());
+    }
+
+    #[test]
+    fn heap_map_256_private_extent_and_larger_operation_budget_are_isolated() {
+        use super::super::closed_heap_map::HeapMapTier::*;
+        use ResourceFixtureAllocation::Available;
+        assert_eq!(Slots256.max_mapping_bytes(), 6144);
+        for tier in [Slots8, Slots16, Slots64] {
+            assert_eq!(tier.max_operation_events(), 16_384);
+            let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
+            m.begin_heap_map_events().unwrap();
+            assert!(m.map(args(3072)).is_err());
+            assert!(m.map(args(6144)).is_err());
+            assert_eq!(m.heap_map_consumed().unwrap(), 0);
+        }
+        let mut m = Memory::new_heap_map_fixture_tier(&[Available; 3], Slots256).unwrap();
+        m.begin_heap_map_events().unwrap();
+        let a = m.map(args(3072)).unwrap();
+        let b = m.map(args(6144)).unwrap();
+        let c = m.map(args(6144)).unwrap();
+        assert_eq!(m.heap_map_snapshot().unwrap().len(), 3);
+        assert!(m.map(args(6144)).is_err());
+        assert_eq!(m.heap_map_consumed().unwrap(), 3);
+        // Model ledger accepts a legitimate upper-bound rehash extent
+        // without changing the legacy per-operation cap or aligned lanes.
+        for _ in 0..(Slots256.max_operation_events() - 3) / 8 {
+            assert!(m.read(b + 6136, &mut [0; 8]));
+        }
+        assert!(!m.read(b + 6136, &mut [0; 8]));
+        assert!(m.heap_map_event_exhausted());
+        assert_eq!(m.heap_map_snapshot().unwrap().len(), 3);
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
     }
 
     #[test]
