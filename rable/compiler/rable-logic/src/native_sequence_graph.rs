@@ -137,6 +137,17 @@ pub(crate) fn lower_byte_local_instruction(
         }
         crate::native_sequence_layout::vector_owner_shape(local.kind).ok_or(Error::WrongRole)
     };
+    let access_role = |id: LocalId, write: bool| -> R<ShapeId> {
+        if prepared.allows_loans()
+            && let Some((mode, shape)) = locals.get(id).ok_or(Error::WrongRole)?.kind.loan()
+        {
+            if write && mode != ir::LoanMode::Exclusive {
+                return Err(Error::WrongRole);
+            }
+            return Ok(shape);
+        }
+        owner_role(id, write)
+    };
     Ok(match *op {
         Op::Copy { dest, ref value } => ByteSequenceInstruction::Copy {
             dest,
@@ -186,7 +197,7 @@ pub(crate) fn lower_byte_local_instruction(
             ref target,
             success,
         } => {
-            owner_role(owner, true)?;
+            access_role(owner, true)?;
             ByteSequenceInstruction::Reserve {
                 owner,
                 target: lower_byte_operand(prepared, target)?,
@@ -198,7 +209,7 @@ pub(crate) fn lower_byte_local_instruction(
             ref value,
             success,
         } => {
-            owner_role(owner, true)?;
+            access_role(owner, true)?;
             ByteSequenceInstruction::Push {
                 owner,
                 value: lower_byte_operand(prepared, value)?,
@@ -210,7 +221,7 @@ pub(crate) fn lower_byte_local_instruction(
             ref index,
             dest,
         } => {
-            owner_role(owner, false)?;
+            access_role(owner, false)?;
             ByteSequenceInstruction::At {
                 owner,
                 index: lower_byte_operand(prepared, index)?,
@@ -218,7 +229,7 @@ pub(crate) fn lower_byte_local_instruction(
             }
         }
         Op::Len { owner, dest } => {
-            owner_role(owner, false)?;
+            access_role(owner, false)?;
             ByteSequenceInstruction::Len { owner, dest }
         }
         Op::Move { source, dest } => {

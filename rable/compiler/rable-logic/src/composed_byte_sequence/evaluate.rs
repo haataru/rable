@@ -3,11 +3,12 @@
 //! keyed storage moves exactly once. No reference interpreter is consulted
 //! to choose branches, allocation responses or values.
 use super::*;
+use crate::native_sequence_transactions::ByteLoanBinding;
 
 #[derive(Clone, Debug)]
 struct Continuation {
     caller: SequenceModuleSite,
-    dest: LocalId,
+    dest: CallDest,
 }
 struct Frame {
     function: FunctionId,
@@ -18,6 +19,8 @@ struct Frame {
     caller: Option<Continuation>,
     arguments: Vec<TypedByteOwnerSnapshot>,
     frontier: u64,
+    scoped_arguments: Vec<ScopedByteArgument>,
+    loans: Vec<ByteLoanBinding>,
 }
 struct Machine<'p, 'g, 'r> {
     graph: &'p PreparedComposedCore<'g>,
@@ -474,7 +477,23 @@ impl Machine<'_, '_, '_> {
                 let call_op = parent.op.checked_sub(1).ok_or(Error::Invariant)?;
                 if parent.block != call.caller.site.block
                     || call.caller.site.op != Some(call_op)
-                    || !matches!(self.graph.frames.get(parent.function).and_then(|f| f.blocks.get(parent.block)).and_then(|b|b.instructions.get(call_op)),Some(ComposedByteInstruction::OwnerCall{callee,dest,..}) if *callee==frame.function && *dest==call.dest)
+                    || !match self
+                        .graph
+                        .frames
+                        .get(parent.function)
+                        .and_then(|f| f.blocks.get(parent.block))
+                        .and_then(|b| b.instructions.get(call_op))
+                    {
+                        Some(ComposedByteInstruction::OwnerCall { callee, dest, .. }) => {
+                            *callee == frame.function && CallDest::Owner(*dest) == call.dest
+                        }
+                        Some(ComposedByteInstruction::ScopedCall { callee, dest, .. }) => {
+                            self.graph.layouts.allows_loans()
+                                && *callee == frame.function
+                                && *dest == call.dest
+                        }
+                        _ => false,
+                    }
                 {
                     return Err(Error::Invariant);
                 }
@@ -488,16 +507,52 @@ impl Machine<'_, '_, '_> {
                 .checked_add(shape.frame_bytes)
                 .ok_or(Error::Limit)?;
         }
+        if self.graph.layouts.allows_loans() {
+            let frame_loans = self
+                .frames
+                .iter()
+                .flat_map(|f| f.loans.iter())
+                .collect::<Vec<_>>();
+            if self.storage.loan_bindings().count() != frame_loans.len()
+                || self
+                    .storage
+                    .loan_bindings()
+                    .any(|b| !frame_loans.contains(&b))
+                || frame_loans.iter().any(|b| {
+                    !self.frames.iter().any(|f| {
+                        f.activation == b.lender.activation && f.function == b.lender.function
+                    }) || !self.frames.iter().any(|f| {
+                        f.activation == b.holder.activation && f.function == b.holder.function
+                    })
+                })
+            {
+                return Err(Error::Invariant);
+            }
+        }
         if frame_bytes > MAX_FRAME_BYTES {
             return Err(Error::OutsideProfile);
         }
         let active = self.current()?;
+        let loan_start = if let ComposedByteEvent::LoanStart { binding, .. } = &event {
+            if !self.graph.layouts.allows_loans()
+                || active.caller.as_ref().map(|c| c.caller) != Some(site)
+                || !active.loans.iter().any(|b| loan_binding(b) == *binding)
+            {
+                return Err(Error::Invariant);
+            }
+            true
+        } else {
+            false
+        };
         let expected_op = match &event {
-            ComposedByteEvent::Resume { .. } => {
+            ComposedByteEvent::Resume { .. }
+            | ComposedByteEvent::ScopedResume { .. }
+            | ComposedByteEvent::LoanEnd { .. } => {
                 Some(active.op.checked_sub(1).ok_or(Error::Invariant)?)
             }
             ComposedByteEvent::Operation(_)
             | ComposedByteEvent::Call { .. }
+            | ComposedByteEvent::ScopedCall { .. }
             | ComposedByteEvent::TextLen { .. }
             | ComposedByteEvent::TextAt { .. }
             | ComposedByteEvent::TextDrop { .. } => Some(active.op),
@@ -506,16 +561,43 @@ impl Machine<'_, '_, '_> {
                 ..
             } => Some(active.op),
             ComposedByteEvent::TextConversion { .. } => None,
-            ComposedByteEvent::Enter { .. } | ComposedByteEvent::Return { .. } => None,
+            ComposedByteEvent::Enter { .. }
+            | ComposedByteEvent::Return { .. }
+            | ComposedByteEvent::ScopedEnter { .. }
+            | ComposedByteEvent::ScopedReturn { .. }
+            | ComposedByteEvent::LoanStart { .. } => None,
         };
-        if site.function != active.function
-            || site.activation != active.activation
-            || site.site.block != active.block
-            || site.site.op != expected_op
+        if !loan_start
+            && (site.function != active.function
+                || site.activation != active.activation
+                || site.site.block != active.block
+                || site.site.op != expected_op)
         {
             return Err(Error::Invariant);
         }
         let live = self.live();
+        if let ComposedByteEvent::LoanEnd { binding, after } = &event
+            && (!self.graph.layouts.allows_loans()
+                || (binding.lender.function, binding.lender.activation)
+                    != (active.function, active.activation)
+                || live.iter().any(|o| {
+                    (o.function, o.activation, o.owner.local)
+                        == (
+                            binding.holder.function,
+                            binding.holder.activation,
+                            binding.holder.local,
+                        )
+                })
+                || !live.iter().any(|o| {
+                    (o.function, o.activation)
+                        == (binding.lender.function, binding.lender.activation)
+                        && o.owner == *after
+                })
+                || after.identity != binding.identity
+                || after.local != binding.lender.local)
+        {
+            return Err(Error::Invariant);
+        }
         let mut work = 1usize;
         for item in &live {
             if item.owner.byte_capacity > MAX_BYTE_CAPACITY
@@ -531,6 +613,15 @@ impl Machine<'_, '_, '_> {
                 .ok_or(Error::Limit)?;
         }
         let event_bytes = match &event {
+            ComposedByteEvent::ScopedEnter { arguments, .. }
+            | ComposedByteEvent::ScopedCall { arguments, .. } => scoped_arg_work(arguments),
+            ComposedByteEvent::ScopedReturn {
+                arguments, value, ..
+            } => scoped_arg_work(arguments) + return_work(value),
+            ComposedByteEvent::ScopedResume { value, .. } => return_work(value),
+            ComposedByteEvent::LoanStart { before, .. } => before.initialized.len() + 1,
+            ComposedByteEvent::LoanEnd { after, .. } => after.initialized.len() + 1,
+
             ComposedByteEvent::Enter { arguments, .. }
             | ComposedByteEvent::Call { arguments, .. } => {
                 arguments.iter().map(|a| a.initialized.len() + 1).sum()
@@ -543,6 +634,7 @@ impl Machine<'_, '_, '_> {
                     .map(|a| a.initialized.len() + 1)
                     .sum::<usize>()
                     + match value {
+                        ComposedByteReturn::Unit => return Err(Error::WrongRole),
                         ComposedByteReturn::Copy(v) => v.bytes.len(),
                         ComposedByteReturn::Owner(o) => o.initialized.len() + 1,
                     }
@@ -594,7 +686,21 @@ impl Machine<'_, '_, '_> {
             caller,
             arguments: arguments.clone(),
             frontier,
+            scoped_arguments: Vec::new(),
+            loans: Vec::new(),
         });
+        if self.graph.layouts.allows_loans() {
+            if caller_site.is_some() || !arguments.is_empty() {
+                return Err(Error::Invariant);
+            }
+            return self.observe(
+                self.where_at(None)?,
+                ComposedByteEvent::ScopedEnter {
+                    caller: None,
+                    arguments: Vec::new(),
+                },
+            );
+        }
         self.observe(
             self.where_at(None)?,
             ComposedByteEvent::Enter {
@@ -675,7 +781,10 @@ impl Machine<'_, '_, '_> {
         self.enter(
             callee,
             activation,
-            Some(Continuation { caller: site, dest }),
+            Some(Continuation {
+                caller: site,
+                dest: CallDest::Owner(dest),
+            }),
             arguments,
             frontier,
         )
@@ -684,6 +793,9 @@ impl Machine<'_, '_, '_> {
         let current = self.current()?;
         let f = &self.graph.layouts.module().functions[current.function];
         let continuation = current.caller.clone().ok_or(Error::WrongRole)?;
+        let CallDest::Owner(dest) = continuation.dest else {
+            return Err(Error::WrongRole);
+        };
         let activation = current.activation;
         let arguments = current.arguments.clone();
         let frontier = current.frontier;
@@ -723,7 +835,7 @@ impl Machine<'_, '_, '_> {
         let to = ByteOwnerPlace {
             function: parent.function,
             activation: parent.activation,
-            local: continuation.dest,
+            local: dest,
         };
         if !self.vacant(to)
             || owner_type(
@@ -755,8 +867,299 @@ impl Machine<'_, '_, '_> {
             continuation.caller,
             ComposedByteEvent::Resume {
                 callee_activation: activation,
-                dest: continuation.dest,
+                dest,
                 owner: accepted,
+            },
+        )
+    }
+    fn scoped_call(
+        &mut self,
+        site: SequenceModuleSite,
+        callee: FunctionId,
+        args: &[ScopedByteCallArg],
+        dest: CallDest,
+    ) -> Result<()> {
+        if !self.graph.layouts.allows_loans()
+            || self.frames.len() >= ir::MAX_CALL_DEPTH
+            || self.frames.iter().any(|f| f.function == callee)
+        {
+            return Err(Error::OutsideProfile);
+        }
+        let graph = self.graph;
+        let f = graph
+            .layouts
+            .module()
+            .functions
+            .get(callee)
+            .ok_or(Error::WrongRole)?;
+        if args.len() != f.params.len() {
+            return Err(Error::WrongType);
+        }
+        match (dest, f.result) {
+            (CallDest::Unit, FunctionResult::Unit) => (),
+            (CallDest::Copy(id), FunctionResult::Copy(shape))
+                if self.copy_shape(id)? == shape
+                    && (self.declaration(id)?.mutable || self.current()?.copies[id].is_none()) => {}
+            (CallDest::Owner(id), FunctionResult::Owner(role))
+                if self.declaration(id)?.kind.owner_type() == Some(role)
+                    && self.vacant(self.place(id)?) => {}
+            _ => return Err(Error::WrongRole),
+        }
+        let activation = self.next_activation;
+        let next = activation.checked_add(1).ok_or(Error::Limit)?;
+        let frontier = self.storage.identity_frontier();
+        let mut arguments = Vec::new();
+        let mut moves = Vec::new();
+        let mut copies = vec![None; f.locals.len()];
+        for (arg, &param) in args.iter().zip(&f.params) {
+            let formal = f.locals.get(param).ok_or(Error::WrongRole)?;
+            let to = ByteOwnerPlace {
+                function: callee,
+                activation,
+                local: param,
+            };
+            match arg {
+                ScopedByteCallArg::Copy(operand) => {
+                    let value = self.operand(operand)?;
+                    if formal.kind != LocalKind::Value(value.shape) || formal.mutable {
+                        return Err(Error::WrongType);
+                    }
+                    graph
+                        .layout(value.shape)
+                        .ok_or(Error::WrongType)?
+                        .decode_copy_bytes(&value.bytes)
+                        .ok_or(Error::WrongType)?;
+                    if copies[param].replace(value.clone()).is_some() {
+                        return Err(Error::Occupied);
+                    }
+                    arguments.push(ScopedByteArgument::Copy(value));
+                }
+                ScopedByteCallArg::Take(id)
+                | ScopedByteCallArg::Share(id)
+                | ScopedByteCallArg::Mut(id) => {
+                    let from = self.place(*id)?;
+                    let snapshot = self.storage.snapshot(from)?;
+                    if self.declaration(*id)?.kind.owner_type() != Some(snapshot.owner_type())
+                        || snapshot.flavor != OwnerFlavor::Vector
+                    {
+                        return Err(Error::WrongRole);
+                    }
+                    let (mode, actual) = match arg {
+                        ScopedByteCallArg::Take(_) => (None, ScopedByteArgument::Take(snapshot)),
+                        ScopedByteCallArg::Share(_) => {
+                            (Some(LoanMode::Shared), ScopedByteArgument::Share(snapshot))
+                        }
+                        ScopedByteCallArg::Mut(_) => {
+                            (Some(LoanMode::Exclusive), ScopedByteArgument::Mut(snapshot))
+                        }
+                        _ => return Err(Error::WrongRole),
+                    };
+                    moves.push((from, to, mode));
+                    arguments.push(actual);
+                }
+            }
+        }
+        // All prospective observations fit the unchanged total budget before
+        // moving any owner. A conservative explicit upper bound covers all
+        // live descriptors and all argument snapshots.
+        let need = (arguments.len() + 2)
+            .checked_mul(1 + ir::MAX_LIVE_OWNERS * 65 + scoped_arg_work(&arguments))
+            .and_then(|n| n.checked_add(f.locals.len() + 1))
+            .ok_or(Error::Limit)?;
+        if self.remaining < need
+            || self
+                .steps
+                .len()
+                .checked_add(arguments.len() + 2)
+                .is_none_or(|n| n > graph.trace_bound)
+        {
+            return Err(Error::Limit);
+        }
+        self.observe(
+            site,
+            ComposedByteEvent::ScopedCall {
+                callee,
+                callee_activation: activation,
+                arguments: arguments.clone(),
+                dest,
+            },
+        )?;
+        let op = self.current()?.op.checked_add(1).ok_or(Error::Limit)?;
+        let loans = self.storage.begin_packet(&moves)?;
+        self.next_activation = next;
+        self.current_mut()?.op = op;
+        self.charge(f.locals.len() + 1)?;
+        self.frames.push(Frame {
+            function: callee,
+            activation,
+            block: f.entry,
+            op: 0,
+            copies,
+            caller: Some(Continuation { caller: site, dest }),
+            arguments: Vec::new(),
+            frontier,
+            scoped_arguments: arguments.clone(),
+            loans: loans.clone(),
+        });
+        for binding in &loans {
+            self.observe(
+                site,
+                ComposedByteEvent::LoanStart {
+                    binding: loan_binding(binding),
+                    before: binding.before.clone(),
+                },
+            )?;
+        }
+        self.observe(
+            self.where_at(None)?,
+            ComposedByteEvent::ScopedEnter {
+                caller: Some(site),
+                arguments,
+            },
+        )
+    }
+    fn scoped_return(
+        &mut self,
+        site: SequenceModuleSite,
+        owner: Option<LocalId>,
+        copy: Option<PackedSequenceCopy>,
+    ) -> Result<()> {
+        let graph = self.graph;
+        if !graph.layouts.allows_loans() {
+            return Err(Error::OutsideProfile);
+        }
+        let current = self.current()?;
+        let f = &graph.layouts.module().functions[current.function];
+        let caller = current.caller.clone().ok_or(Error::WrongRole)?;
+        let activation = current.activation;
+        let args = current.scoped_arguments.clone();
+        let loans = current.loans.clone();
+        let parent = self
+            .frames
+            .get(self.frames.len().checked_sub(2).ok_or(Error::Invariant)?)
+            .ok_or(Error::Invariant)?;
+        if (parent.function, parent.activation)
+            != (caller.caller.function, caller.caller.activation)
+        {
+            return Err(Error::Invariant);
+        }
+        let parent_function = &graph.layouts.module().functions[parent.function];
+        let mut returned = None;
+        let mut copy_dest = None;
+        let value = match (f.result, caller.dest, owner, copy) {
+            (FunctionResult::Unit, CallDest::Unit, None, None) => ComposedByteReturn::Unit,
+            (FunctionResult::Copy(shape), CallDest::Copy(dest), None, Some(v))
+                if v.shape == shape =>
+            {
+                let decl = parent_function.locals.get(dest).ok_or(Error::WrongRole)?;
+                if decl.kind != LocalKind::Value(shape)
+                    || (!decl.mutable && parent.copies[dest].is_some())
+                {
+                    return Err(Error::WrongRole);
+                }
+                graph
+                    .layout(shape)
+                    .ok_or(Error::WrongType)?
+                    .decode_copy_bytes(&v.bytes)
+                    .ok_or(Error::WrongType)?;
+                copy_dest = Some((dest, v.clone()));
+                ComposedByteReturn::Copy(v)
+            }
+            (FunctionResult::Owner(ty), CallDest::Owner(dest), Some(local), None) => {
+                let from = self.place(local)?;
+                let packet = self.storage.snapshot(from)?;
+                if self.declaration(local)?.kind.owner_type() != Some(ty)
+                    || packet.owner_type() != ty
+                {
+                    return Err(Error::WrongRole);
+                }
+                let ReturnRelation::Owner(rel) = &f.returns else {
+                    return Err(Error::WrongRole);
+                };
+                match rel.origin {
+                    OwnerOrigin::Fresh if packet.identity >= current.frontier => (),
+                    OwnerOrigin::TransferParam(param) => {
+                        let index = f
+                            .params
+                            .iter()
+                            .position(|p| *p == param)
+                            .ok_or(Error::WrongRole)?;
+                        if !matches!(args.get(index),Some(ScopedByteArgument::Take(old)) if old.identity==packet.identity && old.owner_type()==packet.owner_type())
+                        {
+                            return Err(Error::Invariant);
+                        }
+                    }
+                    _ => return Err(Error::Invariant),
+                }
+                let to = ByteOwnerPlace {
+                    function: parent.function,
+                    activation: parent.activation,
+                    local: dest,
+                };
+                if owner_type(parent_function, dest) != Some(ty) || !self.vacant(to) {
+                    return Err(Error::WrongRole);
+                }
+                returned = Some((from, to));
+                ComposedByteReturn::Owner(packet)
+            }
+            _ => return Err(Error::WrongType),
+        };
+        let need = (loans.len() + 2)
+            .checked_mul(
+                1 + ir::MAX_LIVE_OWNERS * 65 + scoped_arg_work(&args) + return_work(&value),
+            )
+            .and_then(|n| n.checked_add(return_work(&value)))
+            .ok_or(Error::Limit)?;
+        if self.remaining < need
+            || self
+                .steps
+                .len()
+                .checked_add(loans.len() + 2)
+                .is_none_or(|n| n > graph.trace_bound)
+        {
+            return Err(Error::Limit);
+        }
+        self.observe(
+            site,
+            ComposedByteEvent::ScopedReturn {
+                caller: Some(caller.caller),
+                arguments: args,
+                value: value.clone(),
+            },
+        )?;
+        let after = self.storage.end_packet(activation, &loans, returned)?;
+        self.frames.pop().ok_or(Error::Invariant)?;
+        if let Some((dest, v)) = copy_dest {
+            self.write(dest, v)?;
+        }
+        let value = if let Some((_, to)) = returned {
+            let actual = self.storage.snapshot(to)?;
+            let ComposedByteReturn::Owner(mut expected) = value else {
+                return Err(Error::Invariant);
+            };
+            expected.local = to.local;
+            if actual != expected {
+                return Err(Error::Invariant);
+            }
+            ComposedByteReturn::Owner(actual)
+        } else {
+            value
+        };
+        for (binding, snapshot) in loans.iter().zip(after) {
+            self.observe(
+                caller.caller,
+                ComposedByteEvent::LoanEnd {
+                    binding: loan_binding(binding),
+                    after: snapshot,
+                },
+            )?;
+        }
+        self.observe(
+            caller.caller,
+            ComposedByteEvent::ScopedResume {
+                callee_activation: activation,
+                dest: caller.dest,
+                value,
             },
         )
     }
@@ -799,6 +1202,9 @@ impl Machine<'_, '_, '_> {
                             self.current_mut()?.op = index.checked_add(1).ok_or(Error::Limit)?;
                             Ok(None)
                         }),
+                    ComposedByteInstruction::ScopedCall { callee, args, dest } => {
+                        self.scoped_call(at, *callee, args, *dest).map(|_| None)
+                    }
                     ComposedByteInstruction::OwnerCall { callee, take, dest } => {
                         self.call(at, *callee, *take, *dest).map(|_| None)
                     }
@@ -844,8 +1250,22 @@ impl Machine<'_, '_, '_> {
                         frame.op = 0;
                         Ok(None)
                     })(),
+                    ComposedByteExit::ReturnUnit => {
+                        self.scoped_return(at, None, None).map(|_| None)
+                    }
+                    ComposedByteExit::ReturnOwner(local) if graph.layouts.allows_loans() => {
+                        self.scoped_return(at, Some(*local), None).map(|_| None)
+                    }
                     ComposedByteExit::ReturnOwner(local) => {
                         self.return_owner(at, *local).map(|_| None)
+                    }
+                    ComposedByteExit::ReturnScalar(operand)
+                        if graph.layouts.allows_loans() && function != entry =>
+                    {
+                        (|| {
+                            let value = self.operand(operand)?;
+                            self.scoped_return(at, None, Some(value)).map(|_| None)
+                        })()
                     }
                     ComposedByteExit::ReturnScalar(operand) => (|| {
                         if self.frames.len() != 1 || function != entry || !self.live().is_empty() {
@@ -859,14 +1279,21 @@ impl Machine<'_, '_, '_> {
                             return Err(Error::WrongType);
                         };
                         let result = *result;
-                        self.observe(
-                            at,
+                        let value = ComposedByteReturn::Copy(value);
+                        let event = if graph.layouts.allows_loans() {
+                            ComposedByteEvent::ScopedReturn {
+                                caller: None,
+                                arguments: Vec::new(),
+                                value,
+                            }
+                        } else {
                             ComposedByteEvent::Return {
                                 caller: None,
                                 arguments: Vec::new(),
-                                value: ComposedByteReturn::Copy(value),
-                            },
-                        )?;
+                                value,
+                            }
+                        };
+                        self.observe(at, event)?;
                         Ok(Some(result))
                     })(),
                 }
@@ -883,6 +1310,37 @@ impl Machine<'_, '_, '_> {
     }
 }
 
+fn loan_binding(b: &ByteLoanBinding) -> LoanBinding {
+    let place = |p: ByteOwnerPlace| LoanPlace {
+        function: p.function,
+        activation: p.activation,
+        local: p.local,
+    };
+    LoanBinding {
+        lender: place(b.lender),
+        holder: place(b.holder),
+        mode: b.mode,
+        shape: b.before.shape,
+        identity: b.before.identity,
+    }
+}
+fn scoped_arg_work(args: &[ScopedByteArgument]) -> usize {
+    args.iter()
+        .map(|a| match a {
+            ScopedByteArgument::Copy(v) => v.bytes.len() + 1,
+            ScopedByteArgument::Take(s)
+            | ScopedByteArgument::Share(s)
+            | ScopedByteArgument::Mut(s) => s.initialized.len() + 1,
+        })
+        .sum()
+}
+fn return_work(value: &ComposedByteReturn) -> usize {
+    match value {
+        ComposedByteReturn::Unit => 1,
+        ComposedByteReturn::Copy(v) => v.bytes.len() + 1,
+        ComposedByteReturn::Owner(s) => s.initialized.len() + 1,
+    }
+}
 pub(super) fn run(graph: &PreparedComposedCore<'_>, responses: &[R]) -> ComposedByteReport {
     let mut machine = Machine {
         graph,

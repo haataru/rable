@@ -2,17 +2,17 @@
 //! Existing source proofs remain authoritative; this checks a deliberately
 //! smaller representation, not a second verifier or executable admission.
 use crate::{
-    ByteSequenceEvent, ByteSequenceInstruction, ByteSequenceOperand, NativeSequenceLayout,
-    NativeSequenceLayoutError, PackedSequenceCopy, SequenceByteError as Error,
-    SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
-    SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot, SequenceSite,
-    TextConversionKind, TypedByteOwnerSnapshot, VerifiedSequenceModule,
+    ByteSequenceEvent, ByteSequenceInstruction, ByteSequenceOperand, LoanBinding, LoanPlace,
+    NativeSequenceLayout, NativeSequenceLayoutError, PackedSequenceCopy,
+    SequenceByteError as Error, SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent,
+    SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
+    SequenceSite, TextConversionKind, TypedByteOwnerSnapshot, VerifiedSequenceModule,
     native_sequence_graph::{lower_byte_local_instruction, lower_byte_operand},
     native_sequence_transactions::{ByteOwnerLayouts, ByteOwnerPlace, ByteOwnerStorage},
 };
 use rable_mir::owned_sequence::{
-    self as ir, CallArg, CallDest, Exit, FunctionId, FunctionResult, LocalKind, Op, OwnerFlavor,
-    OwnerOrigin, OwnerType, ReturnRelation, ShapeId, Value,
+    self as ir, CallArg, CallDest, Exit, FunctionId, FunctionResult, LoanMode, LocalKind, Op,
+    OwnerFlavor, OwnerOrigin, OwnerType, ReturnRelation, ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId, Ty};
 use rable_semantics::resource_reference::ReserveResponse as R;
@@ -26,6 +26,13 @@ const MAX_GROWTH: usize = 3;
 const MAX_TRACE_BYTE_WORK: usize = 1_048_576;
 type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScopedByteCallArg {
+    Copy(ByteSequenceOperand),
+    Take(LocalId),
+    Share(LocalId),
+    Mut(LocalId),
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposedByteInstruction {
     Local(ByteSequenceInstruction),
@@ -49,6 +56,11 @@ pub enum ComposedByteInstruction {
     TextDrop {
         owner: LocalId,
     },
+    ScopedCall {
+        callee: FunctionId,
+        args: Vec<ScopedByteCallArg>,
+        dest: CallDest,
+    },
     OwnerCall {
         callee: FunctionId,
         take: Option<LocalId>,
@@ -70,6 +82,7 @@ pub enum ComposedByteExit {
         ok_block: BlockId,
         err_block: BlockId,
     },
+    ReturnUnit,
     ReturnScalar(ByteSequenceOperand),
     ReturnOwner(LocalId),
 }
@@ -108,6 +121,7 @@ type Prep<T> = std::result::Result<T, E>;
 enum ModelProfile {
     VectorOnly,
     TextExtension,
+    ScopedLoans,
 }
 
 #[derive(Debug)]
@@ -125,6 +139,9 @@ impl ByteOwnerLayouts for Layouts<'_> {
     }
     fn allows_text(&self) -> bool {
         self.profile == ModelProfile::TextExtension
+    }
+    fn allows_loans(&self) -> bool {
+        self.profile == ModelProfile::ScopedLoans
     }
 }
 /// Immutable separate model plan; it cannot be converted to the current
@@ -144,6 +161,12 @@ pub struct PreparedComposedByteGraph<'a> {
 /// native preparation, and no ABI or executable admission.
 #[derive(Debug)]
 pub struct PreparedComposedTextGraph<'a> {
+    core: PreparedComposedCore<'a>,
+}
+/// Distinct sealed scoped whole-owner loan mathematical plan. No native
+/// token, text authority, or conversion to the old vector plans.
+#[derive(Debug)]
+pub struct PreparedScopedLoanByteGraph<'a> {
     core: PreparedComposedCore<'a>,
 }
 impl PreparedComposedCore<'_> {
@@ -192,6 +215,7 @@ macro_rules! graph_accessors {
 }
 graph_accessors!(PreparedComposedByteGraph);
 graph_accessors!(PreparedComposedTextGraph);
+graph_accessors!(PreparedScopedLoanByteGraph);
 fn site(function: FunctionId, block: BlockId, op: Option<usize>) -> SequenceModuleSite {
     SequenceModuleSite {
         function,
@@ -292,7 +316,7 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
         {
             return Err(E::Entry);
         }
-    } else {
+    } else if !layouts.allows_loans() {
         let FunctionResult::Owner(owner) = f.result else {
             return Err(E::UnsupportedFrame(function));
         };
@@ -311,11 +335,16 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
             _ => return Err(E::UnsupportedFrame(function)),
         }
     }
+    if layouts.allows_loans()
+        && matches!(f.result,FunctionResult::Owner(o) if o.flavor!=OwnerFlavor::Vector)
+    {
+        return Err(E::UnsupportedFrame(function));
+    }
     if f.effects != [ir::Effect::Alloc] {
         return Err(E::UnsupportedFrame(function));
     }
     let mut frame_bytes = 0usize;
-    for local in &f.locals {
+    for (id, local) in f.locals.iter().enumerate() {
         let width = match local.kind {
             LocalKind::Owner(owner)
                 if owner.flavor == OwnerFlavor::Vector
@@ -323,6 +352,11 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         && layouts
                             .layout(owner.shape)
                             .is_some_and(|l| l.ty() == &Ty::U8 && l.stride() == 1)) =>
+            {
+                8
+            }
+            LocalKind::Shared(_) | LocalKind::Exclusive(_)
+                if layouts.allows_loans() && f.params.contains(&id) && !local.mutable =>
             {
                 8
             }
@@ -347,6 +381,98 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
         for (index, op) in source.ops.iter().enumerate() {
             let at = site(function, block, Some(index));
             let lowered = match op {
+                Op::Call { callee, args, dest } if layouts.allows_loans() => {
+                    let target = module
+                        .functions
+                        .get(*callee)
+                        .ok_or(E::UnsupportedSite(at))?;
+                    if *callee == module.entry || args.len() != target.params.len() {
+                        return Err(E::UnsupportedSite(at));
+                    }
+                    let mut owners = BTreeSet::new();
+                    let args = args
+                        .iter()
+                        .zip(&target.params)
+                        .map(|(arg, &param)| {
+                            let formal = target.locals.get(param).ok_or(E::UnsupportedSite(at))?;
+                            let role = |id: LocalId, kind: LocalKind, write: bool| -> Prep<()> {
+                                let local = f.locals.get(id).ok_or(E::UnsupportedSite(at))?;
+                                if local.kind != kind || (write && !local.mutable) {
+                                    return Err(E::UnsupportedSite(at));
+                                }
+                                Ok(())
+                            };
+                            Ok(match arg {
+                                CallArg::Copy(v) if matches!(formal.kind, LocalKind::Value(_)) => {
+                                    ScopedByteCallArg::Copy(
+                                        lower_byte_operand(layouts, v)
+                                            .map_err(|e| E::Lowering(at, e))?,
+                                    )
+                                }
+                                CallArg::Take(id)
+                                    if formal
+                                        .kind
+                                        .owner_type()
+                                        .is_some_and(|o| o.flavor == OwnerFlavor::Vector)
+                                        && owners.insert(*id) =>
+                                {
+                                    role(*id, formal.kind, false)?;
+                                    ScopedByteCallArg::Take(*id)
+                                }
+                                CallArg::Share(id)
+                                    if matches!(formal.kind, LocalKind::Shared(_))
+                                        && owners.insert(*id) =>
+                                {
+                                    role(
+                                        *id,
+                                        LocalKind::Owner(
+                                            formal
+                                                .kind
+                                                .storage_type()
+                                                .ok_or(E::UnsupportedSite(at))?,
+                                        ),
+                                        false,
+                                    )?;
+                                    ScopedByteCallArg::Share(*id)
+                                }
+                                CallArg::Mut(id)
+                                    if matches!(formal.kind, LocalKind::Exclusive(_))
+                                        && owners.insert(*id) =>
+                                {
+                                    role(
+                                        *id,
+                                        LocalKind::Owner(
+                                            formal
+                                                .kind
+                                                .storage_type()
+                                                .ok_or(E::UnsupportedSite(at))?,
+                                        ),
+                                        true,
+                                    )?;
+                                    ScopedByteCallArg::Mut(*id)
+                                }
+                                _ => return Err(E::UnsupportedSite(at)),
+                            })
+                        })
+                        .collect::<Prep<Vec<_>>>()?;
+                    match (*dest, target.result) {
+                        (CallDest::Unit, FunctionResult::Unit) => (),
+                        (CallDest::Copy(id), FunctionResult::Copy(shape))
+                            if f.locals
+                                .get(id)
+                                .is_some_and(|d| d.kind == LocalKind::Value(shape)) => {}
+                        (CallDest::Owner(id), FunctionResult::Owner(owner))
+                            if !owners.contains(&id)
+                                && owner.flavor == OwnerFlavor::Vector
+                                && owner_type(f, id) == Some(owner) => {}
+                        _ => return Err(E::UnsupportedSite(at)),
+                    }
+                    ComposedByteInstruction::ScopedCall {
+                        callee: *callee,
+                        args,
+                        dest: *dest,
+                    }
+                }
                 Op::Call {
                     callee,
                     args,
@@ -441,7 +567,16 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         }
                     };
                     let (owner, value, read) = range;
-                    let shape = owner_shape(f, owner).ok_or(E::UnsupportedSite(at))?;
+                    let shape = if layouts.allows_loans() {
+                        f.locals
+                            .get(owner)
+                            .and_then(|l| l.kind.storage_type())
+                            .filter(|o| o.flavor == OwnerFlavor::Vector)
+                            .map(|o| o.shape)
+                    } else {
+                        owner_shape(f, owner)
+                    }
+                    .ok_or(E::UnsupportedSite(at))?;
                     let width = layouts.layout(shape).ok_or(E::Bounds)?.stride();
                     let count = literal_u64(layouts, value).ok_or(E::UnsupportedSite(at))?;
                     let extent = count
@@ -489,9 +624,12 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                     err_block: *err_block,
                 }
             }
-            Exit::Return(Some(value)) if main => ComposedByteExit::ReturnScalar(
-                lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at, e))?,
-            ),
+            Exit::Return(None) if layouts.allows_loans() && !main => ComposedByteExit::ReturnUnit,
+            Exit::Return(Some(value)) if main || layouts.allows_loans() => {
+                ComposedByteExit::ReturnScalar(
+                    lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at, e))?,
+                )
+            }
             Exit::ReturnOwner(local) if !main => ComposedByteExit::ReturnOwner(*local),
             Exit::TryFromUtf8 { .. } => return Err(E::UnsupportedSite(at)),
             _ => return Err(E::UnsupportedSite(at)),
@@ -536,6 +674,14 @@ fn frame_bound(
                 | ComposedByteInstruction::TextMove { .. }
                 | ComposedByteInstruction::TextDrop { .. } => {
                     events = events.checked_add(1).ok_or(E::Bounds)?
+                }
+                ComposedByteInstruction::ScopedCall { callee, args, .. } => {
+                    let (child, cd) = frame_bound(frames, *callee, visiting, memo)?;
+                    events = events
+                        .checked_add(child)
+                        .and_then(|n| n.checked_add(2 + 2 * args.len()))
+                        .ok_or(E::Bounds)?;
+                    depth = depth.max(cd.checked_add(1).ok_or(E::Bounds)?);
                 }
                 ComposedByteInstruction::OwnerCall { callee, .. } => {
                     let (child, cd) = frame_bound(frames, *callee, visiting, memo)?;
@@ -584,6 +730,12 @@ pub fn prepare_composed_text_graph(
     prepare_core(verified, ModelProfile::TextExtension)
         .map(|core| PreparedComposedTextGraph { core })
 }
+pub fn prepare_scoped_loan_byte_graph(
+    verified: &VerifiedSequenceModule,
+) -> Prep<PreparedScopedLoanByteGraph<'_>> {
+    prepare_core(verified, ModelProfile::ScopedLoans)
+        .map(|core| PreparedScopedLoanByteGraph { core })
+}
 fn prepare_core(
     verified: &VerifiedSequenceModule,
     profile: ModelProfile,
@@ -600,6 +752,15 @@ fn prepare_core(
                 .is_some_and(|o| o.flavor == OwnerFlavor::Utf8Text)
         })
     });
+    if profile == ModelProfile::ScopedLoans
+        && (contains_text
+            || !module
+                .functions
+                .iter()
+                .any(|f| f.locals.iter().any(|l| l.kind.loan().is_some())))
+    {
+        return Err(E::UnsupportedFrame(module.entry));
+    }
     if profile == ModelProfile::TextExtension && !contains_text {
         return Err(E::UnsupportedFrame(module.entry));
     }
@@ -700,12 +861,49 @@ pub struct ComposedByteOwner {
     pub owner: TypedByteOwnerSnapshot,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScopedByteArgument {
+    Copy(PackedSequenceCopy),
+    Take(TypedByteOwnerSnapshot),
+    Share(TypedByteOwnerSnapshot),
+    Mut(TypedByteOwnerSnapshot),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposedByteReturn {
+    Unit,
     Copy(PackedSequenceCopy),
     Owner(TypedByteOwnerSnapshot),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposedByteEvent {
+    ScopedEnter {
+        caller: Option<SequenceModuleSite>,
+        arguments: Vec<ScopedByteArgument>,
+    },
+    ScopedCall {
+        callee: FunctionId,
+        callee_activation: usize,
+        arguments: Vec<ScopedByteArgument>,
+        dest: CallDest,
+    },
+    LoanStart {
+        binding: LoanBinding,
+        before: TypedByteOwnerSnapshot,
+    },
+    LoanEnd {
+        binding: LoanBinding,
+        after: TypedByteOwnerSnapshot,
+    },
+    ScopedReturn {
+        caller: Option<SequenceModuleSite>,
+        arguments: Vec<ScopedByteArgument>,
+        value: ComposedByteReturn,
+    },
+    ScopedResume {
+        callee_activation: usize,
+        dest: CallDest,
+        value: ComposedByteReturn,
+    },
+
     Enter {
         caller: Option<SequenceModuleSite>,
         arguments: Vec<TypedByteOwnerSnapshot>,
@@ -805,6 +1003,47 @@ fn owner_proof(
         prefix,
     })
 }
+fn scoped_proof_args(
+    plan: &PreparedComposedCore<'_>,
+    args: &[ScopedByteArgument],
+) -> Result<Vec<SequenceModuleArgument>> {
+    args.iter()
+        .map(|arg| {
+            Ok(match arg {
+                ScopedByteArgument::Copy(v) => SequenceModuleArgument::Copy {
+                    shape: v.shape,
+                    value: plan
+                        .layout(v.shape)
+                        .ok_or(Error::WrongType)?
+                        .decode_copy_bytes(&v.bytes)
+                        .ok_or(Error::WrongType)?,
+                },
+                ScopedByteArgument::Take(s) => SequenceModuleArgument::Take(owner_proof(plan, s)?),
+                ScopedByteArgument::Share(s) => {
+                    SequenceModuleArgument::Share(owner_proof(plan, s)?)
+                }
+                ScopedByteArgument::Mut(s) => SequenceModuleArgument::Mut(owner_proof(plan, s)?),
+            })
+        })
+        .collect()
+}
+fn scoped_proof_return(
+    plan: &PreparedComposedCore<'_>,
+    value: &ComposedByteReturn,
+) -> Result<SequenceModuleResult> {
+    Ok(match value {
+        ComposedByteReturn::Unit => SequenceModuleResult::Unit,
+        ComposedByteReturn::Copy(v) => SequenceModuleResult::Copy {
+            shape: v.shape,
+            value: plan
+                .layout(v.shape)
+                .ok_or(Error::WrongType)?
+                .decode_copy_bytes(&v.bytes)
+                .ok_or(Error::WrongType)?,
+        },
+        ComposedByteReturn::Owner(s) => SequenceModuleResult::Owner(owner_proof(plan, s)?),
+    })
+}
 fn proof_history(
     plan: &PreparedComposedCore<'_>,
     report: &ComposedByteReport,
@@ -818,6 +1057,51 @@ fn proof_history(
     let mut events = Vec::new();
     for step in &report.steps {
         match &step.event {
+            ComposedByteEvent::ScopedCall {
+                callee,
+                callee_activation,
+                arguments: args,
+                dest,
+            } => {
+                if matches!(dest, CallDest::Owner(_))
+                    || args
+                        .iter()
+                        .any(|a| !matches!(a, ScopedByteArgument::Copy(_)))
+                {
+                    events.push(SequenceModuleEvent::OwnerCall {
+                        site: step.site,
+                        callee: *callee,
+                        callee_activation: *callee_activation,
+                        arguments: scoped_proof_args(plan, args)?,
+                        dest: *dest,
+                    });
+                }
+            }
+            ComposedByteEvent::LoanStart { binding, before } => {
+                events.push(SequenceModuleEvent::LoanStart {
+                    site: step.site,
+                    binding: *binding,
+                    before: owner_proof(plan, before)?,
+                })
+            }
+            ComposedByteEvent::LoanEnd { binding, after } => {
+                events.push(SequenceModuleEvent::LoanEnd {
+                    site: step.site,
+                    binding: *binding,
+                    after: owner_proof(plan, after)?,
+                })
+            }
+            ComposedByteEvent::ScopedReturn {
+                caller,
+                arguments,
+                value,
+            } => events.push(SequenceModuleEvent::Return {
+                site: step.site,
+                caller: *caller,
+                arguments: scoped_proof_args(plan, arguments)?,
+                return_value: scoped_proof_return(plan, value)?,
+            }),
+
             ComposedByteEvent::Call {
                 callee,
                 callee_activation,
@@ -860,6 +1144,7 @@ fn proof_history(
                 value,
             } => {
                 let return_value = match value {
+                    ComposedByteReturn::Unit => return Err(Error::WrongRole),
                     ComposedByteReturn::Copy(value) => SequenceModuleResult::Copy {
                         shape: value.shape,
                         value: plan
@@ -902,6 +1187,12 @@ pub fn evaluate_composed_text_graph(
 ) -> ComposedByteReport {
     evaluate_core(&plan.core, responses)
 }
+pub fn evaluate_scoped_loan_byte_graph(
+    plan: &PreparedScopedLoanByteGraph<'_>,
+    responses: &[R],
+) -> ComposedByteReport {
+    evaluate_core(&plan.core, responses)
+}
 fn evaluate_core(plan: &PreparedComposedCore<'_>, responses: &[R]) -> ComposedByteReport {
     if responses.len() > plan.max_growth {
         return ComposedByteReport {
@@ -916,4 +1207,158 @@ fn evaluate_core(plan: &PreparedComposedCore<'_>, responses: &[R]) -> ComposedBy
         };
     }
     evaluate::run(plan, responses)
+}
+
+#[cfg(test)]
+mod scoped_storage_tests {
+    use super::*;
+    #[test]
+    fn exact_loan_packet_preflight_suspend_and_restore_has_no_alias() {
+        let source = r#"
+#[verified] fn inspect(v:&Vec<u8>) effects [Alloc] ensures{true}
+{let n:u64=vec_len(v);return;}
+#[verified] fn append(v:&mut Vec<u8>) effects [Alloc] ensures{true}
+{let ready:bool=vec_try_reserve(v,2);if ready{let added:bool=vec_try_push(v,9);}else{}return;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==42}
+{let mut values:Vec<u8>=vec_empty::<u8>();let peer:Vec<u8>=vec_empty::<u8>();
+let ready:bool=vec_try_reserve(&mut values,1);if ready{let added:bool=vec_try_push(&mut values,7);}else{}
+inspect(&values);append(&mut values);vec_drop(values);vec_drop(peer);return 42;}
+"#;
+        let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let verified = crate::verify_sequence_module(&module).unwrap();
+        let plan = prepare_scoped_loan_byte_graph(&verified).unwrap();
+        let main = &module.functions[module.entry];
+        let calls = main
+            .blocks
+            .iter()
+            .flat_map(|b| &b.ops)
+            .filter_map(|op| {
+                if let Op::Call { callee, args, .. } = op {
+                    Some((*callee, args))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let (shared_fn, shared_args) = calls
+            .iter()
+            .find(|(_, a)| matches!(a.as_slice(), [CallArg::Share(_)]))
+            .copied()
+            .unwrap();
+        let (exclusive_fn, _) = calls
+            .iter()
+            .find(|(_, a)| matches!(a.as_slice(), [CallArg::Mut(_)]))
+            .copied()
+            .unwrap();
+        let [CallArg::Share(local)] = shared_args.as_slice() else {
+            panic!("actual source local");
+        };
+        let shape = main.locals[*local].kind.owner_type().unwrap().shape;
+        let peer = main
+            .locals
+            .iter()
+            .enumerate()
+            .find(|(i, d)| *i != *local && d.kind == LocalKind::Owner(OwnerType::vector(shape)))
+            .unwrap()
+            .0;
+        let lender = ByteOwnerPlace {
+            function: module.entry,
+            activation: 0,
+            local: *local,
+        };
+        let peer = ByteOwnerPlace {
+            local: peer,
+            ..lender
+        };
+        let shared = ByteOwnerPlace {
+            function: shared_fn,
+            activation: 1,
+            local: module.functions[shared_fn].params[0],
+        };
+        let exclusive = ByteOwnerPlace {
+            function: exclusive_fn,
+            activation: 2,
+            local: module.functions[exclusive_fn].params[0],
+        };
+        let mut storage = ByteOwnerStorage::new(&plan.core.layouts);
+        storage.create(lender).unwrap();
+        storage.create(peer).unwrap();
+        storage.reserve_to(lender, 1, Some(R::Available)).unwrap();
+        assert!(storage.push(lender, &Value::U8(7)).unwrap());
+        let initial = storage.snapshots();
+        assert!(
+            storage
+                .begin_packet(&[(lender, shared, Some(LoanMode::Exclusive))])
+                .is_err()
+        );
+        assert_eq!(storage.snapshots(), initial);
+        assert!(
+            storage
+                .begin_packet(&[
+                    (lender, shared, Some(LoanMode::Shared)),
+                    (lender, exclusive, Some(LoanMode::Exclusive))
+                ])
+                .is_err()
+        );
+        assert_eq!(storage.snapshots(), initial);
+        let bindings = storage
+            .begin_packet(&[(lender, shared, Some(LoanMode::Shared))])
+            .unwrap();
+        assert!(storage.well_formed());
+        assert!(!storage.fresh(lender));
+        assert_eq!(storage.len(lender), Err(Error::NotLive));
+        assert_eq!(storage.read_packed(shared, 0).unwrap().1, [7]);
+        let suspended = storage.snapshots();
+        assert!(storage.reserve_to(shared, 2, Some(R::Available)).is_err());
+        assert!(storage.push(shared, &Value::U8(9)).is_err());
+        assert!(storage.retire(shared).is_err());
+        assert!(storage.transfer(shared, lender).is_err());
+        assert!(
+            storage
+                .begin_packet(&[(shared, exclusive, Some(LoanMode::Exclusive))])
+                .is_err()
+        );
+        assert!(storage.end_packet(1, &[], None).is_err());
+        assert_eq!(storage.snapshots(), suspended);
+        let after = storage.end_packet(1, &bindings, None).unwrap();
+        assert_eq!(
+            after,
+            [initial
+                .iter()
+                .find(|(p, _)| *p == lender)
+                .unwrap()
+                .1
+                .clone()]
+        );
+        assert_eq!(storage.snapshots(), initial);
+        assert!(storage.end_packet(1, &bindings, None).is_err());
+        let bindings = storage
+            .begin_packet(&[(lender, exclusive, Some(LoanMode::Exclusive))])
+            .unwrap();
+        let withheld = storage.snapshots();
+        assert!(
+            !storage
+                .reserve_to(exclusive, 2, Some(R::Denied))
+                .unwrap()
+                .success
+        );
+        assert!(!storage.push(exclusive, &Value::U8(9)).unwrap());
+        assert_eq!(storage.snapshots(), withheld);
+        assert!(
+            storage
+                .reserve_to(exclusive, 2, Some(R::Available))
+                .unwrap()
+                .success
+        );
+        assert!(storage.push(exclusive, &Value::U8(9)).unwrap());
+        let after = storage.end_packet(2, &bindings, None).unwrap();
+        assert_eq!(after[0].identity, 0);
+        assert_eq!(after[0].byte_capacity, 2);
+        assert_eq!(after[0].initialized, [7, 9]);
+        assert_eq!(
+            storage.snapshot(peer).unwrap(),
+            initial.iter().find(|(p, _)| *p == peer).unwrap().1
+        );
+        assert!(storage.well_formed());
+    }
 }
