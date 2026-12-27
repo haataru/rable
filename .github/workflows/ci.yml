@@ -846,8 +846,6 @@ jobs:
       - *install_z3
       - *download_compiler
       - *restore_compiler
-      - name: Validate wide decimal parsing and formatting
-        run: bash tests/integration/check-stdlib-wide-decimal.sh target/debug/rable
       - name: Validate source library text functions
         run: bash tests/integration/check-stdlib-text.sh target/debug/rable
       - name: Verify pure Unicode cursor and byte sequence contracts
@@ -956,6 +954,8 @@ jobs:
       - *restore_compiler
       - name: Validate published bounded line-report raw echo and measurement programs
         run: python3 -B tests/integration/check-line-report-entry.py target/debug/rable
+      - name: Validate wide decimal parsing and formatting
+        run: bash tests/integration/check-stdlib-wide-decimal.sh target/debug/rable
 
   integration_temperature_stream_step:
     needs: compiler
