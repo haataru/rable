@@ -428,7 +428,7 @@ mod private_abi_tests {
 
     fn ordinary(value: u8) -> VerifiedPurePrefixContinuation {
         let source = format!(
-            "#[verified] #[total] fn analyze(w:u64,x:u64,n:u64)->u8 requires{{n<=16}} ensures{{result<=127}} {{assert n<=16;return {value};}}"
+            "#[verified] #[total] fn analyze(w:u64,x:u64,n:u64)->u8 requires{{n<=16}} ensures{{result<=127}} {{assert(n<=16);return {value};}}"
         );
         let plan = lower_project(
             vec![RawModuleUnit {

@@ -160,9 +160,9 @@ fn exact_sealed_composite_exposes_only_its_private_checked_scalar_wrapper() {
     for n in [0, 1, 16] {
         let text = source(n).replace(
             "if used == 0 { return 0; }",
-            "assert used <= 16;\n    if used == 0 { return 0; }",
+            "assert(used <= 16);\n    if used == 0 { return 0; }",
         );
-        assert!(text.contains("assert used <= 16;"));
+        assert!(text.contains("assert(used <= 16);"));
         let source = checked(&text);
         let proof = verify_file_prefix_composite(&source).unwrap();
         let abi = proof.private_abi().unwrap();
