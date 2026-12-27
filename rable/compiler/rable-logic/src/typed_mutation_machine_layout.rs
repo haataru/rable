@@ -135,6 +135,7 @@ impl TypedMutationExitSite {
 pub enum TypedMutationLayoutError {
     Bounds,
     UnsupportedShape(ShapeId),
+    UnsupportedLoan,
     BadSite(SequenceSite),
     InvalidSchedule,
     InvalidHistory(u8),
@@ -706,6 +707,7 @@ fn prepare(graph: Graph<'_>) -> Result<PreparedTypedMutationMachineLayout<'_>> {
                     .ok_or(E::UnsupportedShape(shape))?
                     .stride() as u32,
             ),
+            LocalKind::Shared(_) | LocalKind::Exclusive(_) => return Err(E::UnsupportedLoan),
         };
         let slot = TypedMachineSlot::at(role, frame_bytes, width).ok_or(E::Bounds)?;
         frame_bytes = frame_bytes
