@@ -16,6 +16,10 @@ use rable_semantics::{
 #[cfg(test)]
 use rable_semantics::ResourceFixtureAllocation;
 
+#[cfg(test)]
+#[path = "scoped_loan_fixture.rs"]
+mod scoped_loan_fixture;
+
 #[path = "composed_typed_build.rs"]
 mod build;
 #[cfg(test)]
@@ -463,7 +467,32 @@ fn capture_composed(
     code: &CompiledCode,
     tags: &[Tag],
 ) -> Result<CapturedFrame, String> {
-    let extent = frame.explicit_frame_bytes();
+    let slots = FramePlan::Composed {
+        graph: plan.graph(),
+        frame,
+    };
+    capture_frame(
+        frame.function(),
+        frame.explicit_frame_bytes(),
+        frame.marker_offset(),
+        abi(frame)?,
+        &slots,
+        before,
+        code,
+        tags,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn capture_frame(
+    function: u16,
+    extent: u32,
+    marker_offset: u32,
+    physical_abi: ComposedTypedAbi,
+    slots: &FramePlan<'_, '_>,
+    before: &ir::Function,
+    code: &CompiledCode,
+    tags: &[Tag],
+) -> Result<CapturedFrame, String> {
     let mut sized = before.sized_stack_slots.iter();
     let (slot, data) = sized.next().ok_or("missing composed explicit slot")?;
     if sized.next().is_some()
@@ -490,15 +519,16 @@ fn capture_composed(
     }
     let mut owners = Vec::new();
     let mut copies = Vec::new();
-    for (local, s) in frame.slots().iter().enumerate() {
-        let cell = narrow((s.offset() / 8) as usize)?;
-        match s.role() {
+    for local in 0..slots.slot_count() {
+        let (role, offset, width) = slots.slot_info(local)?;
+        let cell = narrow((offset / 8) as usize)?;
+        match role {
             TypedMachineRole::Owner { shape, .. } => owners.push(TypedSampleOwner {
                 local: narrow(local)?,
                 slot: cell,
                 shape: narrow(shape)?,
                 stride: narrow(
-                    plan.graph()
+                    slots
                         .layout(shape)
                         .ok_or("missing composed owner shape")?
                         .stride() as usize,
@@ -508,7 +538,7 @@ fn capture_composed(
                 local: narrow(local)?,
                 slot: cell,
                 shape: narrow(shape)?,
-                width: narrow(s.width() as usize)?,
+                width: narrow(width as usize)?,
             }),
         }
     }
@@ -552,7 +582,7 @@ fn capture_composed(
                     return Err("composed marker not exact stack store".into());
                 };
                 if stack_slot != slot
-                    || offset != ir::immediates::Offset32::new(frame.marker_offset() as i32)
+                    || offset != ir::immediates::Offset32::new(marker_offset as i32)
                     || before.dfg.value_type(arg) != I64
                     || !found.insert(index.ok_or("missing composed marker index")?)
                 {
@@ -653,17 +683,17 @@ fn capture_composed(
     }
     Ok(CapturedFrame {
         frame: ComposedTypedFixtureFrame {
-            function: frame.function(),
+            function,
             frame_size: code.frame_size,
             slot_offset,
             slot_words: narrow(extent as usize / 8)?,
             owners,
             copies,
-            marker_slot: narrow(frame.marker_offset() as usize / 8)?,
+            marker_slot: narrow(marker_offset as usize / 8)?,
             markers,
             primitives,
             calls,
-            abi: abi(frame)?,
+            abi: physical_abi,
         },
         bytes: bytes.to_vec(),
     })
