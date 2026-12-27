@@ -18,4 +18,3 @@ At runtime, execute from a trusted directory containing the intended regular `in
 - 135: close error
 
 The source receives no handles and cannot choose another file or perform additional I/O. There is no arbitrary native file API or sandbox.
-

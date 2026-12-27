@@ -46,4 +46,3 @@ fn fold_finish(last:State)->u8
 {
     return cast::<u8>(last.check);
 }
-
