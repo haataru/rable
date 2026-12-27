@@ -123,6 +123,9 @@ impl Memory {
         });
         Ok(m)
     }
+    pub(super) fn is_heap_map_fixture(&self) -> bool {
+        self.heap_map.is_some()
+    }
     pub(super) fn heap_map_consumed(&self) -> Result<usize, String> {
         self.heap_map
             .as_ref()

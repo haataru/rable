@@ -694,7 +694,17 @@ impl Cpu<'_> {
             M::Jo | M::Seto | M::Cmovo => get(f.of)?,
             M::Jno | M::Setno | M::Cmovno => !get(f.of)?,
             M::Sets if self.memory.is_some() => get(f.sf)?,
-            M::Js if self.file.is_some() => get(f.sf)?,
+            // The closed map runtime tests the sign of a modeled mmap reply.
+            // JS uses SF only, not the signed comparison SF xor OF.
+            M::Js
+                if self.file.is_some()
+                    || self
+                        .memory
+                        .as_ref()
+                        .is_some_and(byte_memory::Memory::is_heap_map_fixture) =>
+            {
+                get(f.sf)?
+            }
             M::Jns | M::Cmovns if self.memory.is_some() => !get(f.sf)?,
             _ => return err("unsupported condition"),
         })
@@ -1745,4 +1755,79 @@ fn model_observed<'a>(
         }
     }
     err("x86 instruction budget exhausted (inconclusive)")
+}
+
+#[cfg(test)]
+mod heap_map_sign_conditions {
+    use super::*;
+    fn cpu(memory: Option<byte_memory::Memory>) -> Cpu<'static> {
+        Cpu {
+            image: Image {
+                entry: 0,
+                byte_profile: memory.is_some(),
+                code: vec![],
+                readonly: vec![],
+            },
+            r: [Reg::default(); 16],
+            stack: BTreeMap::new(),
+            file_fold_window: None,
+            fixture_result: None,
+            repeated_state_slot: None,
+            resource_frames: vec![],
+            memory,
+            stdio: None,
+            stream: None,
+            bulk: None,
+            file: None,
+            xmm: [None; 16],
+            flags: Flags::default(),
+            ip: 0,
+        }
+    }
+    fn ins(bytes: &[u8]) -> Instruction {
+        Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE).decode()
+    }
+    #[test]
+    fn map_js_jns_use_actual_sign_flag_not_signed_overflow_comparison() {
+        let mut c = cpu(Some(
+            byte_memory::Memory::new_heap_map_fixture(&[]).unwrap(),
+        ));
+        let js = ins(&[0x78, 0x05]);
+        let jns = ins(&[0x79, 0x05]);
+        let test = ins(&[0x48, 0x85, 0xc0]);
+        assert!(c.step(&js).is_err()); // unknown SF is not guessed
+        for (v, negative) in [
+            (0, false),
+            (9, false),
+            (u64::MAX, true),
+            ((1u64 << 63), true),
+        ] {
+            c.setreg(R::RAX, v).unwrap();
+            c.step(&test).unwrap();
+            c.step(&js).unwrap();
+            assert_eq!(c.ip, if negative { 0x1007 } else { 0x1002 });
+            c.step(&jns).unwrap();
+            assert_eq!(c.ip, if negative { 0x1002 } else { 0x1007 });
+        }
+        // MAX signed + 1 wraps to the sign-bit pattern while OF is true.
+        // JS must take; JL (SF xor OF) must not.
+        c.setreg(R::RAX, i64::MAX as u64).unwrap();
+        c.step(&ins(&[0x48, 0x83, 0xc0, 0x01])).unwrap();
+        assert_eq!((c.flags.sf, c.flags.of), (Some(true), Some(true)));
+        c.step(&js).unwrap();
+        assert_eq!(c.ip, 0x1007);
+        c.step(&ins(&[0x7c, 0x05])).unwrap();
+        assert_eq!(c.ip, 0x1002);
+        c.step(&jns).unwrap();
+        assert_eq!(c.ip, 0x1002);
+    }
+    #[test]
+    fn map_js_does_not_widen_legacy_scalar_or_byte_profile() {
+        for memory in [None, Some(byte_memory::Memory::new(64).unwrap())] {
+            let mut c = cpu(memory);
+            c.setreg(R::RAX, u64::MAX).unwrap();
+            c.step(&ins(&[0x48, 0x85, 0xc0])).unwrap();
+            assert!(c.step(&ins(&[0x78, 0x05])).is_err());
+        }
+    }
 }
