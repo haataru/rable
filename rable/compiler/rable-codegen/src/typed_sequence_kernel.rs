@@ -16,13 +16,78 @@ use cranelift_object::object::{
     Object, ObjectSection, ObjectSymbol, SymbolKind, read::elf::ElfFile64,
 };
 use rable_logic::{
-    ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand, PreparedTypedMachineLayout,
-    TypedMachineRole,
+    ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand, NativeSequenceLayout,
+    PreparedTypedMachineLayout, TypedMachineRole, TypedMachineSlot,
 };
 use rable_semantics::{
     ResourceFixturePrimitive as P, TypedGraphFixtureFrame, TypedGraphShape, TypedSampleCallSite,
     TypedSampleCopy, TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
 };
+
+#[cfg(test)]
+#[path = "composed_typed_fixture.rs"]
+mod composed_typed_fixture;
+
+// The checked local byte operations do not depend on frame count or call
+// convention. Keep the existing single-frame binding and add only a separate
+// test-only view of the sealed composed metadata for the exact same lowering.
+enum FramePlan<'p, 'g> {
+    Single(&'p PreparedTypedMachineLayout<'g>),
+    #[cfg(test)]
+    Composed {
+        graph: &'p rable_logic::PreparedComposedByteGraph<'g>,
+        frame: &'p rable_logic::ComposedMachineFrame,
+    },
+}
+impl FramePlan<'_, '_> {
+    fn slots(&self) -> &[TypedMachineSlot] {
+        match self {
+            Self::Single(plan) => plan.slots(),
+            #[cfg(test)]
+            Self::Composed { frame, .. } => frame.slots(),
+        }
+    }
+    fn layout(&self, shape: usize) -> Option<&NativeSequenceLayout<'_>> {
+        match self {
+            Self::Single(plan) => plan.graph().prepared().layout(shape),
+            #[cfg(test)]
+            Self::Composed { graph, .. } => graph.layout(shape),
+        }
+    }
+    fn frame_bytes(&self) -> u32 {
+        match self {
+            Self::Single(plan) => plan.frame_bytes(),
+            #[cfg(test)]
+            Self::Composed { frame, .. } => frame.marker_offset(),
+        }
+    }
+    fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
+        match self {
+            Self::Single(plan) => plan.reserve_byte_target(block, op),
+            #[cfg(test)]
+            Self::Composed { frame, .. } => {
+                frame.reserve_byte_target(rable_logic::ComposedMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
+        }
+    }
+    fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
+        match self {
+            Self::Single(plan) => plan.read_byte_range(block, op),
+            #[cfg(test)]
+            Self::Composed { frame, .. } => {
+                frame.read_byte_range(rable_logic::ComposedMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
+        }
+    }
+}
 
 pub(super) const CAP: u64 = 64;
 const MAX_EVENTS: usize = 4096;
@@ -54,11 +119,18 @@ enum Tag {
         site: TypedSampleCallSite,
     },
     Marker(TypedSampleMarker),
+    #[cfg(test)]
+    Helper {
+        id: FuncId,
+        site: rable_semantics::ComposedTypedCallSite,
+    },
+    #[cfg(test)]
+    ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
 }
 
 struct Lower<'a, 'p, 'g> {
     b: FunctionBuilder<'a>,
-    plan: &'p PreparedTypedMachineLayout<'g>,
+    plan: FramePlan<'p, 'g>,
     slot: ir::StackSlot,
     blocks: BTreeMap<usize, ir::Block>,
     runtime_ids: &'p [Option<FuncId>; 7],
@@ -144,8 +216,6 @@ impl Lower<'_, '_, '_> {
     fn stride(&self, shape: usize) -> Result<u64, String> {
         let s = self
             .plan
-            .graph()
-            .prepared()
             .layout(shape)
             .ok_or("missing typed fixture layout")?
             .stride();
@@ -155,11 +225,7 @@ impl Lower<'_, '_, '_> {
         Ok(s)
     }
     fn shape_is(&self, shape: usize, ty: Ty) -> bool {
-        self.plan
-            .graph()
-            .prepared()
-            .layout(shape)
-            .is_some_and(|s| s.ty() == &ty)
+        self.plan.layout(shape).is_some_and(|s| s.ty() == &ty)
     }
     fn canonical(&mut self, shape: usize, bytes: &[Value]) -> Result<(), String> {
         if bytes.len() as u64 != self.stride(shape)? {
@@ -169,8 +235,6 @@ impl Lower<'_, '_, '_> {
         // exact canonical 0/1 representation within flat records.
         let bool_offsets = self
             .plan
-            .graph()
-            .prepared()
             .layout(shape)
             .ok_or("missing typed layout")?
             .leaves()
@@ -446,6 +510,10 @@ impl Lower<'_, '_, '_> {
         )
     }
     fn op(&mut self, op: &ByteSequenceInstruction) -> Result<(), String> {
+        self.local_op(op)?;
+        self.marker(Some(self.op))
+    }
+    fn local_op(&mut self, op: &ByteSequenceInstruction) -> Result<(), String> {
         use ByteSequenceInstruction as I;
         match op {
             I::Copy { dest, value } => {
@@ -501,7 +569,7 @@ impl Lower<'_, '_, '_> {
                 self.clear(*owner)?;
             }
         }
-        self.marker(Some(self.op))
+        Ok(())
     }
     fn close(&mut self, operand: &ByteSequenceOperand) -> Result<(), String> {
         let (shape, bytes) = self.operand(operand)?;
@@ -562,7 +630,7 @@ fn lower_frame(
     b.switch_to_block(entry);
     let mut lower = Lower {
         b,
-        plan,
+        plan: FramePlan::Single(plan),
         slot,
         blocks,
         runtime_ids,

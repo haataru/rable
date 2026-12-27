@@ -25,17 +25,21 @@ pub use bulk_stdio::{
     MAX_BULK_BYTES,
 };
 pub use closed_resource_fixture::{
-    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
-    ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
-    ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,
-    ResourceFixtureValue, ResourceGraphEvent, ResourceGraphFrame, ResourceGraphObservation,
-    ResourceGraphResult, ResourceGraphReturnOrigin, ResourceGraphSite, ResourceGraphTarget,
-    ResourceGraphValue, TypedGraphFixtureFrame, TypedGraphFixtureObservation, TypedGraphShape,
-    TypedSampleBoundary, TypedSampleCallSite, TypedSampleCopy, TypedSampleCopyObservation,
-    TypedSampleFixtureFrame, TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner,
-    TypedSampleOwnerBinding, TypedSamplePrimitiveObservation, model_closed_resource_fixture_elf,
-    model_closed_resource_graph_elf, model_closed_typed_graph_elf,
-    model_closed_typed_sample_fixture_elf,
+    ComposedTypedAbi, ComposedTypedBoundary, ComposedTypedCallSite, ComposedTypedCopyBinding,
+    ComposedTypedEvent, ComposedTypedFixtureFrame, ComposedTypedFixturePlan,
+    ComposedTypedMarkerSite, ComposedTypedObservation, ComposedTypedOwnerBinding,
+    ComposedTypedPhase, ComposedTypedPrimitiveObservation, ResourceFixtureAllocation,
+    ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame, ResourceFixtureFunction,
+    ResourceFixtureObservation, ResourceFixturePrimitive, ResourceFixtureRole, ResourceFixtureSite,
+    ResourceFixtureSnapshot, ResourceFixtureTarget, ResourceFixtureValue, ResourceGraphEvent,
+    ResourceGraphFrame, ResourceGraphObservation, ResourceGraphResult, ResourceGraphReturnOrigin,
+    ResourceGraphSite, ResourceGraphTarget, ResourceGraphValue, TypedGraphFixtureFrame,
+    TypedGraphFixtureObservation, TypedGraphShape, TypedSampleBoundary, TypedSampleCallSite,
+    TypedSampleCopy, TypedSampleCopyObservation, TypedSampleFixtureFrame,
+    TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner, TypedSampleOwnerBinding,
+    TypedSamplePrimitiveObservation, model_closed_composed_typed_elf,
+    model_closed_resource_fixture_elf, model_closed_resource_graph_elf,
+    model_closed_typed_graph_elf, model_closed_typed_sample_fixture_elf,
 };
 mod byte_stdio;
 mod closed_stream_fixture;

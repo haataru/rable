@@ -71,6 +71,12 @@ pub use pure_stream_transition::{
 };
 mod calls;
 mod composed_byte_sequence;
+mod composed_typed_machine_layout;
+pub use composed_typed_machine_layout::{
+    ComposedMachineAbi, ComposedMachineCall, ComposedMachineFrame, ComposedMachineLayoutError,
+    ComposedMachineMarker, ComposedMachinePhase, ComposedMachineSite,
+    PreparedComposedTypedMachineLayout, prepare_composed_typed_machine_layout,
+};
 mod engine;
 pub use composed_byte_sequence::{
     ComposedByteBlock, ComposedByteCompletion, ComposedByteEvent, ComposedByteExit,
@@ -80,10 +86,12 @@ pub use composed_byte_sequence::{
 };
 mod native_sequence_graph;
 pub use native_sequence_graph::{
-    ByteSequenceBlock, ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceExit,
-    ByteSequenceInstruction, ByteSequenceOperand, ByteSequenceReport, ByteSequenceStep,
-    PackedSequenceCopy, PreparedByteSequenceGraph, evaluate_byte_sequence_graph,
-    lower_byte_sequence_graph,
+    ByteReplaceBlock, ByteReplaceEvent, ByteReplaceExit, ByteReplacePreparationError,
+    ByteReplaceReport, ByteReplaceStep, ByteSequenceBlock, ByteSequenceCompletion,
+    ByteSequenceEvent, ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand,
+    ByteSequenceReport, ByteSequenceStep, PackedSequenceCopy, PreparedByteReplaceGraph,
+    PreparedByteSequenceGraph, evaluate_byte_replace_graph, evaluate_byte_sequence_graph,
+    lower_byte_sequence_graph, prepare_byte_replace_graph,
 };
 mod native_sequence_layout;
 pub use native_sequence_layout::{

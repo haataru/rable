@@ -313,6 +313,72 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         Ok((shape, bytes))
     }
 
+    /// Mathematical replacement of exactly one initialized element. Validate
+    /// even the unused operand on None, and compare the logical index before
+    /// scaling (u64::MAX is an ordinary out-of-range index, not overflow).
+    /// All fallible checks and byte work charges precede the sole write.
+    fn replace_packed(
+        &mut self,
+        local: ByteOwnerPlace,
+        index: u64,
+        shape: ShapeId,
+        bytes: &[u8],
+    ) -> R<Option<Vec<u8>>> {
+        let owner = self.owner(local, true)?;
+        if owner.shape != shape {
+            return Err(SequenceByteError::WrongType);
+        }
+        let layout = self
+            .plan
+            .layout(shape)
+            .ok_or(SequenceByteError::Invariant)?;
+        layout
+            .decode_copy_bytes(bytes)
+            .ok_or(SequenceByteError::WrongType)?;
+        let len = self.len(local)?;
+        if owner.initialized.len() as u64 > owner.byte_capacity
+            || owner.byte_capacity > layout.byte_capacity()
+            || !owner.byte_capacity.is_multiple_of(layout.stride())
+        {
+            return Err(SequenceByteError::Invariant);
+        }
+        if index >= len {
+            self.charge(bytes.len())?;
+            return Ok(None);
+        }
+        let range = layout
+            .initialized_element_range(index, len)
+            .ok_or(SequenceByteError::Invariant)?;
+        let range = range.start as usize..range.end as usize;
+        let old = owner
+            .initialized
+            .get(range.clone())
+            .ok_or(SequenceByteError::Invariant)?
+            .to_vec();
+        layout
+            .decode_copy_bytes(&old)
+            .ok_or(SequenceByteError::Invariant)?;
+        self.charge(
+            bytes
+                .len()
+                .checked_add(old.len())
+                .ok_or(SequenceByteError::Limit)?,
+        )?;
+        let owner = self
+            .owners
+            .get_mut(&local)
+            .ok_or(SequenceByteError::Invariant)?;
+        let target = owner
+            .initialized
+            .get_mut(range)
+            .ok_or(SequenceByteError::Invariant)?;
+        if target.len() != bytes.len() {
+            return Err(SequenceByteError::Invariant);
+        }
+        target.copy_from_slice(bytes);
+        Ok(Some(old))
+    }
+
     pub(crate) fn transfer(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
         let source_shape = self.owner(source, false)?.shape;
         if source_shape != self.role(dest, false)? {
@@ -416,6 +482,17 @@ impl<'a> SequenceByteTransactions<'a> {
         self.storage
             .read_packed(ByteOwnerPlace::closed(local), index)
     }
+    pub(crate) fn replace_packed(
+        &mut self,
+        local: LocalId,
+        index: u64,
+        shape: ShapeId,
+        bytes: &[u8],
+    ) -> R<Option<Vec<u8>>> {
+        self.storage
+            .replace_packed(ByteOwnerPlace::closed(local), index, shape, bytes)
+    }
+
     pub fn transfer(&mut self, source: LocalId, dest: LocalId) -> R<()> {
         self.storage
             .transfer(ByteOwnerPlace::closed(source), ByteOwnerPlace::closed(dest))
@@ -433,6 +510,76 @@ impl<'a> SequenceByteTransactions<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_storage_rejects_malformed_operands_before_even_none() {
+        let source = include_str!("../tests/fixtures/native_sequence_sample.rb")
+            .replace("#[verified]", "struct Twin { tick:u64, reading:i16, active:bool, code:u8 }\n#[verified]")
+            .replace("let mut samples:Vec<Sample>", "let twin:Twin=new Twin{tick:7,reading:-1,active:false,code:99};\nlet mut samples:Vec<Sample>");
+        let module = ir::lower_module(&rable_syntax::parse(&source).unwrap()).unwrap();
+        let proof = crate::verify_sequence_module(&module).unwrap();
+        let plan = crate::prepare_native_sequence_layout(&proof).unwrap();
+        let (local, shape) = module.functions[0].locals.iter().enumerate().find_map(|(id,decl)| {
+            match decl.kind {
+                LocalKind::Owner(shape) if decl.mutable && matches!(&module.shapes[shape], rable_mir::Ty::Record{name,..} if name == "Sample") => Some((id,shape)),
+                _=>None,
+            }
+        }).unwrap();
+        let wrong_shape = module
+            .shapes
+            .iter()
+            .position(|ty| matches!(ty, rable_mir::Ty::Record{name,..} if name=="Twin"))
+            .unwrap();
+        assert_eq!(
+            plan.layout(shape).unwrap().stride(),
+            plan.layout(wrong_shape).unwrap().stride()
+        );
+        let place = ByteOwnerPlace::closed(local);
+        let mut storage = ByteOwnerStorage::new(&plan);
+        let valid = [7, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 99];
+        let mut malformed = valid;
+        malformed[10] = 2;
+        assert_eq!(
+            storage.replace_packed(place, 0, shape, &valid),
+            Err(SequenceByteError::NotLive)
+        );
+        storage.create(place).unwrap();
+        storage
+            .reserve_to(place, 2, Some(ReserveResponse::Available))
+            .unwrap();
+        for (supplied, bytes) in [
+            (wrong_shape, valid.as_slice()),
+            (shape, malformed.as_slice()),
+            (shape, &valid[..11]),
+        ] {
+            let before = storage.snapshots();
+            assert_eq!(
+                storage.replace_packed(place, u64::MAX, supplied, bytes),
+                Err(SequenceByteError::WrongType)
+            );
+            assert_eq!(storage.snapshots(), before);
+        }
+        let before = storage.snapshots();
+        assert_eq!(
+            storage.replace_packed(place, u64::MAX, shape, &valid),
+            Ok(None)
+        );
+        assert_eq!(storage.snapshots(), before);
+        storage.push_packed(place, shape, &valid).unwrap();
+        let before = storage.snapshots();
+        assert_eq!(
+            storage.replace_packed(place, 0, shape, &malformed),
+            Err(SequenceByteError::WrongType)
+        );
+        assert_eq!(storage.snapshots(), before);
+        storage.remaining = 0;
+        assert_eq!(
+            storage.replace_packed(place, 0, shape, &valid),
+            Err(SequenceByteError::Limit)
+        );
+        assert_eq!(storage.snapshots(), before);
+        assert!(storage.well_formed());
+    }
 
     #[test]
     fn shared_storage_moves_same_identity_across_activation_local_positions() {
