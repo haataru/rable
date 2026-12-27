@@ -518,10 +518,10 @@ fn main()->u8 effects [Alloc] ensures{result==17 || result==19 || result==41}
     let peer:Peer=new Peer{valid:true,reading:-32768,code:42};
     let saved:bool=vec_try_push(&mut peers,peer);
     if saved {} else {vec_drop(peers);vec_drop(samples);return 99;}
-    let mut result:Vec<Sample>=alter(samples);
-    match vec_try_pop(&mut result){
-        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(result);vec_drop(peers);return code;},
-        Option::<Sample>::None=>{vec_drop(result);vec_drop(peers);return 99;},
+    let mut returned:Vec<Sample>=alter(samples);
+    match vec_try_pop(&mut returned){
+        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},
+        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},
     }
 }
 "#;
