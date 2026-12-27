@@ -1,6 +1,6 @@
 # Cold-chain temperature packet (bounded file profile)
 
-This source candidate reads the four-byte packet written by a two-sample
+This standalone source reads the four-byte packet written by a two-sample
 sensor logger. It contains two consecutive signed, little-endian 16-bit
 readings in tenths of a degree Celsius; there is no header or padding.
 The configured inclusive safe band is 2.0–8.0 °C. Only two consecutive
@@ -28,9 +28,9 @@ missing `input.txt` is 131 and a file exceeding 16 bytes is 132. This is
 not a general file API or sandbox. The runtime working directory must be
 trusted. There is no stdout; use the process exit status.
 
-## Proposed acceptance (not yet run for this source)
+## Acceptance
 
-From `rable/`, after the candidate passes the ordinary source proofs and
+From `rable/`, after the source passes the ordinary source proofs and
 file-prefix build gate, use a fresh output directory:
 
 ```sh
@@ -99,4 +99,23 @@ profile gate, not physical models of arbitrary host failures. A strengthened
 false analyzer contract `ensures { result == 0 }` in place of its first
 postcondition must be refuted and leave fresh output absent. An existing ELF
 must not be overwritten. Until the proof and executable acceptance pass,
-this is source-only and not an advertised working application.
+the application must not be advertised as working for that candidate.
+
+The checked source version at `2712c5fdc2e924920308681576ff419b5eea91a2`
+passed the sealed proof, 216 independent pure observations, the production
+82-representative decoded gate plus seven negative controls and 233 extra
+source/reference/decoded packet observations. The same public native build
+completed six controlled gate executions and 135 independent scratch-file
+reuses: 85 clear, 20 below, seven above, 20 malformed, one missing and two
+overlong. All checked exit codes, untouched stdin/file/ELF, no-clobber and
+false-contract rejection passed. This is finite evidence for that exact
+revision, not exhaustive physical case coverage or a filesystem guarantee.
+To repeat the independent packet acceptance from `rable/` using the already
+built driver:
+
+```sh
+python3 -B tests/integration/check-file-temperature-packet.py target/debug/rable
+```
+
+This test is the same fixture/oracle/check sequence used on the documented
+revision, with a driver argument rather than a workstation-specific path.
