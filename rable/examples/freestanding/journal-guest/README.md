@@ -13,8 +13,9 @@ relocatable object and exact static/flat image:
 
     bash rable/tests/integration/check-freestanding-journal-guest.sh <absolute-rable-driver>
 
-The optional explicit second argument --boot starts the fixed QEMU TCG
-fixture. Tool preflight requires GNU as/ld/objcopy/nm/readelf, grub-file and
+The optional explicit second argument --boot, followed by the three SHA-256
+values (object, ELF, flat) from a reviewed prepare-only invocation, starts
+the fixed QEMU TCG fixture only if all three bytestrings reproduce exactly. Tool preflight requires GNU as/ld/objcopy/nm/readelf, grub-file and
 Python, and for boot QEMU, timeout and prlimit. No GRUB ISO or xorriso is used.
 The raw Multiboot loader compatibility must be established by the actual
 isolated boot; static header acceptance alone does not establish it.

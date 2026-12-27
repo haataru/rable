@@ -7,7 +7,15 @@ export LC_ALL=C
 cd "$(dirname "$0")/../.."
 driver="${1:-target/debug/rable}"
 mode="${2:---prepare-only}"
-[[ $# -le 2 && ( "$mode" == --prepare-only || "$mode" == --boot ) ]]
+if [[ "$mode" == --prepare-only ]]; then
+    [[ $# -le 2 ]]
+elif [[ "$mode" == --boot ]]; then
+    # A separate, reviewed prepare-only invocation provides the exact
+    # object and two linked-image hashes. Refuse a different rebuild.
+    [[ $# -eq 5 && "$3" =~ ^[0-9a-f]{64}$ && "$4" =~ ^[0-9a-f]{64}$ && "$5" =~ ^[0-9a-f]{64}$ ]]
+else
+    exit 64
+fi
 [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]]
 test -x "$driver"
 driver="$(realpath -e "$driver")"
@@ -96,10 +104,19 @@ print("Exact static ELF/Multiboot flat-load geometry checked.")
 PY
 chmod 0400 "$tmp/journal.elf" "$tmp/journal.bin"
 sha256sum "$tmp/journal.elf" "$tmp/journal.bin" > "$tmp/image.sha"
+object_sha="$(sha256sum "$tmp/journal.o" | awk '{print $1}')"
+elf_sha="$(sha256sum "$tmp/journal.elf" | awk '{print $1}')"
+flat_sha="$(sha256sum "$tmp/journal.bin" | awk '{print $1}')"
+printf 'journal_object_sha256=%s\njournal_elf_sha256=%s\njournal_flat_sha256=%s\n' "$object_sha" "$elf_sha" "$flat_sha"
 if [[ "$mode" == --prepare-only ]]; then
     echo "Journal guest image prepared and inspected only; no boot or execution observed."
     exit 0
 fi
+# Explicit boot must independently reproduce exactly the bytes reviewed.
+[[ "$object_sha" == "$3" && "$elf_sha" == "$4" && "$flat_sha" == "$5" ]] || {
+    echo 'refusing boot: checked candidate differs from reviewed hashes' >&2
+    exit 1
+}
 # Explicit boot only. No host files/drives exposed as guest storage, no NIC,
 # monitor, serial/parallel pass-through, input or external guest image.
 # Capture only the bounded scratch debug-port trace and process diagnostics.
