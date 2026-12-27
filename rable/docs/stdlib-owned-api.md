@@ -35,6 +35,14 @@ state, and release-once behavior. Validate identical transitions in reference
 execution and generated code. Verification of a library that assumes the
 allocator succeeded is insufficient.
 
+## Associative collections and cursor iteration
+
+The existing bounded value map and pure four-slot hash-map/set models are
+distinct from a heap owner. The u64 set facade reuses the map's collision,
+removal and modeled growth semantics rather than creating a second table. See [associative collection design](associative-owned-collections-design.md)
+for explicit collision, replacement, removal, transactional rehash and
+iterator obligations, and the path to owned `HashMap<K,V>` and `HashSet<T>`.
+
 ## Text and errors
 
 A future `String` privately owns a `Vec<u8>` whose complete initialized
