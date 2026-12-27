@@ -1509,7 +1509,7 @@ mod tests {
                 "vec_drop(temporary);return;",
                 "vec_drop(temporary);return 0;",
             )
-            .replace("inspect(&values);", "let result:u64=inspect(&values);");
+            .replace("inspect(&values);", "let observed:u64=inspect(&values);");
         let copy_arg = SOURCE
             .replace(
                 "fn fill(v:&mut Vec<i16>)",
