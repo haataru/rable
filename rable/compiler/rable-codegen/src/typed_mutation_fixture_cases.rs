@@ -415,8 +415,11 @@ fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_l
     assert!(prepare_byte_replace_graph(&verified).is_err());
     assert!(prepare_byte_mixed_graph(&proof(POP)).is_err());
     assert!(prepare_byte_mixed_graph(&proof(REPLACE)).is_err());
-    // Public classification must remain unchanged, including mixed rejection.
-    assert!(super::typed_mutation_profile(&verified).is_err());
+    // Classification now recognizes mixed; only the model-only builder may publish it.
+    assert_eq!(
+        super::typed_mutation_profile(&verified).unwrap(),
+        Some(TypedMutationProfile::Mixed)
+    );
     let graph = prepare_byte_mixed_graph(&verified).unwrap();
     let plan = prepare_typed_mixed_machine_layout(&graph).unwrap();
     assert_eq!(plan.profile(), TypedMutationProfile::Mixed);

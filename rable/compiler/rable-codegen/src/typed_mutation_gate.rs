@@ -1,13 +1,13 @@
 //! Explicit one-frame typed mutation codegen gate. No ordinary build dispatch
 //! is changed here. A fresh private original, every finite full/short history,
-//! and a controlled normal process observation precede atomic publication.
+//! and explicit authority (legacy normal observation or mixed model-only publication) precede atomic publication.
 use super::compare::{CompareFailure, check_descriptor, compare_all, compare_case};
 use super::{CAP, MAX_EVENTS, P, Profile, compile_mutation_runtime, object_model, read_image};
 use crate::{link_parts, typed_sequence::destination, typed_sequence_kernel::check_image};
 use rable_logic::{
-    PreparedTypedMutationMachineLayout, VerifiedSequenceModule, prepare_byte_pop_graph,
-    prepare_byte_replace_graph, prepare_typed_pop_machine_layout,
-    prepare_typed_replace_machine_layout,
+    PreparedTypedMutationMachineLayout, VerifiedSequenceModule, prepare_byte_mixed_graph,
+    prepare_byte_pop_graph, prepare_byte_replace_graph, prepare_typed_mixed_machine_layout,
+    prepare_typed_pop_machine_layout, prepare_typed_replace_machine_layout,
 };
 use rable_mir::owned_sequence::Exit;
 use rable_semantics::{
@@ -17,7 +17,7 @@ use rable_semantics::{
 use std::{
     fs,
     io::Seek,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -42,6 +42,17 @@ pub struct TypedMutationArtifactReport {
     pub native_status: u8,
 }
 
+/// Combined mutation report. The normal exit is from the exact complete
+/// all-available model history, not an actual host process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MixedMutationArtifactReport {
+    pub modeled_full_histories: usize,
+    pub modeled_short_complete: usize,
+    pub modeled_short_incomplete: usize,
+    pub max_growth_responses: usize,
+    pub modeled_normal_status: u8,
+}
+
 /// All stored blocks participate, including dormant sites. Never select by
 /// proof result, try one graph after another, or fall back to another profile.
 pub fn typed_mutation_profile(verified: &VerifiedSequenceModule) -> R<Option<Profile>> {
@@ -62,7 +73,7 @@ pub fn typed_mutation_profile(verified: &VerifiedSequenceModule) -> R<Option<Pro
     match (pop, replace) {
         (true, false) => Ok(Some(Profile::Pop)),
         (false, true) => Ok(Some(Profile::Replace)),
-        (true, true) => Err("typed mutation graph mixes Pop and Replace".into()),
+        (true, true) => Ok(Some(Profile::Mixed)),
         (false, false) => Ok(None),
     }
 }
@@ -81,7 +92,7 @@ fn with_plan<T>(
                 .map_err(|e| format!("typed Pop machine preparation: {e:?}"))?;
             f(&plan)
         }
-        Profile::Mixed => Err("mixed typed mutation is not publicly admitted".into()),
+        Profile::Mixed => Err("mixed typed mutation requires model-only build admission".into()),
         Profile::Replace => {
             let graph = prepare_byte_replace_graph(verified)
                 .map_err(|e| format!("typed Replace byte graph: {e:?}"))?;
@@ -92,8 +103,8 @@ fn with_plan<T>(
     }
 }
 
-// Fresh same-filesystem original. Never rename/chmod a model-only image into
-// a runnable one. The plan/frame/bytes are private and retained together.
+// Fresh same-filesystem original. One-kind paths use their existing 0500
+// original; mixed uses 0400 throughout modeling, with no build-time run authority.
 struct Candidate<'p, 'g> {
     plan: &'p PreparedTypedMutationMachineLayout<'g>,
     frame: TypedMutationFixtureFrame,
@@ -102,12 +113,13 @@ struct Candidate<'p, 'g> {
     path: PathBuf,
     device: u64,
     inode: u64,
+    held: fs::File,
+    mode: u32,
 }
 impl<'p, 'g> Candidate<'p, 'g> {
     fn new(plan: &'p PreparedTypedMutationMachineLayout<'g>, parent: &Path) -> R<Self> {
         let required = plan.required_primitives();
         if plan.capacity_limit() != CAP
-            || plan.profile() == Profile::Mixed
             || plan.max_growth_responses() > 3
             || plan.tag_bound() > MAX_EVENTS - 2
             || (plan.profile() == Profile::Replace && required.contains(&P::TruncateTail))
@@ -120,12 +132,18 @@ impl<'p, 'g> Candidate<'p, 'g> {
         let directory = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
         let path = directory.path().join("program");
         link_parts(&object, Some(&runtime), None, &path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())?;
+        let mode = if plan.profile() == Profile::Mixed {
+            0o400
+        } else {
+            0o500
+        };
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
         let bytes = read_image(&path)?;
         captured.bind(&bytes, true)?;
         check_descriptor(plan, &captured.frame)?;
         let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let held = fs::File::open(&path).map_err(|e| e.to_string())?;
         let candidate = Self {
             plan,
             frame: captured.frame,
@@ -134,19 +152,34 @@ impl<'p, 'g> Candidate<'p, 'g> {
             path,
             device: meta.dev(),
             inode: meta.ino(),
+            held,
+            mode,
         };
         candidate.check()?;
         Ok(candidate)
     }
     fn check(&self) -> R<()> {
+        self.check_mode(self.mode)
+    }
+    fn check_mode(&self, mode: u32) -> R<()> {
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
-        if !meta.is_file()
-            || meta.dev() != self.device
-            || meta.ino() != self.inode
-            || meta.nlink() != 1
-            || meta.permissions().mode() & 0o7777 != 0o500
-        {
+        let exact_meta = |m: &fs::Metadata| {
+            m.is_file()
+                && m.dev() == self.device
+                && m.ino() == self.inode
+                && m.nlink() == 1
+                && m.len() == self.bytes.len() as u64
+                && m.permissions().mode() & 0o7777 == mode
+        };
+        if !exact_meta(&meta) || !exact_meta(&self.held.metadata().map_err(|e| e.to_string())?) {
             return Err("typed mutation original identity or mode changed".into());
+        }
+        let mut bytes = vec![0u8; self.bytes.len()];
+        self.held
+            .read_exact_at(&mut bytes, 0)
+            .map_err(|e| e.to_string())?;
+        if bytes != self.bytes || !exact_meta(&self.held.metadata().map_err(|e| e.to_string())?) {
+            return Err("held typed mutation original bytes or mode changed".into());
         }
         check_image(&self.path, &self.directory, &self.bytes)
     }
@@ -249,7 +282,30 @@ impl<'a, 'p, 'g> ModelMatched<'a, 'p, 'g> {
             expected,
         })
     }
+    fn publish_mixed(self, output: &Path) -> R<MixedMutationArtifactReport> {
+        let candidate = self.candidate;
+        if candidate.mode != 0o400 || candidate.plan.profile() != Profile::Mixed {
+            return Err("mixed mutation model-only authority differs".into());
+        }
+        candidate.check()?;
+        // Only the exact checked original is made executable on publication.
+        fs::set_permissions(&candidate.path, fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        candidate.check_mode(0o500)?;
+        fs::hard_link(&candidate.path, output)
+            .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
+        Ok(MixedMutationArtifactReport {
+            modeled_full_histories: self.full,
+            modeled_short_complete: self.shorter_complete,
+            modeled_short_incomplete: self.shorter_incomplete,
+            max_growth_responses: candidate.plan.max_growth_responses(),
+            modeled_normal_status: self.expected,
+        })
+    }
     fn controlled(self) -> R<Validated<'a, 'p, 'g>> {
+        if self.candidate.plan.profile() == Profile::Mixed || self.candidate.mode != 0o500 {
+            return Err("mixed mutation has no build-time host execution authority".into());
+        }
         self.candidate.check()?;
         let observed = run_normal(&self);
         self.candidate.check()?;
@@ -384,10 +440,97 @@ pub fn build_typed_mutation_elf(
     })
 }
 
+/// Combined Pop+Replace native artifact: no application child at build time.
+/// Only checked one-frame Vector plans with all full/short finite histories
+/// matching proof, independent source, byte evaluator and decoded image are
+/// published. Legacy one-kind native admission remains unchanged.
+pub fn build_mixed_mutation_elf(
+    verified: &VerifiedSequenceModule,
+    output: &Path,
+) -> R<MixedMutationArtifactReport> {
+    let output = destination(output)?;
+    let parent = output
+        .parent()
+        .ok_or("mixed mutation output requires parent")?;
+    if typed_mutation_profile(verified)? != Some(Profile::Mixed) {
+        return Err("mixed mutation build requires both stored operations".into());
+    }
+    let graph =
+        prepare_byte_mixed_graph(verified).map_err(|e| format!("typed Mixed byte graph: {e:?}"))?;
+    let plan = prepare_typed_mixed_machine_layout(&graph)
+        .map_err(|e| format!("typed Mixed machine preparation: {e:?}"))?;
+    let candidate = Candidate::new(&plan, parent)?;
+    let matched = ModelMatched::check(&candidate)?;
+    matched.publish_mixed(&output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::cases::{POP, REPLACE, proof};
     use super::*;
+
+    #[test]
+    fn public_mixed_mutation_has_model_only_authority_and_no_clobber() {
+        let checked = proof(super::super::cases::MIXED);
+        let dir = tempfile::tempdir().unwrap();
+        let graph = prepare_byte_mixed_graph(&checked).unwrap();
+        let plan = prepare_typed_mixed_machine_layout(&graph).unwrap();
+        let candidate = Candidate::new(&plan, dir.path()).unwrap();
+        let matched = ModelMatched::check(&candidate).unwrap();
+        assert_eq!(candidate.mode, 0o400);
+        assert!(matched.controlled().is_err());
+        let target = dir.path().join("published");
+        let report = build_mixed_mutation_elf(&checked, &target).unwrap();
+        assert_eq!(
+            report,
+            MixedMutationArtifactReport {
+                modeled_full_histories: 2,
+                modeled_short_complete: 0,
+                modeled_short_incomplete: 1,
+                max_growth_responses: 1,
+                modeled_normal_status: 41,
+            }
+        );
+        let bytes = read_image(&target).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(
+            build_mixed_mutation_elf(&checked, &target)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert_eq!(read_image(&target).unwrap(), bytes);
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink("missing", &dangling).unwrap();
+        assert!(
+            build_mixed_mutation_elf(&checked, &dangling)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert!(fs::symlink_metadata(&dangling).unwrap().is_symlink());
+        assert!(!dir.path().join("missing").exists());
+        // A collision created after the model match is still preserved.
+        let candidate = Candidate::new(&plan, dir.path()).unwrap();
+        let checked = ModelMatched::check(&candidate).unwrap();
+        let late = dir.path().join("late-output");
+        fs::write(&late, b"sentinel late collision").unwrap();
+        assert!(checked.publish_mixed(&late).is_err());
+        assert_eq!(fs::read(&late).unwrap(), b"sentinel late collision");
+
+        // A different inode with byte-identical contents cannot reuse
+        // earlier authorization of the held original.
+        let candidate = Candidate::new(&plan, dir.path()).unwrap();
+        let checked = ModelMatched::check(&candidate).unwrap();
+        let substitute = candidate.directory.path().join("substitute");
+        fs::write(&substitute, &candidate.bytes).unwrap();
+        fs::set_permissions(&substitute, fs::Permissions::from_mode(0o400)).unwrap();
+        fs::rename(&substitute, &candidate.path).unwrap();
+        let output = dir.path().join("must-not-exist");
+        assert!(checked.publish_mixed(&output).is_err());
+        assert!(!output.exists());
+    }
 
     #[test]
     fn public_example_model_preflight_checks_full_and_short_schedules_without_launch() {
@@ -528,7 +671,7 @@ mod tests {
         );
         assert_eq!(
             build_typed_mutation_elf(&mixed, &output).unwrap_err(),
-            "typed mutation graph mixes Pop and Replace"
+            "mixed typed mutation requires model-only build admission"
         );
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
         let checked = proof(POP);

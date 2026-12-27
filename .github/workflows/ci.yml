@@ -128,9 +128,12 @@ jobs:
           set -euo pipefail
           negative='typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract'
           native='typed_profile_builds_one_frame_pop_and_replace_from_source_files'
+          mixed='typed_profile_builds_mixed_without_running_generated_elf'
           listed=$(cargo +1.100.1 test --locked -p rable-cli --test typed_sequence_build_profile -- --list)
           grep -Fx "$negative: test" <<< "$listed"
           grep -Fx "$native: test" <<< "$listed"
+          grep -Fx "$mixed: test" <<< "$listed"
+          cargo +1.100.1 test --locked -p rable-cli --test typed_sequence_build_profile -- "$mixed" --exact
           cargo +1.100.1 test --locked -p rable-cli --test typed_sequence_build_profile -- "$negative" --exact
           # Only fixed pop-status.rb and replace-sample.rb; the builder
           # validates each retained ELF before its one controlled process.
@@ -140,6 +143,7 @@ jobs:
           cargo +1.100.1 test --locked -p rable-cli --
           --skip typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract
           --skip typed_profile_builds_one_frame_pop_and_replace_from_source_files
+          --skip typed_profile_builds_mixed_without_running_generated_elf
 
   compiler_codegen_tests:
     runs-on: ubuntu-24.04
@@ -163,6 +167,9 @@ jobs:
             typed_mutation_fixture::gate::tests::production_mutation_model_gate_matches_both_profiles_without_launch
             typed_mutation_fixture::gate::tests::production_mutation_rejects_nonmutation_mixed_and_existing_destination
             typed_mutation_fixture::gate::tests::public_example_model_preflight_checks_full_and_short_schedules_without_launch
+            typed_mutation_fixture::cases::private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch
+            typed_mutation_fixture::cases::native::private_mixed_physical_gate_matches_exact_original_without_launch
+            typed_mutation_fixture::gate::tests::public_mixed_mutation_has_model_only_authority_and_no_clobber
           )
           native_tests=(
             typed_mutation_fixture::cases::native::private_signed_scalar_pop_normal_after_exact_model_gate
@@ -236,8 +243,6 @@ jobs:
           model_tests=(
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
-            typed_mutation_fixture::cases::private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch
-            typed_mutation_fixture::cases::native::private_mixed_physical_gate_matches_exact_original_without_launch
           )
           native_tests=(
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
@@ -267,6 +272,9 @@ jobs:
           --skip typed_mutation_fixture::gate::tests::production_mutation_model_gate_matches_both_profiles_without_launch
           --skip typed_mutation_fixture::gate::tests::production_mutation_rejects_nonmutation_mixed_and_existing_destination
           --skip typed_mutation_fixture::gate::tests::public_example_model_preflight_checks_full_and_short_schedules_without_launch
+          --skip typed_mutation_fixture::cases::private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch
+          --skip typed_mutation_fixture::cases::native::private_mixed_physical_gate_matches_exact_original_without_launch
+          --skip typed_mutation_fixture::gate::tests::public_mixed_mutation_has_model_only_authority_and_no_clobber
           --skip typed_mutation_fixture::cases::native::private_signed_scalar_pop_normal_after_exact_model_gate
           --skip typed_mutation_fixture::cases::native::private_nominal_replace_normal_after_exact_model_gate
           --skip typed_mutation_fixture::gate::tests::production_mutation_publishes_both_fixed_profiles_after_same_image_gate
@@ -287,8 +295,6 @@ jobs:
           --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
-          --skip typed_mutation_fixture::cases::private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch
-          --skip typed_mutation_fixture::cases::native::private_mixed_physical_gate_matches_exact_original_without_launch
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
           --skip typed_mutation_fixture::cases::native::private_mixed_mutation_normal_after_exact_model_gate
 

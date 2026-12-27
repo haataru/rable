@@ -516,15 +516,51 @@ fn typed_profile_builds_one_frame_pop_and_replace_from_source_files() {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const MIXED_STATUS: &str = include_str!("../../../examples/closed-typed-sequence/mixed-status.rb");
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_profile_builds_mixed_without_running_generated_elf() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("mixed.rb");
+    let output = dir.path().join("mixed");
+    fs::write(&source, MIXED_STATUS).unwrap();
+    assert_proof_only(&source);
+    let built = build(&source, &output);
+    assert_eq!(built.status.code(), Some(0), "{}", text(&built));
+    assert!(built.stderr.is_empty(), "{}", text(&built));
+    let report = String::from_utf8(built.stdout).unwrap();
+    let summary = format!(
+        "built {}: typed-sequence profile, mixed; 2 full modeled allocation histories (maximum 1 positive growth responses), 0 shorter complete and 1 shorter incomplete histories; modeled normal exit 41",
+        output.display()
+    );
+    assert_eq!(report.lines().next(), Some(summary.as_str()), "{report}");
+    assert!(report.contains("No generated process was executed during compilation."));
+    assert!(!report.contains("controlled ordinary native exit"));
+    let bytes = fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"\x7fELF\x02\x01"));
+    assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+    assert_eq!(
+        fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+        0o500
+    );
+    rejected(build(&source, &output));
+    assert_eq!(fs::read(&output).unwrap(), bytes);
+    assert_eq!(fs::read_to_string(source).unwrap(), MIXED_STATUS);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("input.rb");
     let output = dir.path().join("program");
-    let mixed = POP_STATUS.replace("match vec_try_pop", "let dormant:bool=false; if dormant { match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(prior)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
+    let mixed = POP_STATUS.replace("match vec_try_pop", "let dormant:bool=false; if dormant { let oversized:bool=vec_try_reserve(&mut codes,65); match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(prior)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
     assert_ne!(mixed, POP_STATUS);
     for (src, diagnostic) in [
-        (mixed, "mixes Pop and Replace"),
+        (mixed, "typed Mixed byte graph"),
         (
             REPLACE_SAMPLE.replace("reserve(&mut rows,1)", "reserve(&mut rows,17)"),
             "typed Replace byte graph",
@@ -543,7 +579,7 @@ fn typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract
     }
     fs::write(
         &source,
-        POP_STATUS.replace("result==17 || result==93", "result==99"),
+        MIXED_STATUS.replace("result==17 || result==41", "result==99"),
     )
     .unwrap();
     let verify = run("verify-sequence-module", &source, &["--json"]);

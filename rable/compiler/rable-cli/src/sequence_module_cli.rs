@@ -810,6 +810,25 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     // For exactly one frame classify every stored exit, not the reached path.
     // A selected graph rejection is final; never retry the ordinary profile.
     if proof.module().functions.len() == 1
+        && rable_codegen::typed_mutation_profile(&proof)?
+            == Some(rable_logic::TypedMutationProfile::Mixed)
+    {
+        let report = rable_codegen::build_mixed_mutation_elf(&proof, output)?;
+        println!(
+            "built {}: typed-sequence profile, mixed; {} full modeled allocation histories (maximum {} positive growth responses), {} shorter complete and {} shorter incomplete histories; modeled normal exit {}",
+            output.display(),
+            report.modeled_full_histories,
+            report.max_growth_responses,
+            report.modeled_short_complete,
+            report.modeled_short_incomplete,
+            report.modeled_normal_status,
+        );
+        println!(
+            "No generated process was executed during compilation. Bounded one-frame Vector mutation model validation, not a physical heap trace."
+        );
+        return Ok(0);
+    }
+    if proof.module().functions.len() == 1
         && rable_codegen::typed_mutation_profile(&proof)?.is_some()
     {
         let report = rable_codegen::build_typed_mutation_elf(&proof, output)?;
@@ -817,7 +836,7 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
             rable_logic::TypedMutationProfile::Pop => "pop-only",
             rable_logic::TypedMutationProfile::Replace => "replace-only",
             rable_logic::TypedMutationProfile::Mixed => {
-                return Err("mixed typed mutation is not publicly admitted".into());
+                return Err("mixed mutation unexpectedly reached the legacy native build".into());
             }
         };
         println!(
