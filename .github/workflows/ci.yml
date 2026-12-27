@@ -102,17 +102,60 @@ jobs:
         run: cargo +1.100.1 fmt --all -- --check
       - name: Lint
         run: cargo +1.100.1 clippy --locked --workspace --all-targets -- -D warnings
-      # The CLI and codegen packages run their full default Cargo test
-      # targets in the two independent jobs below; together the three jobs
-      # cover all workspace members without skipping the long native corpus.
+      # CLI/codegen run in their independent jobs. The four exact associative
+      # source tests run in compiler_associative_models; all other workspace
+      # coverage and the native correspondence steps below remain required.
       - name: Test remaining compiler workspace and models
-        run: cargo +1.100.1 test --locked --workspace --exclude rable-cli --exclude rable-codegen
+        run: >-
+          cargo +1.100.1 test --locked --workspace --exclude rable-cli --exclude rable-codegen --
+          --skip finite_hash_map_exact_source_contracts_and_associative_oracle
+          --skip allocation_denial_cannot_be_proved_as_successful_rehash
+          --skip hash_set_facade_exact_contracts_and_set_oracle
+          --skip duplicate_set_insertion_cannot_be_proved_new
       - name: Compare native buffer runtime and reference model
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_buffer_correspondence -- --ignored --nocapture
       - name: Compare native and decoded owner append prefix observations
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_owner_append_reference -- --ignored --nocapture
       - name: Compare native UTF-8 and reference prefix
         run: RUSTUP_TOOLCHAIN=1.100.1 cargo +1.100.1 test --locked -p rable-semantics --test native_utf8_reference -- --ignored --nocapture
+
+  compiler_associative_models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults: *rable_defaults
+    env: *rable_env
+    steps:
+      - uses: actions/checkout@v4
+      - *install_host
+      - *install_z3
+      - name: Verify associative source contracts and independent map/set oracles
+        run: |
+          set -euo pipefail
+          map_tests=(
+            finite_hash_map_exact_source_contracts_and_associative_oracle
+            allocation_denial_cannot_be_proved_as_successful_rehash
+          )
+          set_tests=(
+            hash_set_facade_exact_contracts_and_set_oracle
+            duplicate_set_insertion_cannot_be_proved_new
+          )
+          listed=$(cargo +1.100.1 test --locked -p rable-logic --test hash_map_model -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-logic --test hash_map_model -- --ignored --list)
+          [[ $(grep -c ': test$' <<< "$ignored" || true) == 0 ]]
+          [[ $(grep -c ': test$' <<< "$listed") == ${#map_tests[@]} ]]
+          for test in "${map_tests[@]}"; do
+            [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
+          done
+          listed=$(cargo +1.100.1 test --locked -p rable-logic --test hash_set_model -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-logic --test hash_set_model -- --ignored --list)
+          [[ $(grep -c ': test$' <<< "$ignored" || true) == 0 ]]
+          [[ $(grep -c ': test$' <<< "$listed") == ${#set_tests[@]} ]]
+          for test in "${set_tests[@]}"; do
+            [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
+          done
+          # Preserve each test binary's original default parallelism and
+          # proof budgets; no ignored tests or changed solver settings.
+          cargo +1.100.1 test --locked -p rable-logic --test hash_map_model --test hash_set_model
 
   compiler_cli_tests:
     runs-on: ubuntu-24.04
@@ -942,6 +985,7 @@ jobs:
       - standalone
       - compiler
       - compiler_tests
+      - compiler_associative_models
       - compiler_cli_tests
       - compiler_codegen_tests
       - compiler_codegen_proof_corpus
@@ -964,6 +1008,7 @@ jobs:
           STANDALONE: ${{ needs.standalone.result }}
           COMPILER: ${{ needs.compiler.result }}
           COMPILER_TESTS: ${{ needs.compiler_tests.result }}
+          COMPILER_ASSOCIATIVE_MODELS: ${{ needs.compiler_associative_models.result }}
           CLI_TESTS: ${{ needs.compiler_cli_tests.result }}
           CODEGEN_TESTS: ${{ needs.compiler_codegen_tests.result }}
           CODEGEN_PROOF_CORPUS: ${{ needs.compiler_codegen_proof_corpus.result }}
@@ -981,7 +1026,7 @@ jobs:
           LEAN: ${{ needs.lean.result }}
         run: |
           failed=0
-          for job in STANDALONE COMPILER COMPILER_TESTS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
+          for job in STANDALONE COMPILER COMPILER_TESTS COMPILER_ASSOCIATIVE_MODELS CLI_TESTS CODEGEN_TESTS CODEGEN_PROOF_CORPUS CODEGEN_STREAM_CORPUS MEMORY COLLECTIONS TEXT APPLICATION LINE_STDIO LINE_OUTPUT_FIELDS LINE_REPORT TEMPERATURE_STREAM_STEP STREAM_REFERENCE STREAM_REPORT LEAN; do
             result="${!job}"
             printf '%s: %s\n' "$job" "$result"
             if [[ "$result" != success ]]; then
