@@ -56,7 +56,7 @@ pub enum TypedMutationPrimitive {
     TruncateTail,
 }
 impl TypedMutationPrimitive {
-    fn original(self) -> Option<ResourceFixturePrimitive> {
+    pub(super) fn original(self) -> Option<ResourceFixturePrimitive> {
         use ResourceFixturePrimitive as P;
         Some(match self {
             Self::New => P::New,
@@ -69,7 +69,7 @@ impl TypedMutationPrimitive {
             Self::Write | Self::TruncateTail => return None,
         })
     }
-    fn name(self) -> &'static [u8] {
+    pub(super) fn name(self) -> &'static [u8] {
         match self {
             Self::New => b"rable_buffer_new\0",
             Self::Cap => b"rable_buffer_cap\0",
@@ -115,10 +115,10 @@ impl TypedMutationExitOperation {
             Self::Replace { .. } => TypedMutationExitKind::Replace,
         }
     }
-    fn some_possible(self) -> bool {
+    pub(super) fn some_possible(self) -> bool {
         !matches!(self, Self::Replace { range: None, .. })
     }
-    fn range(self, len: u64, stride: u64) -> Result<Option<(u64, u64)>, String> {
+    pub(super) fn range(self, len: u64, stride: u64) -> Result<Option<(u64, u64)>, String> {
         if stride == 0 || stride > 64 || len > 64 || !len.is_multiple_of(stride) {
             return err("mutation extent differs from whole elements");
         }
@@ -140,7 +140,7 @@ pub struct TypedMutationExitSite {
     pub operation: TypedMutationExitOperation,
 }
 impl TypedMutationExitSite {
-    fn site(self) -> TypedMutationSite {
+    pub(super) fn site(self) -> TypedMutationSite {
         TypedMutationSite::Exit {
             block: self.block,
             kind: self.operation.kind(),
@@ -693,69 +693,7 @@ impl Trace {
         let e = exit(&self.desc, site.site)?;
         // Independent extent from the first two actual completed queries,
         // before any mutation. The exact old element has already been read.
-        let group = self.group();
-        let first = group.first().ok_or("mutation missing initial cap query")?;
-        let len = group.get(1).ok_or("mutation missing initial len query")?;
-        if first.site.primitive != TypedMutationPrimitive::Cap
-            || len.site.primitive != TypedMutationPrimitive::Len
-            || first.owner_id != handle.id
-            || len.owner_id != handle.id
-            || first.result < 0
-            || len.result < 0
-        {
-            return err("mutation initial query identity differs");
-        }
-        let cap = first.result as u64;
-        let old_len = len.result as u64;
-        let stride = u64::from(e.stride);
-        if cap != handle.cap
-            || old_len != handle.bytes.len() as u64
-            || !cap.is_multiple_of(stride)
-            || old_len > cap
-        {
-            return err("mutation actual preflight extent differs");
-        }
-        let (start, end) = e
-            .operation
-            .range(old_len, stride)?
-            .ok_or("mutation Some operation outside initialized extent")?;
-        let prior = first
-            .before
-            .iter()
-            .find(|h| h.id == handle.id)
-            .ok_or("mutation old owner snapshot absent")?;
-        let old_value = prior
-            .bytes
-            .get(start as usize..end as usize)
-            .ok_or("mutation old element outside source prefix")?;
-        if group.len() < 2 + usize::from(e.stride)
-            || group[2..2 + usize::from(e.stride)]
-                .iter()
-                .enumerate()
-                .any(|(i, r)| {
-                    r.site.primitive != TypedMutationPrimitive::Read
-                        || r.owner_id != handle.id
-                        || r.site.lane != Some(i as u16)
-                        || r.argument != Some(start + i as u64)
-                        || r.result != i64::from(old_value[i])
-                })
-        {
-            return err("mutation complete old element reads absent");
-        }
-        match (p, e.operation) {
-            (TypedMutationPrimitive::TruncateTail, TypedMutationExitOperation::Pop)
-                if argument == old_len
-                    && second == stride
-                    && end == old_len
-                    && group.len() == 2 + usize::from(e.stride) => {}
-            (TypedMutationPrimitive::Write, TypedMutationExitOperation::Replace { .. })
-                if site.lane.is_some_and(|lane| {
-                    argument == start + u64::from(lane)
-                        && argument < end
-                        && group.len() == 2 + usize::from(e.stride) + usize::from(lane)
-                }) && second <= 255 => {}
-            _ => return err("mutation extra ABI index/byte/extent differs"),
-        }
+        validate_extra_preflight(e, p, site, argument, second, handle, self.group())?;
         watch.verify_maps(cpu, None)?;
         let recent = Self::recent(cpu)?.to_vec();
         cpu.memory
@@ -826,58 +764,17 @@ impl Trace {
         {
             return err("mutation actual extra result/frame differs");
         }
-        let h = watch.handle(p.token)?.clone();
-        let old_len = h.bytes.len();
-        let mut expected = h.bytes.clone();
-        let touched = match p.common.site.primitive {
-            TypedMutationPrimitive::Write => {
-                let offset = usize::try_from(p.argument).map_err(|_| "mutation write offset")?;
-                let b = u8::try_from(p.second).map_err(|_| "mutation write byte")?;
-                *expected
-                    .get_mut(offset)
-                    .ok_or("mutation write outside prior initialized prefix")? = b;
-                1u128 << offset
-            }
-            TypedMutationPrimitive::TruncateTail => {
-                if p.argument != old_len as u64 {
-                    return err("mutation stale actual tail length");
-                }
-                let count = usize::try_from(p.second).map_err(|_| "mutation tail count")?;
-                let start = old_len
-                    .checked_sub(count)
-                    .ok_or("mutation tail outside initialized prefix")?;
-                if count == 0 {
-                    return err("zero mutation tail");
-                }
-                expected[start..].fill(0);
-                mask(old_len) ^ mask(start)
-            }
-            _ => return err("non-extra mutation result"),
-        };
-        let map = h.map.ok_or("mutation extra owner has no observed map")?;
-        // The entire former initialized extent is still mapped. Verify
-        // actual removed bytes all zero, exact fresh writes (even zero),
-        // no access to inactive storage or arbitrary address API.
-        let (actual, writes) = mem(cpu)?.resource_snapshot(map, h.cap, old_len)?;
-        if actual != expected || writes != touched {
-            return err("mutation actual bytes or exact fresh write mask differs");
-        }
-        if p.common.site.primitive == TypedMutationPrimitive::TruncateTail {
-            expected.truncate(old_len - p.second as usize);
-        }
-        watch
-            .handles
-            .get_mut(&p.token)
-            .ok_or("mutation extra owner disappeared")?
-            .bytes = expected;
-        watch.verify_maps(cpu, Some((p.token, touched)))?;
-        cpu.memory
-            .as_mut()
-            .ok_or("mutation memory absent")?
-            .reset_resource_writes()?;
+        let id = finish_storage_mutation(
+            watch,
+            cpu,
+            p.common.site.primitive,
+            p.token,
+            p.argument,
+            p.second,
+        )?;
         self.events.push(TypedMutationPrimitiveObservation {
             site: p.common.site,
-            owner_id: h.id,
+            owner_id: id,
             argument: Some(p.argument),
             second_argument: Some(p.second),
             result: 0,
@@ -887,6 +784,144 @@ impl Trace {
         });
         Ok(())
     }
+}
+
+/// Validate exact actual initial queries, old element reads and ABI words
+/// before permitting a storage-only call. No mutation occurs here.
+pub(super) fn validate_extra_preflight(
+    e: TypedMutationExitSite,
+    p: TypedMutationPrimitive,
+    site: TypedMutationCallSite,
+    argument: u64,
+    second: u64,
+    handle: &Handle,
+    group: &[TypedMutationPrimitiveObservation],
+) -> Result<(), String> {
+    let first = group.first().ok_or("mutation missing initial cap query")?;
+    let len = group.get(1).ok_or("mutation missing initial len query")?;
+    if first.site.primitive != TypedMutationPrimitive::Cap
+        || len.site.primitive != TypedMutationPrimitive::Len
+        || first.owner_id != handle.id
+        || len.owner_id != handle.id
+        || first.result < 0
+        || len.result < 0
+    {
+        return err("mutation initial query identity differs");
+    }
+    let cap = first.result as u64;
+    let old_len = len.result as u64;
+    let stride = u64::from(e.stride);
+    if cap != handle.cap
+        || old_len != handle.bytes.len() as u64
+        || !cap.is_multiple_of(stride)
+        || old_len > cap
+    {
+        return err("mutation actual preflight extent differs");
+    }
+    let (start, end) = e
+        .operation
+        .range(old_len, stride)?
+        .ok_or("mutation Some operation outside initialized extent")?;
+    let prior = first
+        .before
+        .iter()
+        .find(|h| h.id == handle.id)
+        .ok_or("mutation old owner snapshot absent")?;
+    let old_value = prior
+        .bytes
+        .get(start as usize..end as usize)
+        .ok_or("mutation old element outside source prefix")?;
+    if group.len() < 2 + usize::from(e.stride)
+        || group[2..2 + usize::from(e.stride)]
+            .iter()
+            .enumerate()
+            .any(|(i, r)| {
+                r.site.primitive != TypedMutationPrimitive::Read
+                    || r.owner_id != handle.id
+                    || r.site.lane != Some(i as u16)
+                    || r.argument != Some(start + i as u64)
+                    || r.result != i64::from(old_value[i])
+            })
+    {
+        return err("mutation complete old element reads absent");
+    }
+    match (p, e.operation) {
+        (TypedMutationPrimitive::TruncateTail, TypedMutationExitOperation::Pop)
+            if argument == old_len
+                && second == stride
+                && end == old_len
+                && group.len() == 2 + usize::from(e.stride) => {}
+        (TypedMutationPrimitive::Write, TypedMutationExitOperation::Replace { .. })
+            if site.lane.is_some_and(|lane| {
+                argument == start + u64::from(lane)
+                    && argument < end
+                    && group.len() == 2 + usize::from(e.stride) + usize::from(lane)
+            }) && second <= 255 => {}
+        _ => return err("mutation extra ABI index/byte/extent differs"),
+    }
+    Ok(())
+}
+
+/// Verify actual initialized bytes and exact write mask of a fixed
+/// storage-only mutation call, then update the same normalized handle.
+pub(super) fn finish_storage_mutation(
+    watch: &mut Watch,
+    cpu: &mut Cpu<'_>,
+    primitive: TypedMutationPrimitive,
+    token: u64,
+    argument: u64,
+    second: u64,
+) -> Result<u64, String> {
+    let h = watch.handle(token)?.clone();
+    let old_len = h.bytes.len();
+    let mut expected = h.bytes.clone();
+    let touched = match primitive {
+        TypedMutationPrimitive::Write => {
+            let offset = usize::try_from(argument).map_err(|_| "mutation write offset")?;
+            let b = u8::try_from(second).map_err(|_| "mutation write byte")?;
+            *expected
+                .get_mut(offset)
+                .ok_or("mutation write outside prior initialized prefix")? = b;
+            1u128 << offset
+        }
+        TypedMutationPrimitive::TruncateTail => {
+            if argument != old_len as u64 {
+                return err("mutation stale actual tail length");
+            }
+            let count = usize::try_from(second).map_err(|_| "mutation tail count")?;
+            let start = old_len
+                .checked_sub(count)
+                .ok_or("mutation tail outside initialized prefix")?;
+            if count == 0 {
+                return err("zero mutation tail");
+            }
+            expected[start..].fill(0);
+            mask(old_len) ^ mask(start)
+        }
+        _ => return err("non-extra mutation result"),
+    };
+    let map = h.map.ok_or("mutation extra owner has no observed map")?;
+    // The entire former initialized extent is still mapped. Verify
+    // actual removed bytes all zero, exact fresh writes (even zero),
+    // no access to inactive storage or arbitrary address API.
+    let (actual, writes) = mem(cpu)?.resource_snapshot(map, h.cap, old_len)?;
+    if actual != expected || writes != touched {
+        return err("mutation actual bytes or exact fresh write mask differs");
+    }
+    if primitive == TypedMutationPrimitive::TruncateTail {
+        expected.truncate(old_len - second as usize);
+    }
+    watch
+        .handles
+        .get_mut(&token)
+        .ok_or("mutation extra owner disappeared")?
+        .bytes = expected;
+    watch.verify_maps(cpu, Some((token, touched)))?;
+    cpu.memory
+        .as_mut()
+        .ok_or("mutation memory absent")?
+        .reset_resource_writes()?;
+    Ok(h.id)
 }
 
 impl Trace {
@@ -1095,155 +1130,17 @@ impl Trace {
         copies: &[TypedSampleCopyObservation],
         recent: &[u8],
     ) -> Result<(), String> {
-        use TypedMutationMarkerOutcome as O;
-        use TypedMutationPrimitive as P;
-        let e = exit(&self.desc, site.site)?;
-        let group = self.group();
-        let first = group.first().ok_or("mutation first query absent")?;
-        let len = group.get(1).ok_or("mutation second query absent")?;
-        let id = first.owner_id;
-        if first.site.primitive != P::Cap
-            || len.site.primitive != P::Len
-            || first.owner_id != len.owner_id
-            || group
-                .iter()
-                .any(|x| x.site.owner != e.owner || x.owner_id != id)
-            || !owners
-                .iter()
-                .any(|o| o.local == e.owner && o.id == id && o.shape == e.shape)
-            || owners != first.owners_before.as_slice()
-            || self
-                .desc
-                .owners
-                .iter()
-                .any(|o| recent[usize::from(o.slot)] != 0)
-        {
-            return err("mutation actual owner roles changed across conditional operation");
-        }
-        let mut expected = first.before.clone();
-        let buffer = expected
-            .iter_mut()
-            .find(|h| h.id == id)
-            .ok_or("mutation old normalized handle absent")?;
-        let old = buffer.bytes.clone();
-        let cap = buffer.capacity;
-        let stride = usize::from(e.stride);
-        if first.result != cap as i64
-            || len.result != old.len() as i64
-            || !old.len().is_multiple_of(stride)
-            || !cap.is_multiple_of(stride as u64)
-        {
-            return err("mutation old exact cap/len differs");
-        }
-        let range = e.operation.range(old.len() as u64, stride as u64)?;
-        let payload = copies.iter().find(|c| c.local == e.dest);
-        if range.is_none() {
-            if site.outcome != O::None
-                || group.len() != 2
-                || payload.is_some()
-                || copies.iter().any(|c| c.freshly_written.iter().any(|&b| b))
-                || live != expected
-            {
-                return err("mutation None initialized a payload or altered bytes");
-            }
-            return Ok(());
-        }
-        let (start, end) = range.ok_or("mutation Some range absent")?;
-        let start = start as usize;
-        let end = end as usize;
-        if site.outcome != O::Some {
-            return err("mutation wrong actual branch marker");
-        }
-        let read = group
-            .get(2..2 + stride)
-            .ok_or("mutation complete old read missing")?;
-        let old_value = read
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                if r.site.primitive != P::Read
-                    || r.argument != Some((start + i) as u64)
-                    || r.site.lane != Some(i as u16)
-                    || r.second_argument.is_some()
-                {
-                    return Err("mutation old read lane differs");
-                }
-                u8::try_from(r.result).map_err(|_| "mutation old read byte")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if old.get(start..end) != Some(old_value.as_slice()) {
-            return err("mutation old value differs from observed initialized bytes");
-        }
-        self.state.canonical(e.shape, &old_value)?;
-        let payload = payload.ok_or("mutation Some payload missing")?;
-        if payload.shape != e.shape
-            || payload.bytes != old_value
-            || !payload.freshly_written.iter().all(|&b| b)
-            || copies
-                .iter()
-                .any(|c| c.local != e.dest && c.freshly_written.iter().any(|&b| b))
-        {
-            return err("mutation Some result not actual fresh exact old Copy");
-        }
-        let tail = group
-            .get(2 + stride..)
-            .ok_or("mutation tail operations missing")?;
-        match e.operation {
-            TypedMutationExitOperation::Pop => {
-                let t = tail.first().ok_or("mutation actual truncate absent")?;
-                if t.site.primitive != P::TruncateTail
-                    || t.argument != Some(old.len() as u64)
-                    || t.second_argument != Some(stride as u64)
-                    || t.result != 0
-                    || tail.len() != 3
-                    || end != old.len()
-                {
-                    return err("mutation actual truncate extent differs");
-                }
-                buffer.bytes.truncate(start);
-            }
-            TypedMutationExitOperation::Replace { .. } => {
-                if tail.len() != stride + 2 {
-                    return err("mutation actual replacement extent differs");
-                }
-                let bytes = tail[..stride]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| {
-                        if w.site.primitive != P::Write
-                            || w.argument != Some((start + i) as u64)
-                            || w.site.lane != Some(i as u16)
-                            || w.result != 0
-                        {
-                            return Err("mutation replacement actual lane differs");
-                        }
-                        w.second_argument
-                            .and_then(|b| u8::try_from(b).ok())
-                            .ok_or("mutation replacement actual byte")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.state.canonical(e.shape, &bytes)?;
-                buffer.bytes[start..end].copy_from_slice(&bytes);
-            }
-        }
-        let new_len = buffer.bytes.len() as i64;
-        let last = tail.last().ok_or("mutation post-cap query absent")?;
-        let before_last = tail
-            .get(
-                tail.len()
-                    .checked_sub(2)
-                    .ok_or("mutation post-len absent")?,
-            )
-            .ok_or("mutation post-len query absent")?;
-        if last.site.primitive != P::Cap
-            || last.result != cap as i64
-            || before_last.site.primitive != P::Len
-            || before_last.result != new_len
-            || live != expected
-        {
-            return err("mutation post extent, prefix or peer differs");
-        }
-        Ok(())
+        validate_exit_group(
+            &self.state,
+            &self.desc.owners,
+            exit(&self.desc, site.site)?,
+            site,
+            self.group(),
+            live,
+            owners,
+            copies,
+            recent,
+        )
     }
     pub(super) fn observe_marker(
         &mut self,
@@ -1348,6 +1245,163 @@ impl Trace {
 /// compare the exact descriptor, operation/source identities and finite
 /// histories against the same immutable proved graph and linked bytes.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)] // explicit independent model inputs
+pub(super) fn validate_exit_group(
+    state: &GenericTypedState,
+    roles: &[TypedSampleOwner],
+    e: TypedMutationExitSite,
+    site: TypedMutationMarkerSite,
+    group: &[TypedMutationPrimitiveObservation],
+    live: &[ResourceFixtureSnapshot],
+    owners: &[TypedSampleOwnerBinding],
+    copies: &[TypedSampleCopyObservation],
+    recent: &[u8],
+) -> Result<(), String> {
+    use TypedMutationMarkerOutcome as O;
+    use TypedMutationPrimitive as P;
+    let first = group.first().ok_or("mutation first query absent")?;
+    let len = group.get(1).ok_or("mutation second query absent")?;
+    let id = first.owner_id;
+    if first.site.primitive != P::Cap
+        || len.site.primitive != P::Len
+        || first.owner_id != len.owner_id
+        || group
+            .iter()
+            .any(|x| x.site.owner != e.owner || x.owner_id != id)
+        || !owners
+            .iter()
+            .any(|o| o.local == e.owner && o.id == id && o.shape == e.shape)
+        || owners != first.owners_before.as_slice()
+        || roles.iter().any(|o| recent[usize::from(o.slot)] != 0)
+    {
+        return err("mutation actual owner roles changed across conditional operation");
+    }
+    let mut expected = first.before.clone();
+    let buffer = expected
+        .iter_mut()
+        .find(|h| h.id == id)
+        .ok_or("mutation old normalized handle absent")?;
+    let old = buffer.bytes.clone();
+    let cap = buffer.capacity;
+    let stride = usize::from(e.stride);
+    if first.result != cap as i64
+        || len.result != old.len() as i64
+        || !old.len().is_multiple_of(stride)
+        || !cap.is_multiple_of(stride as u64)
+    {
+        return err("mutation old exact cap/len differs");
+    }
+    let range = e.operation.range(old.len() as u64, stride as u64)?;
+    let payload = copies.iter().find(|c| c.local == e.dest);
+    if range.is_none() {
+        if site.outcome != O::None
+            || group.len() != 2
+            || payload.is_some()
+            || copies.iter().any(|c| c.freshly_written.iter().any(|&b| b))
+            || live != expected
+        {
+            return err("mutation None initialized a payload or altered bytes");
+        }
+        return Ok(());
+    }
+    let (start, end) = range.ok_or("mutation Some range absent")?;
+    let start = start as usize;
+    let end = end as usize;
+    if site.outcome != O::Some {
+        return err("mutation wrong actual branch marker");
+    }
+    let read = group
+        .get(2..2 + stride)
+        .ok_or("mutation complete old read missing")?;
+    let old_value = read
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            if r.site.primitive != P::Read
+                || r.argument != Some((start + i) as u64)
+                || r.site.lane != Some(i as u16)
+                || r.second_argument.is_some()
+            {
+                return Err("mutation old read lane differs");
+            }
+            u8::try_from(r.result).map_err(|_| "mutation old read byte")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if old.get(start..end) != Some(old_value.as_slice()) {
+        return err("mutation old value differs from observed initialized bytes");
+    }
+    state.canonical(e.shape, &old_value)?;
+    let payload = payload.ok_or("mutation Some payload missing")?;
+    if payload.shape != e.shape
+        || payload.bytes != old_value
+        || !payload.freshly_written.iter().all(|&b| b)
+        || copies
+            .iter()
+            .any(|c| c.local != e.dest && c.freshly_written.iter().any(|&b| b))
+    {
+        return err("mutation Some result not actual fresh exact old Copy");
+    }
+    let tail = group
+        .get(2 + stride..)
+        .ok_or("mutation tail operations missing")?;
+    match e.operation {
+        TypedMutationExitOperation::Pop => {
+            let t = tail.first().ok_or("mutation actual truncate absent")?;
+            if t.site.primitive != P::TruncateTail
+                || t.argument != Some(old.len() as u64)
+                || t.second_argument != Some(stride as u64)
+                || t.result != 0
+                || tail.len() != 3
+                || end != old.len()
+            {
+                return err("mutation actual truncate extent differs");
+            }
+            buffer.bytes.truncate(start);
+        }
+        TypedMutationExitOperation::Replace { .. } => {
+            if tail.len() != stride + 2 {
+                return err("mutation actual replacement extent differs");
+            }
+            let bytes = tail[..stride]
+                .iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    if w.site.primitive != P::Write
+                        || w.argument != Some((start + i) as u64)
+                        || w.site.lane != Some(i as u16)
+                        || w.result != 0
+                    {
+                        return Err("mutation replacement actual lane differs");
+                    }
+                    w.second_argument
+                        .and_then(|b| u8::try_from(b).ok())
+                        .ok_or("mutation replacement actual byte")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            state.canonical(e.shape, &bytes)?;
+            buffer.bytes[start..end].copy_from_slice(&bytes);
+        }
+    }
+    let new_len = buffer.bytes.len() as i64;
+    let last = tail.last().ok_or("mutation post-cap query absent")?;
+    let before_last = tail
+        .get(
+            tail.len()
+                .checked_sub(2)
+                .ok_or("mutation post-len absent")?,
+        )
+        .ok_or("mutation post-len query absent")?;
+    if last.site.primitive != P::Cap
+        || last.result != cap as i64
+        || before_last.site.primitive != P::Len
+        || before_last.result != new_len
+        || live != expected
+    {
+        return err("mutation post extent, prefix or peer differs");
+    }
+    Ok(())
+}
+
 pub fn model_closed_typed_mutation_elf(
     bytes: &[u8],
     fuel: u64,

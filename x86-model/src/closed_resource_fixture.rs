@@ -881,6 +881,11 @@ impl Watch {
             {
                 return Ok(());
             }
+            if let Some(trace) = &self.composed
+                && trace.before_mutation_extra_call(self, cpu, i, f)?
+            {
+                return Ok(());
+            }
             let site = self.site(i)?;
             if i.op0_kind() != K::NearBranch64
                 || i.next_ip() != i.ip() + 5
@@ -1453,6 +1458,9 @@ impl Watch {
         }
         if let Some(trace) = &self.composed {
             trace.check_suspended(self, cpu)?;
+            if trace.mutation_extra_pending() {
+                return trace.before_mutation_extra_instruction(self, cpu, i);
+            }
         }
         if i.mnemonic() == M::Syscall {
             return self.syscall_before(cpu);
@@ -1474,6 +1482,21 @@ impl Watch {
             let mut trace = self.mutation.take().ok_or("missing mutation trace")?;
             let result = trace.after_extra_instruction(self, cpu, i);
             self.mutation = Some(trace);
+            result?;
+            self.refresh(cpu)?;
+            return Ok(());
+        }
+        if self
+            .composed
+            .as_ref()
+            .is_some_and(composed::Trace::mutation_extra_pending)
+        {
+            let mut trace = self
+                .composed
+                .take()
+                .ok_or("missing composed mutation trace")?;
+            let result = trace.after_mutation_extra_instruction(self, cpu, i);
+            self.composed = Some(trace);
             result?;
             self.refresh(cpu)?;
             return Ok(());
@@ -1548,6 +1571,10 @@ impl Watch {
         } else if let Some(mut trace) = self.mutation.take() {
             let result = trace.enter_extra_if_target(self, cpu, i);
             self.mutation = Some(trace);
+            result?;
+        } else if let Some(mut trace) = self.composed.take() {
+            let result = trace.enter_mutation_extra_if_target(self, cpu, i);
+            self.composed = Some(trace);
             result?;
         }
         Ok(())

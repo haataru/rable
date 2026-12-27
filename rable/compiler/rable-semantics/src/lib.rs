@@ -29,6 +29,26 @@ pub use rable_x86_model::{
     model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
 };
 pub use rable_x86_model::{
+    ComposedMutationBoundary, ComposedMutationFixtureFrame, ComposedMutationFixturePlan,
+    ComposedMutationObservation, ResourceFixtureAllocation, ResourceFixtureArgument,
+    ResourceFixtureEvent, ResourceFixtureFrame, ResourceFixtureFunction,
+    ResourceFixtureObservation, ResourceFixturePrimitive, ResourceFixtureRole, ResourceFixtureSite,
+    ResourceFixtureSnapshot, ResourceFixtureTarget, ResourceFixtureValue, ResourceGraphEvent,
+    ResourceGraphFrame, ResourceGraphObservation, ResourceGraphResult, ResourceGraphReturnOrigin,
+    ResourceGraphSite, ResourceGraphTarget, ResourceGraphValue, TypedGraphFixtureFrame,
+    TypedGraphFixtureObservation, TypedGraphShape, TypedMutationBoundary, TypedMutationCallGuard,
+    TypedMutationCallSite, TypedMutationExitKind, TypedMutationExitOperation,
+    TypedMutationExitSite, TypedMutationFixtureFrame, TypedMutationMarkerOutcome,
+    TypedMutationMarkerSite, TypedMutationObservation, TypedMutationPrimitive,
+    TypedMutationPrimitiveObservation, TypedMutationProfile, TypedMutationSite,
+    TypedSampleBoundary, TypedSampleCallSite, TypedSampleCopy, TypedSampleCopyObservation,
+    TypedSampleFixtureFrame, TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner,
+    TypedSampleOwnerBinding, TypedSamplePrimitiveObservation, model_closed_composed_mutation_elf,
+    model_closed_resource_fixture_elf, model_closed_resource_graph_elf,
+    model_closed_typed_graph_elf, model_closed_typed_mutation_elf,
+    model_closed_typed_sample_fixture_elf,
+};
+pub use rable_x86_model::{
     ComposedTypedAbi, ComposedTypedBoundary, ComposedTypedCallSite, ComposedTypedCopyBinding,
     ComposedTypedEvent, ComposedTypedFixtureFrame, ComposedTypedFixturePlan,
     ComposedTypedMarkerSite, ComposedTypedObservation, ComposedTypedOwnerBinding,
@@ -56,24 +76,6 @@ pub use rable_x86_model::{
 };
 pub use rable_x86_model::{
     ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
-};
-pub use rable_x86_model::{
-    ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
-    ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
-    ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,
-    ResourceFixtureValue, ResourceGraphEvent, ResourceGraphFrame, ResourceGraphObservation,
-    ResourceGraphResult, ResourceGraphReturnOrigin, ResourceGraphSite, ResourceGraphTarget,
-    ResourceGraphValue, TypedGraphFixtureFrame, TypedGraphFixtureObservation, TypedGraphShape,
-    TypedMutationBoundary, TypedMutationCallGuard, TypedMutationCallSite, TypedMutationExitKind,
-    TypedMutationExitOperation, TypedMutationExitSite, TypedMutationFixtureFrame,
-    TypedMutationMarkerOutcome, TypedMutationMarkerSite, TypedMutationObservation,
-    TypedMutationPrimitive, TypedMutationPrimitiveObservation, TypedMutationProfile,
-    TypedMutationSite, TypedSampleBoundary, TypedSampleCallSite, TypedSampleCopy,
-    TypedSampleCopyObservation, TypedSampleFixtureFrame, TypedSampleFixtureObservation,
-    TypedSampleMarker, TypedSampleOwner, TypedSampleOwnerBinding, TypedSamplePrimitiveObservation,
-    model_closed_resource_fixture_elf, model_closed_resource_graph_elf,
-    model_closed_typed_graph_elf, model_closed_typed_mutation_elf,
-    model_closed_typed_sample_fixture_elf,
 };
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
