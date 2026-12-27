@@ -1,4 +1,4 @@
-//! Controlled normal exits of two exact private mutation regressions.
+//! Controlled normal exits of exact private mutation regressions.
 //! Every proof/reference/byte/decoder observation and the literal expectations
 //! first agree on the separately linked original. No model-image conversion,
 //! arbitrary source/path, public export, or physical allocation-trace claim.
@@ -23,27 +23,41 @@ const FUEL: u64 = 5_000_000;
 enum ExactFixture {
     Pop,
     Replace,
+    Mixed,
 }
 impl ExactFixture {
     fn source(self) -> &'static str {
         match self {
             Self::Pop => POP,
             Self::Replace => REPLACE,
+            Self::Mixed => MIXED,
         }
     }
     fn profile(self) -> rable_logic::TypedMutationProfile {
         match self {
             Self::Pop => rable_logic::TypedMutationProfile::Pop,
             Self::Replace => rable_logic::TypedMutationProfile::Replace,
+            Self::Mixed => rable_logic::TypedMutationProfile::Mixed,
         }
     }
     fn normal(self) -> u8 {
         match self {
             Self::Pop => 73,
             Self::Replace => 42,
+            Self::Mixed => 41,
         }
     }
+    fn growth(self) -> usize {
+        if self == Self::Mixed { 1 } else { 3 }
+    }
     fn facts(self, schedule: &[A]) -> R<(u8, usize)> {
+        if self == Self::Mixed {
+            return match schedule {
+                [A::Available] => Ok((41, 1)),
+                [A::Denied] => Ok((17, 1)),
+                _ => Err("literal combined mutation history incomplete or outside bound".into()),
+            };
+        }
         match schedule {
             [A::Denied, ..] if schedule.len() <= 3 => Ok((17, 1)),
             [A::Available, _, _] => Ok((self.normal(), 3)),
@@ -74,7 +88,7 @@ impl<'p, 'g> Retained<'p, 'g> {
         if plan.verified_module().module() != &source
             || plan.profile() != kind.profile()
             || plan.capacity_limit() != 64
-            || plan.max_growth_responses() != 3
+            || plan.max_growth_responses() != kind.growth()
         {
             return Err("physical mutation gate requires exact verified source and profile".into());
         }
@@ -129,7 +143,7 @@ impl<'p, 'g> Retained<'p, 'g> {
         result
     }
     fn observe(&self, schedule: &[A]) -> R<TypedMutationObservation> {
-        if schedule.len() > 3 {
+        if schedule.len() > self.kind.growth() {
             return Err("physical mutation schedule outside sealed bound".into());
         }
         self.model(&self.frame, schedule)
@@ -139,7 +153,11 @@ impl<'p, 'g> Retained<'p, 'g> {
         // decoder exhaustion to propagate unchanged to compare_all.
         let actual = self.observe(schedule)?;
         let (status, consumed) = self.kind.facts(schedule)?;
-        literal(schedule, &actual, self.kind == ExactFixture::Pop)?;
+        if self.kind == ExactFixture::Mixed {
+            mixed_literal(schedule, &actual)?;
+        } else {
+            literal(schedule, &actual, self.kind == ExactFixture::Pop)?;
+        }
         if actual.elf.exit_arg != u64::from(status)
             || actual.elf.exit != status
             || actual.allocations_consumed != consumed
@@ -149,7 +167,57 @@ impl<'p, 'g> Retained<'p, 'g> {
         }
         Ok(actual)
     }
+    fn mixed_negatives(&self) -> R<()> {
+        let available = [A::Available];
+        for schedule in [&available[..0], &[A::Available; 2][..]] {
+            let mut called = false;
+            if compare_case(self.plan, &self.frame, schedule, |_| {
+                called = true;
+                Err("unexpected mixed incomplete/excess callback".into())
+            })
+            .is_ok()
+                || called
+            {
+                return Err("mixed mutation incomplete/excess callback consulted".into());
+            }
+        }
+        if self.observe(&[A::Available; 2]).err().as_deref()
+            != Some("physical mutation schedule outside sealed bound")
+        {
+            return Err("mixed oversized history did not fail before decoding".into());
+        }
+        // Each added primitive must retain its exact per-site role in the
+        // separately bound descriptor and in the decoded observation.
+        for primitive in [P::Write, P::TruncateTail] {
+            let mut changed = self.frame.clone();
+            let site = changed
+                .calls
+                .iter_mut()
+                .find(|c| c.primitive == primitive)
+                .ok_or("mixed primitive call absent")?;
+            site.ordinal ^= 1;
+            if check_descriptor(self.plan, &changed).is_ok()
+                || self.model(&changed, &available).is_ok()
+            {
+                return Err("mixed mutated call descriptor accepted".into());
+            }
+            let mut forged = self.literal_observe(&available)?;
+            let event = forged
+                .events
+                .iter_mut()
+                .find(|e| e.site.primitive == primitive)
+                .ok_or("mixed decoded primitive absent")?;
+            event.second_argument = Some(999);
+            if compare_case(self.plan, &self.frame, &available, |_| Ok(forged.clone())).is_ok() {
+                return Err("mixed fabricated ABI argument accepted".into());
+            }
+        }
+        self.check()
+    }
     fn negative_observations(&self) -> R<()> {
+        if self.kind == ExactFixture::Mixed {
+            return self.mixed_negatives();
+        }
         let available = [A::Available; 3];
         for schedule in [
             &available[..0],
@@ -237,7 +305,13 @@ impl<'a, 'p, 'g> NativeReady<'a, 'p, 'g> {
         fixture.check()?;
         let histories = compare_all(fixture.plan, &fixture.frame, |s| fixture.literal_observe(s))
             .map_err(|why| why.to_string())?;
-        if (histories.shorter_complete, histories.shorter_incomplete) != (3, 4) {
+        let k = fixture.kind.growth();
+        let short = if fixture.kind == ExactFixture::Mixed {
+            (0, 1)
+        } else {
+            (3, 4)
+        };
+        if (histories.shorter_complete, histories.shorter_incomplete) != short {
             return Err("physical mutation short history coverage differs".into());
         }
         let histories = histories.full;
@@ -247,17 +321,17 @@ impl<'a, 'p, 'g> NativeReady<'a, 'p, 'g> {
                 .schedule
                 .iter()
                 .fold(0u8, |mask, a| mask * 2 + u8::from(*a == A::Available));
-            if h.schedule.len() != 3
+            if h.schedule.len() != k
                 || !masks.insert(mask)
                 || (h.status, h.consumed) != fixture.kind.facts(&h.schedule)?
-                || (mask == 7 && h.status != fixture.kind.normal())
+                || (usize::from(mask) == (1usize << k) - 1 && h.status != fixture.kind.normal())
             {
                 return Err("physical mutation full history differs from exact literal".into());
             }
         }
         // compare_all itself requires exact proof coverage and every shorter
         // complete or specifically incomplete source/byte/decoded history.
-        if masks.len() != 8 {
+        if masks.len() != 1usize << k {
             return Err("physical mutation complete coverage differs".into());
         }
         fixture.negative_observations()?;
@@ -402,4 +476,45 @@ fn private_mutation_normal_gates_complete_without_launch() {
     let replace_plan = prepare_typed_replace_machine_layout(&replace_graph).unwrap();
     let replace_fixture = Retained::new(ExactFixture::Replace, &replace_plan).unwrap();
     assert!(NativeReady::new(&replace_fixture).is_ok());
+}
+
+#[test]
+fn private_mixed_physical_gate_matches_exact_original_without_launch() {
+    use rable_logic::{prepare_byte_mixed_graph, prepare_typed_mixed_machine_layout};
+    let checked = proof(MIXED);
+    let graph = prepare_byte_mixed_graph(&checked).unwrap();
+    let plan = prepare_typed_mixed_machine_layout(&graph).unwrap();
+    assert!(Retained::new(ExactFixture::Pop, &plan).is_err());
+    let fixture = Retained::new(ExactFixture::Mixed, &plan).unwrap();
+    assert!(NativeReady::new(&fixture).is_ok());
+    fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(NativeReady::new(&fixture).is_err());
+    let fixture = Retained::new(ExactFixture::Mixed, &plan).unwrap();
+    let replaced = fixture.directory.path().join("replacement");
+    fs::write(&replaced, &fixture.bytes).unwrap();
+    fs::set_permissions(&replaced, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::rename(replaced, &fixture.path).unwrap();
+    assert!(NativeReady::new(&fixture).is_err());
+    let fixture = Retained::new(ExactFixture::Mixed, &plan).unwrap();
+    use std::io::Write;
+    fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(NativeReady::new(&fixture).is_err());
+}
+
+#[test]
+#[ignore = "controlled Linux child: explicitly run only after private same-image model gate review"]
+fn private_mixed_mutation_normal_after_exact_model_gate() {
+    use rable_logic::{prepare_byte_mixed_graph, prepare_typed_mixed_machine_layout};
+    let checked = proof(MIXED);
+    let graph = prepare_byte_mixed_graph(&checked).unwrap();
+    let plan = prepare_typed_mixed_machine_layout(&graph).unwrap();
+    let fixture = Retained::new(ExactFixture::Mixed, &plan).unwrap();
+    assert_eq!(NativeReady::new(&fixture).unwrap().run().unwrap(), 41);
 }

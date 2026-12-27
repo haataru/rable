@@ -382,13 +382,7 @@ fn nominal_replace_all_histories_and_u64_max_none_exact_old_payloads() {
 #[path = "typed_mutation_fixture_native.rs"]
 mod native;
 
-#[test]
-fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch() {
-    use rable_logic::{
-        TypedMutationPrimitive as Primitive, TypedMutationProfile, prepare_byte_mixed_graph,
-        prepare_typed_mixed_machine_layout,
-    };
-    const MIXED: &str = r#"
+pub(super) const MIXED: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==41}
 {
  let mut codes:Vec<u8>=vec_empty::<u8>();
@@ -409,6 +403,13 @@ fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_l
  }
 }
 "#;
+
+#[test]
+fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch() {
+    use rable_logic::{
+        TypedMutationPrimitive as Primitive, TypedMutationProfile, prepare_byte_mixed_graph,
+        prepare_typed_mixed_machine_layout,
+    };
     let verified = proof(MIXED);
     assert!(prepare_byte_pop_graph(&verified).is_err());
     assert!(prepare_byte_replace_graph(&verified).is_err());
@@ -440,13 +441,26 @@ fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_l
             }
         );
     }
-    let observation = image.observe(&[A::Available]).unwrap();
+    mixed_literal(&[A::Available], &image.observe(&[A::Available]).unwrap()).unwrap();
+    mixed_literal(&[A::Denied], &image.observe(&[A::Denied]).unwrap()).unwrap();
+    // The image must never be published or executed by this test; the
+    // comparator checks it in read-only mode on the exact retained bytes.
+}
+
+/// Independent literal oracle shared by the read-only and retained physical preflight.
+fn mixed_literal(schedule: &[A], observation: &TypedMutationObservation) -> R<()> {
+    require_eq!(schedule.len(), 1);
+    require_eq!(observation.allocations_consumed, 1);
+    require_eq!(observation.unused_allocations, 0);
     let mut previous = 0;
     let mut mutation_results = Vec::new();
     let mut old_values = Vec::new();
     let mut primitive_order = Vec::new();
     for boundary in &observation.boundaries {
-        let issued = &observation.events[previous..boundary.primitive_count];
+        let issued = observation
+            .events
+            .get(previous..boundary.primitive_count)
+            .ok_or("mixed mutation nonmonotone primitive range")?;
         previous = boundary.primitive_count;
         if let S::Exit { .. } = boundary.site.site {
             mutation_results.push(boundary.site.outcome);
@@ -456,7 +470,7 @@ fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_l
                     .iter()
                     .filter(|copy| copy.freshly_written.iter().all(|fresh| *fresh))
                     .collect::<Vec<_>>();
-                assert_eq!(fresh.len(), 1);
+                require_eq!(fresh.len(), 1);
                 old_values.extend(fresh[0].bytes.iter().copied());
             }
             primitive_order.extend(issued.iter().filter_map(|event| {
@@ -465,9 +479,19 @@ fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_l
             }));
         }
     }
-    assert_eq!(mutation_results, [O::None, O::Some, O::Some]);
-    assert_eq!(old_values, [93, 41]);
-    assert_eq!(primitive_order, [P::Write, P::TruncateTail]);
-    // The image must never be published or executed by this test; the
-    // comparator checks it in read-only mode on the exact retained bytes.
+    require_eq!(previous, observation.events.len());
+    if schedule == [A::Available] {
+        require_eq!(observation.elf.exit, 41);
+        require_eq!(observation.elf.exit_arg, 41);
+        require_eq!(mutation_results, [O::None, O::Some, O::Some]);
+        require_eq!(old_values, [93, 41]);
+        require_eq!(primitive_order, [P::Write, P::TruncateTail]);
+    } else {
+        require_eq!(observation.elf.exit, 17);
+        require_eq!(observation.elf.exit_arg, 17);
+        require!(
+            mutation_results.is_empty() && old_values.is_empty() && primitive_order.is_empty()
+        );
+    }
+    Ok(())
 }
