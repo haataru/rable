@@ -659,7 +659,7 @@ fn composed_mixed_mutation_exact_owner_identity_and_old_payloads_all_histories()
                         .expect("missing response only at a stored operation");
                     assert!(matches!(
                         module.functions[site.function].blocks[site.site.block].ops[at],
-                        ir::Op::Reserve { .. }
+                        ir::Op::ReserveTo { .. }
                     ));
                 }
                 other => panic!("unexpected source completion {other:?}"),
