@@ -150,7 +150,7 @@ fn independent_bytes(ty: &Ty, value: &Value) -> Result<Vec<u8>> {
         _ => return Err("source value differs from nominal type".into()),
     })
 }
-fn pack(module: &ir::SequenceModule, v: &TypedValue) -> Result<PackedSequenceCopy> {
+pub(super) fn pack(module: &ir::SequenceModule, v: &TypedValue) -> Result<PackedSequenceCopy> {
     Ok(PackedSequenceCopy {
         shape: v.shape,
         bytes: independent_bytes(ty(module, v.shape)?, &v.value)?,
@@ -880,7 +880,34 @@ impl Group<'_, '_> {
         Ok(retired)
     }
 }
-fn copy_write(
+// Scoped holders use the same physical local byte ABI as owners. This
+// test-only bridge shares the exact per-lane correspondence without
+// admitting a scoped source through the old composed owner profile.
+#[cfg(test)]
+pub(super) fn compare_scoped_local_group<'a>(
+    module: &ir::SequenceModule,
+    prior: &[ComposedByteOwner],
+    step: &'a ComposedByteStep,
+    frame: &'a ComposedTypedFixtureFrame,
+    event: &E,
+    decoded: &'a [ComposedTypedEvent],
+) -> Result<Vec<ResourceGraphEvent>> {
+    let mut decoded = decoded.iter();
+    let mut resource = Vec::new();
+    Group {
+        step,
+        frame,
+        owners: owner_bindings(module, prior)?,
+        live: memory(prior)?,
+        ordinal: 0,
+        decoded: &mut decoded,
+        resource: &mut resource,
+    }
+    .compare(event)?;
+    need!(decoded.next().is_none());
+    Ok(resource)
+}
+pub(super) fn copy_write(
     module: &ir::SequenceModule,
     step: &ComposedByteStep,
     event: &E,

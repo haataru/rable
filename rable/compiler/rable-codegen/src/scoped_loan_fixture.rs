@@ -1,5 +1,7 @@
 //! Closed model-only emitter for the sealed scoped-loan ABI. No executable authority.
 use super::*;
+#[path = "scoped_loan_fixture_native.rs"]
+mod native;
 use rable_logic::{
     PreparedScopedLoanMachineLayout, ScopedLoanMachineAbi, ScopedLoanMachineFrame,
     ScopedLoanMachinePhase, ScopedLoanMachineRole, ScopedLoanMachineSite,
@@ -584,13 +586,15 @@ fn scoped_descriptor(
 
 fn compare_complete(
     plan: &PreparedScopedLoanMachineLayout<'_>,
+    descriptor: &ComposedTypedFixturePlan,
     report: &rable_logic::ComposedByteReport,
     actual: &ScopedMachineObservation,
     status: u8,
 ) -> Result<(), String> {
-    use rable_logic::{ByteSequenceEvent as B, ComposedByteEvent as E};
+    use rable_logic::ComposedByteEvent as E;
     use rable_semantics::{
         ComposedTypedEvent as M, ResourceGraphEvent as G, ResourceGraphValue as V,
+        TypedSampleCopyObservation,
     };
     if actual.machine.elf.exit_arg != u64::from(status)
         || actual.machine.allocations_consumed != report.responses_consumed
@@ -609,6 +613,10 @@ fn compare_complete(
         });
     let mut loans = actual.loans.iter();
     let mut last_position = 0;
+    let mut prior = &[][..];
+    let mut expected_primitives = Vec::new();
+    let mut copies = BTreeMap::new();
+    let module = plan.graph().verified_module().module();
     for step in &report.steps {
         let at = step.site;
         let phase = match &step.event {
@@ -680,6 +688,7 @@ fn compare_complete(
                     return Err("actual scoped edge differs from mathematical history".into());
                 }
                 last_position = edge.ordinary_events_before;
+                prior = &step.live;
                 continue;
             }
             E::ScopedEnter { .. } => ComposedTypedPhase::Enter,
@@ -701,6 +710,62 @@ fn compare_complete(
         {
             return Err("actual scoped site or owner extent differs".into());
         }
+
+        let frame = descriptor
+            .frames
+            .iter()
+            .find(|f| f.function == b.function)
+            .ok_or("missing actual frame descriptor")?;
+        if !frame.markers.contains(&b.site) {
+            return Err("actual ordinary marker outside descriptor".into());
+        }
+        let primitives = actual
+            .machine
+            .events
+            .get(last_position..position)
+            .ok_or("scoped primitive group chronology differs")?;
+        let copy = if let E::Operation(event) = &step.event {
+            expected_primitives.extend(crate::composed_typed_compare::compare_scoped_local_group(
+                module, prior, step, frame, event, primitives,
+            )?);
+            crate::composed_typed_compare::copy_write(module, step, event)?
+        } else {
+            if !primitives.is_empty() {
+                return Err("extra primitive at scoped phase".into());
+            }
+            None
+        };
+        let destination = copy
+            .as_ref()
+            .map(|(local, _)| (at.activation as u64, b.function, *local as u16));
+        if let Some((_, value)) = copy {
+            copies.insert(destination.ok_or("missing Copy destination")?, value);
+        }
+        let expected_copies = copies
+            .iter()
+            .map(|(&(activation, function, local), value)| {
+                Ok(rable_semantics::ComposedTypedCopyBinding {
+                    activation,
+                    function,
+                    copy: TypedSampleCopyObservation {
+                        local,
+                        shape: narrow(value.shape)?,
+                        bytes: value.bytes.clone(),
+                        freshly_written: vec![
+                            destination == Some((activation, function, local));
+                            value.bytes.len()
+                        ],
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if b.copies != expected_copies {
+            return Err("scoped complete Copy snapshot differs".into());
+        }
+        if phase == ComposedTypedPhase::Return {
+            copies.retain(|(a, _, _), _| *a != at.activation as u64);
+        }
+        prior = &step.live;
         last_position = position + 1;
         for o in &step.live {
             let id = o.owner.identity + 1;
@@ -716,47 +781,21 @@ fn compare_complete(
                 return Err("actual scoped snapshot differs".into());
             }
         }
-        let copy = match &step.event {
-            E::Operation(
-                B::Copy { dest, value }
-                | B::Project { dest, value, .. }
-                | B::At { dest, value, .. },
-            ) => Some((*dest, value.bytes.clone())),
-            E::Operation(B::Len { dest, length, .. }) => {
-                Some((*dest, length.to_le_bytes().to_vec()))
-            }
-            _ => None,
-        };
-        let copy = match (&step.event, copy) {
-            (E::Operation(B::Reserve { success, .. } | B::Push { success, .. }), None) => {
-                let op = at.site.op.ok_or("missing source growth operation index")?;
-                let instr = plan.graph().frames()[at.function].blocks[at.site.block]
-                    .instructions
-                    .get(op)
-                    .ok_or("missing source growth operation")?;
-                let dest = match instr {
-                    ComposedByteInstruction::Local(
-                        ByteSequenceInstruction::Reserve { success, .. }
-                        | ByteSequenceInstruction::Push { success, .. },
-                    ) => *success,
-                    _ => return Err("growth result has wrong source operation".into()),
-                };
-                Some((dest, vec![u8::from(*success)]))
-            }
-            (_, copy) => copy,
-        };
-        if let Some((dest, bytes)) = copy
-            && !b.copies.iter().any(|c| {
-                c.activation == b.activation
-                    && usize::from(c.copy.local) == dest
-                    && c.copy.bytes == bytes
-                    && c.copy.freshly_written.iter().all(|&x| x)
-            })
-        {
-            return Err("actual scoped Copy projection differs".into());
-        }
     }
-    if boundaries.next().is_some() || loans.next().is_some() {
+    if actual
+        .machine
+        .resource_events
+        .iter()
+        .filter(|e| matches!(e, G::Primitive { .. }))
+        .ne(expected_primitives.iter())
+    {
+        return Err("scoped raw primitive history differs".into());
+    }
+    if boundaries.next().is_some()
+        || loans.next().is_some()
+        || last_position != actual.machine.events.len()
+        || !copies.is_empty()
+    {
         return Err("extra scoped markers".into());
     }
     Ok(())
@@ -768,8 +807,13 @@ fn compare_reference(
     byte: &rable_logic::ComposedByteReport,
     reference: &rable_semantics::owned_sequence_reference::ModuleReport,
 ) -> Result<(), String> {
-    use rable_logic::{ByteSequenceEvent as B, ComposedByteEvent as E};
-    use rable_semantics::owned_sequence_reference::{Event as N, ModuleEvent as M};
+    use rable_logic::{
+        ByteSequenceEvent as B, ComposedByteEvent as E, ComposedByteReturn as BR,
+        ScopedByteArgument as BA,
+    };
+    use rable_semantics::owned_sequence_reference::{
+        Event as N, ModuleArgument as RA, ModuleEvent as M, ModuleResult as RR, ModuleSite,
+    };
     let module = plan.graph().verified_module().module();
     if reference.steps.len() != byte.steps.len()
         || byte.responses_consumed != reference.reserves_consumed
@@ -793,6 +837,41 @@ fn compare_reference(
         }
         Ok(())
     };
+
+    let arguments = |rs: &[RA], bs: &[BA]| -> Result<bool, String> {
+        if rs.len() != bs.len() {
+            return Ok(false);
+        }
+        for (r, b) in rs.iter().zip(bs) {
+            let found = match (r, b) {
+                (RA::Copy(x), BA::Copy(y)) => crate::composed_typed_compare::pack(module, x)? == *y,
+                (RA::Take(x), BA::Take(y))
+                | (RA::Share(x), BA::Share(y))
+                | (RA::Mut(x), BA::Mut(y)) => {
+                    crate::composed_typed_compare::snapshot(module, x)? == *y
+                }
+                _ => false,
+            };
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let value = |r: &RR, b: &BR| -> Result<bool, String> {
+        Ok(match (r, b) {
+            (RR::Unit, BR::Unit) => true,
+            (RR::Copy(x), BR::Copy(y)) => crate::composed_typed_compare::pack(module, x)? == *y,
+            (RR::Owner(x), BR::Owner(y)) => {
+                crate::composed_typed_compare::snapshot(module, x)? == *y
+            }
+            _ => false,
+        })
+    };
+    let caller = |r: Option<ModuleSite>, b: Option<rable_logic::SequenceModuleSite>| {
+        r.map(|s| (s.function, s.activation, s.block, s.op))
+            == b.map(|s| (s.function, s.activation, s.site.block, s.site.op))
+    };
     for (r, b) in reference.steps.iter().zip(&byte.steps) {
         if (r.site.function, r.site.activation, r.site.block, r.site.op)
             != (
@@ -806,29 +885,55 @@ fn compare_reference(
         }
         live(&r.live, &b.live)?;
         match (&r.event, &b.event) {
-            (M::Enter { .. }, E::ScopedEnter { .. })
-            | (M::Resume { .. }, E::ScopedResume { .. }) => (),
+            (
+                M::Enter {
+                    caller: c,
+                    arguments: a,
+                },
+                E::ScopedEnter {
+                    caller: d,
+                    arguments: b,
+                },
+            ) if caller(*c, *d) && arguments(a, b)? => (),
+            (
+                M::Resume {
+                    callee_activation: a,
+                    dest: d,
+                    value: r,
+                },
+                E::ScopedResume {
+                    callee_activation: b,
+                    dest: e,
+                    value: y,
+                },
+            ) if a == b && d == e && value(r, y)? => (),
             (
                 M::Call {
                     callee,
                     callee_activation,
                     dest,
-                    ..
+                    arguments: a,
                 },
                 E::ScopedCall {
                     callee: c,
-                    callee_activation: a,
+                    callee_activation: b,
                     dest: d,
-                    ..
+                    arguments: z,
                 },
-            ) if (callee, callee_activation, dest) == (c, a, d) => (),
+            ) if (callee, callee_activation, dest) == (c, b, d) && arguments(a, z)? => (),
             (
                 M::Return {
+                    caller: c,
+                    arguments: a,
+                    value: r,
                     relation_holds: true,
-                    ..
                 },
-                E::ScopedReturn { .. },
-            ) => (),
+                E::ScopedReturn {
+                    caller: d,
+                    arguments: b,
+                    value: y,
+                },
+            ) if caller(*c, *d) && arguments(a, b)? && value(r, y)? => (),
             (
                 M::LoanStart { binding, before },
                 E::LoanStart {
@@ -871,31 +976,42 @@ fn compare_reference(
             }
             (M::Operation(op), E::Operation(value)) => {
                 let exact = match (op, value) {
-                    (N::Copy { dest: a, value: x }, B::Copy { dest: b, value: y })
-                    | (
+                    (N::Copy { dest: a, value: x }, B::Copy { dest: b, value: y }) => {
+                        a == b && crate::composed_typed_compare::pack(module, x)? == *y
+                    }
+                    (
                         N::Project {
-                            dest: a, value: x, ..
+                            source: a,
+                            field: f,
+                            dest: d,
+                            value: x,
                         },
                         B::Project {
-                            dest: b, value: y, ..
-                        },
-                    )
-                    | (
-                        N::At {
-                            dest: a, value: x, ..
-                        },
-                        B::At {
-                            dest: b, value: y, ..
+                            source: b,
+                            field: g,
+                            dest: e,
+                            value: y,
                         },
                     ) => {
-                        a == b
-                            && x.shape == y.shape
-                            && plan
-                                .graph()
-                                .layout(y.shape)
-                                .and_then(|l| l.decode_copy_bytes(&y.bytes))
-                                .as_ref()
-                                == Some(&x.value)
+                        (a, f, d) == (b, g, e)
+                            && crate::composed_typed_compare::pack(module, x)? == *y
+                    }
+                    (
+                        N::At {
+                            owner: a,
+                            index: i,
+                            dest: d,
+                            value: x,
+                        },
+                        B::At {
+                            owner: b,
+                            index: j,
+                            dest: e,
+                            value: y,
+                        },
+                    ) => {
+                        (a, i, d) == (b, j, e)
+                            && crate::composed_typed_compare::pack(module, x)? == *y
                     }
                     (N::Empty { owner: a }, B::Empty { owner: b }) => a == b,
                     (
@@ -923,17 +1039,7 @@ fn compare_reference(
                             value: y,
                             success: t,
                         },
-                    ) => {
-                        a == b
-                            && s == t
-                            && x.shape == y.shape
-                            && plan
-                                .graph()
-                                .layout(y.shape)
-                                .and_then(|l| l.decode_copy_bytes(&y.bytes))
-                                .as_ref()
-                                == Some(&x.value)
-                    }
+                    ) => a == b && s == t && crate::composed_typed_compare::pack(module, x)? == *y,
                     (
                         N::Len {
                             owner: a,
@@ -1084,20 +1190,53 @@ fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
                     );
                     assert_eq!(reference.reserves_consumed, byte.responses_consumed);
                     let observed = actual.unwrap();
-                    compare_complete(&plan, &byte, &observed, status).unwrap();
+                    compare_complete(&plan, &descriptor, &byte, &observed, status).unwrap();
                     if len == 3 && mask == 7 {
                         use rable_semantics::{
                             ComposedTypedEvent as M, ResourceGraphEvent as G,
                             ResourceGraphValue as V,
                         };
                         assert!(!observed.loans.is_empty());
+                        // Same result/snapshot with the wrong byte index is not correspondence.
+                        let mut wrong = observed.clone();
+                        let p = wrong
+                            .machine
+                            .events
+                            .iter_mut()
+                            .find_map(|e| match e {
+                                M::Primitive(p) if p.site.operation == P::Read => Some(p),
+                                _ => None,
+                            })
+                            .unwrap();
+                        p.argument = Some(p.argument.unwrap() + 1);
+                        assert!(
+                            compare_complete(&plan, &descriptor, &byte, &wrong, status).is_err()
+                        );
+                        let mut wrong_reference = reference.clone();
+                        use rable_semantics::owned_sequence_reference::{
+                            Event as NE, ModuleEvent as ME,
+                        };
+                        let changed = wrong_reference
+                            .steps
+                            .iter_mut()
+                            .find_map(|s| match &mut s.event {
+                                ME::Operation(NE::At { index, .. }) => Some(index),
+                                _ => None,
+                            })
+                            .unwrap();
+                        *changed += 1;
+                        assert!(compare_reference(&plan, &byte, &wrong_reference).is_err());
                         let mut wrong = observed.clone();
                         // Same values and byte representation are not owner identity.
                         wrong.loans[0].binding.owner += 1;
-                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        assert!(
+                            compare_complete(&plan, &descriptor, &byte, &wrong, status).is_err()
+                        );
                         let mut wrong = observed.clone();
                         wrong.loans[0].ordinary_events_before += 1;
-                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        assert!(
+                            compare_complete(&plan, &descriptor, &byte, &wrong, status).is_err()
+                        );
                         let mut wrong = observed.clone();
                         let token = wrong.loans[0].binding.owner;
                         let child = wrong.loans[0].binding.callee;
@@ -1113,7 +1252,9 @@ fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
                             })
                             .unwrap();
                         *result = V::Owner(token + 1);
-                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        assert!(
+                            compare_complete(&plan, &descriptor, &byte, &wrong, status).is_err()
+                        );
                         let mut wrong = observed.clone();
                         let b = wrong
                             .machine
@@ -1129,7 +1270,9 @@ fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
                             })
                             .unwrap();
                         b.owners.push(b.owners[0]);
-                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        assert!(
+                            compare_complete(&plan, &descriptor, &byte, &wrong, status).is_err()
+                        );
                         let mut wrong = edges.clone();
                         wrong[0].value = wrong[1].value;
                         assert!(
