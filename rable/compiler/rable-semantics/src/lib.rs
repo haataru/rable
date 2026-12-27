@@ -1,4 +1,5 @@
 //! An executable small-step CFG semantics. See SEMANTICS.md for the model's boundaries.
+pub mod bounded_file_fold_reference;
 pub mod bounded_line_reference;
 pub mod bounded_multi_line_reference;
 pub mod bounded_report_write;
