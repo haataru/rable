@@ -240,7 +240,7 @@ impl Memory {
             return false;
         };
         if bytes.len() != 8
-            || addr % 8 != 0
+            || !addr.is_multiple_of(8)
             || events.len() > super::closed_heap_map::MAX_MAP_EVENTS - 8
         {
             return false;

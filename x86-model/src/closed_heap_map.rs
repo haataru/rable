@@ -298,7 +298,7 @@ fn state_address(bytes: &[u8]) -> Result<u64, String> {
             || flags & 7 != 3
             || size != CONTROL_BYTES as u64
             || base == 0
-            || base % 8 != 0
+            || !base.is_multiple_of(8)
             || base < word(h, 16, 8)?
             || base.checked_add(size).is_none_or(|end| {
                 word(h, 16, 8)
@@ -544,10 +544,7 @@ fn fresh_pending(
         rbp: cpu.reg(R::RBP)?,
     })
 }
-fn selected_map<'a>(
-    maps: &'a [HeapMapMapping],
-    table: HeapMapTableState,
-) -> Option<&'a HeapMapMapping> {
+fn selected_map(maps: &[HeapMapMapping], table: HeapMapTableState) -> Option<&HeapMapMapping> {
     maps.iter().find(|m| m.base == table.base)
 }
 fn same_peers(
