@@ -1,33 +1,35 @@
 //! Verify the actual reusable slice cursor module and compare its independent
 //! typed interpreter with Rust's ordinary slice indexing. No native launch.
 use rable_logic::{Verdict, verify};
-use rable_mir::{ModuleUnit, Program, Ty, decode_program, encode_program, lower, resolve_modules};
+use rable_mir::{
+    Program, RawModuleUnit, Ty, decode_program, encode_program, lower, resolve_project_modules,
+};
 use rable_semantics::{Outcome, Value, execute};
-use rable_syntax::parse_module;
+use rable_syntax::parse_project_module;
 
 const CURSOR: &str = include_str!("../../../library/slice_cursor.rb");
 const OUTCOME: &str = include_str!("../../../library/outcome.rb");
 const EXAMPLE: &str = include_str!("../../../library/slice_cursor_example.rb");
 const HEADER: &str = "mod outcome; mod slice_cursor; use crate::outcome::Option; use crate::slice_cursor::SliceItem; use crate::slice_cursor::next;";
 fn program(root: &str, cursor: &str) -> Program {
-    let units = [
-        ModuleUnit {
+    let units = vec![
+        RawModuleUnit {
             path: vec![],
             offset: 0,
-            file: parse_module(root).unwrap(),
+            file: parse_project_module(root).unwrap(),
         },
-        ModuleUnit {
+        RawModuleUnit {
             path: vec!["outcome".into()],
             offset: 100_000,
-            file: parse_module(OUTCOME).unwrap(),
+            file: parse_project_module(OUTCOME).unwrap(),
         },
-        ModuleUnit {
+        RawModuleUnit {
             path: vec!["slice_cursor".into()],
             offset: 200_000,
-            file: parse_module(cursor).unwrap(),
+            file: parse_project_module(cursor).unwrap(),
         },
     ];
-    lower(&resolve_modules(&units).expect("ordinary library modules")).expect("cursor MIR")
+    lower(&resolve_project_modules(units).expect("ordinary library modules")).expect("cursor MIR")
 }
 fn wrappers(types: &[&str]) -> String {
     let mut root = HEADER.to_owned();
