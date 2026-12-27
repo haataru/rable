@@ -1,6 +1,7 @@
 //! Exact source-bound abstract composition of a checked file acquisition and
 //! an ordinary pure continuation. No host responses, finite reference runs,
 //! machine artifacts, or execution authority enter this proof constructor.
+pub use crate::pure_prefix_continuation::PrivatePrefixAbi;
 use crate::{
     FilePrefixProofError, VerifiedFilePrefix,
     file_prefix_rule::{self, Acquisition, CloseOutcome, Reason, TransportFailure},
@@ -73,6 +74,52 @@ impl VerifiedFilePrefixComposite {
     }
     pub fn cases(&self) -> &[CompositeCase] {
         &self.cases
+    }
+    /// Borrow exact internal scalar wrapper evidence only. The prospective
+    /// emitter still has to bind acquisition and result guards, object and
+    /// independent machine evidence; this is not public native admission.
+    #[doc(hidden)]
+    pub fn private_abi(&self) -> Result<PrivatePrefixAbi<'_>, String> {
+        let tag = bind_main(
+            self.source.entry(),
+            self.source.bindings(),
+            self.source.continuation().entry_name(),
+        )
+        .map_err(|why| format!("private prefix ABI entry binding: {why:?}"))?;
+        if tag != 128 {
+            return Err("private prefix ABI transport tag differs".into());
+        }
+        // The acquired domain is the actual proof's symbolic Ready branches,
+        // never an arbitrary application byte or a failed/uncleaned snapshot.
+        let n = self.acquisition.plan().limit;
+        let ready: Vec<_> = self
+            .cases
+            .iter()
+            .filter(|case| matches!(case.returned, CompositeReturn::Application { .. }))
+            .collect();
+        if ready.len() != if n == 0 { 1 } else { 2 }
+            || ready
+                .iter()
+                .filter(|case| case.reason == Reason::ProbeEof)
+                .count()
+                != 1
+            || ready
+                .iter()
+                .filter(|case| case.reason == Reason::MainEof)
+                .count()
+                != usize::from(n != 0)
+            || ready.iter().any(|case| {
+                case.close != Some(CloseOutcome::Closed)
+                    || case.returned
+                        != CompositeReturn::Application {
+                            max_used: n,
+                            max_result: MAX_APPLICATION_STATUS,
+                        }
+            })
+        {
+            return Err("private prefix ABI acquisition Ready domain differs".into());
+        }
+        crate::pure_prefix_continuation::private_abi_for_composite(self)
     }
 }
 
@@ -468,5 +515,35 @@ mod tests {
         let mut bad = f.clone();
         bad.ensures.pop();
         assert!(bind_main(&bad, binds, "analyze").is_err());
+    }
+
+    #[test]
+    fn private_abi_rejects_a_different_verified_helper_from_another_whole_source() {
+        let original = format!("{ACQUIRE}\n{MAIN}");
+        let source = rable_syntax::parse(&original).unwrap();
+        let checked = check_file_prefix_composite_source(&source).unwrap();
+        let mut proof = verify_file_prefix_composite(&checked).unwrap();
+        assert!(proof.private_abi().is_ok());
+        let i = proof
+            .cases
+            .iter()
+            .position(|case| matches!(case.returned, CompositeReturn::Application { .. }))
+            .unwrap();
+        let retained = proof.cases[i];
+        proof.cases[i].returned = CompositeReturn::Application {
+            max_used: 17,
+            max_result: 127,
+        };
+        assert!(proof.private_abi().is_err());
+        proof.cases[i] = retained;
+        // Same driver, bound and status domain; different actual helper.
+        let altered = original.replace("if lo == hi { return 1; }", "if lo == hi { return 2; }");
+        assert_ne!(altered, original);
+        let altered =
+            check_file_prefix_composite_source(&rable_syntax::parse(&altered).unwrap()).unwrap();
+        let other = verify_file_prefix_composite(&altered).unwrap();
+        assert_eq!(proof.acquisition.plan(), other.acquisition.plan());
+        proof.continuation = other.continuation;
+        assert!(proof.private_abi().is_err());
     }
 }

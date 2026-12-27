@@ -154,3 +154,44 @@ fn different_actual_helper_can_use_full_low_status_range_without_fixed_result() 
         );
     }
 }
+
+#[test]
+fn exact_sealed_composite_exposes_only_its_private_checked_scalar_wrapper() {
+    for n in [0, 1, 16] {
+        let text = source(n).replace(
+            "if used == 0 { return 0; }",
+            "assert used <= 16;\n    if used == 0 { return 0; }",
+        );
+        assert!(text.contains("assert used <= 16;"));
+        let source = checked(&text);
+        let proof = verify_file_prefix_composite(&source).unwrap();
+        let abi = proof.private_abi().unwrap();
+        let entries = abi.entries();
+        assert_eq!(abi.limit(), n);
+        assert_eq!(abi.program(), proof.continuation().plan().projection());
+        assert_eq!(
+            &abi.program().functions[abi.wrapper_index()],
+            entries.wrapper
+        );
+        assert_eq!(&abi.program().functions[abi.helper_index()], entries.helper);
+        assert_ne!(abi.wrapper_index(), abi.helper_index());
+        assert_eq!(entries.helper.name, "analyze");
+        assert_eq!(entries.wrapper.params.len(), 3);
+        assert_eq!(entries.wrapper.ret, rable_mir::Ty::U8);
+        // Preserve the actual public selector's no-precondition policy.
+        assert!(
+            rable_mir::freestanding_scalar_entry(abi.program(), &entries.wrapper.name).is_err()
+        );
+        assert!(rable_mir::freestanding_scalar_entry(abi.program(), &entries.helper.name).is_err());
+        let mut checked_count = 0;
+        for statement in entries.helper.blocks.iter().flat_map(|b| &b.statements) {
+            if let rable_mir::Statement::Check { id, .. } = statement {
+                assert!(abi.check_proved(&entries.helper.name, *id));
+                assert!(!abi.check_proved("unrelated", *id));
+                checked_count += 1;
+            }
+        }
+        assert!(checked_count > 0);
+        assert!(!abi.block_unreachable("unrelated", 0));
+    }
+}
