@@ -188,6 +188,8 @@ jobs:
           model_tests=(
             heap_map_cli_builds_two_custom_sources_without_execution
             heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber
+            heap_map_cli_builds_custom_wider_tiers_without_execution
+            heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback
           )
           for test in "${model_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
@@ -211,6 +213,8 @@ jobs:
           --skip typed_profile_builds_mixed_without_running_generated_elf
           --skip heap_map_cli_builds_two_custom_sources_without_execution
           --skip heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber
+          --skip heap_map_cli_builds_custom_wider_tiers_without_execution
+          --skip heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback
           --skip build_help_describes_the_output_without_opening_any_input
           --skip all_commands_in_the_overview_offer_focused_help
           --skip unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored
