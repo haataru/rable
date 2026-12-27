@@ -153,6 +153,12 @@ user-facing results and reproducibility evidence for one exact revision.
    (146 with all sixteen opt-ins) for the two fixed bool/i16 and i16/u8
    typed Slots8 sources; compile, inspect and refuse only, never execute
    their generated programs.
+   The independent `--heap-map-4096-profile` opt-in adds four checks
+   (142 with the fifteen earlier opt-ins, or 150 with both typed and
+   sparse map extensions and all seventeen opt-ins) for the fixed sparse
+   reserve512→4096 source. Its exact report selects the 4096 tier with
+   16-operation/two-positive-reserve limits; its ELF is never executed
+   by this smoke.
    Registration is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.

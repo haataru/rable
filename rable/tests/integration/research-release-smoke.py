@@ -1129,6 +1129,38 @@ def smoke_heap_map_profile(work, report, check, *, slots256=False):
         )
 
 
+def smoke_sparse_heap_map_4096_profile(work, report, check):
+    """Compile the fixed sparse public map; never invoke its generated ELF."""
+    marker = (
+        "Exact finite source/reference/decoded image validation; the generated ELF "
+        "was not executed during compilation. Not arbitrary heap, generic HashMap, "
+        "or OS/allocator refinement."
+    )
+    # Independent literal oracle: grant512 admits both colliding keys
+    # 511 and4607, removal leaves a hole, and the same-key replacement
+    # changes 4607 to89. Reserve4096 always needs growth; whether granted
+    # or denied it preserves the prior member. If grant512 was denied, both
+    # puts and replacement fail on the empty table and a later grant4096
+    # cannot recreate them. Complete DD,DA,AD,AA results 0,0,89,89.
+    # Three shorter schedules all stop on a requested missing response.
+    summary = (
+        "built program: bounded heap-map profile; u64/u64 Copy keys/values, "
+        "capacities 0/2/4/8/16/32/64/128/256/512/1024/2048/4096; "
+        "sparse max 16 operations and two positive reserve sites; "
+        "selected tier 4096 slots; 4 full modeled allocation histories "
+        "(maximum 2 positive reserve sites), 0 shorter complete and "
+        "3 shorter incomplete histories; modeled ordinary exit 89; "
+        f"modeled exits [0, 89]\n{marker}"
+    )
+    smoke_model_build_profile(
+        work, report, check, "heap-map",
+        "rable/compiler/rable-codegen/tests/fixtures/public_heap_map_4096.rb",
+        b"result==0 || result==89", b"result==0",
+        r"\A" + re.escape(summary) + r"\n?\Z", marker,
+        case_name="heap-map-sparse4096",
+    )
+
+
 def smoke_typed_heap_map_profile(work, report, check):
     """Compile the two fixed typed maps; inspect but never invoke their ELFs."""
     fixture_root = "rable/compiler/rable-codegen/tests/fixtures/"
@@ -1295,6 +1327,8 @@ def run_smoke(options, report):
             smoke_heap_map_profile(work, report, check, slots256=True)
         if options.typed_heap_map_profile:
             smoke_typed_heap_map_profile(work, report, check)
+        if options.heap_map_4096_profile:
+            smoke_sparse_heap_map_4096_profile(work, report, check)
 
 
 def main():
@@ -1339,6 +1373,8 @@ def main():
                         help="also compile and inspect the fixed public 256-slot heap-map program")
     parser.add_argument("--typed-heap-map-profile", action="store_true",
                         help="also compile and inspect two fixed public typed Slots8 heap-map programs")
+    parser.add_argument("--heap-map-4096-profile", action="store_true",
+                        help="also compile and inspect one fixed public sparse 4096-slot heap-map program")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1374,7 +1410,8 @@ def main():
                        + (4 if options.file_fold_profile else 0)
                        + (16 if options.heap_map_profile else 0)
                        + (4 if options.heap_map_256_profile else 0)
-                       + (8 if options.typed_heap_map_profile else 0))
+                       + (8 if options.typed_heap_map_profile else 0)
+                       + (4 if options.heap_map_4096_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
