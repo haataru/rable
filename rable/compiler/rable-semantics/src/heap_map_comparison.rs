@@ -3,7 +3,7 @@
 //! not evidence by themselves; only a separate decoder can authenticate them.
 use crate::{
     dynamic_map_reference::Snapshot,
-    heap_map_reference::{Evaluation, Event, Operation, Outcome, mappings},
+    heap_map_reference::{Completion, Evaluation, Event, Operation, Outcome, SLOT_BYTES, mappings},
 };
 use std::collections::BTreeMap;
 
@@ -62,6 +62,8 @@ pub enum Mismatch {
     MappingBytes,
     Event,
     FreshAllocation,
+    Completion,
+    AllocationConsumption,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ComparisonError {
@@ -239,10 +241,10 @@ impl Bindings {
 /// exact before/after owner slots. This accepts the completed prefix only;
 /// the caller must separately match the observed termination and allocation
 /// consumption (especially the boundary where a short response is missing).
-pub fn compare_completed_prefix(
+fn compare_records(
     expected: &Evaluation,
     observed: &[ObservedStep],
-) -> Result<(), ComparisonError> {
+) -> Result<Bindings, ComparisonError> {
     if expected.steps.len() != observed.len() {
         return Err(ComparisonError {
             site: expected.steps.len().min(observed.len()),
@@ -334,5 +336,176 @@ pub fn compare_completed_prefix(
         };
         check().map_err(fail)?;
     }
+    Ok(b)
+}
+
+pub fn compare_completed_prefix(
+    expected: &Evaluation,
+    observed: &[ObservedStep],
+) -> Result<(), ComparisonError> {
+    compare_records(expected, observed).map(|_| ())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedMissing {
+    pub site: u32,
+    pub args: [u64; 4],
+    pub requested_bytes: u64,
+    pub allocations_consumed: usize,
+    pub owners: Vec<(u16, u64)>,
+    pub tables: Vec<ObservedTable>,
+    pub mappings: Vec<ObservedMapping>,
+}
+
+/// The exact syscall boundary at which an allocation response is missing.
+/// No invented denial and no completed current operation may be accepted.
+pub fn compare_missing(
+    expected: &Evaluation,
+    observed: &[ObservedStep],
+    missing: &ObservedMissing,
+) -> Result<(), ComparisonError> {
+    let b = compare_records(expected, observed)?;
+    let site = expected.steps.len();
+    let fail = |mismatch| ComparisonError { site, mismatch };
+    if expected.completion != (Completion::MissingResponse { site })
+        || usize::try_from(missing.site).ok() != Some(site)
+    {
+        return Err(fail(Mismatch::Completion));
+    }
+    let boundary = expected.missing.ok_or(fail(Mismatch::Completion))?;
+    let before = &expected
+        .steps
+        .last()
+        .ok_or(fail(Mismatch::Completion))?
+        .after;
+    if missing.args
+        != [
+            b.token(before, boundary.owner).map_err(fail)?,
+            boundary.target,
+            0,
+            0,
+        ]
+        || missing.requested_bytes != boundary.target * SLOT_BYTES
+    {
+        return Err(fail(Mismatch::Arguments));
+    }
+    if missing.allocations_consumed != expected.allocations_consumed
+        || expected.unused_allocations != 0
+    {
+        return Err(fail(Mismatch::AllocationConsumption));
+    }
+    b.state(before, &missing.owners, &missing.tables, &missing.mappings)
+        .map_err(fail)
+}
+
+pub fn compare_finished(
+    expected: &Evaluation,
+    observed: &[ObservedStep],
+    consumed: usize,
+    unused: usize,
+) -> Result<(), ComparisonError> {
+    compare_records(expected, observed)?;
+    let site = expected.steps.len();
+    if expected.completion != Completion::Finished || expected.missing.is_some() {
+        return Err(ComparisonError {
+            site,
+            mismatch: Mismatch::Completion,
+        });
+    }
+    if consumed != expected.allocations_consumed || unused != expected.unused_allocations {
+        return Err(ComparisonError {
+            site,
+            mismatch: Mismatch::AllocationConsumption,
+        });
+    }
     Ok(())
+}
+
+fn wire_table(t: &rable_x86_model::HeapMapTableState) -> ObservedTable {
+    ObservedTable {
+        token: t.token,
+        base: t.base,
+        capacity_bytes: t.capacity_bytes,
+        initialized_bytes: t.initialized_bytes,
+    }
+}
+fn wire_mapping(m: &rable_x86_model::HeapMapMapping) -> ObservedMapping {
+    ObservedMapping {
+        base: m.base,
+        bytes: m.bytes.clone(),
+    }
+}
+fn wire_steps(operations: &[rable_x86_model::HeapMapOperationObservation]) -> Vec<ObservedStep> {
+    use rable_x86_model::{HeapMapEvent as E, HeapMapOperation as O};
+    operations
+        .iter()
+        .map(|o| ObservedStep {
+            site: o.site,
+            kind: match o.kind {
+                O::Create => Kind::Create,
+                O::Reserve => Kind::Reserve,
+                O::Put => Kind::Put,
+                O::Get => Kind::Get,
+                O::Remove => Kind::Remove,
+                O::Drop => Kind::Drop,
+                O::Move => Kind::Move,
+            },
+            args: o.args,
+            result: o.result,
+            before: o.before.iter().map(wire_mapping).collect(),
+            after: o.after.iter().map(wire_mapping).collect(),
+            owners_before: o.owners_before.clone(),
+            owners_after: o.owners_after.clone(),
+            table_before: o.table_before.iter().map(wire_table).collect(),
+            table_after: o.table_after.iter().map(wire_table).collect(),
+            events: o
+                .events
+                .iter()
+                .map(|e| match *e {
+                    E::Allocate { bytes, base } => ObservedEvent::Allocate { bytes, base },
+                    E::Release { base, bytes } => ObservedEvent::Release { base, bytes },
+                    E::Access {
+                        address,
+                        byte,
+                        write,
+                    } => ObservedEvent::Access {
+                        address,
+                        byte,
+                        write,
+                    },
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The exact instruction observer supplies the actual map operations and the
+/// typed stopping reason. The gate separately verifies captured caller PCs,
+/// descriptor writes, graph proof, full root return and retained image identity.
+pub fn compare_machine(
+    expected: &Evaluation,
+    run: &rable_x86_model::HeapMapModelRun,
+) -> Result<(), ComparisonError> {
+    use rable_x86_model::HeapMapModelRun as Run;
+    match run {
+        Run::Complete(actual) => compare_finished(
+            expected,
+            &wire_steps(&actual.operations),
+            actual.allocations_consumed,
+            actual.unused_allocations,
+        ),
+        Run::MissingResponse(actual) => compare_missing(
+            expected,
+            &wire_steps(&actual.operations),
+            &ObservedMissing {
+                site: actual.site,
+                args: actual.args,
+                requested_bytes: actual.requested_bytes,
+                allocations_consumed: actual.allocations_consumed,
+                owners: actual.owners.clone(),
+                tables: actual.tables.iter().map(wire_table).collect(),
+                mappings: actual.mappings.iter().map(wire_mapping).collect(),
+            },
+        ),
+    }
 }

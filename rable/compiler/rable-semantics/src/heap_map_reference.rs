@@ -81,10 +81,17 @@ pub enum Completion {
     MissingResponse { site: usize },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MissingBoundary {
+    pub owner: Place,
+    pub target: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Evaluation {
     pub steps: Vec<Step>,
     pub completion: Completion,
+    pub missing: Option<MissingBoundary>,
     pub allocations_consumed: usize,
     pub unused_allocations: usize,
 }
@@ -343,6 +350,10 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
                         return Ok(Evaluation {
                             steps,
                             completion: Completion::MissingResponse { site },
+                            missing: Some(MissingBoundary {
+                                owner: place,
+                                target,
+                            }),
                             allocations_consumed: used,
                             unused_allocations: responses.len() - used,
                         });
@@ -464,6 +475,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
     Ok(Evaluation {
         steps,
         completion: Completion::Finished,
+        missing: None,
         allocations_consumed: used,
         unused_allocations: responses.len() - used,
     })
