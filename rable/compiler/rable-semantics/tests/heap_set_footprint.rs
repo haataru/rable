@@ -256,7 +256,9 @@ fn all_allocation_histories_rehash_move_and_peer_stay_exact() {
         // set payload words are zero throughout all success/failure rows.
         for step in &ev.steps {
             for mapping in mappings(&step.after).unwrap() {
-                assert!(mapping.bytes.chunks_exact(24).all(|s| s[16..24] == [0; 8]));
+                let (slots, remainder) = mapping.bytes.as_chunks::<24>();
+                assert!(remainder.is_empty());
+                assert!(slots.iter().all(|s| s[16..24] == [0; 8]));
             }
         }
         assert!(ev.steps.last().unwrap().after.owners.is_empty());
