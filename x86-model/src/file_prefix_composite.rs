@@ -266,20 +266,14 @@ impl Watch {
         match role {
             FilePrefixAllocationRole::Path
                 if file.validator_open_phase() == file_io::ValidatorOpenPhase::NotStarted
-                    && file.open.is_none() =>
-            {
-                ()
-            }
+                    && file.open.is_none() => {}
             FilePrefixAllocationRole::Main | FilePrefixAllocationRole::Probe
                 if file
                     .open
                     .as_ref()
                     .is_some_and(|o| o.outcome == FileOpenOutcome::Opened)
                     && file.validator_open_phase() == file_io::ValidatorOpenPhase::Completed
-                    && self.live[FilePrefixAllocationRole::Path.index()].is_none() =>
-            {
-                ()
-            }
+                    && self.live[FilePrefixAllocationRole::Path.index()].is_none() => {}
             _ => return err("file prefix allocation outside exact descriptor phase"),
         }
         self.mapping = Some(MappingPending::Allocate(role));
