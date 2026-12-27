@@ -86,7 +86,7 @@ fn snapshot(m: &ir::SequenceModule, s: &Snapshot) -> TypedByteOwnerSnapshot {
         initialized: s.initialized.iter().flat_map(bytes).collect(),
     }
 }
-fn live(m: &ir::SequenceModule, s: &[ModuleSnapshot]) -> Vec<ComposedByteOwner> {
+pub(super) fn live(m: &ir::SequenceModule, s: &[ModuleSnapshot]) -> Vec<ComposedByteOwner> {
     let mut a = s
         .iter()
         .map(|s| ComposedByteOwner {
@@ -106,7 +106,7 @@ fn args(m: &ir::SequenceModule, a: &[ModuleArgument]) -> Vec<TypedByteOwnerSnaps
         })
         .collect()
 }
-fn site(s: ModuleSite) -> SequenceModuleSite {
+pub(super) fn site(s: ModuleSite) -> SequenceModuleSite {
     SequenceModuleSite {
         function: s.function,
         activation: s.activation,
@@ -116,7 +116,7 @@ fn site(s: ModuleSite) -> SequenceModuleSite {
         },
     }
 }
-fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
+pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
     match e {
         ModuleEvent::Enter { caller, arguments } => E::Enter {
             caller: caller.map(site),
@@ -268,7 +268,7 @@ fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
         other => panic!("unsupported fixture event {other:?}"),
     }
 }
-fn lower(s: &str) -> ir::SequenceModule {
+pub(super) fn lower(s: &str) -> ir::SequenceModule {
     ir::lower_module(&rable_syntax::parse(s).unwrap()).unwrap()
 }
 
@@ -595,7 +595,7 @@ fn copy_write(
         _ => None,
     })
 }
-fn compare_decoded(
+pub(super) fn compare_decoded(
     module: &ir::SequenceModule,
     source: &[ComposedByteStep],
     descriptor: &TextTypedFixturePlan,
@@ -939,7 +939,7 @@ fn compare_decoded(
     Ok(())
 }
 
-fn schedules(k: usize) -> impl Iterator<Item = Vec<A>> {
+pub(super) fn schedules(k: usize) -> impl Iterator<Item = Vec<A>> {
     (0..(1usize << k)).map(move |mask| {
         (0..k)
             .map(|i| {
@@ -952,7 +952,7 @@ fn schedules(k: usize) -> impl Iterator<Item = Vec<A>> {
             .collect()
     })
 }
-fn exhausted(e: &str) -> bool {
+pub(super) fn exhausted(e: &str) -> bool {
     const EXPECTED: &str = "resource fixture allocation schedule exhausted (inconclusive)";
     e == EXPECTED
         || e.strip_prefix(EXPECTED)
@@ -1024,7 +1024,7 @@ fn compare_one(
         other => panic!("fixture source nonordinary: {other:?}"),
     }
 }
-fn check_descriptor(
+pub(super) fn check_descriptor(
     plan: &PreparedComposedTextMachineLayout<'_>,
     d: &TextTypedFixturePlan,
 ) -> Result<()> {
@@ -1042,6 +1042,17 @@ fn check_descriptor(
     same!(d.max_activations, plan.max_activations());
     let module = plan.graph().verified_module().module();
     same!(module.shapes.get(usize::from(d.byte_shape)), Some(&Ty::U8));
+    // Validate the full nominal catalog directly from the source rather than
+    // reusing the machine layout that produced the descriptor. This fixture
+    // accepts scalar shapes only, including inactive shapes on error paths.
+    same!(d.shapes.len(), module.shapes.len());
+    for (i, ty) in module.shapes.iter().enumerate() {
+        let declared = &d.shapes[i];
+        same!(declared.shape, narrow(i)?);
+        same!(usize::from(declared.width), stride(module, i)?);
+        let lanes: &[u16] = if *ty == Ty::Bool { &[0] } else { &[] };
+        same!(declared.bool_lanes.as_slice(), lanes);
+    }
     let mut pending = vec![d.entry];
     let mut reachable = BTreeSet::new();
     while let Some(function) = pending.pop() {

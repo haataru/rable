@@ -1,4 +1,5 @@
-//! Separate private text-only emitter, with no executable or public admission.
+//! Private text-only emitter. The normal fixtures are decoded only; a separate
+//! ignored Linux regression gates three fixed sources. No public admission.
 //! Uses the shared local byte lowering; conversion and call captures retain
 //! exact source flavors and branch identities for the independent observer.
 use super::*;
@@ -1219,3 +1220,7 @@ ensures{proof_cap(result)==proof_cap(old(t)) && proof_prefix(result)==proof_pref
 
 #[path = "composed_text_differential.rs"]
 mod differential;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "composed_text_fixture_native.rs"]
+mod native;
