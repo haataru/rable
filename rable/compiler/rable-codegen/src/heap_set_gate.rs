@@ -368,7 +368,7 @@ fn private_set_rejects_relabelled_source_mode_role_or_tampered_actual_without_la
     let h = &proof.histories()[index];
     let r = &proof.references()[index];
     let actual = &runs[index];
-    let compare = |plan, actual| {
+    let compare = |plan: &rable_semantics::HeapSetPlan, actual: &HeapMapModelRun| {
         compare_set_machine(
             proof.graph(),
             &h.responses,
