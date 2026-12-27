@@ -6,6 +6,7 @@
 //! This is a CFG with mutable locations; it is deliberately not labelled SSA.
 //! See this crate's README for the implemented subset and exact semantics.
 pub mod bulk_stream_loop;
+pub mod declared_read_paths;
 mod effect_loop_source;
 pub mod file_prefix;
 pub mod file_prefix_composite;

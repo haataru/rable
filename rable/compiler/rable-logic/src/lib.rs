@@ -1,6 +1,7 @@
 //! Conservative proof admission for typed Rable MIR. See `PROOFS.md`.
 pub mod bulk_prefix_rule;
 mod bulk_stream_loop;
+pub mod declared_read_paths;
 mod file_validator;
 pub use file_validator::{
     FileBindingStage, FileValidatorProofError, VerifiedFileValidator, verify_file_validator,
