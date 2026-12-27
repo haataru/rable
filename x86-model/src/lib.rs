@@ -920,6 +920,33 @@ impl Cpu<'_> {
                     self.write(i, 0, v)?;
                 }
             }
+            M::Adc
+                if self
+                    .memory
+                    .as_ref()
+                    .is_some_and(byte_memory::Memory::is_heap_map_fixture) =>
+            {
+                let w = Self::width(i, 0)?;
+                let width = mask(w)?;
+                let carry = u64::from(self.flags.cf.ok_or("unknown carry for adc")?);
+                let (a, b) = (self.read(i, 0)? & width, self.read(i, 1)? & width);
+                // Compute the exact unsigned sum with room for its carry.
+                // Signed overflow is independently determined from the signed
+                // operand sum, not from the truncated second operand + CF.
+                let exact_unsigned = u128::from(a) + u128::from(b) + u128::from(carry);
+                let v = exact_unsigned as u64 & width;
+                let shift = 64 - w * 8;
+                let signed = |x: u64| i128::from(((x << shift) as i64) >> shift);
+                let exact_signed = signed(a) + signed(b) + i128::from(carry);
+                let sign = 1i128 << (w * 8 - 1);
+                self.flags = Flags {
+                    cf: Some(exact_unsigned > u128::from(width)),
+                    of: Some(exact_signed < -sign || exact_signed >= sign),
+                    sf: Some(i128::from(v) & sign != 0),
+                    zf: Some(v == 0),
+                };
+                self.write(i, 0, v)?;
+            }
             M::Sbb if self.memory.is_some() => {
                 let w = Self::width(i, 0)?;
                 let m = mask(w)?;
@@ -1821,6 +1848,101 @@ mod heap_map_sign_conditions {
         c.step(&jns).unwrap();
         assert_eq!(c.ip, 0x1002);
     }
+    #[test]
+    fn heap_map_adc_exhaustive_byte_carry_and_flags() {
+        let mut c = cpu(Some(
+            byte_memory::Memory::new_heap_map_fixture(&[]).unwrap(),
+        ));
+        let adc = ins(&[0x10, 0xd8]); // adc al, bl
+        assert_eq!(adc.mnemonic(), M::Adc);
+        c.setreg(R::RAX, 0x1234).unwrap();
+        c.setreg(R::RBX, 0).unwrap();
+        assert!(c.step(&adc).is_err());
+        assert_eq!(c.reg(R::RAX).unwrap(), 0x1234);
+        for a in 0u16..=255 {
+            for b in 0u16..=255 {
+                for carry in [false, true] {
+                    c.setreg(R::RAX, 0x1234_5678_9abc_de00 | u64::from(a))
+                        .unwrap();
+                    c.setreg(R::BL, u64::from(b)).unwrap();
+                    c.flags.cf = Some(carry);
+                    c.step(&adc).unwrap();
+                    let expected = a + b + u16::from(carry);
+                    let low = expected as u8;
+                    let signed = (a as i8 as i16) + (b as i8 as i16) + i16::from(carry);
+                    assert_eq!(
+                        c.reg(R::RAX).unwrap(),
+                        0x1234_5678_9abc_de00 | u64::from(low)
+                    );
+                    assert_eq!(c.flags.cf, Some(expected >= 256));
+                    assert_eq!(c.flags.of, Some(!(-128..=127).contains(&signed)));
+                    assert_eq!(c.flags.sf, Some(low >= 128));
+                    assert_eq!(c.flags.zf, Some(low == 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn heap_map_adc_widths_immediates_and_legacy_denial() {
+        let mut c = cpu(Some(
+            byte_memory::Memory::new_heap_map_fixture(&[]).unwrap(),
+        ));
+        // adc ax/eax/rax, -1 (sign-extended imm8)
+        for (opcode, a, initial_cf, expected, flags) in [
+            (
+                &[0x66, 0x83, 0xd0, 0xff][..],
+                0xffff_ffff_ffff_0000,
+                true,
+                0xffff_ffff_ffff_0000,
+                (true, false, false, true),
+            ),
+            (
+                &[0x83, 0xd0, 0xff][..],
+                u64::MAX,
+                false,
+                0xffff_fffe,
+                (true, false, true, false),
+            ),
+            (
+                &[0x48, 0x83, 0xd0, 0xff][..],
+                0x8000_0000_0000_0000,
+                false,
+                i64::MAX as u64,
+                (true, true, false, false),
+            ),
+            (
+                &[0x48, 0x83, 0xd0, 0x00][..],
+                i64::MAX as u64,
+                true,
+                0x8000_0000_0000_0000,
+                (false, true, true, false),
+            ),
+            (
+                &[0x48, 0x83, 0xd0, 0x00][..],
+                u64::MAX,
+                true,
+                0,
+                (true, false, false, true),
+            ),
+        ] {
+            c.setreg(R::RAX, a).unwrap();
+            c.flags.cf = Some(initial_cf);
+            c.step(&ins(opcode)).unwrap();
+            assert_eq!(c.reg(R::RAX).unwrap(), expected);
+            assert_eq!(
+                (c.flags.cf, c.flags.of, c.flags.sf, c.flags.zf),
+                (Some(flags.0), Some(flags.1), Some(flags.2), Some(flags.3))
+            );
+        }
+        for memory in [None, Some(byte_memory::Memory::new(64).unwrap())] {
+            let mut c = cpu(memory);
+            c.setreg(R::RAX, 0).unwrap();
+            c.flags.cf = Some(true);
+            assert!(c.step(&ins(&[0x48, 0x83, 0xd0, 0x00])).is_err());
+        }
+    }
+
     #[test]
     fn map_js_does_not_widen_legacy_scalar_or_byte_profile() {
         for memory in [None, Some(byte_memory::Memory::new(64).unwrap())] {
