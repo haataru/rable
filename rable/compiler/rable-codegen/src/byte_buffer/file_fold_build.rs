@@ -10,8 +10,8 @@ use rable_semantics::{
     FileValidatorResponseKind, OpenFailure, Value as SourceValue,
     bounded_file_fold_reference::{Completion, Stage},
     file_validator_reference::{
-        CloseResponse, CloseStatus, LiveResources, OpenOutcome, OpenResponse, ReadResponse, Region,
-        ReleaseOutcome, ReserveOutcome, Schedule,
+        CloseResponse, CloseStatus, Fault, Incomplete, LiveResources, OpenOutcome, OpenResponse,
+        ReadResponse, Region, ReleaseOutcome, ReserveOutcome, Schedule,
     },
     model_closed_file_fold_elf,
 };
@@ -443,6 +443,15 @@ impl<'a, 'p> Ready<'a, 'p> {
                 }
             }
         }
+        // Nonempty valid UTF-8 also follows the binary fold route. Vary
+        // actual content, not only the prefix length and partition.
+        if n > 0 {
+            for octet in [0u8, b'A'] {
+                let other = vec![octet; n as usize];
+                let reads = [FileValidatorRead::Data(&other), FileValidatorRead::Eof];
+                run(policy(n, &reads))?;
+            }
+        }
         let mut overflow = Vec::new();
         if n > 0 {
             overflow.push(FileValidatorRead::Data(&data))
@@ -479,18 +488,45 @@ impl<'a, 'p> Ready<'a, 'p> {
             run(p)?;
         }
         // Model fault/incompleteness is never ordinary application output.
-        for reads in [&[][..], &[FileValidatorRead::Data(&[])][..]] {
+        for (index, reads) in [&[][..], &[FileValidatorRead::Data(&[])][..]]
+            .into_iter()
+            .enumerate()
+        {
             let p = policy(n, reads);
-            if let Ok(ref_report) = c.interpret(p)
-                && (matches!(
-                    ref_report.completion,
-                    Completion::Application(_) | Completion::Transport(_)
-                ) || !ref_report.attempted.is_empty())
-            {
-                return Err("file fold malformed reference accepted".into());
+            let independent = c.interpret(p)?;
+            let expected = match (index, independent.completion) {
+                (0, Completion::AcquisitionIncomplete(Incomplete::MissingReadResponse)) => {
+                    "file validator read schedule exhausted (inconclusive)"
+                }
+                (
+                    1,
+                    Completion::AcquisitionFault(Fault::MalformedData {
+                        requested,
+                        actual: 0,
+                    }),
+                ) if requested == n.max(1) => {
+                    "file validator supplied data outside bounds (inconclusive)"
+                }
+                _ => return Err("file fold negative reference classification differs".into()),
+            };
+            if !independent.attempted.is_empty() {
+                return Err("file fold negative reference invoked callbacks".into());
             }
-            if c.observe(p, MAX_FUEL).is_ok() {
-                return Err("file fold malformed decoded input accepted".into());
+            let error = c
+                .observe(p, MAX_FUEL)
+                .err()
+                .ok_or("file fold malformed decoded input accepted")?;
+            let syscall_suffix = error
+                .strip_prefix(expected)
+                .and_then(|s| s.strip_prefix(" at 0x"))
+                .and_then(|s| s.strip_suffix(" (Syscall)"));
+            if error != expected
+                && !syscall_suffix
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(format!(
+                    "file fold negative model rejected for a different reason: {error}"
+                ));
             }
             report.modeled_negative_cases += 1;
         }
@@ -597,6 +633,15 @@ mod tests {
                     .contains("fixed runtime input")
             );
         }
+        let unsupported = format!("{source}\n#[verified] #[total] fn main()->u8{{return 0;}}");
+        assert!(lower_standalone(&rable_syntax::parse(&unsupported).unwrap()).is_err());
+        let false_contract = source.replace(
+            "ensures{result<=127}\n{\n    return cast::<u8>(last.check);",
+            "ensures{result==128}\n{\n    return cast::<u8>(last.check);",
+        );
+        assert_ne!(false_contract, source);
+        let refuted = lower_standalone(&rable_syntax::parse(&false_contract).unwrap()).unwrap();
+        assert!(verify_fixed_file_fold(&refuted, 4096).is_err());
         let pure = lower_standalone(&rable_syntax::parse(source).unwrap()).unwrap();
         assert!(verify_fixed_file_fold(&pure, 4097).is_err());
         let proof = verify_fixed_file_fold(&pure, 0).unwrap();
@@ -606,5 +651,19 @@ mod tests {
         assert!(report.modeled_exit_codes.contains(&0));
         assert!(report.modeled_exit_codes.contains(&132));
         assert!(!dir.path().join("input.txt").exists());
+        let broken = dir.path().join("broken-output");
+        std::os::unix::fs::symlink(dir.path().join("absent-target"), &broken).unwrap();
+        assert!(
+            build_file_fold_elf(&proof, &broken)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert!(
+            fs::symlink_metadata(&broken)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!dir.path().join("absent-target").exists());
     }
 }
