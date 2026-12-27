@@ -270,10 +270,7 @@ fn compare(
                         m.outcome == FileOpenOutcome::Denied(stage)
                     }
                     _ => false,
-                } =>
-        {
-            ()
-        }
+                } => {}
         _ => return Err("file fold opening differs".into()),
     }
     let mut main = Vec::new();
