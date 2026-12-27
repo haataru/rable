@@ -186,7 +186,7 @@ fn decode_scalar(ty: &Ty, bytes: &[u8]) -> Option<Value> {
     })
 }
 
-fn layout<'a>(
+pub(crate) fn layout<'a>(
     shape: ShapeId,
     ty: &'a Ty,
     checked: &ir::ElementShape,
