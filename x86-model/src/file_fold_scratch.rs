@@ -130,6 +130,7 @@ pub(super) struct Scratch {
     proposal: Vec<u8>,
     proposed: Vec<bool>,
     copied: Vec<bool>,
+    fetched: Vec<bool>,
 }
 impl Scratch {
     pub fn new(n: usize, w: usize) -> Result<Self, String> {
@@ -150,6 +151,7 @@ impl Scratch {
             proposal: vec![0; w * 8],
             proposed: vec![false; w * 8],
             copied: vec![false; w * 8],
+            fetched: vec![false; w * 8],
         })
     }
     pub fn slot_len(&self) -> usize {
@@ -202,20 +204,29 @@ impl Scratch {
         let r = offset..offset + a.width;
         let bytes = &a.bytes[..a.width];
         match (proposal, self.phase, a.direction, main) {
-            (false, Phase::Init, Direction::Write, false) => {
+            (false, Phase::Init, Direction::Write, false)
+                if self.wrote[r.clone()].iter().all(|v| !*v) =>
+            {
                 self.fields[r.clone()].copy_from_slice(bytes);
                 self.wrote[r].fill(true);
             }
-            (true, Phase::Step, Direction::Write, false) => {
+            (true, Phase::Step, Direction::Write, false)
+                if self.proposed[r.clone()].iter().all(|v| !*v) =>
+            {
                 self.proposal[r.clone()].copy_from_slice(bytes);
                 self.proposed[r].fill(true);
             }
             (true, Phase::Between, Direction::Read, true)
                 if self.proposed[r.clone()].iter().all(|v| *v)
-                    && self.proposal[r.clone()] == *bytes => {}
+                    && self.proposal[r.clone()] == *bytes
+                    && self.fetched[r.clone()].iter().all(|v| !*v) =>
+            {
+                self.fetched[r].fill(true);
+            }
             (false, Phase::Between, Direction::Write, true)
                 if self.proposed[r.clone()].iter().all(|v| *v)
                     && self.proposal[r.clone()] == *bytes
+                    && self.fetched[r.clone()].iter().all(|v| *v)
                     && self.copied[r.clone()].iter().all(|v| !*v) =>
             {
                 self.fields[r.clone()].copy_from_slice(bytes);
@@ -252,6 +263,7 @@ impl Scratch {
             return err("file fold did not commit full proposed state");
         }
         self.proposed.fill(false);
+        self.fetched.fill(false);
         self.copied.fill(false);
         Ok(())
     }
@@ -309,6 +321,7 @@ mod tests {
         let z = |at| event(at, Direction::Write, &[0; 8]);
         assert!(s.consume(z(0), true).is_err());
         s.consume(z(0), false).unwrap();
+        assert!(s.consume(z(0), false).is_err());
         assert!(s.result(true).is_err());
         s.consume(z(8), false).unwrap();
         assert_eq!(s.result(true).unwrap(), [0, 0]);
@@ -318,9 +331,19 @@ mod tests {
             assert!(s.consume(z(8), false).is_err());
             assert!(s.result(false).is_err());
             s.consume(z(16), false).unwrap();
+            assert!(s.consume(z(16), false).is_err());
             s.consume(z(24), false).unwrap();
             assert_eq!(s.result(false).unwrap(), [0, 0]);
             assert!(s.prepare().is_err());
+            assert!(s.consume(z(0), true).is_err());
+            s.consume(event(16, Direction::Read, &[0; 8]), true)
+                .unwrap();
+            s.consume(event(24, Direction::Read, &[0; 8]), true)
+                .unwrap();
+            assert!(
+                s.consume(event(24, Direction::Read, &[0; 8]), true)
+                    .is_err()
+            );
             s.consume(z(0), true).unwrap();
             assert!(s.consume(z(0), true).is_err());
             s.consume(z(8), true).unwrap();

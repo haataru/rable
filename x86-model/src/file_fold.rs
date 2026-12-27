@@ -268,6 +268,26 @@ impl Watch {
         {
             return err("fold helper not directly called by active main");
         }
+        let window = cpu
+            .file_fold_window
+            .as_ref()
+            .ok_or("missing private fold frame")?;
+        let root_sp = self.root.ok_or("missing fold main")?.1;
+        let rbp = cpu.reg(R::RBP)?;
+        // At entry into a directly called helper RSP includes the just-pushed
+        // return address; any stack-passed argument belongs below the slot.
+        if rbp.checked_add(8) != Some(root_sp)
+            || cpu
+                .reg(R::RSP)?
+                .checked_add(8)
+                .is_none_or(|x| x > window.base)
+            || window
+                .base
+                .checked_add(window.size as u64)
+                .is_none_or(|end| end > rbp)
+        {
+            return err("fold slot not wholly in actual main frame");
+        }
         Ok(Pending {
             role: Callee::Init,
             ip: i.next_ip(),
@@ -374,6 +394,19 @@ impl Watch {
                     .ok_or("missing fold scratch")?
                     .base;
                 let w = self.d.state_types.len();
+                let count = match c {
+                    Callee::Init => 1,
+                    Callee::Step => w + 4,
+                    Callee::Finish => w,
+                    _ => unreachable!(),
+                };
+                if cpu
+                    .reg(R::RSP)?
+                    .checked_add(8 + count.saturating_sub(6) as u64 * 8)
+                    .is_none_or(|top| top > base)
+                {
+                    return err("fold outgoing ABI overlaps private snapshot");
+                }
                 match c {
                     Callee::Init => {
                         self.check_site(i, Some(self.d.init_site), self.sym.init.0)?;
@@ -604,7 +637,24 @@ impl Watch {
                 }
                 Ok(())
             }
-            3 | 138 | 257 | 332 if self.pending.is_none() => Ok(()),
+            3 | 138 | 257 | 332 if self.pending.is_none() => {
+                if f.validator_open_phase() != file_io::ValidatorOpenPhase::Completed {
+                    let path =
+                        self.owners[Role::Path as usize].ok_or("fold open lacks path owner")?;
+                    let mut actual = [0; 9];
+                    if self.reserves != 1
+                        || !cpu
+                            .memory
+                            .as_ref()
+                            .ok_or("missing fold memory")?
+                            .read(path.base, &mut actual)
+                        || actual != *b"input.txt"
+                    {
+                        return err("fold path allocation differs from fixed initialized bytes");
+                    }
+                }
+                Ok(())
+            }
             _ => err("unexpected effect in file fold"),
         }
     }
@@ -702,6 +752,42 @@ impl Watch {
         };
         if let Some(c) = c {
             return self.start(cpu, i, c);
+        }
+        for (range, ok) in [
+            (
+                Some(self.sym.new),
+                matches!(
+                    self.pending,
+                    Some(Pending {
+                        role: Callee::New(_),
+                        ..
+                    })
+                ),
+            ),
+            (
+                Some(self.sym.release),
+                matches!(
+                    self.pending,
+                    Some(Pending {
+                        role: Callee::Release(_),
+                        ..
+                    })
+                ),
+            ),
+            (
+                self.sym.read,
+                matches!(
+                    self.pending,
+                    Some(Pending {
+                        role: Callee::Read,
+                        ..
+                    })
+                ),
+            ),
+        ] {
+            if range.is_some_and(|(lo, hi)| (lo..hi).contains(&cpu.ip)) && !ok {
+                return err("untracked file fold runtime entry");
+            }
         }
         for (range, ok) in [
             (self.sym.init, Some(Callee::Init)),
