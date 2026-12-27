@@ -44,7 +44,7 @@ pub fn observe(
         }
         name.push(byte);
     }
-    if name == [b'.'] || name == [b'.', b'.'] {
+    if name == *b"." || name == *b".." {
         return Ok(ReferenceObservation::Rejected(PathError::Invalid));
     }
     let mut found = None;
