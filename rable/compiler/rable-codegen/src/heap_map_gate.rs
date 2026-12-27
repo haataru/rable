@@ -833,6 +833,18 @@ pub(crate) fn prepare_fixed_physical(
                 {
                     return Err("map altered full exit accepted".into());
                 }
+                let mut wrong_offset = observed.clone();
+                wrong_offset.operations[0].offset ^= 1;
+                if compare_machine_history(
+                    graph,
+                    plan,
+                    history,
+                    &HeapMapModelRun::Complete(wrong_offset),
+                )
+                .is_ok()
+                {
+                    return Err("map altered operation offset accepted".into());
+                }
                 let mut wrong_owner = observed.clone();
                 wrong_owner.operations[0].result[0] = 0;
                 if compare_machine_history(

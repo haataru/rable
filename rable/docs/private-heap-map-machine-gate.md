@@ -109,11 +109,12 @@ Schedules below use lexicographic bits D=denied, A=available.
 | `collision_rehash.rb` | 3 | 0,0,0,0,93,93,93,93 | initial zero/full, capacity 2 full table, cyclic wrap, full replacement returning `u64::MAX`, remove predecessor followed by successful lookup of collider, absent remove, maximum key carrying zero payload, independent reserve 4 then 8, rehash ordering, move, drop |
 | `peer_move.rb` | 3 | 0,0,41,41,0,0,41,41 | two distinct owners with same key and different value, one grows while the other retains exact backing and bytes, full replacement, owner move, drop unrelated map, subsequent peer lookup and final release |
 | `zero_and_noop.rb` | 2 | 0,0,0,0 | zero target reserve consumes no response; successful first target makes second reserve a no-op (one consumed, optional unused response); denied first reserve makes second consume another; all absence and cleanup exact |
+| `full_probe_hole.rb` | 3 | 0,81,0,81,0,81,0,81 | fully occupied eight-slot table, complete cyclic full probe, deletion and replacement past stale hole, old value 81, rehash exact placement, independent peer preserved |
 
-For the first two fixtures every prefix shorter than K is incomplete; the
+For all three K=3 fixtures every prefix shorter than K is incomplete; the
 third completes on `[A]` and leaves one unused response on `[A,D]` and
 `[A,A]`. Both `[]` and `[D]` are incomplete for the third. Gate expected
-all-available results are 93, 41 and 0, respectively. If a source or graph
+all-available results are 93, 41, 0 and 81, respectively. The model-only matrix covers 52 histories (29 complete, 23 missing). A separate fixed physical gate initially includes only the first three sources and does not widen to the fourth. If a source or graph
 cannot verify under these exact finite histories, fix the actual cause;
 never weaken expected values, drop coverage, or auto-promote this profile.
 
