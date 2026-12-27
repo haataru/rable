@@ -915,6 +915,7 @@ pub fn model_closed_typed_sample_fixture_elf(
         composed: None,
         mutation: None,
         text: None,
+        pair: None,
         root: fixed_id(ResourceFixtureFunction::Main),
         generic: false,
     };
@@ -1027,6 +1028,7 @@ pub fn model_closed_typed_graph_elf(
         composed: None,
         mutation: None,
         text: None,
+        pair: None,
         root,
         generic: true,
     };

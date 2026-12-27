@@ -1793,6 +1793,7 @@ pub fn model_closed_text_typed_elf(
         typed: None,
         composed: None,
         text: Some(trace),
+        pair: None,
         mutation: None,
         root: plan.entry,
         generic: true,

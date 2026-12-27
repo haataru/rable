@@ -1399,6 +1399,7 @@ pub fn model_closed_typed_mutation_elf(
         composed: None,
         mutation: Some(Trace::new(frame, state, extra)),
         text: None,
+        pair: None,
         root,
         generic: true,
     };

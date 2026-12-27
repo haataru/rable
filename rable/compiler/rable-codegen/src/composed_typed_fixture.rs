@@ -19,6 +19,9 @@ use rable_semantics::ResourceFixtureAllocation;
 #[path = "scoped_loan_fixture.rs"]
 mod scoped_loan_fixture;
 pub use scoped_loan_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+#[cfg(test)]
+#[path = "scoped_pair_fixture.rs"]
+mod scoped_pair_fixture;
 
 #[path = "composed_typed_build.rs"]
 mod build;
@@ -494,6 +497,50 @@ fn capture_frame(
     code: &CompiledCode,
     tags: &[Tag],
 ) -> Result<CapturedFrame, String> {
+    let geometry = capture_geometry(extent, marker_offset, slots, before, code, tags)?;
+    #[cfg(test)]
+    if !geometry.pair_calls.is_empty() {
+        return Err("pair call outside single-token capture".into());
+    }
+    Ok(CapturedFrame {
+        frame: ComposedTypedFixtureFrame {
+            function,
+            frame_size: geometry.frame_size,
+            slot_offset: geometry.slot_offset,
+            slot_words: geometry.slot_words,
+            owners: geometry.owners,
+            copies: geometry.copies,
+            marker_slot: geometry.marker_slot,
+            markers: geometry.markers,
+            primitives: geometry.primitives,
+            calls: geometry.calls,
+            abi: physical_abi,
+        },
+        bytes: geometry.bytes,
+    })
+}
+struct CapturedGeometry {
+    frame_size: u32,
+    slot_offset: u32,
+    slot_words: u16,
+    owners: Vec<TypedSampleOwner>,
+    copies: Vec<TypedSampleCopy>,
+    marker_slot: u16,
+    markers: Vec<ComposedTypedMarkerSite>,
+    primitives: Vec<TypedSampleCallSite>,
+    calls: Vec<ComposedTypedCallSite>,
+    #[cfg(test)]
+    pair_calls: Vec<rable_semantics::PairMachineCallSite>,
+    bytes: Vec<u8>,
+}
+fn capture_geometry(
+    extent: u32,
+    marker_offset: u32,
+    slots: &FramePlan<'_, '_>,
+    before: &ir::Function,
+    code: &CompiledCode,
+    tags: &[Tag],
+) -> Result<CapturedGeometry, String> {
     let mut sized = before.sized_stack_slots.iter();
     let (slot, data) = sized.next().ok_or("missing composed explicit slot")?;
     if sized.next().is_some()
@@ -562,6 +609,8 @@ fn capture_frame(
             {
                 let id = match tag {
                     Some(Tag::Call { id, .. } | Tag::Helper { id, .. }) => id,
+                    #[cfg(test)]
+                    Some(Tag::PairHelper { id, .. }) => id,
                     _ => return Err("composed call lacks exact source tag".into()),
                 };
                 if target_id(before, &before.dfg.ext_funcs[func_ref].name)? != id.as_u32()
@@ -600,6 +649,8 @@ fn capture_frame(
     let mut finalized = BTreeSet::new();
     let mut primitives = Vec::new();
     let mut calls = Vec::new();
+    #[cfg(test)]
+    let mut pair_calls = Vec::new();
     let mut relocs = code.buffer.relocs().iter().collect::<Vec<_>>();
     relocs.sort_unstable_by_key(|r| r.offset);
     for reloc in relocs {
@@ -634,6 +685,13 @@ fn capture_frame(
                 let mut site = *site;
                 site.offset = start;
                 calls.push(site);
+                id
+            }
+            #[cfg(test)]
+            Some(Tag::PairHelper { id, site }) => {
+                let mut site = *site;
+                site.offset = start;
+                pair_calls.push(site);
                 id
             }
             _ => return Err("composed relocation wrong source tag".into()),
@@ -678,81 +736,96 @@ fn capture_frame(
         .chain(calls.iter().map(|s| (s.offset, s.offset + 5)))
         .chain(markers.iter().map(|m| (m.start, m.end)))
         .collect::<Vec<_>>();
+    #[cfg(test)]
+    ranges.extend(pair_calls.iter().map(|p| (p.offset, p.offset + 5)));
     ranges.sort_unstable();
     if ranges.windows(2).any(|p| p[0].1 > p[1].0) {
         return Err("composed call/marker ranges overlap".into());
     }
-    Ok(CapturedFrame {
-        frame: ComposedTypedFixtureFrame {
-            function,
-            frame_size: code.frame_size,
-            slot_offset,
-            slot_words: narrow(extent as usize / 8)?,
-            owners,
-            copies,
-            marker_slot: narrow(marker_offset as usize / 8)?,
-            markers,
-            primitives,
-            calls,
-            abi: physical_abi,
-        },
+    Ok(CapturedGeometry {
+        frame_size: code.frame_size,
+        slot_offset,
+        slot_words: narrow(extent as usize / 8)?,
+        owners,
+        copies,
+        marker_slot: narrow(marker_offset as usize / 8)?,
+        markers,
+        primitives,
+        calls,
+        #[cfg(test)]
+        pair_calls,
         bytes: bytes.to_vec(),
     })
 }
 impl CapturedFrame {
     fn bind(&self, image: &[u8], entry: u16, linked: bool) -> Result<(), String> {
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|e| e.to_string())?;
-        let name = symbol(self.frame.function, entry);
-        let mut matches = file.symbols().filter(|s| s.name() == Ok(name.as_str()));
-        let f = matches
-            .next()
-            .ok_or("missing exact composed frame symbol")?;
-        if matches.next().is_some()
-            || !f.is_definition()
-            || f.is_global() != (self.frame.function == entry)
-            || f.kind() != SymbolKind::Text
-        {
-            return Err("composed frame symbol differs".into());
-        }
-        let section = file
-            .section_by_index(f.section_index().ok_or("missing composed frame section")?)
-            .map_err(|e| e.to_string())?;
-        let actual = section
-            .data_range(f.address(), f.size())
-            .map_err(|e| e.to_string())?
-            .ok_or("composed frame outside section")?;
-        if actual.len() != self.bytes.len() {
-            return Err("composed frame compiled extent differs".into());
-        }
-        let mut expected = self.bytes.clone();
-        // Only exact captured PC-relative immediates may be relocated; the
-        // observer checks the actual linked call destinations independently.
-        if linked {
-            for offset in self
-                .frame
+        bind_frame_bytes(
+            image,
+            entry,
+            linked,
+            self.frame.function,
+            &self.bytes,
+            self.frame
                 .primitives
                 .iter()
                 .map(|p| p.offset)
-                .chain(self.frame.calls.iter().map(|c| c.offset))
-            {
-                let start = offset as usize + 1;
-                let end = start + 4;
-                expected
-                    .get_mut(start..end)
-                    .ok_or("composed relocation outside captured bytes")?
-                    .copy_from_slice(
-                        actual
-                            .get(start..end)
-                            .ok_or("composed relocation outside linked bytes")?,
-                    );
-            }
-        }
-        if actual != expected {
-            return Err("composed frame differs from original compiled bytes".into());
-        }
-        Ok(())
+                .chain(self.frame.calls.iter().map(|c| c.offset)),
+        )
     }
+}
+fn bind_frame_bytes(
+    image: &[u8],
+    entry: u16,
+    linked: bool,
+    function: u16,
+    bytes: &[u8],
+    offsets: impl Iterator<Item = u32>,
+) -> Result<(), String> {
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|e| e.to_string())?;
+    let name = symbol(function, entry);
+    let mut matches = file.symbols().filter(|s| s.name() == Ok(name.as_str()));
+    let f = matches
+        .next()
+        .ok_or("missing exact composed frame symbol")?;
+    if matches.next().is_some()
+        || !f.is_definition()
+        || f.is_global() != (function == entry)
+        || f.kind() != SymbolKind::Text
+    {
+        return Err("composed frame symbol differs".into());
+    }
+    let section = file
+        .section_by_index(f.section_index().ok_or("missing composed frame section")?)
+        .map_err(|e| e.to_string())?;
+    let actual = section
+        .data_range(f.address(), f.size())
+        .map_err(|e| e.to_string())?
+        .ok_or("composed frame outside section")?;
+    if actual.len() != bytes.len() {
+        return Err("composed frame compiled extent differs".into());
+    }
+    let mut expected = bytes.to_vec();
+    // Only exact captured PC-relative immediates may be relocated; the
+    // observer checks the actual linked call destinations independently.
+    if linked {
+        for offset in offsets {
+            let start = offset as usize + 1;
+            let end = start + 4;
+            expected
+                .get_mut(start..end)
+                .ok_or("composed relocation outside captured bytes")?
+                .copy_from_slice(
+                    actual
+                        .get(start..end)
+                        .ok_or("composed relocation outside linked bytes")?,
+                );
+        }
+    }
+    if actual != expected {
+        return Err("composed frame differs from original compiled bytes".into());
+    }
+    Ok(())
 }
 fn object(
     plan: &PreparedComposedTypedMachineLayout<'_>,
