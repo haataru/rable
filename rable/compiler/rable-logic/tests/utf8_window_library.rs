@@ -5,7 +5,7 @@ use rable_mir::lower;
 use rable_semantics::{Outcome, Value, execute};
 #[path = "../../rable-semantics/tests/support/utf8_window.rs"]
 mod utf8_oracle;
-use utf8_oracle::{incomplete_prefixes, oracle};
+use utf8_oracle::{CASES, incomplete_prefixes, oracle, scalar_oracle};
 
 const SOURCE: &str = include_str!("../../../library/text/utf8_window.rb");
 
@@ -98,6 +98,112 @@ fn malformed_prefix_cannot_be_proved_as_incomplete() {
 fn false_obligation()->u8 ensures{result==1}{
     let r:Utf8Boundary=utf8_window_boundary([224,159,0,0],2);
     return r.status;
+}
+"#
+    );
+    let p = lower(&rable_syntax::parse(&source).unwrap()).unwrap();
+    let report = verify(&p);
+    assert!(report.verified.is_none());
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.verdict == Verdict::Refuted),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn utf8_scalar_window_verified_decode_matches_independent_chars() {
+    let source = rable_syntax::parse(SOURCE).unwrap();
+    let p = lower(&source).unwrap();
+    let report = verify(&p);
+    assert!(
+        report.verified.is_some(),
+        "{:?}",
+        report
+            .findings
+            .iter()
+            .filter(|f| f.verdict != Verdict::Proved)
+            .collect::<Vec<_>>()
+    );
+    assert!(report.findings.iter().all(|f| f.verdict == Verdict::Proved));
+    let prefixes = incomplete_prefixes();
+    let check = |bytes: [u8; 4], used: u64| {
+        let (width, status, scalar) = scalar_oracle(bytes, used, &prefixes);
+        let args = [
+            Value::Array(bytes.into_iter().map(Value::U8).collect()),
+            Value::U64(used),
+        ];
+        assert_eq!(
+            execute(&p, "utf8_window_decode", &args, 100_000),
+            Outcome::Returned(Value::Record {
+                name: "Utf8Scalar".into(),
+                fields: vec![Value::U64(width), Value::U8(status), Value::U64(scalar)]
+            }),
+            "bytes={bytes:?}, used={used}"
+        );
+        assert_eq!(
+            execute(&p, "utf8_window_boundary", &args, 100_000),
+            Outcome::Returned(Value::Record {
+                name: "Utf8Boundary".into(),
+                fields: vec![Value::U64(width), Value::U8(status)]
+            }),
+            "decoder changes framing"
+        );
+    };
+    // Same exact fixed 48 framing cases, now with actual Unicode values.
+    for (bytes, used) in CASES {
+        check(bytes, used);
+    }
+    // All possible single-byte values, invalid extents and ignored suffixes.
+    for a in 0..=255 {
+        check([a, 255, 255, 255], 0);
+        check([a, 255, 255, 255], 1);
+    }
+    // Every possible second byte around each canonical lead boundary.
+    for a in [
+        0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf3, 0xf4, 0xf5,
+    ] {
+        for b in 0..=255 {
+            check([a, b, 255, 255], 2);
+        }
+    }
+    // Standard scalar encoder supplies complete values and every active prefix,
+    // including NUL, minimum/maximum widths and surrogate-gap edges.
+    for cp in [
+        0, 1, 127, 128, 129, 2047, 2048, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff, 0x20ac, 0x1f4a9,
+    ] {
+        let mut bytes = [0xff; 4];
+        let width = char::from_u32(cp).unwrap().encode_utf8(&mut bytes).len();
+        for used in 0..=4 {
+            check(bytes, used);
+        }
+        for i in 1..width {
+            for bad in [0, 127, 192, 255] {
+                let mut wrong = bytes;
+                wrong[i] = bad;
+                check(wrong, width as u64);
+            }
+        }
+        let mut suffix = bytes;
+        for b in &mut suffix[width..] {
+            *b = 0;
+        }
+        check(suffix, 4);
+    }
+    check([0; 4], u64::MAX);
+}
+#[test]
+fn utf8_scalar_window_false_value_contract_is_refuted() {
+    let source = format!(
+        "{SOURCE}\n{}",
+        r#"
+#[verified] #[total]
+fn false_obligation()->u64 ensures{result==1114110}{
+    let r:Utf8Scalar=utf8_window_decode([244,143,191,191],4);
+    return r.value;
 }
 "#
     );
