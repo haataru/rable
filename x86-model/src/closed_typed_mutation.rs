@@ -109,7 +109,7 @@ pub enum TypedMutationExitOperation {
     },
 }
 impl TypedMutationExitOperation {
-    fn kind(self) -> TypedMutationExitKind {
+    pub(super) fn kind(self) -> TypedMutationExitKind {
         match self {
             Self::Pop => TypedMutationExitKind::Pop,
             Self::Replace { .. } => TypedMutationExitKind::Replace,
