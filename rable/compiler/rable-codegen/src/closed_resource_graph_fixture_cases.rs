@@ -453,10 +453,10 @@ fn public_closed_resource_build_refuses_existing_and_dangling_output_before_link
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
-// Deliberate controlled native-gate test. Unlike the model-only fixture
-// tests above, the public build includes its one checked ordinary process.
+// Public resource builds only model the exact original. The separate
+// native module retains its fixed-source ordinary process tests.
 #[test]
-fn public_closed_resource_build_publishes_only_after_full_model_and_ordinary_gate() {
+fn public_closed_resource_build_publishes_only_after_full_model_gate() {
     let directory = tempfile::tempdir().unwrap();
     for (name, source, width, codes, expected) in [
         ("transfer", SOURCE, 3, &[30, 31, 32, 42][..], 42),
@@ -469,7 +469,7 @@ fn public_closed_resource_build_publishes_only_after_full_model_and_ordinary_gat
         assert_eq!(report.max_positive_reserve_sites, width);
         assert_eq!(report.modeled_histories, 1usize << width);
         assert_eq!(report.modeled_exit_codes, codes);
-        assert_eq!(report.native_exit, expected);
+        assert_eq!(report.modeled_all_available_exit, expected);
         assert!(report.modeled_events >= report.modeled_histories);
         assert!(report.modeled_retired_owners >= report.modeled_histories);
         assert!(report.modeled_allocation_responses >= report.modeled_histories);

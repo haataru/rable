@@ -222,7 +222,11 @@ fn explicit_resource_build_two_different_sources_and_default_is_not_changed() {
         assert!(report.contains("resource profile;"), "{report}");
         assert!(report.contains(model_description), "{report}");
         assert!(
-            report.contains(&format!("controlled ordinary native exit {native_status}")),
+            report.contains(&format!("modeled all-available exit {native_status}")),
+            "{report}"
+        );
+        assert!(
+            report.contains("no generated process during compilation"),
             "{report}"
         );
         assert!(report.contains("not a physical heap trace"), "{report}");

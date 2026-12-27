@@ -265,15 +265,28 @@ struct RetainedGraphImage {
     path: std::path::PathBuf,
     device: u64,
     inode: u64,
+    file: fs::File,
 }
 
 impl RetainedGraphImage {
     fn check(&self, bytes: &[u8]) -> Result<(), String> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
-        if !meta.is_file()
-            || meta.dev() != self.device
-            || meta.ino() != self.inode
+        self.check_mode(bytes, 0o400)
+    }
+
+    fn check_mode(&self, bytes: &[u8], mode: u32) -> Result<(), String> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        let identity = |meta: &fs::Metadata| {
+            meta.is_file()
+                && meta.dev() == self.device
+                && meta.ino() == self.inode
+                && meta.nlink() == 1
+                && meta.mode() & 0o7777 == mode
+                && meta.len() == bytes.len() as u64
+        };
+        let path_meta = || fs::symlink_metadata(&self.path).map_err(|e| e.to_string());
+        let held_meta = || self.file.metadata().map_err(|e| e.to_string());
+        if !identity(&path_meta()?)
+            || !identity(&held_meta()?)
             || fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
             || self.path.parent()
                 != Some(
@@ -281,14 +294,28 @@ impl RetainedGraphImage {
                         .map_err(|e| e.to_string())?
                         .as_path(),
                 )
-            || read_fixture_image(&self.path)? != bytes
         {
+            return Err("retained resource graph changed or escaped its private directory".into());
+        }
+        let mut actual = vec![0; bytes.len()];
+        self.file
+            .read_exact_at(&mut actual, 0)
+            .map_err(|e| e.to_string())?;
+        if actual != bytes || !identity(&path_meta()?) || !identity(&held_meta()?) {
             return Err("retained resource graph changed or escaped its private directory".into());
         }
         Ok(())
     }
-}
 
+    fn change_mode(&self, bytes: &[u8], from: u32, to: u32) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        self.check_mode(bytes, from)?;
+        self.file
+            .set_permissions(fs::Permissions::from_mode(to))
+            .map_err(|e| e.to_string())?;
+        self.check_mode(bytes, to)
+    }
+}
 #[cfg(test)]
 fn prepare_graph_fixture<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
@@ -315,12 +342,15 @@ fn link_graph_candidate_in<'g, 'p, 'proof>(
     graph: &'g PreparedBoundedResourceGraph<'p, 'proof>,
     directory: tempfile::TempDir,
 ) -> Result<(PreparedGraphFixture<'g, 'p, 'proof>, RetainedGraphImage), String> {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (object, captured) = graph_object(graph)?;
     let plan = graph.prepared_plan().verified_plan().plan();
     let runtime = buffer_link::compile_buffer_runtime(false, false)?;
     let output = directory.path().join("model-only-resource-graph");
     link_parts(&object, Some(&runtime), None, &output)?;
+    let file = fs::File::open(&output).map_err(|e| e.to_string())?;
+    file.set_permissions(fs::Permissions::from_mode(0o400))
+        .map_err(|e| e.to_string())?;
     let bytes = read_fixture_image(&output)?;
     for capture in &captured {
         capture.bind(&bytes, true)?;
@@ -338,12 +368,13 @@ fn link_graph_candidate_in<'g, 'p, 'proof>(
         .collect::<Result<Vec<_>, _>>()?;
     let entry = u16::try_from(plan.entry()).map_err(|_| "graph entry id overflow")?;
     let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
-    let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
     let image = RetainedGraphImage {
         directory,
         path,
         device: meta.dev(),
         inode: meta.ino(),
+        file,
     };
     image.check(&bytes)?;
     Ok((
