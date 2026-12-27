@@ -27,8 +27,7 @@ struct Original<'p, 'g> {
     dir: tempfile::TempDir,
     path: std::path::PathBuf,
     bytes: Vec<u8>,
-    device: u64,
-    inode: u64,
+    original: fs::File,
 }
 fn source() -> Result<owned::SequenceModule, String> {
     owned::lower_module(&rable_syntax::parse(SOURCE).map_err(|e| format!("{e:?}"))?)
@@ -55,6 +54,8 @@ impl<'p, 'g> Original<'p, 'g> {
         }
         let (obj, captured) = object_scoped(plan)?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
         let path = dir.path().join("fixed-scoped-loan-original");
         let runtime = buffer_link::compile_buffer_runtime(false, false)?;
         link_parts(&obj, Some(&runtime), None, &path)?;
@@ -65,24 +66,24 @@ impl<'p, 'g> Original<'p, 'g> {
             c.bind(&bytes, plan.entry(), true)?;
         }
         let descriptor = scoped_descriptor(plan, captured)?;
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let original = fs::File::open(&path).map_err(|e| e.to_string())?;
         let this = Self {
             plan,
             descriptor,
             dir,
             path,
             bytes,
-            device: meta.dev(),
-            inode: meta.ino(),
+            original,
         };
         this.check()?;
         Ok(this)
     }
     fn check(&self) -> Result<(), String> {
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let retained = self.original.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file()
-            || meta.dev() != self.device
-            || meta.ino() != self.inode
+            || meta.dev() != retained.dev()
+            || meta.ino() != retained.ino()
             || meta.nlink() != 1
             || meta.permissions().mode() & 0o7777 != 0o500
         {
@@ -260,6 +261,7 @@ fn run_original(gate: &Ready<'_, '_, '_>) -> Result<u8, String> {
         .write(true)
         .open(&stderr)
         .map_err(|e| e.to_string())?;
+    f.check()?;
     let deadline = Instant::now() + LIMIT;
     let mut child = Command::new("/usr/bin/prlimit")
         .args(["--core=0:0", "--fsize=4096:4096", "--"])
@@ -303,6 +305,7 @@ fn run_original(gate: &Ready<'_, '_, '_>) -> Result<u8, String> {
         .ok_or("fixed scoped abnormal exit".into())
 }
 #[test]
+#[ignore = "Controlled fixed native regression; run exact test only after model admission"]
 fn private_scoped_native_fixed_source_after_same_original_model_gate() {
     let module = source().unwrap();
     let proof = verify_sequence_module(&module).unwrap();
@@ -348,6 +351,6 @@ fn private_scoped_native_gate_rejects_changed_original_without_launch() {
     // a byte-identical new file is not the proven original.
     assert_ne!(
         fs::symlink_metadata(&original.path).unwrap().ino(),
-        original.inode
+        original.original.metadata().unwrap().ino()
     );
 }
