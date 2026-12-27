@@ -1,15 +1,13 @@
 //! Private test-only lowering of the verified canonical fixed-path file
 //! validator. The ordinary acyclic one-byte file route is unchanged. Only
 //! controlled scratch-file regression; no executable admission or caller path.
-use super::file_acquisition_lower::{
-    AcquisitionLayout, PATH, live_file, open_checked, read_checked, reserve_exact,
-};
+use super::file_acquisition_lower::{AcquisitionLayout, PATH, open_checked, validator_op};
 use super::*;
 use cranelift_object::object::{
     Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
 };
 use rable_logic::VerifiedFileValidator;
-use rable_mir::file_validator::{self, FileValidatorOp, FileValidatorPlan, MAX_VALIDATOR_BYTES};
+use rable_mir::file_validator::{self, FileValidatorPlan, MAX_VALIDATOR_BYTES};
 use rable_semantics::{
     ElfFileValidatorObservation, FileValidatorPolicy, model_closed_file_validator_elf,
 };
@@ -81,63 +79,7 @@ fn object(proof: &VerifiedFileValidator) -> Result<Vec<u8>, String> {
     for (id, block) in plan.blocks.iter().enumerate() {
         lower.b.switch_to_block(blocks[id]);
         for op in &block.ops {
-            match op {
-                FileValidatorOp::Base(
-                    op @ (Op::Empty { .. }
-                    | Op::Assign { .. }
-                    | Op::Eq { .. }
-                    | Op::Push { .. }
-                    | Op::PathValid { .. }
-                    | Op::Utf8Valid { .. }
-                    | Op::Drop { .. }),
-                ) => lower.op(op)?,
-                FileValidatorOp::Base(Op::ReserveTo {
-                    owner,
-                    capacity,
-                    success,
-                }) => reserve_exact(&mut lower, *owner, *capacity, *success)?,
-                FileValidatorOp::Base(op @ Op::FileReadInto { .. }) => {
-                    read_checked(&mut lower, &layout, id, op)?;
-                }
-                FileValidatorOp::Base(op @ Op::FileClose { file, .. }) => {
-                    let token = lower.get(*file);
-                    live_file(&mut lower, token);
-                    lower.op(op)?;
-                }
-                FileValidatorOp::Base(_) => {
-                    return Err(
-                        "unsupported base operation in private file-validator fixture".into(),
-                    );
-                }
-                FileValidatorOp::LtU64 { dest, left, right } => {
-                    let lhs = lower.value(*left);
-                    let rhs = lower.value(*right);
-                    let cmp = lower.b.ins().icmp(IntCC::UnsignedLessThan, lhs, rhs);
-                    lower.put_bool(*dest, cmp);
-                }
-                FileValidatorOp::CheckedSubU64 { dest, left, right } => {
-                    let lhs = lower.value(*left);
-                    let rhs = lower.value(*right);
-                    let ok = lower
-                        .b
-                        .ins()
-                        .icmp(IntCC::UnsignedGreaterThanOrEqual, lhs, rhs);
-                    lower.require(ok);
-                    let value = lower.b.ins().isub(lhs, rhs);
-                    lower.put(*dest, value);
-                }
-                FileValidatorOp::CheckedAddU64 { dest, left, right } => {
-                    let lhs = lower.value(*left);
-                    let rhs = lower.value(*right);
-                    let value = lower.b.ins().iadd(lhs, rhs);
-                    let ok = lower
-                        .b
-                        .ins()
-                        .icmp(IntCC::UnsignedGreaterThanOrEqual, value, lhs);
-                    lower.require(ok);
-                    lower.put(*dest, value);
-                }
-            }
+            validator_op(&mut lower, &layout, id, op)?;
         }
         match block.exit {
             Exit::Goto(next) => {

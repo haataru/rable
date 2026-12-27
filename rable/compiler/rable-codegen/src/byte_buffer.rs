@@ -14,6 +14,8 @@ mod file_acquisition_lower;
 mod file_prefix_composite_fixture;
 pub use file_prefix_composite_fixture::{FilePrefixArtifactReport, build_file_prefix_elf};
 #[cfg(test)]
+mod file_fold_fixture;
+#[cfg(test)]
 mod file_validator_fixture;
 
 fn edges(exit: &Exit) -> impl Iterator<Item = usize> {
