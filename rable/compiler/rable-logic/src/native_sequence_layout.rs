@@ -233,6 +233,16 @@ pub(crate) fn layout<'a>(
     })
 }
 
+/// The old byte profiles understand only an exact raw vector owner. A
+/// validated text owner shares the U8 element shape but not the owning role.
+/// Never erase its flavor, nor treat a loan as an owned vector.
+pub(crate) fn vector_owner_shape(kind: ir::LocalKind) -> Option<ShapeId> {
+    match kind {
+        ir::LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => Some(owner.shape),
+        _ => None,
+    }
+}
+
 /// Immutable evidence bound to exactly one verified closed graph. No native
 /// consumer exists. In particular no user-supplied shape/schedule or raw
 /// runtime descriptor can acquire this token's authority.
@@ -267,7 +277,9 @@ pub fn prepare_native_sequence_layout(
         return Err(UnsupportedModule);
     }
     let main = &module.functions[0];
-    if main.locals.iter().any(|local| local.kind.loan().is_some()) {
+    if main.locals.iter().any(|local| {
+        !matches!(local.kind, ir::LocalKind::Value(_)) && vector_owner_shape(local.kind).is_none()
+    }) {
         return Err(UnsupportedModule);
     }
     // First executable candidate (future work) would have a scalar exit
@@ -300,7 +312,7 @@ pub fn prepare_native_sequence_layout(
                 | Op::Len { .. }
                 | Op::Move { .. }
                 | Op::Drop { .. } => (),
-                Op::Call { .. } => {
+                Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
                     return Err(UnsupportedOperation(SequenceSite {
                         block,
                         op: Some(op),
@@ -313,7 +325,8 @@ pub fn prepare_native_sequence_layout(
             Exit::Return(None)
             | Exit::ReturnOwner(_)
             | Exit::TryPop { .. }
-            | Exit::TryReplace { .. } => {
+            | Exit::TryReplace { .. }
+            | Exit::TryFromUtf8 { .. } => {
                 return Err(UnsupportedOperation(SequenceSite { block, op: None }));
             }
         }

@@ -66,10 +66,11 @@ fn roles(module: &ir::SequenceModule) -> (usize, usize, usize) {
                 assert!(moved.replace((*source, *dest)).is_none());
             }
             Op::Empty { owner } => {
-                let LocalKind::Owner(shape) = main.locals[*owner].kind else {
+                let LocalKind::Owner(owner_type) = main.locals[*owner].kind else {
                     panic!()
                 };
-                if module.shapes[shape] == Ty::U16 {
+                assert_eq!(owner_type.flavor, ir::OwnerFlavor::Vector);
+                if module.shapes[owner_type.shape] == Ty::U16 {
                     assert!(peer.replace(*owner).is_none());
                 }
             }
@@ -180,8 +181,10 @@ fn literal_byte_transactions_match_independent_typed_source_all_schedules() {
                     .steps
                     .iter()
                     .filter_map(|step| {
-                        let ModuleEvent::Operation(event) = &step.event else {
-                            return None;
+                        let event = match &step.event {
+                            ModuleEvent::Operation(event) => event,
+                            ModuleEvent::Enter { .. } | ModuleEvent::Return { .. } => return None,
+                            other => panic!("unexpected non-vector fixture event {other:?}"),
                         };
                         let name = match event {
                             Event::Empty { .. } => "empty",
@@ -189,14 +192,21 @@ fn literal_byte_transactions_match_independent_typed_source_all_schedules() {
                             Event::Push { .. } => "push",
                             Event::At { .. } => "at",
                             Event::Move { .. } => "move",
-                            Event::Drop { .. } => "drop",
-                            _ => return None,
+                            Event::Drop { retired } => {
+                                assert_eq!(retired.flavor, ir::OwnerFlavor::Vector);
+                                "drop"
+                            }
+                            Event::Copy { .. } | Event::Project { .. } | Event::Len { .. } => {
+                                return None;
+                            }
+                            other => panic!("unsupported byte fixture operation {other:?}"),
                         };
                         let mut live: Vec<_> = step
                             .live
                             .iter()
                             .map(|snapshot| {
                                 let source = &snapshot.owner;
+                                assert_eq!(source.flavor, ir::OwnerFlavor::Vector);
                                 let stride = match &module.shapes[source.shape] {
                                     Ty::U16 => 2,
                                     Ty::Record { name, .. } if name == "Sample" => 12,
@@ -391,11 +401,12 @@ fn equal_width_distinct_nominal_owner_bindings_are_not_interchangeable() {
             .iter()
             .enumerate()
             .find_map(|(id, local)| {
-                let LocalKind::Owner(shape) = local.kind else {
+                let LocalKind::Owner(owner) = local.kind else {
                     return None;
                 };
-                matches!(&module.shapes[shape], Ty::Record { name, .. } if name == wanted)
-                    .then_some((id, shape))
+                assert_eq!(owner.flavor, ir::OwnerFlavor::Vector);
+                matches!(&module.shapes[owner.shape], Ty::Record { name, .. } if name == wanted)
+                    .then_some((id, owner.shape))
             })
             .unwrap()
     };

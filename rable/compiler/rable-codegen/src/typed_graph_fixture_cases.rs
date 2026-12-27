@@ -160,6 +160,11 @@ fn stride(module: &ir::SequenceModule, shape: ir::ShapeId) -> u64 {
     }
 }
 fn snapshot(module: &ir::SequenceModule, owner: &Snapshot) -> SequenceByteSnapshot {
+    assert_eq!(
+        owner.flavor,
+        ir::OwnerFlavor::Vector,
+        "only raw vector snapshots may enter this byte profile"
+    );
     SequenceByteSnapshot {
         local: owner.local,
         identity: owner.id.generation(),

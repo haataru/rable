@@ -52,6 +52,7 @@ impl TypedMachineSlot {
 pub enum TypedMachineLayoutError {
     UnsupportedShape(ShapeId),
     UnsupportedLoan,
+    UnsupportedText,
     FrameLimit,
     InvalidSchedule,
     UnsupportedOperand(SequenceSite),
@@ -228,13 +229,18 @@ pub fn prepare_typed_machine_layout<'a>(
                     .stride() as u32,
             ),
             LocalKind::Shared(_) | LocalKind::Exclusive(_) => return Err(E::UnsupportedLoan),
-            LocalKind::Owner(shape) => (
-                TypedMachineRole::Owner {
-                    shape,
-                    mutable: local.mutable,
-                },
-                8,
-            ),
+            LocalKind::Owner(owner)
+                if owner.flavor == rable_mir::owned_sequence::OwnerFlavor::Vector =>
+            {
+                (
+                    TypedMachineRole::Owner {
+                        shape: owner.shape,
+                        mutable: local.mutable,
+                    },
+                    8,
+                )
+            }
+            LocalKind::Owner(_) => return Err(E::UnsupportedText),
         };
         let reserved_width = width.checked_add(7).ok_or(E::FrameLimit)? & !7;
         let offset = frame_bytes;

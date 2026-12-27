@@ -124,7 +124,11 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             .and_then(|function| function.locals.get(local.local))
             .ok_or(SequenceByteError::WrongRole)?;
         match declaration.kind {
-            LocalKind::Owner(shape) if !write || declaration.mutable => Ok(shape),
+            LocalKind::Owner(owner)
+                if owner.flavor == ir::OwnerFlavor::Vector && (!write || declaration.mutable) =>
+            {
+                Ok(owner.shape)
+            }
             _ => Err(SequenceByteError::WrongRole),
         }
     }
@@ -444,7 +448,10 @@ mod tests {
         let local = module.functions[0]
             .locals
             .iter()
-            .position(|local| local.mutable && matches!(local.kind, LocalKind::Owner(_)))
+            .position(|local| {
+                local.mutable
+                    && crate::native_sequence_layout::vector_owner_shape(local.kind).is_some()
+            })
             .unwrap();
         let place = |activation| ByteOwnerPlace {
             activation,
