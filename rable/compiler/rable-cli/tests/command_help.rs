@@ -13,7 +13,7 @@ fn build_help_describes_the_output_without_opening_any_input() {
     // A real file with this name makes the test sensitive to accidentally
     // dispatching the compiler rather than returning help.
     std::fs::write(dir.path().join("--help"), "@").unwrap();
-    let expected = "Usage: rable build FILE.rb [--profile resource|typed-sequence|file-prefix] [-o OUTPUT]\n\nWrite a verified Linux x86-64 ELF (default: FILE without .rb). Explicit profiles require -o OUTPUT: resource admits bounded standalone byte-owner graphs; typed-sequence admits bounded standalone Copy-element graphs, including closed fresh-owner and Take/return helpers; file-prefix admits a fixed input.txt read-only composition (0..16 bytes). Each requires proof and finite model/native validation. Never overwrites an existing output.\n";
+    let expected = "Usage: rable build FILE.rb [--profile resource|typed-sequence|file-prefix] [-o OUTPUT]\n\nWrite a verified Linux x86-64 ELF (default: FILE without .rb). Explicit profiles require -o OUTPUT: resource admits bounded standalone byte-owner graphs; typed-sequence admits bounded standalone Vector Copy-element graphs, including one-frame Pop-only or Replace-only and closed fresh-owner and Take/return helpers; file-prefix admits a fixed input.txt read-only composition (0..16 bytes). Each requires proof and finite model/native validation. Never overwrites an existing output.\n";
     for args in [["build", "--help"], ["build", "-h"], ["help", "build"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_rable"))
             .current_dir(dir.path())
