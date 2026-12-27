@@ -22,6 +22,19 @@ by the [hardening gate](mvp-hardening-plan.md).
   atop the standard-library candidate. This is a bounded host-language
   logical owner model, not an ordinary Rable source collection or a new
   compiler admission. Integrated acceptance is still pending.
+- **Later private Slots256 and typed logical associative candidate:**
+  `c87e6c2dd387606f98d843aa06e7b9552505ac24` builds two fixed sparse
+  u64/u64 map programs with capacities through 256 and compares all 30
+  source/reference/decoded histories; their two ordinary Linux statuses
+  105 and 77 were separately observed after the exact retained-image gate.
+  The separate 60-collision dense case matches 7 modeled histories and
+  24,210 byte events on its successful rehash; it is model-only and does
+  not fill 256 slots. Public heap-map capacity selection remains capped at
+  64. The accompanying [typed associative reference](typed-associative-copy-scalar-model.md)
+  is a pure logical Map/Set owner model for exact built-in Copy scalar
+  witnesses (bool/u8/i16/u64), not source syntax, native generic collections,
+  a target layout, or a compiled iterator. Integrated publication remains
+  separate from these local observations.
 - Evidence rows describe the admitted source paths and recorded exact
   fixtures. They do not extrapolate a successful bounded case to an
   unrestricted implementation of the corresponding feature.

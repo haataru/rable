@@ -412,6 +412,14 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch
+            buffer_link::private_slots256_runtime_rejects_mixed_and_standalone_cfg_without_launch
+            heap_map_gate::private_slots256_fixed_literal_sparse_and_maximal_collision_histories
+            heap_map_gate::private_slots256_sparse_exact_same_retained_image_all_histories
+            heap_map_gate::private_slots256_dense_collision_exact_byte_work_boundary_model_only
+            heap_map_gate::private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch
+            typed_sequence_kernel::heap_map_fixture::private_slots256_linker_rejects_selected_mode_and_cross_tier_identity_without_launch
+            typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_physical_both_preflight_without_launch
+            typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           )
           native_tests=(
             typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
@@ -420,6 +428,8 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_collision16_native_after_exact_gate
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_grow64_native_after_exact_gate
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_peer64_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_collision256_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_peer256_native_after_exact_gate
           )
           for test in "${model_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
@@ -427,9 +437,9 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
           # Fixed source and retained original image, exact full/short model
-          # gate before each of the six approved ordinary Linux runs (three
-          # narrow, three wide); no denial sweep or public/user-selected
-          # executable here.
+          # gate before each of the eight approved ordinary Linux runs (three
+          # narrow, three wide and two sparse Slots256). Dense Slots256
+          # remains model-only; no denial sweep or public/user-selected executable.
           for test in "${native_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
             [[ $(grep -Fxc "$test: test" <<< "$ignored") == 1 ]]
@@ -530,12 +540,22 @@ jobs:
           --skip typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch
+          --skip buffer_link::private_slots256_runtime_rejects_mixed_and_standalone_cfg_without_launch
+          --skip heap_map_gate::private_slots256_fixed_literal_sparse_and_maximal_collision_histories
+          --skip heap_map_gate::private_slots256_sparse_exact_same_retained_image_all_histories
+          --skip heap_map_gate::private_slots256_dense_collision_exact_byte_work_boundary_model_only
+          --skip heap_map_gate::private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::private_slots256_linker_rejects_selected_mode_and_cross_tier_identity_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_physical_both_preflight_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_peer_move_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_zero_and_noop_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_collision16_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_grow64_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_peer64_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_collision256_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_peer256_native_after_exact_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
