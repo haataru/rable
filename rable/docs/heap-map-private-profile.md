@@ -15,7 +15,7 @@ and direct call-scoped borrow kinds are checked structurally; every owner
 must be explicitly dropped before return. Assignment, owner copies,
 shadowing, alias locals, escaped loans, branches, dynamic operands, and
 custom types/effects fail closed. The original profile was capacity 0/2/4/8; the public-extension candidate
-selects exact minimum tiers with capacities 16/32/64 also admitted. At most
+selects exact minimum tiers with capacities 16/32/64/128/256 also admitted. At most
 two owners may be live. There are at most eight
 distinct owner locals, 64 operations, and three positive reserve sites;
 zero reserve consumes no response. This is intentionally not general MIR

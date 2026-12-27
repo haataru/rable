@@ -1,12 +1,12 @@
 # Explicit private Slots256 heap-map source/proof tier
 
-This candidate extends only explicit source graph and finite proof
-selection. `lower_source_with_tier(..., Slots256)` and
-`verify_with_tier(..., Slots256)` may admit the new 128/256 literal slot
-capacities along with the prior powers of two. Public minimum-tier selection
-still uses the exact Slots64 horizon and rejects 128/256 without trying
-another route. Existing Slots8/16/64, generic limits and all other profiles
-stay unchanged.
+The explicit source/proof tier introduced `lower_source_with_tier(..., Slots256)`
+and `verify_with_tier(..., Slots256)` for literal 128/256 slot capacities.
+The separate public activation candidate classifies a single checked source
+snapshot under the Slots256 shape horizon and selects Slots256 exactly for
+128/256; existing Slots8/16/64 retain their previous minimum tiers and
+runtime routes. Generic limits and all other profiles stay unchanged.
+An explicit private proof/image alone cannot confer public build authority.
 
 Slots256 has max256 slots, exact initialized 24-byte slot size, at most
 6144 bytes per mapping (not page rounded), two live owners, at most
@@ -23,11 +23,13 @@ The isolated test has 3 positive reserve sites (128, peer256, 256) and
 one zero no-op. It checks all 15 histories, collision wrap and exact
 old-slot-order reinsertion, fresh backing and untouched peer on success,
 no state change on denied growth, stale initialized lanes after removal,
-move/drop and full return contracts. Wrong tier, public selection,
+move/drop and full return contracts. Wrong smaller tier, unsupported minimum selection,
 invalid/overflow capacities, unsupported key shape, more than three
 positive requests and false contracts fail closed.
 
-This source proof is not native codegen or public support. A separate
-wider reference/byte-footprint/decoded-image gate and explicitly
-approved fixed Linux observations must pass before any activation of
-this tier in the existing explicit heap-map build.
+Source proof alone is not native codegen or public support. The activation
+candidate requires the exact source-selected proof, wider independent
+reference/byte-footprint/decoded-image gate, and same held original with
+atomic no-clobber publication. Compilation never launches the generated
+program. Controlled fixed Linux observations remain a separate release
+check, not a guarantee of physical allocation histories.

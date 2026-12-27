@@ -29,6 +29,8 @@ fn minimum_tier_classifies_exact_literals_before_shared_proof() {
         (16, Slots16),
         (32, Slots64),
         (64, Slots64),
+        (128, Slots256),
+        (256, Slots256),
     ] {
         let input = source(cap);
         let g = graph::lower_source_minimum_tier(&input).unwrap();
@@ -65,12 +67,20 @@ fn minimum_tier_classifies_exact_literals_before_shared_proof() {
 
     // Highest stored capacity can precede a lower/no-op reserve, or be
     // last. Complete and missing-response paths do not select runtime tier.
-    for capacities in [[64, 16, 2], [2, 16, 64], [16, 8, 2]] {
+    for capacities in [
+        [64, 16, 2],
+        [2, 16, 64],
+        [16, 8, 2],
+        [256, 64, 128],
+        [2, 16, 128],
+    ] {
         let input=source(capacities[0]).replace("map_drop(m);",&format!(
             "let a:MapReserveResult=map_try_reserve(&mut m,{}); let b:MapReserveResult=map_try_reserve(&mut m,{}); map_drop(m);",
             capacities[1], capacities[2]
         ));
-        let expected = if capacities.contains(&64) {
+        let expected = if capacities.iter().any(|&cap| cap >= 128) {
+            Slots256
+        } else if capacities.contains(&64) {
             Slots64
         } else {
             Slots16
@@ -95,7 +105,7 @@ fn minimum_tier_classifies_exact_literals_before_shared_proof() {
 #[test]
 fn minimum_tier_rejects_bad_source_without_widening_or_retry() {
     use HeapMapTier::*;
-    for target in [1, 3, 17, 65, 257, u64::MAX] {
+    for target in [1, 3, 17, 65, 129, 255, 257, 512, u64::MAX] {
         let input = source(target);
         assert!(graph::lower_source_minimum_tier(&input).is_err());
         assert!(heap_map_proof::verify_minimum_tier(&input).is_err());

@@ -112,12 +112,14 @@ fn heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber() {
 
 const WIDE16: &str = include_str!("../../rable-codegen/tests/fixtures/public_heap_map_16.rb");
 const WIDE64: &str = include_str!("../../rable-codegen/tests/fixtures/public_heap_map_64.rb");
+const WIDE256: &str = include_str!("../../rable-codegen/tests/fixtures/public_heap_map_256.rb");
 
 #[test]
 fn heap_map_cli_builds_custom_wider_tiers_without_execution() {
     for (source, cap, status, histories) in [
         (WIDE16, 16, 61, "2 full modeled allocation histories"),
         (WIDE64, 64, 107, "8 full modeled allocation histories"),
+        (WIDE256, 256, 113, "4 full modeled allocation histories"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("main.rb"), source).unwrap();
@@ -157,28 +159,36 @@ fn heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback() {
         WIDE64.replace("&mut table,64", "&mut table,18446744073709551615"),
         WIDE64.replace("HashMap<u64,u64>", "HashMap<u8,u64>"),
         WIDE64.replace("map_drop(table);", ""),
+        WIDE256.replace("result==0 || result==113", "result==0"),
+        WIDE256.replace("&mut measurements,128", "&mut measurements,129"),
+        WIDE256.replace("&mut measurements,256", "&mut measurements,257"),
+        WIDE256.replace("&mut measurements,256", "&mut measurements,128+128"),
+        WIDE256.replace("HashMap<u64,u64>", "HashMap<u8,u64>"),
+        WIDE256.replace("map_drop(result_map);", ""),
     ] {
         fs::write(&main, source).unwrap();
         assert!(!build(dir.path()).status.success());
         assert!(!target.exists());
     }
-    fs::write(&main, WIDE64).unwrap();
-    for args in [
-        vec!["build", "main.rb", "-o", "out"],
-        vec![
-            "build",
-            "main.rb",
-            "--profile",
-            "typed-sequence",
-            "-o",
-            "out",
-        ],
-        vec!["build", "main.rb", "--profile", "resource", "-o", "out"],
-        vec!["build", "main.rb", "--profile", "heap-map", "-o", "main.rb"],
-    ] {
-        assert!(!cli(dir.path(), &args).status.success());
-        assert!(!target.exists());
-        assert_eq!(fs::read_to_string(&main).unwrap(), WIDE64);
+    for source in [WIDE64, WIDE256] {
+        fs::write(&main, source).unwrap();
+        for args in [
+            vec!["build", "main.rb", "-o", "out"],
+            vec![
+                "build",
+                "main.rb",
+                "--profile",
+                "typed-sequence",
+                "-o",
+                "out",
+            ],
+            vec!["build", "main.rb", "--profile", "resource", "-o", "out"],
+            vec!["build", "main.rb", "--profile", "heap-map", "-o", "main.rb"],
+        ] {
+            assert!(!cli(dir.path(), &args).status.success());
+            assert!(!target.exists());
+            assert_eq!(fs::read_to_string(&main).unwrap(), source);
+        }
     }
     std::os::unix::fs::symlink("missing", &target).unwrap();
     assert!(!build(dir.path()).status.success());
