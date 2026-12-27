@@ -29,10 +29,6 @@ use rable_semantics::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
-#[path = "composed_mutation_compare.rs"]
-mod mutation;
-#[cfg(test)]
-pub(super) use mutation::compare_mixed_all;
 macro_rules! need {
     ($cond:expr) => {
         if !$cond {
@@ -56,6 +52,10 @@ macro_rules! same {
         }
     };
 }
+#[path = "composed_mutation_compare.rs"]
+mod mutation;
+#[cfg(test)]
+pub(super) use mutation::compare_mixed_all;
 fn narrow(n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| "numeric source role outside bound".into())
 }

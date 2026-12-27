@@ -258,23 +258,23 @@ fn required(plan: Plan<'_, '_>, live: &BTreeSet<usize>) -> Result<BTreeSet<P>, S
                 }
             }
             #[cfg(test)]
-            if matches!(plan, Plan::Mutation(_)) {
-                if let Some(meta) = frame.mutation(source_site(frame, block, None)?) {
-                    for call in &meta.calls {
-                        use rable_logic::TypedMutationPrimitive as M;
-                        match call.primitive {
-                            M::Cap => {
-                                set.insert(P::Cap);
-                            }
-                            M::Len => {
-                                set.insert(P::Len);
-                            }
-                            M::Read => {
-                                set.insert(P::Read);
-                            }
-                            M::Write | M::TruncateTail => {}
-                            _ => return Err("unsupported composed mutation import".into()),
+            if matches!(plan, Plan::Mutation(_))
+                && let Some(meta) = frame.mutation(source_site(frame, block, None)?)
+            {
+                for call in &meta.calls {
+                    use rable_logic::TypedMutationPrimitive as M;
+                    match call.primitive {
+                        M::Cap => {
+                            set.insert(P::Cap);
                         }
+                        M::Len => {
+                            set.insert(P::Len);
+                        }
+                        M::Read => {
+                            set.insert(P::Read);
+                        }
+                        M::Write | M::TruncateTail => {}
+                        _ => return Err("unsupported composed mutation import".into()),
                     }
                 }
             }
