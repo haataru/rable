@@ -219,6 +219,9 @@ fn required(
                         ComposedByteInstruction::TextMove { .. }
                         | ComposedByteInstruction::IntoBytes { .. }
                         | ComposedByteInstruction::OwnerCall { .. } => (),
+                        ComposedByteInstruction::ScopedCall { .. } => {
+                            return Err("scoped call outside private native text profile".into());
+                        }
                         ComposedByteInstruction::Local(_) => unreachable!(),
                     }
                     continue;
@@ -459,6 +462,9 @@ fn lower_text<'p, 'g>(
                     lower.clear(*owner)?;
                     marker(&mut lower, frame, at, TextMachinePhase::Local)?;
                 }
+                ComposedByteInstruction::ScopedCall { .. } => {
+                    return Err("scoped call outside private native text profile".into());
+                }
                 ComposedByteInstruction::IntoBytes { source, dest } => {
                     if frame.conversion(at)
                         != Some(TextMachineConversion::IntoBytes {
@@ -522,6 +528,9 @@ fn lower_text<'p, 'g>(
                 }
                 marker(&mut lower, frame, at, TextMachinePhase::Return)?;
                 lower.b.ins().return_(&[*v]);
+            }
+            ComposedByteExit::ReturnUnit => {
+                return Err("unit return outside private native text profile".into());
             }
             ComposedByteExit::ReturnOwner(local) => {
                 if frame.return_owner_local(at) != Some(narrow(*local)?)

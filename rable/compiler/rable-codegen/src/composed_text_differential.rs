@@ -650,6 +650,14 @@ pub(super) fn compare_decoded(
                 }
                 TextTypedPhase::Local
             }
+            E::ScopedEnter { .. }
+            | E::ScopedCall { .. }
+            | E::ScopedReturn { .. }
+            | E::ScopedResume { .. }
+            | E::LoanStart { .. }
+            | E::LoanEnd { .. } => {
+                return Err("scoped event outside private native text profile".into());
+            }
             E::Call { .. } => TextTypedPhase::Call,
             E::Return { .. } => TextTypedPhase::Return,
             E::Resume { .. } => TextTypedPhase::Resume,
@@ -914,6 +922,9 @@ pub(super) fn compare_decoded(
         same!(actual.copies, expected_copies);
         if let E::Return { value, .. } = &step.event {
             let result = match value {
+                ComposedByteReturn::Unit => {
+                    return Err("unit return outside private native text profile".into());
+                }
                 ComposedByteReturn::Owner(o) => ResourceGraphValue::Owner(identity(o.identity)?),
                 ComposedByteReturn::Copy(v) => {
                     let [byte] = v.bytes.as_slice() else {
