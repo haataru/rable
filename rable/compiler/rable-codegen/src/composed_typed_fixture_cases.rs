@@ -387,6 +387,9 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
                     },
                 });
             }
+            ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
+                return Err("unexpected loan history in composed owner-transfer fixture".into());
+            }
             _ => (),
         }
     }
@@ -493,6 +496,9 @@ fn descriptor(
         for (local, d) in source.locals.iter().enumerate() {
             let local = narrow(local)?;
             match d.kind {
+                LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
+                    return Err("unexpected loan role in composed owner-transfer descriptor".into());
+                }
                 LocalKind::Owner(shape) => {
                     owners.push(TypedSampleOwner {
                         local,

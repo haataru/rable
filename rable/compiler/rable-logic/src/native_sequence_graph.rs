@@ -380,6 +380,9 @@ fn prepare_mutation_graph(
     let mut frame = 0usize;
     for local in &main.locals {
         let width = match local.kind {
+            LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
+                return Err(E::Layout(NativeSequenceLayoutError::UnsupportedModule));
+            }
             LocalKind::Owner(_) => 8,
             LocalKind::Value(shape) => prepared.layout(shape).ok_or(E::Bounds)?.stride() as usize,
         };

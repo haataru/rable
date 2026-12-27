@@ -395,6 +395,8 @@ fn scoped_loan_proof_does_not_admit_either_native_byte_profile() {
     "#;
     let module = lower(source);
     let proof = verify_sequence_module(&module).expect("closed loan proof");
+    assert!(rable_logic::prepare_byte_replace_graph(&proof).is_err());
+    assert!(rable_logic::prepare_byte_pop_graph(&proof).is_err());
     assert!(prepare_native_sequence_layout(&proof).is_err());
     assert!(matches!(
         prepare_composed_byte_graph(&proof),

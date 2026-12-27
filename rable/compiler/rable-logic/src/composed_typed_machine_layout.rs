@@ -348,6 +348,7 @@ fn prepare_frame(
     for (local, decl) in source.locals.iter().enumerate() {
         narrow(local)?;
         let (role, width) = match decl.kind {
+            LocalKind::Shared(_) | LocalKind::Exclusive(_) => return Err(E::BadFrame(id)),
             LocalKind::Value(shape) => (
                 TypedMachineRole::Copy {
                     shape,

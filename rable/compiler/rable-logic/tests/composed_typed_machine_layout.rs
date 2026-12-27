@@ -46,6 +46,9 @@ fn inspect(
         for (slot, local) in frame.slots().iter().zip(&f.locals) {
             assert_eq!(slot.offset(), next);
             let (role, width) = match local.kind {
+                LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
+                    panic!("composed owner transfer fixture must never admit a loan role")
+                }
                 LocalKind::Owner(shape) => (
                     TypedMachineRole::Owner {
                         shape,
