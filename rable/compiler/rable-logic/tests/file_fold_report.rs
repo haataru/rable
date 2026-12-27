@@ -183,6 +183,35 @@ fn file_fold_transport_and_inconclusive_cases_do_not_format_or_consume_output() 
         );
         assert_eq!(got.unused, &writes);
     }
+    let mut path = schedule(&[]);
+    path.path_reserve = ReserveOutcome::Denied;
+    let mut probe = schedule(&[]);
+    probe.probe_reserve = ReserveOutcome::Denied;
+    let mut close_read = schedule(&read_error);
+    close_read.close = CloseResponse::Error;
+    let mut close_overflow = schedule(&overflow);
+    close_overflow.close = CloseResponse::Error;
+    for (s, transport) in [
+        (path, Transport::AllocationDenied),
+        (probe, Transport::AllocationDenied),
+        (close_read, Transport::CloseError),
+        (close_overflow, Transport::CloseError),
+    ] {
+        let got = proof.interpret(s, &writes).unwrap();
+        assert_eq!(got.fold.completion, FoldCompletion::Transport(transport));
+        assert_eq!(got.completion, Completion::FoldStopped);
+        assert!(!got.formatter_attempted && got.events.is_empty());
+        assert_eq!(got.unused, &writes);
+    }
+    let malformed = [ReadResponse::Data(&[255; 18])];
+    let got = proof.interpret(schedule(&malformed), &writes).unwrap();
+    assert!(matches!(
+        got.fold.completion,
+        FoldCompletion::AcquisitionFault(_)
+    ));
+    assert_eq!(got.completion, Completion::FoldStopped);
+    assert!(!got.formatter_attempted && got.events.is_empty());
+    assert_eq!(got.unused, &writes);
     let got = proof.interpret(schedule(&[]), &writes).unwrap();
     assert_eq!(got.completion, Completion::FoldStopped);
     assert!(!got.formatter_attempted && got.events.is_empty());
@@ -214,4 +243,20 @@ fn file_fold_formatter_requires_exact_state_invariant_and_proved_extent() {
     assert!(lower_report_standalone(&rable_syntax::parse(&called).unwrap()).is_err());
     let wrong_shape = SOURCE.replace("used:u64}", "used:u8}");
     assert!(lower_report_standalone(&rable_syntax::parse(&wrong_shape).unwrap()).is_err());
+}
+
+#[test]
+fn verified_empty_report_preserves_source_status_and_unused_write_schedule() {
+    let source = SOURCE.replace("used:7", "used:0");
+    assert_ne!(source, SOURCE);
+    let proof = verify_fixed_file_fold_report(&plan(&source), 17).unwrap();
+    let reads = [ReadResponse::Data(&[42]), ReadResponse::Eof];
+    let writes = [WriteReply::Error];
+    let got = proof.interpret(schedule(&reads), &writes).unwrap();
+    assert_eq!(got.fold.completion, FoldCompletion::Application(42));
+    assert_eq!(got.completion, Completion::Write(WriteCompletion::Complete));
+    assert!(got.formatter_attempted && got.delivered.is_empty() && got.events.is_empty());
+    assert_eq!(got.proposed.unwrap().used, 0);
+    assert_eq!(got.proposed.unwrap().hi, u64::MAX);
+    assert_eq!(got.unused, &writes);
 }
