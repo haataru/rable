@@ -81,6 +81,7 @@ fn with_plan<T>(
                 .map_err(|e| format!("typed Pop machine preparation: {e:?}"))?;
             f(&plan)
         }
+        Profile::Mixed => Err("mixed typed mutation is not publicly admitted".into()),
         Profile::Replace => {
             let graph = prepare_byte_replace_graph(verified)
                 .map_err(|e| format!("typed Replace byte graph: {e:?}"))?;
@@ -106,6 +107,7 @@ impl<'p, 'g> Candidate<'p, 'g> {
     fn new(plan: &'p PreparedTypedMutationMachineLayout<'g>, parent: &Path) -> R<Self> {
         let required = plan.required_primitives();
         if plan.capacity_limit() != CAP
+            || plan.profile() == Profile::Mixed
             || plan.max_growth_responses() > 3
             || plan.tag_bound() > MAX_EVENTS - 2
             || (plan.profile() == Profile::Replace && required.contains(&P::TruncateTail))

@@ -118,13 +118,16 @@ pub use native_sequence_graph::{
     ByteSequenceReport,
     ByteSequenceStep,
     PackedSequenceCopy,
+    PreparedByteMixedGraph,
     PreparedBytePopGraph,
     PreparedByteReplaceGraph,
     PreparedByteSequenceGraph,
+    evaluate_byte_mixed_graph,
     evaluate_byte_pop_graph,
     evaluate_byte_replace_graph,
     evaluate_byte_sequence_graph,
     lower_byte_sequence_graph,
+    prepare_byte_mixed_graph,
     prepare_byte_pop_graph,
     prepare_byte_replace_graph,
 };
@@ -144,7 +147,8 @@ pub use typed_mutation_machine_layout::{
     TypedMutationExitKind, TypedMutationExitOperation, TypedMutationExitSite,
     TypedMutationLayoutError, TypedMutationMachineSite, TypedMutationMarker,
     TypedMutationMarkerOutcome, TypedMutationPrimitive, TypedMutationProfile,
-    prepare_typed_pop_machine_layout, prepare_typed_replace_machine_layout,
+    prepare_typed_mixed_machine_layout, prepare_typed_pop_machine_layout,
+    prepare_typed_replace_machine_layout,
 };
 mod typed_machine_layout;
 pub use typed_machine_layout::{

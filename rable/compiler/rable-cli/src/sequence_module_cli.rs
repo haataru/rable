@@ -816,6 +816,9 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
         let profile = match report.profile {
             rable_logic::TypedMutationProfile::Pop => "pop-only",
             rable_logic::TypedMutationProfile::Replace => "replace-only",
+            rable_logic::TypedMutationProfile::Mixed => {
+                return Err("mixed typed mutation is not publicly admitted".into());
+            }
         };
         println!(
             "built {}: typed-sequence profile, {profile}; {} full modeled allocation histories (maximum {} positive growth responses), {} shorter complete and {} shorter incomplete histories; controlled ordinary native exit {}",

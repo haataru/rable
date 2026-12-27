@@ -6,6 +6,7 @@ use super::{typed::GenericTypedState, *};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypedMutationProfile {
+    Mixed,
     Pop,
     Replace,
 }
@@ -316,11 +317,13 @@ fn roles(
             || c.width != e.stride
             || !matches!(
                 (desc.profile, e.operation),
-                (TypedMutationProfile::Pop, TypedMutationExitOperation::Pop)
-                    | (
-                        TypedMutationProfile::Replace,
-                        TypedMutationExitOperation::Replace { .. }
-                    )
+                (
+                    TypedMutationProfile::Pop | TypedMutationProfile::Mixed,
+                    TypedMutationExitOperation::Pop
+                ) | (
+                    TypedMutationProfile::Replace | TypedMutationProfile::Mixed,
+                    TypedMutationExitOperation::Replace { .. }
+                )
             )
             || !markers.contains(&(e.site(), O::None))
             || markers.contains(&(e.site(), O::Some)) != e.operation.some_possible()

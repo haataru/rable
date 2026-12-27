@@ -5,9 +5,10 @@
 use crate::{
     ByteMutationBlock, ByteMutationEvent, ByteMutationExit, ByteMutationReport,
     ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceExit, ByteSequenceInstruction as Op,
-    ByteSequenceOperand, NativeSequenceLayout, PackedSequenceCopy, PreparedBytePopGraph,
-    PreparedByteReplaceGraph, SequenceByteSnapshot, SequenceSite, TypedMachineRole,
-    TypedMachineSlot, VerifiedSequenceModule, evaluate_byte_pop_graph, evaluate_byte_replace_graph,
+    ByteSequenceOperand, NativeSequenceLayout, PackedSequenceCopy, PreparedByteMixedGraph,
+    PreparedBytePopGraph, PreparedByteReplaceGraph, SequenceByteSnapshot, SequenceSite,
+    TypedMachineRole, TypedMachineSlot, VerifiedSequenceModule, evaluate_byte_mixed_graph,
+    evaluate_byte_pop_graph, evaluate_byte_replace_graph,
 };
 use rable_mir::owned_sequence::{self as ir, LocalKind, ShapeId};
 use rable_mir::{BlockId, Ty};
@@ -24,6 +25,7 @@ const MAX_GROWTH: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypedMutationProfile {
+    Mixed,
     Pop,
     Replace,
 }
@@ -148,48 +150,56 @@ type Result<T> = std::result::Result<T, E>;
 enum Graph<'a> {
     Pop(&'a PreparedBytePopGraph<'a>),
     Replace(&'a PreparedByteReplaceGraph<'a>),
+    Mixed(&'a PreparedByteMixedGraph<'a>),
 }
 impl<'a> Graph<'a> {
     fn profile(self) -> TypedMutationProfile {
         match self {
             Self::Pop(_) => TypedMutationProfile::Pop,
             Self::Replace(_) => TypedMutationProfile::Replace,
+            Self::Mixed(_) => TypedMutationProfile::Mixed,
         }
     }
     fn verified(self) -> &'a VerifiedSequenceModule {
         match self {
             Self::Pop(g) => g.verified_module(),
             Self::Replace(g) => g.verified_module(),
+            Self::Mixed(g) => g.verified_module(),
         }
     }
     fn layout(self, shape: ShapeId) -> Option<&'a NativeSequenceLayout<'a>> {
         match self {
             Self::Pop(g) => g.layout(shape),
             Self::Replace(g) => g.layout(shape),
+            Self::Mixed(g) => g.layout(shape),
         }
     }
     fn blocks(self) -> &'a [ByteMutationBlock] {
         match self {
             Self::Pop(g) => g.blocks(),
             Self::Replace(g) => g.blocks(),
+            Self::Mixed(g) => g.blocks(),
         }
     }
     fn entry(self) -> BlockId {
         match self {
             Self::Pop(g) => g.entry(),
             Self::Replace(g) => g.entry(),
+            Self::Mixed(g) => g.entry(),
         }
     }
     fn growth(self) -> usize {
         match self {
             Self::Pop(g) => g.max_growth_responses(),
             Self::Replace(g) => g.max_growth_responses(),
+            Self::Mixed(g) => g.max_growth_responses(),
         }
     }
     fn evaluate(self, responses: &[R]) -> ByteMutationReport {
         match self {
             Self::Pop(g) => evaluate_byte_pop_graph(g, responses),
             Self::Replace(g) => evaluate_byte_replace_graph(g, responses),
+            Self::Mixed(g) => evaluate_byte_mixed_graph(g, responses),
         }
     }
 }
@@ -304,6 +314,11 @@ pub fn prepare_typed_replace_machine_layout<'a>(
     graph: &'a PreparedByteReplaceGraph<'a>,
 ) -> Result<PreparedTypedMutationMachineLayout<'a>> {
     prepare(Graph::Replace(graph))
+}
+pub fn prepare_typed_mixed_machine_layout<'a>(
+    graph: &'a PreparedByteMixedGraph<'a>,
+) -> Result<PreparedTypedMutationMachineLayout<'a>> {
+    prepare(Graph::Mixed(graph))
 }
 fn narrow(n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| E::Bounds)
@@ -447,13 +462,19 @@ fn exit_metadata(
             dest,
             some_block,
             none_block,
-        } if graph.profile() == TypedMutationProfile::Pop => (
-            *owner,
-            *dest,
-            *some_block,
-            *none_block,
-            TypedMutationExitOperation::Pop,
-        ),
+        } if matches!(
+            graph.profile(),
+            TypedMutationProfile::Pop | TypedMutationProfile::Mixed
+        ) =>
+        {
+            (
+                *owner,
+                *dest,
+                *some_block,
+                *none_block,
+                TypedMutationExitOperation::Pop,
+            )
+        }
         ByteMutationExit::TryReplace {
             owner,
             index,
@@ -461,7 +482,11 @@ fn exit_metadata(
             dest,
             some_block,
             none_block,
-        } if graph.profile() == TypedMutationProfile::Replace => {
+        } if matches!(
+            graph.profile(),
+            TypedMutationProfile::Replace | TypedMutationProfile::Mixed
+        ) =>
+        {
             let shape = owner_shape(slots, *owner, true, site)?;
             if operand_shape(graph, slots, value, site)? != shape {
                 return Err(E::BadSite(site));

@@ -412,6 +412,8 @@ pub(super) fn check_descriptor(
         frame.profile,
         match plan.profile() {
             rable_logic::TypedMutationProfile::Pop => rable_semantics::TypedMutationProfile::Pop,
+            rable_logic::TypedMutationProfile::Mixed =>
+                rable_semantics::TypedMutationProfile::Mixed,
             rable_logic::TypedMutationProfile::Replace =>
                 rable_semantics::TypedMutationProfile::Replace,
         }
