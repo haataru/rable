@@ -24,6 +24,9 @@ use rable_semantics::{
     TypedSampleCopy, TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
 };
 
+#[cfg(test)]
+#[path = "composed_text_fixture.rs"]
+mod composed_text_fixture;
 #[path = "composed_typed_fixture.rs"]
 mod composed_typed_fixture;
 
@@ -43,24 +46,58 @@ enum FramePlan<'p, 'g> {
         graph: &'p rable_logic::PreparedComposedByteGraph<'g>,
         frame: &'p rable_logic::ComposedMachineFrame,
     },
+    #[cfg(test)]
+    Text {
+        graph: &'p rable_logic::PreparedComposedTextGraph<'g>,
+        frame: &'p rable_logic::TextMachineFrame,
+    },
 }
 impl FramePlan<'_, '_> {
-    fn slots(&self) -> &[TypedMachineSlot] {
-        match self {
+    fn slot_info(&self, local: usize) -> Option<(TypedMachineRole, u32, u32)> {
+        #[cfg(test)]
+        if let Self::Text { frame, .. } = self {
+            use rable_logic::TextMachineRole as R;
+            let s = frame.slots().get(local)?;
+            let role = match s.role() {
+                R::Owner { owner, mutable } => TypedMachineRole::Owner {
+                    shape: owner.shape,
+                    mutable,
+                },
+                R::Copy { shape, mutable } => TypedMachineRole::Copy { shape, mutable },
+            };
+            return Some((role, s.offset(), s.width()));
+        }
+        let slots: &[TypedMachineSlot] = match self {
             Self::Single(plan) => plan.slots(),
             Self::Composed { frame, .. } => frame.slots(),
+            #[cfg(test)]
+            Self::Text { .. } => return None,
+        };
+        let s = slots.get(local)?;
+        Some((s.role(), s.offset(), s.width()))
+    }
+    fn slot_count(&self) -> usize {
+        match self {
+            Self::Single(plan) => plan.slots().len(),
+            Self::Composed { frame, .. } => frame.slots().len(),
+            #[cfg(test)]
+            Self::Text { frame, .. } => frame.slots().len(),
         }
     }
     fn layout(&self, shape: usize) -> Option<&NativeSequenceLayout<'_>> {
         match self {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
             Self::Composed { graph, .. } => graph.layout(shape),
+            #[cfg(test)]
+            Self::Text { graph, .. } => graph.layout(shape),
         }
     }
     fn frame_bytes(&self) -> u32 {
         match self {
             Self::Single(plan) => plan.frame_bytes(),
             Self::Composed { frame, .. } => frame.marker_offset(),
+            #[cfg(test)]
+            Self::Text { frame, .. } => frame.marker_offset(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
@@ -73,6 +110,12 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
+            #[cfg(test)]
+            Self::Text { frame, .. } => frame.reserve_byte_target(rable_logic::TextMachineSite {
+                function: frame.function(),
+                block: narrow(block).ok()?,
+                op: Some(narrow(op).ok()?),
+            }),
         }
     }
     fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
@@ -85,6 +128,12 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
+            #[cfg(test)]
+            Self::Text { frame, .. } => frame.read_byte_range(rable_logic::TextMachineSite {
+                function: frame.function(),
+                block: narrow(block).ok()?,
+                op: Some(narrow(op).ok()?),
+            }),
         }
     }
 }
@@ -124,6 +173,13 @@ enum Tag {
         site: rable_semantics::ComposedTypedCallSite,
     },
     ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
+    #[cfg(test)]
+    TextMarker(rable_semantics::TextTypedMarkerSite),
+    #[cfg(test)]
+    Utf8Call {
+        id: FuncId,
+        site: rable_semantics::TextTypedUtf8CallSite,
+    },
 }
 
 struct Lower<'a, 'p, 'g> {
@@ -160,10 +216,20 @@ impl Lower<'_, '_, '_> {
         self.require(ok);
     }
     fn slot_info(&self, local: usize) -> Result<(TypedMachineRole, u32, u32), String> {
-        let s = self.plan.slots().get(local).ok_or("missing typed slot")?;
-        Ok((s.role(), s.offset(), s.width()))
+        self.plan
+            .slot_info(local)
+            .ok_or("missing typed slot".into())
     }
     fn owner_shape(&self, local: usize, write: bool) -> Result<usize, String> {
+        #[cfg(test)]
+        if write && let FramePlan::Text { frame, .. } = &self.plan {
+            use rable_logic::TextMachineRole as R;
+            use rable_mir::owned_sequence::OwnerFlavor;
+            if !matches!(frame.slots().get(local).map(|s| s.role()), Some(R::Owner{ owner, .. }) if owner.flavor == OwnerFlavor::Vector)
+            {
+                return Err("text owner raw mutation is forbidden".into());
+            }
+        }
         match self.slot_info(local)?.0 {
             TypedMachineRole::Owner { shape, mutable } if !write || mutable => Ok(shape),
             _ => Err("wrong typed fixture owner role".into()),
@@ -577,7 +643,7 @@ impl Lower<'_, '_, '_> {
         let [value] = bytes.as_slice() else {
             return Err("wrong typed return width".into());
         };
-        for i in 0..self.plan.slots().len() {
+        for i in 0..self.plan.slot_count() {
             if matches!(self.slot_info(i)?.0, TypedMachineRole::Owner { .. }) {
                 self.vacant(i)?;
             }
