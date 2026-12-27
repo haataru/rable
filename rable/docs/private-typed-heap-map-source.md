@@ -100,7 +100,9 @@ their own bounded canonical upper guards (bool/u8/i16); the ordinary
 u64 map path emits the same operations as before. The linked typed wrapper
 retains a clone of its sealed source graph and the original nonexecutable
 mode-0400 ELF. It exports no path, publication, mode-change or execution
-authority. The old public profile cannot take this wrapper.
+authority. Only the closed fixed-source physical test child may act on its
+private held original after the exact gate; the old public profile cannot
+take this wrapper.
 
 Only the first Slots8 typed model profile is supported here, with a bounded
 u64 status/literal or u8 payload/literal return and all allowed/actual
@@ -111,13 +113,27 @@ lanes and are independently checked in the decoded machine trace.
 
 The two fixed typed test sources contain collision, stale hole, replacement,
 peer preservation, rehash, move and drop, with three allocator sites each.
-Their 30 full/short schedules are compared against the exact proof and
-independent typed bridge before any future physical permission can be
-considered. The typed gate derives the complete frame/owner/result/marker
+Their 30 full/short schedules were compared against the exact proof and
+independent typed bridge over retained machine images (16 completed and 14
+missing-response boundaries). The typed gate derives the complete frame/owner/result/marker
 catalog from source independently, checks exact retained image identity,
 decoded typed ownership and canonical stale lanes, old exact raw ordered
 events and bytes, and exact exit or missing-response boundary. Negatives
 include same-bit retyped source, cross-kind operand/result/owner, false
 contract, oversized exit, stale type word, wrong plan/offset/return and
-missing allocation extent. The test target does not launch a generated ELF;
-there is no public compiler route.
+missing allocation extent. All model and preflight tests do not launch a
+generated ELF. There is no public typed compiler route.
+
+## Controlled fixed Linux observations
+
+Two explicitly ignored fixed-source tests each rerun all 15 histories on
+the same held original before changing mode 0400 to 0500 and observing one
+bounded normal Linux process. The i16-key/bool-value map with a u64 status
+returned 1; the u8-key/i16-value map with signed stale/replacement payloads
+and a separate bool-key/u8-value peer returned 73. Both fixed tests passed
+locally. The original mode and bytes/metadata are checked afterwards.
+Replaced, changed, wrong-mode or multiply linked images fail preflight.
+These observations cover the ordinary normal exit, not a physical allocation
+denial history, arbitrary programs, full-width scalar return, or physical
+heap trace. The fixed ignored tests are individually selected in CI after the
+model suite; no default launch and no native HashSet are admitted.
