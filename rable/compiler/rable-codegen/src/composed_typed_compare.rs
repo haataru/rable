@@ -15,11 +15,11 @@ use rable_mir::{
     owned_sequence::{self as ir, CallDest, LocalKind, Value},
 };
 use rable_semantics::{
-    ComposedTypedAbi, ComposedTypedCopyBinding, ComposedTypedEvent, ComposedTypedFixtureFrame,
-    ComposedTypedFixturePlan, ComposedTypedObservation, ComposedTypedOwnerBinding,
-    ComposedTypedPhase, ResourceFixtureAllocation as A, ResourceFixturePrimitive as P,
-    ResourceFixtureSnapshot, ResourceGraphEvent, ResourceGraphValue, TypedGraphShape,
-    TypedSampleCopy, TypedSampleCopyObservation, TypedSampleOwner,
+    ComposedTypedAbi, ComposedTypedCopyBinding, ComposedTypedEvent, ComposedTypedFixturePlan,
+    ComposedTypedObservation, ComposedTypedOwnerBinding, ComposedTypedPhase,
+    ResourceFixtureAllocation as A, ResourceFixturePrimitive as P, ResourceFixtureSnapshot,
+    ResourceGraphEvent, ResourceGraphValue, TypedGraphShape, TypedSampleCopy,
+    TypedSampleCopyObservation, TypedSampleOwner,
     owned_sequence_reference::{
         Event, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleReport,
         ModuleResult, ModuleSite, ModuleSnapshot, Snapshot, TypedValue, run_module,
