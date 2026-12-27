@@ -53,11 +53,26 @@ fn program(ty: Ty, a: Value, b: Value) -> SequenceModule {
         params: vec![],
         entry: 0,
         locals: vec![
-            local(LocalKind::Owner(0), false), // suspended peer0
-            local(LocalKind::Owner(0), false), // suspended peer1
-            local(LocalKind::Owner(0), false), // first fresh result
-            local(LocalKind::Owner(0), false), // second fresh result
-            local(LocalKind::Owner(0), true),  // transferred result
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ), // suspended peer0
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ), // suspended peer1
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ), // first fresh result
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ), // second fresh result
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                true,
+            ), // transferred result
             local(LocalKind::Value(0), false), // Some payload
         ],
         blocks: vec![
@@ -122,7 +137,10 @@ fn program(ty: Ty, a: Value, b: Value) -> SequenceModule {
         entry: 0,
         locals: vec![
             local(LocalKind::Value(0), false),
-            local(LocalKind::Owner(0), true),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                true,
+            ),
             local(LocalKind::Value(bool), true),
         ],
         blocks: vec![Block {
@@ -141,7 +159,7 @@ fn program(ty: Ty, a: Value, b: Value) -> SequenceModule {
             ],
             exit: Exit::ReturnOwner(1),
         }],
-        result: FunctionResult::Owner(0),
+        result: FunctionResult::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
         effects: alloc.clone(),
         returns: relation(
             OwnerOrigin::Fresh,
@@ -162,12 +180,24 @@ fn program(ty: Ty, a: Value, b: Value) -> SequenceModule {
         params: vec![0, 1, 2],
         entry: 0,
         locals: vec![
-            local(LocalKind::Owner(0), false),
-            local(LocalKind::Owner(0), false),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ),
             local(LocalKind::Value(0), false),
-            local(LocalKind::Owner(0), true),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                true,
+            ),
             local(LocalKind::Value(bool), true),
-            local(LocalKind::Owner(0), false),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ),
         ],
         blocks: vec![Block {
             ops: vec![
@@ -192,7 +222,7 @@ fn program(ty: Ty, a: Value, b: Value) -> SequenceModule {
             ],
             exit: Exit::ReturnOwner(5),
         }],
-        result: FunctionResult::Owner(0),
+        result: FunctionResult::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
         effects: alloc.clone(),
         returns: relation(
             OwnerOrigin::TransferParam(0),
@@ -212,12 +242,15 @@ fn program(ty: Ty, a: Value, b: Value) -> SequenceModule {
         name: "pass".into(),
         params: vec![0],
         entry: 0,
-        locals: vec![local(LocalKind::Owner(0), false)],
+        locals: vec![local(
+            LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+            false,
+        )],
         blocks: vec![Block {
             ops: vec![],
             exit: Exit::ReturnOwner(0),
         }],
-        result: FunctionResult::Owner(0),
+        result: FunctionResult::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
         effects: alloc,
         returns: relation(OwnerOrigin::TransferParam(0), vec![old_state(0)]),
     };
@@ -573,7 +606,10 @@ fn fresh_from_nested_creator_and_taken_owner_copy_or_unit_return() {
         name: "dispose".into(),
         params: vec![0],
         entry: 0,
-        locals: vec![local(LocalKind::Owner(0), false)],
+        locals: vec![local(
+            LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+            false,
+        )],
         blocks: vec![Block {
             ops: vec![Op::Drop { owner: 0 }],
             exit: Exit::Return(None),
@@ -589,7 +625,10 @@ fn fresh_from_nested_creator_and_taken_owner_copy_or_unit_return() {
         params: vec![0],
         entry: 0,
         locals: vec![
-            local(LocalKind::Owner(0), false),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                false,
+            ),
             local(LocalKind::Value(size), false),
         ],
         blocks: vec![Block {

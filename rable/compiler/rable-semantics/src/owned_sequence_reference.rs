@@ -34,8 +34,25 @@ pub struct Snapshot {
     pub id: Identity,
     pub local: LocalId,
     pub shape: ir::ShapeId,
+    pub flavor: ir::OwnerFlavor,
     pub capacity: u64,
     pub initialized: Vec<ir::Value>,
+}
+
+impl Snapshot {
+    pub fn owner_type(&self) -> ir::OwnerType {
+        ir::OwnerType {
+            shape: self.shape,
+            flavor: self.flavor,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextConversionKind {
+    IntoBytes,
+    Utf8Ok,
+    Utf8Err,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -74,6 +91,25 @@ pub enum Event {
         owner: LocalId,
         dest: LocalId,
         length: u64,
+    },
+    TextLen {
+        owner: LocalId,
+        dest: LocalId,
+        length: u64,
+    },
+    TextAt {
+        owner: LocalId,
+        index: u64,
+        dest: LocalId,
+        value: TypedValue,
+    },
+    /// A consumed owning descriptor, never a new identity or growth reply.
+    TextConversion {
+        source: LocalId,
+        before: Snapshot,
+        dest: LocalId,
+        after: Snapshot,
+        kind: TextConversionKind,
     },
     Move {
         source: LocalId,
@@ -165,8 +201,35 @@ fn incomplete<T>(reason: Incomplete) -> Progress<T> {
 struct Owner {
     id: Identity,
     shape: ir::ShapeId,
+    flavor: ir::OwnerFlavor,
     capacity: u64,
     initialized: Vec<ir::Value>,
+}
+
+impl Owner {
+    fn owner_type(&self) -> ir::OwnerType {
+        ir::OwnerType {
+            shape: self.shape,
+            flavor: self.flavor,
+        }
+    }
+}
+
+// Independent standard-library strict UTF-8 recognition on just the actual
+// initialized mathematical octets. Fixed-size scratch never changes the
+// source owner/capacity/identity or consumes a logical allocation decision.
+fn valid_utf8(owner: &Owner) -> Progress<bool> {
+    let mut buffer = [0u8; ir::MAX_CAPACITY as usize];
+    let active = buffer
+        .get_mut(..owner.initialized.len())
+        .ok_or(Completion::Fault(Fault::Invariant))?;
+    for (out, value) in active.iter_mut().zip(&owner.initialized) {
+        let ir::Value::U8(byte) = value else {
+            return fault(Fault::WrongType);
+        };
+        *out = *byte;
+    }
+    Ok(std::str::from_utf8(active).is_ok())
 }
 
 enum Slot {
@@ -260,6 +323,7 @@ fn snapshot(local: LocalId, owner: &Owner) -> Snapshot {
         id: owner.id,
         local,
         shape: owner.shape,
+        flavor: owner.flavor,
         capacity: owner.capacity,
         initialized: owner.initialized.clone(),
     }
@@ -314,17 +378,28 @@ impl Model<'_> {
             .ok_or(Completion::Fault(Fault::WrongRole))
     }
 
-    fn owner_shape(&self, local: LocalId) -> Progress<ir::ShapeId> {
+    fn owner_type(&self, local: LocalId) -> Progress<ir::OwnerType> {
         match self.local_kind(local)? {
-            ir::LocalKind::Owner(shape) => Ok(shape),
+            ir::LocalKind::Owner(ty) => Ok(ty),
             _ => fault(Fault::WrongRole),
         }
     }
-
+    fn owner_shape(&self, local: LocalId) -> Progress<ir::ShapeId> {
+        let ty = self.owner_type(local)?;
+        if ty.flavor != ir::OwnerFlavor::Vector {
+            return fault(Fault::WrongRole);
+        }
+        Ok(ty.shape)
+    }
+    // Ordinary Vec operations and loans are vector-only, never text-backed.
     fn storage_shape(&self, local: LocalId, write: bool) -> Progress<ir::ShapeId> {
         let declaration = self.local_decl(local)?;
         match declaration.kind {
-            ir::LocalKind::Owner(shape) if !write || declaration.mutable => Ok(shape),
+            ir::LocalKind::Owner(ty)
+                if ty.flavor == ir::OwnerFlavor::Vector && (!write || declaration.mutable) =>
+            {
+                Ok(ty.shape)
+            }
             ir::LocalKind::Shared(shape) if !write && !declaration.mutable => Ok(shape),
             ir::LocalKind::Exclusive(shape) if !declaration.mutable => Ok(shape),
             _ => fault(Fault::WrongRole),
@@ -334,7 +409,10 @@ impl Model<'_> {
     fn storage(&self, local: LocalId, write: bool) -> Progress<&Owner> {
         let shape = self.storage_shape(local, write)?;
         match self.slot(local)? {
-            Slot::Owner(owner) if self.owner_shape(local)? == shape && owner.shape == shape => {
+            Slot::Owner(owner)
+                if self.owner_shape(local)? == shape
+                    && owner.owner_type() == ir::OwnerType::vector(shape) =>
+            {
                 Ok(owner)
             }
             Slot::Loan { binding, owner }
@@ -342,7 +420,7 @@ impl Model<'_> {
                     && binding.holder.local == local
                     && binding.shape == shape
                     && binding.identity == owner.id
-                    && owner.shape == shape =>
+                    && owner.owner_type() == ir::OwnerType::vector(shape) =>
             {
                 Ok(owner)
             }
@@ -356,7 +434,8 @@ impl Model<'_> {
         let kind = self.local_kind(local)?;
         match self.locals.get_mut(local) {
             Some(Slot::Owner(owner))
-                if kind == ir::LocalKind::Owner(shape) && owner.shape == shape =>
+                if kind == ir::LocalKind::Owner(ir::OwnerType::vector(shape))
+                    && owner.owner_type() == ir::OwnerType::vector(shape) =>
             {
                 Ok(owner)
             }
@@ -366,7 +445,7 @@ impl Model<'_> {
                     && binding.holder.local == local
                     && binding.shape == shape
                     && binding.identity == owner.id
-                    && owner.shape == shape =>
+                    && owner.owner_type() == ir::OwnerType::vector(shape) =>
             {
                 Ok(owner)
             }
@@ -384,16 +463,17 @@ impl Model<'_> {
 
     fn owner(&self, local: LocalId) -> Progress<&Owner> {
         match self.slot(local)? {
-            Slot::Owner(owner) if owner.shape == self.owner_shape(local)? => Ok(owner),
+            Slot::Owner(owner) if owner.owner_type() == self.owner_type(local)? => Ok(owner),
             Slot::Vacant => fault(Fault::Uninitialized),
             _ => fault(Fault::WrongRole),
         }
     }
 
     fn owner_mut(&mut self, local: LocalId) -> Progress<&mut Owner> {
-        let shape = self.owner_shape(local)?;
+        // Conditional pop/replace mutate only an ordinary owning vector.
+        let ty = ir::OwnerType::vector(self.owner_shape(local)?);
         match self.locals.get_mut(local) {
-            Some(Slot::Owner(owner)) if owner.shape == shape => Ok(owner),
+            Some(Slot::Owner(owner)) if owner.owner_type() == ty => Ok(owner),
             Some(Slot::Vacant) => fault(Fault::Uninitialized),
             _ => fault(Fault::WrongRole),
         }
@@ -516,11 +596,12 @@ impl Model<'_> {
             }
             if let Slot::Owner(owner) = slot {
                 let shape = self.shape(owner.shape)?;
-                if self.owner_shape(local)? != owner.shape
+                if self.owner_type(local)? != owner.owner_type()
                     || owner.initialized.len() as u64 > owner.capacity
                     || owner.capacity > shape.cap
                     || ids.contains(&owner.id)
                     || owner.id.0 >= self.next_id
+                    || !self.valid_owner_flavor(owner)?
                 {
                     return fault(Fault::Invariant);
                 }
@@ -630,6 +711,7 @@ impl Model<'_> {
                 self.locals[*owner] = Slot::Owner(Owner {
                     id,
                     shape,
+                    flavor: ir::OwnerFlavor::Vector,
                     capacity: 0,
                     initialized: vec![],
                 });
@@ -730,10 +812,45 @@ impl Model<'_> {
                     length,
                 })
             }
+            O::TextLen { owner, dest } => {
+                let length = self.text_owner(*owner)?.initialized.len() as u64;
+                self.scalar(*dest, ir::Value::U64(length))?;
+                Ok(Event::TextLen {
+                    owner: *owner,
+                    dest: *dest,
+                    length,
+                })
+            }
+            O::TextAt { owner, index, dest } => {
+                let index = scalar_u64(&self.operand(index)?)?;
+                let resource = self.text_owner(*owner)?;
+                let shape = resource.shape;
+                let offset = usize::try_from(index)
+                    .map_err(|_| Completion::Fault(Fault::IndexOutsidePrefix))?;
+                let value = resource
+                    .initialized
+                    .get(offset)
+                    .ok_or(Completion::Fault(Fault::IndexOutsidePrefix))?;
+                self.charge(nodes(value)?)?;
+                let typed = TypedValue {
+                    shape,
+                    value: self.text_owner(*owner)?.initialized[offset].clone(),
+                };
+                self.assign(*dest, &typed)?;
+                Ok(Event::TextAt {
+                    owner: *owner,
+                    index,
+                    dest: *dest,
+                    value: typed,
+                })
+            }
+            O::IntoBytes { source, dest } => {
+                self.retag(*source, *dest, TextConversionKind::IntoBytes)
+            }
             O::Move { source, dest } => {
                 self.vacant(*dest)?;
                 let resource = self.owner(*source)?;
-                if resource.shape != self.owner_shape(*dest)? {
+                if resource.owner_type() != self.owner_type(*dest)? {
                     return fault(Fault::WrongType);
                 }
                 let id = resource.id;
@@ -759,14 +876,124 @@ impl Model<'_> {
         }
     }
 
+    fn valid_owner_flavor(&self, owner: &Owner) -> Progress<bool> {
+        match owner.flavor {
+            ir::OwnerFlavor::Vector => Ok(true),
+            ir::OwnerFlavor::Utf8Text => Ok(self.ty(owner.shape)? == &Ty::U8 && valid_utf8(owner)?),
+        }
+    }
+    fn text_owner(&self, local: LocalId) -> Progress<&Owner> {
+        let owner = self.owner(local)?;
+        if owner.flavor != ir::OwnerFlavor::Utf8Text || !self.valid_owner_flavor(owner)? {
+            return fault(Fault::WrongRole);
+        }
+        Ok(owner)
+    }
+    // Exact retag: both roles checked and all conversion/snapshot charges
+    // before the sole move. The existing mathematical owner is not cloned
+    // into a new slot, and no response cursor or identity frontier advances.
+    fn retag(
+        &mut self,
+        source: LocalId,
+        dest: LocalId,
+        kind: TextConversionKind,
+    ) -> Progress<Event> {
+        if source == dest {
+            return fault(Fault::WrongRole);
+        }
+        self.vacant(dest)?;
+        let owner = self.owner(source)?;
+        let shape = owner.shape;
+        if self.ty(shape)? != &Ty::U8 {
+            return fault(Fault::WrongType);
+        }
+        let (from, to, valid) = match kind {
+            TextConversionKind::IntoBytes => {
+                (ir::OwnerFlavor::Utf8Text, ir::OwnerFlavor::Vector, true)
+            }
+            TextConversionKind::Utf8Ok => {
+                (ir::OwnerFlavor::Vector, ir::OwnerFlavor::Utf8Text, true)
+            }
+            TextConversionKind::Utf8Err => {
+                (ir::OwnerFlavor::Vector, ir::OwnerFlavor::Vector, false)
+            }
+        };
+        if owner.flavor != from || self.owner_type(dest)? != (ir::OwnerType { shape, flavor: to }) {
+            return fault(Fault::WrongType);
+        }
+        let cost = (owner.initialized.len() as u64)
+            .checked_mul(3)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(Completion::Incomplete(Incomplete::Fuel))?;
+        self.charge(cost)?;
+        let owner = self.owner(source)?;
+        if valid_utf8(owner)? != valid {
+            return fault(Fault::Invariant);
+        }
+        let before = snapshot(source, owner);
+        let Slot::Owner(mut owner) = std::mem::replace(&mut self.locals[source], Slot::Vacant)
+        else {
+            return fault(Fault::Invariant);
+        };
+        owner.flavor = to;
+        let after = snapshot(dest, &owner);
+        self.locals[dest] = Slot::Owner(owner);
+        Ok(Event::TextConversion {
+            source,
+            before,
+            dest,
+            after,
+            kind,
+        })
+    }
+    fn try_from_utf8(
+        &mut self,
+        source: LocalId,
+        ok_dest: LocalId,
+        err_dest: LocalId,
+    ) -> Progress<(bool, Event)> {
+        if source == ok_dest
+            || source == err_dest
+            || ok_dest == err_dest
+            || self.local_decl(ok_dest)?.mutable
+            || self.local_decl(err_dest)?.mutable
+        {
+            return fault(Fault::WrongRole);
+        }
+        let shape = self.owner_shape(source)?;
+        if self.ty(shape)? != &Ty::U8
+            || self.owner_type(ok_dest)? != ir::OwnerType::text(shape)
+            || self.owner_type(err_dest)? != ir::OwnerType::vector(shape)
+        {
+            return fault(Fault::WrongType);
+        }
+        self.vacant(ok_dest)?;
+        self.vacant(err_dest)?;
+        let length = self.owner(source)?.initialized.len() as u64;
+        self.charge(
+            length
+                .checked_add(1)
+                .ok_or(Completion::Incomplete(Incomplete::Fuel))?,
+        )?;
+        let valid = valid_utf8(self.owner(source)?)?;
+        let (dest, kind) = if valid {
+            (ok_dest, TextConversionKind::Utf8Ok)
+        } else {
+            (err_dest, TextConversionKind::Utf8Err)
+        };
+        Ok((valid, self.retag(source, dest, kind)?))
+    }
+
     /// A conditional payload is immutable and vacant on entry. Its
     /// exact shape is required even if the operation selects None.
     fn conditional_shape(&self, owner: LocalId, dest: LocalId) -> Progress<ir::ShapeId> {
         if !self.local_decl(owner)?.mutable || self.local_decl(dest)?.mutable {
             return fault(Fault::WrongRole);
         }
-        let shape = self.owner(owner)?.shape;
-        if self.value_shape(dest)? != shape {
+        let shape = self.owner_shape(owner)?;
+        if self.owner(owner)?.owner_type() != ir::OwnerType::vector(shape)
+            || self.value_shape(dest)? != shape
+        {
             return fault(Fault::WrongType);
         }
         self.vacant(dest)?;
@@ -896,6 +1123,16 @@ impl Model<'_> {
                         old,
                     }),
                 )
+            }
+            E::TryFromUtf8 {
+                source,
+                ok_dest,
+                err_dest,
+                ok_block,
+                err_block,
+            } => {
+                let (valid, event) = self.try_from_utf8(*source, *ok_dest, *err_dest)?;
+                Control::Next(if valid { *ok_block } else { *err_block }, Some(event))
             }
             E::ReturnOwner(_) => return incomplete(Incomplete::OutsideProfile),
             E::Return(value) => {

@@ -64,7 +64,10 @@ fn program(ty: Ty, input: Value, fallback: Value) -> SequenceModule {
         name: "main".into(),
         params: vec![],
         locals: vec![
-            local(LocalKind::Owner(0), true),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                true,
+            ),
             local(LocalKind::Value(bool), true),
             local(LocalKind::Value(0), true),
         ],
@@ -119,7 +122,10 @@ fn program(ty: Ty, input: Value, fallback: Value) -> SequenceModule {
         params: vec![0],
         locals: vec![
             local(LocalKind::Value(0), false),
-            local(LocalKind::Owner(0), true),
+            local(
+                LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+                true,
+            ),
             local(LocalKind::Value(bool), true),
             local(LocalKind::Value(0), false),
             local(LocalKind::Value(0), true),

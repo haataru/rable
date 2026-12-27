@@ -116,7 +116,7 @@ fn program() -> SequenceProgram {
         shapes,
         locals: vec![
             LocalDecl {
-                kind: LocalKind::Owner(0),
+                kind: LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
                 mutable: true,
             },
             val(5, true),
@@ -278,7 +278,7 @@ fn module() -> SequenceModule {
                 params: vec![],
                 locals: vec![
                     LocalDecl {
-                        kind: LocalKind::Owner(0),
+                        kind: LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
                         mutable: false,
                     },
                     val(0, false),
