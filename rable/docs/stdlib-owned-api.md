@@ -35,6 +35,13 @@ state, and release-once behavior. Validate identical transitions in reference
 execution and generated code. Verification of a library that assumes the
 allocator succeeded is insufficient.
 
+## Associative collections and cursor iteration
+
+The existing bounded value map and staged pure hash-map model are distinct
+from a heap owner. See [associative collection design](associative-owned-collections-design.md)
+for explicit collision, replacement, removal, transactional rehash and
+iterator obligations, and the path to owned `HashMap<K,V>` and `HashSet<T>`.
+
 ## Text and errors
 
 A future `String` privately owns a `Vec<u8>` whose complete initialized
