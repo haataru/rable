@@ -302,6 +302,7 @@ impl<'a> TypedModelMatched<'a> {
             HeapMapTier::Slots16,
             HeapMapTier::Slots64,
             HeapMapTier::Slots256,
+            HeapMapTier::Slots4096,
         ] {
             let wrong = model_closed_heap_map_elf_tier_checked(
                 artifact.bytes(),
