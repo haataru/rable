@@ -171,6 +171,7 @@ enum History {
         steps: Vec<ComposedByteStep>,
     },
 }
+#[cfg(test)]
 pub(super) fn reference_history(
     plan: &PreparedComposedTextMachineLayout<'_>,
     s: &[A],

@@ -1,24 +1,30 @@
-//! Independent fixed-corpus source/byte/decoded Text correspondence tests.
-//! No process execution or public admission, exact private retained bytes.
+//! Independent source/byte/decoded Text comparison and fixed-corpus tests.
+//! No process execution or publication authority.
+#[cfg(test)]
 use super::{PreparedFixture, prepare_fixture};
 use rable_logic::{
-    ByteSequenceEvent as B, ComposedByteCompletion, ComposedByteEvent as E, ComposedByteOwner,
-    ComposedByteReturn, ComposedByteStep, PackedSequenceCopy, PreparedComposedTextMachineLayout,
-    SequenceByteError, SequenceByteSnapshot, SequenceModuleSite, SequenceSite,
-    TextConversionKind as K, TypedByteOwnerSnapshot, evaluate_composed_text_graph,
+    ByteSequenceEvent as B, ComposedByteEvent as E, ComposedByteOwner, ComposedByteReturn,
+    ComposedByteStep, PackedSequenceCopy, PreparedComposedTextMachineLayout, SequenceByteSnapshot,
+    SequenceModuleSite, SequenceSite, TextConversionKind as K, TypedByteOwnerSnapshot,
+};
+#[cfg(test)]
+use rable_logic::{
+    ComposedByteCompletion, SequenceByteError, evaluate_composed_text_graph,
     prepare_composed_byte_graph, prepare_composed_text_graph, prepare_composed_text_machine_layout,
     verify_sequence_module,
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{self as ir, CallDest, LocalKind, OwnerFlavor, Value};
+#[cfg(test)]
+use rable_semantics::owned_sequence_reference::{Incomplete, ModuleCompletion, run_module};
 use rable_semantics::{
     ComposedTypedCopyBinding, ResourceFixtureAllocation as A, ResourceFixturePrimitive as P,
     ResourceFixtureSnapshot, ResourceGraphEvent, ResourceGraphValue, TextTypedEvent,
     TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedObservation,
     TextTypedOwnerBinding, TextTypedPhase, TypedSampleCopyObservation,
     owned_sequence_reference::{
-        Event, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleResult, ModuleSite,
-        ModuleSnapshot, Snapshot, TextConversionKind, TypedValue, run_module,
+        Event, ModuleArgument, ModuleEvent, ModuleResult, ModuleSite, ModuleSnapshot, Snapshot,
+        TextConversionKind, TypedValue,
     },
     resource_reference::ReserveResponse as R,
 };
@@ -280,6 +286,7 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> Result<E> {
         other => return Err(format!("unsupported text event {other:?}")),
     })
 }
+#[cfg(test)]
 pub(super) fn lower(s: &str) -> ir::SequenceModule {
     ir::lower_module(&rable_syntax::parse(s).unwrap()).unwrap()
 }
@@ -978,6 +985,7 @@ pub(super) fn exhausted(e: &str) -> bool {
             .and_then(|e| e.strip_suffix(" (Syscall)"))
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+#[cfg(test)]
 fn compare_one(
     fixture: &PreparedFixture<'_, '_>,
     plan: &PreparedComposedTextMachineLayout<'_>,
@@ -1229,6 +1237,7 @@ pub(super) fn check_descriptor(
     }
     Ok(())
 }
+#[cfg(test)]
 fn all(source: &str, expected_status: u8, expected_prefixes: &[(&[u8], bool)], expected_k: usize) {
     let module = lower(source);
     let proof = verify_sequence_module(&module).unwrap();
@@ -1375,6 +1384,7 @@ fn all(source: &str, expected_status: u8, expected_prefixes: &[(&[u8], bool)], e
 }
 // Deliberate fixed literal corpus independent of either source verifier or native
 // UTF-8 implementation. Spare allocation is never initialized or decoded.
+#[cfg(test)]
 fn single(bytes: &[u8], cap: u64) -> String {
     let pushes = bytes
         .iter()
