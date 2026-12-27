@@ -43,6 +43,8 @@ struct HeapMapSchedule {
     events: RefCell<Option<Vec<super::closed_heap_map::HeapMapEvent>>>,
     control: Option<(u64, usize)>,
     control_writes: RefCell<Vec<u16>>,
+    iter_control: Option<(u64, usize)>,
+    iter_writes: RefCell<Vec<u16>>,
 }
 struct ResourceSchedule {
     decisions: Vec<ResourceFixtureAllocation>,
@@ -133,6 +135,8 @@ impl Memory {
             events: RefCell::new(None),
             control: None,
             control_writes: RefCell::new(Vec::new()),
+            iter_control: None,
+            iter_writes: RefCell::new(Vec::new()),
         });
         Ok(m)
     }
@@ -180,6 +184,7 @@ impl Memory {
         }
         *s.events.get_mut() = Some(Vec::new());
         s.control_writes.get_mut().clear();
+        s.iter_writes.get_mut().clear();
         Ok(())
     }
     pub(super) fn finish_heap_map_events(
@@ -226,6 +231,46 @@ impl Memory {
                 .get_mut(),
         ))
     }
+    // Additional writable authority only for the explicit private iterator
+    // observer. Never inferred from a map or set load.
+    pub(super) fn bind_heap_map_iter_control(&mut self, base: u64) -> Result<(), String> {
+        let s = self.heap_map.as_mut().ok_or("missing heap map schedule")?;
+        let (old, n) = s.control.ok_or("bind map control first")?;
+        let len = 184usize;
+        if s.iter_control.is_some()
+            || !base.is_multiple_of(8)
+            || s.tier != super::closed_heap_map::HeapMapTier::Slots8
+            || base
+                .checked_add(len as u64)
+                .is_none_or(|end| old < end && base < old + n as u64)
+            || !self
+                .static_regions
+                .iter()
+                .any(|r| r.offset(base, len).is_some())
+        {
+            return Err("iterator control not a distinct writable extent".into());
+        }
+        s.iter_control = Some((base, len));
+        Ok(())
+    }
+    pub(super) fn heap_map_iter_control(&self) -> Result<Vec<u8>, String> {
+        let (base, len) = self
+            .heap_map
+            .as_ref()
+            .and_then(|s| s.iter_control)
+            .ok_or("missing iterator control")?;
+        self.static_regions
+            .iter()
+            .find_map(|r| r.offset(base, len).map(|o| r.bytes[o..o + len].to_vec()))
+            .ok_or("iterator control no longer mapped".into())
+    }
+    pub(super) fn take_heap_map_iter_writes(&mut self) -> Result<Vec<u16>, String> {
+        let s = self.heap_map.as_mut().ok_or("missing heap map schedule")?;
+        if s.iter_control.is_none() {
+            return Err("missing iterator control".into());
+        }
+        Ok(std::mem::take(s.iter_writes.get_mut()))
+    }
     fn heap_map_control_access(
         policy: &Option<HeapMapSchedule>,
         addr: u64,
@@ -235,17 +280,27 @@ impl Memory {
         let Some(s) = policy else {
             return true;
         };
-        let Some((base, extent)) = s.control else {
-            return false;
+        let within = |region: Option<(u64, usize)>| {
+            let (base, extent) = region?;
+            let off = usize::try_from(addr.checked_sub(base)?).ok()?;
+            (off.checked_add(len)? <= extent).then_some(off)
         };
-        let Some(offset) = addr.checked_sub(base).and_then(|n| usize::try_from(n).ok()) else {
-            return false;
-        };
-        if s.events.borrow().is_none() || offset.checked_add(len).is_none_or(|end| end > extent) {
+        if s.events.borrow().is_none() {
             return false;
         }
+        let (offset, ledger) = if let Some(off) = within(s.control) {
+            (off, &s.control_writes)
+        } else if let Some(off) = within(s.iter_control) {
+            // Sidecar consists only of complete aligned u64 cells.
+            if len != 8 || !addr.is_multiple_of(8) {
+                return false;
+            }
+            (off, &s.iter_writes)
+        } else {
+            return false;
+        };
         if write {
-            let mut rows = s.control_writes.borrow_mut();
+            let mut rows = ledger.borrow_mut();
             if rows
                 .len()
                 .checked_add(len)

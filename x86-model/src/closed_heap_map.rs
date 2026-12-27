@@ -9,6 +9,8 @@ use super::{
     err, word,
 };
 use std::collections::{BTreeMap, BTreeSet};
+mod iterator;
+pub use iterator::*;
 pub(super) const MAX_MAP_CONTROL_WRITES: usize = 16_384;
 pub(super) const MAX_MAP_EVENTS: usize = 16_384;
 const MAX_OPS: usize = 64;
@@ -313,6 +315,17 @@ impl HeapMapPlan {
 // memory address. Symbol must be a global STT_OBJECT, exact size, allocated
 // writable nonexecutable section. The image loader separately validates maps.
 fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u64, String> {
+    state_addresses(bytes, image, tier, false).map(|(map, _)| map)
+}
+fn state_addresses(
+    bytes: &[u8],
+    image: &Image<'_>,
+    tier: HeapMapTier,
+    iterator: bool,
+) -> Result<(u64, Option<u64>), String> {
+    if iterator && tier != HeapMapTier::Slots8 {
+        return err("iterator tier differs");
+    }
     let off = usize::try_from(word(bytes, 40, 8)?).map_err(|_| "heap map section offset")?;
     let n = word(bytes, 60, 2)? as usize;
     if word(bytes, 58, 2)? != 64 || n == 0 || n > 1024 {
@@ -359,10 +372,87 @@ fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u
     }
     let mut found = None;
     let mut found_tier = false;
+    let mut iter_state = None;
+    let mut iter_marker = false;
     for s in symbols.as_chunks::<24>().0 {
         let at = word(s, 0, 4)? as usize;
         if at >= strings.len() {
             return err("heap map symbol name invalid");
+        }
+        let name = &strings[at..];
+        if !iterator
+            && [
+                b"rable_map_iter_begin\0".as_slice(),
+                b"rable_map_iter_next\0".as_slice(),
+                b"rable_map_iter_end\0".as_slice(),
+            ]
+            .iter()
+            .any(|n| name.starts_with(n))
+        {
+            return err("iterator helper in legacy map catalog");
+        }
+        if name.starts_with(b"rable_map_iter_mode\0") {
+            if !iterator || iter_marker {
+                return err("unexpected iterator mode marker");
+            }
+            let h = section(word(s, 6, 2)? as usize)?;
+            let base = word(s, 8, 8)?;
+            let off = base
+                .checked_sub(word(h, 16, 8)?)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("iterator marker extent")?;
+            if s[4] != 0x11
+                || s[5] != 0
+                || word(h, 4, 4)? != 1
+                || word(h, 8, 8)? & 7 != 2
+                || word(s, 16, 8)? != 8
+                || base == 0
+                || !base.is_multiple_of(8)
+                || word(data(h)?, off, 8)? != 1
+                || image.code.iter().any(|r| {
+                    base.checked_add(8)
+                        .is_none_or(|stop| base < r.addr + r.data.len() as u64 && r.addr < stop)
+                })
+                || !image.readonly.iter().any(|r| {
+                    base.checked_sub(r.addr)
+                        .and_then(|n| usize::try_from(n).ok())
+                        .and_then(|n| word(r.data, n, 8).ok())
+                        == Some(1)
+                })
+            {
+                return err("iterator readonly marker differs");
+            }
+            iter_marker = true;
+            continue;
+        }
+        if name.starts_with(b"rable_map_iter_state\0") {
+            if !iterator || iter_state.is_some() {
+                return err("unexpected iterator state");
+            }
+            let h = section(word(s, 6, 2)? as usize)?;
+            let base = word(s, 8, 8)?;
+            if s[4] != 0x11
+                || s[5] != 0
+                || word(h, 8, 8)? & 7 != 3
+                || word(s, 16, 8)? != 184
+                || base == 0
+                || !base.is_multiple_of(8)
+                || base < word(h, 16, 8)?
+                || base.checked_add(184).is_none_or(|end| {
+                    word(h, 16, 8)
+                        .ok()
+                        .zip(word(h, 32, 8).ok())
+                        .and_then(|(a, b)| a.checked_add(b))
+                        .is_none_or(|h| end > h)
+                })
+            {
+                return err("iterator state extent differs");
+            }
+            iter_state = Some(base);
+            continue;
+        }
+        if name.starts_with(b"rable_set_mode\0") || name.starts_with(b"rable_set_insert\0") {
+            return err("set marker not accepted by map/iterator observer");
         }
         if strings[at..].starts_with(b"rable_map_tier\0") {
             if found_tier || tier == HeapMapTier::Slots8 {
@@ -428,7 +518,19 @@ fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u
     if (tier != HeapMapTier::Slots8) != found_tier {
         return err("missing heap map tier marker");
     }
-    found.ok_or("missing heap map state symbol".into())
+    if iterator != iter_marker || iterator != iter_state.is_some() {
+        return err("missing iterator mode/state");
+    }
+    let base = found.ok_or("missing heap map state symbol")?;
+    if iter_state.is_some_and(|side: u64| {
+        base.checked_add(CONTROL_BYTES as u64).is_none_or(|end| {
+            side.checked_add(184)
+                .is_none_or(|stop| side < end && base < stop)
+        })
+    }) {
+        return err("overlapping map/iterator state");
+    }
+    Ok((base, iter_state))
 }
 #[derive(Clone)]
 struct Control {
