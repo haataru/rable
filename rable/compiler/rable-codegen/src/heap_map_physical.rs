@@ -1,0 +1,189 @@
+//! One explicit Linux acceptance run per fixed benign heap-map source.
+//! No public route, user source, user path, general heap certification or
+//! modeled OOM host test. The complete independent gate verifies one retained
+//! 0400 image first; only that exact file receives executable mode.
+use super::*;
+use crate::heap_map_gate::{FixedMapNativeKind as Kind, FixedMapPreflight, prepare_fixed_physical};
+use std::{
+    io::{Seek, Write},
+    process::Command,
+    time::{Duration, Instant},
+};
+type Result<T> = std::result::Result<T, String>;
+const INPUT: &[u8] = b"unused private heap map input";
+const LIMIT: Duration = Duration::from_secs(5);
+
+struct Ready {
+    preflight: FixedMapPreflight,
+}
+impl Ready {
+    fn new(kind: Kind) -> Result<Self> {
+        let preflight = prepare_fixed_physical(kind)?;
+        if preflight.kind() != kind {
+            return Err("map fixed preflight kind differs".into());
+        }
+        preflight.artifact().check()?;
+        Ok(Self { preflight })
+    }
+    fn check(&self) -> Result<()> {
+        self.preflight.artifact().check()
+    }
+    fn run(self) -> Result<u8> {
+        self.check()?;
+        let f = self.preflight.artifact();
+        // Mode changes only on the already-held, completely verified
+        // original inode, never a caller-provided path or substitute image.
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        f.check_mode(0o500)?;
+        let result = run_original(&self);
+        f.check_mode(0o500)?;
+        // Return to non-executable mode when finished, even on a child
+        // status failure. The enclosing TempDir then removes this fixture.
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|e| e.to_string())?;
+        self.check()?;
+        let actual = result?;
+        if actual != self.preflight.kind().normal() {
+            return Err(format!("map native ordinary exit differs: {actual}"));
+        }
+        Ok(actual)
+    }
+}
+fn file_length(path: &Path) -> Option<u64> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.is_file().then_some(meta.len())
+}
+fn make_new(path: &Path) -> Result<fs::File> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())
+}
+// Sole process path, reachable only by the explicit ignored exact tests
+// through Ready. Normal host exit and descriptors are evidence, not physical
+// map membership/allocator chronology, which remain independently modeled.
+fn run_original(gate: &Ready) -> Result<u8> {
+    let f = gate.preflight.artifact();
+    let dir = tempfile::tempdir_in(f.directory.path()).map_err(|e| e.to_string())?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let stdin = dir.path().join("stdin");
+    let stdout = dir.path().join("stdout");
+    let stderr = dir.path().join("stderr");
+    make_new(&stdin)?
+        .write_all(INPUT)
+        .map_err(|e| e.to_string())?;
+    let output = make_new(&stdout)?;
+    let err = make_new(&stderr)?;
+    let mut input = fs::File::open(&stdin).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + LIMIT;
+    let mut command = Command::new("/usr/bin/prlimit");
+    command
+        .args(["--core=0:0", "--fsize=4096:4096", "--"])
+        .arg(&f.path)
+        .env_clear()
+        .env("PATH", "")
+        .current_dir(dir.path())
+        .stdin(input.try_clone().map_err(|e| e.to_string())?)
+        .stdout(output)
+        .stderr(err);
+    f.check_mode(0o500)?;
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let status = loop {
+        let intact = file_length(&stdin) == Some(INPUT.len() as u64)
+            && file_length(&stdout) == Some(0)
+            && file_length(&stderr) == Some(0);
+        match child.try_wait() {
+            Ok(Some(s)) if intact && Instant::now() < deadline => break s,
+            Ok(None) if intact && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("map physical child failed or exceeded time/stdio bounds".into());
+            }
+        }
+    };
+    if file_length(&stdin) != Some(INPUT.len() as u64)
+        || file_length(&stdout) != Some(0)
+        || file_length(&stderr) != Some(0)
+        || input.stream_position().map_err(|e| e.to_string())? != 0
+        || fs::read(&stdin).map_err(|e| e.to_string())? != INPUT
+        || Instant::now() >= deadline
+    {
+        return Err("map physical stdio/deadline differs".into());
+    }
+    status
+        .code()
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| format!("map physical abnormal exit: {status:?}"))
+}
+
+#[test]
+fn private_heap_map_physical_all_three_preflight_without_launch() {
+    for kind in [Kind::CollisionRehash, Kind::PeerMove, Kind::ZeroAndNoop] {
+        let ready = Ready::new(kind).unwrap();
+        ready.check().unwrap();
+        assert_eq!(
+            fs::metadata(&ready.preflight.artifact().path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o400
+        );
+    }
+}
+#[test]
+fn private_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch() {
+    let ready = Ready::new(Kind::CollisionRehash).unwrap();
+    let f = ready.preflight.artifact();
+    let old = f.directory.path().join("retained-original");
+    fs::rename(&f.path, &old).unwrap();
+    fs::copy(&old, &f.path).unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), f.bytes);
+    assert!(ready.check().is_err());
+
+    let ready = Ready::new(Kind::PeerMove).unwrap();
+    let f = ready.preflight.artifact();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&f.path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(ready.check().is_err());
+
+    let ready = Ready::new(Kind::ZeroAndNoop).unwrap();
+    fs::set_permissions(
+        &ready.preflight.artifact().path,
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert!(ready.check().is_err());
+}
+#[test]
+#[ignore = "explicit controlled Linux heap-map collision/replacement/growth fixture; no default launch"]
+fn private_heap_map_collision_rehash_native_after_exact_gate() {
+    assert_eq!(
+        Ready::new(Kind::CollisionRehash).unwrap().run().unwrap(),
+        93
+    );
+}
+#[test]
+#[ignore = "explicit controlled Linux heap-map peer/move fixture; no default launch"]
+fn private_heap_map_peer_move_native_after_exact_gate() {
+    assert_eq!(Ready::new(Kind::PeerMove).unwrap().run().unwrap(), 41);
+}
+#[test]
+#[ignore = "explicit controlled Linux heap-map zero/no-op fixture; no default launch"]
+fn private_heap_map_zero_and_noop_native_after_exact_gate() {
+    assert_eq!(Ready::new(Kind::ZeroAndNoop).unwrap().run().unwrap(), 0);
+}

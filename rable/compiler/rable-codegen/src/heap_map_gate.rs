@@ -743,3 +743,196 @@ fn fixed_full_probe_has_literal_slot_order_and_previous_value() {
     assert!(steps[23].after.owners.is_empty());
     assert_eq!(row.returned, Some(81));
 }
+
+// Only the three fixed benign sources can create this process-preflight
+// evidence. General graph emitters and ordinary model-only artifacts cannot
+// construct it. The retained image is still 0400 throughout this gate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FixedMapNativeKind {
+    CollisionRehash,
+    PeerMove,
+    ZeroAndNoop,
+}
+impl FixedMapNativeKind {
+    fn fixture(self) -> Fixture {
+        FIXTURES[match self {
+            Self::CollisionRehash => 0,
+            Self::PeerMove => 1,
+            Self::ZeroAndNoop => 2,
+        }]
+    }
+    pub(crate) fn normal(self) -> u8 {
+        match self {
+            Self::CollisionRehash => 93,
+            Self::PeerMove => 41,
+            Self::ZeroAndNoop => 0,
+        }
+    }
+}
+pub(crate) struct FixedMapPreflight {
+    kind: FixedMapNativeKind,
+    artifact: crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap,
+}
+impl FixedMapPreflight {
+    pub(crate) fn kind(&self) -> FixedMapNativeKind {
+        self.kind
+    }
+    pub(crate) fn artifact(
+        &self,
+    ) -> &crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap {
+        &self.artifact
+    }
+}
+pub(crate) fn prepare_fixed_physical(
+    kind: FixedMapNativeKind,
+) -> Result<FixedMapPreflight, String> {
+    use crate::typed_sequence_kernel::heap_map_fixture::link_heap_map;
+    use rable_semantics::HeapMapModelRun;
+    let fixture = kind.fixture();
+    if fixture.complete_returns.last().copied() != Some(u64::from(kind.normal())) {
+        return Err("fixed map normal literal differs".into());
+    }
+    let inputs = prepare_pure(fixture)?;
+    let graph = inputs.verified.graph();
+    let artifact = link_heap_map(&inputs.verified)?;
+    artifact.check()?;
+    let retained = artifact.bytes().to_vec();
+    let plan = artifact.plan();
+    compare_catalog(graph, plan)?;
+    let mut bad_catalog = plan.clone();
+    bad_catalog.sites.swap(0, 1);
+    if compare_catalog(graph, &bad_catalog).is_ok() {
+        return Err("map altered source catalog accepted".into());
+    }
+    let (mut complete, mut incomplete, mut normal) = (0, 0, false);
+    for history in &inputs.histories {
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("map preflight linked bytes changed".into());
+        }
+        let actual = observe(graph, artifact.bytes(), plan, &history.responses)?;
+        compare_machine_history(graph, plan, history, &actual)?;
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("map preflight linked bytes changed".into());
+        }
+        match actual {
+            HeapMapModelRun::Complete(observed) => {
+                complete += 1;
+                // Independently check the full RAX exit argument and exact
+                // observed token, event chronology and backing bytes.
+                let mut wrong_exit = observed.clone();
+                wrong_exit.elf.exit_arg ^= 256;
+                if compare_machine_history(
+                    graph,
+                    plan,
+                    history,
+                    &HeapMapModelRun::Complete(wrong_exit),
+                )
+                .is_ok()
+                {
+                    return Err("map altered full exit accepted".into());
+                }
+                let mut wrong_owner = observed.clone();
+                wrong_owner.operations[0].result[0] = 0;
+                if compare_machine_history(
+                    graph,
+                    plan,
+                    history,
+                    &HeapMapModelRun::Complete(wrong_owner),
+                )
+                .is_ok()
+                {
+                    return Err("map altered owner result accepted".into());
+                }
+                if let Some(i) = observed
+                    .operations
+                    .iter()
+                    .position(|op| !op.events.is_empty())
+                {
+                    let mut wrong = observed.clone();
+                    wrong.operations[i].events.pop();
+                    if compare_machine_history(
+                        graph,
+                        plan,
+                        history,
+                        &HeapMapModelRun::Complete(wrong),
+                    )
+                    .is_ok()
+                    {
+                        return Err("map missing event accepted".into());
+                    }
+                }
+                if let Some(i) = observed
+                    .operations
+                    .iter()
+                    .position(|op| !op.after.is_empty())
+                {
+                    let mut wrong = observed.clone();
+                    wrong.operations[i].after[0].bytes[0] ^= 1;
+                    if compare_machine_history(
+                        graph,
+                        plan,
+                        history,
+                        &HeapMapModelRun::Complete(wrong),
+                    )
+                    .is_ok()
+                    {
+                        return Err("map altered table bytes accepted".into());
+                    }
+                }
+                if history.responses.len() == fixture.k
+                    && history.responses.iter().all(|&r| r == Available)
+                {
+                    if normal
+                        || observed.elf.exit_arg != u64::from(kind.normal())
+                        || observed.elf.exit != kind.normal()
+                    {
+                        return Err("map ordinary native preflight result differs".into());
+                    }
+                    normal = true;
+                }
+            }
+            HeapMapModelRun::MissingResponse(observed) => {
+                incomplete += 1;
+                let mut wrong = observed.clone();
+                wrong.requested_bytes ^= 1;
+                if compare_machine_history(
+                    graph,
+                    plan,
+                    history,
+                    &HeapMapModelRun::MissingResponse(wrong),
+                )
+                .is_ok()
+                {
+                    return Err("map altered missing-response boundary accepted".into());
+                }
+            }
+        }
+    }
+    let counts = match kind {
+        FixedMapNativeKind::ZeroAndNoop => (5, 2),
+        _ => (8, 7),
+    };
+    if !normal
+        || (complete, incomplete) != counts
+        || complete + incomplete != (1usize << (fixture.k + 1)) - 1
+    {
+        return Err("map exact fixed history coverage differs".into());
+    }
+    if observe(
+        graph,
+        artifact.bytes(),
+        plan,
+        &vec![Available; fixture.k + 1],
+    )
+    .is_ok()
+    {
+        return Err("map excessive schedule accepted".into());
+    }
+    artifact.check()?;
+    if artifact.bytes() != retained.as_slice() {
+        return Err("map final fixed image differs".into());
+    }
+    Ok(FixedMapPreflight { kind, artifact })
+}
