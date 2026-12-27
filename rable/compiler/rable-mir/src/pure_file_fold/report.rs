@@ -155,13 +155,18 @@ pub fn lower_report_standalone(
         span,
         E::Field(Box::new(expr(span, E::Result)), "used".into()),
     );
-    let output = wrapper(
-        REPORT_WRAPPER,
-        report,
-        requires,
-        vec![le(span, used, int(span, MAX_CHUNK_BYTES))],
-    );
+    let bound = le(span, used, int(span, MAX_CHUNK_BYTES));
+    let output = wrapper(REPORT_WRAPPER, report, requires, vec![bound.clone()]);
     let mut transformed = source.clone();
+    // As with the existing fold invariant obligations, prove the generated
+    // extent on the actual formatter first; the modular wrapper then
+    // obtains it from the proved callee contract, never as an assumption.
+    let declaration = transformed
+        .functions
+        .iter_mut()
+        .find(|f| f.name == REPORT)
+        .ok_or_else(|| fail("missing actual formatter for extent proof"))?;
+    declaration.ensures.push(bound);
     transformed.functions.push(output);
     // Original declarations were lowered BEFORE insertion by lower_standalone.
     // Reuse ordinary call checking; no new MIR operation or proof rule.

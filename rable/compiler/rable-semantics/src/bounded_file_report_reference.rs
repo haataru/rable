@@ -90,6 +90,19 @@ pub fn observe<'w, S: PartialEq, F, E>(
     // report callback. This is not a trusted proof token: source admission
     // must supply the actual independently executed verified fold.
     let acquired = &observation.fold.acquisition;
+    use crate::file_validator_reference::OpenOutcome;
+    if !matches!(observation.fold.completion,fold::Completion::Application(v) if v<=fold::MAX_APPLICATION_STATUS)
+        || acquired
+            .open
+            .as_ref()
+            .is_none_or(|o| o.outcome != OpenOutcome::Opened || o.path != fold::FIXED_PATH)
+        || acquired
+            .reads
+            .last()
+            .is_none_or(|r| r.status != 1 || r.actual != 0 || !r.bytes.is_empty())
+    {
+        return Err(Rejected::InvalidCompletedFold);
+    }
     if acquired.live_resources.path
         || acquired.live_resources.main
         || acquired.live_resources.probe
