@@ -325,14 +325,14 @@ impl Machine<'_, '_, '_> {
             kind,
         })
     }
-    fn into_bytes(&mut self, source: LocalId, dest: LocalId) -> Result<ComposedByteEvent> {
+    fn convert_into_bytes(&mut self, source: LocalId, dest: LocalId) -> Result<ComposedByteEvent> {
         let from = self.place(source)?;
         let to = self.place(dest)?;
         let before = self.storage.snapshot(from)?;
         self.preflight_conversion_trace(&before)?;
         let frontier = self.storage.identity_frontier();
         let consumed = self.consumed;
-        self.storage.into_bytes(from, to)?;
+        self.storage.convert_into_bytes(from, to)?;
         self.conversion_event(
             source,
             before,
@@ -395,7 +395,9 @@ impl Machine<'_, '_, '_> {
                     value,
                 })
             }
-            ComposedByteInstruction::IntoBytes { source, dest } => self.into_bytes(*source, *dest),
+            ComposedByteInstruction::IntoBytes { source, dest } => {
+                self.convert_into_bytes(*source, *dest)
+            }
             ComposedByteInstruction::TextMove { source, dest } => {
                 let from = self.place(*source)?;
                 let to = self.place(*dest)?;

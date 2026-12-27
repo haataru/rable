@@ -473,7 +473,11 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         self.retag(source, dest, flavor)?;
         Ok(valid)
     }
-    pub(crate) fn into_bytes(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
+    pub(crate) fn convert_into_bytes(
+        &mut self,
+        source: ByteOwnerPlace,
+        dest: ByteOwnerPlace,
+    ) -> R<()> {
         let owner = self.text(source)?;
         if source == dest
             || source.activation != dest.activation
@@ -779,7 +783,7 @@ mod tests {
             );
             let forged = storage.snapshots();
             assert!(!storage.well_formed());
-            assert!(storage.into_bytes(ok_dest, dest).is_err());
+            assert!(storage.convert_into_bytes(ok_dest, dest).is_err());
             assert_eq!(storage.snapshots(), forged);
             storage
                 .owners
@@ -788,7 +792,7 @@ mod tests {
                 .initialized
                 .push(128);
             assert!(storage.well_formed());
-            storage.into_bytes(ok_dest, dest).unwrap();
+            storage.convert_into_bytes(ok_dest, dest).unwrap();
             let restored = storage.snapshot(dest).unwrap();
             assert_eq!(restored.flavor, OwnerFlavor::Vector);
             assert_eq!(restored.identity, valid.identity);

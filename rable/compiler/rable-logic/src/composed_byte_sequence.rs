@@ -600,9 +600,7 @@ fn prepare_core(
                 .is_some_and(|o| o.flavor == OwnerFlavor::Utf8Text)
         })
     });
-    if (profile == ModelProfile::TextExtension && !contains_text)
-        || (profile == ModelProfile::VectorOnly && contains_text)
-    {
+    if profile == ModelProfile::TextExtension && !contains_text {
         return Err(E::UnsupportedFrame(module.entry));
     }
     if (profile == ModelProfile::VectorOnly && module.functions.len() < 2)
