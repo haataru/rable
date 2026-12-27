@@ -1,0 +1,640 @@
+//! Private one-frame heap HashMap emitter. No public source route, output
+//! path, generated process, general lifetime or arbitrary element support.
+//! Every machine call and marker is captured from the compiler-produced CLIF,
+//! finalized relocation/range, and exact linked function bytes. The independent
+//! source/reference and decoder gate owns any interpretation of the evidence.
+use super::*;
+use rable_mir::heap_map_graph::{Field, Graph, Operation as O, ReturnValue};
+use rable_semantics::{HeapMapMarker, HeapMapOperation as M, HeapMapPlan, HeapMapSite};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+
+const CATALOG: [(M, &str, usize, usize); 6] = [
+    (M::Create, "rable_map_create", 0, 1),
+    (M::Reserve, "rable_map_try_reserve", 2, 1),
+    (M::Put, "rable_map_put", 3, 2),
+    (M::Get, "rable_map_get", 2, 2),
+    (M::Remove, "rable_map_remove", 2, 2),
+    (M::Drop, "rable_map_drop", 1, 1),
+];
+const TRAP_MAP: TrapCode = TrapCode::unwrap_user(1);
+
+#[derive(Clone, Copy, Debug)]
+enum Tag {
+    Call { id: FuncId, index: usize },
+    Move { index: usize, slot: u16 },
+    Marker { index: usize },
+}
+fn marker_ref(index: usize) -> Result<u16, String> {
+    narrow(index + 1)
+}
+fn owner_slot(graph: &Graph, owner: usize) -> Result<u16, String> {
+    if owner >= graph.owner_count() {
+        return Err("map owner outside exact graph".into());
+    }
+    narrow(owner)
+}
+fn result_slots(graph: &Graph, result: usize) -> Result<(u16, u16), String> {
+    if result >= graph.result_count() {
+        return Err("map result outside exact graph".into());
+    }
+    let at = graph
+        .owner_count()
+        .checked_add(result.checked_mul(2).ok_or("map result slot")?)
+        .ok_or("map role slot")?;
+    Ok((narrow(at)?, narrow(at + 1)?))
+}
+fn describe(graph: &Graph) -> Result<(u16, Vec<HeapMapSite>), String> {
+    if graph.sites().is_empty()
+        || graph.sites().len() > 64
+        || graph.owner_count() > 8
+        || graph.result_count() > 64
+        || graph.positive_reserve_sites() > 3
+    {
+        return Err("heap map graph outside initial bound".into());
+    }
+    let marker = narrow(graph.owner_count() + graph.result_count() * 2)?;
+    let mut sites = Vec::new();
+    for (index, s) in graph.sites().iter().enumerate() {
+        let (operation, owner, dest, status, value) = match &s.operation {
+            O::Empty { owner } => (M::Create, *owner, None, None, None),
+            O::Reserve {
+                owner,
+                target,
+                dest,
+            } => {
+                if !matches!(*target, 0 | 2 | 4 | 8) {
+                    return Err("map reserve capacity outside native subset".into());
+                }
+                (
+                    M::Reserve,
+                    *owner,
+                    None,
+                    Some(result_slots(graph, *dest)?.0),
+                    None,
+                )
+            }
+            O::Put { owner, dest, .. }
+            | O::Get { owner, dest, .. }
+            | O::Remove { owner, dest, .. } => {
+                let operation = match &s.operation {
+                    O::Put { .. } => M::Put,
+                    O::Get { .. } => M::Get,
+                    _ => M::Remove,
+                };
+                let (status, value) = result_slots(graph, *dest)?;
+                (operation, *owner, None, Some(status), Some(value))
+            }
+            O::Move { source, dest } => (
+                M::Move,
+                *source,
+                Some(owner_slot(graph, *dest)?),
+                None,
+                None,
+            ),
+            O::Drop { owner } => (M::Drop, *owner, None, None, None),
+        };
+        sites.push(HeapMapSite {
+            offset: 0,
+            operation,
+            owner: owner_slot(graph, owner)?,
+            dest,
+            status,
+            value,
+            marker: HeapMapMarker {
+                start: 0,
+                end: 0,
+                value: marker_ref(index)?,
+            },
+        });
+    }
+    Ok((marker, sites))
+}
+
+struct Emitter<'a> {
+    b: FunctionBuilder<'a>,
+    slot: ir::StackSlot,
+    functions: Vec<(M, FuncId, ir::FuncRef)>,
+    tags: Vec<Tag>,
+}
+impl Emitter<'_> {
+    fn constant(&mut self, n: u64) -> Value {
+        self.b.ins().iconst(I64, n as i64)
+    }
+    fn load(&mut self, slot: u16) -> Value {
+        self.b.ins().stack_load(I64, self.slot, i32::from(slot) * 8)
+    }
+    fn store(&mut self, slot: u16, value: Value) {
+        self.b
+            .ins()
+            .stack_store(value, self.slot, i32::from(slot) * 8);
+    }
+    fn exact(&mut self, actual: Value, expected: i64) {
+        let equal = self.b.ins().icmp_imm(IntCC::Equal, actual, expected);
+        self.b.ins().trapz(equal, TRAP_MAP);
+    }
+    fn positive(&mut self, value: Value) {
+        let ok = self.b.ins().icmp_imm(IntCC::SignedGreaterThan, value, 0);
+        self.b.ins().trapz(ok, TRAP_MAP);
+    }
+    fn upper(&mut self, value: Value, max: i64) {
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm(IntCC::UnsignedLessThanOrEqual, value, max);
+        self.b.ins().trapz(ok, TRAP_MAP);
+    }
+    fn tag(&mut self, t: Tag) -> Result<(), String> {
+        let id = u32::try_from(self.tags.len() + 1).map_err(|_| "map tag budget")?;
+        self.tags.push(t);
+        self.b.set_srcloc(ir::SourceLoc::new(id));
+        Ok(())
+    }
+    fn clear_tag(&mut self) {
+        self.b.set_srcloc(ir::SourceLoc::default());
+    }
+    fn runtime(&mut self, m: M, index: usize, args: &[Value]) -> Result<Vec<Value>, String> {
+        let (_, id, reference) = self
+            .functions
+            .iter()
+            .find(|f| f.0 == m)
+            .copied()
+            .ok_or("map primitive not declared")?;
+        self.tag(Tag::Call { id, index })?;
+        let call = self.b.ins().call(reference, args);
+        self.clear_tag();
+        Ok(self.b.inst_results(call).to_vec())
+    }
+    fn marker(&mut self, index: usize, slot: u16) -> Result<(), String> {
+        let value = self.constant(u64::from(marker_ref(index)?));
+        self.tag(Tag::Marker { index })?;
+        self.store(slot, value);
+        self.clear_tag();
+        Ok(())
+    }
+}
+
+struct Captured {
+    plan: HeapMapPlan,
+    bytes: Vec<u8>,
+}
+fn target(f: &ir::Function, reference: ir::FuncRef) -> Result<u32, String> {
+    target_id(f, &f.dfg.ext_funcs[reference].name)
+}
+fn capture(
+    graph: &Graph,
+    before: &ir::Function,
+    code: &CompiledCode,
+    tags: &[Tag],
+    marker: u16,
+    mut sites: Vec<HeapMapSite>,
+) -> Result<Captured, String> {
+    let slot_words = marker.checked_add(1).ok_or("map marker slot overflow")?;
+    let extent = u32::from(slot_words) * 8;
+    let mut sized = before.sized_stack_slots.iter();
+    let (slot, data) = sized.next().ok_or("map explicit stack slot missing")?;
+    if sized.next().is_some()
+        || data.kind != ir::StackSlotKind::ExplicitSlot
+        || data.size != extent
+        || data.align_shift < 3
+        || code.sized_stackslot_offsets.len() != 1
+        || !code.dynamic_stackslot_offsets.is_empty()
+        || code.frame_size > 4096
+        || !code.frame_size.is_multiple_of(16)
+    {
+        return Err("unsupported map compiled frame".into());
+    }
+    let slot_offset = *code
+        .sized_stackslot_offsets
+        .get(slot)
+        .ok_or("map frame slot offset")?;
+    if !slot_offset.is_multiple_of(8)
+        || slot_offset
+            .checked_add(extent)
+            .is_none_or(|end| end > code.frame_size)
+    {
+        return Err("map slot outside frame".into());
+    }
+    let mut found = BTreeSet::new();
+    for block in before.layout.blocks() {
+        for inst in before.layout.block_insts(block) {
+            let index = before
+                .srcloc(inst)
+                .bits()
+                .checked_sub(1)
+                .map(|v| v as usize);
+            let tag = index.and_then(|i| tags.get(i));
+            match before.dfg.insts[inst] {
+                ir::InstructionData::Call {
+                    func_ref,
+                    opcode: ir::Opcode::Call,
+                    ..
+                } => {
+                    let Some(Tag::Call { id, .. }) = tag else {
+                        return Err("map actual call without sealed tag".into());
+                    };
+                    if target(before, func_ref)? != id.as_u32()
+                        || !found.insert(index.ok_or("map call tag index")?)
+                    {
+                        return Err("map actual CLIF call differs".into());
+                    }
+                }
+                ir::InstructionData::StackStore {
+                    opcode: ir::Opcode::StackStore,
+                    stack_slot,
+                    offset,
+                    arg,
+                } if tag.is_some() => {
+                    let expected = match tag {
+                        Some(Tag::Move { slot, .. }) => *slot,
+                        Some(Tag::Marker { .. }) => marker,
+                        _ => return Err("wrong map tagged stack store".into()),
+                    };
+                    if stack_slot != slot
+                        || offset != ir::immediates::Offset32::new(i32::from(expected) * 8)
+                        || before.dfg.value_type(arg) != I64
+                        || !found.insert(index.ok_or("map store tag index")?)
+                    {
+                        return Err("map exact tagged stack store differs".into());
+                    }
+                }
+                _ if tag.is_some() => return Err("unexpected tagged map instruction".into()),
+                _ => {}
+            }
+        }
+    }
+    if found.len() != tags.len() {
+        return Err("map CLIF tags incomplete".into());
+    }
+    let bytes = code.code_buffer();
+    let ranges = code.buffer.get_srclocs_sorted();
+    let mut finalized = BTreeSet::new();
+    let mut admitted_ranges = Vec::new();
+    for reloc in code.buffer.relocs() {
+        let FinalizedRelocTarget::ExternalName(name) = &reloc.target else {
+            return Err("map relocation target not external name".into());
+        };
+        let start = reloc
+            .offset
+            .checked_sub(1)
+            .ok_or("map direct call opcode absent")?;
+        let end = start.checked_add(5).ok_or("map call range overflow")?;
+        let mut matched = ranges.iter().filter(|l| l.start <= start && end <= l.end);
+        let loc = matched.next().ok_or("map call compiled range absent")?;
+        if matched.next().is_some() {
+            return Err("map compiled call range ambiguous".into());
+        }
+        let index = loc
+            .loc
+            .bits()
+            .checked_sub(1)
+            .ok_or("map compiled call tag absent")? as usize;
+        let Some(Tag::Call { id, index: site }) = tags.get(index) else {
+            return Err("map finalized relocation wrong tag".into());
+        };
+        if reloc.kind != Reloc::X86CallPCRel4
+            || reloc.addend != -4
+            || target_id(before, name)? != id.as_u32()
+            || bytes
+                .get(start as usize..end as usize)
+                .is_none_or(|b| b != [0xe8, 0, 0, 0, 0])
+            || !finalized.insert(index)
+        {
+            return Err("map compiled direct-call relocation differs".into());
+        }
+        let site = sites
+            .get_mut(*site)
+            .ok_or("map finalized call site absent")?;
+        if site.operation == M::Move {
+            return Err("map move acquired runtime call".into());
+        }
+        site.offset = start;
+        admitted_ranges.push((start, end));
+    }
+    for (i, t) in tags.iter().enumerate() {
+        let (index, marker) = match t {
+            Tag::Move { index, .. } => (*index, false),
+            Tag::Marker { index } => (*index, true),
+            Tag::Call { .. } => continue,
+        };
+        let mut matching = ranges
+            .iter()
+            .filter(|r| r.loc.bits() == (i + 1) as u32 && r.start < r.end);
+        let range = matching.next().ok_or("map tagged stack range absent")?;
+        if matching.next().is_some() || range.end as usize > bytes.len() || !finalized.insert(i) {
+            return Err("map finalized stack range differs".into());
+        }
+        let site = sites
+            .get_mut(index)
+            .ok_or("map finalized source site absent")?;
+        if marker {
+            site.marker.start = range.start;
+            site.marker.end = range.end;
+        } else {
+            if site.operation != M::Move {
+                return Err("map move store wrong site".into());
+            }
+            site.offset = range.start;
+        }
+        admitted_ranges.push((range.start, range.end));
+    }
+    if finalized.len() != tags.len() {
+        return Err("map compiled tags incomplete".into());
+    }
+    admitted_ranges.sort_unstable();
+    if admitted_ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+        return Err("map compiled tagged ranges overlap".into());
+    }
+    if sites
+        .iter()
+        .any(|s| s.offset >= s.marker.start || s.marker.start >= s.marker.end)
+    {
+        return Err("map call/marker chronology differs".into());
+    }
+    Ok(Captured {
+        plan: HeapMapPlan {
+            frame_size: code.frame_size,
+            slot_offset,
+            slot_words,
+            owner_slots: (0..graph.owner_count())
+                .map(narrow)
+                .collect::<Result<Vec<_>, _>>()?,
+            marker_slot: marker,
+            sites,
+        },
+        bytes: bytes.to_vec(),
+    })
+}
+impl Captured {
+    fn bind(&self, image: &[u8], linked: bool) -> Result<(), String> {
+        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+            .map_err(|e| e.to_string())?;
+        let mut matches = file.symbols().filter(|s| s.name() == Ok("rable_main"));
+        let f = matches.next().ok_or("missing exact heap map main")?;
+        if matches.next().is_some()
+            || !f.is_definition()
+            || !f.is_global()
+            || f.kind() != SymbolKind::Text
+        {
+            return Err("heap map main symbol differs".into());
+        }
+        let section = file
+            .section_by_index(f.section_index().ok_or("missing heap map main section")?)
+            .map_err(|e| e.to_string())?;
+        let actual = section
+            .data_range(f.address(), f.size())
+            .map_err(|e| e.to_string())?
+            .ok_or("heap map main outside section")?;
+        let mut expected = self.bytes.clone();
+        if linked {
+            for s in &self.plan.sites {
+                if s.operation == M::Move {
+                    continue;
+                }
+                let start = s.offset as usize + 1;
+                expected
+                    .get_mut(start..start + 4)
+                    .ok_or("map captured call outside bytes")?
+                    .copy_from_slice(
+                        actual
+                            .get(start..start + 4)
+                            .ok_or("map linked call outside bytes")?,
+                    );
+            }
+        }
+        if actual != expected {
+            return Err("heap map linked main differs from compiled image".into());
+        }
+        Ok(())
+    }
+}
+fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
+    let (marker, sites) = describe(graph)?;
+    let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+        .map_err(|e| e.to_string())?
+        .finish(settings::Flags::new(settings::builder()))
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(
+        ObjectBuilder::new(isa, "rable-private-heap-map", default_libcall_names())
+            .map_err(|e| e.to_string())?,
+    );
+    let mut sig = ir::Signature::new(isa::CallConv::SystemV);
+    sig.returns.push(ir::AbiParam::new(I64));
+    let entry = module
+        .declare_function("rable_main", Linkage::Export, &sig)
+        .map_err(|e| e.to_string())?;
+    let mut ctx = module.make_context();
+    ctx.func = ir::Function::with_name_signature(ir::UserFuncName::user(0, entry.as_u32()), sig);
+    let mut functions = Vec::new();
+    let mut imports = BTreeSet::new();
+    for (m, name, arity, returns) in CATALOG {
+        if !sites.iter().any(|s| s.operation == m) {
+            continue;
+        }
+        let mut signature = ir::Signature::new(isa::CallConv::SystemV);
+        signature.params = vec![ir::AbiParam::new(I64); arity];
+        signature.returns = vec![ir::AbiParam::new(I64); returns];
+        let id = module
+            .declare_function(name, Linkage::Import, &signature)
+            .map_err(|e| e.to_string())?;
+        let reference = module.declare_func_in_func(id, &mut ctx.func);
+        ctx.func.dfg.ext_funcs[reference].colocated = true;
+        functions.push((m, id, reference));
+        imports.insert(name);
+    }
+    let mut fctx = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+    let slot = b.create_sized_stack_slot(ir::StackSlotData::new(
+        ir::StackSlotKind::ExplicitSlot,
+        (u32::from(marker) + 1) * 8,
+        3,
+    ));
+    let block = b.create_block();
+    b.switch_to_block(block);
+    let mut e = Emitter {
+        b,
+        slot,
+        functions,
+        tags: vec![],
+    };
+    // All exact roles start from canonical zero, including reserved result
+    // payload slots and the marker (not a fabricated table footprint).
+    let zero = e.constant(0);
+    for role in 0..=marker {
+        e.store(role, zero);
+    }
+    for (index, (source, s)) in graph.sites().iter().zip(&sites).enumerate() {
+        let token = e.load(s.owner);
+        match &source.operation {
+            O::Empty { .. } => {
+                e.exact(token, 0);
+                let out = e.runtime(M::Create, index, &[])?;
+                let [handle] = out.as_slice() else {
+                    return Err("map create result arity".into());
+                };
+                e.positive(*handle);
+                e.store(s.owner, *handle);
+            }
+            O::Reserve { target, .. } => {
+                e.positive(token);
+                let n = e.constant(*target);
+                let out = e.runtime(M::Reserve, index, &[token, n])?;
+                let [status] = out.as_slice() else {
+                    return Err("map reserve result arity".into());
+                };
+                e.upper(*status, 2);
+                e.store(s.status.ok_or("map reserve status slot")?, *status);
+            }
+            O::Put { key, value, .. } => {
+                e.positive(token);
+                let key = e.constant(*key);
+                let value = e.constant(*value);
+                let out = e.runtime(M::Put, index, &[token, key, value])?;
+                let [status, old] = out.as_slice() else {
+                    return Err("map put result arity".into());
+                };
+                e.upper(*status, 2);
+                e.store(s.status.ok_or("map put status slot")?, *status);
+                e.store(s.value.ok_or("map put old slot")?, *old);
+            }
+            O::Get { key, .. } | O::Remove { key, .. } => {
+                e.positive(token);
+                let key = e.constant(*key);
+                let out = e.runtime(s.operation, index, &[token, key])?;
+                let [status, value] = out.as_slice() else {
+                    return Err("map lookup result arity".into());
+                };
+                e.upper(*status, 1);
+                e.store(s.status.ok_or("map lookup status slot")?, *status);
+                e.store(s.value.ok_or("map lookup payload slot")?, *value);
+            }
+            O::Move { .. } => {
+                e.positive(token);
+                let dest = s.dest.ok_or("map move destination absent")?;
+                let before = e.load(dest);
+                e.exact(before, 0);
+                if dest == s.owner {
+                    return Err("map move aliases".into());
+                }
+                e.tag(Tag::Move {
+                    index,
+                    slot: s.owner,
+                })?;
+                e.store(s.owner, zero);
+                e.clear_tag();
+                e.store(dest, token);
+            }
+            O::Drop { .. } => {
+                e.positive(token);
+                let out = e.runtime(M::Drop, index, &[token])?;
+                let [reply] = out.as_slice() else {
+                    return Err("map drop result arity".into());
+                };
+                e.exact(*reply, 0);
+                e.store(s.owner, zero);
+            }
+        }
+        e.marker(index, marker)?;
+    }
+    let result = match graph.return_value() {
+        ReturnValue::Literal(n) => e.constant(n),
+        ReturnValue::Field { result, field } => {
+            let (status, value) = result_slots(graph, result)?;
+            e.load(match field {
+                Field::Status => status,
+                Field::Value => value,
+            })
+        }
+    };
+    e.upper(result, 255);
+    e.b.ins().return_(&[result]);
+    e.b.seal_all_blocks();
+    e.b.finalize();
+    let tags = e.tags;
+    let before = ctx.func.clone();
+    ctx.verify(module.isa()).map_err(|e| e.to_string())?;
+    module
+        .define_function(entry, &mut ctx)
+        .map_err(|e| e.to_string())?;
+    let captured = capture(
+        graph,
+        &before,
+        ctx.compiled_code().ok_or("map compiled code absent")?,
+        &tags,
+        marker,
+        sites,
+    )?;
+    let bytes = module.finish().emit().map_err(|e| e.to_string())?;
+    buffer_link::validate_object(&bytes, &imports, &["rable_main"].into())?;
+    captured.bind(&bytes, false)?;
+    Ok((bytes, captured))
+}
+
+// Private model evidence only; even crate-local users receive no image path.
+pub(crate) struct LinkedHeapMap {
+    bytes: Vec<u8>,
+    plan: HeapMapPlan,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    original: fs::File,
+}
+impl LinkedHeapMap {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(crate) fn plan(&self) -> &HeapMapPlan {
+        &self.plan
+    }
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let cur = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let held = self.original.metadata().map_err(|e| e.to_string())?;
+        if !cur.is_file()
+            || !held.is_file()
+            || (cur.dev(), cur.ino()) != (held.dev(), held.ino())
+            || cur.nlink() != 1
+            || held.nlink() != 1
+            || cur.permissions().mode() & 0o7777 != 0o400
+            || held.permissions().mode() & 0o7777 != 0o400
+            || held.len() != self.bytes.len() as u64
+            || cur.len() != held.len()
+        {
+            return Err("heap map retained image identity/mode differs".into());
+        }
+        let mut bytes = vec![0; self.bytes.len()];
+        self.original
+            .read_exact_at(&mut bytes, 0)
+            .map_err(|e| e.to_string())?;
+        if bytes != self.bytes {
+            return Err("heap map held image bytes differ".into());
+        }
+        check_image(&self.path, &self.directory, &self.bytes)
+    }
+}
+pub(crate) fn link_heap_map(
+    proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
+) -> Result<LinkedHeapMap, String> {
+    let graph = proof.graph();
+    let (object, capture) = object(graph)?;
+    let runtime = buffer_link::compile_heap_map_runtime()?;
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let path = directory.path().join("model-only-heap-map");
+    if !matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+        return Err("heap map private output already exists".into());
+    }
+    link_parts(&object, Some(&runtime), None, &path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).map_err(|e| e.to_string())?;
+    let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let original = fs::File::open(&path).map_err(|e| e.to_string())?;
+    let bytes = read_image(&path)?;
+    capture.bind(&bytes, true)?;
+    let result = LinkedHeapMap {
+        bytes,
+        plan: capture.plan,
+        directory,
+        path,
+        original,
+    };
+    result.check()?;
+    Ok(result)
+}

@@ -24,6 +24,10 @@ use rable_semantics::{
     TypedSampleCopy, TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
 };
 
+#[cfg(test)]
+#[path = "heap_map_fixture.rs"]
+pub(crate) mod heap_map_fixture;
+
 #[path = "composed_text_fixture.rs"]
 mod composed_text_fixture;
 pub use composed_text_fixture::{TextArtifactReport, build_text_elf};
