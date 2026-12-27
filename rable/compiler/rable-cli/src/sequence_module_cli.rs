@@ -904,6 +904,43 @@ pub(super) fn build_text(_path: &Path, _output: &Path) -> Result<u8, String> {
     Err("build --profile text requires Linux x86-64".into())
 }
 
+/// Exact scoped-loan route. Publication uses finite model validation, not a
+/// controlled host run. Other build commands retain their existing policy.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_scoped_loan(path: &Path, output: &Path) -> Result<u8, String> {
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => return Err(format!("output already exists: {}", output.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("cannot inspect output {}: {e}", output.display())),
+    }
+    let proof = checked(path).map_err(|why| match why {
+        Failure::Source(error) => error.human(path),
+        Failure::Proof(failure) => format!(
+            "{}: {}: {}",
+            path.display(),
+            failure.status(),
+            failure.describe()
+        ),
+    })?;
+    let report = rable_codegen::build_scoped_loan_elf(&proof, output)?;
+    println!(
+        "built {}: scoped-loan profile; {} complete and {} shorter modeled allocation histories (maximum {} positive growth responses); modeled ordinary exit {}",
+        output.display(),
+        report.modeled_histories,
+        report.shorter_histories,
+        report.max_growth_responses,
+        report.modeled_normal_status
+    );
+    println!(
+        "Bounded scoped-loan model validation only; this build did not execute the generated ELF."
+    );
+    Ok(0)
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_scoped_loan(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build --profile scoped-loan requires Linux x86-64".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

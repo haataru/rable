@@ -16,9 +16,9 @@ use rable_semantics::{
 #[cfg(test)]
 use rable_semantics::ResourceFixtureAllocation;
 
-#[cfg(test)]
 #[path = "scoped_loan_fixture.rs"]
 mod scoped_loan_fixture;
+pub use scoped_loan_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 
 #[path = "composed_typed_build.rs"]
 mod build;

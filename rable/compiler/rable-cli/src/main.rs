@@ -61,6 +61,7 @@ enum BuildProfile {
     Resource,
     TypedSequence,
     Text,
+    ScopedLoan,
     FilePrefix,
     FileFold,
 }
@@ -116,6 +117,7 @@ enum Action {
     BuildResource(PathBuf),
     BuildTypedSequence(PathBuf),
     BuildText(PathBuf),
+    BuildScopedLoan(PathBuf),
     BuildFilePrefix(PathBuf),
     BuildFileFold(PathBuf),
     BuildObject {
@@ -479,13 +481,15 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     BuildProfile::TypedSequence
                 } else if name == "text" {
                     BuildProfile::Text
+                } else if name == "scoped-loan" {
+                    BuildProfile::ScopedLoan
                 } else if name == "file-prefix" {
                     BuildProfile::FilePrefix
                 } else if name == "file-fold" {
                     BuildProfile::FileFold
                 } else {
                     return Err(
-                        "unknown build profile; supported explicit profiles: resource, typed-sequence, text, file-prefix, file-fold"
+                        "unknown build profile; supported explicit profiles: resource, typed-sequence, text, file-prefix, file-fold, scoped-loan"
                             .into(),
                     );
                 });
@@ -509,6 +513,9 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
             Some(BuildProfile::Text) => {
                 Action::BuildText(output.ok_or("build --profile text requires -o OUTPUT")?)
             }
+            Some(BuildProfile::ScopedLoan) => Action::BuildScopedLoan(
+                output.ok_or("build --profile scoped-loan requires -o OUTPUT")?,
+            ),
             Some(BuildProfile::FilePrefix) => Action::BuildFilePrefix(
                 output.ok_or("build --profile file-prefix requires -o OUTPUT")?,
             ),
@@ -842,6 +849,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::BuildResource(output) => resource_cli::build(path, &output),
         Action::BuildTypedSequence(output) => sequence_module_cli::build(path, &output),
         Action::BuildText(output) => sequence_module_cli::build_text(path, &output),
+        Action::BuildScopedLoan(output) => sequence_module_cli::build_scoped_loan(path, &output),
         Action::BuildFilePrefix(output) => file_prefix_cli::build(path, &output),
         Action::BuildFileFold(output) => file_fold_cli::build(path, &output),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),

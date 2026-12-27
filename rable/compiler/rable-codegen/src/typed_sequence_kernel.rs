@@ -29,6 +29,7 @@ mod composed_text_fixture;
 pub use composed_text_fixture::{TextArtifactReport, build_text_elf};
 #[path = "composed_typed_fixture.rs"]
 mod composed_typed_fixture;
+pub use composed_typed_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 
 pub(super) fn build_composed_typed_sequence_elf(
     verified: &rable_logic::VerifiedSequenceModule,
@@ -50,7 +51,6 @@ enum FramePlan<'p, 'g> {
         graph: &'p rable_logic::PreparedComposedTextGraph<'g>,
         frame: &'p rable_logic::TextMachineFrame,
     },
-    #[cfg(test)]
     Scoped {
         graph: &'p rable_logic::PreparedScopedLoanByteGraph<'g>,
         frame: &'p rable_logic::ScopedLoanMachineFrame,
@@ -62,7 +62,6 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.slots().len(),
             Self::Composed { frame, .. } => frame.slots().len(),
             Self::Text { frame, .. } => frame.slots().len(),
-            #[cfg(test)]
             Self::Scoped { frame, .. } => frame.slots().len(),
         }
     }
@@ -79,7 +78,6 @@ impl FramePlan<'_, '_> {
             };
             return Ok((role, s.offset(), s.width()));
         }
-        #[cfg(test)]
         if let Self::Scoped { frame, .. } = self {
             use rable_logic::ScopedLoanMachineRole as R;
             let s = frame.slots().get(local).ok_or("missing scoped slot")?;
@@ -96,7 +94,6 @@ impl FramePlan<'_, '_> {
         let s = match self {
             Self::Single(plan) => plan.slots().get(local),
             Self::Composed { frame, .. } => frame.slots().get(local),
-            #[cfg(test)]
             Self::Scoped { .. } => unreachable!(),
             Self::Text { .. } => unreachable!(),
         }
@@ -108,7 +105,6 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
             Self::Composed { graph, .. } => graph.layout(shape),
             Self::Text { graph, .. } => graph.layout(shape),
-            #[cfg(test)]
             Self::Scoped { graph, .. } => graph.layout(shape),
         }
     }
@@ -117,14 +113,12 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.frame_bytes(),
             Self::Composed { frame, .. } => frame.marker_offset(),
             Self::Text { frame, .. } => frame.marker_offset(),
-            #[cfg(test)]
             Self::Scoped { frame, .. } => frame.marker_offset(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
         match self {
             Self::Single(plan) => plan.reserve_byte_target(block, op),
-            #[cfg(test)]
             Self::Scoped { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ScopedLoanMachineSite {
                     function: frame.function(),
@@ -149,7 +143,6 @@ impl FramePlan<'_, '_> {
     fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
         match self {
             Self::Single(plan) => plan.read_byte_range(block, op),
-            #[cfg(test)]
             Self::Scoped { frame, .. } => {
                 frame.read_byte_range(rable_logic::ScopedLoanMachineSite {
                     function: frame.function(),

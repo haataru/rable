@@ -1,7 +1,12 @@
-//! Closed model-only emitter for the sealed scoped-loan ABI. No executable authority.
+//! Separate emitter and bounded model gate for the sealed scoped-loan ABI.
+//! No generated application is executed by public build.
 use super::*;
+#[cfg(test)]
 #[path = "scoped_loan_fixture_native.rs"]
 mod native;
+#[path = "scoped_loan_publication.rs"]
+mod publication;
+pub use publication::{ScopedLoanArtifactReport, build_scoped_loan_elf};
 use rable_logic::{
     PreparedScopedLoanMachineLayout, ScopedLoanMachineAbi, ScopedLoanMachineFrame,
     ScopedLoanMachinePhase, ScopedLoanMachineRole, ScopedLoanMachineSite,
@@ -1083,6 +1088,7 @@ fn compare_reference(
     }
     live(&reference.live, &byte.live)
 }
+#[cfg(test)]
 const SOURCE: &str = r#"
 #[verified] fn fill(v:&mut Vec<i16>) effects [Alloc] ensures{true}
 {
@@ -1112,6 +1118,7 @@ const SOURCE: &str = r#"
 }
 "#;
 
+#[cfg(test)]
 #[test]
 fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
     use rable_logic::{
