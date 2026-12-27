@@ -14,6 +14,8 @@ const STEP: &str = "fold_step";
 const FINISH: &str = "fold_finish";
 const STEP_WRAPPER: &str = "__rable_file_fold_step";
 const FINISH_WRAPPER: &str = "__rable_file_fold_finish";
+mod report;
+pub use report::{PureFileFoldReport, lower_report_standalone};
 const MAX_CONTRACT_NODES: usize = 200_000;
 pub const MAX_CHUNK_BYTES: u64 = 16;
 pub const MAX_APPLICATION_STATUS: u8 = 127;
@@ -177,6 +179,45 @@ fn wrapper(
     }
 }
 
+// Shared exact invariant extraction. The output adapter must use exactly
+// the existing state-only (not mixed input/state) scope and capture rules.
+fn extract_state_invariant(
+    step: &ast::Function,
+    state: &ast::Param,
+    constants: &BTreeSet<&str>,
+    remaining: &mut usize,
+) -> Result<Vec<Expr>, Vec<Diagnostic>> {
+    let mut invariant = vec![];
+    for clause in &step.requires {
+        let mut state_seen = false;
+        let mut input_seen = false;
+        mentions(
+            clause,
+            &state.name,
+            &step.params[1..],
+            1,
+            remaining,
+            &mut state_seen,
+            &mut input_seen,
+        )
+        .map_err(|why| err(clause.span, format!("file fold contract: {why}")))?;
+        if state_seen && !input_seen {
+            invariant.push(
+                substitute(
+                    clause,
+                    &state.name,
+                    &var(clause.span, &state.name),
+                    constants,
+                    1,
+                    remaining,
+                )
+                .map_err(|why| err(clause.span, format!("file fold invariant: {why}")))?,
+            );
+        }
+    }
+    Ok(invariant)
+}
+
 fn transform(original: &ast::Program) -> Result<PureFileFold, Vec<Diagnostic>> {
     let span = Span::default();
     let fail = |message: &str| err(span, message);
@@ -258,34 +299,7 @@ fn transform(original: &ast::Program) -> Result<PureFileFold, Vec<Diagnostic>> {
         return Err(fail("file fold state parameter must not shadow a constant"));
     }
     let mut remaining = MAX_CONTRACT_NODES;
-    let mut invariant = vec![];
-    for clause in &step.requires {
-        let mut state_seen = false;
-        let mut input_seen = false;
-        mentions(
-            clause,
-            &state.name,
-            &step.params[1..],
-            1,
-            &mut remaining,
-            &mut state_seen,
-            &mut input_seen,
-        )
-        .map_err(|why| err(clause.span, format!("file fold contract: {why}")))?;
-        if state_seen && !input_seen {
-            invariant.push(
-                substitute(
-                    clause,
-                    &state.name,
-                    &var(clause.span, &state.name),
-                    &constants,
-                    1,
-                    &mut remaining,
-                )
-                .map_err(|why| err(clause.span, format!("file fold invariant: {why}")))?,
-            );
-        }
-    }
+    let invariant = extract_state_invariant(step, state, &constants, &mut remaining)?;
     let instantiate = |replacement: &Expr, remaining: &mut usize| {
         invariant
             .iter()
