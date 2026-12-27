@@ -523,12 +523,15 @@ struct LinkedIterator {
 }
 impl LinkedIterator {
     fn check(&self) -> Result<(), String> {
+        self.check_mode(0o400)
+    }
+    fn check_mode(&self, mode: u32) -> Result<(), String> {
         check_retained(
             &self.directory,
             &self.path,
             &self.original,
             &self.bytes,
-            0o400,
+            mode,
         )?;
         check_mode_marker(&self.bytes)?;
         bind_calls(&self.bytes, &self.plan)?;
@@ -596,6 +599,18 @@ impl FixedIterator {
             Self::Peer => 3,
         }
     }
+    fn operations(self) -> usize {
+        match self {
+            Self::Collision => 17,
+            Self::Peer => 14,
+        }
+    }
+    fn normal(self) -> u8 {
+        match self {
+            Self::Collision => 73,
+            Self::Peer => 1,
+        }
+    }
     fn missing(self) -> &'static [usize] {
         match self {
             Self::Collision => &[1],
@@ -611,10 +626,12 @@ impl FixedIterator {
     }
 }
 fn prepare_fixed(kind: FixedIterator) -> Result<VerifiedMapIterator, String> {
-    use rable_semantics::resource_reference::ReserveResponse::Available;
+    use rable_semantics::resource_reference::ReserveResponse::{Available, Denied};
     let source = kind.source();
     let proof = verify_map_iterator(source).map_err(|e| format!("iterator proof: {e:?}"))?;
     if proof.graph().source() != source
+        || proof.graph().tier() != HeapMapTier::Slots8
+        || proof.graph().sites().len() != kind.operations()
         || proof.graph().positive_reserve_sites() != kind.k()
         || proof.histories().len() != (1usize << (kind.k() + 1)) - 1
         || proof.histories().len() != proof.references().len()
@@ -623,7 +640,28 @@ fn prepare_fixed(kind: FixedIterator) -> Result<VerifiedMapIterator, String> {
     }
     let mut missing = Vec::new();
     let mut complete = 0;
-    for (h, reference) in proof.histories().iter().zip(proof.references()) {
+    let schedules = (0..=kind.k()).flat_map(|len| {
+        (0..(1usize << len)).map(move |mask| {
+            (0..len)
+                .map(|bit| {
+                    if mask & (1 << bit) == 0 {
+                        Available
+                    } else {
+                        Denied
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    for ((h, reference), schedule) in proof
+        .histories()
+        .iter()
+        .zip(proof.references())
+        .zip(schedules)
+    {
+        if h.responses != schedule || h.consumed != schedule.len() || h.unused != 0 {
+            return Err("iterator fixed exact response vector differs".into());
+        }
         let rc = rable_semantics::map_iterator_footprint::evaluate(proof.graph(), &h.responses)
             .map_err(|e| format!("iterator independent reference: {e:?}"))?;
         if rc != *reference
@@ -662,48 +700,52 @@ fn prepare_fixed(kind: FixedIterator) -> Result<VerifiedMapIterator, String> {
     }
     Ok(proof)
 }
+fn check_fixed_literal_nexts(kind: FixedIterator, proof: &VerifiedMapIterator) {
+    use rable_mir::typed_map_scalar::Scalar;
+    use rable_semantics::map_iterator_footprint::{IteratorResult, Outcome};
+    use rable_semantics::resource_reference::ReserveResponse::Available;
+    let all = proof
+        .histories()
+        .iter()
+        .find(|h| h.responses.len() == kind.k() && h.responses.iter().all(|r| *r == Available))
+        .unwrap();
+    let nexts: Vec<_> = all
+        .steps
+        .iter()
+        .filter_map(|s| match s.outcome {
+            Outcome::Result {
+                result:
+                    IteratorResult::Next {
+                        present,
+                        key,
+                        value,
+                    },
+                ..
+            } => Some((present, key, value)),
+            _ => None,
+        })
+        .collect();
+    let expected = match kind {
+        FixedIterator::Collision => vec![
+            (true, Scalar::I16(7), Scalar::U8(73)),
+            (true, Scalar::I16(-1), Scalar::U8(42)),
+            (false, Scalar::I16(0), Scalar::U8(0)),
+            (false, Scalar::I16(0), Scalar::U8(0)),
+            (true, Scalar::I16(7), Scalar::U8(73)),
+        ],
+        FixedIterator::Peer => vec![
+            (true, Scalar::U8(1), Scalar::I16(i16::MIN)),
+            (false, Scalar::U8(0), Scalar::I16(0)),
+        ],
+    };
+    assert_eq!(nexts, expected);
+}
+
 #[test]
 fn private_map_iterator_exact_fixed_proof_reference_catalog_without_launch() {
     for kind in [FixedIterator::Collision, FixedIterator::Peer] {
-        use rable_mir::typed_map_scalar::Scalar;
-        use rable_semantics::map_iterator_footprint::{IteratorResult, Outcome};
-        use rable_semantics::resource_reference::ReserveResponse::Available;
         let proof = prepare_fixed(kind).unwrap();
-        let all = proof
-            .histories()
-            .iter()
-            .find(|h| h.responses.len() == kind.k() && h.responses.iter().all(|r| *r == Available))
-            .unwrap();
-        let nexts: Vec<_> = all
-            .steps
-            .iter()
-            .filter_map(|s| match s.outcome {
-                Outcome::Result {
-                    result:
-                        IteratorResult::Next {
-                            present,
-                            key,
-                            value,
-                        },
-                    ..
-                } => Some((present, key, value)),
-                _ => None,
-            })
-            .collect();
-        let expected = match kind {
-            FixedIterator::Collision => vec![
-                (true, Scalar::I16(7), Scalar::U8(73)),
-                (true, Scalar::I16(-1), Scalar::U8(42)),
-                (false, Scalar::I16(0), Scalar::U8(0)),
-                (false, Scalar::I16(0), Scalar::U8(0)),
-                (true, Scalar::I16(7), Scalar::U8(73)),
-            ],
-            FixedIterator::Peer => vec![
-                (true, Scalar::U8(1), Scalar::I16(i16::MIN)),
-                (false, Scalar::U8(0), Scalar::I16(0)),
-            ],
-        };
-        assert_eq!(nexts, expected);
+        check_fixed_literal_nexts(kind, &proof);
     }
 }
 #[test]
@@ -729,105 +771,146 @@ fn private_map_iterator_fixed_original_and_frame_plan_without_launch() {
     }
 }
 
-#[test]
-fn private_map_iterator_exact_same_original_all_decoded_histories_without_launch() {
+fn checked_fixed_iterator_artifact(kind: FixedIterator) -> Result<LinkedIterator, String> {
     use rable_semantics::{
-        ResourceFixtureAllocation as A,
+        HeapMapIteratorModelRun as Run, ResourceFixtureAllocation as A,
         map_iterator_comparison::{compare_iterator_catalog, compare_iterator_machine},
         model_closed_heap_map_iterator_elf_checked,
         resource_reference::ReserveResponse::{Available, Denied},
     };
-    for kind in [FixedIterator::Collision, FixedIterator::Peer] {
-        let proof = prepare_fixed(kind).unwrap();
-        let image = link_iterator(&proof).unwrap();
-        assert_eq!(&image.graph, proof.graph());
-        compare_iterator_catalog(proof.graph(), &image.plan).unwrap();
-        for (history, expected) in proof.histories().iter().zip(proof.references()) {
-            image.check().unwrap();
-            let choices: Vec<_> = history
-                .responses
-                .iter()
-                .map(|r| match r {
-                    Available => A::Available,
-                    Denied => A::Denied,
-                })
-                .collect();
-            let actual = model_closed_heap_map_iterator_elf_checked(
-                &image.bytes,
-                1_000_000,
-                &image.plan,
-                &choices,
-            )
-            .unwrap();
-            let returned = match history.completion {
-                Completion::Returned(v) => Some(v),
-                Completion::MissingResponse { .. } => None,
-            };
-            compare_iterator_machine(
-                proof.graph(),
-                &history.responses,
-                expected,
-                returned,
-                &image.plan,
-                &actual,
-            )
-            .unwrap();
-            image.check().unwrap();
-        }
-        // Independent source-derived shape must reject relabeled output pointer or offset.
-        let mut wrong = image.plan.clone();
-        let site = wrong
-            .sites
-            .iter_mut()
-            .find(|s| s.operation == J::Next)
-            .unwrap();
-        site.key = site.status;
-        assert!(compare_iterator_catalog(proof.graph(), &wrong).is_err());
-        let history = proof
-            .histories()
-            .iter()
-            .find(|h| h.responses.len() == kind.k() && h.responses.iter().all(|r| *r == Available))
-            .unwrap();
-        let choices = vec![A::Available; kind.k()];
-        assert!(
-            model_closed_heap_map_iterator_elf_checked(&image.bytes, 1_000_000, &wrong, &choices)
-                .is_err()
-        );
-        // Swap two still-adjacent result pairs rather than merely corrupting
-        // adjacency. Actual RSI must match its own source-derived frame cells.
-        let mut swapped = image.plan.clone();
-        let nexts: Vec<_> = swapped
-            .sites
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| (s.operation == J::Next).then_some(i))
-            .collect();
-        let (first, second) = (nexts[0], nexts[1]);
-        let a = (swapped.sites[first].key, swapped.sites[first].value);
-        let b = (swapped.sites[second].key, swapped.sites[second].value);
-        (swapped.sites[first].key, swapped.sites[first].value) = b;
-        (swapped.sites[second].key, swapped.sites[second].value) = a;
-        assert!(compare_iterator_catalog(proof.graph(), &swapped).is_err());
-        assert!(
-            model_closed_heap_map_iterator_elf_checked(&image.bytes, 1_000_000, &swapped, &choices)
-                .is_err()
-        );
-        let mut wrong = image.plan.clone();
-        let site = wrong
-            .sites
-            .iter_mut()
-            .find(|s| s.operation == J::Next)
-            .unwrap();
-        site.offset = site.offset.checked_add(1).unwrap();
-        assert!(
-            model_closed_heap_map_iterator_elf_checked(&image.bytes, 1_000_000, &wrong, &choices)
-                .is_err()
-        );
-        assert_eq!(
-            history.completion,
-            Completion::Returned(kind.returned(true))
-        );
+    let proof = prepare_fixed(kind)?;
+    check_fixed_literal_nexts(kind, &proof);
+    let image = link_iterator(&proof)?;
+    assert_eq!(&image.graph, proof.graph());
+    compare_iterator_catalog(proof.graph(), &image.plan).unwrap();
+    let retained = image.bytes.clone();
+    let mut counts = (0, 0);
+    let mut normal = 0;
+    for (history, expected) in proof.histories().iter().zip(proof.references()) {
         image.check().unwrap();
+        let choices: Vec<_> = history
+            .responses
+            .iter()
+            .map(|r| match r {
+                Available => A::Available,
+                Denied => A::Denied,
+            })
+            .collect();
+        let actual = model_closed_heap_map_iterator_elf_checked(
+            &image.bytes,
+            1_000_000,
+            &image.plan,
+            &choices,
+        )
+        .unwrap();
+        let returned = match history.completion {
+            Completion::Returned(v) => Some(v),
+            Completion::MissingResponse { .. } => None,
+        };
+        compare_iterator_machine(
+            proof.graph(),
+            &history.responses,
+            expected,
+            returned,
+            &image.plan,
+            &actual,
+        )
+        .unwrap();
+        match actual {
+            Run::Complete(actual) => {
+                assert_eq!(history.responses.len(), kind.k());
+                assert_eq!(actual.allocations_consumed, kind.k());
+                assert_eq!(actual.unused_allocations, 0);
+                let expected = proof
+                    .graph()
+                    .return_kind()
+                    .encode(kind.returned(history.responses.first() == Some(&Available)))
+                    .unwrap();
+                assert_eq!(actual.elf.exit_arg, expected);
+                assert_eq!(u64::from(actual.elf.exit), expected);
+                if history.responses.iter().all(|&r| r == Available) {
+                    assert_eq!(actual.elf.exit, kind.normal());
+                    normal += 1;
+                }
+                counts.0 += 1;
+            }
+            Run::MissingResponse(actual) => {
+                assert!(history.responses.len() < kind.k());
+                assert_eq!(
+                    actual.site as usize,
+                    kind.missing()[history.responses.len()]
+                );
+                assert_eq!(actual.allocations_consumed, history.responses.len());
+                counts.1 += 1;
+            }
+        }
+        image.check().unwrap();
+        assert_eq!(image.bytes, retained);
+    }
+    assert_eq!(counts, (1usize << kind.k(), (1usize << kind.k()) - 1));
+    assert_eq!(normal, 1);
+    // Independent source-derived shape must reject relabeled output pointer or offset.
+    let mut wrong = image.plan.clone();
+    let site = wrong
+        .sites
+        .iter_mut()
+        .find(|s| s.operation == J::Next)
+        .unwrap();
+    site.key = site.status;
+    assert!(compare_iterator_catalog(proof.graph(), &wrong).is_err());
+    let history = proof
+        .histories()
+        .iter()
+        .find(|h| h.responses.len() == kind.k() && h.responses.iter().all(|r| *r == Available))
+        .unwrap();
+    let choices = vec![A::Available; kind.k()];
+    assert!(
+        model_closed_heap_map_iterator_elf_checked(&image.bytes, 1_000_000, &wrong, &choices)
+            .is_err()
+    );
+    // Swap two still-adjacent result pairs rather than merely corrupting
+    // adjacency. Actual RSI must match its own source-derived frame cells.
+    let mut swapped = image.plan.clone();
+    let nexts: Vec<_> = swapped
+        .sites
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s.operation == J::Next).then_some(i))
+        .collect();
+    let (first, second) = (nexts[0], nexts[1]);
+    let a = (swapped.sites[first].key, swapped.sites[first].value);
+    let b = (swapped.sites[second].key, swapped.sites[second].value);
+    (swapped.sites[first].key, swapped.sites[first].value) = b;
+    (swapped.sites[second].key, swapped.sites[second].value) = a;
+    assert!(compare_iterator_catalog(proof.graph(), &swapped).is_err());
+    assert!(
+        model_closed_heap_map_iterator_elf_checked(&image.bytes, 1_000_000, &swapped, &choices)
+            .is_err()
+    );
+    let mut wrong = image.plan.clone();
+    let site = wrong
+        .sites
+        .iter_mut()
+        .find(|s| s.operation == J::Next)
+        .unwrap();
+    site.offset = site.offset.checked_add(1).unwrap();
+    assert!(
+        model_closed_heap_map_iterator_elf_checked(&image.bytes, 1_000_000, &wrong, &choices)
+            .is_err()
+    );
+    assert_eq!(
+        history.completion,
+        Completion::Returned(kind.returned(true))
+    );
+    image.check().unwrap();
+    assert_eq!(image.bytes, retained);
+    Ok(image)
+}
+
+#[test]
+fn private_map_iterator_exact_same_original_all_decoded_histories_without_launch() {
+    for kind in [FixedIterator::Collision, FixedIterator::Peer] {
+        checked_fixed_iterator_artifact(kind).unwrap();
     }
 }
 
@@ -847,4 +930,141 @@ fn private_map_iterator_contract_and_lender_negatives_without_link() {
     assert_ne!(source, frozen);
     assert!(verify_map_iterator(&frozen).is_err());
     assert!(rable_mir::heap_map_graph::lower_typed_source(source).is_err());
+}
+
+// Only this module creates a Ready token from one of the two immutable
+// fixed sources, after all complete/missing proof, source-reference and
+// decoded machine histories have matched the original retained 0400 image.
+// No public or raw legacy graph/image conversion exists. The sibling fixed
+// runner accepts this opaque token, not arbitrary paths or linked files.
+pub(super) struct IteratorReady {
+    kind: FixedIterator,
+    image: LinkedIterator,
+}
+impl IteratorReady {
+    fn new(kind: FixedIterator) -> Result<Self, String> {
+        let image = checked_fixed_iterator_artifact(kind)?;
+        let ready = Self { kind, image };
+        ready.check()?;
+        Ok(ready)
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.image.graph.source() != self.kind.source()
+            || self.image.graph.tier() != HeapMapTier::Slots8
+        {
+            return Err("fixed iterator source or tier differs".into());
+        }
+        self.image.check()
+    }
+    pub(super) fn paths(&self) -> (&Path, &Path) {
+        (self.image.directory.path(), &self.image.path)
+    }
+    pub(super) fn check_executable(&self) -> Result<(), String> {
+        if self.image.graph.source() != self.kind.source()
+            || self.image.graph.tier() != HeapMapTier::Slots8
+        {
+            return Err("fixed executable iterator source or tier differs".into());
+        }
+        self.image.check_mode(0o500)
+    }
+    fn run(self) -> Result<u8, String> {
+        self.check()?;
+        let f = &self.image;
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = self.check_executable() {
+            let _ = f
+                .original
+                .set_permissions(fs::Permissions::from_mode(0o400));
+            return Err(e);
+        }
+        let actual = super::physical::run_iterator_original(&self);
+        let unchanged = self.check_executable();
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|e| e.to_string())?;
+        unchanged?;
+        self.check()?;
+        let status = actual?;
+        if status != self.kind.normal() {
+            return Err(format!("fixed iterator normal host exit differs: {status}"));
+        }
+        Ok(status)
+    }
+}
+
+#[test]
+fn private_map_iterator_physical_both_preflight_without_launch() {
+    for kind in [FixedIterator::Collision, FixedIterator::Peer] {
+        let ready = IteratorReady::new(kind).unwrap();
+        ready.check().unwrap();
+        let f = &ready.image;
+        assert_eq!(
+            f.original.metadata().unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        assert_eq!(
+            fs::metadata(&f.path).unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        assert!(ready.check_executable().is_err());
+    }
+}
+
+#[test]
+fn private_map_iterator_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch() {
+    use std::io::{Seek, Write};
+    let ready = IteratorReady::new(FixedIterator::Collision).unwrap();
+    let f = &ready.image;
+    let sibling = f.directory.path().join("retained-link");
+    fs::hard_link(&f.path, &sibling).unwrap();
+    assert!(ready.check().is_err());
+    fs::remove_file(&sibling).unwrap();
+    ready.check().unwrap();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(ready.check().is_err());
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    ready.check().unwrap();
+    let old = f.directory.path().join("retained-original");
+    fs::rename(&f.path, &old).unwrap();
+    fs::copy(&old, &f.path).unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), f.bytes);
+    assert!(ready.check().is_err());
+
+    let ready = IteratorReady::new(FixedIterator::Peer).unwrap();
+    let f = &ready.image;
+    let last = f.bytes.len() - 1;
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut write = fs::OpenOptions::new().write(true).open(&f.path).unwrap();
+    write.seek(std::io::SeekFrom::Start(last as u64)).unwrap();
+    write.write_all(&[f.bytes[last] ^ 1]).unwrap();
+    drop(write);
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert_eq!(fs::metadata(&f.path).unwrap().len(), f.bytes.len() as u64);
+    assert!(ready.check().is_err());
+}
+
+#[test]
+#[ignore = "explicit controlled Linux borrowed map iterator collision/reborrow fixture; no default launch"]
+fn private_map_iterator_collision_reborrow_native_after_exact_gate() {
+    assert_eq!(
+        IteratorReady::new(FixedIterator::Collision)
+            .unwrap()
+            .run()
+            .unwrap(),
+        73
+    );
+}
+
+#[test]
+#[ignore = "explicit controlled Linux borrowed map iterator independent peer reserve fixture; no default launch"]
+fn private_map_iterator_peer_reserve_native_after_exact_gate() {
+    assert_eq!(
+        IteratorReady::new(FixedIterator::Peer)
+            .unwrap()
+            .run()
+            .unwrap(),
+        1
+    );
 }
