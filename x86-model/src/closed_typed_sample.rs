@@ -288,14 +288,14 @@ fn frame_roles_common(
     Ok(resource)
 }
 
-struct GenericTypedState {
+pub(super) struct GenericTypedState {
     shapes: BTreeMap<u16, TypedGraphShape>,
     active: BTreeMap<u64, u16>,
     seen: BTreeSet<u64>,
 }
 
 impl GenericTypedState {
-    fn new(shapes: &[TypedGraphShape]) -> Result<Self, String> {
+    pub(super) fn new(shapes: &[TypedGraphShape]) -> Result<Self, String> {
         if shapes.is_empty() || shapes.len() > 64 {
             return err("typed graph shape catalog exceeds bound");
         }
@@ -318,7 +318,7 @@ impl GenericTypedState {
         })
     }
 
-    fn canonical(&self, shape: u16, bytes: &[u8]) -> Result<(), String> {
+    pub(super) fn canonical(&self, shape: u16, bytes: &[u8]) -> Result<(), String> {
         let shape = self
             .shapes
             .get(&shape)
@@ -334,7 +334,7 @@ impl GenericTypedState {
         Ok(())
     }
 
-    fn born(&mut self, id: u64, shape: u16) -> Result<(), String> {
+    pub(super) fn born(&mut self, id: u64, shape: u16) -> Result<(), String> {
         if id == 0
             || !self.shapes.contains_key(&shape)
             || !self.seen.insert(id)
@@ -345,17 +345,23 @@ impl GenericTypedState {
         Ok(())
     }
 
-    fn binding(&self, id: u64, shape: u16) -> Result<(), String> {
+    pub(super) fn binding(&self, id: u64, shape: u16) -> Result<(), String> {
         if self.active.get(&id) != Some(&shape) {
             return err("typed graph owner identity changed nominal shape");
         }
         Ok(())
     }
 
-    fn retired(&mut self, id: u64, shape: u16) -> Result<(), String> {
+    pub(super) fn retired(&mut self, id: u64, shape: u16) -> Result<(), String> {
         self.binding(id, shape)?;
         self.active.remove(&id);
         Ok(())
+    }
+    pub(super) fn active_len(&self) -> usize {
+        self.active.len()
+    }
+    pub(super) fn width(&self, id: u16) -> Option<u16> {
+        self.shapes.get(&id).map(|s| s.width)
     }
 }
 
@@ -906,6 +912,7 @@ pub fn model_closed_typed_sample_fixture_elf(
         next_id: 1,
         returned: None,
         typed: Some(Trace::new(frame)),
+        composed: None,
         root: fixed_id(ResourceFixtureFunction::Main),
         generic: false,
     };
@@ -1015,6 +1022,7 @@ pub fn model_closed_typed_graph_elf(
         next_id: 1,
         returned: None,
         typed: Some(Trace::new_generic(&carrier, shapes)),
+        composed: None,
         root,
         generic: true,
     };

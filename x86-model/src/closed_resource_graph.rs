@@ -398,13 +398,13 @@ fn visit(
 // Every name is derived solely from the bounded numeric function catalog;
 // callers cannot select an arbitrary machine symbol/address. Private
 // helpers are local text symbols, root and fixed runtime ABI global.
-type GraphCatalog = (
+pub(super) type GraphCatalog = (
     BTreeMap<u16, ResourceGraphFrame>,
     BTreeMap<u16, (u64, u64)>,
     BTreeMap<ResourceFixturePrimitive, (u64, u64)>,
 );
 
-fn catalog(
+pub(super) fn catalog(
     bytes: &[u8],
     entry: u16,
     frames: &[ResourceGraphFrame],
@@ -504,6 +504,7 @@ pub fn model_closed_resource_graph_elf(
         next_id: 1,
         returned: None,
         typed: None,
+        composed: None,
         root: entry,
         generic: true,
     };
