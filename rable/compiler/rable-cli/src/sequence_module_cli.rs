@@ -853,6 +853,38 @@ pub(super) fn build(_path: &Path, _output: &Path) -> Result<u8, String> {
     Err("build --profile typed-sequence requires Linux x86-64".into())
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn build_text(path: &Path, output: &Path) -> Result<u8, String> {
+    let proof = checked(path).map_err(|why| match why {
+        Failure::Source(error) => error.human(path),
+        Failure::Proof(failure) => format!(
+            "{}: {}: {}",
+            path.display(),
+            failure.status(),
+            failure.describe()
+        ),
+    })?;
+    let report = rable_codegen::build_text_elf(&proof, output)?;
+    println!(
+        "built {}: bounded closed text profile; {} complete modeled allocation histories (maximum {} positive growth responses), {} short completed and {} short exhausted histories; modeled ordinary exit {}",
+        output.display(),
+        report.modeled_histories,
+        report.max_growth_responses,
+        report.short_complete,
+        report.short_exhausted,
+        report.modeled_normal_status
+    );
+    println!(
+        "Exact finite decoded-image validation; the emitted artifact was not executed during compilation."
+    );
+    Ok(0)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) fn build_text(_path: &Path, _output: &Path) -> Result<u8, String> {
+    Err("build --profile text requires Linux x86-64".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

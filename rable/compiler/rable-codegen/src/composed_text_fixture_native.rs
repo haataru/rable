@@ -2,27 +2,15 @@
 //! The original fresh 0500 image is decoded and independently compared on
 //! every bounded schedule BEFORE any normal local child can run. No model-only
 //! image promotion, user paths, public publication or physical heap-trace claim.
-use super::differential::{
-    check_descriptor, compare_decoded, event, exhausted, live, lower, schedules, site,
-};
+use super::compare::{Complete, reference_history};
+use super::differential::{check_descriptor, compare_decoded, exhausted, lower, schedules};
 use super::*;
 use rable_logic::{
-    ComposedByteCompletion, ComposedByteStep, SequenceByteError, SequenceGrowthOutcome,
-    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation, SequenceModuleResult,
-    SequenceOwnerSnapshot, TextConversionKind as LogicConversion, evaluate_composed_text_graph,
     prepare_composed_byte_graph, prepare_composed_text_graph, prepare_composed_text_machine_layout,
     prepare_native_sequence_layout, verify_sequence_module,
 };
 use rable_mir::owned_sequence as seq;
-use rable_mir::owned_sequence::Value as SourceValue;
-use rable_semantics::{
-    ResourceFixtureAllocation as A, TextTypedEvent,
-    owned_sequence_reference::{
-        Event, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleReport,
-        ModuleResult, Snapshot, TextConversionKind, run_module,
-    },
-    resource_reference::ReserveResponse as R,
-};
+use rable_semantics::{ResourceFixtureAllocation as A, TextTypedEvent};
 use std::{
     io::Seek,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -94,108 +82,6 @@ ensures{proof_cap(result)==proof_cap(old(text)) && proof_prefix(result)==proof_p
  }
 }
 "#;
-fn proof_owner(s: &Snapshot) -> SequenceOwnerSnapshot {
-    SequenceOwnerSnapshot {
-        identity: s.id.generation(),
-        shape: s.shape,
-        flavor: s.flavor,
-        capacity: s.capacity,
-        prefix: s.initialized.clone(),
-    }
-}
-fn proof_args(a: &[ModuleArgument]) -> Result<Vec<SequenceModuleArgument>> {
-    a.iter()
-        .map(|a| match a {
-            ModuleArgument::Take(s) => Ok(SequenceModuleArgument::Take(proof_owner(s))),
-            _ => Err("unexpected proof arg".into()),
-        })
-        .collect()
-}
-fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
-    let ModuleCompletion::Returned(value) = &source.completion else {
-        return Err("nonordinary source history".into());
-    };
-    let mut events = vec![];
-    for step in &source.steps {
-        let at = site(step.site);
-        match &step.event {
-            ModuleEvent::Call {
-                callee,
-                callee_activation,
-                arguments,
-                dest,
-            } => events.push(SequenceModuleEvent::OwnerCall {
-                site: at,
-                callee: *callee,
-                callee_activation: *callee_activation,
-                arguments: proof_args(arguments)?,
-                dest: *dest,
-            }),
-            ModuleEvent::Operation(Event::Reserve {
-                response: Some(r), ..
-            }) => events.push(SequenceModuleEvent::Growth {
-                site: at,
-                outcome: match r {
-                    R::Available => SequenceGrowthOutcome::Available,
-                    R::Denied => SequenceGrowthOutcome::Denied,
-                },
-            }),
-            ModuleEvent::Return {
-                caller,
-                arguments,
-                value,
-                relation_holds,
-            } => {
-                if !*relation_holds {
-                    return Err("source relation not established".into());
-                }
-                events.push(SequenceModuleEvent::Return {
-                    site: at,
-                    caller: caller.map(site),
-                    arguments: proof_args(arguments)?,
-                    return_value: match value {
-                        ModuleResult::Owner(s) => SequenceModuleResult::Owner(proof_owner(s)),
-                        ModuleResult::Copy(v) => SequenceModuleResult::Copy {
-                            shape: v.shape,
-                            value: v.value.clone(),
-                        },
-                        _ => return Err("unexpected proof return".into()),
-                    },
-                });
-            }
-            ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
-                return Err("unexpected loan history in composed owner-transfer fixture".into());
-            }
-            ModuleEvent::Operation(Event::TextConversion {
-                source,
-                before,
-                dest,
-                after,
-                kind,
-            }) => events.push(SequenceModuleEvent::TextConversion {
-                site: at,
-                source: *source,
-                before: proof_owner(before),
-                dest: *dest,
-                after: proof_owner(after),
-                kind: match kind {
-                    TextConversionKind::IntoBytes => LogicConversion::IntoBytes,
-                    TextConversionKind::Utf8Ok => LogicConversion::Utf8Ok,
-                    TextConversionKind::Utf8Err => LogicConversion::Utf8Err,
-                },
-            }),
-            ModuleEvent::Enter { arguments, .. } => {
-                let _ = proof_args(arguments)?;
-            }
-            _ => (),
-        }
-    }
-    Ok(SequenceModuleObservation {
-        events,
-        return_value: value.clone(),
-    })
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExactFixture {
     Valid,
@@ -240,84 +126,6 @@ impl ExactFixture {
             (Self::Recovered, [A::Available] | [A::Available, A::Available]) => None,
             _ => return Err("unexpected literal schedule".into()),
         })
-    }
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Complete {
-    status: u8,
-    consumed: usize,
-    steps: Vec<ComposedByteStep>,
-    proof: SequenceModuleObservation,
-}
-fn reference_history(
-    plan: &PreparedComposedTextMachineLayout<'_>,
-    s: &[A],
-) -> Result<Option<Complete>> {
-    if s.len() > plan.max_growth_responses() || plan.max_growth_responses() > 3 {
-        return Err("text reference history outside bound".into());
-    }
-    let graph = plan.graph();
-    let verified = graph.verified_module();
-    let module = verified.module();
-    let logical = s
-        .iter()
-        .map(|r| match r {
-            A::Available => R::Available,
-            A::Denied => R::Denied,
-        })
-        .collect::<Vec<_>>();
-    let source = run_module(module, &logical, seq::MAX_WORK as u64)
-        .map_err(|why| format!("text source reference: {why:?}"))?;
-    let expected = source
-        .steps
-        .iter()
-        .map(|s| ComposedByteStep {
-            site: site(s.site),
-            event: event(module, &s.event),
-            live: live(module, &s.live),
-        })
-        .collect::<Vec<_>>();
-    let byte = evaluate_composed_text_graph(graph, &logical);
-    let unused = s
-        .len()
-        .checked_sub(source.reserves_consumed)
-        .ok_or("text source exceeded schedule")?;
-    if expected != byte.steps
-        || byte.live != live(module, &source.live)
-        || byte.responses_consumed != source.reserves_consumed
-        || byte.unused_responses != unused
-    {
-        return Err("text independent source/byte history mismatch".into());
-    }
-    match &source.completion {
-        ModuleCompletion::Returned(Some(SourceValue::U8(status)))
-            if byte.completion == ComposedByteCompletion::Returned(*status)
-                && byte.live.is_empty() =>
-        {
-            let proof = proof_history(&source)?;
-            if !verified.observations().contains(&proof) {
-                return Err("text source history outside proved rows".into());
-            }
-            Ok(Some(Complete {
-                status: *status,
-                consumed: source.reserves_consumed,
-                steps: expected,
-                proof,
-            }))
-        }
-        ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse)
-            if unused == 0
-                && matches!(
-                    byte.completion,
-                    ComposedByteCompletion::Stopped {
-                        error: SequenceByteError::MissingResponse,
-                        ..
-                    }
-                ) =>
-        {
-            Ok(None)
-        }
-        _ => Err("text nonordinary or mismatched completion".into()),
     }
 }
 // Callback invoked only after complete source/byte/proof correspondence.
@@ -401,6 +209,7 @@ impl<'p, 'g> Retained<'p, 'g> {
         )
         .map_err(|e| format!("exact text lower: {e:?}"))?;
         let verified = plan.graph().verified_module();
+        super::compare::check_scope(verified.module())?;
         if verified.module() != &source
             || plan.capacity_limit() != CAP
             || plan.max_growth_responses() != kind.growth()

@@ -1,5 +1,5 @@
-//! Private text-only emitter. The normal fixtures are decoded only; a separate
-//! ignored Linux regression gates three fixed sources. No public admission.
+//! Closed Text emitter. Test fixtures are decoded only; a separate
+//! ignored Linux regression gates three fixed sources. Public builds use the independent finite image gate without launching the artifact.
 //! Uses the shared local byte lowering; conversion and call captures retain
 //! exact source flavors and branch identities for the independent observer.
 use super::*;
@@ -9,10 +9,13 @@ use rable_logic::{
 };
 use rable_mir::owned_sequence::{OwnerFlavor, OwnerType};
 use rable_semantics::{
-    ComposedTypedCallSite, ResourceFixtureAllocation, TextTypedAbi, TextTypedConversion,
-    TextTypedConversionSite, TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor,
-    TextTypedMarkerSite, TextTypedObservation, TextTypedOwner, TextTypedPhase,
-    TextTypedUtf8CallSite, model_closed_text_typed_elf,
+    ComposedTypedCallSite, TextTypedAbi, TextTypedConversion, TextTypedConversionSite,
+    TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
+    TextTypedOwner, TextTypedPhase, TextTypedUtf8CallSite,
+};
+#[cfg(test)]
+use rable_semantics::{
+    ResourceFixtureAllocation, TextTypedObservation, model_closed_text_typed_elf,
 };
 
 const FUEL: u64 = 5_000_000;
@@ -1098,6 +1101,7 @@ fn descriptor_from_capture(
 
 // Retain the one linked image as non-executable private evidence only. No path
 // getter, publication conversion, or process authority exists in this module.
+#[cfg(test)]
 struct PreparedFixture<'p, 'g> {
     plan: &'p PreparedComposedTextMachineLayout<'g>,
     descriptor: TextTypedFixturePlan,
@@ -1105,6 +1109,7 @@ struct PreparedFixture<'p, 'g> {
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
 }
+#[cfg(test)]
 fn prepare_fixture<'p, 'g>(
     plan: &'p PreparedComposedTextMachineLayout<'g>,
 ) -> Result<PreparedFixture<'p, 'g>, String> {
@@ -1131,6 +1136,7 @@ fn prepare_fixture<'p, 'g>(
     candidate.check_bytes()?;
     Ok(candidate)
 }
+#[cfg(test)]
 impl PreparedFixture<'_, '_> {
     fn check_bytes(&self) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
@@ -1230,6 +1236,13 @@ ensures{proof_cap(result)==proof_cap(old(t)) && proof_prefix(result)==proof_pref
 #[path = "composed_text_differential.rs"]
 mod differential;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "composed_text_compare.rs"]
+mod compare;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "composed_text_fixture_native.rs"]
 mod native;
+
+#[path = "composed_text_build.rs"]
+mod build;
+pub use build::{TextArtifactReport, build_text_elf};
