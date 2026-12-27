@@ -1945,7 +1945,11 @@ fn check_wide_artifact(
                         "wide_peer256" => Some((12, 6_762)),
                         "wide_dense256" => Some((62, 24_210)),
                         _ => None,
-                    } && o.operations.get(site).is_none_or(|op| op.events.len() != events) {
+                    } && o
+                        .operations
+                        .get(site)
+                        .is_none_or(|op| op.events.len() != events)
+                    {
                         return Err("wide map literal byte event count differs".into());
                     }
                     normal = true;
@@ -2227,9 +2231,13 @@ fn candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper() {
 fn private_slots256_fixed_literal_sparse_and_maximal_collision_histories() {
     use rable_semantics::dynamic_map_reference::Entry;
     use rable_semantics::heap_map_reference::Event;
-    let member = |key, value| Entry { occupied: true, key, value };
+    let member = |key, value| Entry {
+        occupied: true,
+        key,
+        value,
+    };
     let pair = |status, value| Outcome::Pair { status, value };
-    let mut totals = (0,0);
+    let mut totals = (0, 0);
     for w in SLOTS256_FIXTURES.into_iter().chain([DENSE256]) {
         let inputs = prepare_wide(w).unwrap();
         for row in &inputs.histories {
@@ -2239,156 +2247,211 @@ fn private_slots256_fixed_literal_sparse_and_maximal_collision_histories() {
                 totals.1 += 1;
             }
         }
-        let row = inputs.histories.iter().find(|h| h.responses == vec![Available; w.fixture.k]).unwrap();
+        let row = inputs
+            .histories
+            .iter()
+            .find(|h| h.responses == vec![Available; w.fixture.k])
+            .unwrap();
         let steps = &row.expected.steps;
         match w.fixture.name {
             "wide_collision256" => {
                 let mut old = vec![Entry::default(); 128];
-                for (i,key) in [127,255,383,511,639].into_iter().enumerate() {
-                    old[i] = member(key, 102+i as u64);
+                for (i, key) in [127, 255, 383, 511, 639].into_iter().enumerate() {
+                    old[i] = member(key, 102 + i as u64);
                 }
-                old[127] = member(u64::MAX,101);
-                assert_eq!(steps[8].after.owners[0].initialized,old);
+                old[127] = member(u64::MAX, 101);
+                assert_eq!(steps[8].after.owners[0].initialized, old);
                 assert!(steps[2].events.is_empty());
-                assert_eq!(steps[9].outcome,pair(1,101));
-                assert_eq!(steps[9].after.owners[0].initialized[127],Entry {
-                    occupied:false,key:u64::MAX,value:101
-                });
-                assert_eq!(steps[10].outcome,pair(1,105));
-                assert_eq!(steps[11].outcome,pair(1,105));
-                assert!(matches!(steps[11].events.last(),Some(Event::Lane {
-                    offset:88,value:105,write:true,..
-                })));
-                old[127] = member(767,107);
-                assert_eq!(steps[12].after.owners[0].initialized,old);
-                let mut rehashed = vec![Entry::default();256];
-                for (i, dst) in [127,255,128,0,129].into_iter().enumerate() {
+                assert_eq!(steps[9].outcome, pair(1, 101));
+                assert_eq!(
+                    steps[9].after.owners[0].initialized[127],
+                    Entry {
+                        occupied: false,
+                        key: u64::MAX,
+                        value: 101
+                    }
+                );
+                assert_eq!(steps[10].outcome, pair(1, 105));
+                assert_eq!(steps[11].outcome, pair(1, 105));
+                assert!(matches!(
+                    steps[11].events.last(),
+                    Some(Event::Lane {
+                        offset: 88,
+                        value: 105,
+                        write: true,
+                        ..
+                    })
+                ));
+                old[127] = member(767, 107);
+                assert_eq!(steps[12].after.owners[0].initialized, old);
+                let mut rehashed = vec![Entry::default(); 256];
+                for (i, dst) in [127, 255, 128, 0, 129].into_iter().enumerate() {
                     rehashed[dst] = old[i];
                 }
                 rehashed[1] = old[127];
-                assert_eq!(steps[13].after.owners[0].initialized,rehashed);
-                assert_eq!(steps[13].events.len(),940);
-                assert!(matches!(steps[13].events.first(),Some(Event::Allocate {
-                    bytes:6144,backing:Some(_)
-                })));
-                assert!(matches!(steps[13].events.last(),Some(Event::Release {
-                    bytes:3072,..
-                })));
-                assert_eq!(steps[14].outcome,pair(1,105));
-                rehashed[2] = member(u64::MAX,108);
-                assert_eq!(steps[15].after.owners[0].initialized,rehashed);
-                assert_eq!(steps[16].outcome,pair(1,108));
-                assert_eq!(steps[17].outcome,pair(0,0));
+                assert_eq!(steps[13].after.owners[0].initialized, rehashed);
+                assert_eq!(steps[13].events.len(), 940);
+                assert!(matches!(
+                    steps[13].events.first(),
+                    Some(Event::Allocate {
+                        bytes: 6144,
+                        backing: Some(_)
+                    })
+                ));
+                assert!(matches!(
+                    steps[13].events.last(),
+                    Some(Event::Release { bytes: 3072, .. })
+                ));
+                assert_eq!(steps[14].outcome, pair(1, 105));
+                rehashed[2] = member(u64::MAX, 108);
+                assert_eq!(steps[15].after.owners[0].initialized, rehashed);
+                assert_eq!(steps[16].outcome, pair(1, 108));
+                assert_eq!(steps[17].outcome, pair(0, 0));
             }
             "wide_peer256" => {
                 let growth = &steps[12];
-                assert_eq!(growth.before.owners[0].initialized.len(),64);
-                assert_eq!(growth.before.owners[1].initialized.len(),256);
-                assert_eq!(growth.before.owners[1],growth.after.owners[1]);
-                let mut left = vec![Entry::default();256];
-                left[63] = member(63,51);
-                left[64] = member(319,53);
-                assert_eq!(growth.after.owners[0].initialized,left);
-                assert_eq!(growth.events.len(),847);
-                assert!(matches!(growth.events.first(),Some(Event::Allocate {
-                    bytes:6144,backing:Some(_)
-                })));
-                assert!(matches!(growth.events.last(),Some(Event::Release {
-                    bytes:1536,..
-                })));
-                assert_eq!(steps[13].outcome,pair(1,53));
-                assert_eq!(steps[14].outcome,pair(1,79));
-                assert_eq!(steps[16].outcome,pair(1,77));
-                assert_eq!(steps[18].outcome,pair(1,77));
-                assert_eq!(steps[19].outcome,pair(1,0));
+                assert_eq!(growth.before.owners[0].initialized.len(), 64);
+                assert_eq!(growth.before.owners[1].initialized.len(), 256);
+                assert_eq!(growth.before.owners[1], growth.after.owners[1]);
+                let mut left = vec![Entry::default(); 256];
+                left[63] = member(63, 51);
+                left[64] = member(319, 53);
+                assert_eq!(growth.after.owners[0].initialized, left);
+                assert_eq!(growth.events.len(), 847);
+                assert!(matches!(
+                    growth.events.first(),
+                    Some(Event::Allocate {
+                        bytes: 6144,
+                        backing: Some(_)
+                    })
+                ));
+                assert!(matches!(
+                    growth.events.last(),
+                    Some(Event::Release { bytes: 1536, .. })
+                ));
+                assert_eq!(steps[13].outcome, pair(1, 53));
+                assert_eq!(steps[14].outcome, pair(1, 79));
+                assert_eq!(steps[16].outcome, pair(1, 77));
+                assert_eq!(steps[18].outcome, pair(1, 77));
+                assert_eq!(steps[19].outcome, pair(1, 0));
             }
             "wide_dense256" => {
-                assert_eq!(steps.len(),64);
+                assert_eq!(steps.len(), 64);
                 let growth = &steps[62];
-                let mut old = vec![Entry::default();128];
-                old[127] = member(255,1);
+                let mut old = vec![Entry::default(); 128];
+                old[127] = member(255, 1);
                 for (i, slot) in old[..59].iter_mut().enumerate() {
-                    *slot = member(511+256*i as u64,2+i as u64);
+                    *slot = member(511 + 256 * i as u64, 2 + i as u64);
                 }
-                assert_eq!(growth.before.owners[0].initialized,old);
-                let mut next = vec![Entry::default();256];
+                assert_eq!(growth.before.owners[0].initialized, old);
+                let mut next = vec![Entry::default(); 256];
                 next[255] = old[0];
                 next[..58].copy_from_slice(&old[1..59]);
                 next[58] = old[127];
-                assert_eq!(growth.after.owners[0].initialized,next);
-                assert_eq!(growth.events.len(),3028);
-                assert_eq!(growth.events.iter().map(|event| {
-                    if matches!(event,Event::Lane {..}) {8} else {1}
-                }).sum::<usize>(),24_210);
-                assert_eq!(growth.outcome,pair(1,0));
+                assert_eq!(growth.after.owners[0].initialized, next);
+                assert_eq!(growth.events.len(), 3028);
+                assert_eq!(
+                    growth
+                        .events
+                        .iter()
+                        .map(|event| {
+                            if matches!(event, Event::Lane { .. }) {
+                                8
+                            } else {
+                                1
+                            }
+                        })
+                        .sum::<usize>(),
+                    24_210
+                );
+                assert_eq!(growth.outcome, pair(1, 0));
             }
             _ => panic!("unexpected Slots256 fixture"),
         }
     }
-    assert_eq!(totals,(22,15));
+    assert_eq!(totals, (22, 15));
 }
 
 #[test]
 fn private_slots256_sparse_exact_same_retained_image_all_histories() {
-    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map,link_heap_map_wide};
-    let mut totals=(0,0);
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map, link_heap_map_wide};
+    let mut totals = (0, 0);
     for w in SLOTS256_FIXTURES {
-        let inputs=prepare_wide(w).unwrap();
+        let inputs = prepare_wide(w).unwrap();
         assert!(link_heap_map(&inputs.verified).is_err());
-        let artifact=link_heap_map_wide(&inputs.verified).unwrap();
+        let artifact = link_heap_map_wide(&inputs.verified).unwrap();
         assert!(!artifact.is_public_candidate());
-        let (complete,incomplete)=check_wide_artifact(w,&inputs,&artifact).unwrap();
-        totals.0+=complete;
-        totals.1+=incomplete;
+        let (complete, incomplete) = check_wide_artifact(w, &inputs, &artifact).unwrap();
+        totals.0 += complete;
+        totals.1 += incomplete;
     }
-    assert_eq!(totals,(18,12));
+    assert_eq!(totals, (18, 12));
 }
 
 #[test]
 fn private_slots256_dense_collision_exact_byte_work_boundary_model_only() {
     use crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_wide;
-    let inputs=prepare_wide(DENSE256).unwrap();
-    let artifact=link_heap_map_wide(&inputs.verified).unwrap();
+    let inputs = prepare_wide(DENSE256).unwrap();
+    let artifact = link_heap_map_wide(&inputs.verified).unwrap();
     assert!(!artifact.is_public_candidate());
-    assert_eq!(check_wide_artifact(DENSE256,&inputs,&artifact).unwrap(),(4,3));
+    assert_eq!(
+        check_wide_artifact(DENSE256, &inputs, &artifact).unwrap(),
+        (4, 3)
+    );
 }
 
 #[test]
 fn private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch() {
-    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map_in,link_heap_map_wide};
-    let dir=tempfile::tempdir().unwrap();
-    let target=dir.path().join("not-published");
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map_in, link_heap_map_wide};
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("not-published");
     for w in SLOTS256_FIXTURES.into_iter().chain([DENSE256]) {
-        for tier in [Slots8,Slots16,Slots64] {
-            assert!(proof::verify_with_tier(w.fixture.source,tier).is_err());
+        for tier in [Slots8, Slots16, Slots64] {
+            assert!(proof::verify_with_tier(w.fixture.source, tier).is_err());
         }
         assert!(proof::verify_minimum_tier(w.fixture.source).is_err());
         assert!(prepare_selected(w.fixture.source).is_err());
-        assert!(build_heap_map_elf(w.fixture.source,&target).is_err());
+        assert!(build_heap_map_elf(w.fixture.source, &target).is_err());
         assert!(!target.exists());
-        let inputs=prepare_wide(w).unwrap();
-        assert!(link_heap_map_in(&inputs.verified,tempfile::tempdir_in(dir.path()).unwrap()).is_err());
-        let (clause, false_clause)=match w.fixture.name {
-            "wide_collision256"=>("result==0 || result==105","result==0"),
-            "wide_peer256"=>("result==0 || result==77","result==0"),
-            _=>("result==1 || result==2","result==0"),
+        let inputs = prepare_wide(w).unwrap();
+        assert!(
+            link_heap_map_in(&inputs.verified, tempfile::tempdir_in(dir.path()).unwrap()).is_err()
+        );
+        let (clause, false_clause) = match w.fixture.name {
+            "wide_collision256" => ("result==0 || result==105", "result==0"),
+            "wide_peer256" => ("result==0 || result==77", "result==0"),
+            _ => ("result==1 || result==2", "result==0"),
         };
-        let invalid=w.fixture.source.replace(clause,false_clause);
-        assert!(matches!(proof::verify_with_tier(&invalid,Slots256),Err(proof::ProofError::Refuted {..})));
-        let original=if w.fixture.name=="wide_peer256" {"map_try_reserve(&mut left,64)"} else {"map_try_reserve(&mut m,128)"};
+        let invalid = w.fixture.source.replace(clause, false_clause);
+        assert!(matches!(
+            proof::verify_with_tier(&invalid, Slots256),
+            Err(proof::ProofError::Refuted { .. })
+        ));
+        let original = if w.fixture.name == "wide_peer256" {
+            "map_try_reserve(&mut left,64)"
+        } else {
+            "map_try_reserve(&mut m,128)"
+        };
         assert!(w.fixture.source.contains(original));
-        for cap in [1,65,129,257,u64::MAX] {
-            let replaced=if w.fixture.name=="wide_peer256" {original.replace(",64)",&format!(",{cap})"))} else {original.replace(",128)",&format!(",{cap})"))};
-            let invalid=w.fixture.source.replace(original,&replaced);
-            assert!(matches!(proof::verify_with_tier(&invalid,Slots256),Err(proof::ProofError::Projection(_))));
+        for cap in [1, 65, 129, 257, u64::MAX] {
+            let replaced = if w.fixture.name == "wide_peer256" {
+                original.replace(",64)", &format!(",{cap})"))
+            } else {
+                original.replace(",128)", &format!(",{cap})"))
+            };
+            let invalid = w.fixture.source.replace(original, &replaced);
+            assert!(matches!(
+                proof::verify_with_tier(&invalid, Slots256),
+                Err(proof::ProofError::Projection(_))
+            ));
         }
     }
-    let public=prepare_selected(PUBLIC_WIDE64).unwrap();
-    let wider=proof::verify_with_tier(PUBLIC_WIDE64,Slots256).unwrap();
-    let private=link_heap_map_wide(&wider).unwrap();
-    assert_eq!(private.source(),public.proof().graph().source());
+    let public = prepare_selected(PUBLIC_WIDE64).unwrap();
+    let wider = proof::verify_with_tier(PUBLIC_WIDE64, Slots256).unwrap();
+    let private = link_heap_map_wide(&wider).unwrap();
+    assert_eq!(private.source(), public.proof().graph().source());
     assert!(!private.is_public_candidate());
-    assert!(ModelMatched::check(&public,&private).is_err());
+    assert!(ModelMatched::check(&public, &private).is_err());
     assert!(!target.exists());
     private.check().unwrap();
 }
