@@ -658,32 +658,37 @@ impl Catalog {
         self.marker(site, TypedMutationMarkerOutcome::Ordinary)
     }
     fn exit(&mut self, exit: TypedMutationExitSite) -> Result<()> {
-        use TypedMutationCallGuard as G;
-        use TypedMutationPrimitive as P;
         let site = exit.site();
-        let owner = exit.owner;
-        self.call(site, owner, P::Cap, None, G::Always)?;
-        self.call(site, owner, P::Len, None, G::Always)?;
+        for (primitive, lane, guard) in mutation_exit_call_specs(exit) {
+            self.call(site, exit.owner, primitive, lane, guard)?;
+        }
         if exit.operation.some_possible() {
-            for lane in 0..exit.stride {
-                self.call(site, owner, P::Read, Some(lane), G::Some)?;
-            }
-            match exit.operation {
-                TypedMutationExitOperation::Pop => {
-                    self.call(site, owner, P::TruncateTail, None, G::Some)?
-                }
-                TypedMutationExitOperation::Replace { .. } => {
-                    for lane in 0..exit.stride {
-                        self.call(site, owner, P::Write, Some(lane), G::Some)?;
-                    }
-                }
-            }
-            self.call(site, owner, P::Len, None, G::Some)?;
-            self.call(site, owner, P::Cap, None, G::Some)?;
             self.marker(site, TypedMutationMarkerOutcome::Some)?;
         }
         self.marker(site, TypedMutationMarkerOutcome::None)
     }
+}
+
+/// Exact per-exit primitive templates shared by the independent one-frame
+/// and composed metadata preparations. No machine addresses or host calls.
+pub(crate) fn mutation_exit_call_specs(
+    exit: TypedMutationExitSite,
+) -> Vec<(TypedMutationPrimitive, Option<u16>, TypedMutationCallGuard)> {
+    use TypedMutationCallGuard as G;
+    use TypedMutationPrimitive as P;
+    let mut calls = vec![(P::Cap, None, G::Always), (P::Len, None, G::Always)];
+    if exit.operation.some_possible() {
+        calls.extend((0..exit.stride).map(|lane| (P::Read, Some(lane), G::Some)));
+        match exit.operation {
+            TypedMutationExitOperation::Pop => calls.push((P::TruncateTail, None, G::Some)),
+            TypedMutationExitOperation::Replace { .. } => {
+                calls.extend((0..exit.stride).map(|lane| (P::Write, Some(lane), G::Some)))
+            }
+        }
+        calls.push((P::Len, None, G::Some));
+        calls.push((P::Cap, None, G::Some));
+    }
+    calls
 }
 
 fn prepare(graph: Graph<'_>) -> Result<PreparedTypedMutationMachineLayout<'_>> {

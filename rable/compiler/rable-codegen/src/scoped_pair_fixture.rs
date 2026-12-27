@@ -495,6 +495,9 @@ fn object_pair(
             ctx.compiled_code().ok_or("pair compiled frame absent")?,
             &tags,
         )?;
+        if !geometry.mutation_calls.is_empty() || !geometry.mutation_markers.is_empty() {
+            return Err("mutation call outside pair fixture capture".into());
+        }
         captured.push(bind_descriptor(frame, geometry)?);
     }
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;

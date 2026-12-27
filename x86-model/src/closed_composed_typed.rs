@@ -7,6 +7,9 @@ pub use scoped::*;
 #[path = "closed_scoped_pair.rs"]
 pub(super) mod pair;
 pub use pair::*;
+#[path = "closed_composed_mutation.rs"]
+mod mixed_mutation;
+pub use mixed_mutation::*;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ComposedTypedPhase {
@@ -378,6 +381,7 @@ pub(super) struct Trace {
     event_bound: usize,
     max_depth: usize,
     max_activations: usize,
+    mixed: Option<mixed_mutation::State>,
 }
 fn recent<'a>(cpu: &'a Cpu<'_>, activation: u64) -> Result<&'a [u8], String> {
     cpu.resource_frames
@@ -633,6 +637,7 @@ impl Trace {
             .len()
             .checked_add(watch.events.len())
             .and_then(|n| n.checked_add(self.scope.as_ref().map_or(0, |s| s.events.len())))
+            .and_then(|n| n.checked_add(self.mixed.as_ref().map_or(0, |m| m.event_count())))
             .is_none_or(|n| n > self.event_bound)
         {
             return err("composed typed actual trace bound exceeded");
@@ -826,6 +831,9 @@ impl Trace {
         role: u16,
         op: ResourceFixturePrimitive,
     ) -> Result<(), String> {
+        if self.enter_mutation_base(watch, i, role, op)? {
+            return Ok(());
+        }
         let f = watch
             .stack
             .last()
@@ -881,6 +889,9 @@ impl Trace {
         result: i64,
         before: Vec<ResourceFixtureSnapshot>,
     ) -> Result<(), String> {
+        if self.mixed.as_ref().is_some_and(|m| m.pending_base()) {
+            return self.finish_mutation_base(watch, op, id, argument, result, before);
+        }
         let p = self
             .primitive
             .take()
@@ -937,6 +948,9 @@ impl Trace {
         i: &Instruction,
     ) -> Result<(), String> {
         self.check_suspended(watch, cpu)?;
+        if self.observe_mutation_marker(watch, cpu, i)? {
+            return Ok(());
+        }
         let Some(f) = watch.stack.last() else {
             return Ok(());
         };
@@ -947,6 +961,9 @@ impl Trace {
             .ok_or("composed typed marker slot outside actual frame")?;
         if bits == 0 {
             return Ok(());
+        }
+        if self.mixed.as_ref().is_some_and(|m| m.has_group()) {
+            return err("composed mutation primitives crossed an ordinary marker");
         }
         if bits != 255 || self.primitive.is_some() || f.prologue < 3 || !f.body || f.closing != 0 {
             return err("composed typed marker not complete active frame write");
@@ -1125,6 +1142,9 @@ impl Trace {
     }
     fn finish(&self, watch: &Watch) -> Result<(), String> {
         self.budget(watch)?;
+        if self.mixed.as_ref().is_some_and(|m| !m.finished()) {
+            return err("composed mutation unfinished group");
+        }
         if !self.activations.is_empty()||self.primitive.is_some()||self.state.active_len()!=0
             ||self.events.last().is_none_or(|e|!matches!(e,ComposedTypedEvent::Boundary(b) if b.function==self.root&&b.activation==0&&b.site.phase==ComposedTypedPhase::Return&&b.live.is_empty())){
             return err("composed typed trace lacks complete root return/cleanup");
@@ -1152,6 +1172,35 @@ fn run(
     allocations: &[ResourceFixtureAllocation],
     scope: Option<scoped::Scope>,
 ) -> Result<(ComposedTypedObservation, Option<scoped::Scope>), String> {
+    run_inner(bytes, fuel, plan, allocations, scope, None)
+        .map(|(observation, scope, _)| (observation, scope))
+}
+fn model_composed_internal(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &ComposedTypedFixturePlan,
+    mixed: Option<&[ComposedMutationFixtureFrame]>,
+    allocations: &[ResourceFixtureAllocation],
+) -> Result<(ComposedTypedObservation, Vec<ComposedMutationBoundary>), String> {
+    run_inner(bytes, fuel, plan, allocations, None, mixed)
+        .map(|(ordinary, _, mutations)| (ordinary, mutations))
+}
+type ObservationModes = (
+    ComposedTypedObservation,
+    Option<scoped::Scope>,
+    Vec<ComposedMutationBoundary>,
+);
+fn run_inner(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &ComposedTypedFixturePlan,
+    allocations: &[ResourceFixtureAllocation],
+    scope: Option<scoped::Scope>,
+    mixed: Option<&[ComposedMutationFixtureFrame]>,
+) -> Result<ObservationModes, String> {
+    if scope.is_some() && mixed.is_some() {
+        return err("scoped and mutation observers must not be mixed");
+    }
     if bytes.len() > 16 * 1024 * 1024
         || fuel > 5_000_000
         || plan.frames.is_empty()
@@ -1200,11 +1249,19 @@ fn run(
     if stored > MAX_EVENTS {
         return err("composed typed static metadata bound exceeded");
     }
-    let resource = frames
+    let mut resource = frames
         .values()
         .map(|f| f.resource_frame(&state, &frames, scope.is_some()))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut mixed_state = mixed
+        .map(|m| {
+            mixed_mutation::State::prepare(m, &frames, &state, &mut resource, &mut values, stored)
+        })
+        .transpose()?;
     let (resource_frames, functions, primitives) = graph::catalog(bytes, plan.entry, &resource)?;
+    if let Some(m) = &mut mixed_state {
+        m.bind_symbols(bytes, &functions, &primitives)?;
+    }
     for f in frames.values() {
         let (lo, hi) = functions[&f.function];
         if f.markers.iter().any(|m| u64::from(m.end) > hi - lo) {
@@ -1225,6 +1282,7 @@ fn run(
         event_bound: plan.event_bound,
         max_depth: plan.max_depth,
         max_activations: plan.max_activations,
+        mixed: mixed_state,
     };
     let mut watch = Watch {
         frames: resource_frames,
@@ -1264,13 +1322,17 @@ fn run(
     {
         return err("composed typed actual resource graph did not finish");
     }
-    let trace = watch.composed.take().ok_or("composed typed trace absent")?;
+    let mut trace = watch.composed.take().ok_or("composed typed trace absent")?;
     trace.finish(&watch)?;
     let consumed = watch.allocation_events();
     let unused = allocations
         .len()
         .checked_sub(consumed)
         .ok_or("composed typed allocation observation exceeds policy")?;
+    let mutations = trace
+        .mixed
+        .take()
+        .map_or_else(Vec::new, |m| m.into_boundaries());
     Ok((
         ComposedTypedObservation {
             elf,
@@ -1281,6 +1343,7 @@ fn run(
             retired: watch.retired,
         },
         trace.scope,
+        mutations,
     ))
 }
 #[cfg(test)]

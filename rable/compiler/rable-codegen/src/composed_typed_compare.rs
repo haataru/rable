@@ -3,19 +3,20 @@
 //! retained compiler image. This is finite evidence only, not executable
 //! authority, publication permission, host access, or a new source profile.
 use rable_logic::{
-    ByteSequenceEvent as E, ComposedByteCompletion, ComposedByteEvent as C, ComposedByteOwner,
-    ComposedByteReturn, ComposedByteStep, ComposedMachineAbi, ComposedMachinePhase,
-    PackedSequenceCopy, PreparedComposedTypedMachineLayout, SequenceByteError,
-    SequenceByteSnapshot, SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent,
-    SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
-    SequenceSite, TypedByteOwnerSnapshot, evaluate_composed_byte_graph,
+    ByteMutationEvent as M, ByteSequenceEvent as E, ComposedByteCompletion, ComposedByteEvent as C,
+    ComposedByteOwner, ComposedByteReturn, ComposedByteStep, ComposedMachineAbi,
+    ComposedMachinePhase, PackedSequenceCopy, PreparedComposedTypedMachineLayout,
+    SequenceByteError, SequenceByteSnapshot, SequenceGrowthOutcome, SequenceModuleArgument,
+    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite,
+    SequenceOwnerSnapshot, SequenceSite, TypedByteOwnerSnapshot, evaluate_composed_byte_graph,
 };
 use rable_mir::{
     Ty,
     owned_sequence::{self as ir, CallDest, LocalKind, Value},
 };
 use rable_semantics::{
-    ComposedTypedAbi, ComposedTypedCopyBinding, ComposedTypedEvent, ComposedTypedFixturePlan,
+    ComposedMutationBoundary, ComposedMutationFixturePlan, ComposedTypedAbi,
+    ComposedTypedCopyBinding, ComposedTypedEvent, ComposedTypedFixturePlan,
     ComposedTypedObservation, ComposedTypedOwnerBinding, ComposedTypedPhase,
     ResourceFixtureAllocation as A, ResourceFixturePrimitive as P, ResourceFixtureSnapshot,
     ResourceGraphEvent, ResourceGraphValue, TypedGraphShape, TypedSampleCopy,
@@ -51,6 +52,10 @@ macro_rules! same {
         }
     };
 }
+#[path = "composed_mutation_compare.rs"]
+mod mutation;
+#[cfg(test)]
+pub(super) use mutation::compare_mixed_all;
 fn narrow(n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| "numeric source role outside bound".into())
 }
@@ -266,6 +271,24 @@ fn event(module: &ir::SequenceModule, event: &ModuleEvent) -> Result<C> {
             dest: *dest,
             owner: snapshot(module, o)?,
         },
+        ModuleEvent::Operation(Event::TryPop { owner, dest, old }) => C::Mutation(M::TryPop {
+            owner: *owner,
+            dest: *dest,
+            old: old.as_ref().map(|v| pack(module, v)).transpose()?,
+        }),
+        ModuleEvent::Operation(Event::TryReplace {
+            owner,
+            index,
+            value,
+            dest,
+            old,
+        }) => C::Mutation(M::TryReplace {
+            owner: *owner,
+            index: *index,
+            value: pack(module, value)?,
+            dest: *dest,
+            old: old.as_ref().map(|v| pack(module, v)).transpose()?,
+        }),
         ModuleEvent::Operation(op) => C::Operation(match op {
             Event::Copy { dest, value } => E::Copy {
                 dest: *dest,
@@ -490,11 +513,18 @@ fn phase(p: ComposedMachinePhase) -> ComposedTypedPhase {
         ComposedMachinePhase::Resume => ComposedTypedPhase::Resume,
     }
 }
-fn descriptor_inner(
-    plan: &PreparedComposedTypedMachineLayout<'_>,
-    desc: &ComposedTypedFixturePlan,
-) -> Result<()> {
-    let module = plan.graph().verified_module().module();
+struct DescriptorInputs<'a> {
+    module: &'a ir::SequenceModule,
+    frames: &'a [rable_logic::ComposedMachineFrame],
+    bodies: &'a [rable_logic::ComposedByteFrame],
+    entry: u16,
+    growth: usize,
+    events: usize,
+    depth: usize,
+    activations: usize,
+}
+fn descriptor_inner(plan: DescriptorInputs<'_>, desc: &ComposedTypedFixturePlan) -> Result<()> {
+    let module = plan.module;
     let shapes = module
         .shapes
         .iter()
@@ -509,22 +539,19 @@ fn descriptor_inner(
         })
         .collect::<Result<Vec<_>>>()?;
     same!(desc.shapes, shapes);
-    same!(desc.entry, plan.entry());
-    same!(
-        usize::from(desc.max_growth_responses),
-        plan.max_growth_responses()
-    );
-    same!(desc.event_bound, plan.event_bound());
-    same!(desc.max_depth, plan.max_depth());
-    same!(desc.max_activations, plan.max_activations());
+    same!(desc.entry, plan.entry);
+    same!(usize::from(desc.max_growth_responses), plan.growth);
+    same!(desc.event_bound, plan.events);
+    same!(desc.max_depth, plan.depth);
+    same!(desc.max_activations, plan.activations);
     let mut reachable_functions = BTreeSet::new();
-    let mut pending = vec![usize::from(plan.entry())];
+    let mut pending = vec![usize::from(plan.entry)];
     while let Some(function) = pending.pop() {
         if !reachable_functions.insert(function) {
             continue;
         }
-        let graph_frame = &plan.graph().frames()[function];
-        for &block in &graph_frame.schedule {
+        let graph_frame = &plan.bodies[function];
+        for &block in plan.frames[function].emission_order() {
             for instruction in &graph_frame.blocks[block].instructions {
                 if let rable_logic::ComposedByteInstruction::OwnerCall { callee, .. } = instruction
                 {
@@ -539,7 +566,7 @@ fn descriptor_inner(
         need!(seen.insert(f.function));
         let id = usize::from(f.function);
         need!(reachable_functions.contains(&id));
-        let meta = plan.frames().get(id).ok_or("descriptor no source frame")?;
+        let meta = plan.frames.get(id).ok_or("descriptor no source frame")?;
         let source = &module.functions[id];
         let mut owners = vec![];
         let mut copies = vec![];
@@ -599,7 +626,7 @@ fn descriptor_inner(
             }
         };
         same!(f.abi, abi);
-        let reachable = &plan.graph().frames()[id].schedule;
+        let reachable = meta.emission_order();
         let expected = meta
             .markers()
             .filter(|m| reachable.contains(&usize::from(m.site.block)))
@@ -941,12 +968,42 @@ pub(super) fn copy_write(
         _ => None,
     })
 }
+fn copy_bindings(
+    copies: &BTreeMap<(u64, u16, u16), PackedSequenceCopy>,
+    destination: Option<(u64, u16, u16)>,
+) -> Result<Vec<ComposedTypedCopyBinding>> {
+    copies
+        .iter()
+        .map(|(&(a, f, local), value)| {
+            Ok(ComposedTypedCopyBinding {
+                activation: a,
+                function: f,
+                copy: TypedSampleCopyObservation {
+                    local,
+                    shape: narrow(value.shape)?,
+                    bytes: value.bytes.clone(),
+                    freshly_written: vec![destination == Some((a, f, local)); value.bytes.len()],
+                },
+            })
+        })
+        .collect::<Result<Vec<_>>>()
+}
 fn compare_decoded(
     module: &ir::SequenceModule,
     source: &[ComposedByteStep],
     descriptor: &ComposedTypedFixturePlan,
     actual: &ComposedTypedObservation,
 ) -> Result<()> {
+    compare_decoded_inner(module, source, descriptor, actual, None)
+}
+fn compare_decoded_inner(
+    module: &ir::SequenceModule,
+    source: &[ComposedByteStep],
+    descriptor: &ComposedTypedFixturePlan,
+    actual: &ComposedTypedObservation,
+    mixed: Option<(&ComposedMutationFixturePlan, &[ComposedMutationBoundary])>,
+) -> Result<()> {
+    let mut mutations = mixed.map(|(_, boundaries)| boundaries.iter());
     let mut decoded = actual.events.iter();
     let mut resource = vec![];
     let mut previous_live = Vec::new();
@@ -1034,8 +1091,40 @@ fn compare_decoded(
             | C::LoanEnd { .. } => {
                 return Err("scoped event outside composed native vector profile".into());
             }
-            C::Mutation(_) => {
-                return Err("mutation event outside composed native vector profile".into());
+            C::Mutation(event) => {
+                let (plan, _) = mixed.ok_or("mutation outside composed native vector profile")?;
+                let boundary = mutations
+                    .as_mut()
+                    .and_then(Iterator::next)
+                    .ok_or("missing mutation boundary")?;
+                let frame = plan
+                    .mutations
+                    .iter()
+                    .find(|f| f.function == function)
+                    .ok_or("missing mutation frame descriptor")?;
+                same!(
+                    boundary.ordinary_events_before,
+                    actual.events.len() - decoded.len()
+                );
+                let write = mutation::compare_group(
+                    module,
+                    step,
+                    event,
+                    frame,
+                    boundary,
+                    &previous_live,
+                    &mut resource,
+                )?;
+                let dest = write.map(|(local, value)| {
+                    let key = (activation, function, local);
+                    copies.insert(key, value);
+                    key
+                });
+                same!(boundary.copies, copy_bindings(&copies, dest)?);
+                same!(boundary.resource_events_before, resource.len());
+                need!(seen.insert((activation, boundary.site.value)));
+                previous_live = step.live.clone();
+                continue;
             }
         };
         let Some(ComposedTypedEvent::Boundary(actual)) = decoded.next() else {
@@ -1056,24 +1145,7 @@ fn compare_decoded(
         same!(actual.owners, owner_bindings(module, &step.live)?);
         same!(actual.live, memory(&step.live)?);
         same!(actual.resource_event_count, resource.len());
-        let expected_copies = copies
-            .iter()
-            .map(|(&(a, f, local), value)| {
-                Ok(ComposedTypedCopyBinding {
-                    activation: a,
-                    function: f,
-                    copy: TypedSampleCopyObservation {
-                        local,
-                        shape: narrow(value.shape)?,
-                        bytes: value.bytes.clone(),
-                        freshly_written: vec![
-                            destination == Some((a, f, local));
-                            value.bytes.len()
-                        ],
-                    },
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let expected_copies = copy_bindings(&copies, destination)?;
         same!(actual.copies, expected_copies);
         if let C::Return { value, .. } = &step.event {
             let result = match value {
@@ -1102,6 +1174,7 @@ fn compare_decoded(
         previous_live = step.live.clone();
     }
     need!(decoded.next().is_none());
+    need!(mutations.as_mut().and_then(Iterator::next).is_none());
     need!(copies.is_empty() && previous_live.is_empty());
     same!(actual.resource_events, resource);
     same!(actual.retired, retired);
@@ -1169,7 +1242,20 @@ pub(super) fn check_descriptor(
     plan: &PreparedComposedTypedMachineLayout<'_>,
     descriptor: &ComposedTypedFixturePlan,
 ) -> Checked<()> {
-    descriptor_inner(plan, descriptor).map_err(CompareFailure::Descriptor)
+    descriptor_inner(
+        DescriptorInputs {
+            module: plan.graph().verified_module().module(),
+            frames: plan.frames(),
+            bodies: plan.graph().frames(),
+            entry: plan.entry(),
+            growth: plan.max_growth_responses(),
+            events: plan.event_bound(),
+            depth: plan.max_depth(),
+            activations: plan.max_activations(),
+        },
+        descriptor,
+    )
+    .map_err(CompareFailure::Descriptor)
 }
 fn compare_source_and_byte(
     plan: &PreparedComposedTypedMachineLayout<'_>,
