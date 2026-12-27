@@ -114,6 +114,9 @@ impl<'p, 'g> Candidate<'p, 'g> {
         )
         .map_err(|e| format!("scoped-loan independent reference: {e:?}"))?;
         compare_reference(self.plan, &byte, &reference)?;
+        if schedule.len() < k {
+            compare_shorter_prefix(graph, &logical, &byte, k)?;
+        }
         let actual = self.observe(schedule);
         match byte.completion {
             ComposedByteCompletion::Returned(status) => {
@@ -161,6 +164,96 @@ impl<'p, 'g> Candidate<'p, 'g> {
             other => Err(format!("scoped-loan nonordinary completion: {other:?}")),
         }
     }
+}
+
+// Every shorter prefix is bound to every extension of the *same* response
+// vector; a missing response must stop exactly at the next sealed Reserve
+// with all earlier byte effects and owner snapshots identical. This is
+// independent source/byte correspondence; decoder exhaustion is still an
+// exact typed error, not a claim that the decoder exported a partial trace.
+fn compare_shorter_prefix(
+    graph: &rable_logic::PreparedScopedLoanByteGraph<'_>,
+    logical: &[R],
+    short: &rable_logic::ComposedByteReport,
+    k: usize,
+) -> Result<(), String> {
+    let tail = k
+        .checked_sub(logical.len())
+        .filter(|n| (1..=3).contains(n))
+        .ok_or("shorter history bound differs")?;
+    let stopped = match &short.completion {
+        ComposedByteCompletion::Returned(_) => None,
+        ComposedByteCompletion::Stopped {
+            site,
+            error: SequenceByteError::MissingResponse,
+        } => {
+            let at = site.site.op.ok_or("response stop missing op")?;
+            let op = graph
+                .frames()
+                .get(site.function)
+                .and_then(|f| f.blocks.get(site.site.block))
+                .and_then(|b| b.instructions.get(at));
+            if !matches!(
+                op,
+                Some(ComposedByteInstruction::Local(
+                    ByteSequenceInstruction::Reserve { .. }
+                ))
+            ) || short.responses_consumed != logical.len()
+                || short.unused_responses != 0
+            {
+                return Err("missing response not at exact sealed Reserve".into());
+            }
+            Some(*site)
+        }
+        _ => return Err("nonordinary shorter source history".into()),
+    };
+    for mask in 0..(1usize << tail) {
+        let mut extension = logical.to_vec();
+        extension.extend((0..tail).map(|i| {
+            if mask & (1 << i) == 0 {
+                R::Denied
+            } else {
+                R::Available
+            }
+        }));
+        let complete = evaluate_scoped_loan_byte_graph(graph, &extension);
+        if !matches!(complete.completion, ComposedByteCompletion::Returned(_))
+            || !complete.steps.starts_with(&short.steps)
+            || complete.responses_consumed < short.responses_consumed
+        {
+            return Err("shorter history is not exact prefix of full continuation".into());
+        }
+        if let Some(site) = stopped {
+            let next = complete
+                .steps
+                .get(short.steps.len())
+                .ok_or("missing continued Reserve")?;
+            if next.site != site
+                || !matches!(
+                    &next.event,
+                    rable_logic::ComposedByteEvent::Operation(
+                        rable_logic::ByteSequenceEvent::Reserve {
+                            response: Some(_),
+                            ..
+                        }
+                    )
+                )
+                || short
+                    .steps
+                    .last()
+                    .is_none_or(|step| step.live != short.live)
+            {
+                return Err("complete continuation differs at missing Reserve".into());
+            }
+        } else if short.steps != complete.steps
+            || short.live != complete.live
+            || short.completion != complete.completion
+            || short.responses_consumed != complete.responses_consumed
+        {
+            return Err("shorter completed history diverges after unused responses".into());
+        }
+    }
+    Ok(())
 }
 
 /// The sealed source graph already contains exact bidirectional proof
@@ -286,6 +379,18 @@ mod tests {
             );
             assert!(build_scoped_loan_elf(&proof, &output).is_err());
         }
+    }
+    #[test]
+    fn shorter_prefix_must_stop_at_exact_proved_reserve() {
+        let proof = verify_sequence_module(&module(GROW)).unwrap();
+        let graph = prepare_scoped_loan_byte_graph(&proof).unwrap();
+        let mut report = evaluate_scoped_loan_byte_graph(&graph, &[]);
+        compare_shorter_prefix(&graph, &[], &report, 1).unwrap();
+        let ComposedByteCompletion::Stopped { site, .. } = &mut report.completion else {
+            panic!("expected missing response")
+        };
+        site.site.op = None;
+        assert!(compare_shorter_prefix(&graph, &[], &report, 1).is_err());
     }
     #[test]
     fn scoped_loan_publication_refuses_late_occupant_and_general_abi() {

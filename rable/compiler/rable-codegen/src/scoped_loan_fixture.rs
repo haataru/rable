@@ -601,7 +601,8 @@ fn compare_complete(
         ComposedTypedEvent as M, ResourceGraphEvent as G, ResourceGraphValue as V,
         TypedSampleCopyObservation,
     };
-    if actual.machine.elf.exit_arg != u64::from(status)
+    if actual.machine.elf.exit != status
+        || actual.machine.elf.exit_arg != u64::from(status)
         || actual.machine.allocations_consumed != report.responses_consumed
         || actual.machine.unused_allocations != report.unused_responses
     {
@@ -1216,6 +1217,11 @@ fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
                             ResourceGraphValue as V,
                         };
                         assert!(!observed.loans.is_empty());
+                        let mut wrong = observed.clone();
+                        wrong.machine.elf.exit ^= 1;
+                        assert!(
+                            compare_complete(&plan, &descriptor, &byte, &wrong, status).is_err()
+                        );
                         // Same result/snapshot with the wrong byte index is not correspondence.
                         let mut wrong = observed.clone();
                         let p = wrong
