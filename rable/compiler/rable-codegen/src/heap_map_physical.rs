@@ -726,7 +726,8 @@ impl SetReady {
     }
     fn check(&self) -> Result<()> {
         let artifact = self.preflight.artifact();
-        if !artifact.inner.set_mode
+        if artifact.is_set_public_candidate()
+            || !artifact.inner.set_mode
             || artifact.inner.is_public_candidate()
             || artifact.inner.tier() != rable_mir::heap_map_graph::HeapMapTier::Slots8
         {

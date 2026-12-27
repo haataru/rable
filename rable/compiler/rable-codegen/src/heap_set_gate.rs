@@ -1,27 +1,32 @@
-//! Fixed private set model gate. These source fixtures exercise SetGraph
-//! and its separate retained machine image, rather than MapPut. This module
-//! never launches a process or grants public publication authority.
-use rable_logic::heap_map_proof::{
-    SetCompletion, SetHistory, SetProofOutcome, SetProofResult, VerifiedHeapSet, verify_set,
-};
+//! Separate explicit bounded Set admission. Exact finite proof and independent
+//! typed/raw/byte/decoder evidence on one retained original; never launches a
+//! generated process during compilation and never grants raw map authority.
+use rable_logic::heap_map_proof::{SetCompletion, SetHistory, VerifiedHeapSet, verify_set};
+#[cfg(test)]
+use rable_logic::heap_map_proof::{SetProofOutcome, SetProofResult};
+#[cfg(test)]
+use rable_mir::heap_map_graph::SetOperation;
 use rable_mir::{
-    heap_map_graph::{HeapMapTier, SetOperation},
+    heap_map_graph::{self as graph, HeapMapTier},
     typed_map_scalar::Scalar,
 };
-use rable_semantics::{
-    heap_map_reference::Event,
-    resource_reference::ReserveResponse::{self, Available, Denied},
-};
+#[cfg(test)]
+use rable_semantics::heap_map_reference::Event;
+use rable_semantics::resource_reference::ReserveResponse::{self, Available, Denied};
 
+#[cfg(test)]
 const COLLISION: &str = include_str!("heap_map_gate_fixtures/set_i16_bool_collision.rb");
+#[cfg(test)]
 const REFILL: &str = include_str!("heap_map_gate_fixtures/set_u8_u64_refill.rb");
 
 // Only the two fixed source constants reach this private fixture shell.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SetFixture {
     Collision,
     Refill,
 }
+#[cfg(test)]
 impl SetFixture {
     fn source(self) -> &'static str {
         match self {
@@ -54,6 +59,7 @@ impl SetFixture {
     }
 }
 
+#[cfg(test)]
 fn prepare_fixed(kind: SetFixture) -> Result<VerifiedHeapSet, String> {
     let proof = verify_set(kind.source()).map_err(|e| format!("fixed set proof: {e:?}"))?;
     let graph = proof.graph();
@@ -125,6 +131,7 @@ fn prepare_fixed(kind: SetFixture) -> Result<VerifiedHeapSet, String> {
     }
     Ok(proof)
 }
+#[cfg(test)]
 fn normal(proof: &VerifiedHeapSet) -> &SetHistory {
     proof
         .histories()
@@ -132,6 +139,7 @@ fn normal(proof: &VerifiedHeapSet) -> &SetHistory {
         .find(|h| h.responses == [Available, Available, Available])
         .unwrap()
 }
+#[cfg(test)]
 fn assert_read_only_duplicate(h: &SetHistory, site: usize, dest: usize) {
     let s = &h.steps[site];
     assert_eq!(
@@ -228,10 +236,13 @@ fn private_set_fixed_source_exact_proof_and_reference_histories_without_launch()
     );
 }
 
-use crate::typed_sequence_kernel::heap_map_fixture::{LinkedHeapSet, link_heap_set};
+#[cfg(test)]
+use crate::typed_sequence_kernel::heap_map_fixture::link_heap_set;
+use crate::typed_sequence_kernel::heap_map_fixture::{LinkedHeapSet, link_heap_set_selected_in};
+#[cfg(test)]
+use rable_semantics::{HeapMapEvent, HeapSetKeyKind};
 use rable_semantics::{
-    HeapMapEvent, HeapMapMode, HeapMapModelRun, HeapMapTier as ModelTier, HeapSetKeyKind,
-    ResourceFixtureAllocation as A,
+    HeapMapMode, HeapMapModelRun, HeapMapTier as ModelTier, ResourceFixtureAllocation as A,
     heap_set_comparison::{compare_set_catalog, compare_set_machine},
     model_closed_heap_map_elf_tier_checked, model_closed_heap_set_elf_checked,
 };
@@ -272,8 +283,12 @@ fn match_all(
     artifact: &LinkedHeapSet,
 ) -> Result<Vec<HeapMapModelRun>, String> {
     check_binding(proof, artifact)?;
-    if proof.histories().len() != 15 || proof.references().len() != 15 {
-        return Err("fixed set proof/ref extent differs".into());
+    let k = proof.graph().positive_reserve_sites();
+    if k > graph::MAX_POSITIVE_RESERVE_SITES
+        || proof.histories().len() != (1usize << (k + 1)) - 1
+        || proof.references().len() != proof.histories().len()
+    {
+        return Err("set proof/ref extent differs".into());
     }
     let retained = artifact.bytes().to_vec();
     // The identical linked original can never acquire Map ABI authority.
@@ -297,7 +312,28 @@ fn match_all(
         }
     }
     let mut runs = Vec::new();
-    for (h, expected) in proof.histories().iter().zip(proof.references()) {
+    let schedules = (0..=k).flat_map(|len| {
+        (0..(1usize << len)).map(move |mask| {
+            (0..len)
+                .map(|bit| {
+                    if mask & (1 << bit) == 0 {
+                        Available
+                    } else {
+                        Denied
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    for ((h, expected), schedule) in proof
+        .histories()
+        .iter()
+        .zip(proof.references())
+        .zip(schedules)
+    {
+        if h.responses != schedule {
+            return Err("set exact response catalog differs".into());
+        }
         artifact.check()?;
         let actual = observe(artifact, &h.responses)?;
         compare_set_machine(
@@ -315,15 +351,143 @@ fn match_all(
         }
         runs.push(actual);
     }
-    if observe(artifact, &[Available; 4]).is_ok() {
+    if observe(artifact, &vec![Available; k + 1]).is_ok() {
         return Err("set overlong response accepted".into());
     }
     Ok(runs)
 }
 
+/// Selected proof token minted only from an exact source in this gate.
+/// A private proof or relabelled Map image cannot be supplied by a caller.
+pub(crate) struct SelectedSetInputs {
+    proof: VerifiedHeapSet,
+}
+impl SelectedSetInputs {
+    pub(crate) fn proof(&self) -> &VerifiedHeapSet {
+        &self.proof
+    }
+    fn new(source: &str) -> Result<Self, String> {
+        let proof = verify_set(source).map_err(|e| format!("set proof: {e:?}"))?;
+        let graph = proof.graph();
+        let k = graph.positive_reserve_sites();
+        if graph.source() != source
+            || graph.tier() != HeapMapTier::Slots8
+            || k > graph::MAX_POSITIVE_RESERVE_SITES
+            || proof.histories().len() != (1usize << (k + 1)) - 1
+            || proof.histories().len() != proof.references().len()
+        {
+            return Err("selected set source/tier/proof coverage differs".into());
+        }
+        Ok(Self { proof })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapSetArtifactReport {
+    pub max_table_slots: u64,
+    pub max_positive_reserve_sites: usize,
+    pub modeled_full_histories: usize,
+    pub modeled_short_complete: usize,
+    pub modeled_short_incomplete: usize,
+    pub modeled_normal_status: u8,
+    pub modeled_exit_codes: Vec<u8>,
+}
+
+/// Publication token for the exact linked Set image only. Its constructor
+/// invokes the complete independent raw/typed/byte and decoded comparison.
+pub(crate) struct ModelMatchedSet<'a> {
+    artifact: &'a LinkedHeapSet,
+    report: HeapSetArtifactReport,
+}
+impl<'a> ModelMatchedSet<'a> {
+    pub(crate) fn artifact(&self) -> &'a LinkedHeapSet {
+        self.artifact
+    }
+    fn check(selected: &SelectedSetInputs, artifact: &'a LinkedHeapSet) -> Result<Self, String> {
+        if !artifact.is_set_public_candidate() {
+            return Err("private set image cannot publish".into());
+        }
+        let proof = selected.proof();
+        check_binding(proof, artifact)?;
+        let k = proof.graph().positive_reserve_sites();
+        let runs = match_all(proof, artifact)?;
+        let (mut full, mut short_complete, mut short_incomplete) = (0, 0, 0);
+        let mut normal = None;
+        let mut exits = std::collections::BTreeSet::new();
+        for (h, actual) in proof.histories().iter().zip(runs) {
+            match actual {
+                HeapMapModelRun::Complete(actual) => {
+                    if actual.mode != HeapMapMode::Set || actual.tier != ModelTier::Slots8 {
+                        return Err("selected set complete mode differs".into());
+                    }
+                    let code = actual.elf.exit;
+                    exits.insert(code);
+                    if h.responses.len() == k {
+                        full += 1;
+                        if h.responses.iter().all(|&r| r == Available)
+                            && normal.replace(code).is_some()
+                        {
+                            return Err("duplicate set normal history".into());
+                        }
+                    } else {
+                        short_complete += 1;
+                    }
+                }
+                HeapMapModelRun::MissingResponse(actual) => {
+                    if h.responses.len() == k
+                        || actual.mode != HeapMapMode::Set
+                        || actual.tier != ModelTier::Slots8
+                    {
+                        return Err("selected set missing history differs".into());
+                    }
+                    short_incomplete += 1;
+                }
+            }
+        }
+        if full != 1usize << k || short_complete + short_incomplete != (1usize << k) - 1 {
+            return Err("selected set full/short coverage differs".into());
+        }
+        artifact.check()?;
+        Ok(Self {
+            artifact,
+            report: HeapSetArtifactReport {
+                max_table_slots: 8,
+                max_positive_reserve_sites: k,
+                modeled_full_histories: full,
+                modeled_short_complete: short_complete,
+                modeled_short_incomplete: short_incomplete,
+                modeled_normal_status: normal.ok_or("set normal modeled status missing")?,
+                modeled_exit_codes: exits.into_iter().collect(),
+            },
+        })
+    }
+    fn publish(self, output: &std::path::Path) -> Result<HeapSetArtifactReport, String> {
+        self.artifact.publish_set_matched(&self, output)?;
+        Ok(self.report)
+    }
+}
+
+/// Explicit bounded Set build, no fallback to another profile and never run
+/// a generated process during compilation. Retained image is published only
+/// after all finite complete and shorter model histories agree exactly.
+pub fn build_heap_set_elf(
+    source: &str,
+    output: &std::path::Path,
+) -> Result<HeapSetArtifactReport, String> {
+    let output = crate::typed_sequence::destination(output)?;
+    let selected = SelectedSetInputs::new(source)?;
+    let parent = output.parent().ok_or("set destination lacks parent")?;
+    let directory = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let artifact = link_heap_set_selected_in(&selected, directory)?;
+    ModelMatchedSet::check(&selected, &artifact)?.publish(&output)
+}
+#[cfg(test)]
 fn checked_fixed_set_artifact(kind: SetFixture) -> Result<(LinkedHeapSet, (usize, usize)), String> {
     let proof = prepare_fixed(kind)?;
     let artifact = link_heap_set(&proof)?;
+    if artifact.is_set_public_candidate() {
+        return Err("fixed set artifact acquired publication authority".into());
+    }
     let retained = artifact.bytes().to_vec();
     let runs = match_all(&proof, &artifact)?;
     let mut counts = (0, 0);
@@ -408,10 +572,12 @@ fn private_set_fixed_source_exact_same_image_all_decoded_histories_without_launc
 // linked artifact can manufacture it. The shared model regression above uses
 // exactly the same proof/reference/byte/decoder gate before returning the
 // original nonexecutable image.
+#[cfg(test)]
 pub(crate) struct FixedSetPreflight {
     kind: SetFixture,
     artifact: LinkedHeapSet,
 }
+#[cfg(test)]
 impl FixedSetPreflight {
     pub(crate) fn kind(&self) -> SetFixture {
         self.kind
@@ -421,9 +587,13 @@ impl FixedSetPreflight {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_fixed_set_physical(kind: SetFixture) -> Result<FixedSetPreflight, String> {
     let (artifact, counts) = checked_fixed_set_artifact(kind)?;
-    if counts != (8, 7) || artifact.graph().source() != kind.source() {
+    if counts != (8, 7)
+        || artifact.graph().source() != kind.source()
+        || artifact.is_set_public_candidate()
+    {
         return Err("fixed set exact private preflight differs".into());
     }
     artifact.check()?;
@@ -513,4 +683,95 @@ fn private_set_rejects_relabelled_source_mode_role_or_tampered_actual_without_la
         .is_err()
     );
     artifact.check().unwrap();
+}
+
+#[cfg(test)]
+const PUBLIC_STATUS: &str = include_str!("../tests/fixtures/public_heap_set_status.rb");
+#[cfg(test)]
+const PUBLIC_PRESENCE: &str = include_str!("../tests/fixtures/public_heap_set_presence.rb");
+#[cfg(test)]
+const ZERO: &str = "#[verified] fn main()->bool effects [Alloc] ensures {result==false} {let mut s:HashSet<i16> = set_empty(); let r:SetReserveResult = set_try_reserve(&mut s,0); set_drop(s); return false;}";
+
+#[test]
+fn candidate_heap_set_public_model_only_same_retained_image() {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    // K=2 status includes one short-complete history after reserve(4),
+    // reserve(2) no-op. K=1 presence and K=0 zero cover all extents.
+    for (source, k, normal, short_complete, short_incomplete, exits) in [
+        (PUBLIC_STATUS, 2, 1, 1, 2, vec![1, 2]),
+        (PUBLIC_PRESENCE, 1, 1, 0, 1, vec![0, 1]),
+        (ZERO, 0, 0, 0, 0, vec![0]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let selected = SelectedSetInputs::new(source).unwrap();
+        let private = link_heap_set(selected.proof()).unwrap();
+        assert!(ModelMatchedSet::check(&selected, &private).is_err());
+        let artifact =
+            link_heap_set_selected_in(&selected, tempfile::tempdir_in(dir.path()).unwrap())
+                .unwrap();
+        let initial = fs::metadata(artifact.private_path()).unwrap();
+        let retained = artifact.bytes().to_vec();
+        let matched = ModelMatchedSet::check(&selected, &artifact).unwrap();
+        let report = matched.publish(&out).unwrap();
+        assert_eq!(report.max_table_slots, 8);
+        assert_eq!(report.max_positive_reserve_sites, k);
+        assert_eq!(report.modeled_full_histories, 1usize << k);
+        assert_eq!(report.modeled_short_complete, short_complete);
+        assert_eq!(report.modeled_short_incomplete, short_incomplete);
+        assert_eq!(report.modeled_normal_status, normal);
+        assert_eq!(report.modeled_exit_codes, exits);
+        let actual = fs::metadata(&out).unwrap();
+        assert_eq!((actual.dev(), actual.ino()), (initial.dev(), initial.ino()));
+        assert_eq!(actual.permissions().mode() & 0o7777, 0o500);
+        drop(artifact);
+        assert_eq!(fs::metadata(&out).unwrap().nlink(), 1);
+        assert_eq!(fs::read(&out).unwrap(), retained);
+        assert!(build_heap_set_elf(source, &out).is_err());
+        assert_eq!(fs::read(&out).unwrap(), retained);
+    }
+}
+
+#[test]
+fn candidate_heap_set_public_rejects_bad_source_mode_and_late_tamper_without_launch() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out");
+    for source in [
+        PUBLIC_STATUS.replace("result==cast::<u64>(1) || result==cast::<u64>(2)","result==cast::<u64>(1)"),
+        PUBLIC_STATUS.replace("HashSet<u8>","HashSet<u64>"),
+        PUBLIC_STATUS.replace("HashSet<u8>","HashMap<u8,u8>"),
+        PUBLIC_STATUS.replace("HashSet<u8>","HashSet<i32>"),
+        PUBLIC_STATUS.replace("&mut ids,4","&mut ids,16"),
+        PUBLIC_STATUS.replace("set_drop(ids);",""),
+        PUBLIC_STATUS.replace("set_contains(&ids,","set_contains(&mut ids,"),
+        PUBLIC_PRESENCE.replace("return removed.removed;","return removed.value;"),
+        format!("mod hidden;\n{PUBLIC_STATUS}"),
+        "#[verified] fn main()->u64 effects [Alloc] ensures {result==0} {let mut m:HashMap<u64,u64> = map_empty(); map_drop(m); return 0;}".to_owned(),
+    ]{
+        assert!(build_heap_set_elf(&source,&target).is_err(),"{source}");
+        assert!(!target.exists());
+    }
+    let selected = SelectedSetInputs::new(PUBLIC_STATUS).unwrap();
+    let changed = SelectedSetInputs::new(&format!("\n{PUBLIC_STATUS}")).unwrap();
+    let artifact =
+        link_heap_set_selected_in(&selected, tempfile::tempdir_in(dir.path()).unwrap()).unwrap();
+    assert!(ModelMatchedSet::check(&changed, &artifact).is_err());
+    let matched = ModelMatchedSet::check(&selected, &artifact).unwrap();
+    fs::write(&target, b"late").unwrap();
+    assert!(matched.publish(&target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+    let matched = ModelMatchedSet::check(&selected, &artifact).unwrap();
+    let old = artifact.private_path().with_file_name("retained-original");
+    fs::rename(artifact.private_path(), &old).unwrap();
+    fs::copy(&old, artifact.private_path()).unwrap();
+    assert_eq!(fs::read(artifact.private_path()).unwrap(), artifact.bytes());
+    let next = dir.path().join("next");
+    assert!(matched.publish(&next).is_err());
+    assert!(!next.exists());
+    assert!(crate::heap_map_gate::build_heap_map_elf(PUBLIC_STATUS, &next).is_err());
+    assert!(!next.exists());
 }

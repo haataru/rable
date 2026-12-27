@@ -4,7 +4,6 @@
 //! finalized relocation/range, and exact linked function bytes. The independent
 //! source/reference and decoder gate owns any interpretation of the evidence.
 use super::*;
-#[cfg(test)]
 use rable_mir::heap_map_graph::SetReturnValue;
 use rable_mir::{
     heap_map_graph::{
@@ -117,7 +116,6 @@ impl EmissionGraph for rable_mir::heap_map_graph::TypedGraph {
     }
 }
 
-#[cfg(test)]
 impl EmissionGraph for SetGraph {
     fn source(&self) -> &str {
         self.source()
@@ -945,7 +943,7 @@ impl LinkedHeapMap {
         self.publish_original(output)
     }
 
-    // Private primitive shared only by exact raw/typed publication tokens.
+    // Private primitive reached only after exact matched publication tokens.
     fn publish_original(&self, output: &Path) -> Result<(), String> {
         let output = crate::typed_sequence::destination(output)?;
         if self.path.parent().and_then(Path::parent) != output.parent() {
@@ -1105,6 +1103,7 @@ enum GraphLinkAdmission<'a> {
     TypedSelected(&'a crate::typed_heap_map_gate::SelectedTypedMapInputs),
     #[cfg(test)]
     SetPrivate(&'a rable_logic::heap_map_proof::VerifiedHeapSet),
+    SetSelected(&'a crate::heap_set_gate::SelectedSetInputs),
 }
 
 fn link_exact_heap_map(
@@ -1168,6 +1167,14 @@ fn link_graph_exact(
         {
             false
         }
+        GraphLinkAdmission::SetSelected(selected)
+            if tier == HeapMapTier::Slots8
+                && graph
+                    .set_graph()
+                    .is_some_and(|g| std::ptr::eq(g, selected.proof().graph())) =>
+        {
+            false
+        }
         _ => return Err("heap map graph lacks matching proof authority".into()),
     };
     // This sparse tier has a deliberately tighter source envelope than the
@@ -1180,14 +1187,7 @@ fn link_graph_exact(
     }
     let (object, capture) = object(graph)?;
     let runtime = if set_mode {
-        #[cfg(test)]
-        {
-            buffer_link::compile_heap_set_runtime()?
-        }
-        #[cfg(not(test))]
-        {
-            return Err("private set runtime is test-only".into());
-        }
+        buffer_link::compile_heap_set_runtime()?
     } else {
         match tier {
             HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
@@ -1399,17 +1399,35 @@ fn check_linked_set_mode(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Private set artifact retains the exact sealed source graph and plan; no
-/// exposed raw LinkedHeapMap getter, chmod or output publication. Only the
-/// fixed-source physical test child may act on its preflight-matched original.
-#[cfg(test)]
+/// Set artifact retains the exact sealed source graph and plan; the raw
+/// image never receives ordinary map authority. Public Set publication
+/// requires a separate pointer-bound matched token, while fixed physical
+/// tests accept only private Set images.
 pub(crate) struct LinkedHeapSet {
     inner: LinkedHeapMap,
     graph: SetGraph,
     plan: rable_semantics::HeapSetPlan,
+    selected_for_set_public: bool,
 }
-#[cfg(test)]
 impl LinkedHeapSet {
+    pub(crate) fn is_set_public_candidate(&self) -> bool {
+        self.selected_for_set_public
+    }
+    pub(crate) fn publish_set_matched(
+        &self,
+        matched: &crate::heap_set_gate::ModelMatchedSet<'_>,
+        output: &Path,
+    ) -> Result<(), String> {
+        if !self.selected_for_set_public || !std::ptr::eq(self, matched.artifact()) {
+            return Err("set publication token belongs to another image".into());
+        }
+        self.check()?;
+        self.inner.publish_original(output)
+    }
+    #[cfg(test)]
+    pub(crate) fn private_path(&self) -> &Path {
+        &self.inner.path
+    }
     pub(crate) fn graph(&self) -> &SetGraph {
         &self.graph
     }
@@ -1434,6 +1452,26 @@ impl LinkedHeapSet {
 #[cfg(test)]
 pub(crate) fn link_heap_set(
     proof: &rable_logic::heap_map_proof::VerifiedHeapSet,
+) -> Result<LinkedHeapSet, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    link_heap_set_exact(proof, dir, GraphLinkAdmission::SetPrivate(proof))
+}
+
+pub(crate) fn link_heap_set_selected_in(
+    selected: &crate::heap_set_gate::SelectedSetInputs,
+    directory: tempfile::TempDir,
+) -> Result<LinkedHeapSet, String> {
+    link_heap_set_exact(
+        selected.proof(),
+        directory,
+        GraphLinkAdmission::SetSelected(selected),
+    )
+}
+
+fn link_heap_set_exact(
+    proof: &rable_logic::heap_map_proof::VerifiedHeapSet,
+    dir: tempfile::TempDir,
+    admission: GraphLinkAdmission<'_>,
 ) -> Result<LinkedHeapSet, String> {
     use rable_logic::heap_map_proof::SetCompletion;
     use rable_mir::typed_map_scalar::CollectionType;
@@ -1464,8 +1502,8 @@ pub(crate) fn link_heap_set(
             _ => Err("set owner shape differs"),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let inner = link_graph_exact(graph, dir, GraphLinkAdmission::SetPrivate(proof))?;
+    let selected_for_set_public = matches!(&admission, GraphLinkAdmission::SetSelected(_));
+    let inner = link_graph_exact(graph, dir, admission)?;
     let plan = rable_semantics::HeapSetPlan {
         plan: inner.plan().clone(),
         owner_keys,
@@ -1474,6 +1512,7 @@ pub(crate) fn link_heap_set(
         inner,
         graph: graph.clone(),
         plan,
+        selected_for_set_public,
     };
     result.check()?;
     Ok(result)

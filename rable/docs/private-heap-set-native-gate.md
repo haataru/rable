@@ -51,3 +51,17 @@ bytes before/after each proof history, no relink, no process. No native
 host authority exists in the emitter or gate. Only a separate explicitly
 approved future fixed physical gate could launch one exact original after
 all of these checks; not part of this source stage.
+
+## Explicit public candidate
+
+The public candidate introduces a separate `build --profile heap-set` route.
+SelectedSetInputs is minted from exact set source via `verify_set`; only the
+pointer-bound SetSelected link admission can set `selected_for_set_public`.
+Raw selected_for_public remains false. ModelMatchedSet checks every exact
+full/short response schedule (K=0..3, including completed shorter no-op
+histories) and the immutable original before the common private atomic
+hard-link publication primitive; private fixed physical preflight requires
+`!selected_for_set_public`. No output is published on failure, and no
+process runs during compilation. Two distinct custom sources use u8 status
+and bool membership/removal, plus K=0 model coverage. Nothing here grants
+Set admission through heap-map, default build or a different profile.

@@ -1266,8 +1266,10 @@ pub use typed_mutation_fixture::{
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod heap_map_gate;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod heap_set_gate;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use heap_set_gate::{HeapSetArtifactReport, build_heap_set_elf};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_heap_map_gate;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
