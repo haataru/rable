@@ -1,6 +1,6 @@
 # Staged bounded file-prefix acquisition
 
-**Staged source-bound symbolic acquisition only.**
+**Staged source-bound composite proof and private decoded machine model.**
 `rable_mir::file_prefix::FilePrefixPlan` is a separate structural candidate.
 The concrete [source fixture](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
 is recognized by `lower_file_prefix_source`, which returns only the exact
@@ -10,14 +10,14 @@ source and its immutable checked graph. The separate
 symbolic acquisition/cleanup, arbitrary-octet packing and typed outcome
 obligations. Its witness is not an ordinary, native or public CLI admission.
 The conceptual `file_prefix_snapshot` intrinsic is recognized only at the
-exact EOF-guarded site; it is not implemented as ordinary syntax lowering or
-a host operation.
+exact EOF-guarded site. It is not ordinary syntax lowering or a public host
+operation; the separate private composite model lowers it as described below.
 The existing [bounded UTF-8 validator](file-capability-language.md#private-bounded-validator-regression)
 and its admission boundary remain unchanged.
 
 ## Acquisition and return boundary
 
-A future checked driver may acquire one fixed literal trusted scratch file
+The staged checked driver may acquire one fixed literal trusted scratch file
 `input.txt` with a literal limit N in 0..16. It uses the existing bounded
 read/probe acquisition skeleton: validate the initialized path, open once,
 reserve main and disjoint one-byte probe owners, read exactly remaining
@@ -110,7 +110,7 @@ condition on ordinary host return is not a wall-clock guarantee.
 Independent schedule interpretation and differential observations are
 separate evidence, not ingredients that construct the proof witness.
 
-## Standalone composite source projection (not a composed proof)
+## Standalone composite source projection
 
 The [entry fixture](../compiler/rable-mir/tests/fixtures/file-prefix/composite-entry-draft.rb.txt)
 is appended to the acquisition fixture as one standalone parsed source.
@@ -133,21 +133,50 @@ the entry are reconstructed from the entire retained source, not from
 separately supplied graph identities. This checks source shape, not the
 truth of the helper or entry clauses.
 
-## Required next layers (not implemented)
+## Sealed composed proof and private scalar boundary
 
-1. Independently prove both exact partitions, then bind the actual main
-   call and error expression to their symbolic guarantees. The ordinary
-   continuation must prove its helper preconditions and result <= 127 over
-   the entire input domain; the acquisition proof must establish normal
-   successful cleanup and the exact Copy payload before the helper call.
-   Its transport failure codes 2..7 must make the u8 addition defined and
-   produce distinct high statuses 130..135 without any helper invocation.
-   No consumer may run while any acquisition resource remains live.
-2. Before considering a public executable route, establish separate native
-   lowering, artifact correspondence, independent decoded and controlled
-   host validation and explicit bounded failure behavior. User-selected file
-   paths, an unrestricted file API or a generic native effectful calling
-   convention are outside this staged profile.
+`verify_file_prefix_composite` independently verifies both exact partitions,
+then binds the actual main dispatch to their guarantees. The ordinary
+continuation proves its helper's preconditions and result <= 127 over
+arbitrary input lane values with `used <= N`. The acquisition proof
+establishes exact Copy snapshot provenance and successful consuming cleanup
+before the helper can run. The defined transport failure codes map to
+130..135 without a helper call. The `VerifiedFilePrefixComposite` retains
+that exact source and its checked plan. Its borrowed `PrivatePrefixAbi`
+exposes only the exact verified ordinary wrapper and helper graph, bound
+and reachable proof checks to the compiler's internal caller. This does not
+weaken the public ordinary scalar-entry selection rules or create a public
+native admission token.
+
+## Private decoded machine regression
+
+A test-only emitter lowers the exact composite acquisition plan using the
+existing bounded buffer and file runtime. At observed EOF it reads only
+the initialized prefix, packs the lanes and extent, closes and drops the
+resources, and invokes the scalar wrapper only on Ready. Its privately
+linked image is retained nonexecutable, with exact object/text binding;
+the independent x86 model observes the actual descriptor operations,
+allocation roles, initialized bytes, scalar call arguments and return, and
+process status. Transport failure takes the high status branch without a
+scalar invocation. Incomplete, malformed or changed inputs and images
+are rejected rather than projected to an ordinary result.
+
+The private regression compares **57 complete abstract schedules** for two
+distinct analyzers (including asymmetric high-lane bytes), all 18 open-denial
+stages, allocation/read/close outcomes and a zero-bound positive probe with
+both the exact source reference and independent literal expectations. It
+observes **15 actual decoded helper calls and 42 terminal no-call outcomes**.
+These are decoded model observations of machine code, not host file
+execution, physical cleanup traces, or proof of arbitrary machine behavior.
+
+## Remaining boundary
+
+The composite has not yet been validated through controlled physical Linux
+execution and has no public build or executable admission route. Before a
+public route is considered, separately validate the exact held artifact on
+controlled ordinary host runs and retain explicit bounded failure behavior.
+User-selected file paths, an unrestricted file API and a generic native
+effectful calling convention remain outside this staged profile.
 
 Nothing in this note permits building or running the fixture, publishing a
 file artifact, loading caller-selected files, or treating interpreter budgets
