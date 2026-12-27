@@ -25,6 +25,10 @@ const STACK: u32 = 4096;
 const EVENTS: usize = 4096;
 const GROWTH: usize = 3;
 
+#[path = "scoped_pair_machine_layout.rs"]
+mod pair;
+pub use pair::*;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct ScopedLoanMachineSite {
     pub function: u16,
@@ -321,24 +325,50 @@ fn roles(
         costs: Vec::new(),
     })
 }
+// Shared structural validation only. A second ABI must still supply its
+// own exact call, marker, return and whole-history checks.
+trait LoanLocalGeometry {
+    fn slots(&self) -> &[ScopedLoanMachineSlot];
+    fn reserve(&mut self, site: ScopedLoanMachineSite, target: u64);
+    fn read(&mut self, site: ScopedLoanMachineSite, range: Range<u64>);
+    fn has_reserve(&self, site: ScopedLoanMachineSite) -> bool;
+    fn has_read(&self, site: ScopedLoanMachineSite) -> bool;
+}
+impl LoanLocalGeometry for ScopedLoanMachineFrame {
+    fn slots(&self) -> &[ScopedLoanMachineSlot] {
+        &self.slots
+    }
+    fn reserve(&mut self, site: ScopedLoanMachineSite, target: u64) {
+        self.reserves.insert(site, target);
+    }
+    fn read(&mut self, site: ScopedLoanMachineSite, range: Range<u64>) {
+        self.reads.insert(site, range);
+    }
+    fn has_reserve(&self, site: ScopedLoanMachineSite) -> bool {
+        self.reserves.contains_key(&site)
+    }
+    fn has_read(&self, site: ScopedLoanMachineSite) -> bool {
+        self.reads.contains_key(&site)
+    }
+}
 fn owned(
-    frame: &ScopedLoanMachineFrame,
+    frame: &impl LoanLocalGeometry,
     local: usize,
     write: bool,
     at: ScopedLoanMachineSite,
 ) -> Result<usize> {
-    match frame.slots.get(local).map(|s| s.role) {
+    match frame.slots().get(local).map(|s| s.role) {
         Some(ScopedLoanMachineRole::Owner { shape, mutable }) if !write || mutable => Ok(shape),
         _ => Err(E::BadSite(at)),
     }
 }
 fn access(
-    frame: &ScopedLoanMachineFrame,
+    frame: &impl LoanLocalGeometry,
     local: usize,
     write: bool,
     at: ScopedLoanMachineSite,
 ) -> Result<usize> {
-    match frame.slots.get(local).map(|s| s.role) {
+    match frame.slots().get(local).map(|s| s.role) {
         Some(ScopedLoanMachineRole::Holder { shape, mode })
             if !write || mode == LoanMode::Exclusive =>
         {
@@ -348,18 +378,18 @@ fn access(
     }
 }
 fn copy_shape(
-    frame: &ScopedLoanMachineFrame,
+    frame: &impl LoanLocalGeometry,
     local: usize,
     at: ScopedLoanMachineSite,
 ) -> Result<usize> {
-    match frame.slots.get(local).map(|s| s.role) {
+    match frame.slots().get(local).map(|s| s.role) {
         Some(ScopedLoanMachineRole::Copy { shape, .. }) => Ok(shape),
         _ => Err(E::BadSite(at)),
     }
 }
 fn operand(
     graph: &PreparedScopedLoanByteGraph<'_>,
-    frame: &ScopedLoanMachineFrame,
+    frame: &impl LoanLocalGeometry,
     value: &ByteSequenceOperand,
     at: ScopedLoanMachineSite,
 ) -> Result<usize> {
@@ -439,7 +469,7 @@ fn add_marker(
 /// Count marker + conservative two watcher edges per storage primitive.
 fn local_cost(
     graph: &PreparedScopedLoanByteGraph<'_>,
-    frame: &mut ScopedLoanMachineFrame,
+    frame: &mut impl LoanLocalGeometry,
     op: &Op,
     at: ScopedLoanMachineSite,
 ) -> Result<usize> {
@@ -494,7 +524,7 @@ fn local_cost(
                 .checked_mul(stride)
                 .filter(|n| *n <= CAP)
                 .ok_or(E::BadSite(at))?;
-            frame.reserves.insert(at, n);
+            frame.reserve(at, n);
             if n == 0 { 1 } else { 2 }
         }
         Op::Push {
@@ -522,7 +552,7 @@ fn local_cost(
                 .checked_add(stride)
                 .filter(|n| *n <= CAP)
                 .ok_or(E::BadSite(at))?;
-            frame.reads.insert(at, start..end);
+            frame.read(at, start..end);
             1 + stride as usize
         }
     };
@@ -898,7 +928,7 @@ fn validate_live(
     })
 }
 fn local_matches(
-    meta: &ScopedLoanMachineFrame,
+    meta: &impl LoanLocalGeometry,
     at: ScopedLoanMachineSite,
     op: &Op,
     event: &ByteSequenceEvent,
@@ -922,7 +952,7 @@ fn local_matches(
         ) => source == s && field == f && dest == d,
         (Op::Empty { owner }, V::Empty { owner: o }) => owner == o,
         (Op::Reserve { owner, .. }, V::Reserve { owner: o, .. }) => {
-            owner == o && meta.reserves.contains_key(&at)
+            owner == o && meta.has_reserve(at)
         }
         (Op::Push { owner, .. }, V::Push { owner: o, .. }) => owner == o,
         (
@@ -930,7 +960,7 @@ fn local_matches(
             V::At {
                 owner: o, dest: d, ..
             },
-        ) => owner == o && dest == d && meta.reads.contains_key(&at),
+        ) => owner == o && dest == d && meta.has_read(at),
         (
             Op::Len { owner, dest },
             V::Len {
