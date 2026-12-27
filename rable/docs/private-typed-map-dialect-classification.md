@@ -1,6 +1,6 @@
 # Private deterministic heap-map dialect classification
 
-A structural classifier for a future extension of the existing heap-map
+A structural classifier for the existing heap-map
 profile parses one closed source envelope. It examines declared owner and
 result types, never key/payload text, comments or a failed proof. The same
 parsed function is passed exactly once into the chosen projection. The
@@ -25,9 +25,14 @@ activation candidate uses this classifier for the existing heap-map build.
   Neither graph can convert into the other. The classifier returns a sealed
   wrapper with read-only graph access, not an admission or proof token.
 
-The activation candidate preserves the public256 legacy horizon and
-128/256 tier branch in shared `LEGACY_MINIMUM_HORIZON` and
-`minimize_legacy_tier`. It never selects Slots4096. Typed remains Slots8.
+The combined activation candidate uses a single private capacity draft
+`LEGACY_MINIMUM_HORIZON` with 4096 capacity and the earlier 64-operation/
+three-positive-reserve parsing horizon. The draft seals only its exact
+minimum tier after rechecking every stored site: through 256 slots retains
+64 operations and three positive reserves; 512/1024/2048/4096 selects the
+sparse Slots4096 tier with at most 16 operations and two positive reserves.
+The distinct typed projection remains Slots8, with no draft widening or
+legacy fallback.
 The selected proof wrapper verifies the chosen graph directly, not a second
 parse or another verifier after failure. The legacy linker still requires
 its previous proof token, and exact byte-identity checks compare the old

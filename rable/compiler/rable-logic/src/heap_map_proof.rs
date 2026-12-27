@@ -567,3 +567,31 @@ fn verify_graph(graph: Graph) -> R<VerifiedHeapMap> {
     }
     Ok(VerifiedHeapMap { graph, histories })
 }
+
+#[test]
+fn sparse_minimum_draft_selected_graph_matches_exact_proof() {
+    const SOURCE: &str = r#"
+#[verified] fn main()->u64 effects [Alloc] ensures{result==0 || result==93}{
+ let mut m:HashMap<u64,u64> = map_empty();
+ let first:MapReserveResult=map_try_reserve(&mut m,512);
+ let placed:MapPutResult=map_put(&mut m,4095,93);
+ let growth:MapReserveResult=map_try_reserve(&mut m,4096);
+ let found:MapLookupResult=map_get(&m,4095);
+ map_drop(m);
+ return found.value;
+}
+"#;
+    let proof = verify_minimum_tier(SOURCE).unwrap();
+    let explicit = verify_with_tier(SOURCE, HeapMapTier::Slots4096).unwrap();
+    assert_eq!(proof.graph(), explicit.graph());
+    assert_eq!(proof.histories(), explicit.histories());
+    assert_eq!(proof.histories().len(), 7);
+
+    let refuted = SOURCE.replace("result==0 || result==93", "result==93");
+    let selected = graph::lower_source_minimum_tier(&refuted).unwrap();
+    assert_eq!(selected.tier(), HeapMapTier::Slots4096);
+    assert!(matches!(
+        verify_graph(selected),
+        Err(ProofError::Refuted { .. })
+    ));
+}

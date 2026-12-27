@@ -17,6 +17,8 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
         .map_err(|why| format!("{}: heap-map rejected: {why}", path.display()))?;
     let domain = if report.typed {
         "typed bool/u8/i16/u64 Copy keys/values, capacities 0/2/4/8"
+    } else if report.max_table_slots == 4096 {
+        "u64/u64 Copy keys/values, capacities 0/2/4/8/16/32/64/128/256/512/1024/2048/4096; sparse max 16 operations and two positive reserve sites"
     } else {
         "u64/u64 Copy keys/values, capacities 0/2/4/8/16/32/64/128/256"
     };

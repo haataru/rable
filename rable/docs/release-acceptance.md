@@ -376,6 +376,39 @@ lists all supported capacities through 256 for the four earlier
 heap-map fixtures; their selected tiers, counts and outcomes do not
 change.
 
+For a candidate exposing the public typed Slots8 map dialect,
+`--typed-heap-map-profile` adds eight compiler-only checks (146 with all
+sixteen opt-ins). The bool/i16 fixture reserves two slots, inserts and
+replaces a negative i16 payload at key false and returns lookup status
+(complete returns 0,1; one shorter incomplete history; normal status1).
+The i16/u8 fixture inserts value91 at signed key −1, reserves four
+slots, transfers ownership and returns the payload (complete returns
+0,0,91,91; three shorter incomplete histories; normal status91).
+Both have zero shorter complete histories. The exact two-line compiler
+summary selects typed bool/u8/i16/u64 Copy keys/values, tier8 and capacities
+0/2/4/8, not the legacy wider u64/u64 dialect. Both unchanged fixed source
+files and the same exact ELF metadata, hash, false-contract/no-clobber
+and dangling-output checks are required. No typed map ELF is launched
+by this smoke; fixed physical regression and explicit candidate
+acceptance remain separate evidence.
+
+For a candidate exposing the public sparse 4096-slot profile,
+`--heap-map-4096-profile` adds four compiler-only checks (142 with the
+fifteen earlier opt-ins, or 150 with both typed and sparse map extensions
+and all seventeen opt-ins). The fixed source reserves 512 slots, inserts
+colliding keys 511 and 4607, removes the first and replaces the second
+with value89, attempts reserve4096 and returns the retained payload.
+The complete DD,DA,AD,AA exits are 0,0,89,89; zero shorter complete and
+three shorter incomplete histories. The exact two-line report must select
+4096 slots in the u64/u64 dialect and state both sparse work limits:
+16 stored operations and two positive reserve sites. The earlier smaller
+legacy reports still list only capacities through 256; typed reports
+remain Slots8. The same source bytes/hash, fresh mode-0500 singly linked
+x86-64 ET_EXEC hash and identity, refuted contract, no-clobber and dangling
+output refusals are required. No generated map ELF is launched by this
+smoke. This is sparse capacity support, not unrestricted 4096-element
+membership or a general heap/I/O profile.
+
 Package assembly itself remains offline and never invokes the packaged tools.
 
 The SHA, version and target triple are packager assertions, not extracted

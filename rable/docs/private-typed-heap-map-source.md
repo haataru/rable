@@ -5,6 +5,12 @@ native admission, a public build profile or arbitrary heap-map operations.
 The existing untyped u64-to-u64 source/verification/build model is unchanged.
 There is no conversion from TypedGraph into the legacy Graph.
 
+The structural, proof and private model stages below retain their original
+scope. The later [source-selected activation candidate](private-typed-map-dialect-classification.md)
+adds a distinct public Slots8 typed model-only build token; it does not
+widen the underlying graph, admit full-width returns or enable HashSet.
+Candidate acceptance and package smoke are separate.
+
 The single standalone verified main has no parameters or imports, exact Alloc
 effect, one finite disjunction of exact scalar result equalities and a final
 return. Its return type can be bool, u8, i16 or u64. These are mathematical
@@ -122,7 +128,9 @@ events and bytes, and exact exit or missing-response boundary. Negatives
 include same-bit retyped source, cross-kind operand/result/owner, false
 contract, oversized exit, stale type word, wrong plan/offset/return and
 missing allocation extent. All model and preflight tests do not launch a
-generated ELF. There is no public typed compiler route.
+generated ELF. This original private route has no public publication
+permission; the later selected typed route described above uses separate
+source and retained-image publication tokens.
 
 ## Controlled fixed Linux observations
 

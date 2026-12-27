@@ -270,8 +270,19 @@ PY
         smoke_flags+=(--heap-map-profile)
     fi
     if [[ "$help" == *--heap-map-256-profile* ]] &&
-       grep -Fq 'capacities 0/2/4/8/16/32/64/128/256;' compiler/rable-cli/src/heap_map_cli.rs; then
+       grep -Fq 'capacities 0/2/4/8/16/32/64/128/256' compiler/rable-cli/src/heap_map_cli.rs; then
         smoke_flags+=(--heap-map-256-profile)
+    fi
+    if [[ "$help" == *--typed-heap-map-profile* ]] &&
+       grep -Fq 'typed bool/u8/i16/u64 Copy keys/values, capacities 0/2/4/8' compiler/rable-cli/src/heap_map_cli.rs &&
+       [[ -f compiler/rable-codegen/tests/fixtures/public_typed_heap_map_status.rb &&
+          -f compiler/rable-codegen/tests/fixtures/public_typed_heap_map_payload.rb ]]; then
+        smoke_flags+=(--typed-heap-map-profile)
+    fi
+    if [[ "$help" == *--heap-map-4096-profile* ]] &&
+       grep -Fq 'sparse max 16 operations and two positive reserve sites' compiler/rable-cli/src/heap_map_cli.rs &&
+       [[ -f compiler/rable-codegen/tests/fixtures/public_heap_map_4096.rb ]]; then
+        smoke_flags+=(--heap-map-4096-profile)
     fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
@@ -321,8 +332,15 @@ profile, `--utf8-owner-proof` adds two more proof-only checks, for 102.
 The four model-only public profile extensions add four checks each (118
 with all thirteen): compile and inspect, refuse existing output, refute a
 false contract, refuse a dangling output link. They do not execute their
-generated applications. The ordinary package producer still does not run
-any packaged executable; the opt-in smoke is a separately invoked acceptance.
+generated applications. The four fixed legacy heap-map sources add 16
+checks (134 with all fourteen opt-ins); the independent fixed public256
+source adds four (138 with fifteen). The typed Slots8 opt-in adds eight
+compile/metadata/refusal checks for bool/i16 and i16/u8 fixed sources
+(146 with typed maps and the fifteen earlier opt-ins). The independent
+sparse4096 fixed source adds four (142 without typed maps, 150 with
+all seventeen). None of these map ELFs is executed. The ordinary
+package producer still does not run any packaged executable; the opt-in
+smoke is a separately invoked acceptance.
 The script flag alone does not establish support in an older compiler.
 These are expected counts, not results for an untested archive. Report actual
 checks and feature scope; each exposed profile must pass its acceptance and

@@ -691,8 +691,7 @@ impl LinkedHeapMap {
         matched: &crate::heap_map_gate::ModelMatched<'_>,
         output: &Path,
     ) -> Result<(), String> {
-        if self.tier == HeapMapTier::Slots4096
-            || !self.selected_for_public
+        if !self.selected_for_public
             || self.tier != matched.tier()
             || !std::ptr::eq(self, matched.artifact())
         {
@@ -816,11 +815,11 @@ pub(crate) fn link_heap_map_selected_in(
     let proof = selected.proof();
     match proof.graph().tier() {
         HeapMapTier::Slots8 => link_heap_map_in(proof, directory),
-        HeapMapTier::Slots16 | HeapMapTier::Slots64 | HeapMapTier::Slots256 => {
+        HeapMapTier::Slots16
+        | HeapMapTier::Slots64
+        | HeapMapTier::Slots256
+        | HeapMapTier::Slots4096 => {
             link_exact_heap_map(proof, directory, LinkAdmission::Selected(selected))
-        }
-        HeapMapTier::Slots4096 => {
-            Err("Slots4096 is private-only; no selected/public emitter".into())
         }
     }
 }
@@ -910,15 +909,12 @@ fn link_graph_exact(
         }
         _ => return Err("heap map graph lacks matching proof authority".into()),
     };
-    // This private tier has a deliberately tighter source envelope than the
+    // This sparse tier has a deliberately tighter source envelope than the
     // older tiers. Even a sealed proof cannot widen the emitter envelope.
     if tier == HeapMapTier::Slots4096
-        && (selected_for_public
-            || !cfg!(test)
-            || graph.sites().len() > 16
-            || graph.positive_reserve_sites() > 2)
+        && (graph.sites().len() > 16 || graph.positive_reserve_sites() > 2)
     {
-        return Err("Slots4096 private-only emitter source envelope differs".into());
+        return Err("Slots4096 sparse emitter source envelope differs".into());
     }
     let (object, capture) = object(graph)?;
     let runtime = match tier {
@@ -926,16 +922,7 @@ fn link_graph_exact(
         HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
         HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
         HeapMapTier::Slots256 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots256)?,
-        HeapMapTier::Slots4096 => {
-            #[cfg(test)]
-            {
-                buffer_link::compile_heap_map_runtime_tier(Runtime::Slots4096)?
-            }
-            #[cfg(not(test))]
-            {
-                return Err("Slots4096 is test-only".into());
-            }
-        }
+        HeapMapTier::Slots4096 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots4096)?,
     };
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;

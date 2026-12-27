@@ -987,6 +987,7 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
     directory.mkdir()
     fixture = directory / "fixture.rb"
     shutil.copy2(ROOT / repository_path, fixture)
+    source_bytes = fixture.read_bytes()
     source_sha = digest(fixture)
     name = f"model-{label}/fixture.rb"
     report["fixtures"][name] = {
@@ -1004,7 +1005,8 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
                       "-o", output], status, timeout=timeout, cwd=directory)
 
     def unchanged_input(record):
-        require(record, digest(fixture) == source_sha,
+        require(record, fixture.is_file() and not fixture.is_symlink()
+                and fixture.read_bytes() == source_bytes and digest(fixture) == source_sha,
                 "model-only build changed the source fixture")
         if fixed_file:
             require(record, input_path.is_symlink()
@@ -1059,7 +1061,8 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
     original = fixture.read_bytes()
     if original.count(old) != 1:
         raise ValueError(f"{profile}: false contract fixture no longer identifies one clause")
-    bad.write_bytes(original.replace(old, false))
+    bad_bytes = original.replace(old, false)
+    bad.write_bytes(bad_bytes)
     report["fixtures"][f"model-{label}/false-contract.rb"] = {
         "derived_from": name, "sha256": digest(bad),
     }
@@ -1069,6 +1072,8 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
             and not negative.get("stdout", "") and not os.path.lexists(rejected)
             and not os.path.lexists(bad.with_suffix("")),
             "false model contract was not refuted without producing an artifact")
+    require(negative, bad.is_file() and not bad.is_symlink() and bad.read_bytes() == bad_bytes,
+            "model-only build changed the refuted source fixture")
     unchanged_input(negative)
     unchanged_output(negative)
 
@@ -1119,6 +1124,77 @@ def smoke_heap_map_profile(work, report, check, *, slots256=False):
         smoke_model_build_profile(
             work, report, check, "heap-map", fixture_root + path,
             f"result==0 || result=={status}".encode(), b"result==0",
+            r"\A" + re.escape(summary) + r"\n?\Z", marker,
+            case_name=f"heap-map-{case}",
+        )
+
+
+def smoke_sparse_heap_map_4096_profile(work, report, check):
+    """Compile the fixed sparse public map; never invoke its generated ELF."""
+    marker = (
+        "Exact finite source/reference/decoded image validation; the generated ELF "
+        "was not executed during compilation. Not arbitrary heap, generic HashMap, "
+        "or OS/allocator refinement."
+    )
+    # Independent literal oracle: grant512 admits both colliding keys
+    # 511 and4607, removal leaves a hole, and the same-key replacement
+    # changes 4607 to89. Reserve4096 always needs growth; whether granted
+    # or denied it preserves the prior member. If grant512 was denied, both
+    # puts and replacement fail on the empty table and a later grant4096
+    # cannot recreate them. Complete DD,DA,AD,AA results 0,0,89,89.
+    # Three shorter schedules all stop on a requested missing response.
+    summary = (
+        "built program: bounded heap-map profile; u64/u64 Copy keys/values, "
+        "capacities 0/2/4/8/16/32/64/128/256/512/1024/2048/4096; "
+        "sparse max 16 operations and two positive reserve sites; "
+        "selected tier 4096 slots; 4 full modeled allocation histories "
+        "(maximum 2 positive reserve sites), 0 shorter complete and "
+        "3 shorter incomplete histories; modeled ordinary exit 89; "
+        f"modeled exits [0, 89]\n{marker}"
+    )
+    smoke_model_build_profile(
+        work, report, check, "heap-map",
+        "rable/compiler/rable-codegen/tests/fixtures/public_heap_map_4096.rb",
+        b"result==0 || result==89", b"result==0",
+        r"\A" + re.escape(summary) + r"\n?\Z", marker,
+        case_name="heap-map-sparse4096",
+    )
+
+
+def smoke_typed_heap_map_profile(work, report, check):
+    """Compile the two fixed typed maps; inspect but never invoke their ELFs."""
+    fixture_root = "rable/compiler/rable-codegen/tests/fixtures/"
+    marker = (
+        "Exact finite source/reference/decoded image validation; the generated ELF "
+        "was not executed during compilation. Not arbitrary heap, generic HashMap, "
+        "or OS/allocator refinement."
+    )
+    # Independent literal oracle. For bool/i16 the first reserve either
+    # enables replacing the negative value at false (lookup hit, status1)
+    # or leaves the empty map (status0); one full D/A pair and one missing
+    # prefix. For i16/u8, capacity2 precedes the insertion at -1, then
+    # capacity4 is always a positive growth attempt. Value91 survives
+    # success or denial of growth iff the first reserve succeeded.
+    # Complete exits 0,0,91,91 in DD,DA,AD,AA order; all shorter
+    # schedules are missing responses. Report dialect is typed Slots8,
+    # regardless of the actual smaller literal capacity.
+    fixtures = [
+        ("typed-status", "public_typed_heap_map_status.rb", "u64", 1, 1),
+        ("typed-payload", "public_typed_heap_map_payload.rb", "u8", 2, 91),
+    ]
+    for case, path, return_type, growth, status in fixtures:
+        summary = (
+            "built program: bounded heap-map profile; "
+            "typed bool/u8/i16/u64 Copy keys/values, capacities 0/2/4/8; "
+            f"selected tier 8 slots; {1 << growth} full modeled allocation histories "
+            f"(maximum {growth} positive reserve sites), 0 shorter complete "
+            f"and {(1 << growth) - 1} shorter incomplete histories; "
+            f"modeled ordinary exit {status}; modeled exits [0, {status}]\n{marker}"
+        )
+        false = f"result==cast::<{return_type}>(0)"
+        smoke_model_build_profile(
+            work, report, check, "heap-map", fixture_root + path,
+            f"{false} || result==cast::<{return_type}>({status})".encode(), false.encode(),
             r"\A" + re.escape(summary) + r"\n?\Z", marker,
             case_name=f"heap-map-{case}",
         )
@@ -1249,6 +1325,10 @@ def run_smoke(options, report):
             smoke_heap_map_profile(work, report, check)
         if options.heap_map_256_profile:
             smoke_heap_map_profile(work, report, check, slots256=True)
+        if options.typed_heap_map_profile:
+            smoke_typed_heap_map_profile(work, report, check)
+        if options.heap_map_4096_profile:
+            smoke_sparse_heap_map_4096_profile(work, report, check)
 
 
 def main():
@@ -1291,6 +1371,10 @@ def main():
                         help="also compile and inspect four bounded model-only heap-map programs")
     parser.add_argument("--heap-map-256-profile", action="store_true",
                         help="also compile and inspect the fixed public 256-slot heap-map program")
+    parser.add_argument("--typed-heap-map-profile", action="store_true",
+                        help="also compile and inspect two fixed public typed Slots8 heap-map programs")
+    parser.add_argument("--heap-map-4096-profile", action="store_true",
+                        help="also compile and inspect one fixed public sparse 4096-slot heap-map program")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1325,7 +1409,9 @@ def main():
                        + (4 if options.scoped_loan_profile else 0)
                        + (4 if options.file_fold_profile else 0)
                        + (16 if options.heap_map_profile else 0)
-                       + (4 if options.heap_map_256_profile else 0))
+                       + (4 if options.heap_map_256_profile else 0)
+                       + (8 if options.typed_heap_map_profile else 0)
+                       + (4 if options.heap_map_4096_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -51,6 +51,10 @@ fn exact_declared_dialect_selection_matches_original_projection() {
         (64, HeapMapTier::Slots64),
         (128, HeapMapTier::Slots256),
         (256, HeapMapTier::Slots256),
+        (512, HeapMapTier::Slots4096),
+        (1024, HeapMapTier::Slots4096),
+        (2048, HeapMapTier::Slots4096),
+        (4096, HeapMapTier::Slots4096),
     ] {
         let source = LEGACY.replace("CAP", &cap.to_string());
         let classified = classify_heap_map_source(&source).unwrap();
@@ -82,6 +86,8 @@ fn mixed_unsupported_or_malformed_dialect_never_retries_other_projection() {
         TYPED.replace("MapLookupResult<bool>", "MapLookupResult<u64>"),
         TYPED.replace("HashMap<i16,bool>", "HashMap<i16,i32>"),
         TYPED.replace("&mut m,2", "&mut m,16"),
+        TYPED.replace("&mut m,2", "&mut m,512"),
+        TYPED_U64.replace("&mut m,2", "&mut m,4096"),
         TYPED.replace("cast::<i16>(-1)", "1"),
         TYPED.replace("cast::<i16>(-1)", "cast::<u64>(1)"),
         TYPED.replace("HashMap<i16,bool>", "HashMap<u64,u64>"),
