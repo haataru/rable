@@ -24,16 +24,21 @@ use rable_semantics::{
     TypedSampleCopy, TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
 };
 
-#[cfg(test)]
 #[path = "composed_typed_fixture.rs"]
 mod composed_typed_fixture;
 
+pub(super) fn build_composed_typed_sequence_elf(
+    verified: &rable_logic::VerifiedSequenceModule,
+    output: &Path,
+) -> Result<crate::TypedSequenceArtifactReport, String> {
+    composed_typed_fixture::build_composed(verified, output)
+}
+
 // The checked local byte operations do not depend on frame count or call
-// convention. Keep the existing single-frame binding and add only a separate
-// test-only view of the sealed composed metadata for the exact same lowering.
+// convention. Keep the existing single-frame binding and use separately
+// sealed composed metadata for the exact same lowering.
 enum FramePlan<'p, 'g> {
     Single(&'p PreparedTypedMachineLayout<'g>),
-    #[cfg(test)]
     Composed {
         graph: &'p rable_logic::PreparedComposedByteGraph<'g>,
         frame: &'p rable_logic::ComposedMachineFrame,
@@ -43,28 +48,24 @@ impl FramePlan<'_, '_> {
     fn slots(&self) -> &[TypedMachineSlot] {
         match self {
             Self::Single(plan) => plan.slots(),
-            #[cfg(test)]
             Self::Composed { frame, .. } => frame.slots(),
         }
     }
     fn layout(&self, shape: usize) -> Option<&NativeSequenceLayout<'_>> {
         match self {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
-            #[cfg(test)]
             Self::Composed { graph, .. } => graph.layout(shape),
         }
     }
     fn frame_bytes(&self) -> u32 {
         match self {
             Self::Single(plan) => plan.frame_bytes(),
-            #[cfg(test)]
             Self::Composed { frame, .. } => frame.marker_offset(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
         match self {
             Self::Single(plan) => plan.reserve_byte_target(block, op),
-            #[cfg(test)]
             Self::Composed { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -77,7 +78,6 @@ impl FramePlan<'_, '_> {
     fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
         match self {
             Self::Single(plan) => plan.read_byte_range(block, op),
-            #[cfg(test)]
             Self::Composed { frame, .. } => {
                 frame.read_byte_range(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -119,12 +119,10 @@ enum Tag {
         site: TypedSampleCallSite,
     },
     Marker(TypedSampleMarker),
-    #[cfg(test)]
     Helper {
         id: FuncId,
         site: rable_semantics::ComposedTypedCallSite,
     },
-    #[cfg(test)]
     ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
 }
 
