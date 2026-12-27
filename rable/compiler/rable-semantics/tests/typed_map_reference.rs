@@ -641,7 +641,7 @@ fn every_set_key_domain_and_rehash_backing_preserve_exact_witness() {
         let mut oracle = BTreeSet::new();
         for key in &keys {
             let result = s.set_insert(0, *key).unwrap();
-            if oracle.len() < 1 {
+            if oracle.is_empty() {
                 assert!(matches!(result, SetPut::Inserted { .. }));
                 oracle.insert(*key);
             } else {
