@@ -235,7 +235,12 @@ struct NativeReady<'a, 'p, 'g> {
 impl<'a, 'p, 'g> NativeReady<'a, 'p, 'g> {
     fn new(fixture: &'a Retained<'p, 'g>) -> R<Self> {
         fixture.check()?;
-        let histories = compare_all(fixture.plan, &fixture.frame, |s| fixture.literal_observe(s))?;
+        let histories = compare_all(fixture.plan, &fixture.frame, |s| fixture.literal_observe(s))
+            .map_err(|why| why.to_string())?;
+        if (histories.shorter_complete, histories.shorter_incomplete) != (3, 4) {
+            return Err("physical mutation short history coverage differs".into());
+        }
+        let histories = histories.full;
         let mut masks = BTreeSet::new();
         for h in histories {
             let mask = h

@@ -1419,3 +1419,5 @@ impl PreparedMutationFixture<'_, '_> {
 
 #[path = "typed_mutation_fixture_cases.rs"]
 mod cases;
+#[path = "typed_mutation_compare.rs"]
+mod compare;
