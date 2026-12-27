@@ -521,7 +521,7 @@ fn typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("input.rb");
     let output = dir.path().join("program");
-    let mixed = POP_STATUS.replace("match vec_try_pop", "let dormant:bool=false; if dormant { match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(old)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
+    let mixed = POP_STATUS.replace("match vec_try_pop", "let dormant:bool=false; if dormant { match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(prior)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
     assert_ne!(mixed, POP_STATUS);
     for (src, diagnostic) in [
         (mixed, "mixes Pop and Replace"),
