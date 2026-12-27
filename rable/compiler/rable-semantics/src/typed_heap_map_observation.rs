@@ -198,6 +198,7 @@ fn operation(
         }
         match site.operation {
             Op::Create => unreachable!(),
+            Op::SetInsert => return Err(Error::Catalog),
             Op::Reserve => {
                 if !tier.allows_slots(a) || status > 2 || bits != 0 {
                     return Err(Error::Status);
@@ -279,14 +280,14 @@ pub fn check_canonical_observation(
     for role in &plan.owner_slots {
         kinds(owner_types, *role)?;
     }
-    let (ops, tier) = match actual {
-        HeapMapModelRun::Complete(o) => (&o.operations, o.tier),
-        HeapMapModelRun::MissingResponse(o) => (&o.operations, o.tier),
+    let (ops, tier, mode) = match actual {
+        HeapMapModelRun::Complete(o) => (&o.operations, o.tier, o.mode),
+        HeapMapModelRun::MissingResponse(o) => (&o.operations, o.tier, o.mode),
     };
     if tier == HeapMapTier::Slots256 {
         return Err(Error::Catalog);
     }
-    if ops.len() > plan.sites.len() {
+    if mode != crate::HeapMapMode::Map || ops.len() > plan.sites.len() {
         return Err(Error::Completion);
     }
     let mut live = BTreeMap::new();
@@ -505,6 +506,7 @@ mod tests {
             previous = (owners, tables, mappings);
         }
         let observation = HeapMapObservation {
+            mode: crate::HeapMapMode::Map,
             tier: HeapMapTier::Slots8,
             elf: ElfObservation {
                 exit: 1,
@@ -527,6 +529,9 @@ mod tests {
         };
         // These are synthetic wire observations, NOT accepted proof/byte histories.
         assert_eq!(check(o.clone()), Ok(()));
+        let mut wrong_mode = o.clone();
+        wrong_mode.mode = crate::HeapMapMode::Set;
+        assert_eq!(check(wrong_mode), Err(Error::Completion));
         let mut wider = o.clone();
         wider.tier = HeapMapTier::Slots256;
         assert_eq!(check(wider), Err(Error::Catalog));
@@ -585,6 +590,7 @@ mod tests {
         let (plan, o) = fixture();
         let p = &o.operations[0];
         let mut missing = HeapMapMissingResponse {
+            mode: crate::HeapMapMode::Map,
             tier: HeapMapTier::Slots8,
             site: 1,
             offset: plan.sites[1].offset,

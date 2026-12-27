@@ -67,6 +67,8 @@ pub enum HeapMapOperation {
     Create,
     Reserve,
     Put,
+    /// Distinct idempotent Set insertion; never interpreted as Map Put.
+    SetInsert,
     Get,
     Remove,
     Drop,
@@ -78,6 +80,7 @@ impl HeapMapOperation {
             Self::Create => Some(2),
             Self::Reserve => Some(3),
             Self::Put => Some(4),
+            Self::SetInsert => Some(4),
             Self::Get => Some(5),
             Self::Remove => Some(6),
             Self::Drop => Some(7),
@@ -87,14 +90,44 @@ impl HeapMapOperation {
     fn arity(self) -> usize {
         match self {
             Self::Create => 0,
-            Self::Reserve | Self::Get | Self::Remove => 2,
+            Self::Reserve | Self::Get | Self::Remove | Self::SetInsert => 2,
             Self::Put => 3,
             Self::Drop | Self::Move => 1,
         }
     }
     fn pair(self) -> bool {
-        matches!(self, Self::Put | Self::Get | Self::Remove)
+        matches!(self, Self::Put | Self::Get | Self::Remove | Self::SetInsert)
     }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeapMapMode {
+    Map,
+    Set,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeapSetKeyKind {
+    Bool,
+    U8,
+    I16,
+    U64,
+}
+impl HeapSetKeyKind {
+    fn canonical(self, word: u64) -> bool {
+        match self {
+            Self::Bool => word <= 1,
+            Self::U8 => word >> 8 == 0,
+            Self::I16 => word >> 16 == 0,
+            Self::U64 => true,
+        }
+    }
+}
+/// Explicit Set-only observer metadata. The separate source/proof/ELF gate
+/// must seal this immutable role catalog to the actual Set graph; raw words
+/// and caller-provided labels are not a type proof.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapSetPlan {
+    pub plan: HeapMapPlan,
+    pub owner_keys: Vec<HeapSetKeyKind>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeapMapMarker {
@@ -157,6 +190,7 @@ pub struct HeapMapOperationObservation {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeapMapObservation {
+    pub mode: HeapMapMode,
     pub tier: HeapMapTier,
     pub elf: ElfObservation,
     pub operations: Vec<HeapMapOperationObservation>,
@@ -195,7 +229,12 @@ fn range(x: u64, r: (u64, u64)) -> bool {
     r.0 <= x && x < r.1
 }
 impl HeapMapPlan {
-    fn validate(&self, image: &Image<'_>, funcs: &[(u64, u64); 8]) -> Result<(), String> {
+    fn validate(
+        &self,
+        image: &Image<'_>,
+        funcs: &[(u64, u64)],
+        mode: HeapMapMode,
+    ) -> Result<(), String> {
         let main = funcs[1];
         let len = main.1 - main.0;
         if self.frame_size == 0
@@ -221,6 +260,11 @@ impl HeapMapPlan {
         let mut tags = BTreeSet::new();
         let mut ranges = vec![];
         for s in &self.sites {
+            if (mode == HeapMapMode::Map && s.operation == HeapMapOperation::SetInsert)
+                || (mode == HeapMapMode::Set && s.operation == HeapMapOperation::Put)
+            {
+                return err("heap map/set operation outside exact mode");
+            }
             if !owners.contains(&s.owner)
                 || !offsets.insert(s.offset)
                 || s.marker.value == 0
@@ -241,6 +285,9 @@ impl HeapMapPlan {
                         && s.value.is_none()
                 }
                 HeapMapOperation::Reserve => {
+                    s.dest.is_none() && s.status.is_some() && s.value.is_none()
+                }
+                _ if mode == HeapMapMode::Set => {
                     s.dest.is_none() && s.status.is_some() && s.value.is_none()
                 }
                 _ => {
@@ -284,7 +331,12 @@ impl HeapMapPlan {
 // Binding of the fixed map-only static descriptor. It is not a caller-directed
 // memory address. Symbol must be a global STT_OBJECT, exact size, allocated
 // writable nonexecutable section. The image loader separately validates maps.
-fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u64, String> {
+fn state_address(
+    bytes: &[u8],
+    image: &Image<'_>,
+    tier: HeapMapTier,
+    mode: HeapMapMode,
+) -> Result<u64, String> {
     let off = usize::try_from(word(bytes, 40, 8)?).map_err(|_| "heap map section offset")?;
     let n = word(bytes, 60, 2)? as usize;
     if word(bytes, 58, 2)? != 64 || n == 0 || n > 1024 {
@@ -331,15 +383,30 @@ fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u
     }
     let mut found = None;
     let mut found_tier = false;
+    let mut found_set = false;
     for s in symbols.as_chunks::<24>().0 {
         let at = word(s, 0, 4)? as usize;
         if at >= strings.len() {
             return err("heap map symbol name invalid");
         }
-        if strings[at..].starts_with(b"rable_map_tier\0") {
-            if found_tier || tier == HeapMapTier::Slots8 {
+        let tier_marker = strings[at..].starts_with(b"rable_map_tier\0");
+        let set_marker = strings[at..].starts_with(b"rable_set_mode\0");
+        if (mode == HeapMapMode::Map && strings[at..].starts_with(b"rable_set_insert\0"))
+            || (mode == HeapMapMode::Set && strings[at..].starts_with(b"rable_map_put\0"))
+        {
+            return err("unexpected heap set mode marker/helper");
+        }
+        if tier_marker || set_marker {
+            if tier_marker
+                && (found_tier || tier == HeapMapTier::Slots8 || mode == HeapMapMode::Set)
+            {
                 return err("unexpected or duplicate heap map tier marker");
             }
+            if set_marker && (found_set || mode != HeapMapMode::Set || tier != HeapMapTier::Slots8)
+            {
+                return err("unexpected or duplicate heap set mode marker");
+            }
+            let expected = if set_marker { 1 } else { tier.max_slots() };
             let h = section(word(s, 6, 2)? as usize)?;
             let base = word(s, 8, 8)?;
             let off = base
@@ -353,7 +420,7 @@ fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u
                 || word(s, 16, 8)? != 8
                 || base == 0
                 || !base.is_multiple_of(8)
-                || word(data(h)?, off, 8)? != tier.max_slots()
+                || word(data(h)?, off, 8)? != expected
                 || image.code.iter().any(|r| {
                     let end = r.addr + r.data.len() as u64;
                     base.checked_add(8)
@@ -363,12 +430,20 @@ fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u
                     base.checked_sub(r.addr)
                         .and_then(|n| usize::try_from(n).ok())
                         .and_then(|n| word(r.data, n, 8).ok())
-                        == Some(tier.max_slots())
+                        == Some(expected)
                 })
             {
-                return err("heap map tier marker differs");
+                return err(if set_marker {
+                    "heap set mode marker differs"
+                } else {
+                    "heap map tier marker differs"
+                });
             }
-            found_tier = true;
+            if set_marker {
+                found_set = true;
+            } else {
+                found_tier = true;
+            }
             continue;
         }
         if !strings[at..].starts_with(b"rable_map_state\0") {
@@ -399,6 +474,9 @@ fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u
     }
     if (tier != HeapMapTier::Slots8) != found_tier {
         return err("missing heap map tier marker");
+    }
+    if (mode == HeapMapMode::Set) != found_set {
+        return err("missing heap set mode marker");
     }
     found.ok_or("missing heap map state symbol".into())
 }
@@ -488,6 +566,7 @@ impl Control {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeapMapMissingResponse {
+    pub mode: HeapMapMode,
     pub tier: HeapMapTier,
     pub site: u32,
     pub offset: u32,
@@ -844,7 +923,7 @@ fn verify_runtime(
                 _ => return err("noncanonical map reserve result"),
             }
         }
-        O::Put | O::Get | O::Remove => {
+        O::Put | O::SetInsert | O::Get | O::Remove => {
             if old.is_none()
                 || old != new
                 || after.rows.len() != p.control.rows.len()
@@ -854,22 +933,27 @@ fn verify_runtime(
             {
                 return err("map element operation changed allocation or owner descriptor");
             }
+            let inserting = matches!(operation, O::Put | O::SetInsert);
             if (operation == O::Get
                 || operation == O::Remove && result[0] == 0
-                || operation == O::Put && result[0] == 2)
+                || inserting && result[0] == 2
+                || operation == O::SetInsert && result[0] == 1)
                 && p.before != maps
             {
                 return err("map read/absent/full mutated backing");
             }
-            if (operation == O::Put && result[0] > 2)
-                || (operation != O::Put && result[0] > 1)
-                || ((operation == O::Put && result[0] != 1
-                    || operation != O::Put && result[0] == 0)
+            if (inserting && result[0] > 2)
+                || (!inserting && result[0] > 1)
+                || ((inserting && result[0] != 1
+                    || !inserting && result[0] == 0
+                    || operation == O::SetInsert)
                     && result[1] != 0)
             {
                 return err("noncanonical map element result");
             }
-            if (operation == O::Remove && result[0] == 0 || operation == O::Put && result[0] == 2)
+            if (operation == O::Remove && result[0] == 0
+                || inserting && result[0] == 2
+                || operation == O::SetInsert && result[0] == 1)
                 && events
                     .iter()
                     .any(|e| matches!(e, HeapMapEvent::Access { write: true, .. }))
@@ -901,6 +985,130 @@ fn verify_runtime(
     Ok(())
 }
 
+/// Verify the actual SetInsert footprint directly from its before image.
+/// Duplicate must be a full scan + neutral read, never a same-value write.
+/// Independent source/typed reference still compares every emitted event.
+fn verify_set_insert_trace(
+    p: &Pending,
+    maps: &[HeapMapMapping],
+    result: [u64; 2],
+    events: &[HeapMapEvent],
+) -> Result<(), String> {
+    let table = p
+        .control
+        .rows
+        .get(&p.args[0])
+        .ok_or("set insert missing owner")?
+        .1;
+    let old = selected_map(&p.before, table);
+    let bytes = old.map_or(&[][..], |m| m.bytes.as_slice());
+    let slots = bytes.len() / 24;
+    let key = p.args[1];
+    let mut expected = Vec::new();
+    let mut changed = p.before.clone();
+    fn lane(events: &mut Vec<HeapMapEvent>, address: u64, value: u64, write: bool) {
+        events.extend(value.to_le_bytes().iter().enumerate().map(|(i, &byte)| {
+            HeapMapEvent::Access {
+                address: address + i as u64,
+                byte,
+                write,
+            }
+        }));
+    }
+    let mut found = None;
+    for (i, row) in bytes.as_chunks::<24>().0.iter().enumerate() {
+        let address = table.base + (24 * i) as u64;
+        let tag = word(row, 0, 8)?;
+        lane(&mut expected, address, tag, false);
+        if tag == 1 {
+            let k = word(row, 8, 8)?;
+            lane(&mut expected, address + 8, k, false);
+            if k == key && found.replace(i).is_some() {
+                return err("duplicate key in set table");
+            }
+        }
+        if word(row, 16, 8)? != 0 {
+            return err("set hidden payload is not neutral");
+        }
+    }
+    let status = if let Some(i) = found {
+        lane(&mut expected, table.base + (24 * i + 16) as u64, 0, false);
+        1
+    } else {
+        let mut vacant = None;
+        if slots != 0 {
+            let home = (key % slots as u64) as usize;
+            for step in 0..slots {
+                let i = (home + step) % slots;
+                let tag = word(bytes, 24 * i, 8)?;
+                lane(&mut expected, table.base + (24 * i) as u64, tag, false);
+                if tag == 0 {
+                    vacant = Some(i);
+                    break;
+                }
+            }
+        }
+        if let Some(i) = vacant {
+            let address = table.base + (24 * i) as u64;
+            lane(&mut expected, address + 8, key, true);
+            lane(&mut expected, address + 16, 0, true);
+            lane(&mut expected, address, 1, true);
+            let m = changed
+                .iter_mut()
+                .find(|m| m.base == table.base)
+                .ok_or("set insertion backing missing")?;
+            m.bytes[24 * i..24 * i + 8].copy_from_slice(&1u64.to_le_bytes());
+            m.bytes[24 * i + 8..24 * i + 16].copy_from_slice(&key.to_le_bytes());
+            m.bytes[24 * i + 16..24 * i + 24].copy_from_slice(&0u64.to_le_bytes());
+            0
+        } else {
+            2
+        }
+    };
+    if result != [status, 0] || events != expected || maps != changed {
+        return err("set insertion actual scan/write/neutral chronology differs");
+    }
+    Ok(())
+}
+
+fn set_snapshot(
+    kinds: &[HeapSetKeyKind],
+    owners: &[(u16, u64)],
+    control: &Control,
+    mappings: &[HeapMapMapping],
+) -> Result<(), String> {
+    owner_binding(owners, control)?;
+    for &(role, token) in owners {
+        let kind = kinds.get(usize::from(role)).ok_or("set key role absent")?;
+        let table = control.rows.get(&token).ok_or("set owner table absent")?.1;
+        if table.base == 0 {
+            continue;
+        }
+        let m = selected_map(mappings, table).ok_or("set owner backing absent")?;
+        for row in m.bytes.as_chunks::<24>().0 {
+            if !kind.canonical(word(row, 8, 8)?) || word(row, 16, 8)? != 0 {
+                return err("set key or neutral value lane noncanonical (including vacant rows)");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_args(kinds: &[HeapSetKeyKind], site: HeapMapSite, args: [u64; 4]) -> Result<(), String> {
+    use HeapMapOperation::*;
+    let kind = kinds
+        .get(usize::from(site.owner))
+        .ok_or("set source key role absent")?;
+    if matches!(site.operation, SetInsert | Get | Remove) && !kind.canonical(args[1]) {
+        return err("set argument key word noncanonical");
+    }
+    if site.operation == Move
+        && kinds.get(usize::from(site.dest.ok_or("set move destination absent")?)) != Some(kind)
+    {
+        return err("set move changes exact key kind");
+    }
+    Ok(())
+}
 fn expected_stores(p: &Pending, marker: u16) -> Result<BTreeMap<u16, u64>, String> {
     let r = p
         .result
@@ -1058,6 +1266,51 @@ pub fn model_closed_heap_map_elf_tier_checked(
     choices: &[ResourceFixtureAllocation],
     tier: HeapMapTier,
 ) -> Result<HeapMapModelRun, String> {
+    model_closed_assoc_elf(bytes, fuel, plan, choices, tier, None)
+}
+
+/// Explicit private Set observation: exact narrow tier, authenticated
+/// immutable Set marker and distinct SetInsert primitive. No Map fallback.
+pub fn model_closed_heap_set_elf_checked(
+    bytes: &[u8],
+    fuel: u64,
+    set: &HeapSetPlan,
+    choices: &[ResourceFixtureAllocation],
+) -> Result<HeapMapModelRun, String> {
+    if set.owner_keys.is_empty()
+        || set.owner_keys.len() > 8
+        || !set
+            .plan
+            .owner_slots
+            .iter()
+            .copied()
+            .eq(0..set.owner_keys.len() as u16)
+    {
+        return err("heap set owner key catalog differs");
+    }
+    model_closed_assoc_elf(
+        bytes,
+        fuel,
+        &set.plan,
+        choices,
+        HeapMapTier::Slots8,
+        Some(&set.owner_keys),
+    )
+}
+
+fn model_closed_assoc_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &HeapMapPlan,
+    choices: &[ResourceFixtureAllocation],
+    tier: HeapMapTier,
+    set_keys: Option<&[HeapSetKeyKind]>,
+) -> Result<HeapMapModelRun, String> {
+    let mode = if set_keys.is_some() {
+        HeapMapMode::Set
+    } else {
+        HeapMapMode::Map
+    };
     if bytes.len() > 16 * 1024 * 1024 || fuel == 0 || fuel > 5_000_000 || choices.len() > 3 {
         return err("heap map decoded work bound exceeded");
     }
@@ -1066,26 +1319,48 @@ pub fn model_closed_heap_map_elf_tier_checked(
         _ => Memory::new_heap_map_fixture_tier(choices, tier)?,
     };
     let image = Image::new(bytes, Some(&mut memory))?;
-    let funcs = fixed_fixture_symbols(
-        bytes,
-        [
-            (b"_start\0", 0x12),
-            (b"rable_main\0", 0x12),
-            (b"rable_map_create\0", 0x12),
-            (b"rable_map_try_reserve\0", 0x12),
-            (b"rable_map_put\0", 0x12),
-            (b"rable_map_get\0", 0x12),
-            (b"rable_map_remove\0", 0x12),
-            (b"rable_map_drop\0", 0x12),
-        ],
-    )?;
+    let state = state_address(bytes, &image, tier, mode)?;
+    // Keep the original eight-function catalog exactly in Map mode; Set
+    // mode substitutes one independently authenticated direct
+    // helper symbol at the insertion role with disjoint exact extent.
+    let funcs = if mode == HeapMapMode::Set {
+        fixed_fixture_symbols(
+            bytes,
+            [
+                (b"_start\0", 0x12),
+                (b"rable_main\0", 0x12),
+                (b"rable_map_create\0", 0x12),
+                (b"rable_map_try_reserve\0", 0x12),
+                (b"rable_set_insert\0", 0x12),
+                (b"rable_map_get\0", 0x12),
+                (b"rable_map_remove\0", 0x12),
+                (b"rable_map_drop\0", 0x12),
+            ],
+        )?
+        .to_vec()
+    } else {
+        fixed_fixture_symbols(
+            bytes,
+            [
+                (b"_start\0", 0x12),
+                (b"rable_main\0", 0x12),
+                (b"rable_map_create\0", 0x12),
+                (b"rable_map_try_reserve\0", 0x12),
+                (b"rable_map_put\0", 0x12),
+                (b"rable_map_get\0", 0x12),
+                (b"rable_map_remove\0", 0x12),
+                (b"rable_map_drop\0", 0x12),
+            ],
+        )?
+        .to_vec()
+    };
     let start = funcs[0];
     let main = funcs[1];
     if image.entry != start.0 {
         return err("heap map fixed startup entry differs");
     }
-    plan.validate(&image, &funcs)?;
-    memory.bind_heap_map_control(state_address(bytes, &image, tier)?, CONTROL_BYTES)?;
+    plan.validate(&image, &funcs, mode)?;
+    memory.bind_heap_map_control(state, CONTROL_BYTES)?;
     let initial = Control::read(&memory, &[])?;
     if initial.frontier != 1 || !initial.rows.is_empty() {
         return err("heap map initial static state differs");
@@ -1209,6 +1484,7 @@ pub fn model_closed_heap_map_elf_tier_checked(
                             }
                             no_role_writes(&mut cpu)?;
                             return Ok(HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+                                mode,
                                 tier,
                                 site: u32::from(p.site.marker.value) - 1,
                                 offset: p.site.offset,
@@ -1249,6 +1525,14 @@ pub fn model_closed_heap_map_elf_tier_checked(
                         let after = mem(&cpu).heap_map_snapshot()?;
                         let control = Control::read(mem(&cpu), &after)?;
                         verify_runtime(p, &control, &after, result, &events, &writes)?;
+                        if mode == HeapMapMode::Set {
+                            if p.site.operation.pair() && result[1] != 0 {
+                                return err("set hidden result payload nonzero");
+                            }
+                            if p.site.operation == HeapMapOperation::SetInsert {
+                                verify_set_insert_trace(p, &after, result, &events)?;
+                            }
+                        }
                         p.result = Some(result);
                         p.events = events;
                         p.descriptor_writes = writes;
@@ -1283,6 +1567,10 @@ pub fn model_closed_heap_map_elf_tier_checked(
                         ready = true;
                     }
                     let p = fresh_pending(&cpu, slot, plan, site, &i)?;
+                    if let Some(keys) = set_keys {
+                        set_args(keys, site, p.args)?;
+                        set_snapshot(keys, &p.owners, &p.control, &p.before)?;
+                    }
                     if let Some(idx) = site.operation.index() {
                         if !direct(&i, funcs[idx].0) {
                             return err("heap map actual call target differs");
@@ -1329,12 +1617,17 @@ pub fn model_closed_heap_map_elf_tier_checked(
                 }
                 if let Some(p) = pending.as_mut() {
                     if main_writes(&mut cpu, p, &i, main.0, slot, plan)? {
-                        operations.push(finalize_marker(
+                        let observed = finalize_marker(
                             pending.take().expect("marked operation"),
                             &cpu,
                             slot,
                             plan,
-                        )?);
+                        )?;
+                        if let Some(keys) = set_keys {
+                            let control = Control::read(mem(&cpu), &observed.after)?;
+                            set_snapshot(keys, &observed.owners_after, &control, &observed.after)?;
+                        }
+                        operations.push(observed);
                         if operations.len() > MAX_OPS {
                             return err("heap map operation bound");
                         }
@@ -1403,6 +1696,7 @@ pub fn model_closed_heap_map_elf_tier_checked(
                 let exit = step(&mut cpu, &i)?.ok_or("heap map no final exit")?;
                 let consumed = mem(&cpu).heap_map_consumed()?;
                 return Ok(HeapMapModelRun::Complete(HeapMapObservation {
+                    mode,
                     tier,
                     elf: ElfObservation {
                         exit: exit as u8,
@@ -1510,7 +1804,7 @@ mod tests {
                     data: loaded,
                 }],
             };
-            state_address(b, &image, tier)
+            state_address(b, &image, tier, HeapMapMode::Map)
         };
         use HeapMapTier::*;
         for tier in [Slots16, Slots64, Slots256] {
@@ -1529,10 +1823,38 @@ mod tests {
             assert!(inspect(&bytes, tier, &loaded, false).is_err());
             put(&mut bytes, sh(4) + 8, 8, 2);
         }
+        // Set mode is distinct even at Slots8 capacity. An identical
+        // readonly marker section with the Set symbol/value authenticates
+        // only that explicit mode; map mode and wider tiers must reject it.
+        bytes[384 + 17..384 + 32].copy_from_slice(b"rable_set_mode\0");
+        put(&mut bytes, 512, 8, 1);
+        let marker = 1u64.to_le_bytes();
+        let image = Image {
+            entry: 0,
+            byte_profile: true,
+            code: vec![],
+            readonly: vec![Load {
+                addr: 0x3000,
+                data: &marker,
+            }],
+        };
+        assert_eq!(
+            state_address(&bytes, &image, Slots8, HeapMapMode::Set),
+            Ok(0x2000)
+        );
+        assert!(state_address(&bytes, &image, Slots8, HeapMapMode::Map).is_err());
+        assert!(state_address(&bytes, &image, Slots16, HeapMapMode::Set).is_err());
+        put(&mut bytes, 512, 8, 2);
+        assert!(state_address(&bytes, &image, Slots8, HeapMapMode::Set).is_err());
+        put(&mut bytes, 512, 8, 1);
+        put(&mut bytes, sh(4) + 8, 8, 3);
+        assert!(state_address(&bytes, &image, Slots8, HeapMapMode::Set).is_err());
+        put(&mut bytes, sh(4) + 8, 8, 2);
         put(&mut bytes, sh(2) + 32, 8, 48); // no marker
         assert_eq!(inspect(&bytes, Slots8, &[], false), Ok(0x2000));
         assert!(inspect(&bytes, Slots64, &[], false).is_err());
         assert!(inspect(&bytes, Slots256, &[], false).is_err());
+        assert!(state_address(&bytes, &image, Slots8, HeapMapMode::Set).is_err());
     }
 
     fn row(token: u64, base: u64, cap: u64) -> HeapMapTableState {
@@ -1581,6 +1903,140 @@ mod tests {
             rbp: 0,
         }
     }
+    #[test]
+    fn heap_set_insert_exact_duplicate_absent_and_full_byte_chronology() {
+        use HeapMapOperation::SetInsert;
+        let c = control(&[(0, row(1, 0x1000, 48))]);
+        let map = |a: [u64; 6]| HeapMapMapping {
+            base: 0x1000,
+            bytes: a.into_iter().flat_map(u64::to_le_bytes).collect(),
+        };
+        let mut p = pending(SetInsert, vec![map([1, 4, 0, 0, 7, 0])], c.clone());
+        // Slot0 found; slot1 stale vacancy still read by full tag scan.
+        let events = |rows: &[(u64, u64, bool)]| -> Vec<HeapMapEvent> {
+            rows.iter()
+                .flat_map(|&(address, value, write)| {
+                    value
+                        .to_le_bytes()
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(i, byte)| HeapMapEvent::Access {
+                            address: address + i as u64,
+                            byte,
+                            write,
+                        })
+                })
+                .collect()
+        };
+        let duplicate = events(&[
+            (0x1000, 1, false),
+            (0x1008, 4, false),
+            (0x1018, 0, false),
+            (0x1010, 0, false),
+        ]);
+        assert!(verify_set_insert_trace(&p, &p.before, [1, 0], &duplicate).is_ok());
+        assert!(verify_runtime(&p, &c, &p.before, [1, 0], &duplicate, &[]).is_ok());
+        let mut wrong = duplicate.clone();
+        wrong.extend(events(&[(0x1010, 0, true)])); // same-value MapPut write not allowed
+        assert!(verify_set_insert_trace(&p, &p.before, [1, 0], &wrong).is_err());
+        assert!(verify_runtime(&p, &c, &p.before, [1, 0], &wrong, &[]).is_err());
+        assert!(verify_set_insert_trace(&p, &p.before, [1, 1], &duplicate).is_err());
+        let mut wrong = duplicate.clone();
+        wrong.swap(0, 8);
+        assert!(verify_set_insert_trace(&p, &p.before, [1, 0], &wrong).is_err());
+        p.args[1] = 5; // home slot1, vacancy
+        let absent = events(&[
+            (0x1000, 1, false),
+            (0x1008, 4, false),
+            (0x1018, 0, false),
+            (0x1018, 0, false),
+            (0x1020, 5, true),
+            (0x1028, 0, true),
+            (0x1018, 1, true),
+        ]);
+        let inserted = vec![map([1, 4, 0, 1, 5, 0])];
+        assert!(verify_set_insert_trace(&p, &inserted, [0, 0], &absent).is_ok());
+        assert!(verify_set_insert_trace(&p, &p.before, [0, 0], &absent).is_err());
+        p.before = inserted;
+        p.args[1] = 7;
+        let full = events(&[
+            (0x1000, 1, false),
+            (0x1008, 4, false),
+            (0x1018, 1, false),
+            (0x1020, 5, false),
+            (0x1018, 1, false),
+            (0x1000, 1, false),
+        ]);
+        assert!(verify_set_insert_trace(&p, &p.before, [2, 0], &full).is_ok());
+        assert!(verify_set_insert_trace(&p, &p.before, [1, 0], &full).is_err());
+    }
+
+    #[test]
+    fn heap_set_canonical_stale_keys_neutral_payload_and_exact_role_modes() {
+        use HeapSetKeyKind::*;
+        let types = [Bool, I16];
+        let c = control(&[(0, row(1, 0x1000, 48)), (1, row(2, 0x2000, 48))]);
+        let map = |base, a: [u64; 6]| HeapMapMapping {
+            base,
+            bytes: a.into_iter().flat_map(u64::to_le_bytes).collect(),
+        };
+        let mut maps = vec![
+            map(0x1000, [0, 1, 0, 0, 0, 0]),
+            map(0x2000, [1, 65535, 0, 0, 32768, 0]),
+        ];
+        let owners = [(0, 1), (1, 2)];
+        assert!(set_snapshot(&types, &owners, &c, &maps).is_ok());
+        maps[0].bytes[8] = 2; // stale bool
+        assert!(set_snapshot(&types, &owners, &c, &maps).is_err());
+        maps[0].bytes[8] = 1;
+        maps[0].bytes[16] = 1; // stale neutral payload
+        assert!(set_snapshot(&types, &owners, &c, &maps).is_err());
+        maps[0].bytes[16] = 0;
+        maps[1].bytes[10] = 1; // i16 high bits
+        assert!(set_snapshot(&types, &owners, &c, &maps).is_err());
+        let p = pending(HeapMapOperation::SetInsert, vec![], control(&[]));
+        assert!(set_args(&types, p.site, [1, 2, 0, 0]).is_err());
+        assert!(set_args(&types, p.site, [1, 1, 0, 0]).is_ok());
+        let mut mv = p.site;
+        mv.operation = HeapMapOperation::Move;
+        mv.dest = Some(1);
+        assert!(set_args(&types, mv, [1, 0, 0, 0]).is_err());
+        assert!(set_args(&[Bool, Bool], mv, [1, 0, 0, 0]).is_ok());
+        let image = Image {
+            entry: 0,
+            byte_profile: true,
+            code: vec![],
+            readonly: vec![],
+        };
+        let funcs = [(0, 128); 8];
+        let mut plan = HeapMapPlan {
+            frame_size: 128,
+            slot_offset: 0,
+            slot_words: 4,
+            owner_slots: vec![0, 1],
+            marker_slot: 3,
+            sites: vec![p.site],
+        };
+        assert!(
+            plan.validate(&image, &funcs, HeapMapMode::Map)
+                .unwrap_err()
+                .contains("outside exact mode")
+        );
+        plan.sites[0].operation = HeapMapOperation::Put;
+        assert!(
+            plan.validate(&image, &funcs, HeapMapMode::Set)
+                .unwrap_err()
+                .contains("outside exact mode")
+        );
+        plan.sites[0].operation = HeapMapOperation::SetInsert;
+        plan.sites[0].value = Some(2);
+        assert!(
+            plan.validate(&image, &funcs, HeapMapMode::Set)
+                .unwrap_err()
+                .contains("operation roles")
+        );
+    }
+
     #[test]
     fn heap_map_denied_reserve_rejects_descriptor_or_peer_even_same_value_writes() {
         let c = control(&[(0, row(1, 1000, 48)), (1, row(2, 2000, 48))]);
