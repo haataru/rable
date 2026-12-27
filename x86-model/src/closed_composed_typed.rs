@@ -403,6 +403,13 @@ fn exact_writes(recent: &[u8], slots: &[u16]) -> bool {
         })
 }
 
+fn frozen_role_writes(mask: &[u8]) -> Result<(), String> {
+    if mask.iter().any(|&bits| bits != 0) {
+        return err("composed typed suspended caller role changed");
+    }
+    Ok(())
+}
+
 impl Trace {
     fn budget(&self, watch: &Watch) -> Result<(), String> {
         if self
@@ -423,9 +430,7 @@ impl Trace {
         // The actual call hook clears the parent mask only after the
         // exact Take store. No write to a suspended role area is allowed.
         for f in watch.stack.iter().rev().skip(1) {
-            if recent(cpu, f.activation)?.iter().any(|&bits| bits != 0) {
-                return err("composed typed suspended caller role changed");
-            }
+            frozen_role_writes(recent(cpu, f.activation)?)?;
         }
         Ok(())
     }

@@ -570,6 +570,34 @@ mod tests {
         assert!(s.ordinary(0, 0, resume).is_err());
     }
     #[test]
+    fn actual_write_masks_reject_same_value_writes_to_frozen_peer_even_if_bytes_match() {
+        let baseline = [0u64, 17, 0];
+        let final_words = baseline;
+        assert_eq!(baseline, final_words);
+        let mut writes = RoleWrites::new(0, 0x1000, 3);
+        writes.recent = Some(vec![0; 3]);
+        assert!(frozen_role_writes(writes.recent.as_ref().unwrap()).is_ok());
+        // The instruction's write is tracked independently of the final byte value.
+        writes.note_write(0x1008, 8);
+        assert!(frozen_role_writes(writes.recent.as_ref().unwrap()).is_err());
+        assert!(!exact_writes(writes.recent.as_ref().unwrap(), &[]));
+    }
+    #[test]
+    fn transfer_coverage_and_hidden_return_reject_duplicate_and_foreign_tokens() {
+        let (p, h, edges) = catalog();
+        let state = GenericTypedState::new(&p.shapes).unwrap();
+        let frames = p.frames.iter().cloned().map(|f| (f.function, f)).collect();
+        let desc = p.frames[1].resource_frame(&state, &frames, true).unwrap();
+        assert_eq!(graph::check_return_origin(&desc, &[71], 1, 71, 7), Ok(()));
+        assert!(graph::check_return_origin(&desc, &[71], 1, 72, 8).is_err());
+        assert!(Scope::new(&p, &[h], &edges).is_ok());
+        let live = BTreeSet::from([71, 72]);
+        let caller = BTreeSet::from([71, 72]);
+        let borrowed = BTreeSet::from([71]);
+        assert!(owner_coverage(&live, &caller, &borrowed).is_err());
+        assert!(owner_coverage(&live, &BTreeSet::from([72]), &borrowed).is_ok());
+    }
+    #[test]
     fn loan_permissions_and_preserved_peers() {
         use ResourceFixturePrimitive::*;
         use ScopedMachineAccess::*;

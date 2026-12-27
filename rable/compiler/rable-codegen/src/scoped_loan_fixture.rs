@@ -589,7 +589,9 @@ fn compare_complete(
     status: u8,
 ) -> Result<(), String> {
     use rable_logic::{ByteSequenceEvent as B, ComposedByteEvent as E};
-    use rable_semantics::ComposedTypedEvent as M;
+    use rable_semantics::{
+        ComposedTypedEvent as M, ResourceGraphEvent as G, ResourceGraphValue as V,
+    };
     if actual.machine.elf.exit_arg != u64::from(status)
         || actual.machine.allocations_consumed != report.responses_consumed
         || actual.machine.unused_allocations != report.unused_responses
@@ -618,7 +620,40 @@ fn compare_complete(
                 let edge = loans.next().ok_or("missing actual loan edge")?;
                 let b = &edge.binding;
                 let start = matches!(step.event, E::LoanStart { .. });
-                if edge.edge.begin != start
+                let physical = if start {
+                    ScopedLoanMachineSite {
+                        function: narrow(binding.holder.function)?,
+                        block: narrow(plan.graph().frames()[binding.holder.function].entry)?,
+                        op: None,
+                    }
+                } else {
+                    ScopedLoanMachineSite {
+                        function: narrow(at.function)?,
+                        block: narrow(at.site.block)?,
+                        op: at.site.op.map(narrow).transpose()?,
+                    }
+                };
+                let phase = if start {
+                    ScopedLoanMachinePhase::LoanStart
+                } else {
+                    ScopedLoanMachinePhase::LoanEnd
+                };
+                let sealed = plan.frames()[usize::from(physical.function)]
+                    .marker(physical, phase)
+                    .ok_or("missing proof-bound loan marker")?;
+                let hidden = if start {
+                    actual.machine.resource_events.iter().filter(|e|matches!(e,G::Enter{activation,function,arguments,..} if *activation==b.callee && *function==b.helper.function && arguments.as_slice()==[V::Owner(b.owner)])).count()
+                } else {
+                    actual.machine.resource_events.iter().filter(|e|matches!(e,G::Return{activation,function,result,..} if *activation==b.callee && *function==b.helper.function && *result==V::Owner(b.owner))).count()
+                };
+                if hidden != 1
+                    || (
+                        edge.edge.function,
+                        edge.edge.block,
+                        edge.edge.op,
+                        edge.edge.value,
+                    ) != (physical.function, physical.block, physical.op, sealed.value)
+                    || edge.edge.begin != start
                     || b.caller != binding.lender.activation as u64
                     || b.callee != binding.holder.activation as u64
                     || usize::from(b.lender) != binding.lender.local
@@ -640,7 +675,7 @@ fn compare_complete(
                     || Some(usize::from(b.call.op)) != at.site.op
                     || edge.snapshot.capacity != before.byte_capacity
                     || edge.snapshot.bytes != before.initialized
-                    || edge.ordinary_events_before < last_position
+                    || edge.ordinary_events_before != last_position
                 {
                     return Err("actual scoped edge differs from mathematical history".into());
                 }
@@ -725,6 +760,222 @@ fn compare_complete(
         return Err("extra scoped markers".into());
     }
     Ok(())
+}
+// Cross-check the independently executed source reference for every completed
+// source transition, including the prefix of each missing-response schedule.
+fn compare_reference(
+    plan: &PreparedScopedLoanMachineLayout<'_>,
+    byte: &rable_logic::ComposedByteReport,
+    reference: &rable_semantics::owned_sequence_reference::ModuleReport,
+) -> Result<(), String> {
+    use rable_logic::{ByteSequenceEvent as B, ComposedByteEvent as E};
+    use rable_semantics::owned_sequence_reference::{Event as N, ModuleEvent as M};
+    let module = plan.graph().verified_module().module();
+    if reference.steps.len() != byte.steps.len()
+        || byte.responses_consumed != reference.reserves_consumed
+        || reference.live.len() != byte.live.len()
+    {
+        return Err("scoped reference prefix extent differs".into());
+    }
+    let live = |rs: &[rable_semantics::owned_sequence_reference::ModuleSnapshot],
+                bs: &[rable_logic::ComposedByteOwner]|
+     -> Result<(), String> {
+        if rs.len() != bs.len() {
+            return Err("independent owner extent differs".into());
+        }
+        for r in rs {
+            let owner = crate::composed_typed_compare::snapshot(module, &r.owner)?;
+            if !bs.iter().any(|b| {
+                b.function == r.function && b.activation == r.activation && b.owner == owner
+            }) {
+                return Err("independent owner bytes differ".into());
+            }
+        }
+        Ok(())
+    };
+    for (r, b) in reference.steps.iter().zip(&byte.steps) {
+        if (r.site.function, r.site.activation, r.site.block, r.site.op)
+            != (
+                b.site.function,
+                b.site.activation,
+                b.site.site.block,
+                b.site.site.op,
+            )
+        {
+            return Err("scoped reference site differs".into());
+        }
+        live(&r.live, &b.live)?;
+        match (&r.event, &b.event) {
+            (M::Enter { .. }, E::ScopedEnter { .. })
+            | (M::Resume { .. }, E::ScopedResume { .. }) => (),
+            (
+                M::Call {
+                    callee,
+                    callee_activation,
+                    dest,
+                    ..
+                },
+                E::ScopedCall {
+                    callee: c,
+                    callee_activation: a,
+                    dest: d,
+                    ..
+                },
+            ) if (callee, callee_activation, dest) == (c, a, d) => (),
+            (
+                M::Return {
+                    relation_holds: true,
+                    ..
+                },
+                E::ScopedReturn { .. },
+            ) => (),
+            (
+                M::LoanStart { binding, before },
+                E::LoanStart {
+                    binding: bound,
+                    before: bytes,
+                },
+            )
+            | (
+                M::LoanEnd {
+                    binding,
+                    after: before,
+                },
+                E::LoanEnd {
+                    binding: bound,
+                    after: bytes,
+                },
+            ) => {
+                let tuple = |p: rable_semantics::owned_sequence_reference::ModuleLoanPlace| {
+                    (p.function, p.activation, p.local)
+                };
+                if tuple(binding.lender)
+                    != (
+                        bound.lender.function,
+                        bound.lender.activation,
+                        bound.lender.local,
+                    )
+                    || tuple(binding.holder)
+                        != (
+                            bound.holder.function,
+                            bound.holder.activation,
+                            bound.holder.local,
+                        )
+                    || binding.shape != bound.shape
+                    || binding.mode != bound.mode
+                    || binding.identity.generation() != bound.identity
+                    || crate::composed_typed_compare::snapshot(module, before)? != *bytes
+                {
+                    return Err("independent reference loan differs".into());
+                }
+            }
+            (M::Operation(op), E::Operation(value)) => {
+                let exact = match (op, value) {
+                    (N::Copy { dest: a, value: x }, B::Copy { dest: b, value: y })
+                    | (
+                        N::Project {
+                            dest: a, value: x, ..
+                        },
+                        B::Project {
+                            dest: b, value: y, ..
+                        },
+                    )
+                    | (
+                        N::At {
+                            dest: a, value: x, ..
+                        },
+                        B::At {
+                            dest: b, value: y, ..
+                        },
+                    ) => {
+                        a == b
+                            && x.shape == y.shape
+                            && plan
+                                .graph()
+                                .layout(y.shape)
+                                .and_then(|l| l.decode_copy_bytes(&y.bytes))
+                                .as_ref()
+                                == Some(&x.value)
+                    }
+                    (N::Empty { owner: a }, B::Empty { owner: b }) => a == b,
+                    (
+                        N::Reserve {
+                            owner: a,
+                            target: x,
+                            response: r,
+                            success: s,
+                        },
+                        B::Reserve {
+                            owner: b,
+                            target: y,
+                            response: t,
+                            success: u,
+                        },
+                    ) => (a, x, r, s) == (b, y, t, u),
+                    (
+                        N::Push {
+                            owner: a,
+                            value: x,
+                            success: s,
+                        },
+                        B::Push {
+                            owner: b,
+                            value: y,
+                            success: t,
+                        },
+                    ) => {
+                        a == b
+                            && s == t
+                            && x.shape == y.shape
+                            && plan
+                                .graph()
+                                .layout(y.shape)
+                                .and_then(|l| l.decode_copy_bytes(&y.bytes))
+                                .as_ref()
+                                == Some(&x.value)
+                    }
+                    (
+                        N::Len {
+                            owner: a,
+                            dest: d,
+                            length: x,
+                        },
+                        B::Len {
+                            owner: b,
+                            dest: e,
+                            length: y,
+                        },
+                    ) => (a, d, x) == (b, e, y),
+                    (
+                        N::Move {
+                            source: a,
+                            dest: d,
+                            id,
+                        },
+                        B::Move {
+                            source: b,
+                            dest: e,
+                            identity,
+                        },
+                    ) => a == b && d == e && id.generation() == *identity,
+                    (N::Drop { retired }, B::Drop { retired: bytes }) => {
+                        let typed = crate::composed_typed_compare::snapshot(module, retired)?;
+                        typed.local == bytes.local
+                            && typed.identity == bytes.identity
+                            && typed.shape == bytes.shape
+                            && typed.byte_capacity == bytes.byte_capacity
+                            && typed.initialized == bytes.initialized
+                    }
+                    _ => false,
+                };
+                if !exact {
+                    return Err("independent reference operation differs".into());
+                }
+            }
+            _ => return Err("independent reference phase differs".into()),
+        }
+    }
+    live(&reference.live, &byte.live)
 }
 const SOURCE: &str = r#"
 #[verified] fn fill(v:&mut Vec<i16>) effects [Alloc] ensures{true}
@@ -814,6 +1065,7 @@ fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
                 rable_mir::owned_sequence::MAX_WORK as u64,
             )
             .unwrap();
+            compare_reference(&plan, &byte, &reference).unwrap();
             check_image(&path, &dir, &bytes).unwrap();
             assert_eq!(
                 fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -831,7 +1083,101 @@ fn private_scoped_loan_machine_compares_all_histories_without_host_execution() {
                         )))
                     );
                     assert_eq!(reference.reserves_consumed, byte.responses_consumed);
-                    compare_complete(&plan, &byte, &actual.unwrap(), status).unwrap();
+                    let observed = actual.unwrap();
+                    compare_complete(&plan, &byte, &observed, status).unwrap();
+                    if len == 3 && mask == 7 {
+                        use rable_semantics::{
+                            ComposedTypedEvent as M, ResourceGraphEvent as G,
+                            ResourceGraphValue as V,
+                        };
+                        assert!(!observed.loans.is_empty());
+                        let mut wrong = observed.clone();
+                        // Same values and byte representation are not owner identity.
+                        wrong.loans[0].binding.owner += 1;
+                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        let mut wrong = observed.clone();
+                        wrong.loans[0].ordinary_events_before += 1;
+                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        let mut wrong = observed.clone();
+                        let token = wrong.loans[0].binding.owner;
+                        let child = wrong.loans[0].binding.callee;
+                        let result = wrong
+                            .machine
+                            .resource_events
+                            .iter_mut()
+                            .find_map(|e| match e {
+                                G::Return {
+                                    activation, result, ..
+                                } if *activation == child => Some(result),
+                                _ => None,
+                            })
+                            .unwrap();
+                        *result = V::Owner(token + 1);
+                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        let mut wrong = observed.clone();
+                        let b = wrong
+                            .machine
+                            .events
+                            .iter_mut()
+                            .find_map(|e| match e {
+                                M::Boundary(b)
+                                    if b.function == descriptor.entry && !b.owners.is_empty() =>
+                                {
+                                    Some(b)
+                                }
+                                _ => None,
+                            })
+                            .unwrap();
+                        b.owners.push(b.owners[0]);
+                        assert!(compare_complete(&plan, &byte, &wrong, status).is_err());
+                        let mut wrong = edges.clone();
+                        wrong[0].value = wrong[1].value;
+                        assert!(
+                            model_closed_scoped_typed_elf(
+                                &bytes,
+                                FUEL,
+                                &descriptor,
+                                &helpers,
+                                &wrong,
+                                &alloc
+                            )
+                            .is_err()
+                        );
+                        let mut wrong = helpers.clone();
+                        let exclusive = wrong
+                            .iter_mut()
+                            .find(|h| h.access == ScopedMachineAccess::Exclusive)
+                            .unwrap();
+                        exclusive.access = ScopedMachineAccess::Shared;
+                        assert!(
+                            model_closed_scoped_typed_elf(
+                                &bytes,
+                                FUEL,
+                                &descriptor,
+                                &wrong,
+                                &edges,
+                                &alloc
+                            )
+                            .is_err()
+                        );
+                        // Same captured object, no new emission; mutate only the hidden ABI descriptor.
+                        let mut wrong = descriptor.clone();
+                        let f = wrong
+                            .frames
+                            .iter_mut()
+                            .find(|f| f.function == observed.loans[0].binding.helper.function)
+                            .expect("fixture child numeric ID");
+                        f.abi = ComposedTypedAbi::FreshOwner {
+                            shape: 0,
+                            return_local: 0,
+                        };
+                        assert!(
+                            model_closed_scoped_typed_elf(
+                                &bytes, FUEL, &wrong, &helpers, &edges, &alloc
+                            )
+                            .is_err()
+                        );
+                    }
                 }
                 ComposedByteCompletion::Stopped {
                     error: SequenceByteError::MissingResponse,

@@ -156,7 +156,10 @@ fn pack(module: &ir::SequenceModule, v: &TypedValue) -> Result<PackedSequenceCop
         bytes: independent_bytes(ty(module, v.shape)?, &v.value)?,
     })
 }
-fn snapshot(module: &ir::SequenceModule, o: &Snapshot) -> Result<TypedByteOwnerSnapshot> {
+pub(super) fn snapshot(
+    module: &ir::SequenceModule,
+    o: &Snapshot,
+) -> Result<TypedByteOwnerSnapshot> {
     need!(o.flavor == ir::OwnerFlavor::Vector);
     let width = stride(module, o.shape)?;
     let capacity = o
