@@ -595,7 +595,8 @@ fn run_original(gate: &NativeReady<'_, '_, '_>) -> Result<u8> {
         .open(&stderr)
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + CHILD_LIMIT;
-    let mut child = Command::new("/usr/bin/prlimit")
+    let mut command = Command::new("/usr/bin/prlimit");
+    command
         .args(["--core=0:0", "--fsize=4096:4096", "--"])
         .arg(&f.path)
         .env_clear()
@@ -603,9 +604,9 @@ fn run_original(gate: &NativeReady<'_, '_, '_>) -> Result<u8> {
         .current_dir(dir.path())
         .stdin(input.try_clone().map_err(|e| e.to_string())?)
         .stdout(output)
-        .stderr(err)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        .stderr(err);
+    f.check()?;
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
     let status = loop {
         let intact = file_length(&stdin) == Some(INPUT.len() as u64)
             && file_length(&stdout) == Some(0)
