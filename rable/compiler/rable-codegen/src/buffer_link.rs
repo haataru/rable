@@ -34,11 +34,8 @@ fn validate_object_kind(
     exports: &BTreeSet<&str>,
     map_tier: Option<u64>,
 ) -> Result<(), String> {
-    let admitted = match map_tier {
-        None | Some(8 | 16 | 64) => true,
-        Some(256) => cfg!(test),
-        _ => false,
-    };
+    let admitted =
+        matches!(map_tier, None | Some(8 | 16 | 64)) || (cfg!(test) && map_tier == Some(256));
     if !admitted {
         return Err("unknown map object tier".into());
     }
