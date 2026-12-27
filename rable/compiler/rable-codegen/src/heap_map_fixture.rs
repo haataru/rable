@@ -585,15 +585,21 @@ impl LinkedHeapMap {
         &self.plan
     }
     pub(crate) fn check(&self) -> Result<(), String> {
+        self.check_mode(0o400)
+    }
+    fn check_mode(&self, mode: u32) -> Result<(), String> {
+        let dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
         let cur = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
         let held = self.original.metadata().map_err(|e| e.to_string())?;
-        if !cur.is_file()
+        if !dir.is_dir()
+            || dir.permissions().mode() & 0o7777 != 0o700
+            || !cur.is_file()
             || !held.is_file()
             || (cur.dev(), cur.ino()) != (held.dev(), held.ino())
             || cur.nlink() != 1
             || held.nlink() != 1
-            || cur.permissions().mode() & 0o7777 != 0o400
-            || held.permissions().mode() & 0o7777 != 0o400
+            || cur.permissions().mode() & 0o7777 != mode
+            || held.permissions().mode() & 0o7777 != mode
             || held.len() != self.bytes.len() as u64
             || cur.len() != held.len()
         {
@@ -603,8 +609,31 @@ impl LinkedHeapMap {
         self.original
             .read_exact_at(&mut bytes, 0)
             .map_err(|e| e.to_string())?;
-        if bytes != self.bytes {
-            return Err("heap map held image bytes differ".into());
+        let after = self.original.metadata().map_err(|e| e.to_string())?;
+        if bytes != self.bytes
+            || (
+                after.dev(),
+                after.ino(),
+                after.len(),
+                after.nlink(),
+                after.permissions().mode(),
+                after.ctime(),
+                after.ctime_nsec(),
+                after.mtime(),
+                after.mtime_nsec(),
+            ) != (
+                held.dev(),
+                held.ino(),
+                held.len(),
+                held.nlink(),
+                held.permissions().mode(),
+                held.ctime(),
+                held.ctime_nsec(),
+                held.mtime(),
+                held.mtime_nsec(),
+            )
+        {
+            return Err("heap map held image bytes or metadata differ".into());
         }
         check_image(&self.path, &self.directory, &self.bytes)
     }
@@ -638,3 +667,6 @@ pub(crate) fn link_heap_map(
     result.check()?;
     Ok(result)
 }
+
+#[path = "heap_map_physical.rs"]
+mod physical;
