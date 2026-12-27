@@ -1408,17 +1408,11 @@ mod text_denial_tests {
                 crate::native_sequence_layout::vector_owner_shape(local.kind).is_some()
             })
             .unwrap();
-        let dest = module.functions[0]
-            .locals
-            .iter()
-            .position(|local| local.kind == LocalKind::Value(size))
-            .unwrap();
+        // The original fixture has a U64 shape but no standalone U64 local.
+        // Use the explicitly declared copy destination above as for the
+        // negative local-lowering controls, without changing the owner.
         assert_eq!(
-            lower_byte_local_instruction(
-                &prepared,
-                &module.functions[0].locals,
-                &Op::Len { owner, dest }
-            ),
+            lower_byte_local_instruction(&prepared, &locals, &Op::Len { owner, dest }),
             Ok(ByteSequenceInstruction::Len { owner, dest })
         );
     }
