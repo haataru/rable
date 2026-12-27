@@ -152,7 +152,8 @@ fn compare_pure(
     }
     match (history.completion, evaluation.completion) {
         (proof::Completion::Returned(value), reference::Completion::Finished) => {
-            if history.steps.len() != graph.sites().len()
+            if evaluation.missing.is_some()
+                || history.steps.len() != graph.sites().len()
                 || results.iter().any(Option::is_none)
                 || !previous.owners.is_empty()
             {
@@ -194,7 +195,9 @@ fn compare_pure(
                 .iter()
                 .find(|o| o.place == owner)
                 .ok_or("missing response without live owner")?;
-            if target <= current.slots.len() as u64 {
+            if evaluation.missing != Some(reference::MissingBoundary { owner, target })
+                || target <= current.slots.len() as u64
+            {
                 return Err("missing response at no-op map reserve".into());
             }
             Ok(None)
@@ -343,13 +346,10 @@ fn compare_machine_history(
     actual: &rable_semantics::HeapMapModelRun,
 ) -> Result<(), String> {
     use rable_semantics::{HeapMapModelRun, heap_map_comparison::compare_machine};
-    let compares = |steps: &[rable_semantics::HeapMapOperationObservation]| {
-        compare_machine(&history.expected, steps)
-            .map_err(|why| format!("heap map decoded/reference comparison: {why:?}"))
-    };
+    compare_machine(&history.expected, actual)
+        .map_err(|why| format!("heap map decoded/reference comparison: {why:?}"))?;
     match (actual, history.expected.completion, history.returned) {
         (HeapMapModelRun::Complete(actual), reference::Completion::Finished, Some(returned)) => {
-            compares(&actual.operations)?;
             if actual.allocations_consumed != history.expected.allocations_consumed
                 || actual.unused_allocations != history.expected.unused_allocations
                 || actual.elf.exit_arg != returned
@@ -369,7 +369,6 @@ fn compare_machine_history(
             reference::Completion::MissingResponse { site },
             None,
         ) => {
-            compares(&actual.operations)?;
             let graph::Operation::Reserve { owner, target, .. } = graph
                 .sites()
                 .get(site)
