@@ -420,3 +420,92 @@ pub fn compare_finished(
     }
     Ok(())
 }
+
+fn wire_table(t: &rable_x86_model::HeapMapTableState) -> ObservedTable {
+    ObservedTable {
+        token: t.token,
+        base: t.base,
+        capacity_bytes: t.capacity_bytes,
+        initialized_bytes: t.initialized_bytes,
+    }
+}
+fn wire_mapping(m: &rable_x86_model::HeapMapMapping) -> ObservedMapping {
+    ObservedMapping {
+        base: m.base,
+        bytes: m.bytes.clone(),
+    }
+}
+fn wire_steps(operations: &[rable_x86_model::HeapMapOperationObservation]) -> Vec<ObservedStep> {
+    use rable_x86_model::{HeapMapEvent as E, HeapMapOperation as O};
+    operations
+        .iter()
+        .map(|o| ObservedStep {
+            site: o.site,
+            kind: match o.kind {
+                O::Create => Kind::Create,
+                O::Reserve => Kind::Reserve,
+                O::Put => Kind::Put,
+                O::Get => Kind::Get,
+                O::Remove => Kind::Remove,
+                O::Drop => Kind::Drop,
+                O::Move => Kind::Move,
+            },
+            args: o.args,
+            result: o.result,
+            before: o.before.iter().map(wire_mapping).collect(),
+            after: o.after.iter().map(wire_mapping).collect(),
+            owners_before: o.owners_before.clone(),
+            owners_after: o.owners_after.clone(),
+            table_before: o.table_before.iter().map(wire_table).collect(),
+            table_after: o.table_after.iter().map(wire_table).collect(),
+            events: o
+                .events
+                .iter()
+                .map(|e| match *e {
+                    E::Allocate { bytes, base } => ObservedEvent::Allocate { bytes, base },
+                    E::Release { base, bytes } => ObservedEvent::Release { base, bytes },
+                    E::Access {
+                        address,
+                        byte,
+                        write,
+                    } => ObservedEvent::Access {
+                        address,
+                        byte,
+                        write,
+                    },
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The exact instruction observer supplies the actual map operations and the
+/// typed stopping reason. The gate separately verifies captured caller PCs,
+/// descriptor writes, graph proof, full root return and retained image identity.
+pub fn compare_machine(
+    expected: &Evaluation,
+    run: &rable_x86_model::HeapMapModelRun,
+) -> Result<(), ComparisonError> {
+    use rable_x86_model::HeapMapModelRun as Run;
+    match run {
+        Run::Complete(actual) => compare_finished(
+            expected,
+            &wire_steps(&actual.operations),
+            actual.allocations_consumed,
+            actual.unused_allocations,
+        ),
+        Run::MissingResponse(actual) => compare_missing(
+            expected,
+            &wire_steps(&actual.operations),
+            &ObservedMissing {
+                site: actual.site,
+                args: actual.args,
+                requested_bytes: actual.requested_bytes,
+                allocations_consumed: actual.allocations_consumed,
+                owners: actual.owners.clone(),
+                tables: actual.tables.iter().map(wire_table).collect(),
+                mappings: actual.mappings.iter().map(wire_mapping).collect(),
+            },
+        ),
+    }
+}
