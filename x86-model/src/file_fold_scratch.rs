@@ -255,9 +255,14 @@ impl Scratch {
         if !written.iter().all(|v| *v) {
             return err("file fold did not initialize every state byte");
         }
-        let result = bytes
-            .chunks_exact(8)
-            .map(|p| u64::from_le_bytes(p.try_into().unwrap()))
+        let (words, tail) = bytes.as_chunks::<8>();
+        if !tail.is_empty() {
+            return err("file fold state slot has partial words");
+        }
+        let result = words
+            .iter()
+            .copied()
+            .map(u64::from_le_bytes)
             .collect::<Vec<_>>();
         self.last = result.clone();
         self.phase = Phase::Between;
