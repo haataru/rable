@@ -71,8 +71,8 @@ fn tier16_is_explicit_with_exact_full_collision_growth() {
     assert_eq!(growth.events.len(), 134);
     let slots = &growth.after.owners[0].initialized;
     assert_eq!(slots[15], member(31, 2));
-    for i in 0..6 {
-        assert_eq!(slots[i], member((i as u64 + 2) * 16 + 15, i as u64 + 3));
+    for (i, slot) in slots[..6].iter().enumerate() {
+        assert_eq!(*slot, member((i as u64 + 2) * 16 + 15, i as u64 + 3));
     }
     assert_eq!(slots[6], member(15, 1));
     assert!(slots[7..15].iter().all(|e| *e == Entry::default()));
@@ -194,9 +194,9 @@ fn tier64_worst_collision_rehash_and_independent_peer_every_schedule() {
                     })
                 );
                 assert_eq!(map.initialized[63], member(127, 2));
-                for i in 0..30 {
+                for (i, slot) in map.initialized[..30].iter().enumerate() {
                     assert_eq!(
-                        map.initialized[i],
+                        *slot,
                         member((i as u64 + 2) * 64 + 63, i as u64 + 3)
                     );
                 }
