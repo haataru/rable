@@ -14,6 +14,9 @@ mod build;
 #[path = "file_fold_object.rs"]
 mod object;
 pub use build::{FileFoldArtifactReport, build_file_fold_elf};
+#[path = "file_fold_report_build.rs"]
+mod report_build;
+pub use report_build::{FileFoldReportArtifact, build_file_report_elf};
 
 #[derive(Clone, Copy)]
 struct Calls {
@@ -277,7 +280,6 @@ fn fold_finish(s:State)->u8
 #[path = "file_fold_model_cases.rs"]
 mod model_cases;
 
-#[cfg(test)]
 #[path = "file_fold_report_compare.rs"]
 mod report_compare;
 

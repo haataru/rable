@@ -64,6 +64,7 @@ enum BuildProfile {
     ScopedLoan,
     FilePrefix,
     FileFold,
+    FileReport,
 }
 
 enum Action {
@@ -120,6 +121,7 @@ enum Action {
     BuildScopedLoan(PathBuf),
     BuildFilePrefix(PathBuf),
     BuildFileFold(PathBuf),
+    BuildFileReport(PathBuf),
     BuildObject {
         entry: String,
         output: PathBuf,
@@ -487,9 +489,11 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     BuildProfile::FilePrefix
                 } else if name == "file-fold" {
                     BuildProfile::FileFold
+                } else if name == "file-report" {
+                    BuildProfile::FileReport
                 } else {
                     return Err(
-                        "unknown build profile; supported explicit profiles: resource, typed-sequence, text, file-prefix, file-fold, scoped-loan"
+                        "unknown build profile; supported explicit profiles: resource, typed-sequence, text, file-prefix, file-fold, file-report, scoped-loan"
                             .into(),
                     );
                 });
@@ -522,6 +526,9 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
             Some(BuildProfile::FileFold) => {
                 Action::BuildFileFold(output.ok_or("build --profile file-fold requires -o OUTPUT")?)
             }
+            Some(BuildProfile::FileReport) => Action::BuildFileReport(
+                output.ok_or("build --profile file-report requires -o OUTPUT")?,
+            ),
             None => {
                 let out = match output {
                     Some(out) => out,
@@ -852,6 +859,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::BuildScopedLoan(output) => sequence_module_cli::build_scoped_loan(path, &output),
         Action::BuildFilePrefix(output) => file_prefix_cli::build(path, &output),
         Action::BuildFileFold(output) => file_fold_cli::build(path, &output),
+        Action::BuildFileReport(output) => file_fold_cli::build_report(path, &output),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),

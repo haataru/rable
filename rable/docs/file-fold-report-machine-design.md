@@ -1,9 +1,9 @@
-# Private file-fold report machine boundary (staged)
+# Bounded file-report machine boundary
 
 The source-bound `VerifiedFileFoldReport` is separate from the public
 `file-fold` profile. The public file-fold still returns only an application
-exit status or transport failure; the report path has no CLI, assembler,
-native executable or stdout effect yet.
+exit status or transport failure. The distinct file-report profile adds a
+verified final formatter and bounded stdout effect.
 
 ## Checked layout and observation contract
 
@@ -33,7 +33,7 @@ native executable or stdout effect yet.
   offers only the next initialized active byte. The report result cannot
   modify the prior snapshot, committed/proposal state, or any freed owner.
 
-## Future opt-in machine route
+## Distinct opt-in machine route
 
 Use the existing static `rable_io_write_byte` routine and existing one-byte
 report write environment. The first machine route accepts only completed
@@ -51,15 +51,15 @@ after acquisition/fold completion except the checked report writer.
 The runtime returns zero after a successful byte and -1 for either zero
 progress or write error; the independent observation keeps the actual
 response category distinct. A full report returns the original scalar
-status; the proposed new report-only exit 136 indicates failed output
+status; the report-only exit 136 indicates failed output
 after zero or more accepted bytes. The application status remains part of
 the observation, not overwritten by that process exit. Missing responses,
 malformed descriptor, invalid returned extent, wrong call/return, invalid
 slot access, unexpected syscall or exhausted fuel must fail closed.
 
-The current staged implementation has the proof-bound ABI geometry,
+The implementation has the proof-bound ABI geometry,
 distinct opt-in CPU observation route, independently compared report
-transcript, and a private model-only caller/formatter emitter. It reuses
+transcript, and a proof-bound caller/formatter emitter. It reuses
 the exact existing file acquisition and fold compilation; the formatter
 has a distinct local symbol namespace and verified reachable closure.
 It reads the exact returned extent and each initialized active byte from
@@ -76,4 +76,22 @@ acquisition failures. The old file-only public build remains separate.
 These are bounded source/translation comparisons, not exhaustive
 validation over all possible input files.
 
-No generated process launch or public report CLI admission is implied.
+The explicit `rable build FILE.rb --profile file-report -o OUTPUT` path
+admits only standalone source at the fixed 4096-byte capacity. It retains
+a fresh linked mode-0400 candidate in a mode-0700 directory, checks exact
+path/inode/descriptor/bytes throughout, and publishes the same original
+through a no-clobber hard link after proof and sampled model comparison.
+It does not read the runtime file or execute generated code during build.
+The bounded representative suite uses invented input families and read
+partitions, transport failures, full writes and every first failed output
+byte for the largest *observed* report length. If all samples return an
+empty report, no successful write or write error is fabricated. Completed
+instruction counts have a finite aggregate budget and negative
+inconclusive histories each have a separate reserved maximum.
+
+One fixed retained test image has additionally passed seven controlled
+Linux cases after its complete independent model gate, including initial
+stdout denial using a read-only regular scratch descriptor. Partial
+writes remain modeled. Neither these fixtures nor the sampled public
+admission amount to exhaustive native correctness for arbitrary files,
+arbitrary paths, or untrusted environments.
