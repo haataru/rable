@@ -113,6 +113,7 @@ fn max_slots(tier: HeapMapTier) -> u64 {
         HeapMapTier::Slots8 => 8,
         HeapMapTier::Slots16 => 16,
         HeapMapTier::Slots64 => 64,
+        HeapMapTier::Slots256 => 256,
     }
 }
 
@@ -128,6 +129,15 @@ fn event_limit(tier: HeapMapTier, reserve: bool) -> Option<usize> {
         (HeapMapTier::Slots16, false) => Some(424),
         (HeapMapTier::Slots64, true) => Some(7_298),
         (HeapMapTier::Slots64, false) => Some(1_576),
+        // At most 60 earlier successful inserts: create, drop, prior
+        // nonzero reserve, current reserve/put consume four of 64 sites.
+        // Strict growth old <= 128. 768 fresh zero lanes + 128 old tags
+        // + 120 payload reads + sum(1..=60) vacancy reads + 180 writes
+        // = 3026 lanes; 24,210 byte events incl exact map/unmap. The
+        // explicit shared decoder work budget has conservative headroom.
+        (HeapMapTier::Slots256, true) => Some(32_768),
+        // 256 tag scan + 60 occupied keys + <=61 vacancy tags + 3 writes.
+        (HeapMapTier::Slots256, false) => Some(3_040),
     }
 }
 
@@ -136,6 +146,9 @@ fn total_event_limit(tier: HeapMapTier) -> Option<usize> {
         HeapMapTier::Slots8 => None,
         HeapMapTier::Slots16 => Some(32_768),
         HeapMapTier::Slots64 => Some(131_072),
+        // r <= 3 positive reserve sites. (64-r)*3040+r*24210 <= 258070.
+        // Zero reserves consume no allocation or heap accesses.
+        HeapMapTier::Slots256 => Some(327_680),
     }
 }
 
