@@ -193,14 +193,18 @@ fn slots4096_two_map_peak_noop_peer_and_ordinary_work_boundary() {
 }
 
 #[test]
-fn slots4096_refuses_wrong_tier_public_nonpower_and_graph_work_before_proof() {
+fn slots4096_refuses_wrong_tier_nonpower_and_graph_work_before_proof() {
     use HeapMapTier::*;
     for source in [REHASH, PEER, ORDINARY] {
         for tier in [Slots8, Slots16, Slots64, Slots256] {
             assert!(graph::lower_source_with_tier(source, tier).is_err());
         }
-        assert!(graph::lower_source_minimum_tier(source).is_err());
-        assert!(heap_map_proof::verify_minimum_tier(source).is_err());
+        let selected = heap_map_proof::verify_minimum_tier(source).unwrap();
+        assert_eq!(selected.graph().tier(), Slots4096);
+        assert_eq!(
+            selected.graph(),
+            &graph::lower_source_with_tier(source, Slots4096).unwrap()
+        );
     }
     for cap in [1, 3, 257, 4095, 4097, u64::MAX] {
         let bad = REHASH.replace(",2048)", &format!(",{cap})"));

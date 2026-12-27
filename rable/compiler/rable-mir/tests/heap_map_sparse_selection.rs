@@ -28,7 +28,7 @@ fn source(capacities: &[u64], sites: usize) -> String {
 }
 
 #[test]
-fn sparse_minimum_draft_seals_exact_corresponding_tier_without_public_activation() {
+fn sparse_minimum_draft_seals_exact_corresponding_tier() {
     use HeapMapTier::*;
     for (cap, tier) in [
         (0, Slots8),
@@ -46,7 +46,7 @@ fn sparse_minimum_draft_seals_exact_corresponding_tier_without_public_activation
         (4096, Slots4096),
     ] {
         let input = source(&[cap], 5);
-        let selected = graph::lower_source_minimum_sparse_tier(&input).unwrap();
+        let selected = graph::lower_source_minimum_tier(&input).unwrap();
         assert_eq!(selected.tier(), tier);
         assert_eq!(selected.source(), input);
         assert_eq!(
@@ -56,15 +56,9 @@ fn sparse_minimum_draft_seals_exact_corresponding_tier_without_public_activation
         assert!(
             matches!(selected.sites()[1].operation, Operation::Reserve { target, .. } if target == cap)
         );
-        if cap <= 256 {
-            assert_eq!(selected, graph::lower_source_minimum_tier(&input).unwrap());
-        } else {
-            // Prospective projection alone does not change the public route.
-            assert!(graph::lower_source_minimum_tier(&input).is_err());
-        }
     }
     let no_reserve = source(&[], 3);
-    let selected = graph::lower_source_minimum_sparse_tier(&no_reserve).unwrap();
+    let selected = graph::lower_source_minimum_tier(&no_reserve).unwrap();
     assert_eq!(selected, graph::lower_source(&no_reserve).unwrap());
     assert_eq!(selected.tier(), Slots8);
 }
@@ -76,14 +70,23 @@ fn sparse_minimum_checks_selected_site_and_positive_reserve_horizons_after_draft
     // envelope; minimum selection must retain their old 64/3 horizon.
     for targets in [[8, 2, 2], [16, 8, 2], [64, 32, 16], [256, 128, 64]] {
         let input = source(&targets, 64);
-        let existing = graph::lower_source_minimum_tier(&input).unwrap();
-        let selected = graph::lower_source_minimum_sparse_tier(&input).unwrap();
-        assert_eq!(selected, existing);
+        let selected = graph::lower_source_minimum_tier(&input).unwrap();
+        let tier = match targets[0] {
+            8 => Slots8,
+            16 => Slots16,
+            64 => Slots64,
+            256 => Slots256,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            selected,
+            graph::lower_source_with_tier(&input, tier).unwrap()
+        );
         assert_eq!(selected.sites().len(), 64);
         assert_eq!(selected.positive_reserve_sites(), 3);
         assert!(graph::lower_source_with_tier(&input, Slots4096).is_err());
         assert!(matches!(
-            graph::lower_source_minimum_sparse_tier(&source(&targets, 65)),
+            graph::lower_source_minimum_tier(&source(&targets, 65)),
             Err(ProjectionError::Bounds)
         ));
     }
@@ -91,7 +94,7 @@ fn sparse_minimum_checks_selected_site_and_positive_reserve_horizons_after_draft
     // no actual allocation history can change the selected tier.
     for targets in [[512, 2], [2, 4096], [4096, 4096], [4096, 0]] {
         let input = source(&targets, 16);
-        let selected = graph::lower_source_minimum_sparse_tier(&input).unwrap();
+        let selected = graph::lower_source_minimum_tier(&input).unwrap();
         assert_eq!(selected.tier(), Slots4096);
         assert_eq!(selected.sites().len(), 16);
         assert_eq!(
@@ -103,22 +106,22 @@ fn sparse_minimum_checks_selected_site_and_positive_reserve_horizons_after_draft
             graph::lower_source_with_tier(&input, Slots4096).unwrap()
         );
         assert!(matches!(
-            graph::lower_source_minimum_sparse_tier(&source(&targets, 17)),
+            graph::lower_source_minimum_tier(&source(&targets, 17)),
             Err(ProjectionError::Bounds)
         ));
     }
     for targets in [[512, 2, 2], [2, 512, 2], [2, 2, 4096], [4096, 4096, 4096]] {
         assert!(matches!(
-            graph::lower_source_minimum_sparse_tier(&source(&targets, 16)),
+            graph::lower_source_minimum_tier(&source(&targets, 16)),
             Err(ProjectionError::Bounds)
         ));
         assert!(matches!(
-            graph::lower_source_minimum_sparse_tier(&source(&targets, 64)),
+            graph::lower_source_minimum_tier(&source(&targets, 64)),
             Err(ProjectionError::Bounds)
         ));
     }
     let zero = source(&[4096, 0, 0, 0, 0], 16);
-    let selected = graph::lower_source_minimum_sparse_tier(&zero).unwrap();
+    let selected = graph::lower_source_minimum_tier(&zero).unwrap();
     assert_eq!(selected.tier(), Slots4096);
     assert_eq!(selected.positive_reserve_sites(), 1);
 }
@@ -126,7 +129,7 @@ fn sparse_minimum_checks_selected_site_and_positive_reserve_horizons_after_draft
 #[test]
 fn sparse_minimum_rejects_malformed_structure_before_sealing() {
     for target in [1, 3, 257, 513, 4095, 4097, 8192, u64::MAX] {
-        assert!(graph::lower_source_minimum_sparse_tier(&source(&[target], 5)).is_err());
+        assert!(graph::lower_source_minimum_tier(&source(&[target], 5)).is_err());
     }
     let input = source(&[4096], 5);
     for invalid in [
@@ -142,7 +145,7 @@ fn sparse_minimum_rejects_malformed_structure_before_sealing() {
         format!("mod hidden;\n{input}"),
     ] {
         assert!(
-            graph::lower_source_minimum_sparse_tier(&invalid).is_err(),
+            graph::lower_source_minimum_tier(&invalid).is_err(),
             "{invalid}"
         );
     }

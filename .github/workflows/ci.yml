@@ -424,6 +424,8 @@ jobs:
             buffer_link::private_slots4096_runtime_rejects_mixed_and_standalone_cfg_without_launch
             heap_map_gate::private_sparse4096_exact_same_image_proof_reference_and_decoded_histories
             heap_map_gate::private_sparse4096_public_denial_and_wrong_source_before_link
+            heap_map_gate::candidate_heap_map_public_sparse4096_model_only_same_image_publication
+            heap_map_gate::candidate_heap_map_public_sparse4096_rejects_work_capacity_and_bad_source_before_link
             typed_sequence_kernel::heap_map_fixture::private_slots4096_linker_rejects_selected_mode_and_cross_tier_identity_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_both_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
@@ -562,6 +564,8 @@ jobs:
           --skip buffer_link::private_slots4096_runtime_rejects_mixed_and_standalone_cfg_without_launch
           --skip heap_map_gate::private_sparse4096_exact_same_image_proof_reference_and_decoded_histories
           --skip heap_map_gate::private_sparse4096_public_denial_and_wrong_source_before_link
+          --skip heap_map_gate::candidate_heap_map_public_sparse4096_model_only_same_image_publication
+          --skip heap_map_gate::candidate_heap_map_public_sparse4096_rejects_work_capacity_and_bad_source_before_link
           --skip typed_sequence_kernel::heap_map_fixture::private_slots4096_linker_rejects_selected_mode_and_cross_tier_identity_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_both_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch

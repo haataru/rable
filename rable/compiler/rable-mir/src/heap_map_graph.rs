@@ -24,9 +24,9 @@ pub enum HeapMapTier {
     Slots8,
     Slots16,
     Slots64,
-    /// Largest currently publicly selected finite source/proof tier.
+    /// Largest legacy 64-site finite source/proof tier.
     Slots256,
-    /// Explicit private sparse source/proof tier with a tighter work horizon.
+    /// Sparse source/proof tier with a tighter work horizon.
     Slots4096,
 }
 impl HeapMapTier {
@@ -520,21 +520,12 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
 }
 
 /// Classify once from the complete structurally checked raw source.
-/// Parsing uses the finite Slots256 *shape* horizon only, never tries a
+/// Parsing uses the finite Slots4096 capacity draft horizon only, never tries a
 /// narrow proof/emitter, and derives the minimum tier from every stored
 /// literal reserve target. This API has no native/public build authority.
 /// Even a no-op reserve or a reserve beyond a missing-response prefix is
 /// included. Non-capacity literals and comments cannot affect selection.
 pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError> {
-    let main = parse_legacy_main(source)?;
-    lower_legacy_minimum_main(source, main, HeapMapTier::Slots256)
-}
-
-/// Projection-only candidate for future sparse minimum selection. Not used
-/// by the public legacy proof or emitter. The wider *parse* horizon does not
-/// widen any Graph: exact chosen-tier site/response limits are checked at
-/// sealing, after structurally validating the complete stored source.
-pub fn lower_source_minimum_sparse_tier(source: &str) -> Result<Graph, ProjectionError> {
     let main = parse_legacy_main(source)?;
     lower_legacy_minimum_main(source, main, HeapMapTier::Slots4096)
 }

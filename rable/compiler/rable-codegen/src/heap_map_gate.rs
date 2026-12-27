@@ -271,9 +271,6 @@ impl SelectedMapInputs {
 }
 fn prepare_selected(source: &str) -> Result<SelectedMapInputs, String> {
     let verified = proof::verify_minimum_tier(source).map_err(|e| format!("map proof: {e:?}"))?;
-    if verified.graph().tier() == graph::HeapMapTier::Slots4096 {
-        return Err("private Slots4096 is not public heap-map admission".into());
-    }
     Ok(SelectedMapInputs {
         inputs: prepare_verified(source, verified)?,
     })
@@ -285,7 +282,8 @@ fn prepare_verified(source: &str, verified: VerifiedHeapMap) -> Result<GateInput
     let tier = decoded_tier(graph.tier());
     if graph.source() != source
         || tier.max_slots() != graph.tier().max_slots()
-        || k > graph::MAX_POSITIVE_RESERVE_SITES
+        || graph.sites().len() > graph.tier().max_operations()
+        || k > graph.tier().max_positive_reserve_sites()
         || verified.histories().len() != (1 << (k + 1)) - 1
     {
         return Err("heap map source proof coverage mismatch".into());
@@ -650,6 +648,95 @@ pub struct HeapMapArtifactReport {
 
 type Linked = crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap;
 
+fn check_altered_machine_history(
+    graph: &Graph,
+    plan: &rable_semantics::HeapMapPlan,
+    history: &GateHistory,
+    mut actual: rable_semantics::HeapMapModelRun,
+) -> Result<(), String> {
+    use rable_semantics::HeapMapModelRun as Run;
+    let reject = |row: &Run| -> Result<(), String> {
+        if compare_machine_history(graph, plan, history, row).is_ok() {
+            return Err("heap map altered observation accepted".into());
+        }
+        Ok(())
+    };
+    match &mut actual {
+        Run::Complete(o) => {
+            o.elf.exit_arg ^= 256;
+            reject(&actual)?;
+            let Run::Complete(o) = &mut actual else {
+                unreachable!()
+            };
+            o.elf.exit_arg ^= 256;
+            o.operations[0].offset ^= 1;
+            reject(&actual)?;
+            let Run::Complete(o) = &mut actual else {
+                unreachable!()
+            };
+            o.operations[0].offset ^= 1;
+            let owner = o.operations[0].result[0];
+            o.operations[0].result[0] = 0;
+            reject(&actual)?;
+            let Run::Complete(o) = &mut actual else {
+                unreachable!()
+            };
+            o.operations[0].result[0] = owner;
+            if let Some(i) = o.operations.iter().position(|op| !op.events.is_empty()) {
+                let event = o.operations[i]
+                    .events
+                    .pop()
+                    .ok_or("map missing last event")?;
+                reject(&actual)?;
+                let Run::Complete(o) = &mut actual else {
+                    unreachable!()
+                };
+                o.operations[i].events.push(event);
+            }
+            let Run::Complete(o) = &mut actual else {
+                unreachable!()
+            };
+            if let Some(i) = o.operations.iter().position(|op| !op.after.is_empty()) {
+                o.operations[i].after[0].bytes[0] ^= 1;
+                reject(&actual)?;
+                let Run::Complete(o) = &mut actual else {
+                    unreachable!()
+                };
+                o.operations[i].after[0].bytes[0] ^= 1;
+            }
+            let Run::Complete(o) = &mut actual else {
+                unreachable!()
+            };
+            o.tier = different_decoded_tier(graph.tier());
+            reject(&actual)?;
+        }
+        Run::MissingResponse(o) => {
+            o.requested_bytes ^= 1;
+            reject(&actual)?;
+            let Run::MissingResponse(o) = &mut actual else {
+                unreachable!()
+            };
+            o.requested_bytes ^= 1;
+            let original_tier = o.tier;
+            o.tier = different_decoded_tier(graph.tier());
+            reject(&actual)?;
+            let Run::MissingResponse(o) = &mut actual else {
+                unreachable!()
+            };
+            o.tier = original_tier;
+            o.offset ^= 1;
+            reject(&actual)?;
+            let Run::MissingResponse(o) = &mut actual else {
+                unreachable!()
+            };
+            o.offset ^= 1;
+            o.args[0] ^= 1;
+            reject(&actual)?;
+        }
+    }
+    Ok(())
+}
+
 /// Only this module creates a publication token; the emitter itself cannot
 /// publish an arbitrary linked image or a fixture that skipped the gate.
 pub(crate) struct ModelMatched<'a> {
@@ -672,15 +759,15 @@ impl<'a> ModelMatched<'a> {
         let inputs = &selected.inputs;
         let graph = selected.proof().graph();
         let tier = decoded_tier(graph.tier());
-        if graph.tier() == graph::HeapMapTier::Slots4096
-            || !artifact.is_public_candidate()
+        if !artifact.is_public_candidate()
             || artifact.source() != graph.source()
             || artifact.tier() != graph.tier()
         {
             return Err("heap map linked source identity differs from sealed proof".into());
         }
         let k = graph.positive_reserve_sites();
-        if k > graph::MAX_POSITIVE_RESERVE_SITES
+        if graph.sites().len() > graph.tier().max_operations()
+            || k > graph.tier().max_positive_reserve_sites()
             || inputs.histories.len() != (1usize << (k + 1)) - 1
         {
             return Err("heap map source schedule extent differs".into());
@@ -701,6 +788,7 @@ impl<'a> ModelMatched<'a> {
             graph::HeapMapTier::Slots16,
             graph::HeapMapTier::Slots64,
             graph::HeapMapTier::Slots256,
+            graph::HeapMapTier::Slots4096,
         ] {
             if other != graph.tier() {
                 let mismatch = rable_semantics::model_closed_heap_map_elf_tier_checked(
@@ -754,11 +842,19 @@ impl<'a> ModelMatched<'a> {
             {
                 return Err("heap map observed tier/event or mapping extent differs".into());
             }
+            if graph.tier() == graph::HeapMapTier::Slots4096 {
+                // Include simultaneous old/new mappings during a rehash,
+                // not only the before/after owner snapshots.
+                sparse4096_machine_extent(ops)?;
+            }
             artifact.check()?;
             if artifact.bytes() != retained.as_slice() {
                 return Err("heap map linked bytes changed".into());
             }
-            match actual {
+            // Count the exact admitted row first; then challenge the same
+            // row in place, restoring each mutation before the next check.
+            // Avoid cloning large 4096-slot machine traces.
+            match &actual {
                 HeapMapModelRun::Complete(observed) => {
                     let status = observed.elf.exit;
                     exits.insert(status);
@@ -772,93 +868,15 @@ impl<'a> ModelMatched<'a> {
                     } else {
                         short_complete += 1;
                     }
-                    // Shape-independent tamper negatives use actual model
-                    // observations; no assumptions about a particular key,
-                    // allocation, or a terminal Some/None in source.
-                    let mut wrong_exit = observed.clone();
-                    wrong_exit.elf.exit_arg ^= 256;
-                    let mut wrong_offset = observed.clone();
-                    wrong_offset.operations[0].offset ^= 1;
-                    let mut wrong_owner = observed.clone();
-                    wrong_owner.operations[0].result[0] = 0;
-                    let mut wrong_tier = observed.clone();
-                    wrong_tier.tier = different_decoded_tier(graph.tier());
-                    for changed in [wrong_exit, wrong_offset, wrong_owner, wrong_tier] {
-                        if compare_machine_history(
-                            graph,
-                            plan,
-                            history,
-                            &HeapMapModelRun::Complete(changed),
-                        )
-                        .is_ok()
-                        {
-                            return Err("heap map altered observation accepted".into());
-                        }
-                    }
-                    if let Some(i) = observed
-                        .operations
-                        .iter()
-                        .position(|op| !op.events.is_empty())
-                    {
-                        let mut wrong = observed.clone();
-                        wrong.operations[i].events.pop();
-                        if compare_machine_history(
-                            graph,
-                            plan,
-                            history,
-                            &HeapMapModelRun::Complete(wrong),
-                        )
-                        .is_ok()
-                        {
-                            return Err("heap map missing allocation event accepted".into());
-                        }
-                    }
-                    if let Some(i) = observed
-                        .operations
-                        .iter()
-                        .position(|op| !op.after.is_empty())
-                    {
-                        let mut wrong = observed.clone();
-                        wrong.operations[i].after[0].bytes[0] ^= 1;
-                        if compare_machine_history(
-                            graph,
-                            plan,
-                            history,
-                            &HeapMapModelRun::Complete(wrong),
-                        )
-                        .is_ok()
-                        {
-                            return Err("heap map altered backing bytes accepted".into());
-                        }
-                    }
                 }
-                HeapMapModelRun::MissingResponse(observed) => {
+                HeapMapModelRun::MissingResponse(_) => {
                     if responses.len() == k {
                         return Err("heap map full schedule missing response".into());
                     }
                     short_incomplete += 1;
-                    let mut wrong_extent = observed.clone();
-                    wrong_extent.requested_bytes ^= 1;
-                    let mut wrong_tier = observed.clone();
-                    wrong_tier.tier = different_decoded_tier(graph.tier());
-                    let mut wrong_offset = observed.clone();
-                    wrong_offset.offset ^= 1;
-                    let mut wrong_arg = observed;
-                    wrong_arg.args[0] ^= 1;
-                    for changed in [wrong_extent, wrong_tier, wrong_offset, wrong_arg] {
-                        if compare_machine_history(
-                            graph,
-                            plan,
-                            history,
-                            &HeapMapModelRun::MissingResponse(changed),
-                        )
-                        .is_ok()
-                        {
-                            return Err("heap map altered missing boundary accepted".into());
-                        }
-                    }
                 }
             }
+            check_altered_machine_history(graph, plan, history, actual)?;
         }
         if full != 1usize << k
             || short_complete + short_incomplete != (1usize << k) - 1
@@ -892,7 +910,8 @@ impl<'a> ModelMatched<'a> {
 }
 
 /// Explicit bounded heap-map profile: standalone one-frame fixed u64/u64
-/// Copy keys/values, exact source-selected power-of-two capacities up to 64 and finite
+/// Copy keys/values, exact source-selected powers of two up to 4096 (sparse
+/// above 256), tier-specific operation bounds and finite
 /// allocation histories. No generated process is run during compilation.
 pub fn build_heap_map_elf(
     source: &str,
@@ -2216,6 +2235,114 @@ const PUBLIC_WIDE16: &str = include_str!("../tests/fixtures/public_heap_map_16.r
 const PUBLIC_WIDE64: &str = include_str!("../tests/fixtures/public_heap_map_64.rb");
 #[cfg(test)]
 const PUBLIC_WIDE256: &str = include_str!("../tests/fixtures/public_heap_map_256.rb");
+#[cfg(test)]
+const PUBLIC_WIDE4096: &str = include_str!("../tests/fixtures/public_heap_map_4096.rb");
+
+#[test]
+fn candidate_heap_map_public_sparse4096_model_only_same_image_publication() {
+    use graph::HeapMapTier::Slots4096;
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("published");
+    let selected = prepare_selected(PUBLIC_WIDE4096).unwrap();
+    let graph = selected.proof().graph();
+    assert_eq!(graph.tier(), Slots4096);
+    assert_eq!(graph.sites().len(), 9);
+    assert_eq!(graph.positive_reserve_sites(), 2);
+    let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(
+        &selected,
+        tempfile::tempdir_in(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let initial = fs::metadata(artifact.private_path()).unwrap();
+    assert_eq!(initial.permissions().mode() & 0o7777, 0o400);
+    let plan = artifact.plan().clone();
+    let retained = artifact.bytes().to_vec();
+    let matched = ModelMatched::check(&selected, &artifact).unwrap();
+    let report = matched.publish(&target).unwrap();
+    assert_eq!(report.max_table_slots, 4096);
+    assert_eq!(report.max_positive_reserve_sites, 2);
+    assert_eq!(report.modeled_full_histories, 4);
+    assert_eq!(report.modeled_short_complete, 0);
+    assert_eq!(report.modeled_short_incomplete, 3);
+    assert_eq!(report.modeled_normal_status, 89);
+    assert_eq!(report.modeled_exit_codes, [0, 89]);
+    let published = fs::metadata(&target).unwrap();
+    assert_eq!(
+        (published.dev(), published.ino()),
+        (initial.dev(), initial.ino())
+    );
+    assert_eq!(published.permissions().mode() & 0o7777, 0o500);
+    drop(artifact);
+    assert_eq!(fs::metadata(&target).unwrap().nlink(), 1);
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(bytes, retained);
+
+    // Independent literal oracle for this distinct public source, not a
+    // private fixture's evidence. Every positive request consumes one reply.
+    for history in &selected.inputs.histories {
+        use rable_semantics::HeapMapModelRun as Run;
+        let replies = history.responses.as_slice();
+        let (returned, missing, peak) = match replies {
+            [] => (None, Some(1), 0),
+            [Denied] => (None, Some(6), 0),
+            [Available] => (None, Some(6), 12_288),
+            [Denied, Denied] => (Some(0), None, 0),
+            [Denied, Available] => (Some(0), None, 98_304),
+            [Available, Denied] => (Some(89), None, 12_288),
+            [Available, Available] => (Some(89), None, 110_592),
+            _ => panic!("unexpected sparse public schedule"),
+        };
+        assert_eq!(history.returned, returned);
+        assert_eq!(history.expected.allocations_consumed, replies.len());
+        assert_eq!(
+            history.expected.completion,
+            missing.map_or(reference::Completion::Finished, |site| {
+                reference::Completion::MissingResponse { site }
+            })
+        );
+        let actual = observe(graph, &bytes, &plan, replies).unwrap();
+        compare_machine_history(graph, &plan, history, &actual).unwrap();
+        let ops = match &actual {
+            Run::Complete(o) => &o.operations,
+            Run::MissingResponse(o) => &o.operations,
+        };
+        assert_eq!(sparse4096_machine_extent(ops).unwrap().0, peak);
+    }
+    assert!(build_heap_map_elf(PUBLIC_WIDE4096, &target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+}
+
+#[test]
+fn candidate_heap_map_public_sparse4096_rejects_work_capacity_and_bad_source_before_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("not-published");
+    let mut extra = String::new();
+    for i in 0..8 {
+        use std::fmt::Write;
+        writeln!(extra, "let extra{i}:MapLookupResult=map_get(&table,4607);").unwrap();
+    }
+    extra.push_str("map_drop(table);");
+    for source in [
+        PUBLIC_WIDE4096.replace("map_drop(table);", &extra),
+        PUBLIC_WIDE4096.replace(
+            "map_drop(table);",
+            "let r:MapReserveResult=map_try_reserve(&mut table,2); map_drop(table);",
+        ),
+        PUBLIC_WIDE4096.replace("&mut table,4096", "&mut table,4095"),
+        PUBLIC_WIDE4096.replace("&mut table,4096", "&mut table,8192"),
+        PUBLIC_WIDE4096.replace("&mut table,4096", "&mut table,2048+2048"),
+        PUBLIC_WIDE4096.replace("HashMap<u64,u64>", "HashMap<u64,u8>"),
+        PUBLIC_WIDE4096.replace("result==0 || result==89", "result==0"),
+    ] {
+        assert!(prepare_selected(&source).is_err());
+        assert!(build_heap_map_elf(&source, &target).is_err());
+        assert!(!target.exists());
+    }
+}
 
 #[test]
 fn candidate_heap_map_public_wide_model_only_same_image_publication() {
@@ -2640,53 +2767,75 @@ fn sparse4096_literal(
 /// including transient simultaneous old and new backing during rehash.
 /// Exact event/address/byte identity is independently verified by the usual
 /// comparator before this separate literal capacity/peak check.
-#[cfg(test)]
-fn sparse4096_machine_extent(ops: &[rable_semantics::HeapMapOperationObservation]) -> (u64, usize) {
+fn sparse4096_machine_extent(
+    ops: &[rable_semantics::HeapMapOperationObservation],
+) -> Result<(u64, usize), String> {
     use rable_semantics::HeapMapEvent;
     use std::collections::BTreeMap;
     let mut live = BTreeMap::new();
     let mut peak = 0u64;
     let mut total_events = 0usize;
     for op in ops {
-        let map_extents = |maps: &[rable_semantics::HeapMapMapping]| {
-            assert!(maps.len() <= 2);
+        let map_extents = |maps: &[rable_semantics::HeapMapMapping]| -> Result<_, String> {
+            if maps.len() > 2 {
+                return Err("sparse map count exceeded".into());
+            }
             let mut extents = BTreeMap::new();
             for map in maps {
-                let bytes = u64::try_from(map.bytes.len()).unwrap();
-                assert!(bytes <= 98_304 && bytes != 0 && bytes.is_multiple_of(24));
-                assert!(extents.insert(map.base, bytes).is_none());
+                let bytes = u64::try_from(map.bytes.len()).map_err(|e| e.to_string())?;
+                if bytes > 98_304
+                    || bytes == 0
+                    || !bytes.is_multiple_of(24)
+                    || extents.insert(map.base, bytes).is_some()
+                {
+                    return Err("sparse map initialized extent differs".into());
+                }
             }
-            extents
+            Ok(extents)
         };
-        assert_eq!(live, map_extents(&op.before));
-        assert!(op.events.len() <= 131_072);
-        total_events = total_events.checked_add(op.events.len()).unwrap();
+        if live != map_extents(&op.before)? || op.events.len() > 131_072 {
+            return Err("sparse map before/operation extent differs".into());
+        }
+        total_events = total_events
+            .checked_add(op.events.len())
+            .ok_or("sparse event count overflow")?;
         for event in &op.events {
             match event {
                 HeapMapEvent::Allocate { bytes, base } => {
-                    assert!(*bytes <= 98_304 && *bytes != 0 && bytes.is_multiple_of(24));
+                    if *bytes > 98_304 || *bytes == 0 || !bytes.is_multiple_of(24) {
+                        return Err("sparse requested extent differs".into());
+                    }
                     if let Some(base) = base {
-                        assert!(live.insert(*base, *bytes).is_none());
-                        assert!(live.len() <= 2);
+                        if live.insert(*base, *bytes).is_some() || live.len() > 2 {
+                            return Err("sparse live/proposed map count or identity differs".into());
+                        }
                         let extent = live
                             .values()
                             .copied()
                             .try_fold(0u64, u64::checked_add)
-                            .unwrap();
-                        assert!(extent <= 196_608);
+                            .ok_or("sparse map peak overflow")?;
+                        if extent > 196_608 {
+                            return Err("sparse map peak extent exceeded".into());
+                        }
                         peak = peak.max(extent);
                     }
                 }
                 HeapMapEvent::Release { base, bytes } => {
-                    assert_eq!(live.remove(base), Some(*bytes));
+                    if live.remove(base) != Some(*bytes) {
+                        return Err("sparse map release extent differs".into());
+                    }
                 }
                 HeapMapEvent::Access { .. } => {}
             }
         }
-        assert_eq!(live, map_extents(&op.after));
+        if live != map_extents(&op.after)? {
+            return Err("sparse map after extent differs".into());
+        }
     }
-    assert!(total_events <= 1_048_576);
-    (peak, total_events)
+    if total_events > 1_048_576 {
+        return Err("sparse map aggregate event extent exceeded".into());
+    }
+    Ok((peak, total_events))
 }
 
 #[cfg(test)]
@@ -2716,7 +2865,12 @@ fn sparse4096_checked_artifact(
     assert_eq!(tier.max_operation_events(), 131_072);
     assert_eq!(tier.max_total_events(), Some(1_048_576));
     assert!(link_heap_map(&verified).is_err());
-    assert!(prepare_selected(f.source).is_err());
+    // Public minimum classification now chooses the same sealed graph, but
+    // this fixed fixture still uses its explicitly private original.
+    let selected = proof::verify_minimum_tier(f.source).unwrap();
+    assert_eq!(selected.graph(), graph);
+    assert_eq!(selected.histories(), verified.histories());
+    drop(selected);
 
     let artifact = link_heap_map_wide(&verified).unwrap();
     assert_eq!(artifact.source(), graph.source());
@@ -2790,7 +2944,7 @@ fn sparse4096_checked_artifact(
             Run::MissingResponse(o) => (&o.operations, o.tier),
         };
         assert_eq!(actual_tier, tier);
-        let (peak, events) = sparse4096_machine_extent(ops);
+        let (peak, events) = sparse4096_machine_extent(ops).unwrap();
         assert_eq!(peak, literal_peak);
         if row.responses.len() == f.k && row.responses.iter().all(|&r| r == Available) {
             let Run::Complete(o) = &actual else {
@@ -2981,9 +3135,17 @@ fn private_sparse4096_public_denial_and_wrong_source_before_link() {
     let target = target_dir.path().join("not-published");
     for w in SPARSE4096_FIXTURES {
         let f = w.fixture;
-        assert!(proof::verify_minimum_tier(f.source).is_err());
         assert!(proof::verify_with_tier(f.source, Slots256).is_err());
-        assert!(build_heap_map_elf(f.source, &target).is_err());
+        // Even after public minimum selection, a privately linked image
+        // cannot acquire public publication authority.
+        let selected = prepare_selected(f.source).unwrap();
+        let verified = proof::verify_with_tier(f.source, w.tier).unwrap();
+        let private =
+            crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_wide(&verified).unwrap();
+        assert_eq!(selected.proof().graph(), verified.graph());
+        assert!(!private.is_public_candidate());
+        assert!(ModelMatched::check(&selected, &private).is_err());
+        private.check().unwrap();
         assert!(!target.exists());
     }
 }

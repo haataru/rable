@@ -509,7 +509,7 @@ fn verify_graph(graph: Graph) -> R<VerifiedHeapMap> {
 }
 
 #[test]
-fn sparse_minimum_draft_selected_graph_matches_exact_proof_without_public_activation() {
+fn sparse_minimum_draft_selected_graph_matches_exact_proof() {
     const SOURCE: &str = r#"
 #[verified] fn main()->u64 effects [Alloc] ensures{result==0 || result==93}{
  let mut m:HashMap<u64,u64> = map_empty();
@@ -521,21 +521,14 @@ fn sparse_minimum_draft_selected_graph_matches_exact_proof_without_public_activa
  return found.value;
 }
 "#;
-    // Prospectively verify only in this test through the already-existing
-    // private proof constructor. The production minimum proof stays <=256.
-    let selected = graph::lower_source_minimum_sparse_tier(SOURCE).unwrap();
-    let proof = verify_graph(selected).unwrap();
+    let proof = verify_minimum_tier(SOURCE).unwrap();
     let explicit = verify_with_tier(SOURCE, HeapMapTier::Slots4096).unwrap();
     assert_eq!(proof.graph(), explicit.graph());
     assert_eq!(proof.histories(), explicit.histories());
     assert_eq!(proof.histories().len(), 7);
-    assert!(matches!(
-        verify_minimum_tier(SOURCE),
-        Err(ProofError::Projection(_))
-    ));
 
     let refuted = SOURCE.replace("result==0 || result==93", "result==93");
-    let selected = graph::lower_source_minimum_sparse_tier(&refuted).unwrap();
+    let selected = graph::lower_source_minimum_tier(&refuted).unwrap();
     assert_eq!(selected.tier(), HeapMapTier::Slots4096);
     assert!(matches!(
         verify_graph(selected),

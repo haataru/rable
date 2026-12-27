@@ -15,9 +15,11 @@ and direct call-scoped borrow kinds are checked structurally; every owner
 must be explicitly dropped before return. Assignment, owner copies,
 shadowing, alias locals, escaped loans, branches, dynamic operands, and
 custom types/effects fail closed. The original profile was capacity 0/2/4/8; the public-extension candidate
-selects exact minimum tiers with capacities 16/32/64/128/256 also admitted. At most
-two owners may be live. There are at most eight
-distinct owner locals, 64 operations, and three positive reserve sites;
+selects exact minimum tiers with capacities 16/32/64/128/256/512/1024/2048/4096 also admitted. At most
+two owners may be live, with eight distinct owner locals. Capacities through
+256 retain 64 operations and three positive reserve sites; the sparse tier
+above 256 allows only 16 operations and two positive reserve sites, with at
+most two combined live/proposed mappings (196,608 bytes peak). A
 zero reserve consumes no response. This is intentionally not general MIR
 ownership or generic HashMap admission.
 

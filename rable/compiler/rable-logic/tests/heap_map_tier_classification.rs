@@ -31,6 +31,10 @@ fn minimum_tier_classifies_exact_literals_before_shared_proof() {
         (64, Slots64),
         (128, Slots256),
         (256, Slots256),
+        (512, Slots4096),
+        (1024, Slots4096),
+        (2048, Slots4096),
+        (4096, Slots4096),
     ] {
         let input = source(cap);
         let g = graph::lower_source_minimum_tier(&input).unwrap();
@@ -105,7 +109,7 @@ fn minimum_tier_classifies_exact_literals_before_shared_proof() {
 #[test]
 fn minimum_tier_rejects_bad_source_without_widening_or_retry() {
     use HeapMapTier::*;
-    for target in [1, 3, 17, 65, 129, 255, 257, 512, u64::MAX] {
+    for target in [1, 3, 17, 65, 129, 255, 257, 513, 4097, u64::MAX] {
         let input = source(target);
         assert!(graph::lower_source_minimum_tier(&input).is_err());
         assert!(heap_map_proof::verify_minimum_tier(&input).is_err());

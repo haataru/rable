@@ -6,7 +6,9 @@ The explicit `Slots4096` tier accepts zero capacity or powers of two
 2..4096, but only 16 stored operation sites, two positive literal reserve
 sites, eight owner locals and two live owner roles. All stored sites,
 including cleanup and positive no-op reserves, count. The public
-minimum-tier classifier remains independent and cannot infer Slots4096.
+minimum-tier classifier can select Slots4096 only after exact structural
+draft/seal checks for these tighter bounds; fixed fixture artifacts remain
+private and cannot publish through the selected-source gate.
 Older tiers retain their previous 64-operation/three-reserve horizons.
 
 The layout is the existing 24-byte initialized slot (tag/key/value u64
