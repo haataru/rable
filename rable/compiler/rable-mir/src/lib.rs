@@ -26,6 +26,7 @@ pub mod pure_stream_transition;
 pub mod resource_execution;
 pub mod resource_program;
 pub mod stream_loop;
+pub mod typed_map_scalar;
 pub use ownership::byte_buffer;
 pub use rable_syntax::{BinOp, Diagnostic, Span, UnOp};
 #[derive(Clone, Debug, PartialEq, Eq)]
