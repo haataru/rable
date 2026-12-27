@@ -4,7 +4,10 @@
 //! finalized relocation/range, and exact linked function bytes. The independent
 //! source/reference and decoder gate owns any interpretation of the evidence.
 use super::*;
-use rable_mir::heap_map_graph::{Field, Graph, HeapMapTier, Operation as O, ReturnValue};
+use rable_mir::{
+    heap_map_graph::{Field, Graph, HeapMapTier, Operation as O, ReturnValue, Site},
+    typed_map_scalar::ScalarKind,
+};
 use rable_semantics::{HeapMapMarker, HeapMapOperation as M, HeapMapPlan, HeapMapSite};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 
@@ -18,6 +21,90 @@ const CATALOG: [(M, &str, usize, usize); 6] = [
 ];
 const TRAP_MAP: TrapCode = TrapCode::unwrap_user(1);
 
+// Private read-only layout adapter. It cannot manufacture a Graph, upgrade
+// a proof, install operations, select a profile, or grant output authority.
+// Only the two sealed source graph types implement it. Legacy payload guards
+// remain absent and their emitted code is unchanged.
+trait EmissionGraph {
+    fn source(&self) -> &str;
+    fn tier(&self) -> HeapMapTier;
+    fn sites(&self) -> &[Site];
+    fn owner_count(&self) -> usize;
+    fn result_count(&self) -> usize;
+    fn positive_reserve_sites(&self) -> usize;
+    fn return_value(&self) -> ReturnValue;
+    fn payload_kind(&self, result: usize) -> Option<ScalarKind>;
+    fn legacy_graph(&self) -> Option<&Graph>;
+    #[cfg(test)]
+    fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph>;
+}
+impl EmissionGraph for Graph {
+    fn source(&self) -> &str {
+        Graph::source(self)
+    }
+    fn tier(&self) -> HeapMapTier {
+        Graph::tier(self)
+    }
+    fn sites(&self) -> &[Site] {
+        Graph::sites(self)
+    }
+    fn owner_count(&self) -> usize {
+        Graph::owner_count(self)
+    }
+    fn result_count(&self) -> usize {
+        Graph::result_count(self)
+    }
+    fn positive_reserve_sites(&self) -> usize {
+        Graph::positive_reserve_sites(self)
+    }
+    fn return_value(&self) -> ReturnValue {
+        Graph::return_value(self)
+    }
+    fn payload_kind(&self, _result: usize) -> Option<ScalarKind> {
+        None
+    }
+    fn legacy_graph(&self) -> Option<&Graph> {
+        Some(self)
+    }
+    #[cfg(test)]
+    fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph> {
+        None
+    }
+}
+#[cfg(test)]
+impl EmissionGraph for rable_mir::heap_map_graph::TypedGraph {
+    fn source(&self) -> &str {
+        self.source()
+    }
+    fn tier(&self) -> HeapMapTier {
+        self.tier()
+    }
+    fn sites(&self) -> &[Site] {
+        self.sites()
+    }
+    fn owner_count(&self) -> usize {
+        self.owner_types().len()
+    }
+    fn result_count(&self) -> usize {
+        self.result_types().len()
+    }
+    fn positive_reserve_sites(&self) -> usize {
+        self.positive_reserve_sites()
+    }
+    fn return_value(&self) -> ReturnValue {
+        self.return_value()
+    }
+    fn payload_kind(&self, result: usize) -> Option<ScalarKind> {
+        self.result_types().get(result)?.field_kind(Field::Value)
+    }
+    fn legacy_graph(&self) -> Option<&Graph> {
+        None
+    }
+    fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph> {
+        Some(self)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Tag {
     Call { id: FuncId, index: usize },
@@ -27,13 +114,13 @@ enum Tag {
 fn marker_ref(index: usize) -> Result<u16, String> {
     narrow(index + 1)
 }
-fn owner_slot(graph: &Graph, owner: usize) -> Result<u16, String> {
+fn owner_slot(graph: &impl EmissionGraph, owner: usize) -> Result<u16, String> {
     if owner >= graph.owner_count() {
         return Err("map owner outside exact graph".into());
     }
     narrow(owner)
 }
-fn result_slots(graph: &Graph, result: usize) -> Result<(u16, u16), String> {
+fn result_slots(graph: &impl EmissionGraph, result: usize) -> Result<(u16, u16), String> {
     if result >= graph.result_count() {
         return Err("map result outside exact graph".into());
     }
@@ -43,7 +130,7 @@ fn result_slots(graph: &Graph, result: usize) -> Result<(u16, u16), String> {
         .ok_or("map role slot")?;
     Ok((narrow(at)?, narrow(at + 1)?))
 }
-fn describe(graph: &Graph) -> Result<(u16, Vec<HeapMapSite>), String> {
+fn describe(graph: &impl EmissionGraph) -> Result<(u16, Vec<HeapMapSite>), String> {
     if graph.sites().is_empty()
         || graph.sites().len() > 64
         || graph.owner_count() > 8
@@ -143,6 +230,14 @@ impl Emitter<'_> {
             .icmp_imm(IntCC::UnsignedLessThanOrEqual, value, max);
         self.b.ins().trapz(ok, TRAP_MAP);
     }
+    fn canonical_payload(&mut self, value: Value, kind: Option<ScalarKind>) {
+        match kind {
+            Some(ScalarKind::Bool) => self.upper(value, 1),
+            Some(ScalarKind::U8) => self.upper(value, 255),
+            Some(ScalarKind::I16) => self.upper(value, 65_535),
+            Some(ScalarKind::U64) | None => {}
+        }
+    }
     fn tag(&mut self, t: Tag) -> Result<(), String> {
         let id = u32::try_from(self.tags.len() + 1).map_err(|_| "map tag budget")?;
         self.tags.push(t);
@@ -181,7 +276,7 @@ fn target(f: &ir::Function, reference: ir::FuncRef) -> Result<u32, String> {
     target_id(f, &f.dfg.ext_funcs[reference].name)
 }
 fn capture(
-    graph: &Graph,
+    graph: &impl EmissionGraph,
     before: &ir::Function,
     code: &CompiledCode,
     tags: &[Tag],
@@ -407,7 +502,7 @@ impl Captured {
         Ok(())
     }
 }
-fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
+fn object(graph: &impl EmissionGraph) -> Result<(Vec<u8>, Captured), String> {
     let (marker, sites) = describe(graph)?;
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
@@ -484,7 +579,9 @@ fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
                 e.upper(*status, 2);
                 e.store(s.status.ok_or("map reserve status slot")?, *status);
             }
-            O::Put { key, value, .. } => {
+            O::Put {
+                key, value, dest, ..
+            } => {
                 e.positive(token);
                 let key = e.constant(*key);
                 let value = e.constant(*value);
@@ -493,10 +590,11 @@ fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
                     return Err("map put result arity".into());
                 };
                 e.upper(*status, 2);
+                e.canonical_payload(*old, graph.payload_kind(*dest));
                 e.store(s.status.ok_or("map put status slot")?, *status);
                 e.store(s.value.ok_or("map put old slot")?, *old);
             }
-            O::Get { key, .. } | O::Remove { key, .. } => {
+            O::Get { key, dest, .. } | O::Remove { key, dest, .. } => {
                 e.positive(token);
                 let key = e.constant(*key);
                 let out = e.runtime(s.operation, index, &[token, key])?;
@@ -504,6 +602,7 @@ fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
                     return Err("map lookup result arity".into());
                 };
                 e.upper(*status, 1);
+                e.canonical_payload(*value, graph.payload_kind(*dest));
                 e.store(s.status.ok_or("map lookup status slot")?, *status);
                 e.store(s.value.ok_or("map lookup payload slot")?, *value);
             }
@@ -740,20 +839,60 @@ enum LinkAdmission<'a> {
     ExplicitPrivate,
 }
 
+// Keep the admitted proof itself attached to any shared layout/link
+// operation; a bool or a raw graph alone cannot grant public authority.
+enum GraphLinkAdmission<'a> {
+    Legacy {
+        proof: &'a rable_logic::heap_map_proof::VerifiedHeapMap,
+        admission: LinkAdmission<'a>,
+    },
+    #[cfg(test)]
+    TypedPrivate(&'a rable_logic::heap_map_proof::VerifiedTypedHeapMap),
+}
+
 fn link_exact_heap_map(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
     directory: tempfile::TempDir,
     admission: LinkAdmission<'_>,
 ) -> Result<LinkedHeapMap, String> {
+    link_graph_exact(
+        proof.graph(),
+        directory,
+        GraphLinkAdmission::Legacy { proof, admission },
+    )
+}
+
+fn link_graph_exact(
+    graph: &impl EmissionGraph,
+    directory: tempfile::TempDir,
+    admission: GraphLinkAdmission<'_>,
+) -> Result<LinkedHeapMap, String> {
     use buffer_link::HeapMapRuntimeTier as Runtime;
-    let graph = proof.graph();
     let tier = graph.tier();
     let selected_for_public = match admission {
-        LinkAdmission::LegacyNarrow if tier == HeapMapTier::Slots8 => true,
-        LinkAdmission::Selected(selected) if std::ptr::eq(proof, selected.proof()) => true,
+        GraphLinkAdmission::Legacy { proof, admission }
+            if graph
+                .legacy_graph()
+                .is_some_and(|g| std::ptr::eq(g, proof.graph())) =>
+        {
+            match admission {
+                LinkAdmission::LegacyNarrow if tier == HeapMapTier::Slots8 => true,
+                LinkAdmission::Selected(selected) if std::ptr::eq(proof, selected.proof()) => true,
+                #[cfg(test)]
+                LinkAdmission::ExplicitPrivate if tier != HeapMapTier::Slots8 => false,
+                _ => return Err("heap map proof lacks the exact link admission".into()),
+            }
+        }
         #[cfg(test)]
-        LinkAdmission::ExplicitPrivate if tier != HeapMapTier::Slots8 => false,
-        _ => return Err("heap map proof lacks the exact link admission".into()),
+        GraphLinkAdmission::TypedPrivate(proof)
+            if tier == HeapMapTier::Slots8
+                && graph
+                    .typed_graph()
+                    .is_some_and(|g| std::ptr::eq(g, proof.graph())) =>
+        {
+            false
+        }
+        _ => return Err("heap map graph lacks matching proof authority".into()),
     };
     let (object, capture) = object(graph)?;
     let runtime = match tier {
@@ -783,6 +922,87 @@ fn link_exact_heap_map(
         directory,
         path,
         original,
+    };
+    result.check()?;
+    Ok(result)
+}
+
+// Test-only typed artifact. No path, mode-change, publication or raw
+// LinkedHeapMap getter. The exact sealed typed graph travels with the image.
+#[cfg(test)]
+pub(crate) struct LinkedTypedHeapMap {
+    inner: LinkedHeapMap,
+    graph: rable_mir::heap_map_graph::TypedGraph,
+}
+#[cfg(test)]
+impl LinkedTypedHeapMap {
+    pub(crate) fn graph(&self) -> &rable_mir::heap_map_graph::TypedGraph {
+        &self.graph
+    }
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+    pub(crate) fn plan(&self) -> &HeapMapPlan {
+        self.inner.plan()
+    }
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.inner.is_public_candidate()
+            || self.inner.tier() != self.graph.tier()
+            || self.inner.source() != self.graph.source()
+        {
+            return Err("typed map retained source/type/profile mismatch".into());
+        }
+        self.inner.check()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn link_typed_heap_map(
+    proof: &rable_logic::heap_map_proof::VerifiedTypedHeapMap,
+) -> Result<LinkedTypedHeapMap, String> {
+    use rable_logic::heap_map_proof::TypedCompletion;
+    let graph = proof.graph();
+    // Linux local exit ABI is byte-sized. For the first private typed
+    // profile admit u64 status/literal or u8 payload/literal only. Full-width
+    // signed, unsigned payload or bool return remains mathematical proof.
+    let supported_return = matches!(
+        (graph.return_kind(), graph.return_value()),
+        (
+            ScalarKind::U64,
+            ReturnValue::Literal(_)
+                | ReturnValue::Field {
+                    field: Field::Status,
+                    ..
+                }
+        ) | (
+            ScalarKind::U8,
+            ReturnValue::Literal(_)
+                | ReturnValue::Field {
+                    field: Field::Value,
+                    ..
+                }
+        )
+    );
+    if !supported_return
+        || graph.tier() != HeapMapTier::Slots8
+        || graph.allowed_returns().iter().any(|&v| v > 255)
+        || proof.histories().len() != proof.references().len()
+        || proof.histories().iter().any(|h| match h.completion {
+            TypedCompletion::Returned(value) => graph
+                .return_kind()
+                .encode(value)
+                .ok()
+                .is_none_or(|v| v > 255),
+            TypedCompletion::MissingResponse { .. } => false,
+        })
+    {
+        return Err("typed map return outside private bounded exit profile".into());
+    }
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let inner = link_graph_exact(graph, directory, GraphLinkAdmission::TypedPrivate(proof))?;
+    let result = LinkedTypedHeapMap {
+        inner,
+        graph: graph.clone(),
     };
     result.check()?;
     Ok(result)

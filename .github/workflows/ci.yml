@@ -408,6 +408,10 @@ jobs:
             heap_map_gate::private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories
             heap_map_gate::candidate_heap_map_public_requires_exact_selected_tier_before_publication
             heap_map_gate::candidate_heap_map_public_wide_model_only_same_image_publication
+            typed_heap_map_gate::typed_map_i16_bool_collision_peer_and_status_all_exact_decoded_histories
+            typed_heap_map_gate::typed_map_u8_i16_negative_payload_and_u8_return_all_exact_decoded_histories
+            typed_heap_map_gate::typed_map_rejects_relabelled_source_plan_stale_bits_and_return
+            typed_heap_map_gate::typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link
             heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
             typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
@@ -536,6 +540,10 @@ jobs:
           --skip heap_map_gate::private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories
           --skip heap_map_gate::candidate_heap_map_public_requires_exact_selected_tier_before_publication
           --skip heap_map_gate::candidate_heap_map_public_wide_model_only_same_image_publication
+          --skip typed_heap_map_gate::typed_map_i16_bool_collision_peer_and_status_all_exact_decoded_histories
+          --skip typed_heap_map_gate::typed_map_u8_i16_negative_payload_and_u8_return_all_exact_decoded_histories
+          --skip typed_heap_map_gate::typed_map_rejects_relabelled_source_plan_stale_bits_and_return
+          --skip typed_heap_map_gate::typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link
           --skip heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
           --skip typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch

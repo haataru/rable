@@ -7,8 +7,8 @@ use rable_semantics::{
     dynamic_map_reference::Error as RawError,
     resource_reference::ReserveResponse::{self, Available, Denied},
     typed_map_reference::{
-        CollectionType, Error, Growth, GrowthResult, Item, Limits, Put, Scalar, ScalarKind, SetPut,
-        Slot, Store,
+        CollectionType, Error, Growth, GrowthResult, Item, Limits, Put, Scalar, ScalarError,
+        ScalarKind, SetPut, Slot, Store,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,11 +73,11 @@ fn exact_scalar_word_roundtrip_and_same_type_eq_hash_laws() {
         assert_eq!(canonical.len() as u64, last + 1);
         assert!(matches!(
             kind.decode(last + 1),
-            Err(Error::Noncanonical { .. })
+            Err(ScalarError::Noncanonical { .. })
         ));
         assert!(matches!(
             kind.decode(u64::MAX),
-            Err(Error::Noncanonical { .. })
+            Err(ScalarError::Noncanonical { .. })
         ));
     }
     let scalar64 = [
@@ -111,7 +111,7 @@ fn exact_scalar_word_roundtrip_and_same_type_eq_hash_laws() {
     assert_eq!(ScalarKind::I16.encode(Scalar::I16(-1)), Ok(65_535));
     assert!(matches!(
         ScalarKind::I16.decode(u64::MAX),
-        Err(Error::Noncanonical { .. })
+        Err(ScalarError::Noncanonical { .. })
     ));
     // Identical canonical bit words across domains never imply type equality.
     for k in KINDS {
@@ -120,8 +120,11 @@ fn exact_scalar_word_roundtrip_and_same_type_eq_hash_laws() {
                 let a = k.decode(1).unwrap();
                 let b = other.decode(1).unwrap();
                 assert_ne!(a, b);
-                assert!(matches!(k.hash(b), Err(Error::WrongScalar { .. })));
-                assert!(matches!(k.equal(a, b), Err(Error::WrongScalar { .. })));
+                assert!(matches!(k.hash(b), Err(ScalarError::WrongScalar { .. })));
+                assert!(matches!(
+                    k.equal(a, b),
+                    Err(ScalarError::WrongScalar { .. })
+                ));
             }
         }
     }
@@ -182,16 +185,16 @@ fn exact_mir_scalar_admission_does_not_erase_nominal_types() {
             variants: vec![("Some".into(), vec![Ty::U8])],
         },
     ] {
-        assert_eq!(ScalarKind::from_mir(&ty), Err(Error::UnsupportedType));
+        assert_eq!(ScalarKind::from_mir(&ty), Err(ScalarError::UnsupportedType));
         assert_eq!(
             CollectionType::map(&ty, &Ty::Bool),
-            Err(Error::UnsupportedType)
+            Err(ScalarError::UnsupportedType)
         );
         assert_eq!(
             CollectionType::map(&Ty::Bool, &ty),
-            Err(Error::UnsupportedType)
+            Err(ScalarError::UnsupportedType)
         );
-        assert_eq!(CollectionType::set(&ty), Err(Error::UnsupportedType));
+        assert_eq!(CollectionType::set(&ty), Err(ScalarError::UnsupportedType));
     }
     for value in [
         MirCopyValue::I8(1),
@@ -202,7 +205,10 @@ fn exact_mir_scalar_admission_does_not_erase_nominal_types() {
             fields: vec![MirCopyValue::U8(1)],
         },
     ] {
-        assert_eq!(Scalar::from_mir_copy(&value), Err(Error::UnsupportedType));
+        assert_eq!(
+            Scalar::from_mir_copy(&value),
+            Err(ScalarError::UnsupportedType)
+        );
     }
     assert_eq!(
         Scalar::from_mir_copy(&MirCopyValue::I16(i16::MIN)),

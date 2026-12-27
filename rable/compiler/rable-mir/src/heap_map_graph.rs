@@ -3,6 +3,8 @@
 //! Every graph comes from exact source bytes; clients cannot install operations.
 use rable_syntax::{BinOp, Effect, Expr, ExprKind, Span, StmtKind, Type};
 use std::collections::{BTreeMap, BTreeSet};
+mod typed;
+pub use typed::{TypedGraph, TypedResultKind, lower_typed_source};
 
 pub type OwnerId = usize;
 pub type ResultId = usize;
@@ -438,43 +440,11 @@ pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError>
 /// larger tier. The unchanged syntax, owner/operation/site boundaries and
 /// exact source text remain binding even for larger initialized tables.
 pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, ProjectionError> {
-    if source.len() > MAX_SOURCE_BYTES {
-        return Err(ProjectionError::Bounds);
-    }
-    let raw = rable_syntax::parse_project_module(source).map_err(ProjectionError::Syntax)?;
-    let raw = raw.into_parts();
-    if !raw.structs.is_empty()
-        || !raw.enums.is_empty()
-        || !raw.constants.is_empty()
-        || !raw.modules.is_empty()
-        || !raw.imports.is_empty()
-        || !raw.public.is_empty()
-        || !raw.methods.is_empty()
-        || raw.method_calls
-        || raw.traits.pending_span().is_some()
-        || raw.functions.len() != 1
-    {
-        return reject(
-            Span::default(),
-            "expected standalone one-function map source",
-        );
-    }
-    let main = &raw.functions[0];
-    if main.name != "main"
-        || !main.verified
-        || !main.params.is_empty()
-        || main.is_generic()
-        || main.ret != Type::U64
-        || main.effects != [Effect::Alloc]
-        || !main.requires.is_empty()
-        || main.ensures.len() != 1
-        || main.decreases.is_some()
-    {
-        return reject(
-            main.span,
-            "expected verified no-argument u64 main with exact Alloc effect and one finite contract",
-        );
-    }
+    let main = parse_closed_main(
+        source,
+        |ty| *ty == Type::U64,
+        "expected verified no-argument u64 main with exact Alloc effect and one finite contract",
+    )?;
     let mut allowed = BTreeSet::new();
     return_contract(&main.ensures[0], &mut allowed)?;
     let mut lower = Lower {
@@ -539,4 +509,50 @@ pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, 
         allowed_returns: allowed.into_iter().collect(),
         positive_reserve_sites: lower.positive_reserve_sites,
     })
+}
+
+fn parse_closed_main(
+    source: &str,
+    allowed_ret: impl FnOnce(&Type) -> bool,
+    main_error: &'static str,
+) -> Result<rable_syntax::Function, ProjectionError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(ProjectionError::Bounds);
+    }
+    let raw = rable_syntax::parse_project_module(source).map_err(ProjectionError::Syntax)?;
+    let raw = raw.into_parts();
+    if !raw.structs.is_empty()
+        || !raw.enums.is_empty()
+        || !raw.constants.is_empty()
+        || !raw.modules.is_empty()
+        || !raw.imports.is_empty()
+        || !raw.public.is_empty()
+        || !raw.methods.is_empty()
+        || raw.method_calls
+        || raw.traits.pending_span().is_some()
+        || raw.functions.len() != 1
+    {
+        return reject(
+            Span::default(),
+            "expected standalone one-function map source",
+        );
+    }
+    let main = raw
+        .functions
+        .into_iter()
+        .next()
+        .expect("exactly one function");
+    if main.name != "main"
+        || !main.verified
+        || !main.params.is_empty()
+        || main.is_generic()
+        || !allowed_ret(&main.ret)
+        || main.effects != [Effect::Alloc]
+        || !main.requires.is_empty()
+        || main.ensures.len() != 1
+        || main.decreases.is_some()
+    {
+        return reject(main.span, main_error);
+    }
+    Ok(main)
 }

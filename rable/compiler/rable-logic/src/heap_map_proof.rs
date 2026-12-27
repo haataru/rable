@@ -4,6 +4,11 @@
 use rable_mir::heap_map_graph::{self as graph, Field, Graph, HeapMapTier, Operation, ReturnValue};
 use rable_semantics::resource_reference::ReserveResponse;
 use std::collections::{BTreeMap, BTreeSet};
+mod typed;
+pub use typed::{
+    TypedCompletion, TypedHistory, TypedProofError, TypedProofResult, TypedProofStep,
+    VerifiedTypedHeapMap, verify_typed,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Slot {
