@@ -37,7 +37,7 @@ impl Ready {
             .set_permissions(fs::Permissions::from_mode(0o500))
             .map_err(|e| e.to_string())?;
         f.check_mode(0o500)?;
-        let result = run_original(&self);
+        let result = run_original(ExactPhysical::Narrow(&self));
         f.check_mode(0o500)?;
         // Return to non-executable mode when finished, even on a child
         // status failure. The enclosing TempDir then removes this fixture.
@@ -66,8 +66,15 @@ fn make_new(path: &Path) -> Result<fs::File> {
 // Sole process path, reachable only by the explicit ignored exact tests
 // through Ready. Normal host exit and descriptors are evidence, not physical
 // map membership/allocator chronology, which remain independently modeled.
-fn run_original(gate: &Ready) -> Result<u8> {
-    let f = gate.preflight.artifact();
+enum ExactPhysical<'a> {
+    Narrow(&'a Ready),
+    Wide(&'a WideReady),
+}
+fn run_original(gate: ExactPhysical<'_>) -> Result<u8> {
+    let f = match gate {
+        ExactPhysical::Narrow(g) => g.preflight.artifact(),
+        ExactPhysical::Wide(g) => g.preflight.artifact(),
+    };
     let dir = tempfile::tempdir_in(f.directory.path()).map_err(|e| e.to_string())?;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -186,4 +193,127 @@ fn private_heap_map_peer_move_native_after_exact_gate() {
 #[ignore = "explicit controlled Linux heap-map zero/no-op fixture; no default launch"]
 fn private_heap_map_zero_and_noop_native_after_exact_gate() {
     assert_eq!(Ready::new(Kind::ZeroAndNoop).unwrap().run().unwrap(), 0);
+}
+
+// Separate wide fixed-source preflight. There is intentionally no way to
+// turn an ordinary or caller-created wide decoded artifact executable here.
+use crate::heap_map_gate::{
+    FixedWideMapNativeKind as WideKind, FixedWideMapPreflight, prepare_fixed_wide_physical,
+};
+struct WideReady {
+    preflight: FixedWideMapPreflight,
+}
+impl WideReady {
+    fn new(kind: WideKind) -> Result<Self> {
+        let preflight = prepare_fixed_wide_physical(kind)?;
+        if preflight.kind() != kind {
+            return Err("wide map fixed kind differs".into());
+        }
+        let result = Self { preflight };
+        result.check()?;
+        Ok(result)
+    }
+    fn check(&self) -> Result<()> {
+        let f = self.preflight.artifact();
+        if f.tier() != self.preflight.kind().tier() {
+            return Err("wide map exact retained tier differs".into());
+        }
+        f.check()
+    }
+    fn run(self) -> Result<u8> {
+        self.check()?;
+        let f = self.preflight.artifact();
+        // Only the held file already matched against every full/short wide
+        // source/reference/decoded history receives executable permission.
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = f.check_mode(0o500) {
+            let _ = f
+                .original
+                .set_permissions(fs::Permissions::from_mode(0o400));
+            return Err(e);
+        }
+        let actual = run_original(ExactPhysical::Wide(&self));
+        let unchanged = f.check_mode(0o500);
+        // Return the same original inode to non-executable mode even if the
+        // controlled child had an abnormal outcome.
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|e| e.to_string())?;
+        unchanged?;
+        self.check()?;
+        let status = actual?;
+        if status != self.preflight.kind().normal() {
+            return Err(format!("wide map normal child exit differs: {status}"));
+        }
+        Ok(status)
+    }
+}
+#[test]
+fn private_wide_heap_map_physical_all_three_preflight_without_launch() {
+    for kind in [WideKind::Collision16, WideKind::Grow64, WideKind::Peer64] {
+        let ready = WideReady::new(kind).unwrap();
+        ready.check().unwrap();
+        let f = ready.preflight.artifact();
+        assert_eq!(f.tier(), kind.tier());
+        assert_eq!(
+            fs::metadata(&f.path).unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+    }
+}
+#[test]
+fn private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch() {
+    let ready = WideReady::new(WideKind::Collision16).unwrap();
+    let f = ready.preflight.artifact();
+    let old = f.directory.path().join("retained-original");
+    fs::rename(&f.path, &old).unwrap();
+    fs::copy(&old, &f.path).unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), f.bytes);
+    assert!(ready.check().is_err());
+
+    let ready = WideReady::new(WideKind::Grow64).unwrap();
+    let f = ready.preflight.artifact();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&f.path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(ready.check().is_err());
+
+    let ready = WideReady::new(WideKind::Peer64).unwrap();
+    fs::set_permissions(
+        &ready.preflight.artifact().path,
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert!(ready.check().is_err());
+}
+#[test]
+#[ignore = "explicit controlled Linux wide HashMap collision16 fixture; no default launch"]
+fn private_wide_heap_map_collision16_native_after_exact_gate() {
+    assert_eq!(
+        WideReady::new(WideKind::Collision16)
+            .unwrap()
+            .run()
+            .unwrap(),
+        116
+    );
+}
+#[test]
+#[ignore = "explicit controlled Linux wide HashMap grow64 fixture; no default launch"]
+fn private_wide_heap_map_grow64_native_after_exact_gate() {
+    assert_eq!(
+        WideReady::new(WideKind::Grow64).unwrap().run().unwrap(),
+        211
+    );
+}
+#[test]
+#[ignore = "explicit controlled Linux wide HashMap peer64 fixture; no default launch"]
+fn private_wide_heap_map_peer64_native_after_exact_gate() {
+    assert_eq!(WideReady::new(WideKind::Peer64).unwrap().run().unwrap(), 77);
 }

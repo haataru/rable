@@ -1650,124 +1650,192 @@ fn private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link() {
     }
 }
 
+/// Same exact retained 0400 image gate for model tests and the three fixed
+/// physical preflights. No proof input, tier or descriptor supplied by caller
+/// can bypass the fixed source's complete allocation history set.
+#[cfg(test)]
+fn check_wide_artifact(
+    w: WideFixture,
+    inputs: &GateInputs,
+    artifact: &crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap,
+) -> Result<(usize, usize), String> {
+    use rable_semantics::{HeapMapModelRun as Run, model_closed_heap_map_elf_tier_checked};
+    let graph = inputs.verified.graph();
+    let plan = artifact.plan();
+    let tier = decoded_tier(w.tier);
+    if graph.source() != w.fixture.source
+        || artifact.source() != graph.source()
+        || graph.tier() != w.tier
+        || artifact.tier() != w.tier
+        || inputs.histories.len() != (1usize << (w.fixture.k + 1)) - 1
+    {
+        return Err("wide map exact source/tier/history extent differs".into());
+    }
+    artifact.check()?;
+    let retained = artifact.bytes().to_vec();
+    compare_catalog(graph, plan)?;
+    let mut wrong_catalog = plan.clone();
+    wrong_catalog.sites.swap(0, 1);
+    if compare_catalog(graph, &wrong_catalog).is_ok() {
+        return Err("wide map altered catalog accepted".into());
+    }
+    for other in [Slots8, Slots16, Slots64] {
+        if other != w.tier {
+            let mismatch = model_closed_heap_map_elf_tier_checked(
+                artifact.bytes(),
+                FUEL,
+                plan,
+                &[],
+                decoded_tier(other),
+            );
+            if !matches!(mismatch,Err(e) if e.contains("tier marker")) {
+                return Err("wide map cross-tier marker accepted or unexpected error".into());
+            }
+        }
+    }
+    let (mut complete, mut incomplete, mut normal) = (0, 0, false);
+    for ((_, responses), h) in schedules(w.fixture.k).zip(&inputs.histories) {
+        if h.responses != responses {
+            return Err("wide map exact retained schedule differs".into());
+        }
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("wide map original bytes changed".into());
+        }
+        let actual = observe(graph, artifact.bytes(), plan, &h.responses)
+            .map_err(|e| format!("{} {:?}: {e}", w.fixture.name, h.responses))?;
+        compare_machine_history(graph, plan, h, &actual)
+            .map_err(|e| format!("{} {:?}: {e}", w.fixture.name, h.responses))?;
+        let (ops, actual_tier) = match &actual {
+            Run::Complete(o) => (&o.operations, o.tier),
+            Run::MissingResponse(o) => (&o.operations, o.tier),
+        };
+        if actual_tier != tier
+            || ops.iter().map(|o| o.events.len()).sum::<usize>()
+                > tier
+                    .max_total_events()
+                    .ok_or("wide map tier event bound absent")?
+        {
+            return Err("wide map observed tier/event bound differs".into());
+        }
+        for op in ops {
+            if op.events.len() > 16_384 {
+                return Err("wide map operation event bound exceeded".into());
+            }
+            for maps in [&op.before, &op.after] {
+                if maps.len() > 2
+                    || maps
+                        .iter()
+                        .any(|m| m.bytes.len() as u64 > tier.max_mapping_bytes())
+                {
+                    return Err("wide map observed physical extent outside tier".into());
+                }
+            }
+        }
+        let reject = |wrong: Run| -> Result<(), String> {
+            if compare_machine_history(graph, plan, h, &wrong).is_ok() {
+                return Err("wide map altered observation accepted".into());
+            }
+            Ok(())
+        };
+        match &actual {
+            Run::Complete(o) => {
+                complete += 1;
+                let mut wrong = o.clone();
+                wrong.tier = decoded_tier(Slots8);
+                reject(Run::Complete(wrong))?;
+                let mut wrong = o.clone();
+                wrong.elf.exit_arg ^= 256;
+                reject(Run::Complete(wrong))?;
+                let mut wrong = o.clone();
+                wrong.operations[0].offset ^= 1;
+                reject(Run::Complete(wrong))?;
+                let mut wrong = o.clone();
+                wrong.operations[0].result[0] = 0;
+                reject(Run::Complete(wrong))?;
+                if let Some(i) = o.operations.iter().position(|op| !op.events.is_empty()) {
+                    let mut wrong = o.clone();
+                    wrong.operations[i].events.pop();
+                    reject(Run::Complete(wrong))?;
+                }
+                if let Some(i) = o.operations.iter().position(|op| !op.after.is_empty()) {
+                    let mut wrong = o.clone();
+                    wrong.operations[i].after[0].bytes[0] ^= 1;
+                    reject(Run::Complete(wrong))?;
+                }
+                if h.responses.len() == w.fixture.k && h.responses.iter().all(|&r| r == Available) {
+                    let expected = *w
+                        .fixture
+                        .complete_returns
+                        .last()
+                        .ok_or("wide map literal normal result absent")?;
+                    if normal || o.elf.exit_arg != expected || u64::from(o.elf.exit) != expected {
+                        return Err("wide map literal normal result differs".into());
+                    }
+                    normal = true;
+                }
+            }
+            Run::MissingResponse(o) => {
+                incomplete += 1;
+                let mut wrong = o.clone();
+                wrong.tier = decoded_tier(Slots8);
+                reject(Run::MissingResponse(wrong))?;
+                let mut wrong = o.clone();
+                wrong.requested_bytes ^= 1;
+                reject(Run::MissingResponse(wrong))?;
+                let mut wrong = o.clone();
+                wrong.offset ^= 1;
+                reject(Run::MissingResponse(wrong))?;
+                let mut wrong = o.clone();
+                wrong.args[0] ^= 1;
+                reject(Run::MissingResponse(wrong))?;
+            }
+        }
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("wide map original bytes changed".into());
+        }
+    }
+    if observe(
+        graph,
+        artifact.bytes(),
+        plan,
+        &vec![Available; w.fixture.k + 1],
+    )
+    .is_ok()
+    {
+        return Err("wide map excess schedule accepted".into());
+    }
+    let counts = match w.fixture.name {
+        "wide_collision16" => (5, 2),
+        "wide_grow64" => (10, 5),
+        "wide_peer64" => (8, 7),
+        _ => return Err("unknown fixed wide map".into()),
+    };
+    if !normal
+        || (complete, incomplete) != counts
+        || complete + incomplete != (1usize << (w.fixture.k + 1)) - 1
+    {
+        return Err("wide map exact fixed history coverage differs".into());
+    }
+    artifact.check()?;
+    if artifact.bytes() != retained.as_slice() {
+        return Err("wide map final original bytes changed".into());
+    }
+    Ok(counts)
+}
+
 #[test]
 fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories() {
     use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map, link_heap_map_wide};
-    use rable_semantics::{HeapMapModelRun as Run, model_closed_heap_map_elf_tier_checked};
     let mut totals = (0, 0);
     for w in WIDE_FIXTURES {
         let inputs = prepare_wide(w).unwrap();
-        let graph = inputs.verified.graph();
         assert!(link_heap_map(&inputs.verified).is_err());
         let artifact = link_heap_map_wide(&inputs.verified).unwrap();
-        let plan = artifact.plan();
-        let tier = decoded_tier(w.tier);
-        assert_eq!(artifact.tier(), graph.tier());
-        assert_eq!(artifact.source(), graph.source());
-        artifact.check().unwrap();
-        let retained = artifact.bytes().to_vec();
-        compare_catalog(graph, plan).unwrap();
-        let mut wrong_catalog = plan.clone();
-        wrong_catalog.sites.swap(0, 1);
-        assert!(compare_catalog(graph, &wrong_catalog).is_err());
-        for other in [Slots8, Slots16, Slots64] {
-            if other != w.tier {
-                assert!(
-                    model_closed_heap_map_elf_tier_checked(
-                        artifact.bytes(),
-                        FUEL,
-                        plan,
-                        &[],
-                        decoded_tier(other)
-                    )
-                    .unwrap_err()
-                    .contains("tier marker")
-                );
-            }
-        }
-        for h in &inputs.histories {
-            artifact.check().unwrap();
-            assert_eq!(artifact.bytes(), retained.as_slice());
-            let actual = observe(graph, artifact.bytes(), plan, &h.responses)
-                .unwrap_or_else(|e| panic!("{} {:?}: {e}", w.fixture.name, h.responses));
-            compare_machine_history(graph, plan, h, &actual)
-                .unwrap_or_else(|e| panic!("{} {:?}: {e}", w.fixture.name, h.responses));
-            let (ops, actual_tier) = match &actual {
-                Run::Complete(o) => (&o.operations, o.tier),
-                Run::MissingResponse(o) => (&o.operations, o.tier),
-            };
-            assert_eq!(actual_tier, tier);
-            let budget = tier.max_total_events().unwrap();
-            assert!(ops.iter().map(|o| o.events.len()).sum::<usize>() <= budget);
-            for op in ops {
-                assert!(op.events.len() <= 16_384);
-                for maps in [&op.before, &op.after] {
-                    assert!(maps.len() <= 2);
-                    for map in maps {
-                        assert!(map.bytes.len() as u64 <= tier.max_mapping_bytes());
-                    }
-                }
-            }
-            // Independently demand rejection of changed decoded tier, exact
-            // operation offset, result, event, heap bytes, and short boundary.
-            let reject =
-                |wrong: Run| assert!(compare_machine_history(graph, plan, h, &wrong).is_err());
-            match &actual {
-                Run::Complete(o) => {
-                    totals.0 += 1;
-                    let mut wrong = o.clone();
-                    wrong.tier = decoded_tier(Slots8);
-                    reject(Run::Complete(wrong));
-                    let mut wrong = o.clone();
-                    wrong.elf.exit_arg ^= 256;
-                    reject(Run::Complete(wrong));
-                    let mut wrong = o.clone();
-                    wrong.operations[0].offset ^= 1;
-                    reject(Run::Complete(wrong));
-                    let mut wrong = o.clone();
-                    wrong.operations[0].result[0] = 0;
-                    reject(Run::Complete(wrong));
-                    if let Some(i) = o.operations.iter().position(|op| !op.events.is_empty()) {
-                        let mut wrong = o.clone();
-                        wrong.operations[i].events.pop();
-                        reject(Run::Complete(wrong));
-                    }
-                    if let Some(i) = o.operations.iter().position(|op| !op.after.is_empty()) {
-                        let mut wrong = o.clone();
-                        wrong.operations[i].after[0].bytes[0] ^= 1;
-                        reject(Run::Complete(wrong));
-                    }
-                }
-                Run::MissingResponse(o) => {
-                    totals.1 += 1;
-                    let mut wrong = o.clone();
-                    wrong.tier = decoded_tier(Slots8);
-                    reject(Run::MissingResponse(wrong));
-                    let mut wrong = o.clone();
-                    wrong.requested_bytes ^= 1;
-                    reject(Run::MissingResponse(wrong));
-                    let mut wrong = o.clone();
-                    wrong.offset ^= 1;
-                    reject(Run::MissingResponse(wrong));
-                    let mut wrong = o.clone();
-                    wrong.args[0] ^= 1;
-                    reject(Run::MissingResponse(wrong));
-                }
-            }
-            artifact.check().unwrap();
-            assert_eq!(artifact.bytes(), retained.as_slice());
-        }
-        assert!(
-            observe(
-                graph,
-                artifact.bytes(),
-                plan,
-                &vec![Available; w.fixture.k + 1]
-            )
-            .is_err()
-        );
-        artifact.check().unwrap();
-        assert_eq!(artifact.bytes(), retained.as_slice());
+        let (complete, incomplete) = check_wide_artifact(w, &inputs, &artifact).unwrap();
+        totals.0 += complete;
+        totals.1 += incomplete;
     }
     assert_eq!(totals, (23, 14));
 }
@@ -1798,4 +1866,73 @@ fn candidate_heap_map_public_rejects_private_wide_before_publication() {
     assert!(ModelMatched::check(&narrow, &artifact).is_err());
     assert!(!target.exists());
     artifact.check().unwrap();
+}
+
+// Separate fixed normal Linux preflight evidence; an arbitrary wide graph or
+// ordinary model-only linked artifact cannot manufacture this type.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FixedWideMapNativeKind {
+    Collision16,
+    Grow64,
+    Peer64,
+}
+#[cfg(test)]
+impl FixedWideMapNativeKind {
+    fn fixture(self) -> WideFixture {
+        WIDE_FIXTURES[match self {
+            Self::Collision16 => 0,
+            Self::Grow64 => 1,
+            Self::Peer64 => 2,
+        }]
+    }
+    pub(crate) fn normal(self) -> u8 {
+        match self {
+            Self::Collision16 => 116,
+            Self::Grow64 => 211,
+            Self::Peer64 => 77,
+        }
+    }
+    pub(crate) fn tier(self) -> graph::HeapMapTier {
+        match self {
+            Self::Collision16 => Slots16,
+            Self::Grow64 | Self::Peer64 => Slots64,
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) struct FixedWideMapPreflight {
+    kind: FixedWideMapNativeKind,
+    artifact: crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap,
+}
+#[cfg(test)]
+impl FixedWideMapPreflight {
+    pub(crate) fn kind(&self) -> FixedWideMapNativeKind {
+        self.kind
+    }
+    pub(crate) fn artifact(
+        &self,
+    ) -> &crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap {
+        &self.artifact
+    }
+}
+#[cfg(test)]
+pub(crate) fn prepare_fixed_wide_physical(
+    kind: FixedWideMapNativeKind,
+) -> Result<FixedWideMapPreflight, String> {
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map, link_heap_map_wide};
+    let w = kind.fixture();
+    if w.tier != kind.tier()
+        || w.fixture.complete_returns.last().copied() != Some(u64::from(kind.normal()))
+    {
+        return Err("wide map fixed tier/normal literal differs".into());
+    }
+    let inputs = prepare_wide(w)?;
+    if link_heap_map(&inputs.verified).is_ok() {
+        return Err("wide map acquired narrow emitter route".into());
+    }
+    let artifact = link_heap_map_wide(&inputs.verified)?;
+    check_wide_artifact(w, &inputs, &artifact)?;
+    artifact.check()?;
+    Ok(FixedWideMapPreflight { kind, artifact })
 }
