@@ -1,6 +1,9 @@
 //! Compiler-bound multi-activation typed observation over the existing
 //! closed resource machine model. Owner-only helper signatures, no host.
 use super::{typed::GenericTypedState, *};
+#[path = "scoped_typed_observer.rs"]
+mod scoped;
+pub use scoped::*;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ComposedTypedPhase {
@@ -178,6 +181,7 @@ impl ComposedTypedFixtureFrame {
         &self,
         shapes: &GenericTypedState,
         frames: &BTreeMap<u16, Self>,
+        scoped: bool,
     ) -> Result<ResourceGraphFrame, String> {
         if self.slot_words == 0
             || self.slot_words > 256
@@ -286,7 +290,7 @@ impl ComposedTypedFixtureFrame {
             let args = match (callee.abi, c.take) {
                 (ComposedTypedAbi::FreshOwner { shape, .. }, None) if shape == dest.shape => vec![],
                 (ComposedTypedAbi::TakeReturnOwner { shape, .. }, Some(local))
-                    if shape == dest.shape && local != c.dest =>
+                    if shape == dest.shape && (scoped == (local == c.dest)) =>
                 {
                     let src = self.owner(local)?;
                     if src.shape != shape {
@@ -361,6 +365,7 @@ struct PrimitivePending {
     owners_before: Vec<ComposedTypedOwnerBinding>,
 }
 pub(super) struct Trace {
+    scope: Option<scoped::Scope>,
     frames: BTreeMap<u16, ComposedTypedFixtureFrame>,
     state: GenericTypedState,
     activations: BTreeMap<u64, Activation>,
@@ -404,6 +409,7 @@ impl Trace {
             .events
             .len()
             .checked_add(watch.events.len())
+            .and_then(|n| n.checked_add(self.scope.as_ref().map_or(0, |s| s.events.len())))
             .is_none_or(|n| n > self.event_bound)
         {
             return err("composed typed actual trace bound exceeded");
@@ -411,6 +417,9 @@ impl Trace {
         Ok(())
     }
     pub(super) fn check_suspended(&self, watch: &Watch, cpu: &Cpu<'_>) -> Result<(), String> {
+        if let Some(scope) = &self.scope {
+            scope.check_holder(self, watch, cpu)?;
+        }
         // The actual call hook clears the parent mask only after the
         // exact Take store. No write to a suspended role area is allowed.
         for f in watch.stack.iter().rev().skip(1) {
@@ -709,7 +718,11 @@ impl Trace {
             .activations
             .get(&f.activation)
             .ok_or("composed typed primitive activation absent")?;
-        if self.primitive.is_some()
+        if self
+            .scope
+            .as_ref()
+            .is_some_and(|s| !s.ready_for_op(f.activation))
+            || self.primitive.is_some()
             || !state.entered
             || state.call.is_some()
             || state.terminal.is_some()
@@ -886,6 +899,12 @@ impl Trace {
             .ip()
             .checked_sub(watch.functions[&f.function].0)
             .ok_or("composed typed marker offset")?;
+        if let Some(edge) = self.scope.as_ref().and_then(|s| s.edge(f.function, offset)) {
+            let mut s = self.scope.take().ok_or("scoped observer absent")?;
+            s.boundary(self, watch, cpu, edge)?;
+            self.scope = Some(s);
+            return self.budget(watch);
+        }
         let marker = *desc
             .markers
             .iter()
@@ -893,6 +912,13 @@ impl Trace {
             .ok_or("composed typed marker outside exact source range")?;
         if known_word(cpu, f.slot + 8 * u64::from(desc.marker_slot))? != u64::from(marker.value) {
             return err("composed typed actual marker value differs");
+        }
+        let after_loan_edge = match &mut self.scope {
+            Some(s) => s.ordinary(f.activation, f.function, marker)?,
+            None => false,
+        };
+        if after_loan_edge && !exact_writes(mask, &[desc.marker_slot]) {
+            return err("scoped data changed between paired markers");
         }
         let state = self
             .activations
@@ -962,7 +988,7 @@ impl Trace {
                     .iter()
                     .find(|c| c.block == marker.block && Some(c.op) == marker.op)
                     .ok_or("composed typed Call site absent")?;
-                if current.iter().any(|o| o.local == c.dest) {
+                if self.scope.is_none() && current.iter().any(|o| o.local == c.dest) {
                     return err("composed typed call destination occupied");
                 }
                 let taken = match c.take {
@@ -991,7 +1017,7 @@ impl Trace {
                 if call.site.block != marker.block
                     || Some(call.site.op) != marker.op
                     || !current.iter().any(|o| o.local == dest.local && o.id == id)
-                    || !exact_writes(mask, &[desc.marker_slot, dest.slot])
+                    || (!after_loan_edge && !exact_writes(mask, &[desc.marker_slot, dest.slot]))
                 {
                     return err("composed typed returned owner not accepted at exact Resume");
                 }
@@ -1061,6 +1087,15 @@ pub fn model_closed_composed_typed_elf(
     plan: &ComposedTypedFixturePlan,
     allocations: &[ResourceFixtureAllocation],
 ) -> Result<ComposedTypedObservation, String> {
+    run(bytes, fuel, plan, allocations, None).map(|(observation, _)| observation)
+}
+fn run(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &ComposedTypedFixturePlan,
+    allocations: &[ResourceFixtureAllocation],
+    scope: Option<scoped::Scope>,
+) -> Result<(ComposedTypedObservation, Option<scoped::Scope>), String> {
     if bytes.len() > 16 * 1024 * 1024
         || fuel > 5_000_000
         || plan.frames.is_empty()
@@ -1111,7 +1146,7 @@ pub fn model_closed_composed_typed_elf(
     }
     let resource = frames
         .values()
-        .map(|f| f.resource_frame(&state, &frames))
+        .map(|f| f.resource_frame(&state, &frames, scope.is_some()))
         .collect::<Result<Vec<_>, _>>()?;
     let (resource_frames, functions, primitives) = graph::catalog(bytes, plan.entry, &resource)?;
     for f in frames.values() {
@@ -1120,7 +1155,11 @@ pub fn model_closed_composed_typed_elf(
             return err("composed typed marker outside linked function");
         }
     }
+    if let Some(s) = &scope {
+        s.bound(&functions)?;
+    }
     let trace = Trace {
+        scope,
         frames,
         state,
         activations: BTreeMap::new(),
@@ -1173,14 +1212,17 @@ pub fn model_closed_composed_typed_elf(
         .len()
         .checked_sub(consumed)
         .ok_or("composed typed allocation observation exceeds policy")?;
-    Ok(ComposedTypedObservation {
-        elf,
-        events: trace.events,
-        resource_events: watch.events,
-        allocations_consumed: consumed,
-        unused_allocations: unused,
-        retired: watch.retired,
-    })
+    Ok((
+        ComposedTypedObservation {
+            elf,
+            events: trace.events,
+            resource_events: watch.events,
+            allocations_consumed: consumed,
+            unused_allocations: unused,
+            retired: watch.retired,
+        },
+        trace.scope,
+    ))
 }
 #[cfg(test)]
 mod tests {
