@@ -17,7 +17,7 @@ struct Fixture {
     complete_returns: &'static [u64],
 }
 
-const FIXTURES: [Fixture; 3] = [
+const FIXTURES: [Fixture; 4] = [
     Fixture {
         name: "collision_rehash",
         source: include_str!("heap_map_gate_fixtures/collision_rehash.rb"),
@@ -35,6 +35,14 @@ const FIXTURES: [Fixture; 3] = [
         source: include_str!("heap_map_gate_fixtures/zero_and_noop.rb"),
         k: 2,
         complete_returns: &[0, 0, 0, 0],
+    },
+    Fixture {
+        name: "full_probe_hole",
+        source: include_str!("heap_map_gate_fixtures/full_probe_hole.rb"),
+        k: 3,
+        // Only the third allocation choice makes capacity eight available.
+        // The returned previous value of key 55 is 81 iff that growth succeeds.
+        complete_returns: &[0, 81, 0, 81, 0, 81, 0, 81],
     },
 ];
 
@@ -310,7 +318,7 @@ fn fixed_heap_map_all_proof_and_independent_reference_histories_agree() {
             count += 1;
         }
     }
-    assert_eq!(count, 37);
+    assert_eq!(count, 52);
 }
 
 #[test]
@@ -618,7 +626,96 @@ fn private_heap_map_exact_same_image_proof_reference_and_decoded_histories() {
         artifact.check().unwrap();
         assert_eq!(artifact.bytes(), retained.as_slice());
     }
-    // Two 3-site graphs have 8 complete/7 incomplete histories each.
+    // Three 3-site graphs have 8 complete/7 incomplete histories each.
     // The 2-site graph has 4 full plus one early completion, two misses.
-    assert_eq!((complete, incomplete), (21, 16));
+    assert_eq!((complete, incomplete), (29, 23));
+}
+
+#[test]
+fn fixed_full_probe_has_literal_slot_order_and_previous_value() {
+    use rable_semantics::dynamic_map_reference::Entry;
+    use rable_semantics::heap_map_reference::Event;
+    let fixture = FIXTURES[3];
+    let prepared = prepare_pure(fixture).unwrap();
+    let row = prepared
+        .histories
+        .iter()
+        .find(|h| h.responses == [Available, Available, Available])
+        .unwrap();
+    let steps = &row.expected.steps;
+    let pair = |status, value| Outcome::Pair { status, value };
+    let member = |key, value| Entry {
+        occupied: true,
+        key,
+        value,
+    };
+    let vacant = Entry::default();
+    // These are literal expected states, independent of both finite proof
+    // and semantic reference placement algorithms. Four slots wrap from
+    // home 3; replacement after deleting MAX must not insert a duplicate.
+    assert_eq!(steps[10].outcome, pair(1, 41));
+    assert_eq!(
+        steps[11].after.owners[0].initialized,
+        [member(7, 17), member(15, 31), member(23, 73), member(0, 5)]
+    );
+    // Rehash ascending original slots. The temp table has all initially
+    // zero lanes and the old logical backing generation is retired.
+    assert_eq!(
+        steps[12].after.owners[0].initialized,
+        [
+            member(15, 31),
+            member(23, 73),
+            member(0, 5),
+            vacant,
+            vacant,
+            vacant,
+            vacant,
+            member(7, 17)
+        ]
+    );
+    assert_eq!(steps[12].after.retired_backings, [0]);
+    assert_eq!(steps[12].after.owners[0].backing, Some(2));
+    assert_eq!(
+        steps[16].after.owners[0].initialized,
+        [
+            member(15, 31),
+            member(23, 73),
+            member(0, 5),
+            member(31, 51),
+            member(39, 61),
+            member(47, 71),
+            member(55, 81),
+            member(7, 17)
+        ]
+    );
+    assert_eq!(steps[17].outcome, pair(2, 0));
+    assert_eq!(steps[17].before, steps[17].after);
+    // The full probe is eight occupied tag/key reads for lookup followed
+    // by eight cyclic vacancy tags. No early stop or hidden write allowed.
+    assert_eq!(steps[17].events.len(), 24);
+    assert!(
+        steps[17]
+            .events
+            .iter()
+            .all(|e| matches!(e, Event::Lane { write: false, .. }))
+    );
+    assert_eq!(steps[18].outcome, pair(1, 51));
+    assert_eq!(steps[19].outcome, pair(1, 81));
+    let slots = &steps[19].after.owners[0].initialized;
+    assert_eq!(
+        slots[3],
+        Entry {
+            occupied: false,
+            key: 31,
+            value: 51
+        }
+    );
+    assert_eq!(slots[6], member(55, 99));
+    assert_eq!(steps[19].after.owners[0].len, 7);
+    assert_eq!(steps[19].after.owners[1], steps[8].after.owners[1]);
+    assert_eq!(steps[20].outcome, pair(1, 13));
+    assert_eq!(steps[22].outcome, pair(1, 5));
+    assert_eq!(steps[23].after.retired_backings, [0, 1, 2]);
+    assert!(steps[23].after.owners.is_empty());
+    assert_eq!(row.returned, Some(81));
 }
