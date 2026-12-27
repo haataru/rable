@@ -232,15 +232,18 @@ fn schedules(k: usize) -> impl Iterator<Item = (usize, Vec<ReserveResponse>)> {
     })
 }
 
-fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
-    let verified = proof::verify(fixture.source).map_err(|e| format!("map proof: {e:?}"))?;
+// Shared pure preparation seam for a future public route within the exact
+// sealed one-frame source profile. Fixed literal fixtures independently
+// check this result below. No emitter, output, or host authority is granted.
+fn prepare_source(source: &str) -> Result<GateInputs, String> {
+    let verified = proof::verify(source).map_err(|e| format!("map proof: {e:?}"))?;
     let graph = verified.graph();
-    if graph.source() != fixture.source
-        || graph.positive_reserve_sites() != fixture.k
-        || fixture.complete_returns.len() != 1 << fixture.k
-        || verified.histories().len() != (1 << (fixture.k + 1)) - 1
+    let k = graph.positive_reserve_sites();
+    if graph.source() != source
+        || k > graph::MAX_POSITIVE_RESERVE_SITES
+        || verified.histories().len() != (1 << (k + 1)) - 1
     {
-        return Err("heap map fixed-source proof coverage mismatch".into());
+        return Err("heap map source proof coverage mismatch".into());
     }
     let operations: Vec<_> = graph
         .sites()
@@ -248,7 +251,7 @@ fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
         .map(|s| reference_operation(s.operation))
         .collect();
     let mut histories = Vec::new();
-    for (mask, responses) in schedules(fixture.k) {
+    for (_, responses) in schedules(k) {
         let mut matches = verified
             .histories()
             .iter()
@@ -260,33 +263,8 @@ fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
         let expected = reference::evaluate(&operations, &responses)
             .map_err(|e| format!("map reference: {e:?}"))?;
         let returned = compare_pure(graph, h, &expected)?;
-        if responses.len() == fixture.k {
-            if returned != Some(fixture.complete_returns[mask]) {
-                return Err(format!(
-                    "{} literal full history mismatch: {responses:?}",
-                    fixture.name
-                ));
-            }
-        } else {
-            let expected_short = if fixture.name == "zero_and_noop" && responses == [Available] {
-                Some(0)
-            } else {
-                None
-            };
-            if returned != expected_short {
-                return Err(format!(
-                    "{} literal short history mismatch: {responses:?}",
-                    fixture.name
-                ));
-            }
-        }
-        let consumed = if fixture.name == "zero_and_noop" && responses.first() == Some(&Available) {
-            1
-        } else {
-            responses.len()
-        };
-        if expected.allocations_consumed != consumed {
-            return Err("literal fixture response consumption mismatch".into());
+        if responses.len() == k && returned.is_none() {
+            return Err("heap map full source schedule incomplete".into());
         }
         histories.push(GateHistory {
             responses,
@@ -298,6 +276,93 @@ fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
         verified,
         histories,
     })
+}
+
+fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
+    let inputs = prepare_source(fixture.source)?;
+    if inputs.verified.graph().positive_reserve_sites() != fixture.k
+        || fixture.complete_returns.len() != 1 << fixture.k
+    {
+        return Err("heap map fixed-source proof coverage mismatch".into());
+    }
+    // Preserve all independent literal fixture expectations, including
+    // consumption and prefix behavior, outside the general pure seam.
+    for ((mask, responses), history) in schedules(fixture.k).zip(&inputs.histories) {
+        if responses != history.responses {
+            return Err("heap map fixture schedule ordering mismatch".into());
+        }
+        if responses.len() == fixture.k {
+            if history.returned != Some(fixture.complete_returns[mask]) {
+                return Err(format!(
+                    "{} literal full history mismatch: {responses:?}",
+                    fixture.name
+                ));
+            }
+        } else {
+            let expected_short = if fixture.name == "zero_and_noop" && responses == [Available] {
+                Some(0)
+            } else {
+                None
+            };
+            if history.returned != expected_short {
+                return Err(format!(
+                    "{} literal short history mismatch: {responses:?}",
+                    fixture.name
+                ));
+            }
+        }
+        let consumed = if fixture.name == "zero_and_noop" && responses.first() == Some(&Available) {
+            1
+        } else {
+            responses.len()
+        };
+        if history.expected.allocations_consumed != consumed {
+            return Err("literal fixture response consumption mismatch".into());
+        }
+    }
+    Ok(inputs)
+}
+
+#[test]
+fn candidate_heap_map_source_preparation_is_exact_and_non_fixture_specific() {
+    // Distinct source, no positive allocation sites. Empty schedule is
+    // both the sole full schedule and completed; no fake backing exists.
+    let no_growth = r#"
+#[verified]
+fn main()->u64 effects [Alloc] ensures{result==0}{
+    let mut m:HashMap<u64,u64> = map_empty();
+    let reserved:MapReserveResult=map_try_reserve(&mut m,0);
+    map_drop(m);
+    return reserved.status;
+}
+"#;
+    let prepared = prepare_source(no_growth).unwrap();
+    assert_eq!(prepared.verified.graph().source(), no_growth);
+    assert_eq!(prepared.histories.len(), 1);
+    assert_eq!(prepared.histories[0].responses, []);
+    assert_eq!(prepared.histories[0].returned, Some(0));
+    assert_eq!(prepared.histories[0].expected.allocations_consumed, 0);
+
+    let one_growth = no_growth
+        .replace("result==0", "result==1 || result==2")
+        .replace("&mut m,0", "&mut m,4");
+    let prepared = prepare_source(&one_growth).unwrap();
+    assert_eq!(prepared.verified.graph().source(), one_growth);
+    assert_eq!(prepared.histories.len(), 3);
+    assert_eq!(prepared.histories[0].returned, None);
+    assert_eq!(prepared.histories[1].responses, [Denied]);
+    assert_eq!(prepared.histories[1].returned, Some(2));
+    assert_eq!(prepared.histories[2].responses, [Available]);
+    assert_eq!(prepared.histories[2].returned, Some(1));
+    for malformed in [
+        one_growth.replace("result==1 || result==2", "result==1"),
+        one_growth.replace("map_drop(m);", ""),
+        one_growth.replace("&mut m,4", "&mut m,5"),
+        one_growth.replace("HashMap<u64,u64>", "HashMap<u64,u16>"),
+        one_growth.replace("effects [Alloc]", "effects [Alloc, Io]"),
+    ] {
+        assert!(prepare_source(&malformed).is_err());
+    }
 }
 
 #[test]
