@@ -51,6 +51,7 @@ impl TypedMachineSlot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedMachineLayoutError {
     UnsupportedShape(ShapeId),
+    UnsupportedLoan,
     FrameLimit,
     InvalidSchedule,
     UnsupportedOperand(SequenceSite),
@@ -226,6 +227,7 @@ pub fn prepare_typed_machine_layout<'a>(
                     .ok_or(E::UnsupportedShape(shape))?
                     .stride() as u32,
             ),
+            LocalKind::Shared(_) | LocalKind::Exclusive(_) => return Err(E::UnsupportedLoan),
             LocalKind::Owner(shape) => (
                 TypedMachineRole::Owner {
                     shape,

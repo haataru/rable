@@ -226,6 +226,9 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
     for local in &f.locals {
         let width = match local.kind {
             LocalKind::Owner(_) => 8,
+            LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
+                return Err(E::UnsupportedFrame(function));
+            }
             LocalKind::Value(shape) => {
                 usize::try_from(layouts.layout(shape).ok_or(E::Bounds)?.stride())
                     .map_err(|_| E::Bounds)?

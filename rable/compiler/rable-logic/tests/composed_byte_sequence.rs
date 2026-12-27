@@ -376,3 +376,29 @@ fn broader_verified_helper_shapes_and_dynamic_reserve_remain_outside_private_mod
             | ComposedBytePreparationError::UnsupportedSite(_))
     ));
 }
+
+// Loan proof supports a call-scoped formal but neither of the previous native
+// byte profiles has a representation for that role. Do not silently downgrade
+// it to an ordinary owner or treat the unsupported graph as a one-frame one.
+#[test]
+fn scoped_loan_proof_does_not_admit_either_native_byte_profile() {
+    let source = r#"
+        #[verified] fn inspect(v:&Vec<i16>)->u8 effects [Alloc]
+        ensures{result==42}
+        {let n:u64=vec_len(v);return 42;}
+        #[verified] fn main()->u8 effects [Alloc] ensures{result==42}
+        {
+          let values:Vec<i16>=vec_empty::<i16>();
+          let result:u8=inspect(&values);
+          vec_drop(values);return result;
+        }
+    "#;
+    let module = lower(source);
+    let proof = verify_sequence_module(&module).expect("closed loan proof");
+    assert!(prepare_native_sequence_layout(&proof).is_err());
+    assert!(matches!(
+        prepare_composed_byte_graph(&proof),
+        Err(ComposedBytePreparationError::UnsupportedFrame(_)
+            | ComposedBytePreparationError::UnsupportedSite(_))
+    ));
+}
