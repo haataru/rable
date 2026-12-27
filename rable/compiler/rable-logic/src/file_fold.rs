@@ -18,6 +18,12 @@ use rable_semantics::{
     file_validator_reference::Schedule,
 };
 
+mod private_abi;
+pub use private_abi::{
+    FileFoldBounds, FileFoldRootIndices, FileFoldScratch, MAX_FOLD_EXPLICIT_SLOT_BYTES,
+    PrivateFileFoldAbi,
+};
+
 const ACQUISITION_FUEL: u64 = 100_000;
 const PURE_CALL_FUEL: u64 = 100_000;
 // The mathematical packing/transport domain must match the independently
