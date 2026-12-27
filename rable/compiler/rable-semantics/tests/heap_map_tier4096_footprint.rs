@@ -424,6 +424,7 @@ fn sparse4096_wrong_tier_is_not_an_authenticated_missing_response() {
     ];
     let expected = evaluate_tier(T::Slots4096, &ops, &[]).unwrap();
     let fabricated = HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+        mode: rable_x86_model::HeapMapMode::Map,
         tier: T::Slots256,
         site: 1,
         offset: 0,
