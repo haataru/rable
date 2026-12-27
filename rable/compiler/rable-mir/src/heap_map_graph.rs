@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type OwnerId = usize;
 pub type ResultId = usize;
+/// The original default capacity catalog, retained without widening.
 pub const CAPACITIES: [u64; 4] = [0, 2, 4, 8];
 pub const SLOT_BYTES: u64 = 24;
 pub const MAX_LIVE_OWNERS: usize = 2;
@@ -14,6 +15,36 @@ pub const MAX_OPERATIONS: usize = 64;
 pub const MAX_POSITIVE_RESERVE_SITES: usize = 3;
 const MAX_SOURCE_BYTES: usize = 16_384;
 const MAX_RETURN_VALUES: usize = 16;
+/// Explicitly sealed finite table extent. The ordinary first profile stays
+/// Slots8. Wider source/proof graphs require this separate selector and
+/// do not by themselves admit any new native/public build.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HeapMapTier {
+    #[default]
+    Slots8,
+    Slots16,
+    Slots64,
+}
+impl HeapMapTier {
+    pub const fn max_slots(self) -> u64 {
+        match self {
+            Self::Slots8 => 8,
+            Self::Slots16 => 16,
+            Self::Slots64 => 64,
+        }
+    }
+
+    pub const fn allows_capacity(self, capacity: u64) -> bool {
+        capacity == 0
+            || (capacity >= 2 && capacity <= self.max_slots() && capacity.is_power_of_two())
+    }
+
+    /// At most two live map backings plus one proposed temporary table.
+    /// This is a finite modeled budget, not physical allocation evidence.
+    pub const fn peak_slots(self) -> u64 {
+        3 * self.max_slots()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
@@ -77,6 +108,7 @@ pub enum ResultKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Graph {
+    tier: HeapMapTier,
     source: String,
     sites: Vec<Site>,
     owner_count: usize,
@@ -87,6 +119,9 @@ pub struct Graph {
 }
 
 impl Graph {
+    pub fn tier(&self) -> HeapMapTier {
+        self.tier
+    }
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -187,6 +222,7 @@ fn return_contract(expr: &Expr, values: &mut BTreeSet<u64>) -> Result<(), Projec
 
 #[derive(Default)]
 struct Lower {
+    tier: HeapMapTier,
     names: BTreeSet<String>,
     live: BTreeMap<String, OwnerId>,
     results: BTreeMap<String, (ResultId, ResultKind)>,
@@ -282,7 +318,7 @@ impl Lower {
         let operation = match (kind, call.as_str(), args.as_slice()) {
             (ResultKind::Reserve, "map_try_reserve", [owner, target]) => {
                 let target = integer(target)?;
-                if !CAPACITIES.contains(&target) || target.checked_mul(SLOT_BYTES).is_none() {
+                if !self.tier.allows_capacity(target) || target.checked_mul(SLOT_BYTES).is_none() {
                     return reject(value.span, "unsupported target capacity");
                 }
                 if target > 0 {
@@ -344,6 +380,13 @@ impl Lower {
 /// imports, custom declarations, user functions, mutable result values,
 /// escaped loans, branches, dynamic operands, or unresolved effects exist.
 pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
+    lower_source_with_tier(source, HeapMapTier::Slots8)
+}
+
+/// Select an exact private capacity tier; no inference or fallback to a
+/// larger tier. The unchanged syntax, owner/operation/site boundaries and
+/// exact source text remain binding even for larger initialized tables.
+pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, ProjectionError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ProjectionError::Bounds);
     }
@@ -383,7 +426,10 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
     }
     let mut allowed = BTreeSet::new();
     return_contract(&main.ensures[0], &mut allowed)?;
-    let mut lower = Lower::default();
+    let mut lower = Lower {
+        tier,
+        ..Lower::default()
+    };
     let mut ret = None;
     for (index, stmt) in main.body.iter().enumerate() {
         match &stmt.kind {
@@ -433,6 +479,7 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
         return reject(main.span, "expected at least one map owner");
     }
     Ok(Graph {
+        tier,
         source: source.to_owned(),
         sites: lower.sites,
         owner_count: lower.owners,
