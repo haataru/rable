@@ -439,12 +439,14 @@ fn raw_snapshot_alias_stale_lanes_and_result_words_are_independently_rejected() 
 fn typed_machine_comparison_does_not_skip_the_raw_tier_gate() {
     use rable_semantics::heap_map_comparison::Mismatch;
     use rable_x86_model::{HeapMapMissingResponse, HeapMapModelRun};
-    assert!(matches!(
-        evaluate_typed(T::Slots256, &CAT, &ROLES, &OPS, &[]),
-        Err(E::Raw(
-            rable_semantics::dynamic_map_reference::Error::OutsideProfile
-        ))
-    ));
+    for tier in [T::Slots256, T::Slots4096] {
+        assert!(matches!(
+            evaluate_typed(tier, &CAT, &ROLES, &OPS, &[]),
+            Err(E::Raw(
+                rable_semantics::dynamic_map_reference::Error::OutsideProfile
+            ))
+        ));
+    }
     let eval = evaluate_typed(T::Slots8, &CAT, &ROLES, &OPS, &[]).unwrap();
     let bad = HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
         tier: T::Slots16,

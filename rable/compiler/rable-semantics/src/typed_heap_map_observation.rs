@@ -283,7 +283,7 @@ pub fn check_canonical_observation(
         HeapMapModelRun::Complete(o) => (&o.operations, o.tier),
         HeapMapModelRun::MissingResponse(o) => (&o.operations, o.tier),
     };
-    if tier == HeapMapTier::Slots256 {
+    if matches!(tier, HeapMapTier::Slots256 | HeapMapTier::Slots4096) {
         return Err(Error::Catalog);
     }
     if ops.len() > plan.sites.len() {
@@ -527,9 +527,11 @@ mod tests {
         };
         // These are synthetic wire observations, NOT accepted proof/byte histories.
         assert_eq!(check(o.clone()), Ok(()));
-        let mut wider = o.clone();
-        wider.tier = HeapMapTier::Slots256;
-        assert_eq!(check(wider), Err(Error::Catalog));
+        for tier in [HeapMapTier::Slots256, HeapMapTier::Slots4096] {
+            let mut wider = o.clone();
+            wider.tier = tier;
+            assert_eq!(check(wider), Err(Error::Catalog));
+        }
         let mut stale = o.clone();
         stale.operations[3].after[0].bytes[32] = 2;
         assert!(matches!(

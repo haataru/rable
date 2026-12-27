@@ -379,13 +379,10 @@ fn history(graph: &TypedGraph, responses: Vec<ReserveResponse>) -> R<TypedHistor
     for (site, op) in graph.sites().iter().enumerate() {
         let before = state.snapshot(graph.owner_types())?;
         if let Operation::Reserve { owner, target, .. } = op.operation
-            && target
-                > state
-                    .raw
-                    .owner(owner)
-                    .map_err(|_| TypedProofError::Invariant)?
-                    .slots
-                    .len() as u64
+            && state
+                .raw
+                .reserve_wants_growth(owner, target)
+                .map_err(|_| TypedProofError::Invariant)?
             && consumed == responses.len()
         {
             return Ok(TypedHistory {
