@@ -47,9 +47,13 @@ compile_error!("heap-map runtime must be isolated from other optional buffer ABI
     all(rable_buffer_heap_map_slots16, not(rable_buffer_heap_map)),
     all(rable_buffer_heap_map_slots64, not(rable_buffer_heap_map)),
     all(rable_buffer_heap_map_slots256, not(rable_buffer_heap_map)),
+    all(rable_buffer_heap_map_slots4096, not(rable_buffer_heap_map)),
     all(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64),
     all(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots256),
     all(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots256),
+    all(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots4096),
+    all(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots4096),
+    all(rable_buffer_heap_map_slots256, rable_buffer_heap_map_slots4096),
 ))]
 compile_error!("heap-map wide tier requires one explicit exclusive map configuration");
 
@@ -62,6 +66,9 @@ pub static MAP_RUNTIME_TIER: u64 = 64;
 #[cfg(rable_buffer_heap_map_slots256)]
 #[unsafe(export_name = "rable_map_tier")]
 pub static MAP_RUNTIME_TIER: u64 = 256;
+#[cfg(rable_buffer_heap_map_slots4096)]
+#[unsafe(export_name = "rable_map_tier")]
+pub static MAP_RUNTIME_TIER: u64 = 4096;
 use core::{arch::asm, ptr};
 
 const LIMIT: i64 = -1;
@@ -1354,7 +1361,8 @@ mod heap_map {
         #[cfg(not(any(
             rable_buffer_heap_map_slots16,
             rable_buffer_heap_map_slots64,
-            rable_buffer_heap_map_slots256
+            rable_buffer_heap_map_slots256,
+            rable_buffer_heap_map_slots4096
         )))]
         {
             matches!(n, 0 | 2 | 4 | 8)
@@ -1370,6 +1378,13 @@ mod heap_map {
         #[cfg(rable_buffer_heap_map_slots256)]
         {
             matches!(n, 0 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256)
+        }
+        #[cfg(rable_buffer_heap_map_slots4096)]
+        {
+            matches!(
+                n,
+                0 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096
+            )
         }
     }
     #[inline(always)]
@@ -1391,23 +1406,40 @@ mod heap_map {
             #[cfg(any(
                 rable_buffer_heap_map_slots16,
                 rable_buffer_heap_map_slots64,
-                rable_buffer_heap_map_slots256
+                rable_buffer_heap_map_slots256,
+                rable_buffer_heap_map_slots4096
             ))]
             384 => Some(16),
-            #[cfg(any(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots256))]
+            #[cfg(any(
+                rable_buffer_heap_map_slots64,
+                rable_buffer_heap_map_slots256,
+                rable_buffer_heap_map_slots4096
+            ))]
             768 => Some(32),
-            #[cfg(any(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots256))]
+            #[cfg(any(
+                rable_buffer_heap_map_slots64,
+                rable_buffer_heap_map_slots256,
+                rable_buffer_heap_map_slots4096
+            ))]
             1536 => Some(64),
-            #[cfg(rable_buffer_heap_map_slots256)]
+            #[cfg(any(rable_buffer_heap_map_slots256, rable_buffer_heap_map_slots4096))]
             3072 => Some(128),
-            #[cfg(rable_buffer_heap_map_slots256)]
+            #[cfg(any(rable_buffer_heap_map_slots256, rable_buffer_heap_map_slots4096))]
             6144 => Some(256),
+            #[cfg(rable_buffer_heap_map_slots4096)]
+            12288 => Some(512),
+            #[cfg(rable_buffer_heap_map_slots4096)]
+            24576 => Some(1024),
+            #[cfg(rable_buffer_heap_map_slots4096)]
+            49152 => Some(2048),
+            #[cfg(rable_buffer_heap_map_slots4096)]
+            98304 => Some(4096),
             _ => None,
         }
     }
 
     // Safety: every call site establishes an allocator-backed region of
-    // n*24 bytes (n<=256 only in the explicit private tier, <=8 by default), slot<n,
+    // n*24 bytes (n<=4096 only in the explicit private tier, <=8 by default), slot<n,
     // lane in {0,8,16}, and initialized reads.
     #[inline(always)]
     unsafe fn read_lane(base: *mut u8, slot: u64, lane: u64) -> u64 {

@@ -34,8 +34,8 @@ fn validate_object_kind(
     exports: &BTreeSet<&str>,
     map_tier: Option<u64>,
 ) -> Result<(), String> {
-    let admitted =
-        matches!(map_tier, None | Some(8 | 16 | 64)) || (cfg!(test) && map_tier == Some(256));
+    let admitted = matches!(map_tier, None | Some(8 | 16 | 64))
+        || (cfg!(test) && matches!(map_tier, Some(256 | 4096)));
     if !admitted {
         return Err("unknown map object tier".into());
     }
@@ -155,6 +155,8 @@ pub(super) enum HeapMapRuntimeTier {
     Slots64,
     #[cfg(test)]
     Slots256,
+    #[cfg(test)]
+    Slots4096,
 }
 impl HeapMapRuntimeTier {
     fn slots(self) -> u64 {
@@ -164,6 +166,8 @@ impl HeapMapRuntimeTier {
             Self::Slots64 => 64,
             #[cfg(test)]
             Self::Slots256 => 256,
+            #[cfg(test)]
+            Self::Slots4096 => 4096,
         }
     }
     fn cfg(self) -> Option<&'static str> {
@@ -173,6 +177,8 @@ impl HeapMapRuntimeTier {
             Self::Slots64 => Some("rable_buffer_heap_map_slots64"),
             #[cfg(test)]
             Self::Slots256 => Some("rable_buffer_heap_map_slots256"),
+            #[cfg(test)]
+            Self::Slots4096 => Some("rable_buffer_heap_map_slots4096"),
         }
     }
 }
@@ -306,6 +312,72 @@ fn private_slots256_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
         ]);
         for flag in flags {
             command.args(["--cfg", flag]);
+        }
+        let result = command
+            .args(["runtime.rs", "-o", "invalid.o"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("heap-map"));
+        assert!(!dir.path().join("invalid.o").exists());
+    }
+}
+
+#[test]
+fn private_slots4096_runtime_exact_object_and_cross_tier_denial_without_launch() {
+    use HeapMapRuntimeTier as Tier;
+    let bytes = compile_heap_map_runtime_tier(Tier::Slots4096).unwrap();
+    for other in [Tier::Slots8, Tier::Slots16, Tier::Slots64, Tier::Slots256] {
+        let prior = compile_heap_map_runtime_tier(other).unwrap();
+        assert!(
+            validate_object_kind(&prior, &BTreeSet::new(), &map_exports(), Some(4096)).is_err()
+        );
+        assert!(
+            validate_object_kind(
+                &bytes,
+                &BTreeSet::new(),
+                &map_exports(),
+                Some(other.slots())
+            )
+            .is_err()
+        );
+    }
+    assert!(validate_object(&bytes, &BTreeSet::new(), &FUNCTIONS.map(|(n, _)| n).into()).is_err());
+}
+
+#[test]
+fn private_slots4096_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("runtime.rs"), RUNTIME_SOURCE).unwrap();
+    let invalid = [
+        None,
+        Some("rable_buffer_heap_map_slots16"),
+        Some("rable_buffer_heap_map_slots64"),
+        Some("rable_buffer_heap_map_slots256"),
+        Some("rable_buffer_bulk"),
+        Some("rable_buffer_utf8"),
+        Some("rable_buffer_stream"),
+        Some("rable_buffer_file"),
+        Some("rable_buffer_path_valid"),
+        Some("rable_buffer_typed_tail"),
+    ];
+    for mixed in invalid {
+        let mut command = Command::new("rustc");
+        command.current_dir(dir.path()).args([
+            "--edition",
+            "2024",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--crate-type",
+            "lib",
+            "--emit=obj",
+            "-C",
+            "panic=abort",
+            "--cfg",
+            "rable_buffer_heap_map_slots4096",
+        ]);
+        if let Some(flag) = mixed {
+            command.args(["--cfg", "rable_buffer_heap_map", "--cfg", flag]);
         }
         let result = command
             .args(["runtime.rs", "-o", "invalid.o"])
