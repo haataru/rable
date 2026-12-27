@@ -19,7 +19,6 @@ use rable_semantics::ResourceFixtureAllocation;
 #[path = "scoped_loan_fixture.rs"]
 mod scoped_loan_fixture;
 pub use scoped_loan_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
-#[cfg(test)]
 #[path = "scoped_pair_fixture.rs"]
 mod scoped_pair_fixture;
 
@@ -497,7 +496,6 @@ fn capture_frame(
     tags: &[Tag],
 ) -> Result<CapturedFrame, String> {
     let geometry = capture_geometry(extent, marker_offset, slots, before, code, tags)?;
-    #[cfg(test)]
     if !geometry.pair_calls.is_empty() {
         return Err("pair call outside single-token capture".into());
     }
@@ -528,7 +526,6 @@ struct CapturedGeometry {
     markers: Vec<ComposedTypedMarkerSite>,
     primitives: Vec<TypedSampleCallSite>,
     calls: Vec<ComposedTypedCallSite>,
-    #[cfg(test)]
     pair_calls: Vec<rable_semantics::PairMachineCallSite>,
     bytes: Vec<u8>,
 }
@@ -608,7 +605,6 @@ fn capture_geometry(
             {
                 let id = match tag {
                     Some(Tag::Call { id, .. } | Tag::Helper { id, .. }) => id,
-                    #[cfg(test)]
                     Some(Tag::PairHelper { id, .. }) => id,
                     _ => return Err("composed call lacks exact source tag".into()),
                 };
@@ -648,7 +644,6 @@ fn capture_geometry(
     let mut finalized = BTreeSet::new();
     let mut primitives = Vec::new();
     let mut calls = Vec::new();
-    #[cfg(test)]
     let mut pair_calls = Vec::new();
     let mut relocs = code.buffer.relocs().iter().collect::<Vec<_>>();
     relocs.sort_unstable_by_key(|r| r.offset);
@@ -686,7 +681,6 @@ fn capture_geometry(
                 calls.push(site);
                 id
             }
-            #[cfg(test)]
             Some(Tag::PairHelper { id, site }) => {
                 let mut site = *site;
                 site.offset = start;
@@ -735,7 +729,6 @@ fn capture_geometry(
         .chain(calls.iter().map(|s| (s.offset, s.offset + 5)))
         .chain(markers.iter().map(|m| (m.start, m.end)))
         .collect::<Vec<_>>();
-    #[cfg(test)]
     ranges.extend(pair_calls.iter().map(|p| (p.offset, p.offset + 5)));
     ranges.sort_unstable();
     if ranges.windows(2).any(|p| p[0].1 > p[1].0) {
@@ -751,7 +744,6 @@ fn capture_geometry(
         markers,
         primitives,
         calls,
-        #[cfg(test)]
         pair_calls,
         bytes: bytes.to_vec(),
     })

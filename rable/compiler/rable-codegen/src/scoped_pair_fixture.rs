@@ -1,5 +1,5 @@
-//! Exact private pair-loan emitter and byte-for-byte captured model tests.
-//! No public admission. The separate ignored fixed fixture requires full model admission.
+//! Exact pair-loan emitter and byte-for-byte captured model verification.
+//! Publication is gated separately; the ignored fixed fixture requires full model admission.
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "scoped_pair_fixture_native.rs"]
 mod native;
@@ -10,9 +10,10 @@ use rable_logic::{
 };
 use rable_semantics::{
     PairMachineAbi, PairMachineCallSite, PairMachineEdge, PairMachineFrame, PairMachineHolder,
-    PairMachineObservation, PairMachinePlan, ResourceFixtureAllocation as A, ScopedMachineAccess,
-    model_closed_scoped_pair_elf,
+    PairMachineObservation, PairMachinePlan, ScopedMachineAccess,
 };
+#[cfg(test)]
+use rable_semantics::{ResourceFixtureAllocation as A, model_closed_scoped_pair_elf};
 fn source_site(
     frame: &ScopedPairMachineFrame,
     block: usize,
@@ -385,7 +386,7 @@ fn lower_pair<'p, 'g>(
     Ok(lower.tags)
 }
 
-fn object_pair(
+pub(super) fn object_pair(
     plan: &PreparedScopedPairMachineLayout<'_>,
 ) -> Result<(Vec<u8>, Vec<CapturedPair>), String> {
     // Emit only the exact reachable closure. The initial fixture profile
@@ -513,12 +514,12 @@ fn object_pair(
     Ok((bytes, captured))
 }
 
-struct CapturedPair {
+pub(super) struct CapturedPair {
     frame: PairMachineFrame,
     bytes: Vec<u8>,
 }
 impl CapturedPair {
-    fn bind(&self, image: &[u8], entry: u16, linked: bool) -> Result<(), String> {
+    pub(super) fn bind(&self, image: &[u8], entry: u16, linked: bool) -> Result<(), String> {
         bind_frame_bytes(
             image,
             entry,
@@ -614,7 +615,7 @@ fn bind_descriptor(
         bytes: g.bytes,
     })
 }
-fn descriptor(
+pub(super) fn descriptor(
     plan: &PreparedScopedPairMachineLayout<'_>,
     captured: Vec<CapturedPair>,
 ) -> Result<PairMachinePlan, String> {
@@ -642,7 +643,7 @@ fn descriptor(
         max_activations: plan.max_activations(),
     })
 }
-fn compare_pair(
+pub(super) fn compare_pair(
     plan: &PreparedScopedPairMachineLayout<'_>,
     descriptor: &PairMachinePlan,
     report: &rable_logic::ComposedByteReport,
@@ -887,6 +888,7 @@ fn compare_pair(
     Ok(())
 }
 
+#[cfg(test)]
 fn exact_shorter(
     plan: &PreparedScopedPairMachineLayout<'_>,
     choices: &[rable_semantics::resource_reference::ReserveResponse],
@@ -974,6 +976,7 @@ fn exact_shorter(
     }
     Ok(())
 }
+#[cfg(test)]
 const SOURCE: &str = r#"
 #[verified] fn inspect(first:&Vec<i16>,second:&mut Vec<i16>) effects [Alloc] ensures{true}
 {

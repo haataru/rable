@@ -48,7 +48,6 @@ enum FramePlan<'p, 'g> {
         graph: &'p rable_logic::PreparedScopedLoanByteGraph<'g>,
         frame: &'p rable_logic::ScopedLoanMachineFrame,
     },
-    #[cfg(test)]
     Pair {
         graph: &'p rable_logic::PreparedScopedLoanByteGraph<'g>,
         frame: &'p rable_logic::ScopedPairMachineFrame,
@@ -60,14 +59,12 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.slots().len(),
             Self::Composed { frame, .. } => frame.slots().len(),
             Self::Scoped { frame, .. } => frame.slots().len(),
-            #[cfg(test)]
             Self::Pair { frame, .. } => frame.slots().len(),
         }
     }
     fn slot_info(&self, local: usize) -> Result<(TypedMachineRole, u32, u32), String> {
         let scoped = match self {
             Self::Scoped { frame, .. } => Some(frame.slots()),
-            #[cfg(test)]
             Self::Pair { frame, .. } => Some(frame.slots()),
             _ => None,
         };
@@ -88,7 +85,6 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.slots().get(local),
             Self::Composed { frame, .. } => frame.slots().get(local),
             Self::Scoped { .. } => unreachable!(),
-            #[cfg(test)]
             Self::Pair { .. } => unreachable!(),
         }
         .ok_or("missing typed slot")?;
@@ -99,7 +95,6 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
             Self::Composed { graph, .. } => graph.layout(shape),
             Self::Scoped { graph, .. } => graph.layout(shape),
-            #[cfg(test)]
             Self::Pair { graph, .. } => graph.layout(shape),
         }
     }
@@ -108,7 +103,6 @@ impl FramePlan<'_, '_> {
             Self::Single(plan) => plan.frame_bytes(),
             Self::Composed { frame, .. } => frame.marker_offset(),
             Self::Scoped { frame, .. } => frame.marker_offset(),
-            #[cfg(test)]
             Self::Pair { frame, .. } => frame.marker_offset(),
         }
     }
@@ -122,7 +116,6 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
-            #[cfg(test)]
             Self::Pair { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ScopedLoanMachineSite {
                     function: frame.function(),
@@ -149,7 +142,6 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
-            #[cfg(test)]
             Self::Pair { frame, .. } => frame.read_byte_range(rable_logic::ScopedLoanMachineSite {
                 function: frame.function(),
                 block: narrow(block).ok()?,
@@ -201,7 +193,6 @@ enum Tag {
         site: rable_semantics::ComposedTypedCallSite,
     },
     ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
-    #[cfg(test)]
     PairHelper {
         id: FuncId,
         site: rable_semantics::PairMachineCallSite,
