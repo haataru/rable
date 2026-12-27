@@ -514,3 +514,11 @@ pub fn certify_linear(program: &Program) -> linear::LResult<CertifiedProgram> {
         total_queries,
     })
 }
+
+mod scoped_loan_machine_layout;
+pub use scoped_loan_machine_layout::{
+    PreparedScopedLoanMachineLayout, ScopedLoanMachineAbi, ScopedLoanMachineCall,
+    ScopedLoanMachineFrame, ScopedLoanMachineLayoutError, ScopedLoanMachineMarker,
+    ScopedLoanMachinePhase, ScopedLoanMachineRole, ScopedLoanMachineSite, ScopedLoanMachineSlot,
+    prepare_scoped_loan_machine_layout,
+};
