@@ -338,6 +338,10 @@ pub struct PreparedByteReplaceGraph<'a> {
 pub struct PreparedBytePopGraph<'a> {
     inner: PreparedByteMutationGraph<'a>,
 }
+#[derive(Debug)]
+pub struct PreparedByteMixedGraph<'a> {
+    inner: PreparedByteMutationGraph<'a>,
+}
 macro_rules! mutation_plan_accessors {
     ($plan:ident) => {
         impl $plan<'_> {
@@ -361,6 +365,7 @@ macro_rules! mutation_plan_accessors {
 }
 mutation_plan_accessors!(PreparedByteReplaceGraph);
 mutation_plan_accessors!(PreparedBytePopGraph);
+mutation_plan_accessors!(PreparedByteMixedGraph);
 
 /// Check the same closed, flat nominal Copy layout with bounded mathematical
 /// replacement. All stored sites, including dead sites, are checked. Only
@@ -391,6 +396,29 @@ pub fn prepare_byte_pop_graph(
         crate::native_sequence_layout::OneFrameProfile::PopModel,
     )
     .map(|inner| PreparedBytePopGraph { inner })
+}
+
+/// Combined one-frame mathematical mutation profile, still isolated from native admission.
+/// Require both stored operation kinds; keep the two historical one-kind profiles strict.
+pub fn prepare_byte_mixed_graph(
+    verified: &VerifiedSequenceModule,
+) -> Result<PreparedByteMixedGraph<'_>, ByteMutationPreparationError> {
+    let inner = prepare_mutation_graph(
+        verified,
+        crate::native_sequence_layout::OneFrameProfile::MixedModel,
+    )?;
+    if !inner
+        .blocks
+        .iter()
+        .any(|b| matches!(b.exit, ByteMutationExit::TryPop { .. }))
+        || !inner
+            .blocks
+            .iter()
+            .any(|b| matches!(b.exit, ByteMutationExit::TryReplace { .. }))
+    {
+        return Err(ByteMutationPreparationError::Bounds);
+    }
+    Ok(PreparedByteMixedGraph { inner })
 }
 
 fn prepare_mutation_graph(
@@ -494,7 +522,12 @@ fn prepare_mutation_graph(
                 dest,
                 some_block,
                 none_block,
-            } if profile == crate::native_sequence_layout::OneFrameProfile::PopModel => {
+            } if matches!(
+                profile,
+                crate::native_sequence_layout::OneFrameProfile::PopModel
+                    | crate::native_sequence_layout::OneFrameProfile::MixedModel
+            ) =>
+            {
                 ByteMutationExit::TryPop {
                     owner: *owner,
                     dest: *dest,
@@ -509,7 +542,12 @@ fn prepare_mutation_graph(
                 dest,
                 some_block,
                 none_block,
-            } if profile == crate::native_sequence_layout::OneFrameProfile::ReplaceModel => {
+            } if matches!(
+                profile,
+                crate::native_sequence_layout::OneFrameProfile::ReplaceModel
+                    | crate::native_sequence_layout::OneFrameProfile::MixedModel
+            ) =>
+            {
                 let index = lower(index)?;
                 if literal(&index).is_none() {
                     return Err(E::Lowering {
@@ -1270,6 +1308,14 @@ pub fn evaluate_byte_replace_graph(
 /// value is returned only through Some's fresh destination and trace.
 pub fn evaluate_byte_pop_graph(
     graph: &PreparedBytePopGraph<'_>,
+    responses: &[ReserveResponse],
+) -> ByteMutationReport {
+    evaluate_mutation_graph(&graph.inner, responses)
+}
+
+/// Execute the combined mutation plan, retaining one exact chronological byte history.
+pub fn evaluate_byte_mixed_graph(
+    graph: &PreparedByteMixedGraph<'_>,
     responses: &[ReserveResponse],
 ) -> ByteMutationReport {
     evaluate_mutation_graph(&graph.inner, responses)

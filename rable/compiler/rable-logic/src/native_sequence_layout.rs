@@ -277,6 +277,7 @@ pub(crate) enum OneFrameProfile {
     Native,
     ReplaceModel,
     PopModel,
+    MixedModel,
 }
 /// Private representation preparation for the isolated mutation models.
 /// The existing public entry only passes Native.
@@ -339,8 +340,22 @@ pub(crate) fn prepare_one_frame_layout(
         }
         match &body.exit {
             Exit::Goto(_) | Exit::Branch { .. } | Exit::Return(Some(_)) => (),
-            Exit::TryReplace { .. } if profile == OneFrameProfile::ReplaceModel => (),
-            Exit::TryPop { .. } if profile == OneFrameProfile::PopModel => (),
+            Exit::TryReplace { .. }
+                if matches!(
+                    profile,
+                    OneFrameProfile::ReplaceModel | OneFrameProfile::MixedModel
+                ) =>
+            {
+                ()
+            }
+            Exit::TryPop { .. }
+                if matches!(
+                    profile,
+                    OneFrameProfile::PopModel | OneFrameProfile::MixedModel
+                ) =>
+            {
+                ()
+            }
             Exit::Return(None)
             | Exit::ReturnOwner(_)
             | Exit::TryPop { .. }

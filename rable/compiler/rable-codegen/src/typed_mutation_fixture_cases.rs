@@ -381,3 +381,93 @@ fn nominal_replace_all_histories_and_u64_max_none_exact_old_payloads() {
 
 #[path = "typed_mutation_fixture_native.rs"]
 mod native;
+
+#[test]
+fn private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch() {
+    use rable_logic::{
+        TypedMutationPrimitive as Primitive, TypedMutationProfile, prepare_byte_mixed_graph,
+        prepare_typed_mixed_machine_layout,
+    };
+    const MIXED: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==41}
+{
+ let mut codes:Vec<u8>=vec_empty::<u8>();
+ let ready:bool=vec_try_reserve(&mut codes,1);
+ if ready {} else {vec_drop(codes);return 17;}
+ let added:bool=vec_try_push(&mut codes,93);
+ match vec_try_replace(&mut codes,18446744073709551615,17) {
+  Option::<u8>::Some(unexpected)=>{vec_drop(codes);return 99;},
+  Option::<u8>::None=>{},
+ }
+ match vec_try_replace(&mut codes,0,41) {
+  Option::<u8>::Some(previous)=>{},
+  Option::<u8>::None=>{vec_drop(codes);return 99;},
+ }
+ match vec_try_pop(&mut codes){
+  Option::<u8>::Some(code)=>{vec_drop(codes);return code;},
+  Option::<u8>::None=>{vec_drop(codes);return 99;},
+ }
+}
+"#;
+    let verified = proof(MIXED);
+    assert!(prepare_byte_pop_graph(&verified).is_err());
+    assert!(prepare_byte_replace_graph(&verified).is_err());
+    assert!(prepare_byte_mixed_graph(&proof(POP)).is_err());
+    assert!(prepare_byte_mixed_graph(&proof(REPLACE)).is_err());
+    // Public classification must remain unchanged, including mixed rejection.
+    assert!(super::typed_mutation_profile(&verified).is_err());
+    let graph = prepare_byte_mixed_graph(&verified).unwrap();
+    let plan = prepare_typed_mixed_machine_layout(&graph).unwrap();
+    assert_eq!(plan.profile(), TypedMutationProfile::Mixed);
+    let required = plan.required_primitives();
+    assert!(required.contains(&Primitive::Write));
+    assert!(required.contains(&Primitive::TruncateTail));
+    let image = prepare_mutation_fixture(&plan).unwrap();
+    let coverage = compare_all(&plan, &image.frame, |schedule| image.observe(schedule)).unwrap();
+    assert_eq!(coverage.full.len(), 2);
+    assert_eq!(
+        (coverage.shorter_complete, coverage.shorter_incomplete),
+        (0, 1)
+    );
+    for full in &coverage.full {
+        assert_eq!(full.consumed, 1);
+        assert_eq!(
+            full.status,
+            if full.schedule == [A::Available] {
+                41
+            } else {
+                17
+            }
+        );
+    }
+    let observation = image.observe(&[A::Available]).unwrap();
+    let mut previous = 0;
+    let mut mutation_results = Vec::new();
+    let mut old_values = Vec::new();
+    let mut primitive_order = Vec::new();
+    for boundary in &observation.boundaries {
+        let issued = &observation.events[previous..boundary.primitive_count];
+        previous = boundary.primitive_count;
+        if let S::Exit { .. } = boundary.site.site {
+            mutation_results.push(boundary.site.outcome);
+            if boundary.site.outcome == O::Some {
+                let fresh = boundary
+                    .copies
+                    .iter()
+                    .filter(|copy| copy.freshly_written.iter().all(|fresh| *fresh))
+                    .collect::<Vec<_>>();
+                assert_eq!(fresh.len(), 1);
+                old_values.extend(fresh[0].bytes.iter().copied());
+            }
+            primitive_order.extend(issued.iter().filter_map(|event| {
+                matches!(event.site.primitive, P::Write | P::TruncateTail)
+                    .then_some(event.site.primitive)
+            }));
+        }
+    }
+    assert_eq!(mutation_results, [O::None, O::Some, O::Some]);
+    assert_eq!(old_values, [93, 41]);
+    assert_eq!(primitive_order, [P::Write, P::TruncateTail]);
+    // The image must never be published or executed by this test; the
+    // comparator checks it in read-only mode on the exact retained bytes.
+}

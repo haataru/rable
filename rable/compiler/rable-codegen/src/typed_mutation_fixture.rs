@@ -1162,6 +1162,7 @@ fn capture(
             profile: match plan.profile() {
                 Profile::Pop => model::TypedMutationProfile::Pop,
                 Profile::Replace => model::TypedMutationProfile::Replace,
+                Profile::Mixed => model::TypedMutationProfile::Mixed,
             },
             shapes,
             exits,
