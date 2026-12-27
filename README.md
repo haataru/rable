@@ -43,7 +43,7 @@ Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-ac
 
 - **[Compositional closed byte owners](rable/docs/bounded-resource-build-profile.md).** `build FILE.rb --profile resource -o OUTPUT` admits a standalone bounded `Vec<u8>` graph with verified helpers, explicit moves, shared/exclusive loans and owner returns. It checks every bounded allocation-response schedule against source, role and decoded machine observations before one controlled ordinary process check and no-clobber publication.
 
-- **[Closed typed sequences](rable/docs/bounded-typed-sequence-build-profile.md).** `build FILE.rb --profile typed-sequence -o OUTPUT` admits a narrower standalone one-frame native profile with initialized Copy scalar or nonempty flat scalar-record elements. Nominal identity, exact bytes, explicit cleanup and allocation choices are checked. Neither ownership profile supplies general `Vec<T>`, unrestricted lifetimes or host I/O.
+- **[Closed typed sequences](rable/docs/bounded-typed-sequence-build-profile.md).** `build FILE.rb --profile typed-sequence -o OUTPUT` admits bounded standalone sequences of initialized Copy scalars or nonempty flat scalar records. A single frame can use `vec_try_pop` or `vec_try_replace` (not both within one graph); each returns the previous typed element or `None`. A separate composed route supports closed fresh-owner and Take/return helpers. Nominal identity, exact bytes, explicit cleanup and allocation choices are checked. Neither ownership profile supplies general `Vec<T>`, unrestricted lifetimes or host I/O.
 
 - **[Bounded file-prefix composition](rable/examples/closed-file-prefix/).** `build FILE.rb --profile file-prefix -o OUTPUT` acquires at most 16 bytes from fixed relative read-only `input.txt`, performs explicit cleanup, then calls the selected ordinary verified helper with the packed prefix. Representative decoded histories and controlled private scratch executions gate the exact ELF before publication. This is not arbitrary-path file I/O or a sandbox.
 
@@ -102,6 +102,8 @@ For closed allocation-effect examples, select the profile explicitly:
 ```sh
 target/debug/rable build examples/closed-resource/fresh-reader.rb --profile resource -o /tmp/rable-fresh-reader
 target/debug/rable build examples/closed-typed-sequence/signed-scalar.rb --profile typed-sequence -o /tmp/rable-signed-scalar
+target/debug/rable build examples/closed-typed-sequence/pop-status.rb --profile typed-sequence -o /tmp/rable-pop-status
+target/debug/rable build examples/closed-typed-sequence/replace-sample.rb --profile typed-sequence -o /tmp/rable-replace-sample
 ```
 
 The default build remains unchanged. The explicit builds require complete proof and bounded machine observations, then check an ordinary process on the same image before publication. Source `u8` is the generated process exit; successful compilation returns CLI status 0. See the [security boundary](SECURITY.md) before compiling unfamiliar code.

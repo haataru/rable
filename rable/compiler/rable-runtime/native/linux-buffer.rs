@@ -12,6 +12,20 @@
 )))]
 compile_error!("requires Linux x86-64 LP64");
 
+// The experimental typed-tail ABI is intentionally a separate exact object,
+// never combined with the previously supported bulk/stream/file/text modes.
+#[cfg(all(
+    rable_buffer_typed_tail,
+    any(
+        rable_buffer_bulk,
+        rable_buffer_utf8,
+        rable_buffer_stream,
+        rable_buffer_file,
+        rable_buffer_path_valid,
+    )
+))]
+compile_error!("typed-tail runtime must be isolated from other optional buffer ABI profiles");
+
 use core::{arch::asm, ptr};
 
 const LIMIT: i64 = -1;
@@ -251,6 +265,223 @@ entry!(rable_buffer_write(index, byte) => |b| b.write(index, byte));
 entry!(rable_buffer_len() => |b| b.len as i64);
 entry!(rable_buffer_cap() => |b| b.capacity as i64);
 entry!(rable_buffer_release() => |b| b.release());
+
+// Experimental compiler-private typed tail transaction. The old eight
+// exports are unchanged unless this one exact configuration is requested.
+// The runtime knows bytes, not nominal element types: the sealed typed
+// machine plan must establish the exact stride and retain the old Copy value
+// before invoking this operation. None is decided by that caller, not here.
+#[cfg(rable_buffer_typed_tail)]
+const TYPED_TAIL_MAX: u64 = 64;
+
+#[cfg(rable_buffer_typed_tail)]
+impl Buffer {
+    fn truncate_tail(&mut self, expected_len: u64, count: u64) -> i64 {
+        // Bounded positive whole extent, stale length, and malformed
+        // descriptor checks all precede any pointer operation or write.
+        if self.capacity > TYPED_TAIL_MAX
+            || expected_len > TYPED_TAIL_MAX
+            || count == 0
+            || count > TYPED_TAIL_MAX
+        {
+            return LIMIT;
+        }
+        if self.len != expected_len || self.len > self.capacity {
+            return UNINITIALIZED;
+        }
+        let Some(next) = expected_len.checked_sub(count) else {
+            return UNINITIALIZED;
+        };
+        // A nonempty valid initialized prefix has an actual private
+        // mapping. No address is received from the caller or returned.
+        if self.handle == 0 || self.data.is_null() {
+            return BAD_HANDLE;
+        }
+        // SAFETY: next <= i < expected_len == len <= capacity <= 64,
+        // count is positive and this live descriptor exclusively owns its
+        // exact mapping. Explicit volatile stores avoid a hidden memset
+        // import, including when a removed byte is already zero. The
+        // earlier prefix and previously inactive suffix are untouched.
+        for i in next..expected_len {
+            unsafe { self.data.add(i as usize).write_volatile(0) };
+        }
+        // Publish the shorter initialized prefix once, after all tail
+        // clears. Token, mapping, capacity and every peer are unchanged.
+        self.len = next;
+        0
+    }
+}
+
+#[cfg(rable_buffer_typed_tail)]
+entry!(rable_buffer_truncate_tail(expected_len, count) => |b| b.truncate_tail(expected_len, count));
+
+// Pure internal operation tests on stack-owned arrays only: these exercise
+// the actual truncation implementation without mmap, unmap, any kernel
+// allocation reply or an external caller-supplied pointer API.
+#[cfg(all(test, rable_buffer_typed_tail))]
+mod typed_tail_tests {
+    use super::*;
+
+    fn bytes() -> [u8; 64] {
+        core::array::from_fn(|i| if i % 7 == 0 { 0 } else { (i * 37 + 11) as u8 })
+    }
+
+    #[test]
+    fn typed_tail_exhaustive_bounded_extent_preserves_prefix_and_inactive_bytes() {
+        for capacity in 0..=64u64 {
+            for len in 0..=capacity {
+                for count in 0..=len + 1 {
+                    let mut data = bytes();
+                    let mut expected = data;
+                    let pointer = if capacity == 0 {
+                        ptr::null_mut()
+                    } else {
+                        data.as_mut_ptr()
+                    };
+                    let mut owner = Buffer {
+                        handle: 7,
+                        data: pointer,
+                        capacity,
+                        len,
+                    };
+                    let (status, next) = if count == 0 || count > 64 {
+                        (LIMIT, len)
+                    } else if count > len {
+                        (UNINITIALIZED, len)
+                    } else {
+                        let next = len - count;
+                        expected[next as usize..len as usize].fill(0);
+                        (0, next)
+                    };
+                    assert_eq!(owner.truncate_tail(len, count), status);
+                    assert_eq!(owner.len, next);
+                    assert_eq!(owner.capacity, capacity);
+                    assert_eq!(owner.handle, 7);
+                    assert_eq!(owner.data, pointer);
+                    assert_eq!(data, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn typed_tail_stale_limit_and_corrupt_descriptor_reject_without_writes() {
+        for (capacity, len, expected_len, count, status) in [
+            (64, 8, 7, 1, UNINITIALIZED),
+            (64, 8, 9, 1, UNINITIALIZED),
+            (64, 8, 0, 1, UNINITIALIZED),
+            (64, 8, u64::MAX, 1, LIMIT),
+            (64, 8, 8, 0, LIMIT),
+            (64, 8, 8, u64::MAX, LIMIT),
+            (64, 8, 8, 9, UNINITIALIZED),
+            (65, 8, 8, 1, LIMIT),
+            (u64::MAX, 8, 8, 1, LIMIT),
+            (5, 8, 8, 1, UNINITIALIZED),
+        ] {
+            let mut data = bytes();
+            let before = data;
+            let pointer = data.as_mut_ptr();
+            let mut owner = Buffer {
+                handle: 7,
+                data: pointer,
+                capacity,
+                len,
+            };
+            assert_eq!(owner.truncate_tail(expected_len, count), status);
+            assert_eq!(
+                (owner.handle, owner.data, owner.capacity, owner.len),
+                (7, pointer, capacity, len)
+            );
+            assert_eq!(data, before);
+        }
+        let mut malformed = Buffer {
+            handle: 7,
+            data: ptr::null_mut(),
+            capacity: 4,
+            len: 4,
+        };
+        assert_eq!(malformed.truncate_tail(4, 1), BAD_HANDLE);
+        assert_eq!((malformed.capacity, malformed.len), (4, 4));
+        let mut data = bytes();
+        let before = data;
+        let mut vacant = Buffer {
+            handle: 0,
+            data: data.as_mut_ptr(),
+            capacity: 4,
+            len: 4,
+        };
+        assert_eq!(vacant.truncate_tail(4, 1), BAD_HANDLE);
+        assert_eq!(vacant.len, 4);
+        assert_eq!(data, before);
+    }
+
+    #[test]
+    fn typed_tail_exact_token_and_peer_survive_repeated_truncate_and_reuse() {
+        let mut data = bytes();
+        let mut peer = bytes();
+        peer[0] = 255;
+        let original = data;
+        let peer_before = peer;
+        let mut state = State {
+            buffers: [const { Buffer::EMPTY }; LIVE_MAX],
+            next_handle: 43,
+        };
+        let data_pointer = data.as_mut_ptr();
+        let peer_pointer = peer.as_mut_ptr();
+        state.buffers[0] = Buffer {
+            handle: 41,
+            data: data_pointer,
+            capacity: 12,
+            len: 9,
+        };
+        state.buffers[1] = Buffer {
+            handle: 42,
+            data: peer_pointer,
+            capacity: 4,
+            len: 4,
+        };
+        let truncate = |state: &mut State, token, len, count| {
+            state
+                .find(token)
+                .map_or(BAD_HANDLE, |b| b.truncate_tail(len, count))
+        };
+        assert_eq!(truncate(&mut state, 0, 9, 3), BAD_HANDLE);
+        assert_eq!(truncate(&mut state, u64::MAX, 9, 3), BAD_HANDLE);
+        assert_eq!(truncate(&mut state, 41, 9, 3), 0);
+        assert_eq!(&data[..6], &original[..6]);
+        assert_eq!(&data[6..9], &[0; 3]);
+        assert_eq!(&data[9..], &original[9..]);
+        assert_eq!(state.find(41).unwrap().len, 6);
+        assert_eq!(truncate(&mut state, 41, 9, 3), UNINITIALIZED);
+        assert_eq!(state.find(41).unwrap().push(255), 0);
+        assert_eq!(state.find(41).unwrap().read(6), 255);
+        assert_eq!(truncate(&mut state, 41, 7, 7), 0);
+        let live = state.find(41).unwrap();
+        assert_eq!((live.handle, live.len, live.capacity), (41, 0, 12));
+        assert_eq!(live.read(0), UNINITIALIZED);
+        assert_eq!(live.data, data_pointer);
+        assert_eq!(&data[..9], &[0; 9]);
+        assert_eq!(&data[9..], &original[9..]);
+        assert_eq!(truncate(&mut state, 41, 0, 1), UNINITIALIZED);
+        assert_eq!(state.find(41).unwrap().push(17), 0);
+        assert_eq!(state.find(41).unwrap().read(0), 17);
+        let other = state.find(42).unwrap();
+        assert_eq!((other.handle, other.len, other.capacity), (42, 4, 4));
+        assert_eq!(other.data, peer_pointer);
+        assert_eq!(peer, peer_before);
+        assert_eq!(state.next_handle, 43);
+        // Only local, test-owned descriptors and stack storage. Mark the
+        // token absent without calling release/unmap on a stack pointer.
+        state.buffers[0] = Buffer::EMPTY;
+        assert_eq!(truncate(&mut state, 41, 1, 1), BAD_HANDLE);
+        // SAFETY: these two serialized lookups use the untouched empty
+        // standalone STATE, never create a mapping, and cannot mutate it.
+        unsafe {
+            assert_eq!(rable_buffer_truncate_tail(0, 0, 1), BAD_HANDLE);
+            assert_eq!(rable_buffer_truncate_tail(u64::MAX, 0, 1), BAD_HANDLE);
+        }
+    }
+}
 
 // Experimental bulk ABI is deliberately excluded from the compiler's
 // currently admitted eight-export object. Opt-in native tests exercise it.
