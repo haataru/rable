@@ -215,10 +215,7 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
             ([param], OwnerOrigin::TransferParam(origin))
                 if *param == origin
                     && owner_shape(f, *param) == Some(shape)
-                    && !f.locals[*param].mutable =>
-            {
-                ()
-            }
+                    && !f.locals[*param].mutable => {}
             _ => return Err(E::UnsupportedFrame(function)),
         }
     }
@@ -255,12 +252,11 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                     let target = module
                         .functions
                         .get(*callee)
-                        .ok_or_else(|| E::UnsupportedSite(at.clone()))?;
+                        .ok_or(E::UnsupportedSite(at))?;
                     if *callee == module.entry
                         || target.result
                             != FunctionResult::Owner(
-                                owner_shape(f, *dest)
-                                    .ok_or_else(|| E::UnsupportedSite(at.clone()))?,
+                                owner_shape(f, *dest).ok_or(E::UnsupportedSite(at))?,
                             )
                     {
                         return Err(E::UnsupportedSite(at));
@@ -285,7 +281,7 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                 Op::Call { .. } => return Err(E::UnsupportedSite(at)),
                 _ => {
                     let local = lower_byte_local_instruction(layouts, &f.locals, op)
-                        .map_err(|e| E::Lowering(at.clone(), e))?;
+                        .map_err(|e| E::Lowering(at, e))?;
                     // Same literal-only machine bounds as the one-frame
                     // representation, checked even for stored dead sites.
                     let range = match &local {
@@ -299,15 +295,13 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         }
                     };
                     let (owner, value, read) = range;
-                    let shape =
-                        owner_shape(f, owner).ok_or_else(|| E::UnsupportedSite(at.clone()))?;
+                    let shape = owner_shape(f, owner).ok_or(E::UnsupportedSite(at))?;
                     let width = layouts.layout(shape).ok_or(E::Bounds)?.stride();
-                    let count = literal_u64(layouts, value)
-                        .ok_or_else(|| E::UnsupportedSite(at.clone()))?;
+                    let count = literal_u64(layouts, value).ok_or(E::UnsupportedSite(at))?;
                     let extent = count
                         .checked_add(u64::from(read))
                         .and_then(|n| n.checked_mul(width))
-                        .ok_or_else(|| E::UnsupportedSite(at.clone()))?;
+                        .ok_or(E::UnsupportedSite(at))?;
                     if extent > MAX_BYTE_CAPACITY {
                         return Err(E::UnsupportedSite(at));
                     }
@@ -325,12 +319,12 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                 else_block,
             } => ComposedByteExit::Branch {
                 condition: lower_byte_operand(layouts, condition)
-                    .map_err(|e| E::Lowering(at.clone(), e))?,
+                    .map_err(|e| E::Lowering(at, e))?,
                 then_block: *then_block,
                 else_block: *else_block,
             },
             Exit::Return(Some(value)) if main => ComposedByteExit::ReturnScalar(
-                lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at.clone(), e))?,
+                lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at, e))?,
             ),
             Exit::ReturnOwner(local) if !main => ComposedByteExit::ReturnOwner(*local),
             _ => return Err(E::UnsupportedSite(at)),
@@ -602,7 +596,7 @@ fn proof_history(
                 arguments: args,
                 dest,
             } => events.push(SequenceModuleEvent::OwnerCall {
-                site: step.site.clone(),
+                site: step.site,
                 callee: *callee,
                 callee_activation: *callee_activation,
                 arguments: arguments(args)?,
@@ -612,7 +606,7 @@ fn proof_history(
                 response: Some(response),
                 ..
             }) => events.push(SequenceModuleEvent::Growth {
-                site: step.site.clone(),
+                site: step.site,
                 outcome: match response {
                     R::Available => SequenceGrowthOutcome::Available,
                     R::Denied => SequenceGrowthOutcome::Denied,
@@ -637,8 +631,8 @@ fn proof_history(
                     }
                 };
                 events.push(SequenceModuleEvent::Return {
-                    site: step.site.clone(),
-                    caller: caller.clone(),
+                    site: step.site,
+                    caller: *caller,
                     arguments: arguments(args)?,
                     return_value,
                 });

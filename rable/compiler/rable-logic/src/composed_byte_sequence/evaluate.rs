@@ -412,7 +412,7 @@ impl Machine<'_, '_, '_> {
             .functions
             .get(function)
             .ok_or(Error::WrongRole)?;
-        let caller_site = caller.as_ref().map(|c| c.caller.clone());
+        let caller_site = caller.as_ref().map(|c| c.caller);
         self.charge(f.locals.len() + arguments.len() + 1)?;
         self.frames.push(Frame {
             function,
@@ -486,7 +486,7 @@ impl Machine<'_, '_, '_> {
         // Call observes the caller's actual owner before take, Enter observes
         // the same identity in the callee role after the transfer.
         self.observe(
-            site.clone(),
+            site,
             ComposedByteEvent::Call {
                 callee,
                 callee_activation: activation,
@@ -535,10 +535,7 @@ impl Machine<'_, '_, '_> {
             (OwnerOrigin::TransferParam(param), [entry])
                 if f.params == [param]
                     && returned.identity == entry.identity
-                    && returned.shape == entry.shape =>
-            {
-                ()
-            }
+                    && returned.shape == entry.shape => {}
             _ => return Err(Error::Invariant),
         }
         let parent = self
@@ -566,7 +563,7 @@ impl Machine<'_, '_, '_> {
         self.observe(
             site,
             ComposedByteEvent::Return {
-                caller: Some(continuation.caller.clone()),
+                caller: Some(continuation.caller),
                 arguments,
                 value: ComposedByteReturn::Owner(returned.clone()),
             },
@@ -619,20 +616,18 @@ impl Machine<'_, '_, '_> {
             };
             let at = self
                 .where_at((index < current.instructions.len()).then_some(index))
-                .unwrap_or_else(|_| entry_site.clone());
+                .unwrap_or(entry_site);
             let next = if let Some(op) = current.instructions.get(index) {
                 match op {
                     ComposedByteInstruction::Local(op) => self
                         .execute(op)
-                        .and_then(|event| {
-                            self.observe(at.clone(), ComposedByteEvent::Operation(event))
-                        })
+                        .and_then(|event| self.observe(at, ComposedByteEvent::Operation(event)))
                         .and_then(|_| {
                             self.current_mut()?.op = index.checked_add(1).ok_or(Error::Limit)?;
                             Ok(None)
                         }),
                     ComposedByteInstruction::OwnerCall { callee, take, dest } => {
-                        self.call(at.clone(), *callee, *take, *dest).map(|_| None)
+                        self.call(at, *callee, *take, *dest).map(|_| None)
                     }
                 }
             } else if index != current.instructions.len() {
@@ -656,7 +651,7 @@ impl Machine<'_, '_, '_> {
                         })
                     }),
                     ComposedByteExit::ReturnOwner(local) => {
-                        self.return_owner(at.clone(), *local).map(|_| None)
+                        self.return_owner(at, *local).map(|_| None)
                     }
                     ComposedByteExit::ReturnScalar(operand) => (|| {
                         if self.frames.len() != 1 || function != entry || !self.live().is_empty() {
@@ -671,7 +666,7 @@ impl Machine<'_, '_, '_> {
                         };
                         let result = *result;
                         self.observe(
-                            at.clone(),
+                            at,
                             ComposedByteEvent::Return {
                                 caller: None,
                                 arguments: Vec::new(),
