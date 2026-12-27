@@ -34,12 +34,36 @@ fn validate_object_kind(
     exports: &BTreeSet<&str>,
     map_tier: Option<u64>,
 ) -> Result<(), String> {
-    let admitted = matches!(map_tier, None | Some(8 | 16 | 64 | 256));
-    if !admitted {
-        return Err("unknown map object tier".into());
-    }
-    let map_state = map_tier.is_some();
-    let expected_marker = map_tier.filter(|&n| n != 8);
+    validate_object_mode(bytes, imports, exports, ObjectMode::MapOrBuffer(map_tier))
+}
+
+// Set is a separate private object admission, not a map tier or a flag
+// inferred from exports. Legacy callers retain the original validator API.
+enum ObjectMode {
+    MapOrBuffer(Option<u64>),
+    #[cfg(test)]
+    Set,
+}
+fn validate_object_mode(
+    bytes: &[u8],
+    imports: &BTreeSet<&str>,
+    exports: &BTreeSet<&str>,
+    mode: ObjectMode,
+) -> Result<(), String> {
+    let (map_state, expected_marker) = match mode {
+        ObjectMode::MapOrBuffer(map_tier) => {
+            let admitted = matches!(map_tier, None | Some(8 | 16 | 64 | 256));
+            if !admitted {
+                return Err("unknown map object tier".into());
+            }
+            (
+                map_tier.is_some(),
+                map_tier.filter(|&n| n != 8).map(|n| ("rable_map_tier", n)),
+            )
+        }
+        #[cfg(test)]
+        ObjectMode::Set => (true, Some(("rable_set_mode", 1u64))),
+    };
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid buffer ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
@@ -66,8 +90,9 @@ fn validate_object_kind(
         if symbol.is_weak() {
             return Err(format!("weak buffer symbol: {name}"));
         }
-        if name == "rable_map_tier" {
-            let expected = expected_marker.ok_or("unexpected map tier marker")?;
+        if matches!(name, "rable_map_tier" | "rable_set_mode") {
+            let (expected_name, expected) =
+                expected_marker.ok_or("unexpected collection marker")?;
             let section = symbol
                 .section_index()
                 .and_then(|i| file.section_by_index(i).ok())
@@ -76,7 +101,8 @@ fn validate_object_kind(
                 .data_range(symbol.address(), symbol.size())
                 .map_err(|e| e.to_string())?
                 .ok_or("map tier marker outside section")?;
-            if !symbol.is_global()
+            if name != expected_name
+                || !symbol.is_global()
                 || !symbol.is_definition()
                 || symbol.kind() != SymbolKind::Data
                 || section.kind() != SectionKind::ReadOnlyData
@@ -84,7 +110,7 @@ fn validate_object_kind(
                 || !symbol.address().is_multiple_of(8)
                 || symbol.size() != 8
                 || data != expected.to_le_bytes()
-                || actual_marker.replace(expected).is_some()
+                || actual_marker.replace((expected_name, expected)).is_some()
             {
                 return Err("map tier marker differs".into());
             }
@@ -176,6 +202,14 @@ pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
     compile_heap_map_runtime_tier(HeapMapRuntimeTier::Slots8)
 }
 pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<Vec<u8>, String> {
+    let bytes = compile_collection_runtime_object(tier.cfg(), tier.cfg().is_some())?;
+    validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))?;
+    Ok(bytes)
+}
+fn compile_collection_runtime_object(
+    optional_cfg: Option<&str>,
+    direct_control: bool,
+) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;
     let mut command = Command::new("rustc");
@@ -198,16 +232,17 @@ pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<
         "--cfg",
         "rable_buffer_heap_map",
     ]);
-    if let Some(flag) = tier.cfg() {
+    if let Some(flag) = optional_cfg {
+        command.args(["--cfg", flag]);
+    }
+    if direct_control {
         // The wider exact capacity match must not introduce an indirect jump
         // table into the bounded independent decoder's direct-control profile.
         // Leave the original Slots8 compiler arguments unchanged.
-        command.args(["--cfg", flag, "-C", "jump-tables=no"]);
+        command.args(["-C", "jump-tables=no"]);
     }
     run(command.args(["runtime.rs", "-o", "runtime.o"]))?;
-    let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
-    validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))?;
-    Ok(bytes)
+    fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())
 }
 fn map_exports() -> BTreeSet<&'static str> {
     [
@@ -219,6 +254,122 @@ fn map_exports() -> BTreeSet<&'static str> {
         "rable_map_drop",
     ]
     .into()
+}
+
+#[cfg(test)]
+fn set_exports() -> BTreeSet<&'static str> {
+    [
+        "rable_map_create",
+        "rable_map_try_reserve",
+        "rable_set_insert",
+        "rable_map_get",
+        "rable_map_remove",
+        "rable_map_drop",
+    ]
+    .into()
+}
+
+#[cfg(test)]
+pub(super) fn compile_heap_set_runtime() -> Result<Vec<u8>, String> {
+    let bytes = compile_collection_runtime_object(Some("rable_buffer_heap_set"), false)?;
+    validate_object_mode(&bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set)?;
+    Ok(bytes)
+}
+
+#[test]
+fn private_heap_set_runtime_exact_isolated_object_and_map_cross_denial_without_launch() {
+    let bytes = compile_heap_set_runtime().unwrap();
+    // Both ways reject a mismatched storage interpretation, even if the
+    // caller attempts to supply the other catalog of callable exports.
+    for tier in [
+        HeapMapRuntimeTier::Slots8,
+        HeapMapRuntimeTier::Slots16,
+        HeapMapRuntimeTier::Slots64,
+        HeapMapRuntimeTier::Slots256,
+    ] {
+        let map = compile_heap_map_runtime_tier(tier).unwrap();
+        assert!(
+            validate_object_mode(&map, &BTreeSet::new(), &set_exports(), ObjectMode::Set).is_err()
+        );
+        assert!(
+            validate_object_mode(&map, &BTreeSet::new(), &map_exports(), ObjectMode::Set).is_err()
+        );
+        assert!(
+            validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))
+                .is_err()
+        );
+        assert!(
+            validate_object_kind(&bytes, &BTreeSet::new(), &set_exports(), Some(tier.slots()))
+                .is_err()
+        );
+    }
+    assert!(validate_object(&bytes, &BTreeSet::new(), &FUNCTIONS.map(|(n, _)| n).into()).is_err());
+    assert!(
+        validate_object_mode(&bytes, &BTreeSet::new(), &map_exports(), ObjectMode::Set).is_err()
+    );
+
+    // Tamper the actual marker word in the object, rather than merely
+    // asking the validator to select a different expected mode.
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let marker = file
+        .symbols()
+        .find(|s| s.name() == Ok("rable_set_mode"))
+        .unwrap();
+    let section = file
+        .section_by_index(marker.section_index().unwrap())
+        .unwrap();
+    let (offset, _) = section.file_range().unwrap();
+    let at = usize::try_from(offset + marker.address() - section.address()).unwrap();
+    let mut wrong = bytes.clone();
+    wrong[at] ^= 1;
+    assert!(
+        validate_object_mode(&wrong, &BTreeSet::new(), &set_exports(), ObjectMode::Set).is_err()
+    );
+}
+
+#[test]
+fn private_heap_set_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("runtime.rs"), RUNTIME_SOURCE).unwrap();
+    for mixed in [
+        None,
+        Some("rable_buffer_heap_map_slots16"),
+        Some("rable_buffer_heap_map_slots64"),
+        Some("rable_buffer_heap_map_slots256"),
+        Some("rable_buffer_heap_map_slots4096"),
+        Some("rable_buffer_bulk"),
+        Some("rable_buffer_utf8"),
+        Some("rable_buffer_stream"),
+        Some("rable_buffer_file"),
+        Some("rable_buffer_path_valid"),
+        Some("rable_buffer_typed_tail"),
+    ] {
+        let mut command = Command::new("rustc");
+        command.current_dir(dir.path()).args([
+            "--edition",
+            "2024",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--crate-type",
+            "lib",
+            "--emit=obj",
+            "-C",
+            "panic=abort",
+            "--cfg",
+            "rable_buffer_heap_set",
+        ]);
+        if let Some(flag) = mixed {
+            command.args(["--cfg", "rable_buffer_heap_map", "--cfg", flag]);
+        }
+        let result = command
+            .args(["runtime.rs", "-o", "invalid.o"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert!(errors.contains("heap-set") || errors.contains("heap-map"));
+        assert!(!dir.path().join("invalid.o").exists());
+    }
 }
 
 #[test]
