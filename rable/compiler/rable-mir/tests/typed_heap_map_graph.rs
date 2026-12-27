@@ -8,12 +8,12 @@ use rable_mir::{
 
 const KINDS: [(&str, ScalarKind, &str, u64); 4] = [
     ("bool", ScalarKind::Bool, "true", 1),
-    ("u8", ScalarKind::U8, "(255 as u8)", 255),
-    ("i16", ScalarKind::I16, "((-32768) as i16)", 32768),
+    ("u8", ScalarKind::U8, "cast::<u8>(255)", 255),
+    ("i16", ScalarKind::I16, "cast::<i16>(-32768)", 32768),
     (
         "u64",
         ScalarKind::U64,
-        "(18446744073709551615 as u64)",
+        "cast::<u64>(18446744073709551615)",
         u64::MAX,
     ),
 ];
@@ -21,9 +21,9 @@ const KINDS: [(&str, ScalarKind, &str, u64); 4] = [
 fn zero(kind: ScalarKind) -> &'static str {
     match kind {
         ScalarKind::Bool => "false",
-        ScalarKind::U8 => "(0 as u8)",
-        ScalarKind::I16 => "(0 as i16)",
-        ScalarKind::U64 => "(0 as u64)",
+        ScalarKind::U8 => "cast::<u8>(0)",
+        ScalarKind::I16 => "cast::<i16>(0)",
+        ScalarKind::U64 => "cast::<u64>(0)",
     }
 }
 
@@ -118,12 +118,12 @@ fn all_sixteen_shapes_keep_canonical_payload_and_move_witness() {
 
 #[test]
 fn status_is_distinct_and_peer_shapes_cannot_be_erased() {
-    let source = "#[verified] fn main() -> u64 effects [Alloc] ensures { result == (0 as u64) || result == (1 as u64) } {
+    let source = "#[verified] fn main() -> u64 effects [Alloc] ensures { result == cast::<u64>(0) || result == cast::<u64>(1) } {
         let mut a: HashMap<u8, bool> = map_empty();
         let mut b: HashMap<i16, u64> = map_empty();
         let z: MapReserveResult = map_try_reserve(&mut a, 0);
-        let p: MapPutResult<bool> = map_put(&mut a, (1 as u8), true);
-        let g: MapLookupResult<u64> = map_get(&b, (1 as i16));
+        let p: MapPutResult<bool> = map_put(&mut a, cast::<u8>(1), true);
+        let g: MapLookupResult<u64> = map_get(&b, cast::<i16>(1));
         map_drop(a); map_drop(b);
         return g.status;
     }";
@@ -174,32 +174,32 @@ fn status_is_distinct_and_peer_shapes_cannot_be_erased() {
 
 #[test]
 fn rejects_cross_type_noncanonical_and_dynamic_operands_without_widening() {
-    let source = program("u8", "i16", "(1 as u8)", "((-1) as i16)", "(0 as i16)");
+    let source = program("u8", "i16", "cast::<u8>(1)", "cast::<i16>(-1)", "cast::<i16>(0)");
     assert!(lower_typed_source(&source).is_ok());
     let bad = [
         ("HashMap<u8, i16> = m", "HashMap<bool, i16> = m"),
         ("HashMap<u8, i16> = m", "HashMap<u8, u64> = m"),
-        ("(1 as u8)", "(1 as i16)"),
-        ("(1 as u8)", "true"),
-        ("(1 as u8)", "(256 as u8)"),
-        ("(1 as u8)", "((-1) as u8)"),
-        ("(1 as u8)", "1"),
-        ("(1 as u8)", "((1 + 0) as u8)"),
-        ("(1 as u8)", "((1 as u64) as u8)"),
-        ("((-1) as i16)", "(65535 as i16)"),
-        ("((-1) as i16)", "((-32769) as i16)"),
-        ("((-1) as i16)", "(32768 as i16)"),
-        ("((-1) as i16)", "(18446744073709551615 as i16)"),
-        ("((-1) as i16)", "((1 as u8) as i16)"),
+        ("cast::<u8>(1)", "cast::<i16>(1)"),
+        ("cast::<u8>(1)", "true"),
+        ("cast::<u8>(1)", "cast::<u8>(256)"),
+        ("cast::<u8>(1)", "cast::<u8>(-1)"),
+        ("cast::<u8>(1)", "1"),
+        ("cast::<u8>(1)", "cast::<u8>(1 + 0)"),
+        ("cast::<u8>(1)", "cast::<u8>(cast::<u64>(1))"),
+        ("cast::<i16>(-1)", "cast::<i16>(65535)"),
+        ("cast::<i16>(-1)", "cast::<i16>(-32769)"),
+        ("cast::<i16>(-1)", "cast::<i16>(32768)"),
+        ("cast::<i16>(-1)", "cast::<i16>(18446744073709551615)"),
+        ("cast::<i16>(-1)", "cast::<i16>(cast::<u8>(1))"),
         ("MapLookupResult<i16>", "MapLookupResult<u64>"),
         ("MapPutResult<i16>", "MapPutResult<u64>"),
         ("MapLookupResult<i16>", "MapLookupResult"),
         ("MapReserveResult =", "MapReserveResult<i16> ="),
         ("return d.value", "return d.status"),
         ("return d.value", "return r.value"),
-        ("return d.value", "return (d.value as i16)"),
+        ("return d.value", "return cast::<i16>(d.value)"),
         ("return d.value", "return n.value"),
-        ("return d.value", "return (1 as u64)"),
+        ("return d.value", "return cast::<u64>(1)"),
         ("map_try_reserve(&mut m, 2)", "map_try_reserve(&mut m, 16)"),
         ("map_get(&n,", "map_get(&mut n,"),
         ("map_remove(&mut n,", "map_remove(&n,"),
@@ -217,7 +217,7 @@ fn rejects_cross_type_noncanonical_and_dynamic_operands_without_widening() {
     assert!(
         lower_typed_source(&bool_map.replace(
             "map_put(&mut m, true, false)",
-            "map_put(&mut m, (1 as bool), false)"
+            "map_put(&mut m, cast::<bool>(1), false)"
         ))
         .is_err()
     );
@@ -225,7 +225,7 @@ fn rejects_cross_type_noncanonical_and_dynamic_operands_without_widening() {
 
 #[test]
 fn rejects_unadmitted_shapes_and_source_envelopes() {
-    let source = program("u8", "i16", "(1 as u8)", "((-1) as i16)", "(0 as i16)");
+    let source = program("u8", "i16", "cast::<u8>(1)", "cast::<i16>(-1)", "cast::<i16>(0)");
     for ty in [
         "u16", "i32", "i64", "u32", "&u8", "[u8;1]", "Vec<u8>", "String", "Nominal",
     ] {
@@ -260,10 +260,10 @@ fn legacy_graph_and_typed_exact_literals_remain_independent() {
     }";
     assert!(lower_source(legacy).is_ok());
     assert!(lower_typed_source(legacy).is_err());
-    let typed = "#[verified] fn main() -> i16 effects [Alloc] ensures { result == ((-1) as i16) } {
+    let typed = "#[verified] fn main() -> i16 effects [Alloc] ensures { result == cast::<i16>(-1) } {
         let mut m: HashMap<bool,bool> = map_empty();
         map_drop(m);
-        return ((-1) as i16);
+        return cast::<i16>(-1);
     }";
     let g = lower_typed_source(typed).unwrap();
     assert_eq!(g.return_value(), ReturnValue::Literal(65535));

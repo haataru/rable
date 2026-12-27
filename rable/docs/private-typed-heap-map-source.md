@@ -17,11 +17,11 @@ arbitrary expressions are admitted.
 Example projection input:
 
     #[verified] fn main() -> i16 effects [Alloc]
-    ensures { result == ((-1) as i16) || result == (0 as i16) } {
+    ensures { result == cast::<i16>(-1) || result == cast::<i16>(0) } {
         let mut m: HashMap<u8, i16> = map_empty();
         let r: MapReserveResult = map_try_reserve(&mut m, 2);
-        let p: MapPutResult<i16> = map_put(&mut m, (1 as u8), ((-1) as i16));
-        let g: MapLookupResult<i16> = map_get(&m, (1 as u8));
+        let p: MapPutResult<i16> = map_put(&mut m, cast::<u8>(1), cast::<i16>(-1));
+        let g: MapLookupResult<i16> = map_get(&m, cast::<u8>(1));
         map_drop(m);
         return g.value;
     }
