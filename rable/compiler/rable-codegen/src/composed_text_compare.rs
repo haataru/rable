@@ -416,3 +416,161 @@ pub(super) fn compare_all(
         short_exhausted,
     })
 }
+
+// Separate append gate. Source/byte proof conversion uses exact append
+// transitions, while the independent decoder observes the actual linked
+// bulk call, both owner roles, allocation and prefix/suffix accesses.
+pub(super) fn check_append_descriptor(
+    plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
+    desc: &rable_semantics::TextTypedAppendFixturePlan,
+) -> Result<()> {
+    check_descriptor(plan, &desc.text)?;
+    let sites = plan.append().sites().collect::<Vec<_>>();
+    if sites.is_empty() || desc.append_sites.len() != sites.len() {
+        return Err("append captured catalog does not cover every stored source site".into());
+    }
+    for meta in sites {
+        let role = rable_semantics::TextAppendCallSite {
+            function: meta.site.function,
+            block: meta.site.block,
+            op: meta.site.op.ok_or("append site missing op")?,
+            dst_local: meta.destination.local,
+            src_local: meta.source.local,
+            success_local: meta.success.local,
+            dst_slot: u16::try_from(meta.destination.offset / 8)
+                .map_err(|_| "append destination slot")?,
+            src_slot: u16::try_from(meta.source.offset / 8).map_err(|_| "append source slot")?,
+            success_slot: u16::try_from(meta.success.offset / 8)
+                .map_err(|_| "append success slot")?,
+            byte_shape: meta.byte_shape,
+        };
+        if desc.append_sites.iter().filter(|s| s.role == role).count() != 1 {
+            return Err("append captured source role differs".into());
+        }
+    }
+    Ok(())
+}
+fn compare_append_history(
+    plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
+    desc: &rable_semantics::TextTypedAppendFixturePlan,
+    schedule: &[A],
+    observe: &mut impl FnMut(&[A]) -> Result<rable_semantics::TextTypedAppendDecodedObservation>,
+) -> Result<History> {
+    let expected = history(plan, schedule)?;
+    let History::Complete(fact) = expected else {
+        return match observe(schedule) {
+            Err(error) if exhausted(&error) => Ok(expected),
+            Err(error) => Err(format!("wrong append exhaustion failure: {error}")),
+            Ok(_) => Err("incomplete append history returned a decoded result".into()),
+        };
+    };
+    let actual = observe(schedule)?;
+    if (
+        actual.text.elf.exit,
+        actual.text.elf.exit_arg,
+        actual.text.allocations_consumed,
+        actual.text.unused_allocations,
+    ) != (
+        fact.status,
+        u64::from(fact.status),
+        fact.consumed,
+        schedule
+            .len()
+            .checked_sub(fact.consumed)
+            .ok_or("append response count")?,
+    ) {
+        return Err("decoded append status or response count differs".into());
+    }
+    super::differential::compare_decoded_with_append(
+        plan.graph().verified_module().module(),
+        &fact.steps,
+        &desc.text,
+        &actual.text,
+        Some(&actual.appends),
+    )?;
+    Ok(History::Complete(fact))
+}
+pub(super) fn compare_all_append(
+    plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
+    desc: &rable_semantics::TextTypedAppendFixturePlan,
+    mut observe: impl FnMut(&[A]) -> Result<rable_semantics::TextTypedAppendDecodedObservation>,
+) -> Result<MatchedHistories> {
+    check_scope(plan.graph().verified_module().module())?;
+    check_append_descriptor(plan, desc)?;
+    let k = plan.max_growth_responses();
+    if k > 3 {
+        return Err("append history bound exceeds three growth choices".into());
+    }
+    let mut complete = Vec::new();
+    let mut covered = Vec::new();
+    let mut normal = None;
+    for s in schedules(k) {
+        let History::Complete(fact) = compare_append_history(plan, desc, &s, &mut observe)? else {
+            return Err("full append schedule exhausted".into());
+        };
+        if s.iter().all(|a| *a == A::Available) && normal.replace(fact.status).is_some() {
+            return Err("duplicate normal append history".into());
+        }
+        if !covered.contains(&fact.proof) {
+            covered.push(fact.proof.clone());
+        }
+        complete.push((s, fact));
+    }
+    let proof = plan.graph().verified_module().observations();
+    if complete.len() != 1usize << k
+        || !proof.iter().all(|p| covered.contains(p))
+        || !covered.iter().all(|p| proof.contains(p))
+    {
+        return Err("append proof coverage differs".into());
+    }
+    let (mut short_complete, mut short_exhausted) = (0, 0);
+    for n in 0..k {
+        for s in schedules(n) {
+            let mut extensions = complete.iter().filter(|(full, _)| full.starts_with(&s));
+            if extensions.clone().count() != 1usize << (k - n) {
+                return Err("append full-vector extensions incomplete".into());
+            }
+            match compare_append_history(plan, desc, &s, &mut observe)? {
+                History::Complete(fact) => {
+                    if !extensions.all(|(_, full)| *full == fact) {
+                        return Err(
+                            "short append complete fact differs from a full extension".into()
+                        );
+                    }
+                    short_complete += 1;
+                }
+                History::Exhausted { site, steps } => {
+                    if !extensions.all(|(_, fact)| {
+                        fact.steps.starts_with(&steps)
+                            && fact.steps.get(steps.len()).is_some_and(|next| {
+                                next.site == site
+                                    && matches!(
+                                        next.event,
+                                        ComposedByteEvent::Operation(ByteSequenceEvent::Reserve {
+                                            response: Some(_),
+                                            ..
+                                        }) | ComposedByteEvent::TextAppend {
+                                            response: Some(_),
+                                            ..
+                                        }
+                                    )
+                            })
+                    }) {
+                        return Err("short append exhausted history lacks exact positive growth continuation".into());
+                    }
+                    short_exhausted += 1;
+                }
+            }
+        }
+    }
+    if short_complete + short_exhausted != (1usize << k) - 1 {
+        return Err("wrong append short history count".into());
+    }
+    Ok(MatchedHistories {
+        normal: normal.ok_or("missing all-available append history")?,
+        count: complete.len(),
+        growth: k,
+        short_complete,
+        short_exhausted,
+    })
+}
