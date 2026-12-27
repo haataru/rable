@@ -146,6 +146,19 @@ pub fn build_text_elf(
         return Err("text profile requires a distinct checked text graph".into());
     }
     let graph = prepare_composed_text_graph(verified).map_err(|e| format!("text graph: {e:?}"))?;
+    // Classify every stored operation, even dormant blocks/functions. Once
+    // an append is present, only its separate gate may admit the graph;
+    // a failed append proof/capture/model never falls back to ordinary Text.
+    if verified
+        .module()
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.ops)
+        .any(|op| matches!(op, rable_mir::owned_sequence::Op::TextAppend { .. }))
+    {
+        return super::append_build::build_append(&graph, output);
+    }
     let plan = prepare_composed_text_machine_layout(&graph)
         .map_err(|e| format!("text machine layout: {e:?}"))?;
     let parent = output

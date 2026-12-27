@@ -20,7 +20,7 @@ use rable_semantics::{
 
 const FUEL: u64 = 5_000_000;
 
-// Ordinary callers retain their old sealed layout. Only private test code can
+// Ordinary callers retain their old sealed layout. Only the explicit append gate can
 // supply the separate append layout; the public route cannot obtain it.
 trait MachineView<'g> {
     fn graph(&self) -> &rable_logic::PreparedComposedTextGraph<'g>;
@@ -66,7 +66,6 @@ macro_rules! common_view {
 impl<'g> MachineView<'g> for PreparedComposedTextMachineLayout<'g> {
     common_view!();
 }
-#[cfg(test)]
 impl<'g> MachineView<'g> for rable_logic::PreparedComposedTextAppendLayout<'g> {
     common_view!();
     fn append_site(&self, at: TextMachineSite) -> Option<&rable_logic::TextAppendMachineSite> {
@@ -1435,6 +1434,9 @@ mod compare;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "composed_text_fixture_native.rs"]
 mod native;
+
+#[path = "composed_text_append_build.rs"]
+mod append_build;
 
 #[path = "composed_text_build.rs"]
 mod build;
