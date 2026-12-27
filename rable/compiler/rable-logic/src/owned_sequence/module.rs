@@ -3,17 +3,17 @@
 //! return, never assumed at a call. No universal helper summary follows.
 use super::{
     Context, Identity, MAX_PATHS, MAX_PROOF_WORK, MAX_STEPS, OwnedSequenceProofError,
-    SequenceGrowthOutcome, SequenceSite, State, charge, value_work,
+    SequenceGrowthOutcome, SequenceSite, Slot, State, charge, value_work,
 };
-use rable_mir::BlockId;
 use rable_mir::owned_sequence::{
-    self as ir, CallArg, CallDest, CheckedSequenceModule, Exit, FunctionId, ModuleDiagnostic, Op,
-    SequenceModule, Value,
+    self as ir, CallArg, CallDest, CheckedSequenceModule, Exit, FunctionId, LoanMode,
+    ModuleDiagnostic, Op, SequenceModule, ShapeId, Value,
 };
+use rable_mir::{BlockId, LocalId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod transfer;
-use transfer::{Packet, ReturnInput, ReturnPacket};
+use transfer::{CallBoundary, Packet, ReturnInput, ReturnPacket};
 pub use transfer::{SequenceModuleArgument, SequenceModuleResult, SequenceOwnerSnapshot};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,6 +21,23 @@ pub struct SequenceModuleSite {
     pub function: FunctionId,
     pub activation: usize,
     pub site: SequenceSite,
+}
+
+/// A qualified source local, tied to an exact activation (not an address).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoanPlace {
+    pub function: FunctionId,
+    pub activation: usize,
+    pub local: LocalId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoanBinding {
+    pub lender: LoanPlace,
+    pub holder: LoanPlace,
+    pub mode: LoanMode,
+    pub shape: ShapeId,
+    pub identity: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +52,18 @@ pub enum SequenceModuleEvent {
         callee_activation: usize,
         arguments: Vec<SequenceModuleArgument>,
         dest: CallDest,
+    },
+    /// Actual loan entry, at the original caller Call site.
+    LoanStart {
+        site: SequenceModuleSite,
+        binding: LoanBinding,
+        before: SequenceOwnerSnapshot,
+    },
+    /// Checked restoration of the actual descriptor to the same lender.
+    LoanEnd {
+        site: SequenceModuleSite,
+        binding: LoanBinding,
+        after: SequenceOwnerSnapshot,
     },
     Return {
         site: SequenceModuleSite,
@@ -125,6 +154,7 @@ struct Frame {
     continuation: Option<Continuation>,
     entry_owner_frontier: Identity,
     captures: Vec<SequenceModuleArgument>,
+    loans: Vec<LoanBinding>,
 }
 
 impl Frame {
@@ -158,6 +188,7 @@ struct Replay<'a> {
     work: usize,
     steps: usize,
     paths: usize,
+    has_loans: bool,
 }
 
 fn budget<T>(r: super::Result<T>) -> Result<T> {
@@ -221,6 +252,21 @@ impl Replay<'_> {
             return Err(SequenceModuleProofError::InvalidState(site));
         }
         self.charge(f.locals.len() + args.len() + 1)?;
+        let loans = args
+            .iter()
+            .filter_map(Packet::loan_binding)
+            .collect::<Vec<_>>();
+        self.charge(loans.len())?;
+        if loans.iter().any(|b| {
+            b.holder.function != function
+                || b.holder.activation != activation
+                || continuation.is_none_or(|c| {
+                    b.lender.function != c.caller.function
+                        || b.lender.activation != c.caller.activation
+                })
+        }) {
+            return Err(SequenceModuleProofError::InvalidState(site));
+        }
         let mut state = State {
             slots: vec![None; f.locals.len()],
             live: BTreeMap::new(),
@@ -243,6 +289,7 @@ impl Replay<'_> {
             continuation,
             entry_owner_frontier: next_owner,
             captures,
+            loans,
         })
     }
 
@@ -308,6 +355,154 @@ impl Replay<'_> {
         {
             return Err(SequenceModuleProofError::InvalidState(site));
         }
+        if self.has_loans {
+            self.check_stack_loans(path, site)?;
+        }
+        Ok(())
+    }
+
+    /// Check the exact lender/holder edge against the currently suspended
+    /// caller's actual call, not the snapshot or local metadata alone.
+    /// Each stable slot marker is paired once across adjacent activations;
+    /// each underlying buffer is counted once by the global live check.
+    fn check_stack_loans(&mut self, path: &Path, site: SequenceModuleSite) -> Result<()> {
+        let invalid = || SequenceModuleProofError::InvalidState(site);
+        let module = self.module;
+        for (index, frame) in path.frames.iter().enumerate() {
+            let f = module.functions.get(frame.function).ok_or_else(invalid)?;
+            self.charge(frame.state.slots.len() + f.params.len() + frame.loans.len())?;
+            if f.params.len() != frame.captures.len() {
+                return Err(invalid());
+            }
+            let mut bindings = frame.loans.iter();
+            let mut holders = BTreeSet::new();
+            let mut lenders = BTreeSet::new();
+            let mut ids = BTreeSet::new();
+            for (position, (&formal, capture)) in f.params.iter().zip(&frame.captures).enumerate() {
+                let Some((mode, shape)) = f.locals.get(formal).ok_or_else(invalid)?.kind.loan()
+                else {
+                    if matches!(
+                        capture,
+                        SequenceModuleArgument::Share(_) | SequenceModuleArgument::Mut(_)
+                    ) {
+                        return Err(invalid());
+                    }
+                    continue;
+                };
+                let b = bindings.next().ok_or_else(invalid)?;
+                let c = frame.continuation.ok_or_else(invalid)?;
+                let parent = path
+                    .frames
+                    .get(index.checked_sub(1).ok_or_else(invalid)?)
+                    .ok_or_else(invalid)?;
+                let parent_decl = module.functions.get(parent.function).ok_or_else(invalid)?;
+                let op = c.caller.site.op.ok_or_else(invalid)?;
+                let Some(Op::Call { callee, args, dest }) = parent_decl
+                    .blocks
+                    .get(c.caller.site.block)
+                    .and_then(|block| block.ops.get(op))
+                else {
+                    return Err(invalid());
+                };
+                let actual = match (mode, args.get(position), capture) {
+                    (
+                        LoanMode::Shared,
+                        Some(CallArg::Share(local)),
+                        SequenceModuleArgument::Share(old),
+                    )
+                    | (
+                        LoanMode::Exclusive,
+                        Some(CallArg::Mut(local)),
+                        SequenceModuleArgument::Mut(old),
+                    ) => (*local, old),
+                    _ => return Err(invalid()),
+                };
+                let (local, old) = actual;
+                let owner = parent_decl.locals.get(local).ok_or_else(invalid)?;
+                if *callee != frame.function
+                    || *dest != c.dest
+                    || args.len() != f.params.len()
+                    || b.mode != mode
+                    || b.shape != shape
+                    || b.holder
+                        != (LoanPlace {
+                            function: frame.function,
+                            activation: frame.activation,
+                            local: formal,
+                        })
+                    || b.lender
+                        != (LoanPlace {
+                            function: parent.function,
+                            activation: parent.activation,
+                            local,
+                        })
+                    || owner.kind != ir::LocalKind::Owner(shape)
+                    || (mode == LoanMode::Exclusive && !owner.mutable)
+                    || old.identity != b.identity
+                    || old.shape != shape
+                    || !holders.insert(formal)
+                    || !lenders.insert(local)
+                    || !ids.insert(b.identity)
+                    || frame.state.slots.get(formal).and_then(Option::as_ref)
+                        != Some(&Slot::Borrowed {
+                            id: b.identity,
+                            mode,
+                        })
+                    || frame
+                        .state
+                        .live
+                        .get(&b.identity)
+                        .is_none_or(|buffer| buffer.shape != shape)
+                    || parent.state.live.contains_key(&b.identity)
+                    || parent.state.slots.get(local).and_then(Option::as_ref)
+                        != Some(&Slot::SuspendedLoan {
+                            id: b.identity,
+                            mode,
+                            holder: b.holder,
+                        })
+                {
+                    return Err(invalid());
+                }
+            }
+            if bindings.next().is_some() {
+                return Err(invalid());
+            }
+            // An unmatched marker (even when no actual loan is expected
+            // by this function or its child) is not valid storage.
+            let expected_lent: BTreeMap<_, _> = path
+                .frames
+                .get(index + 1)
+                .into_iter()
+                .flat_map(|child| child.loans.iter())
+                .map(|b| (b.lender.local, b))
+                .collect();
+            let expected_held: BTreeMap<_, _> =
+                frame.loans.iter().map(|b| (b.holder.local, b)).collect();
+            let mut held = 0usize;
+            let mut lent = 0usize;
+            for (local, slot) in frame.state.slots.iter().enumerate() {
+                match slot {
+                    Some(Slot::Borrowed { id, mode }) => {
+                        let b = expected_held.get(&local).ok_or_else(invalid)?;
+                        if b.identity != *id || b.mode != *mode {
+                            return Err(invalid());
+                        }
+                        held += 1;
+                    }
+                    Some(Slot::SuspendedLoan { id, mode, holder }) => {
+                        let b = expected_lent.get(&local).ok_or_else(invalid)?;
+                        if b.identity != *id || b.mode != *mode || b.holder != *holder {
+                            return Err(invalid());
+                        }
+                        lent += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if held != expected_held.len() || lent != expected_lent.len() {
+                return Err(invalid());
+            }
+        }
         Ok(())
     }
 
@@ -325,6 +520,12 @@ impl Replay<'_> {
                 budget(transfer::arguments_work(arguments, &mut self.work))?;
                 budget(transfer::result_work(return_value, &mut self.work))?;
             }
+            SequenceModuleEvent::LoanStart { before, .. } => {
+                budget(transfer::snapshot_work(before, &mut self.work))?
+            }
+            SequenceModuleEvent::LoanEnd { after, .. } => {
+                budget(transfer::snapshot_work(after, &mut self.work))?
+            }
             SequenceModuleEvent::Growth { .. } => {}
         }
         Ok(())
@@ -340,6 +541,7 @@ impl Replay<'_> {
         for parent in &path.frames {
             self.context(parent.site(None), |ctx| ctx.charge_clone(&parent.state))?;
             budget(transfer::arguments_work(&parent.captures, &mut self.work))?;
+            self.charge(parent.loans.len())?;
         }
         for event in &path.events {
             self.charge_event(event)?;
@@ -349,6 +551,7 @@ impl Replay<'_> {
             &available.captures,
             &mut self.work,
         ))?;
+        self.charge(available.loans.len())?;
         let mut frames = path.frames.clone();
         let forked = Frame {
             function: available.function,
@@ -359,6 +562,7 @@ impl Replay<'_> {
             continuation: available.continuation,
             entry_owner_frontier: available.entry_owner_frontier,
             captures: available.captures.clone(),
+            loans: available.loans.clone(),
         };
         frames.push(forked);
         Ok(Path {
@@ -399,11 +603,17 @@ impl Replay<'_> {
         operands: &[CallArg],
         dest: CallDest,
     ) -> Result<()> {
-        let function = &self.module.functions[callee];
-        let (args, captures) = self.context(site, |ctx| {
-            transfer::take_arguments(ctx, &mut caller.state, function, operands, dest, site.site)
-        })?;
+        let module = self.module;
+        let function = &module.functions[callee];
         let activation = path.next_activation;
+        let boundary = CallBoundary {
+            caller: site,
+            callee,
+            activation,
+        };
+        let (args, captures) = self.context(site, |ctx| {
+            transfer::take_arguments(ctx, &mut caller.state, function, operands, dest, boundary)
+        })?;
         path.next_activation = activation
             .checked_add(1)
             .ok_or(SequenceModuleProofError::ResourceLimit)?;
@@ -426,6 +636,25 @@ impl Replay<'_> {
             captures,
             Some(Continuation { caller: site, dest }),
         )?;
+        for &binding in &next.loans {
+            let before = transition(
+                site,
+                transfer::loan_capture(
+                    function,
+                    &next.captures,
+                    binding,
+                    site.site,
+                    &mut self.work,
+                ),
+            )?;
+            budget(transfer::snapshot_work(before, &mut self.work))?;
+            self.charge(1)?;
+            path.events.push(SequenceModuleEvent::LoanStart {
+                site,
+                binding,
+                before: before.clone(),
+            });
+        }
         caller.op += 1;
         path.frames.push(caller);
         path.frames.push(next);
@@ -454,19 +683,24 @@ impl Replay<'_> {
                 site.site,
             )?;
             let packet = if matches {
-                Some(transfer::complete_return(
+                let returned_loans = transfer::complete_loan_returns(
                     ctx,
                     &mut frame.state,
-                    input,
-                    &actual,
+                    function,
+                    &frame.captures,
+                    &frame.loans,
                     site.site,
-                )?)
+                )?;
+                Some((
+                    transfer::complete_return(ctx, &mut frame.state, input, &actual, site.site)?,
+                    returned_loans,
+                ))
             } else {
                 None
             };
             Ok((actual, packet))
         })?;
-        let Some(packet) = packet else {
+        let Some((packet, returned_loans)) = packet else {
             self.charge(path.frames.len() + 1)?;
             let callers = path
                 .frames
@@ -515,23 +749,61 @@ impl Replay<'_> {
                 .last_mut()
                 .ok_or(SequenceModuleProofError::InvalidState(site))?;
             let caller_site = continuation.caller;
-            // Restore one actual packet to its fresh/assignable destination.
-            // Every non-taken caller owner and unrelated copy remains framed.
+            // Validate and restore the whole loan packet, accepting the
+            // ordinary result only at its exact checked parent destination.
+            // Existing no-loan trajectories retain their previous path.
+            if parent.function != caller_site.function
+                || parent.activation != caller_site.activation
+            {
+                return Err(SequenceModuleProofError::InvalidState(site));
+            }
             parent.state.next_id = path.next_owner;
-            self.context(caller_site, |ctx| {
-                match (continuation.dest, packet) {
-                    (CallDest::Unit, ReturnPacket::Unit) => {}
-                    (CallDest::Copy(dest), ReturnPacket::Value(value @ Packet::Copy(_)))
-                    | (CallDest::Owner(dest), ReturnPacket::Value(value @ Packet::Owner {..})) => {
-                        transfer::bind_value(ctx, &mut parent.state, dest, value, caller_site.site)?;
+            if returned_loans.is_empty() {
+                self.context(caller_site, |ctx| {
+                    match (continuation.dest, packet) {
+                        (CallDest::Unit, ReturnPacket::Unit) => {}
+                        (CallDest::Copy(dest), ReturnPacket::Value(value @ Packet::Copy(_)))
+                        | (
+                            CallDest::Owner(dest),
+                            ReturnPacket::Value(value @ Packet::Owner { .. }),
+                        ) => {
+                            transfer::bind_value(
+                                ctx,
+                                &mut parent.state,
+                                dest,
+                                value,
+                                caller_site.site,
+                            )?;
+                        }
+                        _ => return Err(OwnedSequenceProofError::InvalidState(caller_site.site)),
                     }
-                    _ => return Err(OwnedSequenceProofError::InvalidState(caller_site.site)),
+                    ctx.invariant(&parent.state, caller_site.site)
+                })?;
+            } else {
+                let restored = self.context(caller_site, |ctx| {
+                    transfer::restore_loans_and_result(
+                        ctx,
+                        &mut parent.state,
+                        caller_site,
+                        site,
+                        continuation.dest,
+                        packet,
+                        returned_loans,
+                    )
+                })?;
+                for (binding, after) in restored {
+                    budget(transfer::snapshot_work(&after, &mut self.work))?;
+                    self.charge(1)?;
+                    path.events.push(SequenceModuleEvent::LoanEnd {
+                        site: caller_site,
+                        binding,
+                        after,
+                    });
                 }
-                ctx.invariant(&parent.state, caller_site.site)
-            })?;
+            }
             Ok(None)
         } else {
-            if !path.frames.is_empty() {
+            if !path.frames.is_empty() || !returned_loans.is_empty() {
                 return Err(SequenceModuleProofError::InvalidState(site));
             }
             self.charge(1)?;
@@ -558,6 +830,10 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
         work: MAX_PROOF_WORK,
         steps: 0,
         paths: 1,
+        has_loans: module
+            .functions
+            .iter()
+            .any(|f| f.locals.iter().any(|l| l.kind.loan().is_some())),
     };
     // Retain this exact checked module and metadata in the final token.
     replay.charge(checked.work)?;
@@ -766,6 +1042,7 @@ mod tests {
             work: MAX_PROOF_WORK,
             steps: 0,
             paths: 1,
+            has_loans: false,
         };
         let mut root = replay.new_frame(0, 0, 0, vec![], vec![], None).unwrap();
         let root_site = root.site(Some(0));
@@ -835,5 +1112,165 @@ mod tests {
         assert_eq!(path.next_owner, 3);
         assert_eq!(path.next_activation, 3);
         assert_eq!(path.events.len(), 2);
+    }
+
+    #[test]
+    fn exact_live_loan_binding_rejects_bad_packets_and_restores_only_after_complete_validation() {
+        let source = r#"
+          #[verified] fn inspect(a:&Vec<i16>,b:&mut Vec<i16>) effects [Alloc] ensures{true}{return;}
+          #[verified] fn main() effects [Alloc] ensures{true}
+          {
+            let mut first:Vec<i16>=vec_empty::<i16>();
+            let mut second:Vec<i16>=vec_empty::<i16>();
+            let peer:Vec<i16>=vec_empty::<i16>();
+            inspect(&first,&mut second);
+            vec_drop(first);vec_drop(second);vec_drop(peer);return;
+          }
+        "#;
+        let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let bounds = ir::check_module(&module).unwrap();
+        let mut replay = Replay {
+            module: &module,
+            bounds: &bounds,
+            work: MAX_PROOF_WORK,
+            steps: 0,
+            paths: 1,
+            has_loans: true,
+        };
+        let mut root = replay
+            .new_frame(module.entry, 0, 0, vec![], vec![], None)
+            .unwrap();
+        let mut path = Path {
+            frames: vec![],
+            next_owner: 0,
+            next_activation: 1,
+            events: vec![],
+        };
+        let entry = &module.functions[module.entry];
+        for index in 0..3 {
+            let site = root.site(Some(index));
+            replay
+                .context(site, |ctx| {
+                    ctx.apply(&mut root.state, &entry.blocks[0].ops[index], site.site)
+                })
+                .unwrap();
+            root.op += 1;
+        }
+        path.next_owner = root.state.next_id;
+        let before = root.state.clone();
+        let call_site = root.site(Some(root.op));
+        let Op::Call { callee, args, dest } = &entry.blocks[0].ops[root.op] else {
+            panic!("fixture call")
+        };
+        let boundary = CallBoundary {
+            caller: call_site,
+            callee: *callee,
+            activation: 1,
+        };
+        let [CallArg::Share(first), CallArg::Mut(second)] = args.as_slice() else {
+            panic!("fixture args")
+        };
+        let alias = [CallArg::Share(*first), CallArg::Mut(*first)];
+        // Direct dynamic packet test: static checker would already reject
+        // this alias, but the entire preparation must fail without consuming
+        // or suspending the first legitimate descriptor.
+        assert!(
+            replay
+                .context(call_site, |ctx| transfer::take_arguments(
+                    ctx,
+                    &mut root.state,
+                    &module.functions[*callee],
+                    &alias,
+                    *dest,
+                    boundary
+                ))
+                .is_err()
+        );
+        assert_eq!(root.state.slots, before.slots);
+        assert_eq!(root.state.live, before.live);
+        replay
+            .call(&mut path, root, call_site, *callee, args, *dest)
+            .unwrap();
+        replay.stack_invariant(&path).unwrap();
+        assert_eq!(path.frames[0].state.live.len(), 1);
+        assert_eq!(path.frames[1].state.live.len(), 2);
+        let saved = path.frames.clone();
+        path.frames[1].loans[0].lender.local = *second;
+        assert!(replay.stack_invariant(&path).is_err());
+        path.frames = saved.clone();
+        let holder = path.frames[1].loans[0].holder.local;
+        path.frames[1].state.slots[holder] = Some(Slot::Borrowed {
+            id: 0,
+            mode: LoanMode::Exclusive,
+        });
+        assert!(replay.stack_invariant(&path).is_err());
+        path.frames = saved.clone();
+        path.frames[0].state.slots[*first] = Some(Slot::Spent);
+        assert!(replay.stack_invariant(&path).is_err());
+        path.frames = saved.clone();
+        replay.stack_invariant(&path).unwrap();
+
+        // An impossible shared mutation cannot be mistaken for an ordinary
+        // return even if the forged capacity is within the abstract domain.
+        let mut altered = path.frames[1].clone();
+        altered.state.live.get_mut(&0).unwrap().capacity = 1;
+        let return_site = altered.site(None);
+        assert!(
+            replay
+                .context(return_site, |ctx| transfer::complete_loan_returns(
+                    ctx,
+                    &mut altered.state,
+                    &module.functions[*callee],
+                    &altered.captures,
+                    &altered.loans,
+                    return_site.site
+                ))
+                .is_err()
+        );
+
+        // Wrong return destination is checked against an unmodified lender
+        // frame before accepting even the first otherwise valid loan.
+        let mut active = path.frames[1].clone();
+        let returned = replay
+            .context(return_site, |ctx| {
+                transfer::complete_loan_returns(
+                    ctx,
+                    &mut active.state,
+                    &module.functions[*callee],
+                    &active.captures,
+                    &active.loans,
+                    return_site.site,
+                )
+            })
+            .unwrap();
+        let prior = path.frames[0].state.clone();
+        assert!(
+            replay
+                .context(call_site, |ctx| transfer::restore_loans_and_result(
+                    ctx,
+                    &mut path.frames[0].state,
+                    call_site,
+                    return_site,
+                    CallDest::Owner(*first),
+                    ReturnPacket::Unit,
+                    returned
+                ))
+                .is_err()
+        );
+        assert_eq!(path.frames[0].state.slots, prior.slots);
+        assert_eq!(path.frames[0].state.live, prior.live);
+
+        let real = path.frames.pop().unwrap();
+        assert!(
+            replay
+                .returned(&mut path, real, return_site, ReturnInput::Copy(None))
+                .unwrap()
+                .is_none()
+        );
+        replay.stack_invariant(&path).unwrap();
+        assert_eq!(path.frames[0].state.slots, before.slots);
+        assert_eq!(path.frames[0].state.live, before.live);
+        assert_eq!(path.next_owner, 3);
+        assert_eq!(path.next_activation, 2);
     }
 }

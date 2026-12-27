@@ -41,6 +41,9 @@ fn argument(a: &ModuleArgument) -> SequenceModuleArgument {
             value: v.value.clone(),
         },
         ModuleArgument::Take(s) => SequenceModuleArgument::Take(snapshot(s)),
+        ModuleArgument::Share(_) | ModuleArgument::Mut(_) => {
+            panic!("old transfer fixture received a loan")
+        }
     }
 }
 fn outcome(v: &ModuleResult) -> SequenceModuleResult {
@@ -122,6 +125,9 @@ fn compare_independent_paths(module: &SequenceModule, proof: &VerifiedSequenceMo
                         arguments: arguments.iter().map(argument).collect(),
                         return_value: outcome(value),
                     });
+                }
+                ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
+                    panic!("old transfer fixture received a loan event")
                 }
                 _ => {}
             }
@@ -449,6 +455,9 @@ fn fresh_and_nested_transfer_have_exact_snapshots_under_four_owner_peak() {
                             }
                         );
                     }
+                }
+                SequenceModuleEvent::LoanStart { .. } | SequenceModuleEvent::LoanEnd { .. } => {
+                    panic!("old transfer fixture received a loan event")
                 }
                 _ => {}
             }
