@@ -409,17 +409,11 @@ fn prepare_frame(
                     let shape = owner_shape(&frame, *dest).ok_or(E::BadSite(at))?;
                     match (callee_abi, take) {
                         (ComposedMachineAbi::FreshOwner { shape: s }, None)
-                            if usize::from(s) == shape =>
-                        {
-                            ()
-                        }
+                            if usize::from(s) == shape => {}
                         (ComposedMachineAbi::TakeReturnOwner { shape: s, .. }, Some(source))
                             if usize::from(s) == shape
                                 && *source != *dest
-                                && owner_shape(&frame, *source) == Some(shape) =>
-                        {
-                            ()
-                        }
+                                && owner_shape(&frame, *source) == Some(shape) => {}
                         _ => return Err(E::BadSite(at)),
                     }
                     frame.calls.insert(
@@ -445,10 +439,7 @@ fn prepare_frame(
                 match frame.abi {
                     ComposedMachineAbi::FreshOwner { shape: s }
                     | ComposedMachineAbi::TakeReturnOwner { shape: s, .. }
-                        if usize::from(s) == shape =>
-                    {
-                        ()
-                    }
+                        if usize::from(s) == shape => {}
                     _ => return Err(E::BadSite(at)),
                 }
                 frame.returns.insert(at, narrow(local)?);
@@ -634,10 +625,7 @@ fn validate_history(
                     None if next == 0
                         && step.site.function == plan.graph.entry()
                         && caller.is_none()
-                        && arguments.is_empty() =>
-                    {
-                        ()
-                    }
+                        && arguments.is_empty() => {}
                     Some(Pending::Enter {
                         site,
                         activation,
@@ -701,10 +689,7 @@ fn validate_history(
                             && owner_shape(meta, value.local) == Some(value.shape)
                             && step.live.iter().any(|s| {
                                 s.activation == step.site.activation && s.owner == *value
-                            }) =>
-                    {
-                        ()
-                    }
+                            }) => {}
                     _ => return Err(bad()),
                 }
                 if step
@@ -757,10 +742,7 @@ fn validate_history(
                                 .graph
                                 .layout(v.shape)
                                 .is_some_and(|l| l.ty() == &Ty::U8)
-                            && v.bytes == [status] =>
-                    {
-                        ()
-                    }
+                            && v.bytes == [status] => {}
                     (
                         ComposedMachineAbi::FreshOwner { shape }
                         | ComposedMachineAbi::TakeReturnOwner { shape, .. },
