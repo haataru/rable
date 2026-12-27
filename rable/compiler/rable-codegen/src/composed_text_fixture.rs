@@ -1555,7 +1555,7 @@ impl<'p, 'g> AppendImage<'p, 'g> {
             AppendImageMode::ModelOnly => "append-model-only",
             AppendImageMode::Physical => "append-fixed-original",
         });
-        if fs::symlink_metadata(&path).is_ok() {
+        if !matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
             return Err("append destination already exists".into());
         }
         let runtime = buffer_link::compile_buffer_runtime(true, true)?;
@@ -1624,7 +1624,7 @@ impl<'p, 'g> AppendImage<'p, 'g> {
         Ok(result)
     }
     fn check(&self) -> Result<(), String> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
         let dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
         let retained = self.original.metadata().map_err(|e| e.to_string())?;
@@ -1634,9 +1634,41 @@ impl<'p, 'g> AppendImage<'p, 'g> {
             || meta.dev() != retained.dev()
             || meta.ino() != retained.ino()
             || meta.nlink() != 1
+            || retained.nlink() != 1
+            || !retained.is_file()
+            || retained.len() != self.bytes.len() as u64
+            || meta.len() != retained.len()
+            || retained.permissions().mode() & 0o7777 != self.mode.permissions()
             || meta.permissions().mode() & 0o7777 != self.mode.permissions()
         {
             return Err("append original identity or mode differs".into());
+        }
+        // Check bytes from the held original descriptor, not just its pathname.
+        // The size was already compared to the bounded captured image.
+        let mut held = vec![0; self.bytes.len()];
+        self.original
+            .read_exact_at(&mut held, 0)
+            .map_err(|e| e.to_string())?;
+        let after = self.original.metadata().map_err(|e| e.to_string())?;
+        if held != self.bytes
+            || after.len() != retained.len()
+            || after.dev() != retained.dev()
+            || after.ino() != retained.ino()
+            || after.nlink() != retained.nlink()
+            || after.permissions().mode() != retained.permissions().mode()
+            || (
+                after.ctime(),
+                after.ctime_nsec(),
+                after.mtime(),
+                after.mtime_nsec(),
+            ) != (
+                retained.ctime(),
+                retained.ctime_nsec(),
+                retained.mtime(),
+                retained.mtime_nsec(),
+            )
+        {
+            return Err("append held original bytes or metadata changed".into());
         }
         if self.desc != self.sealed_desc {
             return Err("append linked descriptors differ".into());
@@ -1812,11 +1844,10 @@ fn compare_append_evidence(fixture: &AppendImage<'_, '_>) {
                         }
                         complete.push((s, fact));
                     } else {
-                        assert!(
-                            complete
-                                .iter()
-                                .any(|(full, f)| full.starts_with(&s) && *f == fact)
-                        );
+                        let mut extensions =
+                            complete.iter().filter(|(full, _)| full.starts_with(&s));
+                        assert_eq!(extensions.clone().count(), 1usize << (3 - n));
+                        assert!(extensions.all(|(_, f)| *f == fact));
                         short_complete += 1;
                     }
                 }
@@ -1827,9 +1858,10 @@ fn compare_append_evidence(fixture: &AppendImage<'_, '_>) {
                         differential::exhausted(&e),
                         "unexpected exhaustion {s:?}: {e}"
                     );
-                    assert!(complete.iter().any(|(full, f)| {
-                        full.starts_with(&s)
-                            && f.steps.starts_with(&steps)
+                    let mut extensions = complete.iter().filter(|(full, _)| full.starts_with(&s));
+                    assert_eq!(extensions.clone().count(), 1usize << (3 - n));
+                    assert!(extensions.all(|(_, f)| {
+                        f.steps.starts_with(&steps)
                             && f.steps.get(steps.len()).is_some_and(|next| {
                                 next.site == site
                                     && matches!(
