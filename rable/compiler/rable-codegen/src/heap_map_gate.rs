@@ -332,3 +332,294 @@ fn fixed_heap_map_rejects_bad_contract_capacity_and_ownership_before_emission() 
         ));
     }
 }
+
+/// The machine observer read the actual full exit argument and every
+/// operation/heap event; the independent footprint adapter binds the raw
+/// runtime owner and mapping identities against the reference history.
+fn compare_machine_history(
+    graph: &Graph,
+    plan: &rable_semantics::HeapMapPlan,
+    history: &GateHistory,
+    actual: &rable_semantics::HeapMapModelRun,
+) -> Result<(), String> {
+    use rable_semantics::{HeapMapModelRun, heap_map_comparison::compare_machine};
+    let compares = |steps: &[rable_semantics::HeapMapOperationObservation]| {
+        compare_machine(&history.expected, steps)
+            .map_err(|why| format!("heap map decoded/reference comparison: {why:?}"))
+    };
+    match (actual, history.expected.completion, history.returned) {
+        (HeapMapModelRun::Complete(actual), reference::Completion::Finished, Some(returned)) => {
+            compares(&actual.operations)?;
+            if actual.allocations_consumed != history.expected.allocations_consumed
+                || actual.unused_allocations != history.expected.unused_allocations
+                || actual.elf.exit_arg != returned
+                || u64::from(actual.elf.exit) != returned
+                || actual.elf.instructions == 0
+                || actual.operations.last().is_none_or(|step| {
+                    !step.owners_after.is_empty()
+                        || !step.table_after.is_empty()
+                        || !step.after.is_empty()
+                })
+            {
+                return Err("heap map decoded complete history/return/cleanup mismatch".into());
+            }
+        }
+        (
+            HeapMapModelRun::MissingResponse(actual),
+            reference::Completion::MissingResponse { site },
+            None,
+        ) => {
+            compares(&actual.operations)?;
+            let graph::Operation::Reserve { owner, target, .. } = graph
+                .sites()
+                .get(site)
+                .ok_or("heap map missing source reserve site")?
+                .operation
+            else {
+                return Err("heap map decoded exhaustion outside source reserve".into());
+            };
+            let descriptor = plan.sites.get(site).ok_or("missing reserve descriptor")?;
+            let prior = actual
+                .operations
+                .last()
+                .ok_or("missing created owner before reserve")?;
+            let owner_slot = u16::try_from(owner).map_err(|_| "heap map owner slot extent")?;
+            let token = prior
+                .owners_after
+                .iter()
+                .find_map(|&(slot, token)| (slot == owner_slot).then_some(token))
+                .ok_or("decoded missing response without live source owner")?;
+            if usize::try_from(actual.site).ok() != Some(site)
+                || actual.offset != descriptor.offset
+                || descriptor.owner != owner_slot
+                || actual.operations.len() != site
+                || actual.allocations_consumed != history.expected.allocations_consumed
+                || actual.allocations_consumed != history.responses.len()
+                || history.expected.unused_allocations != 0
+                || actual.requested_bytes
+                    != target
+                        .checked_mul(graph::SLOT_BYTES)
+                        .ok_or("heap map extent overflow")?
+                || actual.args != [token, target, 0, 0]
+                || actual.owners != prior.owners_after
+                || actual.tables != prior.table_after
+                || actual.mappings != prior.after
+            {
+                return Err("heap map decoded missing-response boundary mismatch".into());
+            }
+        }
+        _ => return Err("heap map unexpected decoded completion".into()),
+    }
+    Ok(())
+}
+
+/// All caller metadata are sealed to the graph and checked independently
+/// of the observer's own structural instruction/marker validation.
+fn compare_catalog(graph: &Graph, plan: &rable_semantics::HeapMapPlan) -> Result<(), String> {
+    use graph::Operation as G;
+    use rable_semantics::HeapMapOperation as M;
+    let slot = |n: usize| u16::try_from(n).map_err(|_| "heap map slot overflow".to_owned());
+    let owner_slots = (0..graph.owner_count())
+        .map(slot)
+        .collect::<Result<Vec<_>, _>>()?;
+    if plan.owner_slots != owner_slots || plan.sites.len() != graph.sites().len() {
+        return Err("heap map catalog source extent mismatch".into());
+    }
+    for (index, (source, actual)) in graph.sites().iter().zip(&plan.sites).enumerate() {
+        let (kind, owner, moved, result) = match source.operation {
+            G::Empty { owner } => (M::Create, owner, None, None),
+            G::Reserve { owner, dest, .. } => (M::Reserve, owner, None, Some((dest, false))),
+            G::Put { owner, dest, .. } => (M::Put, owner, None, Some((dest, true))),
+            G::Get { owner, dest, .. } => (M::Get, owner, None, Some((dest, true))),
+            G::Remove { owner, dest, .. } => (M::Remove, owner, None, Some((dest, true))),
+            G::Move { source, dest } => (M::Move, source, Some(slot(dest)?), None),
+            G::Drop { owner } => (M::Drop, owner, None, None),
+        };
+        let (status, value) = match result {
+            Some((dest, pair)) => {
+                let offset = graph
+                    .owner_count()
+                    .checked_add(dest.checked_mul(2).ok_or("map result extent overflow")?)
+                    .ok_or("map result extent overflow")?;
+                (
+                    Some(slot(offset)?),
+                    if pair { Some(slot(offset + 1)?) } else { None },
+                )
+            }
+            None => (None, None),
+        };
+        if actual.operation != kind
+            || actual.owner != slot(owner)?
+            || actual.dest != moved
+            || actual.status != status
+            || actual.value != value
+            || actual.marker.value != slot(index + 1)?
+        {
+            return Err(format!("heap map graph/catalog site {index} mismatch"));
+        }
+    }
+    let marker = graph
+        .owner_count()
+        .checked_add(
+            graph
+                .result_count()
+                .checked_mul(2)
+                .ok_or("map frame extent overflow")?,
+        )
+        .ok_or("map frame extent overflow")?;
+    if plan.marker_slot != slot(marker)? || plan.slot_words != slot(marker + 1)? {
+        return Err("heap map graph/catalog frame extent mismatch".into());
+    }
+    Ok(())
+}
+
+const FUEL: u64 = 1_000_000;
+
+fn observe(
+    graph: &Graph,
+    image: &[u8],
+    plan: &rable_semantics::HeapMapPlan,
+    responses: &[ReserveResponse],
+) -> Result<rable_semantics::HeapMapModelRun, String> {
+    use rable_semantics::{ResourceFixtureAllocation as A, model_closed_heap_map_elf_checked};
+    if responses.len() > graph.positive_reserve_sites() {
+        return Err("heap map response schedule exceeds source-derived bound".into());
+    }
+    let choices: Vec<_> = responses
+        .iter()
+        .map(|&r| match r {
+            Available => A::Available,
+            Denied => A::Denied,
+        })
+        .collect();
+    model_closed_heap_map_elf_checked(image, FUEL, plan, &choices)
+}
+
+/// One independent ELF per fixed source, retained non-executable. Every
+/// allocation history observes the same linked bytes; no relinking or
+/// model-dependent mutation of the image is permitted.
+#[test]
+fn private_heap_map_exact_same_image_proof_reference_and_decoded_histories() {
+    use crate::typed_sequence_kernel::heap_map_fixture::link_heap_map;
+    use rable_semantics::HeapMapModelRun;
+    let mut complete = 0;
+    let mut incomplete = 0;
+    for fixture in FIXTURES {
+        let inputs = prepare_pure(fixture).unwrap_or_else(|e| panic!("{}: {e}", fixture.name));
+        let graph = inputs.verified.graph();
+        let artifact =
+            link_heap_map(&inputs.verified).unwrap_or_else(|e| panic!("{}: {e}", fixture.name));
+        artifact.check().unwrap();
+        let retained = artifact.bytes().to_vec();
+        let plan = artifact.plan();
+        compare_catalog(graph, plan).unwrap();
+        let mut bad_catalog = plan.clone();
+        bad_catalog.sites.swap(0, 1);
+        assert!(compare_catalog(graph, &bad_catalog).is_err());
+        for history in &inputs.histories {
+            artifact.check().unwrap();
+            assert_eq!(artifact.bytes(), retained.as_slice());
+            let actual = observe(graph, artifact.bytes(), plan, &history.responses)
+                .unwrap_or_else(|e| panic!("{} {:?}: {e}", fixture.name, history.responses));
+            compare_machine_history(graph, plan, history, &actual)
+                .unwrap_or_else(|e| panic!("{} {:?}: {e}", fixture.name, history.responses));
+            artifact.check().unwrap();
+            assert_eq!(artifact.bytes(), retained.as_slice());
+            match &actual {
+                HeapMapModelRun::Complete(observed) => {
+                    complete += 1;
+                    // Full return width matters even when the process status
+                    // would remain identical after low-byte truncation.
+                    let mut wrong_exit = observed.clone();
+                    wrong_exit.elf.exit_arg ^= 256;
+                    assert!(
+                        compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::Complete(wrong_exit)
+                        )
+                        .is_err()
+                    );
+                    // Exact actual result and allocation trace, not just
+                    // terminal status or live-owner count, are binding.
+                    let mut wrong_owner = observed.clone();
+                    wrong_owner.operations[0].result[0] = 0;
+                    assert!(
+                        compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::Complete(wrong_owner)
+                        )
+                        .is_err()
+                    );
+                    if let Some(index) = observed
+                        .operations
+                        .iter()
+                        .position(|op| !op.events.is_empty())
+                    {
+                        let mut wrong_events = observed.clone();
+                        wrong_events.operations[index].events.pop();
+                        assert!(
+                            compare_machine_history(
+                                graph,
+                                plan,
+                                history,
+                                &HeapMapModelRun::Complete(wrong_events)
+                            )
+                            .is_err()
+                        );
+                    }
+                    if let Some(index) = observed
+                        .operations
+                        .iter()
+                        .position(|op| !op.after.is_empty())
+                    {
+                        let mut wrong_bytes = observed.clone();
+                        wrong_bytes.operations[index].after[0].bytes[0] ^= 1;
+                        assert!(
+                            compare_machine_history(
+                                graph,
+                                plan,
+                                history,
+                                &HeapMapModelRun::Complete(wrong_bytes)
+                            )
+                            .is_err()
+                        );
+                    }
+                }
+                HeapMapModelRun::MissingResponse(observed) => {
+                    incomplete += 1;
+                    let mut wrong_boundary = observed.clone();
+                    wrong_boundary.requested_bytes ^= 1;
+                    assert!(
+                        compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::MissingResponse(wrong_boundary)
+                        )
+                        .is_err()
+                    );
+                }
+            }
+        }
+        // Profile-bound schedules cannot be smuggled through a fixture with
+        // only two sites by relying on the global three-site machine bound.
+        assert!(
+            observe(
+                graph,
+                artifact.bytes(),
+                plan,
+                &vec![Available; fixture.k + 1]
+            )
+            .is_err()
+        );
+        artifact.check().unwrap();
+        assert_eq!(artifact.bytes(), retained.as_slice());
+    }
+    // Two 3-site graphs have 8 complete/7 incomplete histories each.
+    // The 2-site graph has 4 full plus one early completion, two misses.
+    assert_eq!((complete, incomplete), (21, 16));
+}
