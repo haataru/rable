@@ -1107,7 +1107,8 @@ def smoke_new_model_profiles(options, work, report, check):
                        | {0, (ord("A") * 4096) % 128, 130, 131, 132, 133, 135})
         smoke_model_build_profile(
             work, report, check, "file-fold", "rable/examples/bounded-file-fold/main.rb",
-            b"ensures{result<=127}", b"ensures{result==128}",
+            b"requires{last.check<=127}\n    ensures{result<=127}",
+            b"requires{last.check<=127}\n    ensures{result==128}",
             r"^built program: file-fold profile; fixed input\.txt, capacity 4096 bytes; 48 complete modeled representative cases \(18 application, 30 transport\), 2 negative checks; modeled exits "
             + re.escape(str(exits)) + r"$",
             "No generated process or runtime input access during compilation.",
