@@ -120,7 +120,7 @@ impl Memory {
         decisions: &[ResourceFixtureAllocation],
         tier: super::closed_heap_map::HeapMapTier,
     ) -> Result<Self, String> {
-        if decisions.len() > 3 {
+        if decisions.len() > tier.max_positive_reserve_sites() {
             return Err("heap map allocation schedule outside bound".into());
         }
         let mut m = Self::new(tier.max_mapping_bytes())?;
@@ -580,7 +580,7 @@ impl Memory {
                 })?;
                 return Ok(ENOMEM);
             }
-            if self.maps.len() >= 3 {
+            if self.maps.len() >= schedule.tier.max_live_maps() {
                 return Err("heap map live mapping bound exceeded".into());
             }
         } else if len > self.allow_at_most {
@@ -760,7 +760,7 @@ mod tests {
     fn heap_map_wide_aggregate_budget_is_exact_and_narrow_per_operation_unchanged() {
         use super::super::closed_heap_map::{HeapMapTier::*, MAX_MAP_EVENTS};
         use ResourceFixtureAllocation::Available;
-        for tier in [Slots8, Slots16, Slots64, Slots256] {
+        for tier in [Slots8, Slots16, Slots64, Slots256, Slots4096] {
             let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
             m.begin_heap_map_events().unwrap();
             let base = m.map(args(48)).unwrap();
@@ -825,6 +825,87 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(b, c);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn heap_map_4096_sparse_extent_two_response_limit_and_old_isolation() {
+        use super::super::closed_heap_map::HeapMapTier::*;
+        use ResourceFixtureAllocation::{Available, Denied};
+        for tier in [Slots8, Slots16, Slots64, Slots256] {
+            assert_eq!(tier.max_sites(), 64);
+            assert_eq!(tier.max_positive_reserve_sites(), 3);
+            assert_eq!(tier.max_live_maps(), 3);
+            for slots in [512, 1024, 2048, 4096] {
+                let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
+                m.begin_heap_map_events().unwrap();
+                assert!(m.map(args(slots * 24)).is_err());
+                assert_eq!(m.heap_map_consumed().unwrap(), 0);
+            }
+        }
+        let tier = Slots4096;
+        assert_eq!(tier.max_sites(), 16);
+        assert_eq!(tier.max_positive_reserve_sites(), 2);
+        assert_eq!(tier.max_live_maps(), 2);
+        assert_eq!(tier.max_mapping_bytes(), 98_304);
+        assert_eq!(tier.max_peak_mapping_bytes(), 196_608);
+        assert_eq!(tier.max_operation_events(), 131_072);
+        assert_eq!(tier.max_total_events(), Some(1_048_576));
+        assert!(Memory::new_heap_map_fixture_tier(&[Available; 3], tier).is_err());
+        for slots in [1, 3, 5, 65, 257, 513, 1025, 2049, 4095, 4097, 8192] {
+            let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
+            m.begin_heap_map_events().unwrap();
+            assert!(m.map(args(slots * 24)).is_err());
+            assert_eq!(m.heap_map_consumed().unwrap(), 0);
+        }
+        for slots in [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
+            let mut m = Memory::new_heap_map_fixture_tier(&[Available, Denied], tier).unwrap();
+            m.begin_heap_map_events().unwrap();
+            let bytes = slots * 24;
+            let base = m.map(args(bytes)).unwrap();
+            assert!(m.write(base + bytes - 8, &9u64.to_le_bytes()));
+            assert!(m.read(base + bytes - 8, &mut [0; 8]));
+            assert!(!m.read(base + bytes, &mut [0; 8]));
+            assert!(!m.write(base + bytes - 9, &[0; 8]));
+            let old = m.heap_map_snapshot().unwrap();
+            assert_eq!(m.map(args(bytes)).unwrap(), ENOMEM);
+            assert_eq!(m.heap_map_snapshot().unwrap(), old);
+            assert!(m.unmap(base, bytes - 8).is_err());
+            assert!(m.unmap(base, bytes).is_ok());
+            assert!(!m.read(base, &mut [0; 8]));
+            assert!(m.heap_map_snapshot().unwrap().is_empty());
+            assert_eq!(m.heap_map_consumed().unwrap(), 2);
+            assert_eq!(m.finish_heap_map_events().unwrap().len(), 19);
+        }
+        let mut m = Memory::new_heap_map_fixture_tier(&[Available; 2], tier).unwrap();
+        m.begin_heap_map_events().unwrap();
+        let a = m.map(args(98_304)).unwrap();
+        let b = m.map(args(98_304)).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(
+            m.heap_map_snapshot()
+                .unwrap()
+                .iter()
+                .map(|m| m.bytes.len())
+                .sum::<usize>(),
+            196_608
+        );
+        assert!(m.map(args(98_304)).is_err());
+        assert_eq!(m.heap_map_snapshot().unwrap().len(), 2);
+        assert_eq!(m.heap_map_consumed().unwrap(), 2);
+        // The new explicit bound admits the exact maximal sparse rehash
+        // footprint, but still rejects byte-wide/unaligned accesses or overrun.
+        for _ in 0..14_474 {
+            assert!(m.read(a + 98_296, &mut [0; 8]));
+        }
+        assert_eq!(m.finish_heap_map_events().unwrap().len(), 115_794);
+        assert!(!m.heap_map_event_exhausted());
+        assert!(!m.read(a, &mut [0; 8]));
+        m.begin_heap_map_events().unwrap();
+        for _ in 0..tier.max_operation_events() / 8 {
+            assert!(m.read(a, &mut [0; 8]));
+        }
+        assert!(!m.read(a, &mut [0; 8]));
+        assert!(m.heap_map_event_exhausted());
     }
 
     #[test]
