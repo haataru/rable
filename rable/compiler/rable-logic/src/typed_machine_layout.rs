@@ -31,6 +31,19 @@ pub struct TypedMachineSlot {
 }
 
 impl TypedMachineSlot {
+    pub(crate) fn at(role: TypedMachineRole, offset: u32, width: u32) -> Option<Self> {
+        let reserved_width = width.checked_add(7)? & !7;
+        if width == 0 || !offset.is_multiple_of(8) {
+            return None;
+        }
+        offset.checked_add(reserved_width)?;
+        Some(Self {
+            role,
+            offset,
+            width,
+            reserved_width,
+        })
+    }
     pub fn role(&self) -> TypedMachineRole {
         self.role
     }
