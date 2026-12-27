@@ -52,12 +52,13 @@ pub struct Observation<'w, S, F, E> {
 pub enum Rejected {
     WriteBound,
     MissingFinalState,
+    InvalidCompletedFold,
 }
 /// The callback receives only the completed fold's final immutable state,
 /// never a resource handle, input or output schedule. Rust's FnOnce type
 /// does not by itself prove purity: a source-bound caller must prove it.
 /// A stopped acquisition/fold never invokes the callback or consumes output.
-pub fn observe<'w, S, F, E>(
+pub fn observe<'w, S: PartialEq, F, E>(
     result: fold::Report<S, F>,
     replies: &'w [WriteReply],
     format: impl FnOnce(&S) -> Result<ReportWords, E>,
@@ -85,6 +86,52 @@ pub fn observe<'w, S, F, E>(
         .final_state
         .as_ref()
         .ok_or(Rejected::MissingFinalState)?;
+    // Check the completed observation's boundary before handing it to the
+    // report callback. This is not a trusted proof token: source admission
+    // must supply the actual independently executed verified fold.
+    let acquired = &observation.fold.acquisition;
+    if acquired.live_resources.path
+        || acquired.live_resources.main
+        || acquired.live_resources.probe
+        || acquired.live_resources.files != 0
+        || !matches!(acquired.returned(), Some(0 | 1))
+        || acquired.close != Some(crate::file_validator_reference::CloseStatus::Closed)
+    {
+        return Err(Rejected::InvalidCompletedFold);
+    }
+    let prefix = acquired
+        .main_prefix
+        .as_ref()
+        .map_or(&[][..], |p| p.bytes.as_slice());
+    let mut before = observation
+        .fold
+        .initial
+        .as_ref()
+        .ok_or(Rejected::InvalidCompletedFold)?;
+    let mut attempted = vec![fold::Stage::Init];
+    let chunks = prefix.chunks(fold::CHUNK_BYTES);
+    if prefix.len() > 4096 || chunks.len() != observation.fold.transitions.len() {
+        return Err(Rejected::InvalidCompletedFold);
+    }
+    for (i, (chunk, transition)) in chunks.zip(&observation.fold.transitions).enumerate() {
+        let mut bytes = [0; fold::CHUNK_BYTES];
+        bytes[..chunk.len()].copy_from_slice(chunk);
+        if transition.chunk.offset != (i * fold::CHUNK_BYTES) as u64
+            || transition.chunk.used != chunk.len() as u64
+            || transition.chunk.bytes() != bytes
+            || &transition.before != before
+        {
+            return Err(Rejected::InvalidCompletedFold);
+        }
+        before = &transition.after;
+        attempted.push(fold::Stage::Step {
+            offset: transition.chunk.offset,
+        });
+    }
+    attempted.push(fold::Stage::Finish);
+    if before != state || attempted != observation.fold.attempted {
+        return Err(Rejected::InvalidCompletedFold);
+    }
     observation.formatter_attempted = true;
     let words = match format(state) {
         Ok(w) => w,
@@ -163,6 +210,14 @@ mod tests {
         assert_eq!(counter.get(), 0);
         assert_eq!(stopped.completion, Completion::FoldStopped);
         assert_eq!(stopped.unused, &replies);
+        let mut forged = run(OpenResponse::Opened);
+        forged.acquisition.live_resources.main = true;
+        assert!(matches!(
+            observe(forged, &replies, |_| -> Result<ReportWords, ()> {
+                panic!("malformed fold must not call formatter")
+            }),
+            Err(Rejected::InvalidCompletedFold)
+        ));
         let empty = observe(run(OpenResponse::Opened), &replies, |s| {
             assert_eq!(*s, 42);
             counter.set(counter.get() + 1);
