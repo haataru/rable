@@ -23,6 +23,8 @@ pub enum HeapMapTier {
     Slots16,
     Slots64,
     Slots256,
+    /// Explicit private sparse tier with its own tighter site/schedule bounds.
+    Slots4096,
 }
 impl HeapMapTier {
     pub const fn max_slots(self) -> u64 {
@@ -31,23 +33,48 @@ impl HeapMapTier {
             Self::Slots16 => 16,
             Self::Slots64 => 64,
             Self::Slots256 => 256,
+            Self::Slots4096 => 4096,
         }
     }
     pub const fn allows_slots(self, slots: u64) -> bool {
         slots == 0 || (slots >= 2 && slots <= self.max_slots() && slots.is_power_of_two())
     }
+    /// Source and caller catalog extent. Larger sparse maps do not inherit
+    /// the 64-site budget from the earlier small-table profiles.
+    pub const fn max_sites(self) -> usize {
+        match self {
+            Self::Slots4096 => 16,
+            _ => MAX_OPS,
+        }
+    }
+    pub const fn max_positive_reserve_sites(self) -> usize {
+        match self {
+            Self::Slots4096 => 2,
+            _ => 3,
+        }
+    }
+    pub const fn max_live_maps(self) -> usize {
+        match self {
+            Self::Slots4096 => 2,
+            _ => 3,
+        }
+    }
     pub const fn max_mapping_bytes(self) -> u64 {
         self.max_slots() * ENTRY_BYTES
+    }
+    pub const fn max_peak_mapping_bytes(self) -> u64 {
+        self.max_mapping_bytes() * self.max_live_maps() as u64
     }
     pub(super) const fn allows_mapping_bytes(self, bytes: u64) -> bool {
         bytes.is_multiple_of(ENTRY_BYTES) && self.allows_slots(bytes / ENTRY_BYTES)
     }
-    /// Explicit private 256-slot tier needs a larger rehash ledger. Older
+    /// Explicit private 256-slot and sparse 4096-slot tiers have separate larger rehash ledgers. Older
     /// tiers retain their original per-operation bound. The independent
     /// source/reference gate applies tighter operation-specific checks.
     pub const fn max_operation_events(self) -> usize {
         match self {
             Self::Slots256 => 32_768,
+            Self::Slots4096 => 131_072,
             _ => MAX_MAP_EVENTS,
         }
     }
@@ -59,6 +86,7 @@ impl HeapMapTier {
             Self::Slots16 => Some(32_768),
             Self::Slots64 => Some(131_072),
             Self::Slots256 => Some(327_680),
+            Self::Slots4096 => Some(1_048_576),
         }
     }
 }
@@ -1028,6 +1056,25 @@ fn step(cpu: &mut Cpu<'_>, i: &Instruction) -> Result<Option<u64>, String> {
     }
     result.map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))
 }
+/// Count reached positive Reserve sites even when the runtime takes the
+/// no-op path. Short schedules cannot authenticate unseen source sites;
+/// the separate source/proof gate must check their complete stored catalog.
+fn note_positive_reserve(
+    tier: HeapMapTier,
+    operation: HeapMapOperation,
+    target: u64,
+    count: &mut usize,
+) -> Result<(), String> {
+    if tier == HeapMapTier::Slots4096 && operation == HeapMapOperation::Reserve && target > 0 {
+        *count = count
+            .checked_add(1)
+            .ok_or("heap map positive reserve site count overflow")?;
+        if *count > tier.max_positive_reserve_sites() {
+            return err("heap map positive reserve site bound exceeded");
+        }
+    }
+    Ok(())
+}
 fn no_role_writes(cpu: &mut Cpu<'_>) -> Result<(), String> {
     if cpu.resource_frames[0]
         .heap_map_take_writes()
@@ -1058,7 +1105,12 @@ pub fn model_closed_heap_map_elf_tier_checked(
     choices: &[ResourceFixtureAllocation],
     tier: HeapMapTier,
 ) -> Result<HeapMapModelRun, String> {
-    if bytes.len() > 16 * 1024 * 1024 || fuel == 0 || fuel > 5_000_000 || choices.len() > 3 {
+    if bytes.len() > 16 * 1024 * 1024
+        || fuel == 0
+        || fuel > 5_000_000
+        || choices.len() > tier.max_positive_reserve_sites()
+        || plan.sites.len() > tier.max_sites()
+    {
         return err("heap map decoded work bound exceeded");
     }
     let mut memory = match tier {
@@ -1120,6 +1172,7 @@ pub fn model_closed_heap_map_elf_tier_checked(
     let mut frame_rbp = 0u64;
     let mut pending: Option<Pending> = None;
     let mut operations = vec![];
+    let mut positive_reserves = 0usize;
     let mut seen = BTreeSet::new();
     let mut ready = false;
     let mut return_ip = 0;
@@ -1283,6 +1336,7 @@ pub fn model_closed_heap_map_elf_tier_checked(
                         ready = true;
                     }
                     let p = fresh_pending(&cpu, slot, plan, site, &i)?;
+                    note_positive_reserve(tier, site.operation, p.args[1], &mut positive_reserves)?;
                     if let Some(idx) = site.operation.index() {
                         if !direct(&i, funcs[idx].0) {
                             return err("heap map actual call target differs");
@@ -1335,7 +1389,7 @@ pub fn model_closed_heap_map_elf_tier_checked(
                             slot,
                             plan,
                         )?);
-                        if operations.len() > MAX_OPS {
+                        if operations.len() > tier.max_sites() {
                             return err("heap map operation bound");
                         }
                     }
@@ -1513,12 +1567,12 @@ mod tests {
             state_address(b, &image, tier)
         };
         use HeapMapTier::*;
-        for tier in [Slots16, Slots64, Slots256] {
+        for tier in [Slots16, Slots64, Slots256, Slots4096] {
             let v = tier.max_slots();
             put(&mut bytes, 512, 8, v);
             let loaded = v.to_le_bytes();
             assert_eq!(inspect(&bytes, tier, &loaded, false), Ok(0x2000));
-            for other in [Slots8, Slots16, Slots64, Slots256] {
+            for other in [Slots8, Slots16, Slots64, Slots256, Slots4096] {
                 if tier != other {
                     assert!(inspect(&bytes, other, &loaded, false).is_err());
                 }
@@ -1533,6 +1587,70 @@ mod tests {
         assert_eq!(inspect(&bytes, Slots8, &[], false), Ok(0x2000));
         assert!(inspect(&bytes, Slots64, &[], false).is_err());
         assert!(inspect(&bytes, Slots256, &[], false).is_err());
+        assert!(inspect(&bytes, Slots4096, &[], false).is_err());
+    }
+
+    #[test]
+    fn heap_map_4096_model_work_bounds_and_positive_noop_sites_are_separate() {
+        use HeapMapOperation::*;
+        use HeapMapTier::*;
+        use ResourceFixtureAllocation::Available;
+        let mut plan = HeapMapPlan {
+            frame_size: 128,
+            slot_offset: 0,
+            slot_words: 1,
+            owner_slots: vec![0],
+            marker_slot: 0,
+            sites: vec![
+                HeapMapSite {
+                    offset: 0,
+                    operation: Create,
+                    owner: 0,
+                    dest: None,
+                    status: None,
+                    value: None,
+                    marker: HeapMapMarker {
+                        start: 5,
+                        end: 9,
+                        value: 1
+                    },
+                };
+                17
+            ],
+        };
+        // Budget rejection is earlier than ELF parsing; a malformed image
+        // cannot be mistaken for an ordinary allocation denial.
+        let error = |p: &HeapMapPlan, choices: &[ResourceFixtureAllocation], tier| {
+            model_closed_heap_map_elf_tier_checked(&[], 1, p, choices, tier).unwrap_err()
+        };
+        assert!(error(&plan, &[], Slots4096).contains("work bound"));
+        for tier in [Slots8, Slots16, Slots64, Slots256] {
+            assert!(!error(&plan, &[], tier).contains("work bound"));
+        }
+        plan.sites.truncate(16);
+        assert!(!error(&plan, &[Available; 2], Slots4096).contains("work bound"));
+        assert!(error(&plan, &[Available; 3], Slots4096).contains("work bound"));
+        let mut count = 0;
+        for (operation, target) in [
+            (Reserve, 0),
+            (Put, 10),
+            (Reserve, 4096),
+            (Reserve, 0),
+            (Reserve, 2),
+        ] {
+            note_positive_reserve(Slots4096, operation, target, &mut count).unwrap();
+        }
+        assert_eq!(count, 2);
+        // Count all positive sites, including a no-op reserve target, not
+        // just successful mmap calls or consumed environment responses.
+        assert!(note_positive_reserve(Slots4096, Reserve, 2, &mut count).is_err());
+        for tier in [Slots8, Slots16, Slots64, Slots256] {
+            let mut count = 0;
+            for _ in 0..4 {
+                note_positive_reserve(tier, Reserve, 2, &mut count).unwrap();
+            }
+            assert_eq!(count, 0); // preserve preexisting raw model behavior
+        }
     }
 
     fn row(token: u64, base: u64, cap: u64) -> HeapMapTableState {
