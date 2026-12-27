@@ -390,6 +390,7 @@ pub(super) struct Watch {
     returned: Option<u64>,
     typed: Option<typed::Trace>,
     composed: Option<composed::Trace>,
+    pair: Option<composed::pair::PairTrace>,
     root: u16,
     generic: bool,
 }
@@ -515,6 +516,7 @@ impl Watch {
             returned: None,
             typed: None,
             composed: None,
+            pair: None,
             root: fixed_id(ResourceFixtureFunction::Main),
             generic: false,
         })
@@ -785,7 +787,7 @@ impl Watch {
             state: self.snapshot(),
         })?;
         let mut tracker = RoleWrites::new(activation, slot, role_len);
-        if self.typed.is_some() || self.composed.is_some() {
+        if self.typed.is_some() || self.composed.is_some() || self.pair.is_some() {
             tracker.recent = Some(vec![0; role_len]);
         }
         cpu.resource_frames.push(tracker);
@@ -814,6 +816,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.enter_frame(self);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.pair.take() {
+            let result = trace.enter_frame(self);
+            self.pair = Some(trace);
             result?;
         }
         Ok(())
@@ -905,7 +912,13 @@ impl Watch {
                 return err("resource owner/loan role not vacant at close");
             }
             let raw = cpu.reg(R::RAX)?;
-            let mut in_flight = BTreeSet::new();
+            let paired = if let Some(trace) = &self.pair {
+                trace.closing_tokens(self, cpu, f)?
+            } else {
+                None
+            };
+            let pair_return = paired.is_some();
+            let mut in_flight = paired.unwrap_or_default();
             if let Some(slot) = desc.return_owner {
                 in_flight.insert(cleared_transfer(&f.cells[usize::from(slot)], raw)?);
             }
@@ -926,7 +939,9 @@ impl Watch {
             {
                 return err("actual identity return differs from transferred token");
             }
-            self.normalized_result(desc.result, raw)?;
+            if !pair_return {
+                self.normalized_result(desc.result, raw)?;
+            }
         } else if i.mnemonic() == M::Ret {
             return err("resource fixture returned without frame restoration");
         }
@@ -1007,10 +1022,15 @@ impl Watch {
                 }
                 let result = self.frames[&f.function].result;
                 let raw = cpu.reg(R::RAX)?;
+                let result = if self.pair.is_some() && f.function != self.root {
+                    ResourceGraphValue::Unit
+                } else {
+                    self.normalized_result(result, raw)?
+                };
                 self.record(ResourceGraphEvent::Return {
                     activation: f.activation,
                     function: f.function,
-                    result: self.normalized_result(result, raw)?,
+                    result,
                     state: self.snapshot(),
                 })?;
                 if let Some(parent) = self.stack.last_mut() {
@@ -1040,6 +1060,11 @@ impl Watch {
                 if let Some(mut trace) = self.composed.take() {
                     let result = trace.return_frame(self, &f, &tracker, raw);
                     self.composed = Some(trace);
+                    result?;
+                }
+                if let Some(mut trace) = self.pair.take() {
+                    let result = trace.return_frame(self, cpu, &f, &tracker);
+                    self.pair = Some(trace);
                     result?;
                 }
             } else {
@@ -1088,6 +1113,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.enter_helper(self, cpu, i, target, &site, &args);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.pair.take() {
+            let result = trace.enter_helper(self, cpu, i, target, &site, &args);
+            self.pair = Some(trace);
             result?;
         }
         self.enter_frame(cpu, i, target, args, site.owner_result)
@@ -1165,6 +1195,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.enter_primitive(self, i, role, op);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.pair.take() {
+            let result = trace.enter_primitive(self, i, role, op);
+            self.pair = Some(trace);
             result?;
         }
         self.runtime = Some(Runtime {
@@ -1413,6 +1448,11 @@ impl Watch {
             self.composed = Some(trace);
             checked?;
         }
+        if let Some(mut trace) = self.pair.take() {
+            let checked = trace.finish_primitive(self, p.op, id, p.arg, result, p.before.clone());
+            self.pair = Some(trace);
+            checked?;
+        }
         self.record(ResourceGraphEvent::Primitive {
             operation: p.op,
             owner: id,
@@ -1424,6 +1464,9 @@ impl Watch {
     }
     pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         if let Some(trace) = &self.composed {
+            trace.check_suspended(self, cpu)?;
+        }
+        if let Some(trace) = &self.pair {
             trace.check_suspended(self, cpu)?;
         }
         if i.mnemonic() == M::Syscall {
@@ -1462,6 +1505,9 @@ impl Watch {
             if let Some(trace) = &self.composed {
                 trace.check_suspended(self, cpu)?;
             }
+            if let Some(trace) = &self.pair {
+                trace.check_suspended(self, cpu)?;
+            }
             return Ok(());
         }
         if self.stack.last().is_some_and(|f| {
@@ -1479,6 +1525,11 @@ impl Watch {
         if let Some(mut trace) = self.composed.take() {
             let result = trace.observe_marker(self, cpu, i);
             self.composed = Some(trace);
+            result?;
+        }
+        if let Some(mut trace) = self.pair.take() {
+            let result = trace.observe_marker(self, cpu, i);
+            self.pair = Some(trace);
             result?;
         }
         if let Some((&function, _)) = self.functions.iter().find(|(_, r)| r.0 == cpu.ip) {

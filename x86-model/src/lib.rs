@@ -28,7 +28,9 @@ pub use closed_resource_fixture::{
     ComposedTypedAbi, ComposedTypedBoundary, ComposedTypedCallSite, ComposedTypedCopyBinding,
     ComposedTypedEvent, ComposedTypedFixtureFrame, ComposedTypedFixturePlan,
     ComposedTypedMarkerSite, ComposedTypedObservation, ComposedTypedOwnerBinding,
-    ComposedTypedPhase, ComposedTypedPrimitiveObservation, ResourceFixtureAllocation,
+    ComposedTypedPhase, ComposedTypedPrimitiveObservation, PairMachineAbi, PairMachineBinding,
+    PairMachineBoundary, PairMachineCallSite, PairMachineEdge, PairMachineFrame, PairMachineHolder,
+    PairMachineObservation, PairMachinePlan, PairMachineReturn, ResourceFixtureAllocation,
     ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame, ResourceFixtureFunction,
     ResourceFixtureObservation, ResourceFixturePrimitive, ResourceFixtureRole, ResourceFixtureSite,
     ResourceFixtureSnapshot, ResourceFixtureTarget, ResourceFixtureValue, ResourceGraphEvent,
@@ -40,8 +42,8 @@ pub use closed_resource_fixture::{
     TypedSampleCopyObservation, TypedSampleFixtureFrame, TypedSampleFixtureObservation,
     TypedSampleMarker, TypedSampleOwner, TypedSampleOwnerBinding, TypedSamplePrimitiveObservation,
     model_closed_composed_typed_elf, model_closed_resource_fixture_elf,
-    model_closed_resource_graph_elf, model_closed_scoped_typed_elf, model_closed_typed_graph_elf,
-    model_closed_typed_sample_fixture_elf,
+    model_closed_resource_graph_elf, model_closed_scoped_pair_elf, model_closed_scoped_typed_elf,
+    model_closed_typed_graph_elf, model_closed_typed_sample_fixture_elf,
 };
 mod byte_stdio;
 mod closed_stream_fixture;

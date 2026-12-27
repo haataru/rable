@@ -4,6 +4,9 @@ use super::{typed::GenericTypedState, *};
 #[path = "scoped_typed_observer.rs"]
 mod scoped;
 pub use scoped::*;
+#[path = "closed_scoped_pair.rs"]
+pub(super) mod pair;
+pub use pair::*;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ComposedTypedPhase {
@@ -410,6 +413,219 @@ fn frozen_role_writes(mask: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+trait FrameRoles {
+    fn owners(&self) -> &[TypedSampleOwner];
+    fn copies(&self) -> &[TypedSampleCopy];
+    fn owner(&self, local: u16) -> Result<TypedSampleOwner, String> {
+        self.owners()
+            .iter()
+            .find(|o| o.local == local)
+            .copied()
+            .ok_or("typed owner role absent".into())
+    }
+}
+impl FrameRoles for ComposedTypedFixtureFrame {
+    fn owners(&self) -> &[TypedSampleOwner] {
+        &self.owners
+    }
+    fn copies(&self) -> &[TypedSampleCopy] {
+        &self.copies
+    }
+}
+fn observed_owners<F: FrameRoles>(
+    frames: &BTreeMap<u16, F>,
+    state: &GenericTypedState,
+    watch: &Watch,
+) -> Result<Vec<ComposedTypedOwnerBinding>, String> {
+    let mut result = Vec::new();
+    let mut ids = BTreeSet::new();
+    for f in &watch.stack {
+        let desc = frames
+            .get(&f.function)
+            .ok_or("composed typed active frame absent")?;
+        for o in desc.owners() {
+            let raw = f.cells[usize::from(o.slot)]
+                .word
+                .ok_or("composed typed owner slot uninitialized")?;
+            if raw != 0 {
+                let id = watch.handle(raw)?.id;
+                state.binding(id, o.shape)?;
+                if !ids.insert(id) {
+                    return err("composed typed duplicate actual owner role");
+                }
+                result.push(ComposedTypedOwnerBinding {
+                    activation: f.activation,
+                    function: f.function,
+                    local: o.local,
+                    shape: o.shape,
+                    stride: o.stride,
+                    id,
+                });
+            }
+        }
+    }
+    if ids.len() != state.active_len() {
+        return err("composed typed global owner registry differs");
+    }
+    result.sort_unstable_by_key(|o| (o.activation, o.local));
+    Ok(result)
+}
+fn observed_copies<F: FrameRoles>(
+    frames: &BTreeMap<u16, F>,
+    state: &GenericTypedState,
+    watch: &Watch,
+    cpu: &Cpu<'_>,
+) -> Result<Vec<ComposedTypedCopyBinding>, String> {
+    let mut result = Vec::new();
+    for f in &watch.stack {
+        let desc = &frames[&f.function];
+        let tracker = cpu
+            .resource_frames
+            .iter()
+            .find(|t| t.activation == f.activation)
+            .ok_or("composed typed Copy tracker absent")?;
+        let recent = tracker
+            .recent
+            .as_ref()
+            .ok_or("composed typed Copy freshness absent")?;
+        for c in desc.copies() {
+            let start = 8 * usize::from(c.slot);
+            let mut initialized = Vec::new();
+            let mut freshly_written = Vec::new();
+            for j in start..start + usize::from(c.width) {
+                initialized.push(tracker.fresh[j / 8] & (1 << (j % 8)) != 0);
+                freshly_written.push(recent[j / 8] & (1 << (j % 8)) != 0);
+            }
+            if initialized.iter().all(|&b| !b) {
+                continue;
+            }
+            if initialized.iter().any(|&b| !b)
+                || (freshly_written.iter().any(|&b| b) && freshly_written.iter().any(|&b| !b))
+            {
+                return err("composed typed partial Copy write at source boundary");
+            }
+            let mut bytes = Vec::new();
+            for j in start..start + usize::from(c.width) {
+                let addr = f
+                    .slot
+                    .checked_add(j as u64)
+                    .ok_or("composed typed Copy offset overflow")?;
+                bytes.push(
+                    *cpu.stack
+                        .get(&addr)
+                        .ok_or("composed typed Copy byte unavailable")?,
+                );
+            }
+            state.canonical(c.shape, &bytes)?;
+            result.push(ComposedTypedCopyBinding {
+                activation: f.activation,
+                function: f.function,
+                copy: TypedSampleCopyObservation {
+                    local: c.local,
+                    shape: c.shape,
+                    bytes,
+                    freshly_written,
+                },
+            });
+        }
+    }
+    result.sort_unstable_by_key(|c| (c.activation, c.copy.local));
+    Ok(result)
+}
+fn observed_live(
+    state: &GenericTypedState,
+    watch: &Watch,
+    owners: &[ComposedTypedOwnerBinding],
+) -> Result<Vec<ResourceFixtureSnapshot>, String> {
+    let live = watch.snapshot();
+    if live.len() != owners.len() {
+        return err("composed typed global snapshot differs from owners");
+    }
+    for h in &live {
+        let o = owners
+            .iter()
+            .find(|o| o.id == h.id)
+            .ok_or("composed typed snapshot lacks exact owner")?;
+        if !h.capacity.is_multiple_of(u64::from(o.stride))
+            || !h.bytes.len().is_multiple_of(usize::from(o.stride))
+        {
+            return err("composed typed incomplete element at source boundary");
+        }
+        for data in h.bytes.chunks_exact(usize::from(o.stride)) {
+            state.canonical(o.shape, data)?;
+        }
+    }
+    Ok(live)
+}
+fn complete_typed_group(
+    state: &GenericTypedState,
+    desc: &impl FrameRoles,
+    group: &[ComposedTypedPrimitiveObservation],
+    marker: ComposedTypedMarkerSite,
+) -> Result<(), String> {
+    if group
+        .iter()
+        .any(|e| (e.site.block, Some(e.site.instruction)) != (marker.block, marker.op))
+    {
+        return err("composed typed primitive group belongs to another operation");
+    }
+    let lanes: Vec<_> = group.iter().filter(|e| e.site.lane.is_some()).collect();
+    if let Some(first) = lanes.first() {
+        let o = desc.owner(first.site.owner)?;
+        let stride = usize::from(o.stride);
+        if lanes.len() != stride
+            || lanes.iter().enumerate().any(|(i, e)| {
+                e.site.operation != first.site.operation
+                    || e.site.owner != first.site.owner
+                    || e.owner_id != first.owner_id
+                    || e.site.lane != Some(i as u16)
+            })
+        {
+            return err("composed typed byte access not one complete element");
+        }
+        let bytes = if first.site.operation == ResourceFixturePrimitive::Read {
+            let start = first.argument.ok_or("composed typed read offset absent")?;
+            if !start.is_multiple_of(u64::from(o.stride))
+                || lanes
+                    .iter()
+                    .enumerate()
+                    .any(|(i, e)| start.checked_add(i as u64) != e.argument)
+            {
+                return err("composed typed read offsets differ");
+            }
+            lanes
+                .iter()
+                .map(|e| u8::try_from(e.result).map_err(|_| "composed typed read byte"))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            let old = first
+                .before
+                .iter()
+                .find(|h| h.id == first.owner_id)
+                .ok_or("composed typed push lacks prior owner")?;
+            if !old.bytes.len().is_multiple_of(stride)
+                || old
+                    .bytes
+                    .len()
+                    .checked_add(stride)
+                    .is_none_or(|n| n as u64 > old.capacity)
+            {
+                return err("composed typed push lacks complete element room");
+            }
+            lanes
+                .iter()
+                .map(|e| {
+                    e.argument
+                        .and_then(|a| u8::try_from(a).ok())
+                        .ok_or("composed typed push byte")
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        state.canonical(o.shape, &bytes)?;
+    }
+    Ok(())
+}
+
 impl Trace {
     fn budget(&self, watch: &Watch) -> Result<(), String> {
         if self
@@ -435,125 +651,21 @@ impl Trace {
         Ok(())
     }
     fn owners(&self, watch: &Watch) -> Result<Vec<ComposedTypedOwnerBinding>, String> {
-        let mut result = Vec::new();
-        let mut ids = BTreeSet::new();
-        for f in &watch.stack {
-            let desc = self
-                .frames
-                .get(&f.function)
-                .ok_or("composed typed active frame absent")?;
-            for o in &desc.owners {
-                let raw = f.cells[usize::from(o.slot)]
-                    .word
-                    .ok_or("composed typed owner slot uninitialized")?;
-                if raw != 0 {
-                    let id = watch.handle(raw)?.id;
-                    self.state.binding(id, o.shape)?;
-                    if !ids.insert(id) {
-                        return err("composed typed duplicate actual owner role");
-                    }
-                    result.push(ComposedTypedOwnerBinding {
-                        activation: f.activation,
-                        function: f.function,
-                        local: o.local,
-                        shape: o.shape,
-                        stride: o.stride,
-                        id,
-                    });
-                }
-            }
-        }
-        if ids.len() != self.state.active_len() {
-            return err("composed typed global owner registry differs");
-        }
-        result.sort_unstable_by_key(|o| (o.activation, o.local));
-        Ok(result)
+        observed_owners(&self.frames, &self.state, watch)
     }
     fn copies(
         &self,
         watch: &Watch,
         cpu: &Cpu<'_>,
     ) -> Result<Vec<ComposedTypedCopyBinding>, String> {
-        let mut result = Vec::new();
-        for f in &watch.stack {
-            let desc = &self.frames[&f.function];
-            let tracker = cpu
-                .resource_frames
-                .iter()
-                .find(|t| t.activation == f.activation)
-                .ok_or("composed typed Copy tracker absent")?;
-            let recent = tracker
-                .recent
-                .as_ref()
-                .ok_or("composed typed Copy freshness absent")?;
-            for c in &desc.copies {
-                let start = 8 * usize::from(c.slot);
-                let mut initialized = Vec::new();
-                let mut freshly_written = Vec::new();
-                for j in start..start + usize::from(c.width) {
-                    initialized.push(tracker.fresh[j / 8] & (1 << (j % 8)) != 0);
-                    freshly_written.push(recent[j / 8] & (1 << (j % 8)) != 0);
-                }
-                if initialized.iter().all(|&b| !b) {
-                    continue;
-                }
-                if initialized.iter().any(|&b| !b)
-                    || (freshly_written.iter().any(|&b| b) && freshly_written.iter().any(|&b| !b))
-                {
-                    return err("composed typed partial Copy write at source boundary");
-                }
-                let mut bytes = Vec::new();
-                for j in start..start + usize::from(c.width) {
-                    let addr = f
-                        .slot
-                        .checked_add(j as u64)
-                        .ok_or("composed typed Copy offset overflow")?;
-                    bytes.push(
-                        *cpu.stack
-                            .get(&addr)
-                            .ok_or("composed typed Copy byte unavailable")?,
-                    );
-                }
-                self.state.canonical(c.shape, &bytes)?;
-                result.push(ComposedTypedCopyBinding {
-                    activation: f.activation,
-                    function: f.function,
-                    copy: TypedSampleCopyObservation {
-                        local: c.local,
-                        shape: c.shape,
-                        bytes,
-                        freshly_written,
-                    },
-                });
-            }
-        }
-        result.sort_unstable_by_key(|c| (c.activation, c.copy.local));
-        Ok(result)
+        observed_copies(&self.frames, &self.state, watch, cpu)
     }
     fn checked_live(
         &self,
         watch: &Watch,
         owners: &[ComposedTypedOwnerBinding],
     ) -> Result<Vec<ResourceFixtureSnapshot>, String> {
-        let live = watch.snapshot();
-        if live.len() != owners.len() {
-            return err("composed typed global snapshot differs from owners");
-        }
-        for h in &live {
-            let o = owners
-                .iter()
-                .find(|o| o.id == h.id)
-                .ok_or("composed typed snapshot lacks exact owner")?;
-            if !h.capacity.is_multiple_of(u64::from(o.stride))
-                || !h.bytes.len().is_multiple_of(usize::from(o.stride))
-            {
-                return err("composed typed incomplete element at source boundary");
-            }
-            for data in h.bytes.chunks_exact(usize::from(o.stride)) {
-                self.state.canonical(o.shape, data)?;
-            }
-        }
-        Ok(live)
+        observed_live(&self.state, watch, owners)
     }
     pub(super) fn enter_frame(&mut self, watch: &Watch) -> Result<(), String> {
         let f = watch
@@ -816,69 +928,8 @@ impl Trace {
         group: &[ComposedTypedPrimitiveObservation],
         marker: ComposedTypedMarkerSite,
     ) -> Result<(), String> {
-        if group
-            .iter()
-            .any(|e| (e.site.block, Some(e.site.instruction)) != (marker.block, marker.op))
-        {
-            return err("composed typed primitive group belongs to another operation");
-        }
-        let lanes: Vec<_> = group.iter().filter(|e| e.site.lane.is_some()).collect();
-        if let Some(first) = lanes.first() {
-            let o = desc.owner(first.site.owner)?;
-            let stride = usize::from(o.stride);
-            if lanes.len() != stride
-                || lanes.iter().enumerate().any(|(i, e)| {
-                    e.site.operation != first.site.operation
-                        || e.site.owner != first.site.owner
-                        || e.owner_id != first.owner_id
-                        || e.site.lane != Some(i as u16)
-                })
-            {
-                return err("composed typed byte access not one complete element");
-            }
-            let bytes = if first.site.operation == ResourceFixturePrimitive::Read {
-                let start = first.argument.ok_or("composed typed read offset absent")?;
-                if !start.is_multiple_of(u64::from(o.stride))
-                    || lanes
-                        .iter()
-                        .enumerate()
-                        .any(|(i, e)| start.checked_add(i as u64) != e.argument)
-                {
-                    return err("composed typed read offsets differ");
-                }
-                lanes
-                    .iter()
-                    .map(|e| u8::try_from(e.result).map_err(|_| "composed typed read byte"))
-                    .collect::<Result<Vec<_>, _>>()?
-            } else {
-                let old = first
-                    .before
-                    .iter()
-                    .find(|h| h.id == first.owner_id)
-                    .ok_or("composed typed push lacks prior owner")?;
-                if !old.bytes.len().is_multiple_of(stride)
-                    || old
-                        .bytes
-                        .len()
-                        .checked_add(stride)
-                        .is_none_or(|n| n as u64 > old.capacity)
-                {
-                    return err("composed typed push lacks complete element room");
-                }
-                lanes
-                    .iter()
-                    .map(|e| {
-                        e.argument
-                            .and_then(|a| u8::try_from(a).ok())
-                            .ok_or("composed typed push byte")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            self.state.canonical(o.shape, &bytes)?;
-        }
-        Ok(())
+        complete_typed_group(&self.state, desc, group, marker)
     }
-
     pub(super) fn observe_marker(
         &mut self,
         watch: &Watch,
@@ -1190,6 +1241,7 @@ fn run(
         returned: None,
         typed: None,
         composed: Some(trace),
+        pair: None,
         root: plan.entry,
         generic: true,
     };
