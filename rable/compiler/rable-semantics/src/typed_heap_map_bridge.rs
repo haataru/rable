@@ -408,7 +408,6 @@ fn tier_slots(tier: HeapMapTier) -> u64 {
         HeapMapTier::Slots8 => 8,
         HeapMapTier::Slots16 => 16,
         HeapMapTier::Slots64 => 64,
-        HeapMapTier::Slots256 => 256,
     }
 }
 
