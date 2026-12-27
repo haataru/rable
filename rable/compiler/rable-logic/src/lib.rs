@@ -77,6 +77,12 @@ pub use composed_typed_machine_layout::{
     ComposedMachineMarker, ComposedMachinePhase, ComposedMachineSite,
     PreparedComposedTypedMachineLayout, prepare_composed_typed_machine_layout,
 };
+mod composed_text_machine_layout;
+pub use composed_text_machine_layout::{
+    PreparedComposedTextMachineLayout, TextMachineAbi, TextMachineCall, TextMachineConversion,
+    TextMachineFrame, TextMachineLayoutError, TextMachineMarker, TextMachinePhase, TextMachineRole,
+    TextMachineSite, TextMachineSlot, TextMachineValidation, prepare_composed_text_machine_layout,
+};
 mod engine;
 pub use composed_byte_sequence::{
     ComposedByteBlock, ComposedByteCompletion, ComposedByteEvent, ComposedByteExit,
