@@ -89,3 +89,35 @@ build permission. A negative signed full-width result or u64::MAX is a
 mathematical scalar, not a Linux process exit code. The eventual native gate
 must independently bind the same original graph and image to decoded machine
 observation, with explicit return/exit representation limits.
+
+## Private machine-model gate
+
+The typed proof is now a separate test-only input to the existing one-frame
+object emitter. A file-private read-only EmissionGraph adapter shares frame
+geometry, call/marker capture, object linking and canonical word runtime
+without manufacturing a legacy Graph or proof. Typed payload words receive
+their own bounded canonical upper guards (bool/u8/i16); the ordinary
+u64 map path emits the same operations as before. The linked typed wrapper
+retains a clone of its sealed source graph and the original nonexecutable
+mode-0400 ELF. It exports no path, publication, mode-change or execution
+authority. The old public profile cannot take this wrapper.
+
+Only the first Slots8 typed model profile is supported here, with a bounded
+u64 status/literal or u8 payload/literal return and all allowed/actual
+returned words within the Linux byte-status boundary. Full-width i16,
+u64 payload or bool return remains mathematical and is refused before
+linking. Negative i16 keys/payloads still live in exact 16-bit canonical
+lanes and are independently checked in the decoded machine trace.
+
+The two fixed typed test sources contain collision, stale hole, replacement,
+peer preservation, rehash, move and drop, with three allocator sites each.
+Their 30 full/short schedules are compared against the exact proof and
+independent typed bridge before any future physical permission can be
+considered. The typed gate derives the complete frame/owner/result/marker
+catalog from source independently, checks exact retained image identity,
+decoded typed ownership and canonical stale lanes, old exact raw ordered
+events and bytes, and exact exit or missing-response boundary. Negatives
+include same-bit retyped source, cross-kind operand/result/owner, false
+contract, oversized exit, stale type word, wrong plan/offset/return and
+missing allocation extent. The test target does not launch a generated ELF;
+there is no public compiler route.
