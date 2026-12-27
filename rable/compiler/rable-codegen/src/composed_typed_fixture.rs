@@ -788,6 +788,38 @@ fn object(
     Ok((bytes, captured))
 }
 
+// The descriptor is generated from the original compiler capture. It has no
+// publication or process authority and is reused for a separately linked
+// exact fixed native regression only after independent model validation.
+fn descriptor_from_capture(
+    plan: &PreparedComposedTypedMachineLayout<'_>,
+    captured: Vec<CapturedFrame>,
+) -> Result<ComposedTypedFixturePlan, String> {
+    let mut shapes = Vec::new();
+    for shape in 0..plan.graph().verified_module().module().shapes.len() {
+        let l = plan.graph().layout(shape).ok_or("missing composed shape")?;
+        shapes.push(TypedGraphShape {
+            shape: narrow(shape)?,
+            width: narrow(l.stride() as usize)?,
+            bool_lanes: l
+                .leaves()
+                .iter()
+                .filter(|leaf| leaf.ty() == &Ty::Bool)
+                .map(|leaf| narrow(leaf.offset() as usize))
+                .collect::<Result<Vec<_>, _>>()?,
+        });
+    }
+    Ok(ComposedTypedFixturePlan {
+        entry: plan.entry(),
+        frames: captured.into_iter().map(|c| c.frame).collect(),
+        shapes,
+        max_growth_responses: narrow(plan.max_growth_responses())?,
+        event_bound: plan.event_bound(),
+        max_depth: plan.max_depth(),
+        max_activations: plan.max_activations(),
+    })
+}
+
 // Model-only retained mode 0400. There is intentionally no conversion to
 // the existing executable-authority types, no path getter or process API.
 struct PreparedFixture<'p, 'g> {
@@ -812,29 +844,7 @@ fn prepare_fixture<'p, 'g>(
     for c in &captured {
         c.bind(&bytes, plan.entry(), true)?;
     }
-    let mut shapes = Vec::new();
-    for shape in 0..plan.graph().verified_module().module().shapes.len() {
-        let l = plan.graph().layout(shape).ok_or("missing composed shape")?;
-        shapes.push(TypedGraphShape {
-            shape: narrow(shape)?,
-            width: narrow(l.stride() as usize)?,
-            bool_lanes: l
-                .leaves()
-                .iter()
-                .filter(|leaf| leaf.ty() == &Ty::Bool)
-                .map(|leaf| narrow(leaf.offset() as usize))
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
-    let descriptor = ComposedTypedFixturePlan {
-        entry: plan.entry(),
-        frames: captured.into_iter().map(|c| c.frame).collect(),
-        shapes,
-        max_growth_responses: narrow(plan.max_growth_responses())?,
-        event_bound: plan.event_bound(),
-        max_depth: plan.max_depth(),
-        max_activations: plan.max_activations(),
-    };
+    let descriptor = descriptor_from_capture(plan, captured)?;
     let candidate = PreparedFixture {
         plan,
         descriptor,

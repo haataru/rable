@@ -1261,15 +1261,16 @@ fn exact_take_return_private_machine_matches_all_histories() {
 fn exact_factory_take_private_machine_preserves_suspended_peer() {
     compare_fixture(FACTORY, 2, true, false);
 }
+fn repeated_source() -> String {
+    TAKE.replace(
+        "let observed:Sample=vec_at(&expanded,0);",
+        "let repeated:Vec<Sample>=expand(expanded);let observed:Sample=vec_at(&repeated,0);",
+    )
+    .replace("vec_drop(expanded)", "vec_drop(repeated)")
+}
 #[test]
 fn exact_repeated_take_private_machine_preserves_owner_across_activations() {
-    let repeated = TAKE
-        .replace(
-            "let observed:Sample=vec_at(&expanded,0);",
-            "let repeated:Vec<Sample>=expand(expanded);let observed:Sample=vec_at(&repeated,0);",
-        )
-        .replace("vec_drop(expanded)", "vec_drop(repeated)");
-    compare_fixture(&repeated, 3, false, true);
+    compare_fixture(&repeated_source(), 3, false, true);
 }
 #[test]
 fn private_composed_machine_rejects_mutated_source_roles_and_phase_descriptors() {
@@ -1336,10 +1337,13 @@ fn private_composed_machine_rejects_mutated_source_roles_and_phase_descriptors()
     assert!(compare_one(&plan, fixture.frame_plan(), &schedule, |_| Ok(wrong)).is_err());
 }
 
+fn distinct_nominal_source() -> String {
+    FACTORY.replace("struct Sample { valid:bool, reading:i16, code:u8 }","struct Sample { valid:bool, reading:i16, code:u8 }\nstruct Twin { valid:bool, reading:i16, code:u8 }")
+        .replace("let peer:Vec<Sample>=vec_empty::<Sample>();","let peer:Vec<Twin>=vec_empty::<Twin>();")
+}
 #[test]
 fn exact_distinct_nominal_peer_survives_same_width_owner_calls() {
-    let source=FACTORY.replace("struct Sample { valid:bool, reading:i16, code:u8 }","struct Sample { valid:bool, reading:i16, code:u8 }\nstruct Twin { valid:bool, reading:i16, code:u8 }")
-        .replace("let peer:Vec<Sample>=vec_empty::<Sample>();","let peer:Vec<Twin>=vec_empty::<Twin>();");
+    let source = distinct_nominal_source();
     let module = lower(&source);
     let ids = module
         .shapes
@@ -1356,3 +1360,6 @@ fn exact_distinct_nominal_peer_survives_same_width_owner_calls() {
     assert_eq!(stride(&module, ids[1]).unwrap(), 4);
     compare_fixture(&source, 2, true, false);
 }
+
+#[path = "composed_typed_fixture_native.rs"]
+mod native;
