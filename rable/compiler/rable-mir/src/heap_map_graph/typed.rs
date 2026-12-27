@@ -116,7 +116,7 @@ fn result_type(ty: &Type) -> Option<TypedResultKind> {
 /// Typed source integer operands require explicit literal casts. Reject
 /// truncation, double casts, dynamic expressions, negative unsigned values,
 /// implicit coercion, and alternate signed bit representations.
-fn literal(expr: &Expr, kind: ScalarKind) -> Result<u64, ProjectionError> {
+pub(super) fn literal(expr: &Expr, kind: ScalarKind) -> Result<u64, ProjectionError> {
     let scalar = match (&expr.kind, kind) {
         (ExprKind::Bool(value), ScalarKind::Bool) => Some(Scalar::Bool(*value)),
         (ExprKind::Cast { target, operand }, _) if ScalarKind::from_syntax(target) == Ok(kind) => {
@@ -145,7 +145,7 @@ fn literal(expr: &Expr, kind: ScalarKind) -> Result<u64, ProjectionError> {
         })
 }
 
-fn contract(
+pub(super) fn contract(
     expr: &Expr,
     kind: ScalarKind,
     values: &mut BTreeSet<u64>,

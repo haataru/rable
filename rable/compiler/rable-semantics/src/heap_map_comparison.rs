@@ -55,6 +55,10 @@ pub struct ObservedStep {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mismatch {
     Tier,
+    Mode,
+    Catalog,
+    Source,
+    Descriptor,
     StepCount,
     Site,
     Kind,
@@ -74,7 +78,7 @@ pub struct ComparisonError {
     pub mismatch: Mismatch,
 }
 
-struct Bindings {
+pub(crate) struct Bindings {
     tier: HeapMapTier,
     /// Retired generation bindings stay here, never implying access rights.
     backings: BTreeMap<u64, (u64, u64)>,
@@ -83,7 +87,35 @@ struct Bindings {
     last_token: u64,
 }
 impl Bindings {
-    fn token(&self, snapshot: &Snapshot, place: usize) -> Result<u64, Mismatch> {
+    pub(crate) fn new(tier: HeapMapTier) -> Self {
+        Self {
+            tier,
+            backings: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            last_token: 0,
+        }
+    }
+    pub(crate) fn bind_owner(&mut self, identity: u64, result: [u64; 2]) -> Result<(), Mismatch> {
+        let token = result[0];
+        if token <= self.last_token
+            || result[1] != 0
+            || self.owners.values().any(|&t| t == token)
+            || self.owners.contains_key(&identity)
+        {
+            return Err(Mismatch::OwnerBinding);
+        }
+        self.owners.insert(identity, token);
+        self.last_token = token;
+        Ok(())
+    }
+    pub(crate) fn retire_owner(&mut self, identity: u64, token: u64) -> Result<(), Mismatch> {
+        if self.owners.get(&identity) != Some(&token) {
+            return Err(Mismatch::OwnerBinding);
+        }
+        self.owners.remove(&identity);
+        Ok(())
+    }
+    pub(crate) fn token(&self, snapshot: &Snapshot, place: usize) -> Result<u64, Mismatch> {
         let id = snapshot
             .owners
             .iter()
@@ -114,7 +146,7 @@ impl Bindings {
         self.backings.insert(backing, (base, bytes));
         Ok(())
     }
-    fn state(
+    pub(crate) fn state(
         &self,
         snapshot: &Snapshot,
         owners: &[(u16, u64)],
@@ -172,7 +204,11 @@ impl Bindings {
         }
         Ok(())
     }
-    fn events(&mut self, expected: &[Event], actual: &[ObservedEvent]) -> Result<(), Mismatch> {
+    pub(crate) fn events(
+        &mut self,
+        expected: &[Event],
+        actual: &[ObservedEvent],
+    ) -> Result<(), Mismatch> {
         let mut cursor = 0;
         for e in expected {
             match *e {
@@ -254,12 +290,7 @@ fn compare_records(
             mismatch: Mismatch::StepCount,
         });
     }
-    let mut b = Bindings {
-        tier: expected.tier(),
-        backings: BTreeMap::new(),
-        owners: BTreeMap::new(),
-        last_token: 0,
-    };
+    let mut b = Bindings::new(expected.tier());
     for (site, (want, got)) in expected.steps.iter().zip(observed).enumerate() {
         let fail = |mismatch| ComparisonError { site, mismatch };
         let mut check = || -> Result<(), Mismatch> {
@@ -299,15 +330,7 @@ fn compare_records(
             }
             match want.outcome {
                 Outcome::Created { identity } => {
-                    let token = got.result[0];
-                    if token <= b.last_token
-                        || got.result[1] != 0
-                        || b.owners.values().any(|&t| t == token)
-                        || b.owners.insert(identity, token).is_some()
-                    {
-                        return Err(Mismatch::OwnerBinding);
-                    }
-                    b.last_token = token;
+                    b.bind_owner(identity, got.result)?;
                 }
                 Outcome::Pair { status, value } => {
                     if got.result != [status, value] {
@@ -333,9 +356,7 @@ fn compare_records(
                         .find(|o| o.place == owner)
                         .ok_or(Mismatch::OwnerBinding)?
                         .identity;
-                    if b.owners.remove(&identity) != Some(args[0]) {
-                        return Err(Mismatch::OwnerBinding);
-                    }
+                    b.retire_owner(identity, args[0])?;
                 }
             }
             b.events(&want.events, &got.events)?;
@@ -429,7 +450,7 @@ pub fn compare_finished(
     Ok(())
 }
 
-fn wire_table(t: &rable_x86_model::HeapMapTableState) -> ObservedTable {
+pub(crate) fn wire_table(t: &rable_x86_model::HeapMapTableState) -> ObservedTable {
     ObservedTable {
         token: t.token,
         base: t.base,
@@ -437,52 +458,65 @@ fn wire_table(t: &rable_x86_model::HeapMapTableState) -> ObservedTable {
         initialized_bytes: t.initialized_bytes,
     }
 }
-fn wire_mapping(m: &rable_x86_model::HeapMapMapping) -> ObservedMapping {
+pub(crate) fn wire_mapping(m: &rable_x86_model::HeapMapMapping) -> ObservedMapping {
     ObservedMapping {
         base: m.base,
         bytes: m.bytes.clone(),
     }
 }
-fn wire_steps(operations: &[rable_x86_model::HeapMapOperationObservation]) -> Vec<ObservedStep> {
-    use rable_x86_model::{HeapMapEvent as E, HeapMapOperation as O};
+pub(crate) fn wire_events(events: &[rable_x86_model::HeapMapEvent]) -> Vec<ObservedEvent> {
+    use rable_x86_model::HeapMapEvent as E;
+    events
+        .iter()
+        .map(|e| match *e {
+            E::Allocate { bytes, base } => ObservedEvent::Allocate { bytes, base },
+            E::Release { base, bytes } => ObservedEvent::Release { base, bytes },
+            E::Access {
+                address,
+                byte,
+                write,
+            } => ObservedEvent::Access {
+                address,
+                byte,
+                write,
+            },
+        })
+        .collect()
+}
+fn wire_steps(
+    operations: &[rable_x86_model::HeapMapOperationObservation],
+) -> Result<Vec<ObservedStep>, ComparisonError> {
+    use rable_x86_model::HeapMapOperation as O;
     operations
         .iter()
-        .map(|o| ObservedStep {
-            site: o.site,
-            kind: match o.kind {
-                O::Create => Kind::Create,
-                O::Reserve => Kind::Reserve,
-                O::Put => Kind::Put,
-                O::Get => Kind::Get,
-                O::Remove => Kind::Remove,
-                O::Drop => Kind::Drop,
-                O::Move => Kind::Move,
-            },
-            args: o.args,
-            result: o.result,
-            before: o.before.iter().map(wire_mapping).collect(),
-            after: o.after.iter().map(wire_mapping).collect(),
-            owners_before: o.owners_before.clone(),
-            owners_after: o.owners_after.clone(),
-            table_before: o.table_before.iter().map(wire_table).collect(),
-            table_after: o.table_after.iter().map(wire_table).collect(),
-            events: o
-                .events
-                .iter()
-                .map(|e| match *e {
-                    E::Allocate { bytes, base } => ObservedEvent::Allocate { bytes, base },
-                    E::Release { base, bytes } => ObservedEvent::Release { base, bytes },
-                    E::Access {
-                        address,
-                        byte,
-                        write,
-                    } => ObservedEvent::Access {
-                        address,
-                        byte,
-                        write,
-                    },
-                })
-                .collect(),
+        .map(|o| {
+            Ok(ObservedStep {
+                site: o.site,
+                kind: match o.kind {
+                    O::Create => Kind::Create,
+                    O::Reserve => Kind::Reserve,
+                    O::Put => Kind::Put,
+                    O::SetInsert => {
+                        return Err(ComparisonError {
+                            site: o.site as usize,
+                            mismatch: Mismatch::Kind,
+                        });
+                    }
+                    O::Get => Kind::Get,
+                    O::Remove => Kind::Remove,
+                    O::Drop => Kind::Drop,
+                    O::Move => Kind::Move,
+                },
+                args: o.args,
+                result: o.result,
+                before: o.before.iter().map(wire_mapping).collect(),
+                after: o.after.iter().map(wire_mapping).collect(),
+                owners_before: o.owners_before.clone(),
+                owners_after: o.owners_after.clone(),
+                table_before: o.table_before.iter().map(wire_table).collect(),
+                table_after: o.table_after.iter().map(wire_table).collect(),
+                events: wire_events(&o.events),
+            })
         })
         .collect()
 }
@@ -504,12 +538,12 @@ pub fn compare_machine_tier(
     expected: &Evaluation,
     run: &rable_x86_model::HeapMapModelRun,
 ) -> Result<(), ComparisonError> {
-    use rable_x86_model::HeapMapModelRun as Run;
-    let actual_tier = match run {
-        Run::Complete(actual) => actual.tier,
-        Run::MissingResponse(actual) => actual.tier,
+    use rable_x86_model::{HeapMapMode, HeapMapModelRun as Run};
+    let (actual_tier, mode) = match run {
+        Run::Complete(actual) => (actual.tier, actual.mode),
+        Run::MissingResponse(actual) => (actual.tier, actual.mode),
     };
-    if expected.tier() != tier || actual_tier != tier {
+    if expected.tier() != tier || actual_tier != tier || mode != HeapMapMode::Map {
         return Err(ComparisonError {
             site: 0,
             mismatch: Mismatch::Tier,
@@ -518,13 +552,13 @@ pub fn compare_machine_tier(
     match run {
         Run::Complete(actual) => compare_finished(
             expected,
-            &wire_steps(&actual.operations),
+            &wire_steps(&actual.operations)?,
             actual.allocations_consumed,
             actual.unused_allocations,
         ),
         Run::MissingResponse(actual) => compare_missing(
             expected,
-            &wire_steps(&actual.operations),
+            &wire_steps(&actual.operations)?,
             &ObservedMissing {
                 site: actual.site,
                 args: actual.args,

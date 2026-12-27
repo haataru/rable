@@ -15,6 +15,8 @@ pub mod file_reference;
 pub mod file_validator_reference;
 pub mod heap_map_comparison;
 pub mod heap_map_reference;
+pub mod heap_set_comparison;
+pub mod heap_set_footprint;
 mod machine;
 pub mod memory_model;
 mod observation;
@@ -97,10 +99,11 @@ pub use rable_x86_model::{
     FileFoldStep, model_closed_file_fold_elf, model_closed_file_fold_report_elf,
 };
 pub use rable_x86_model::{
-    HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapModelRun,
-    HeapMapObservation, HeapMapOperation, HeapMapOperationObservation, HeapMapPlan, HeapMapSite,
-    HeapMapTableState, HeapMapTier, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
-    model_closed_heap_map_elf_tier, model_closed_heap_map_elf_tier_checked,
+    HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapMode,
+    HeapMapModelRun, HeapMapObservation, HeapMapOperation, HeapMapOperationObservation,
+    HeapMapPlan, HeapMapSite, HeapMapTableState, HeapMapTier, HeapSetKeyKind, HeapSetPlan,
+    model_closed_heap_map_elf, model_closed_heap_map_elf_checked, model_closed_heap_map_elf_tier,
+    model_closed_heap_map_elf_tier_checked, model_closed_heap_set_elf_checked,
 };
 pub use rable_x86_model::{
     TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,

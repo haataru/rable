@@ -445,6 +445,14 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::private_slots4096_linker_rejects_selected_mode_and_cross_tier_identity_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_both_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
+            buffer_link::private_heap_set_runtime_exact_isolated_object_and_map_cross_denial_without_launch
+            buffer_link::private_heap_set_runtime_rejects_mixed_and_standalone_cfg_without_launch
+            heap_set_gate::private_set_fixed_source_exact_proof_and_reference_histories_without_launch
+            heap_set_gate::private_set_fixed_source_exact_same_image_all_decoded_histories_without_launch
+            heap_set_gate::private_set_rejects_relabelled_source_mode_role_or_tampered_actual_without_launch
+            typed_sequence_kernel::heap_map_fixture::private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_without_launch
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_both_preflight_without_launch
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           )
           native_tests=(
             typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
@@ -595,6 +603,14 @@ jobs:
           --skip typed_sequence_kernel::heap_map_fixture::private_slots4096_linker_rejects_selected_mode_and_cross_tier_identity_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_both_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
+          --skip buffer_link::private_heap_set_runtime_exact_isolated_object_and_map_cross_denial_without_launch
+          --skip buffer_link::private_heap_set_runtime_rejects_mixed_and_standalone_cfg_without_launch
+          --skip heap_set_gate::private_set_fixed_source_exact_proof_and_reference_histories_without_launch
+          --skip heap_set_gate::private_set_fixed_source_exact_same_image_all_decoded_histories_without_launch
+          --skip heap_set_gate::private_set_rejects_relabelled_source_mode_role_or_tampered_actual_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_both_preflight_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_peer_move_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_zero_and_noop_native_after_exact_gate

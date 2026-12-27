@@ -4,8 +4,12 @@
 //! finalized relocation/range, and exact linked function bytes. The independent
 //! source/reference and decoder gate owns any interpretation of the evidence.
 use super::*;
+#[cfg(test)]
+use rable_mir::heap_map_graph::SetReturnValue;
 use rable_mir::{
-    heap_map_graph::{Field, Graph, HeapMapTier, Operation as O, ReturnValue, Site},
+    heap_map_graph::{
+        Field, Graph, HeapMapTier, Operation as O, ReturnValue, SetGraph, SetOperation as S, Site,
+    },
     typed_map_scalar::ScalarKind,
 };
 use rable_semantics::{HeapMapMarker, HeapMapOperation as M, HeapMapPlan, HeapMapSite};
@@ -19,22 +23,33 @@ const CATALOG: [(M, &str, usize, usize); 6] = [
     (M::Remove, "rable_map_remove", 2, 2),
     (M::Drop, "rable_map_drop", 1, 1),
 ];
+const SET_CATALOG: [(M, &str, usize, usize); 6] = [
+    (M::Create, "rable_map_create", 0, 1),
+    (M::Reserve, "rable_map_try_reserve", 2, 1),
+    (M::SetInsert, "rable_set_insert", 2, 2),
+    (M::Get, "rable_map_get", 2, 2),
+    (M::Remove, "rable_map_remove", 2, 2),
+    (M::Drop, "rable_map_drop", 1, 1),
+];
 const TRAP_MAP: TrapCode = TrapCode::unwrap_user(1);
 
 // Private read-only layout adapter. It cannot manufacture a Graph, upgrade
 // a proof, install operations, select a profile, or grant output authority.
-// Only the two sealed source graph types implement it. Legacy payload guards
+// Only sealed source graph types implement it; Set supplies no Map sites. Legacy payload guards
 // remain absent and their emitted code is unchanged.
 trait EmissionGraph {
     fn source(&self) -> &str;
     fn tier(&self) -> HeapMapTier;
-    fn sites(&self) -> &[Site];
+    fn map_sites(&self) -> Option<&[Site]>;
     fn owner_count(&self) -> usize;
     fn result_count(&self) -> usize;
     fn positive_reserve_sites(&self) -> usize;
-    fn return_value(&self) -> ReturnValue;
+    fn return_value(&self) -> Result<ReturnValue, String>;
     fn payload_kind(&self, result: usize) -> Option<ScalarKind>;
     fn legacy_graph(&self) -> Option<&Graph>;
+    fn set_graph(&self) -> Option<&SetGraph> {
+        None
+    }
     fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph>;
 }
 impl EmissionGraph for Graph {
@@ -44,8 +59,8 @@ impl EmissionGraph for Graph {
     fn tier(&self) -> HeapMapTier {
         Graph::tier(self)
     }
-    fn sites(&self) -> &[Site] {
-        Graph::sites(self)
+    fn map_sites(&self) -> Option<&[Site]> {
+        Some(Graph::sites(self))
     }
     fn owner_count(&self) -> usize {
         Graph::owner_count(self)
@@ -56,8 +71,8 @@ impl EmissionGraph for Graph {
     fn positive_reserve_sites(&self) -> usize {
         Graph::positive_reserve_sites(self)
     }
-    fn return_value(&self) -> ReturnValue {
-        Graph::return_value(self)
+    fn return_value(&self) -> Result<ReturnValue, String> {
+        Ok(Graph::return_value(self))
     }
     fn payload_kind(&self, _result: usize) -> Option<ScalarKind> {
         None
@@ -76,8 +91,8 @@ impl EmissionGraph for rable_mir::heap_map_graph::TypedGraph {
     fn tier(&self) -> HeapMapTier {
         self.tier()
     }
-    fn sites(&self) -> &[Site] {
-        self.sites()
+    fn map_sites(&self) -> Option<&[Site]> {
+        Some(self.sites())
     }
     fn owner_count(&self) -> usize {
         self.owner_types().len()
@@ -88,8 +103,8 @@ impl EmissionGraph for rable_mir::heap_map_graph::TypedGraph {
     fn positive_reserve_sites(&self) -> usize {
         self.positive_reserve_sites()
     }
-    fn return_value(&self) -> ReturnValue {
-        self.return_value()
+    fn return_value(&self) -> Result<ReturnValue, String> {
+        Ok(self.return_value())
     }
     fn payload_kind(&self, result: usize) -> Option<ScalarKind> {
         self.result_types().get(result)?.field_kind(Field::Value)
@@ -98,6 +113,65 @@ impl EmissionGraph for rable_mir::heap_map_graph::TypedGraph {
         None
     }
     fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph> {
+        Some(self)
+    }
+}
+
+#[cfg(test)]
+impl EmissionGraph for SetGraph {
+    fn source(&self) -> &str {
+        self.source()
+    }
+    fn tier(&self) -> HeapMapTier {
+        self.tier()
+    }
+    fn map_sites(&self) -> Option<&[Site]> {
+        None
+    }
+    fn owner_count(&self) -> usize {
+        self.owner_types().len()
+    }
+    fn result_count(&self) -> usize {
+        self.result_types().len()
+    }
+    fn positive_reserve_sites(&self) -> usize {
+        self.positive_reserve_sites()
+    }
+    fn return_value(&self) -> Result<ReturnValue, String> {
+        // Shared scalar frame layout only: every admitted Set result field
+        // is the first word. No Map operation or Graph is constructed.
+        match self.return_value() {
+            SetReturnValue::Literal(value) => self
+                .return_kind()
+                .encode(value)
+                .map(ReturnValue::Literal)
+                .map_err(|e| format!("set return: {e:?}")),
+            SetReturnValue::Field { result, field } => {
+                if self
+                    .result_types()
+                    .get(result)
+                    .and_then(|kind| kind.field_kind(field))
+                    != Some(self.return_kind())
+                {
+                    return Err("set return role differs".into());
+                }
+                Ok(ReturnValue::Field {
+                    result,
+                    field: Field::Status,
+                })
+            }
+        }
+    }
+    fn payload_kind(&self, _: usize) -> Option<ScalarKind> {
+        None
+    }
+    fn legacy_graph(&self) -> Option<&Graph> {
+        None
+    }
+    fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph> {
+        None
+    }
+    fn set_graph(&self) -> Option<&SetGraph> {
         Some(self)
     }
 }
@@ -128,8 +202,14 @@ fn result_slots(graph: &impl EmissionGraph, result: usize) -> Result<(u16, u16),
     Ok((narrow(at)?, narrow(at + 1)?))
 }
 fn describe(graph: &impl EmissionGraph) -> Result<(u16, Vec<HeapMapSite>), String> {
-    if graph.sites().is_empty()
-        || graph.sites().len() > 64
+    if let Some(set) = graph.set_graph() {
+        return describe_set(graph, set);
+    }
+    let source_sites = graph
+        .map_sites()
+        .ok_or("map graph has no legacy/typed sites")?;
+    if source_sites.is_empty()
+        || source_sites.len() > 64
         || graph.owner_count() > 8
         || graph.result_count() > 64
         || graph.positive_reserve_sites() > 3
@@ -138,7 +218,7 @@ fn describe(graph: &impl EmissionGraph) -> Result<(u16, Vec<HeapMapSite>), Strin
     }
     let marker = narrow(graph.owner_count() + graph.result_count() * 2)?;
     let mut sites = Vec::new();
-    for (index, s) in graph.sites().iter().enumerate() {
+    for (index, s) in source_sites.iter().enumerate() {
         let (operation, owner, dest, status, value) = match &s.operation {
             O::Empty { owner } => (M::Create, *owner, None, None, None),
             O::Reserve {
@@ -184,6 +264,66 @@ fn describe(graph: &impl EmissionGraph) -> Result<(u16, Vec<HeapMapSite>), Strin
             dest,
             status,
             value,
+            marker: HeapMapMarker {
+                start: 0,
+                end: 0,
+                value: marker_ref(index)?,
+            },
+        });
+    }
+    Ok((marker, sites))
+}
+
+fn describe_set(
+    graph: &impl EmissionGraph,
+    set: &SetGraph,
+) -> Result<(u16, Vec<HeapMapSite>), String> {
+    if set.tier() != HeapMapTier::Slots8
+        || set.sites().is_empty()
+        || set.sites().len() > 64
+        || graph.owner_count() > 8
+        || graph.result_count() > 64
+        || graph.positive_reserve_sites() > 3
+    {
+        return Err("set graph outside closed profile".into());
+    }
+    let marker = narrow(graph.owner_count() + graph.result_count() * 2)?;
+    let mut sites = Vec::new();
+    for (index, s) in set.sites().iter().enumerate() {
+        let (operation, owner, dest, status) = match s.operation {
+            S::Empty { owner } => (M::Create, owner, None, None),
+            S::Reserve {
+                owner,
+                target,
+                dest,
+            } => {
+                if !HeapMapTier::Slots8.allows_capacity(target) {
+                    return Err("set reserve capacity".into());
+                }
+                (M::Reserve, owner, None, Some(result_slots(graph, dest)?.0))
+            }
+            S::Insert { owner, dest, .. } => (
+                M::SetInsert,
+                owner,
+                None,
+                Some(result_slots(graph, dest)?.0),
+            ),
+            S::Contains { owner, dest, .. } => {
+                (M::Get, owner, None, Some(result_slots(graph, dest)?.0))
+            }
+            S::Remove { owner, dest, .. } => {
+                (M::Remove, owner, None, Some(result_slots(graph, dest)?.0))
+            }
+            S::Move { source, dest } => (M::Move, source, Some(owner_slot(graph, dest)?), None),
+            S::Drop { owner } => (M::Drop, owner, None, None),
+        };
+        sites.push(HeapMapSite {
+            offset: 0,
+            operation,
+            owner: owner_slot(graph, owner)?,
+            dest,
+            status,
+            value: None,
             marker: HeapMapMarker {
                 start: 0,
                 end: 0,
@@ -499,6 +639,92 @@ impl Captured {
         Ok(())
     }
 }
+fn emit_set_site(
+    e: &mut Emitter<'_>,
+    set: &SetGraph,
+    operation: S,
+    site: &HeapMapSite,
+    index: usize,
+    zero: Value,
+) -> Result<(), String> {
+    let token = e.load(site.owner);
+    match operation {
+        S::Empty { .. } => {
+            e.exact(token, 0);
+            let out = e.runtime(M::Create, index, &[])?;
+            let [handle] = out.as_slice() else {
+                return Err("set create result arity".into());
+            };
+            e.positive(*handle);
+            e.store(site.owner, *handle);
+        }
+        S::Reserve { target, .. } => {
+            e.positive(token);
+            let n = e.constant(target);
+            let out = e.runtime(M::Reserve, index, &[token, n])?;
+            let [status] = out.as_slice() else {
+                return Err("set reserve result arity".into());
+            };
+            e.upper(*status, 2);
+            e.store(site.status.ok_or("set reserve status slot")?, *status);
+        }
+        S::Insert { owner, key, .. }
+        | S::Contains { owner, key, .. }
+        | S::Remove { owner, key, .. } => {
+            e.positive(token);
+            let Some(rable_mir::typed_map_scalar::CollectionType::Set { key: kind }) =
+                set.owner_types().get(owner)
+            else {
+                return Err("set key witness".into());
+            };
+            let key = e.constant(kind.encode(key).map_err(|e| format!("set key: {e:?}"))?);
+            let out = e.runtime(site.operation, index, &[token, key])?;
+            let [status, neutral] = out.as_slice() else {
+                return Err("set result arity".into());
+            };
+            e.upper(
+                *status,
+                if matches!(operation, S::Insert { .. }) {
+                    2
+                } else {
+                    1
+                },
+            );
+            e.exact(*neutral, 0);
+            if site.value.is_some() {
+                return Err("set exposed hidden payload".into());
+            }
+            e.store(site.status.ok_or("set status/presence slot")?, *status);
+        }
+        S::Move { .. } => {
+            e.positive(token);
+            let dest = site.dest.ok_or("set move destination absent")?;
+            let before = e.load(dest);
+            e.exact(before, 0);
+            if dest == site.owner {
+                return Err("set move aliases".into());
+            }
+            e.tag(Tag::Move {
+                index,
+                slot: site.owner,
+            })?;
+            e.store(site.owner, zero);
+            e.clear_tag();
+            e.store(dest, token);
+        }
+        S::Drop { .. } => {
+            e.positive(token);
+            let out = e.runtime(M::Drop, index, &[token])?;
+            let [reply] = out.as_slice() else {
+                return Err("set drop result arity".into());
+            };
+            e.exact(*reply, 0);
+            e.store(site.owner, zero);
+        }
+    }
+    Ok(())
+}
+
 fn object(graph: &impl EmissionGraph) -> Result<(Vec<u8>, Captured), String> {
     let (marker, sites) = describe(graph)?;
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -518,7 +744,11 @@ fn object(graph: &impl EmissionGraph) -> Result<(Vec<u8>, Captured), String> {
     ctx.func = ir::Function::with_name_signature(ir::UserFuncName::user(0, entry.as_u32()), sig);
     let mut functions = Vec::new();
     let mut imports = BTreeSet::new();
-    for (m, name, arity, returns) in CATALOG {
+    for (m, name, arity, returns) in if graph.set_graph().is_some() {
+        SET_CATALOG
+    } else {
+        CATALOG
+    } {
         if !sites.iter().any(|s| s.operation == m) {
             continue;
         }
@@ -554,84 +784,97 @@ fn object(graph: &impl EmissionGraph) -> Result<(Vec<u8>, Captured), String> {
     for role in 0..=marker {
         e.store(role, zero);
     }
-    for (index, (source, s)) in graph.sites().iter().zip(&sites).enumerate() {
-        let token = e.load(s.owner);
-        match &source.operation {
-            O::Empty { .. } => {
-                e.exact(token, 0);
-                let out = e.runtime(M::Create, index, &[])?;
-                let [handle] = out.as_slice() else {
-                    return Err("map create result arity".into());
-                };
-                e.positive(*handle);
-                e.store(s.owner, *handle);
-            }
-            O::Reserve { target, .. } => {
-                e.positive(token);
-                let n = e.constant(*target);
-                let out = e.runtime(M::Reserve, index, &[token, n])?;
-                let [status] = out.as_slice() else {
-                    return Err("map reserve result arity".into());
-                };
-                e.upper(*status, 2);
-                e.store(s.status.ok_or("map reserve status slot")?, *status);
-            }
-            O::Put {
-                key, value, dest, ..
-            } => {
-                e.positive(token);
-                let key = e.constant(*key);
-                let value = e.constant(*value);
-                let out = e.runtime(M::Put, index, &[token, key, value])?;
-                let [status, old] = out.as_slice() else {
-                    return Err("map put result arity".into());
-                };
-                e.upper(*status, 2);
-                e.canonical_payload(*old, graph.payload_kind(*dest));
-                e.store(s.status.ok_or("map put status slot")?, *status);
-                e.store(s.value.ok_or("map put old slot")?, *old);
-            }
-            O::Get { key, dest, .. } | O::Remove { key, dest, .. } => {
-                e.positive(token);
-                let key = e.constant(*key);
-                let out = e.runtime(s.operation, index, &[token, key])?;
-                let [status, value] = out.as_slice() else {
-                    return Err("map lookup result arity".into());
-                };
-                e.upper(*status, 1);
-                e.canonical_payload(*value, graph.payload_kind(*dest));
-                e.store(s.status.ok_or("map lookup status slot")?, *status);
-                e.store(s.value.ok_or("map lookup payload slot")?, *value);
-            }
-            O::Move { .. } => {
-                e.positive(token);
-                let dest = s.dest.ok_or("map move destination absent")?;
-                let before = e.load(dest);
-                e.exact(before, 0);
-                if dest == s.owner {
-                    return Err("map move aliases".into());
-                }
-                e.tag(Tag::Move {
-                    index,
-                    slot: s.owner,
-                })?;
-                e.store(s.owner, zero);
-                e.clear_tag();
-                e.store(dest, token);
-            }
-            O::Drop { .. } => {
-                e.positive(token);
-                let out = e.runtime(M::Drop, index, &[token])?;
-                let [reply] = out.as_slice() else {
-                    return Err("map drop result arity".into());
-                };
-                e.exact(*reply, 0);
-                e.store(s.owner, zero);
-            }
+    if let Some(set) = graph.set_graph() {
+        for (index, (source, s)) in set.sites().iter().zip(&sites).enumerate() {
+            emit_set_site(&mut e, set, source.operation, s, index, zero)?;
+            e.marker(index, marker)?;
         }
-        e.marker(index, marker)?;
+    } else {
+        for (index, (source, s)) in graph
+            .map_sites()
+            .ok_or("map sites absent")?
+            .iter()
+            .zip(&sites)
+            .enumerate()
+        {
+            let token = e.load(s.owner);
+            match &source.operation {
+                O::Empty { .. } => {
+                    e.exact(token, 0);
+                    let out = e.runtime(M::Create, index, &[])?;
+                    let [handle] = out.as_slice() else {
+                        return Err("map create result arity".into());
+                    };
+                    e.positive(*handle);
+                    e.store(s.owner, *handle);
+                }
+                O::Reserve { target, .. } => {
+                    e.positive(token);
+                    let n = e.constant(*target);
+                    let out = e.runtime(M::Reserve, index, &[token, n])?;
+                    let [status] = out.as_slice() else {
+                        return Err("map reserve result arity".into());
+                    };
+                    e.upper(*status, 2);
+                    e.store(s.status.ok_or("map reserve status slot")?, *status);
+                }
+                O::Put {
+                    key, value, dest, ..
+                } => {
+                    e.positive(token);
+                    let key = e.constant(*key);
+                    let value = e.constant(*value);
+                    let out = e.runtime(M::Put, index, &[token, key, value])?;
+                    let [status, old] = out.as_slice() else {
+                        return Err("map put result arity".into());
+                    };
+                    e.upper(*status, 2);
+                    e.canonical_payload(*old, graph.payload_kind(*dest));
+                    e.store(s.status.ok_or("map put status slot")?, *status);
+                    e.store(s.value.ok_or("map put old slot")?, *old);
+                }
+                O::Get { key, dest, .. } | O::Remove { key, dest, .. } => {
+                    e.positive(token);
+                    let key = e.constant(*key);
+                    let out = e.runtime(s.operation, index, &[token, key])?;
+                    let [status, value] = out.as_slice() else {
+                        return Err("map lookup result arity".into());
+                    };
+                    e.upper(*status, 1);
+                    e.canonical_payload(*value, graph.payload_kind(*dest));
+                    e.store(s.status.ok_or("map lookup status slot")?, *status);
+                    e.store(s.value.ok_or("map lookup payload slot")?, *value);
+                }
+                O::Move { .. } => {
+                    e.positive(token);
+                    let dest = s.dest.ok_or("map move destination absent")?;
+                    let before = e.load(dest);
+                    e.exact(before, 0);
+                    if dest == s.owner {
+                        return Err("map move aliases".into());
+                    }
+                    e.tag(Tag::Move {
+                        index,
+                        slot: s.owner,
+                    })?;
+                    e.store(s.owner, zero);
+                    e.clear_tag();
+                    e.store(dest, token);
+                }
+                O::Drop { .. } => {
+                    e.positive(token);
+                    let out = e.runtime(M::Drop, index, &[token])?;
+                    let [reply] = out.as_slice() else {
+                        return Err("map drop result arity".into());
+                    };
+                    e.exact(*reply, 0);
+                    e.store(s.owner, zero);
+                }
+            }
+            e.marker(index, marker)?;
+        }
     }
-    let result = match graph.return_value() {
+    let result = match graph.return_value()? {
         ReturnValue::Literal(n) => e.constant(n),
         ReturnValue::Field { result, field } => {
             let (status, value) = result_slots(graph, result)?;
@@ -672,6 +915,7 @@ pub(crate) struct LinkedHeapMap {
     plan: HeapMapPlan,
     tier: HeapMapTier,
     selected_for_public: bool,
+    set_mode: bool,
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
     original: fs::File,
@@ -691,7 +935,8 @@ impl LinkedHeapMap {
         matched: &crate::heap_map_gate::ModelMatched<'_>,
         output: &Path,
     ) -> Result<(), String> {
-        if !self.selected_for_public
+        if self.set_mode
+            || !self.selected_for_public
             || self.tier != matched.tier()
             || !std::ptr::eq(self, matched.artifact())
         {
@@ -781,7 +1026,11 @@ impl LinkedHeapMap {
         {
             return Err("heap map held image bytes or metadata differ".into());
         }
-        check_linked_tier(&self.bytes, self.tier)?;
+        if self.set_mode {
+            check_linked_set_mode(&self.bytes)?;
+        } else {
+            check_linked_tier(&self.bytes, self.tier)?;
+        }
         check_image(&self.path, &self.directory, &self.bytes)
     }
 }
@@ -854,6 +1103,8 @@ enum GraphLinkAdmission<'a> {
     #[cfg(test)]
     TypedPrivate(&'a rable_logic::heap_map_proof::VerifiedTypedHeapMap),
     TypedSelected(&'a crate::typed_heap_map_gate::SelectedTypedMapInputs),
+    #[cfg(test)]
+    SetPrivate(&'a rable_logic::heap_map_proof::VerifiedHeapSet),
 }
 
 fn link_exact_heap_map(
@@ -875,6 +1126,7 @@ fn link_graph_exact(
 ) -> Result<LinkedHeapMap, String> {
     use buffer_link::HeapMapRuntimeTier as Runtime;
     let tier = graph.tier();
+    let set_mode = graph.set_graph().is_some();
     let selected_for_public = match admission {
         GraphLinkAdmission::Legacy { proof, admission }
             if graph
@@ -907,22 +1159,45 @@ fn link_graph_exact(
             // Never confer raw/legacy publication authority to a typed image.
             false
         }
+        #[cfg(test)]
+        GraphLinkAdmission::SetPrivate(proof)
+            if tier == HeapMapTier::Slots8
+                && graph
+                    .set_graph()
+                    .is_some_and(|g| std::ptr::eq(g, proof.graph())) =>
+        {
+            false
+        }
         _ => return Err("heap map graph lacks matching proof authority".into()),
     };
     // This sparse tier has a deliberately tighter source envelope than the
     // older tiers. Even a sealed proof cannot widen the emitter envelope.
     if tier == HeapMapTier::Slots4096
-        && (graph.sites().len() > 16 || graph.positive_reserve_sites() > 2)
+        && (graph.map_sites().is_none_or(|sites| sites.len() > 16)
+            || graph.positive_reserve_sites() > 2)
     {
         return Err("Slots4096 sparse emitter source envelope differs".into());
     }
     let (object, capture) = object(graph)?;
-    let runtime = match tier {
-        HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
-        HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
-        HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
-        HeapMapTier::Slots256 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots256)?,
-        HeapMapTier::Slots4096 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots4096)?,
+    let runtime = if set_mode {
+        #[cfg(test)]
+        {
+            buffer_link::compile_heap_set_runtime()?
+        }
+        #[cfg(not(test))]
+        {
+            return Err("private set runtime is test-only".into());
+        }
+    } else {
+        match tier {
+            HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
+            HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
+            HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
+            HeapMapTier::Slots256 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots256)?,
+            HeapMapTier::Slots4096 => {
+                buffer_link::compile_heap_map_runtime_tier(Runtime::Slots4096)?
+            }
+        }
     };
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -942,6 +1217,7 @@ fn link_graph_exact(
         plan: capture.plan,
         tier,
         selected_for_public,
+        set_mode,
         directory,
         path,
         original,
@@ -987,7 +1263,8 @@ impl LinkedTypedHeapMap {
         self.inner.plan()
     }
     pub(crate) fn check(&self) -> Result<(), String> {
-        if self.inner.is_public_candidate()
+        if self.inner.set_mode
+            || self.inner.is_public_candidate()
             || self.inner.tier() != self.graph.tier()
             || self.inner.source() != self.graph.source()
         {
@@ -1083,10 +1360,132 @@ pub(crate) fn link_typed_heap_map_selected_in(
 
 // Check the linked marker independently of the object-side validation. The
 // runtime symbol catalog and exact callable ABI are otherwise unchanged.
+fn check_linked_set_mode(bytes: &[u8]) -> Result<(), String> {
+    use cranelift_object::object::SectionKind;
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+        .map_err(|e| e.to_string())?;
+    if file
+        .symbols()
+        .any(|s| matches!(s.name(), Ok("rable_map_tier" | "rable_map_put")))
+    {
+        return Err("set image contains map marker or map_put".into());
+    }
+    let mut markers = file.symbols().filter(|s| s.name() == Ok("rable_set_mode"));
+    let symbol = markers
+        .next()
+        .ok_or("set mode marker missing from retained ELF")?;
+    if markers.next().is_some()
+        || !symbol.is_definition()
+        || !symbol.is_global()
+        || symbol.kind() != SymbolKind::Data
+        || symbol.size() != 8
+        || !symbol.address().is_multiple_of(8)
+    {
+        return Err("set linked mode marker differs".into());
+    }
+    let section = file
+        .section_by_index(symbol.section_index().ok_or("set mode section absent")?)
+        .map_err(|e| e.to_string())?;
+    let data = section
+        .data_range(symbol.address(), symbol.size())
+        .map_err(|e| e.to_string())?
+        .ok_or("set marker outside data")?;
+    if section.kind() != SectionKind::ReadOnlyData
+        || section.align() < 8
+        || data != 1u64.to_le_bytes()
+    {
+        return Err("set linked marker value/section differs".into());
+    }
+    Ok(())
+}
+
+/// Private set artifact retains the exact sealed source graph and plan; no
+/// exposed raw LinkedHeapMap getter, chmod or output publication. Only the
+/// fixed-source physical test child may act on its preflight-matched original.
+#[cfg(test)]
+pub(crate) struct LinkedHeapSet {
+    inner: LinkedHeapMap,
+    graph: SetGraph,
+    plan: rable_semantics::HeapSetPlan,
+}
+#[cfg(test)]
+impl LinkedHeapSet {
+    pub(crate) fn graph(&self) -> &SetGraph {
+        &self.graph
+    }
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+    pub(crate) fn plan(&self) -> &rable_semantics::HeapSetPlan {
+        &self.plan
+    }
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.inner.is_public_candidate()
+            || !self.inner.set_mode
+            || self.inner.tier() != HeapMapTier::Slots8
+            || self.inner.source() != self.graph.source()
+            || &self.plan.plan != self.inner.plan()
+        {
+            return Err("set image source/profile/plan binding differs".into());
+        }
+        self.inner.check()
+    }
+}
+#[cfg(test)]
+pub(crate) fn link_heap_set(
+    proof: &rable_logic::heap_map_proof::VerifiedHeapSet,
+) -> Result<LinkedHeapSet, String> {
+    use rable_logic::heap_map_proof::SetCompletion;
+    use rable_mir::typed_map_scalar::CollectionType;
+    use rable_semantics::HeapSetKeyKind;
+    let graph = proof.graph();
+    if !matches!(graph.return_kind(), ScalarKind::Bool | ScalarKind::U64)
+        || graph.allowed_returns().iter().any(|&v| v > 255)
+        || proof.histories().len() != proof.references().len()
+        || proof.histories().iter().any(|h| match h.completion {
+            SetCompletion::Returned(ret) => {
+                graph.return_kind().encode(ret).ok().is_none_or(|v| v > 255)
+            }
+            SetCompletion::MissingResponse { .. } => false,
+        })
+    {
+        return Err("set return outside bounded native status profile".into());
+    }
+    let owner_keys = graph
+        .owner_types()
+        .iter()
+        .map(|shape| match shape {
+            CollectionType::Set { key } => Ok(match key {
+                ScalarKind::Bool => HeapSetKeyKind::Bool,
+                ScalarKind::U8 => HeapSetKeyKind::U8,
+                ScalarKind::I16 => HeapSetKeyKind::I16,
+                ScalarKind::U64 => HeapSetKeyKind::U64,
+            }),
+            _ => Err("set owner shape differs"),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let inner = link_graph_exact(graph, dir, GraphLinkAdmission::SetPrivate(proof))?;
+    let plan = rable_semantics::HeapSetPlan {
+        plan: inner.plan().clone(),
+        owner_keys,
+    };
+    let result = LinkedHeapSet {
+        inner,
+        graph: graph.clone(),
+        plan,
+    };
+    result.check()?;
+    Ok(result)
+}
+
 fn check_linked_tier(bytes: &[u8], tier: HeapMapTier) -> Result<(), String> {
     use cranelift_object::object::SectionKind;
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| e.to_string())?;
+    if file.symbols().any(|s| s.name() == Ok("rable_set_mode")) {
+        return Err("set marker on map image".into());
+    }
     let mut markers = file.symbols().filter(|s| s.name() == Ok("rable_map_tier"));
     let Some(symbol) = markers.next() else {
         return if tier == HeapMapTier::Slots8 {
@@ -1246,3 +1645,25 @@ fn private_slots4096_linker_rejects_selected_mode_and_cross_tier_identity_withou
 #[cfg(test)]
 #[path = "heap_map_physical.rs"]
 mod physical;
+
+#[test]
+fn private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_without_launch() {
+    use rable_logic::heap_map_proof::verify_set;
+    let source = include_str!("heap_map_gate_fixtures/set_i16_bool_collision.rb");
+    let proof = verify_set(source).unwrap();
+    let image = link_heap_set(&proof).unwrap();
+    assert!(check_linked_tier(image.bytes(), HeapMapTier::Slots8).is_err());
+    assert!(link_graph_exact(proof.graph(),tempfile::tempdir().unwrap(),GraphLinkAdmission::Legacy {proof:&rable_logic::heap_map_proof::verify("#[verified] fn main()->u64 effects [Alloc] ensures {result==0} {let mut m:HashMap<u64,u64> = map_empty(); map_drop(m); return 0;}").unwrap(),admission:LinkAdmission::LegacyNarrow}).is_err());
+    let too_large=verify_set("#[verified] fn main()->u64 effects [Alloc] ensures {result==cast::<u64>(256)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<u64>(256);}").unwrap();
+    assert!(link_heap_set(&too_large).is_err());
+    let math_only = verify_set(
+        "#[verified] fn main()->i16 effects [Alloc] ensures {result==cast::<i16>(-1)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<i16>(-1);}",
+    );
+    assert!(math_only.is_err());
+    let path = &image.inner.path;
+    let old = path.with_file_name("retained-original");
+    fs::rename(path, &old).unwrap();
+    fs::copy(&old, path).unwrap();
+    assert_eq!(fs::read(path).unwrap(), image.bytes());
+    assert!(image.check().is_err());
+}

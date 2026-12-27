@@ -57,6 +57,27 @@ compile_error!("heap-map runtime must be isolated from other optional buffer ABI
 ))]
 compile_error!("heap-map wide tier requires one explicit exclusive map configuration");
 
+// Set uses the existing map allocator/descriptor and only the narrow slot
+// extent, but has a distinct membership-only operation catalog. It cannot
+// be mixed with any wider map mode or compiled as ordinary byte buffers.
+#[cfg(any(
+    all(rable_buffer_heap_set, not(rable_buffer_heap_map)),
+    all(
+        rable_buffer_heap_set,
+        any(
+            rable_buffer_heap_map_slots16,
+            rable_buffer_heap_map_slots64,
+            rable_buffer_heap_map_slots256,
+            rable_buffer_heap_map_slots4096
+        )
+    )
+))]
+compile_error!("heap-set runtime requires one exclusive narrow heap-map storage configuration");
+
+#[cfg(rable_buffer_heap_set)]
+#[unsafe(export_name = "rable_set_mode")]
+pub static SET_RUNTIME_MODE: u64 = 1;
+
 #[cfg(rable_buffer_heap_map_slots16)]
 #[unsafe(export_name = "rable_map_tier")]
 pub static MAP_RUNTIME_TIER: u64 = 16;
@@ -1542,6 +1563,11 @@ mod heap_map {
                 1 => {
                     let key = unsafe { read_lane(b.data, i, KEY) };
                     let value = unsafe { read_lane(b.data, i, VALUE) };
+                    #[cfg(rable_buffer_heap_set)]
+                    if value != 0 {
+                        let _ = unsafe { unmap_bytes(next, size) };
+                        return INVALID;
+                    }
                     // The newly initialized table has strictly more slots.
                     // On any inconsistent ABI path release only the new map.
                     let Ok(Some(dst)) = (unsafe { vacancy(next, target, key) }) else {
@@ -1571,6 +1597,7 @@ mod heap_map {
         GROWN
     }
 
+    #[cfg(not(rable_buffer_heap_set))]
     #[inline(always)]
     fn put(b: &mut Buffer, key: u64, value: u64) -> Reply {
         let Some(n) = table_slots(b) else {
@@ -1597,6 +1624,36 @@ mod heap_map {
         }
         Reply::new(0, 0)
     }
+
+    #[cfg(rable_buffer_heap_set)]
+    #[inline(always)]
+    fn set_insert(b: &mut Buffer, key: u64) -> Reply {
+        let Some(n) = table_slots(b) else {
+            return Reply::new(INVALID, 0);
+        };
+        let Ok(found) = (unsafe { position(b.data, n, key) }) else {
+            return Reply::new(INVALID, 0);
+        };
+        if let Some(slot) = found {
+            // A duplicate is observationally a read-only membership result,
+            // not a map replacement (even a same-value replacement).
+            if unsafe { read_lane(b.data, slot, VALUE) } != 0 {
+                return Reply::new(INVALID, 0);
+            }
+            return Reply::new(1, 0);
+        }
+        let Ok(free) = (unsafe { vacancy(b.data, n, key) }) else {
+            return Reply::new(INVALID, 0);
+        };
+        let Some(slot) = free else {
+            return Reply::new(2, 0);
+        };
+        unsafe {
+            install(b.data, slot, key, 0);
+        }
+        Reply::new(0, 0)
+    }
+
     #[inline(always)]
     fn get_or_remove(b: &mut Buffer, key: u64, remove: bool) -> Reply {
         let Some(n) = table_slots(b) else {
@@ -1609,6 +1666,10 @@ mod heap_map {
             return Reply::new(0, 0);
         };
         let value = unsafe { read_lane(b.data, slot, VALUE) };
+        #[cfg(rable_buffer_heap_set)]
+        if value != 0 {
+            return Reply::new(INVALID, 0);
+        }
         if remove {
             // Delete only occupancy; the now-inactive initialized lanes may
             // remain stale. Lookup scans past holes and compares live keys.
@@ -1629,12 +1690,23 @@ mod heap_map {
     pub unsafe extern "C" fn rable_map_try_reserve(token: u64, target: u64) -> u64 {
         unsafe { with_state(|s| s.find(token).map_or(INVALID, |b| reserve(b, target))) }
     }
+    #[cfg(not(rable_buffer_heap_set))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_put(token: u64, key: u64, value: u64) -> Reply {
         unsafe {
             with_state(|s| {
                 s.find(token)
                     .map_or(Reply::new(INVALID, 0), |b| put(b, key, value))
+            })
+        }
+    }
+    #[cfg(rable_buffer_heap_set)]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_set_insert(token: u64, key: u64) -> Reply {
+        unsafe {
+            with_state(|s| {
+                s.find(token)
+                    .map_or(Reply::new(INVALID, 0), |b| set_insert(b, key))
             })
         }
     }

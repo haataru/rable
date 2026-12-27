@@ -449,6 +449,7 @@ fn typed_machine_comparison_does_not_skip_the_raw_tier_gate() {
     }
     let eval = evaluate_typed(T::Slots8, &CAT, &ROLES, &OPS, &[]).unwrap();
     let bad = HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+        mode: rable_semantics::HeapMapMode::Map,
         tier: T::Slots16,
         site: 2,
         offset: 0,
