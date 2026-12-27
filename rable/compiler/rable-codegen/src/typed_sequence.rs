@@ -31,6 +31,8 @@ const CHILD_LIMIT: Duration = Duration::from_secs(5);
 /// execution of each allocation-denial history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypedSequenceArtifactReport {
+    /// Number of complete finite response vectors (2^K, K is the sealed
+    /// maximal positive growth count), not physical allocator trajectories.
     pub modeled_histories: usize,
     pub max_growth_responses: usize,
     pub native_status: u8,
@@ -269,8 +271,11 @@ fn destination(output: &Path) -> Result<PathBuf, String> {
 }
 
 /// Explicit narrow Linux x86-64 typed-sequence profile. The entire sealed
-/// module is one closed acyclic u8 main, with the existing packed scalar/flat
-/// record layout and bounded allocation histories. No ordinary command is
+/// module has one closed acyclic u8 main, with the existing packed scalar/flat
+/// record layout and bounded allocation histories. Multiple functions select
+/// the separately sealed acyclic composed owner-only profile (fresh factory
+/// or same-origin Take/return), never a fallback for failed single-frame
+/// preparation. No loans or new effects are admitted by that profile. No ordinary command is
 /// routed here implicitly, and no new host capability is admitted. Finite
 /// complete model correspondence and one controlled normal observation on
 /// the same private image precede no-clobber publication. No claim follows
@@ -282,6 +287,11 @@ pub fn build_typed_sequence_elf(
     output: &Path,
 ) -> Result<TypedSequenceArtifactReport, String> {
     let output = destination(output)?;
+    // Select a single profile from the authenticated module structure.
+    // Failure in either preparation never retries with the other profile.
+    if verified.module().functions.len() > 1 {
+        return super::typed_sequence_kernel::build_composed_typed_sequence_elf(verified, &output);
+    }
     let layout = prepare_native_sequence_layout(verified)
         .map_err(|e| format!("typed-sequence layout preparation: {e:?}"))?;
     let graph = lower_byte_sequence_graph(&layout)

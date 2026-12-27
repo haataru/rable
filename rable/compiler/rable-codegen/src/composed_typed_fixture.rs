@@ -1,6 +1,7 @@
-//! Private multi-frame typed emitter, model-only. The ordinary local byte
-//! lowering stays shared with the one-frame kernel. The sealed composed plan
+//! Private multi-frame typed emitter for the separate closed build gate.
+//! Ordinary local byte lowering stays shared with the one-frame kernel. The sealed composed plan
 //! supplies separate call/return phases and exact owner-only ABI metadata.
+//! No publication or process authority follows from emission alone.
 use super::*;
 use rable_logic::{
     ComposedByteExit, ComposedByteInstruction, ComposedMachineAbi, ComposedMachineFrame,
@@ -9,11 +10,18 @@ use rable_logic::{
 use rable_semantics::{
     ComposedTypedAbi, ComposedTypedCallSite, ComposedTypedFixtureFrame, ComposedTypedFixturePlan,
     ComposedTypedMarkerSite, ComposedTypedObservation, ComposedTypedPhase,
-    ResourceFixtureAllocation, model_closed_composed_typed_elf,
+    model_closed_composed_typed_elf,
 };
 
+#[cfg(test)]
+use rable_semantics::ResourceFixtureAllocation;
+
+#[path = "composed_typed_build.rs"]
+mod build;
+#[cfg(test)]
 #[path = "composed_typed_fixture_cases.rs"]
 mod cases;
+pub(super) use build::build_composed;
 
 const FUEL: u64 = 5_000_000;
 
@@ -822,6 +830,7 @@ fn descriptor_from_capture(
 
 // Model-only retained mode 0400. There is intentionally no conversion to
 // the existing executable-authority types, no path getter or process API.
+#[cfg(test)]
 struct PreparedFixture<'p, 'g> {
     plan: &'p PreparedComposedTypedMachineLayout<'g>,
     descriptor: ComposedTypedFixturePlan,
@@ -829,6 +838,7 @@ struct PreparedFixture<'p, 'g> {
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
 }
+#[cfg(test)]
 fn prepare_fixture<'p, 'g>(
     plan: &'p PreparedComposedTypedMachineLayout<'g>,
 ) -> Result<PreparedFixture<'p, 'g>, String> {
@@ -855,6 +865,7 @@ fn prepare_fixture<'p, 'g>(
     candidate.check_bytes()?;
     Ok(candidate)
 }
+#[cfg(test)]
 impl PreparedFixture<'_, '_> {
     fn frame_plan(&self) -> &ComposedTypedFixturePlan {
         &self.descriptor

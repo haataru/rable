@@ -13,8 +13,16 @@ rable build examples/closed-typed-sequence/distinct-records.rb --profile typed-s
 rable build examples/closed-typed-sequence/zero-growth.rb --profile typed-sequence -o /tmp/zero-growth
 ```
 
-This initial native profile is one standalone, closed, acyclic, parameterless
-verified main with a u8 result and typed Copy sequence ownership. The admitted
+The explicit build profile requires a standalone, closed, acyclic,
+parameterless verified main with a `u8` result and typed Copy sequence
+ownership. A single-function module follows the original one-frame route.
+A multi-function module selects the separate composed owner-only route:
+helpers may return a fresh owner or consume one owner and return that exact
+nominal owner identity. Distinct suspended caller owners retain their values.
+The selection is deterministic; a rejected graph never retries another
+profile. Each stored helper has the restricted owner ABI and a single exact
+returned owner local; compiled frame and scope limits remain fail-closed.
+The admitted
 sequence elements are supported scalars and nonempty flat scalar records
 with dense compiler-defined byte layout; equal physical layouts do not merge
 nominal record types. It uses fixed constant capacity and index requests,
@@ -22,9 +30,17 @@ with up to 64 bytes per owner and at most three positive growth responses per
 completed path. Zero-size requests consume no response. Move, explicit drop,
 initialized element read and length are supported in this restricted shape.
 
+The composed route checks each complete finite allocation response vector,
+all shorter completed histories, and explicitly rejected incomplete prefixes
+against the exact source proof, independent reference, byte evaluator and
+actual decoded frame/role/heap observations before its controlled normal
+process check. `modeled_histories` counts the complete vectors (`2^K`), with
+`K` the sealed maximum positive growth count, not physical allocator choices.
+
 This does not establish a general native `Vec<T>`, arbitrary nested or
-zero-width elements, cross-function owner calls, automatic Drop, unrestricted
-lifetimes, host I/O, or the ordinary default build route. Finite decoded model
+zero-width elements, unrestricted function signatures, shared or exclusive
+loans across the native call boundary, automatic Drop, unrestricted lifetimes,
+host I/O, or the ordinary default build route. Finite decoded model
 history equality is not a universal machine-code equivalence theorem or a
 physical heap trace. A controlled normal Linux execution separately observes
 the actual program's exit and file descriptors, not its allocator decisions.
@@ -32,7 +48,9 @@ No independent security audit or adversarial sandbox guarantee follows.
 
 ## Candidate packaged smoke
 
-The optional `--typed-sequence-profile` switch to
+The existing smoke below covers only the original one-frame route; it is not
+packaged acceptance of composed owner calls. The optional
+`--typed-sequence-profile` switch to
 [research-release-smoke.py](../tests/integration/research-release-smoke.py)
 copies three fixed sources from the candidate into the independent temporary
 directory. These are the same source fixtures selected by the typed-sequence
