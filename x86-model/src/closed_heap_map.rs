@@ -1447,8 +1447,8 @@ mod tests {
         // tier rodata. The actual loader remains independently invoked by
         // the production decoder; here exercise the marker-binding parser.
         let mut bytes = vec![0u8; 1000];
-        let table = 64;
-        let sh = |i| table + i * 64;
+        let table = 64usize;
+        let sh = |i: usize| table + i * 64;
         put(&mut bytes, 40, 8, table as u64);
         put(&mut bytes, 58, 2, 64);
         put(&mut bytes, 60, 2, 5);
