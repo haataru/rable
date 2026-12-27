@@ -257,15 +257,22 @@ impl PreparedNativeSequence<'_> {
 pub fn prepare_native_sequence_layout(
     verified: &VerifiedSequenceModule,
 ) -> Result<PreparedNativeSequence<'_>, NativeSequenceLayoutError> {
-    prepare_one_frame_layout(verified, false)
+    prepare_one_frame_layout(verified, OneFrameProfile::Native)
 }
 
-/// Private representation preparation for the isolated replacement model.
-/// The result must not escape that model as executable admission evidence.
-/// The existing public entry always passes `false`.
+/// Separate internal layout modes. Neither mutation model can expose this
+/// native-shaped layout token as executable admission evidence.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum OneFrameProfile {
+    Native,
+    ReplaceModel,
+    PopModel,
+}
+/// Private representation preparation for the isolated mutation models.
+/// The existing public entry only passes Native.
 pub(crate) fn prepare_one_frame_layout(
     verified: &VerifiedSequenceModule,
-    replacement_model: bool,
+    profile: OneFrameProfile,
 ) -> Result<PreparedNativeSequence<'_>, NativeSequenceLayoutError> {
     use NativeSequenceLayoutError::*;
     let module = verified.module();
@@ -317,7 +324,8 @@ pub(crate) fn prepare_one_frame_layout(
         }
         match &body.exit {
             Exit::Goto(_) | Exit::Branch { .. } | Exit::Return(Some(_)) => (),
-            Exit::TryReplace { .. } if replacement_model => (),
+            Exit::TryReplace { .. } if profile == OneFrameProfile::ReplaceModel => (),
+            Exit::TryPop { .. } if profile == OneFrameProfile::PopModel => (),
             Exit::Return(None)
             | Exit::ReturnOwner(_)
             | Exit::TryPop { .. }

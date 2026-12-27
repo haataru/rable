@@ -86,12 +86,37 @@ pub use composed_byte_sequence::{
 };
 mod native_sequence_graph;
 pub use native_sequence_graph::{
-    ByteReplaceBlock, ByteReplaceEvent, ByteReplaceExit, ByteReplacePreparationError,
-    ByteReplaceReport, ByteReplaceStep, ByteSequenceBlock, ByteSequenceCompletion,
-    ByteSequenceEvent, ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand,
-    ByteSequenceReport, ByteSequenceStep, PackedSequenceCopy, PreparedByteReplaceGraph,
-    PreparedByteSequenceGraph, evaluate_byte_replace_graph, evaluate_byte_sequence_graph,
-    lower_byte_sequence_graph, prepare_byte_replace_graph,
+    ByteMutationBlock,
+    // Retain the prior model-only names; these are not native admission types.
+    ByteMutationBlock as ByteReplaceBlock,
+    ByteMutationEvent,
+    ByteMutationEvent as ByteReplaceEvent,
+    ByteMutationExit,
+    ByteMutationExit as ByteReplaceExit,
+    ByteMutationPreparationError,
+    ByteMutationPreparationError as ByteReplacePreparationError,
+    ByteMutationReport,
+    ByteMutationReport as ByteReplaceReport,
+    ByteMutationStep,
+    ByteMutationStep as ByteReplaceStep,
+    ByteSequenceBlock,
+    ByteSequenceCompletion,
+    ByteSequenceEvent,
+    ByteSequenceExit,
+    ByteSequenceInstruction,
+    ByteSequenceOperand,
+    ByteSequenceReport,
+    ByteSequenceStep,
+    PackedSequenceCopy,
+    PreparedBytePopGraph,
+    PreparedByteReplaceGraph,
+    PreparedByteSequenceGraph,
+    evaluate_byte_pop_graph,
+    evaluate_byte_replace_graph,
+    evaluate_byte_sequence_graph,
+    lower_byte_sequence_graph,
+    prepare_byte_pop_graph,
+    prepare_byte_replace_graph,
 };
 mod native_sequence_layout;
 pub use native_sequence_layout::{
