@@ -117,6 +117,31 @@ strict UTF-8/byte cases and false scalar, first-index and frame claims plus a
 same-owner borrow rejection and explicit out-of-profile extent failures.
 No native object or source-program I/O is necessary for these proof tests.
 
+## Borrowed slice cursor
+
+Copy [slice_cursor.rb](slice_cursor.rb) and [outcome.rb](outcome.rb) alongside
+an ordinary client and declare both modules. The [example](slice_cursor_example.rb)
+iterates a subrange without copying its backing array.
+
+`next<T>(view: &[T], position: u64) -> Option<SliceItem<T>>` is a pure step
+for the existing shared scalar slice profile (integers and bool; logical
+extent at most 64). Start with `position == 0`. On `Some(item)`, `item.value`
+is exactly the old slice element at that relative offset and `item.next`
+is exactly `position + 1`, strictly increasing and at most the view's
+length. Feed it back with the same view. `None` means the supplied position
+is at or above the length (including empty views and `u64::MAX`); repeated
+exhausted calls stay exhausted. No sentinel or fabricated default element.
+
+Only the scalar value and next offset are returned. The cursor does **not**
+contain or retain a reference, so it cannot make a temporary view escape;
+it is intentionally not an owning iterator, an `Iterator` trait, a general
+lifetime inference mechanism, or a heap-vector iterator. The caller must pass
+the same view for sequential iteration; positions are relative to that view.
+No mutation of the shared source or allocation is involved. Proof/reference
+fixtures exercise every offset of each admitted extent and scalar width, plus
+false exhaustion, value and progression claims. Run the exact pure tests with
+`cargo test --locked -p rable-logic --test slice_cursor_library` from `rable/`.
+
 ## Hexadecimal octets
 
 The ordinary `text::hex` module provides `hex_octet(&[u8]) -> Result<u8,u8>`
