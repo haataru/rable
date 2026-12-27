@@ -130,7 +130,9 @@ pub use native_sequence_layout::{
     NativeSequenceLayout, NativeSequenceLayoutError, NativeSequenceLeaf, PreparedNativeSequence,
     prepare_native_sequence_layout,
 };
+mod composed_text_append;
 mod native_sequence_transactions;
+pub use composed_text_append::{ComposedTextAppend, TextAppendOutcome, model_composed_text_append};
 pub use native_sequence_transactions::{
     SequenceByteError, SequenceByteReserve, SequenceByteSnapshot, SequenceByteTransactions,
     TypedByteOwnerSnapshot,
