@@ -174,7 +174,13 @@ fn status_is_distinct_and_peer_shapes_cannot_be_erased() {
 
 #[test]
 fn rejects_cross_type_noncanonical_and_dynamic_operands_without_widening() {
-    let source = program("u8", "i16", "cast::<u8>(1)", "cast::<i16>(-1)", "cast::<i16>(0)");
+    let source = program(
+        "u8",
+        "i16",
+        "cast::<u8>(1)",
+        "cast::<i16>(-1)",
+        "cast::<i16>(0)",
+    );
     assert!(lower_typed_source(&source).is_ok());
     let bad = [
         ("HashMap<u8, i16> = m", "HashMap<bool, i16> = m"),
@@ -225,7 +231,13 @@ fn rejects_cross_type_noncanonical_and_dynamic_operands_without_widening() {
 
 #[test]
 fn rejects_unadmitted_shapes_and_source_envelopes() {
-    let source = program("u8", "i16", "cast::<u8>(1)", "cast::<i16>(-1)", "cast::<i16>(0)");
+    let source = program(
+        "u8",
+        "i16",
+        "cast::<u8>(1)",
+        "cast::<i16>(-1)",
+        "cast::<i16>(0)",
+    );
     for ty in [
         "u16", "i32", "i64", "u32", "&u8", "[u8;1]", "Vec<u8>", "String", "Nominal",
     ] {
@@ -260,7 +272,8 @@ fn legacy_graph_and_typed_exact_literals_remain_independent() {
     }";
     assert!(lower_source(legacy).is_ok());
     assert!(lower_typed_source(legacy).is_err());
-    let typed = "#[verified] fn main() -> i16 effects [Alloc] ensures { result == cast::<i16>(-1) } {
+    let typed =
+        "#[verified] fn main() -> i16 effects [Alloc] ensures { result == cast::<i16>(-1) } {
         let mut m: HashMap<bool,bool> = map_empty();
         map_drop(m);
         return cast::<i16>(-1);
