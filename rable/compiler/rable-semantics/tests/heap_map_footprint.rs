@@ -285,3 +285,169 @@ fn invalid_profile_cleanup_and_noop_are_not_oom() {
     assert_eq!(result.allocations_consumed, 0);
     assert_eq!(result.unused_allocations, 1);
 }
+
+#[test]
+fn raw_observer_records_require_identity_bytes_and_exact_accesses() {
+    use rable_semantics::heap_map_comparison::{
+        Kind, Mismatch, ObservedEvent as E, ObservedMapping, ObservedStep, ObservedTable,
+        compare_completed_prefix,
+    };
+    let ops = [
+        Op::Empty { owner: 0 },
+        Op::Reserve {
+            owner: 0,
+            target: 2,
+        },
+        Op::Move { source: 0, dest: 1 },
+        Op::Drop { owner: 1 },
+    ];
+    let expected = evaluate(&ops, &[R::Available]).unwrap();
+    let base = 0x1000;
+    let token = 1;
+    let mapping = ObservedMapping {
+        base,
+        bytes: vec![0; 48],
+    };
+    let empty = ObservedTable {
+        token,
+        base: 0,
+        capacity_bytes: 0,
+        initialized_bytes: 0,
+    };
+    let live = ObservedTable {
+        token,
+        base,
+        capacity_bytes: 48,
+        initialized_bytes: 48,
+    };
+    let zeroes = (0..48).map(|offset| E::Access {
+        address: base + offset,
+        byte: 0,
+        write: true,
+    });
+    let mut allocation = vec![E::Allocate {
+        bytes: 48,
+        base: Some(base),
+    }];
+    allocation.extend(zeroes);
+    let records = vec![
+        ObservedStep {
+            site: 0,
+            kind: Kind::Create,
+            args: [0; 4],
+            result: [token, 0],
+            owners_before: vec![],
+            owners_after: vec![(0, token)],
+            table_before: vec![],
+            table_after: vec![empty],
+            before: vec![],
+            after: vec![],
+            events: vec![],
+        },
+        ObservedStep {
+            site: 1,
+            kind: Kind::Reserve,
+            args: [token, 2, 0, 0],
+            result: [1, 0],
+            owners_before: vec![(0, token)],
+            owners_after: vec![(0, token)],
+            table_before: vec![empty],
+            table_after: vec![live],
+            before: vec![],
+            after: vec![mapping.clone()],
+            events: allocation,
+        },
+        ObservedStep {
+            site: 2,
+            kind: Kind::Move,
+            args: [token, 0, 0, 0],
+            result: [token, 0],
+            owners_before: vec![(0, token)],
+            owners_after: vec![(1, token)],
+            table_before: vec![live],
+            table_after: vec![live],
+            before: vec![mapping.clone()],
+            after: vec![mapping.clone()],
+            events: vec![],
+        },
+        ObservedStep {
+            site: 3,
+            kind: Kind::Drop,
+            args: [token, 0, 0, 0],
+            result: [0, 0],
+            owners_before: vec![(1, token)],
+            owners_after: vec![],
+            table_before: vec![live],
+            table_after: vec![],
+            before: vec![mapping],
+            after: vec![],
+            events: vec![E::Release { base, bytes: 48 }],
+        },
+    ];
+    assert_eq!(compare_completed_prefix(&expected, &records), Ok(()));
+    let mut corrupt = records.clone();
+    corrupt[1].events.remove(11); // unchanged memory cannot hide a missing explicit init
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Event
+    );
+    let mut corrupt = records.clone();
+    corrupt[2].owners_after[0].0 = 0;
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::OwnerBinding
+    );
+    let mut corrupt = records.clone();
+    corrupt[1].table_after[0].initialized_bytes = 47;
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::TableBinding
+    );
+    let mut corrupt = records.clone();
+    corrupt[2].after[0].bytes[47] = 9;
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::MappingBytes
+    );
+    let mut corrupt = records.clone();
+    corrupt[3].events[0] = E::Release { base, bytes: 4096 };
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Event
+    );
+    let mut corrupt = records.clone();
+    corrupt[1].args[1] = 4;
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Arguments
+    );
+    let mut corrupt = records.clone();
+    corrupt[1].result[0] = 0;
+    assert_eq!(
+        compare_completed_prefix(&expected, &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Result
+    );
+    let short = evaluate(&ops, &[]).unwrap();
+    assert_eq!(short.completion, Completion::MissingResponse { site: 1 });
+    assert_eq!(compare_completed_prefix(&short, &records[..1]), Ok(()));
+    assert_eq!(
+        compare_completed_prefix(&short, &records)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::StepCount
+    );
+}

@@ -13,6 +13,7 @@ mod file_cfg;
 pub mod file_prefix_reference;
 pub mod file_reference;
 pub mod file_validator_reference;
+pub mod heap_map_comparison;
 pub mod heap_map_reference;
 mod machine;
 pub mod memory_model;
