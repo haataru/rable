@@ -1127,22 +1127,22 @@ fn literal_releases(
         // Peer remains in the caller's activation during actual helper
         // execution, with unchanged capacity, exact bytes and nominal role.
         for event in &actual.events {
-            if let ComposedTypedEvent::Boundary(b) = event {
-                if b.activation != 0 {
-                    let peer = b
-                        .owners
-                        .iter()
-                        .find(|o| o.activation == 0 && o.id == 1)
-                        .ok_or("suspended literal peer absent")?;
-                    same!(peer.stride, 4);
-                    let h = b
-                        .live
-                        .iter()
-                        .find(|h| h.id == 1)
-                        .ok_or("suspended peer map absent")?;
-                    same!(h.capacity, 0);
-                    need!(h.bytes.is_empty());
-                }
+            if let ComposedTypedEvent::Boundary(b) = event
+                && b.activation != 0
+            {
+                let peer = b
+                    .owners
+                    .iter()
+                    .find(|o| o.activation == 0 && o.id == 1)
+                    .ok_or("suspended literal peer absent")?;
+                same!(peer.stride, 4);
+                let h = b
+                    .live
+                    .iter()
+                    .find(|h| h.id == 1)
+                    .ok_or("suspended peer map absent")?;
+                same!(h.capacity, 0);
+                need!(h.bytes.is_empty());
             }
         }
     }
