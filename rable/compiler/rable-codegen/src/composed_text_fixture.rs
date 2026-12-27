@@ -1437,15 +1437,6 @@ pub use build::{TextArtifactReport, build_text_elf};
 #[cfg(test)]
 #[test]
 fn private_append_multibyte_model_exact_full_short_histories() {
-    use compare::History;
-    use rable_logic::{
-        ByteSequenceEvent, ComposedByteEvent, prepare_composed_text_append_layout,
-        prepare_composed_text_graph, prepare_composed_text_machine_layout, verify_sequence_module,
-    };
-    use rable_semantics::{
-        ResourceFixtureAllocation as A, TextTypedAppendFixturePlan, model_closed_text_append_elf,
-    };
-    use std::os::unix::fs::PermissionsExt;
     const SOURCE: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==21 || result==22 || result==42} {
  let mut a:Vec<u8>=vec_empty::<u8>();
@@ -1473,7 +1464,29 @@ fn private_append_multibyte_model_exact_full_short_histories() {
  }
 }
 "#;
-    let module = differential::lower(SOURCE);
+    evaluate_private_append_histories(SOURCE, 42, ExpectedPrivateAppend::Growth);
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExpectedPrivateAppend {
+    Growth,
+    NoGrowth,
+    Refusal,
+}
+
+#[cfg(test)]
+fn evaluate_private_append_histories(source: &str, normal: u8, route: ExpectedPrivateAppend) {
+    use compare::History;
+    use rable_logic::{
+        ByteSequenceEvent, ComposedByteEvent, prepare_composed_text_append_layout,
+        prepare_composed_text_graph, prepare_composed_text_machine_layout, verify_sequence_module,
+    };
+    use rable_semantics::{
+        ResourceFixtureAllocation as A, TextTypedAppendFixturePlan, model_closed_text_append_elf,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let module = differential::lower(source);
     compare::check_scope(&module).unwrap();
     let proof = verify_sequence_module(&module).unwrap();
     let graph = prepare_composed_text_graph(&proof).unwrap();
@@ -1543,7 +1556,7 @@ fn private_append_multibyte_model_exact_full_short_histories() {
                 [A::Denied, ..] => Some(20),
                 [A::Available, A::Denied, ..] => Some(21),
                 [A::Available, A::Available, A::Denied] => Some(22),
-                [A::Available, A::Available, A::Available] => Some(42),
+                [A::Available, A::Available, A::Available] => Some(normal),
                 _ => None,
             };
             match compare::history(&layout, &s).unwrap() {
@@ -1572,6 +1585,58 @@ fn private_append_multibyte_model_exact_full_short_histories() {
                         Some(&observed.appends),
                     )
                     .unwrap();
+                    if fact.status == normal
+                        || (route == ExpectedPrivateAppend::Growth && fact.status == 22)
+                    {
+                        use rable_semantics::{
+                            TextAppendAllocation as Allocation, TextAppendRoute as Route,
+                        };
+                        let [a] = observed.appends.as_slice() else {
+                            panic!("expected exactly one real append observation");
+                        };
+                        match route {
+                            ExpectedPrivateAppend::Growth => {
+                                assert!(
+                                    matches!(&a.route, Route::Runtime { allocation: Some(Allocation::Available),.. } if fact.status==normal)
+                                        || matches!(&a.route,Route::Runtime {allocation:Some(Allocation::Denied),..} if fact.status==22)
+                                );
+                            }
+                            ExpectedPrivateAppend::NoGrowth => {
+                                assert!(matches!(
+                                    &a.route,
+                                    Route::Runtime {
+                                        allocation: None,
+                                        reply: 0,
+                                        ..
+                                    }
+                                ));
+                            }
+                            ExpectedPrivateAppend::Refusal => {
+                                assert!(matches!(&a.route, Route::BoundRefusal));
+                            }
+                        }
+                        let peer = a
+                            .before
+                            .iter()
+                            .find(|h| h.id != a.destination.id && h.id != a.source.id)
+                            .expect("independent peer absent");
+                        assert!(a.after.contains(peer));
+                        assert_eq!(
+                            peer.bytes,
+                            if route == ExpectedPrivateAppend::Growth {
+                                vec![]
+                            } else {
+                                vec![0x34, 0x12]
+                            }
+                        );
+                        assert!(
+                            a.before
+                                .iter()
+                                .any(|h| h.id == a.source.id && a.after.contains(h))
+                        );
+                    } else {
+                        assert!(observed.appends.is_empty());
+                    }
                     if n == 3 {
                         if !covered.contains(&fact.proof) {
                             covered.push(fact.proof.clone());
@@ -1620,4 +1685,24 @@ fn private_append_multibyte_model_exact_full_short_histories() {
     assert_eq!(short_exhausted, 3);
     assert!(proof.observations().iter().all(|p| covered.contains(p)));
     assert!(covered.iter().all(|p| proof.observations().contains(p)));
+}
+
+#[cfg(test)]
+#[test]
+fn private_append_without_growth_preserves_populated_peer() {
+    evaluate_private_append_histories(
+        include_str!("../tests/fixtures/private_text_append_no_growth.rb"),
+        42,
+        ExpectedPrivateAppend::NoGrowth,
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn private_append_capacity_refusal_preserves_populated_peer() {
+    evaluate_private_append_histories(
+        include_str!("../tests/fixtures/private_text_append_cap_refusal.rb"),
+        44,
+        ExpectedPrivateAppend::Refusal,
+    );
 }
