@@ -376,6 +376,14 @@ fn caller_object(plan: &FilePrefixPlan) -> Result<(Vec<u8>, Vec<TextBinding>), S
             }
         }
     }
+    // Every reference in this caller is one of its exact fixed runtime
+    // imports or its proof-bound scalar companion. All are linked into the
+    // same static candidate; select direct near-call relocations rather
+    // than allowing an indirect imported-address sequence. The shared
+    // Lower::call/legacy validator remains untouched.
+    for (_, reference) in lower.b.func.dfg.ext_funcs.iter_mut() {
+        reference.colocated = true;
+    }
     lower.b.seal_all_blocks();
     lower.b.finalize();
     context.verify(module.isa()).map_err(|e| e.to_string())?;
