@@ -1,0 +1,383 @@
+//! Exact literal fixtures and independent application expectations for the
+//! private mutation regression. The reusable comparator has no literal
+//! fixture knowledge; it checks source, byte and decoded observations only.
+use super::compare::{
+    CompareFailure, check_descriptor, compare_all, compare_case, require, require_eq,
+};
+use super::prepare_mutation_fixture;
+use rable_logic::{
+    PreparedTypedMutationMachineLayout, prepare_byte_pop_graph, prepare_byte_replace_graph,
+    prepare_typed_pop_machine_layout, prepare_typed_replace_machine_layout, verify_sequence_module,
+};
+use rable_mir::owned_sequence as ir;
+use rable_semantics::{
+    ResourceFixtureAllocation as A, TypedMutationFixtureFrame, TypedMutationMarkerOutcome as O,
+    TypedMutationObservation, TypedMutationPrimitive as P, TypedMutationSite as S,
+};
+use std::collections::BTreeSet;
+type R<T> = Result<T, String>;
+
+pub(super) const POP: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==73}
+{
+ let mut values:Vec<i16>=vec_empty::<i16>();
+ let mut peer:Vec<u8>=vec_empty::<u8>();
+ match vec_try_pop(&mut values){Option::<i16>::Some(impossible)=>{vec_drop(peer);vec_drop(values);return 99;},Option::<i16>::None=>{},}
+ let ready:bool=vec_try_reserve(&mut values,2);
+ if ready {} else {vec_drop(peer);vec_drop(values);return 17;}
+ let a:bool=vec_try_push(&mut values,-32768);let b:bool=vec_try_push(&mut values,32767);
+ let peer_ready:bool=vec_try_reserve(&mut peer,1);
+ if peer_ready {let put:bool=vec_try_push(&mut peer,173);} else {}
+ let full:bool=vec_try_push(&mut values,-1);
+ let mut moved:Vec<i16>=values;
+ let grew:bool=vec_try_reserve(&mut moved,3);
+ match vec_try_pop(&mut moved){Option::<i16>::Some(first)=>{},Option::<i16>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ let reused:bool=vec_try_push(&mut moved,-1);
+ match vec_try_pop(&mut moved){Option::<i16>::Some(second)=>{},Option::<i16>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_pop(&mut moved){Option::<i16>::Some(third)=>{},Option::<i16>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_pop(&mut moved){Option::<i16>::Some(unexpected)=>{vec_drop(peer);vec_drop(moved);return 99;},Option::<i16>::None=>{},}
+ let small:bool=vec_try_reserve(&mut moved,1);
+ let reused_again:bool=vec_try_push(&mut moved,0);
+ match vec_try_pop(&mut moved){Option::<i16>::Some(zero)=>{},Option::<i16>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ vec_drop(moved);vec_drop(peer);return 73;
+}
+"#;
+
+pub(super) const REPLACE: &str = r#"
+struct Packet {reading:i16,present:bool,code:u8}
+struct Peer {reading:i16,present:bool,code:u8}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==42}
+{
+ let mut values:Vec<Packet>=vec_empty::<Packet>();
+ let mut peer:Vec<Peer>=vec_empty::<Peer>();
+ let first:Packet=new Packet{reading:-32768,present:true,code:42};
+ let second:Packet=new Packet{reading:32767,present:false,code:17};
+ let third:Packet=new Packet{reading:-1,present:true,code:173};
+ match vec_try_replace(&mut values,18446744073709551615,third){Option::<Packet>::Some(impossible)=>{vec_drop(peer);vec_drop(values);return 99;},Option::<Packet>::None=>{},}
+ let ready:bool=vec_try_reserve(&mut values,2);
+ if ready {} else {vec_drop(peer);vec_drop(values);return 17;}
+ let added:bool=vec_try_push(&mut values,first);
+ match vec_try_replace(&mut values,1,second){Option::<Packet>::Some(spare)=>{vec_drop(peer);vec_drop(values);return 99;},Option::<Packet>::None=>{},}
+ let second_added:bool=vec_try_push(&mut values,second);
+ let peer_ready:bool=vec_try_reserve(&mut peer,1);
+ if peer_ready {let item:Peer=new Peer{reading:-32768,present:true,code:42};let put:bool=vec_try_push(&mut peer,item);} else {}
+ let mut moved:Vec<Packet>=values;
+ let grew:bool=vec_try_reserve(&mut moved,3);
+ match vec_try_replace(&mut moved,18446744073709551615,third){Option::<Packet>::Some(wrapped)=>{vec_drop(peer);vec_drop(moved);return 99;},Option::<Packet>::None=>{},}
+ match vec_try_replace(&mut moved,1,third){Option::<Packet>::Some(old_second)=>{},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_replace(&mut moved,1,first){Option::<Packet>::Some(old_third)=>{},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+ match vec_try_replace(&mut moved,0,second){Option::<Packet>::Some(old_first)=>{let code:u8=old_first.code;vec_drop(moved);vec_drop(peer);return code;},Option::<Packet>::None=>{vec_drop(peer);vec_drop(moved);return 99;},}
+}
+"#;
+
+pub(super) fn proof(source: &str) -> rable_logic::VerifiedSequenceModule {
+    let source = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+    verify_sequence_module(&source).unwrap()
+}
+
+// Literal oracle separate from source and byte evaluator: every Some payload
+// is the bytes present before actual mutation (not new value, not zero fill).
+fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) -> R<()> {
+    let selected = actual
+        .boundaries
+        .iter()
+        .filter(|b| matches!(b.site.site, S::Exit { .. }))
+        .collect::<Vec<_>>();
+    let denied = *schedule
+        .first()
+        .ok_or("literal mutation history incomplete")?
+        == A::Denied;
+    require!(schedule.len() <= 3 && (denied || schedule.len() == 3));
+    require_eq!(
+        actual.elf.exit,
+        if denied {
+            17
+        } else if pop {
+            73
+        } else {
+            42
+        }
+    );
+    require_eq!(actual.allocations_consumed, if denied { 1 } else { 3 });
+    require_eq!(
+        actual.unused_allocations,
+        schedule.len() - actual.allocations_consumed
+    );
+    let outcomes = selected.iter().map(|b| b.site.outcome).collect::<Vec<_>>();
+    if denied {
+        require_eq!(outcomes, [O::None]);
+    } else if pop {
+        require_eq!(
+            outcomes,
+            [O::None, O::Some, O::Some, O::Some, O::None, O::Some]
+        );
+    } else {
+        require_eq!(
+            outcomes,
+            [O::None, O::None, O::None, O::Some, O::Some, O::Some]
+        );
+    }
+    let mut before = 0;
+    let mut old_values = Vec::new();
+    for boundary in &actual.boundaries {
+        let issued = actual
+            .events
+            .get(before..boundary.primitive_count)
+            .ok_or("literal mutation primitive range differs")?;
+        before = boundary.primitive_count;
+        if let S::Exit { .. } = boundary.site.site {
+            if boundary.site.outcome == O::None {
+                require_eq!(
+                    issued.iter().map(|e| e.site.primitive).collect::<Vec<_>>(),
+                    [P::Cap, P::Len]
+                );
+                require!(
+                    boundary
+                        .copies
+                        .iter()
+                        .all(|c| c.freshly_written.iter().all(|fresh| !*fresh))
+                );
+            } else {
+                let fresh = boundary
+                    .copies
+                    .iter()
+                    .filter(|c| c.freshly_written.iter().all(|b| *b))
+                    .collect::<Vec<_>>();
+                require_eq!(fresh.len(), 1);
+                old_values.push(fresh[0].bytes.clone());
+            }
+        }
+    }
+    let expected = if denied {
+        vec![]
+    } else if pop {
+        vec![vec![255, 127], vec![255, 255], vec![0, 128], vec![0, 0]]
+    } else {
+        vec![
+            vec![255, 127, 0, 17],
+            vec![255, 255, 1, 173],
+            vec![0, 128, 1, 42],
+        ]
+    };
+    require_eq!(old_values, expected);
+    // Exact retired backing, including peer distinct identity and nominal role.
+    let releases = actual
+        .events
+        .iter()
+        .filter(|e| e.site.primitive == P::Release)
+        .collect::<Vec<_>>();
+    require_eq!(releases.len(), 2);
+    for e in releases {
+        let map = e
+            .before
+            .iter()
+            .find(|map| map.id == e.owner_id)
+            .ok_or("literal release lacks exact backing")?;
+        if e.owner_id == 1 {
+            let width = if pop { 2 } else { 4 };
+            require_eq!(
+                map.capacity,
+                if denied {
+                    0
+                } else if schedule[2] == A::Available {
+                    3 * width
+                } else {
+                    2 * width
+                }
+            );
+            require_eq!(
+                map.bytes,
+                if denied || pop {
+                    vec![]
+                } else {
+                    vec![255, 127, 0, 17, 0, 128, 1, 42]
+                }
+            );
+        } else {
+            require_eq!(e.owner_id, 2);
+            let available = !denied && schedule[1] == A::Available;
+            require_eq!(
+                map.capacity,
+                if available {
+                    if pop { 1 } else { 4 }
+                } else {
+                    0
+                }
+            );
+            require_eq!(
+                map.bytes,
+                if !available {
+                    vec![]
+                } else if pop {
+                    vec![173]
+                } else {
+                    vec![0, 128, 1, 42]
+                }
+            );
+            let peer_shape = e
+                .owners_before
+                .iter()
+                .find(|o| o.id == 2)
+                .ok_or("literal peer owner absent")?
+                .shape;
+            let value_shape = actual
+                .events
+                .iter()
+                .find(|e| e.owner_id == 1 && e.site.primitive == P::Release)
+                .ok_or("literal value release absent")?
+                .owners_before
+                .iter()
+                .find(|o| o.id == 1)
+                .ok_or("literal value owner absent")?
+                .shape;
+            require!(peer_shape != value_shape);
+        }
+    }
+    Ok(())
+}
+
+fn check_fixture(plan: &PreparedTypedMutationMachineLayout<'_>, pop: bool) {
+    let fixture = prepare_mutation_fixture(plan).unwrap();
+    assert_eq!(plan.max_growth_responses(), 3);
+    let coverage = compare_all(plan, &fixture.frame, |schedule| {
+        let observed = fixture.observe(schedule)?;
+        // compare_all also observes shorter completed prefixes. Missing replies
+        // reject before a literal completion can be asserted.
+        literal(schedule, &observed, pop)?;
+        Ok(observed)
+    })
+    .unwrap();
+    assert_eq!(coverage.full.len(), 8);
+    assert_eq!(
+        (coverage.shorter_complete, coverage.shorter_incomplete),
+        (3, 4)
+    );
+    for row in coverage.full {
+        assert_eq!(
+            row.status,
+            if row.schedule[0] == A::Denied {
+                17
+            } else if pop {
+                73
+            } else {
+                42
+            }
+        );
+        assert_eq!(
+            row.consumed,
+            if row.schedule[0] == A::Denied { 1 } else { 3 }
+        );
+    }
+    assert!(fixture.observe(&[A::Available; 4]).is_err());
+    let mut called = false;
+    assert!(matches!(
+        compare_case(plan, &fixture.frame, &[], |_| {
+            called = true;
+            Err("not usable".into())
+        }),
+        Err(CompareFailure::Incomplete { consumed: 0 })
+    ));
+    assert!(!called);
+    assert!(matches!(
+        compare_case(plan, &fixture.frame, &[A::Available; 4], |_| {
+            called = true;
+            Err("not usable".into())
+        }),
+        Err(CompareFailure::OutsideSchedule)
+    ));
+    assert!(!called);
+    assert!(matches!(
+        compare_all(plan, &fixture.frame, |schedule| {
+            if schedule.is_empty() {
+                Err("model instruction budget exhausted (inconclusive)".into())
+            } else {
+                fixture.observe(schedule)
+            }
+        }),
+        Err(CompareFailure::DecoderExhaustionMismatch(_))
+    ));
+    // Actual captured byte/descriptor binding: observer must decline altered
+    // static identity, role or result marker rather than reinterpret the ELF.
+    let schedule = [A::Available; 3];
+    let observe = |frame: &TypedMutationFixtureFrame| {
+        rable_semantics::model_closed_typed_mutation_elf(
+            &fixture.bytes,
+            5_000_000,
+            frame,
+            &schedule,
+        )
+    };
+    let mut wrong = fixture.frame.clone();
+    let marker = wrong
+        .markers
+        .iter_mut()
+        .find(|m| m.outcome == O::Some)
+        .unwrap();
+    marker.value = 0;
+    assert!(observe(&wrong).is_err());
+    assert!(matches!(
+        compare_case(plan, &wrong, &schedule, |_| {
+            called = true;
+            Err("not usable".into())
+        }),
+        Err(CompareFailure::Descriptor(_))
+    ));
+    assert!(!called);
+    let mut wrong = fixture.frame.clone();
+    let owner = wrong.owners[0].local;
+    wrong.owners[1].local = owner;
+    assert!(observe(&wrong).is_err());
+    let mut wrong = fixture.frame.clone();
+    let selected = wrong
+        .calls
+        .iter_mut()
+        .find(|c| matches!(c.primitive, P::Write | P::TruncateTail))
+        .unwrap();
+    selected.ordinal = selected.ordinal.wrapping_add(1);
+    assert!(observe(&wrong).is_err());
+    // Independent comparator must reject forged decoded second ABI argument
+    // even if all other state, exits and markers remain genuine.
+    let good = fixture.observe(&schedule).unwrap();
+    let mut wrong_old_payload = good.clone();
+    let old = wrong_old_payload
+        .boundaries
+        .iter_mut()
+        .find(|boundary| boundary.site.outcome == O::Some)
+        .unwrap()
+        .copies
+        .iter_mut()
+        .find(|copy| copy.freshly_written.iter().all(|fresh| *fresh))
+        .unwrap();
+    old.bytes[0] ^= 1;
+    assert!(matches!(
+        compare_case(plan, &fixture.frame, &schedule, |_| Ok(
+            wrong_old_payload.clone()
+        )),
+        Err(CompareFailure::Mismatch(_))
+    ));
+    let mut forged = good;
+    forged
+        .events
+        .iter_mut()
+        .find(|e| matches!(e.site.primitive, P::Write | P::TruncateTail))
+        .unwrap()
+        .second_argument = Some(999);
+    assert!(compare_case(plan, &fixture.frame, &schedule, |_| Ok(forged.clone())).is_err());
+}
+#[test]
+fn signed_scalar_pop_all_histories_and_exact_tail_reuse() {
+    let proof = proof(POP);
+    let graph = prepare_byte_pop_graph(&proof).unwrap();
+    let plan = prepare_typed_pop_machine_layout(&graph).unwrap();
+    check_fixture(&plan, true);
+}
+#[test]
+fn nominal_replace_all_histories_and_u64_max_none_exact_old_payloads() {
+    let proof = proof(REPLACE);
+    let graph = prepare_byte_replace_graph(&proof).unwrap();
+    let plan = prepare_typed_replace_machine_layout(&graph).unwrap();
+    check_fixture(&plan, false);
+}
+
+#[path = "typed_mutation_fixture_native.rs"]
+mod native;

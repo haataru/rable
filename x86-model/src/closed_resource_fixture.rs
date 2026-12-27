@@ -14,6 +14,9 @@ pub use typed::*;
 #[path = "closed_composed_typed.rs"]
 mod composed;
 pub use composed::*;
+#[path = "closed_typed_mutation.rs"]
+mod mutation;
+pub use mutation::*;
 #[path = "closed_resource_graph.rs"]
 mod graph;
 pub use graph::*;
@@ -390,6 +393,7 @@ pub(super) struct Watch {
     returned: Option<u64>,
     typed: Option<typed::Trace>,
     composed: Option<composed::Trace>,
+    mutation: Option<mutation::Trace>,
     root: u16,
     generic: bool,
 }
@@ -515,6 +519,7 @@ impl Watch {
             returned: None,
             typed: None,
             composed: None,
+            mutation: None,
             root: fixed_id(ResourceFixtureFunction::Main),
             generic: false,
         })
@@ -785,7 +790,7 @@ impl Watch {
             state: self.snapshot(),
         })?;
         let mut tracker = RoleWrites::new(activation, slot, role_len);
-        if self.typed.is_some() || self.composed.is_some() {
+        if self.typed.is_some() || self.composed.is_some() || self.mutation.is_some() {
             tracker.recent = Some(vec![0; role_len]);
         }
         cpu.resource_frames.push(tracker);
@@ -868,6 +873,14 @@ impl Watch {
             return Ok(());
         }
         if i.mnemonic() == M::Call {
+            // Only the separate mutation observer may recognize the two
+            // additional fixed storage-only call sites. Its exact metadata,
+            // frame, role, direct target and map checks precede execution.
+            if let Some(trace) = &self.mutation
+                && trace.before_extra_call(self, cpu, i, f)?
+            {
+                return Ok(());
+            }
             let site = self.site(i)?;
             if i.op0_kind() != K::NearBranch64
                 || i.next_ip() != i.ip() + 5
@@ -1167,6 +1180,11 @@ impl Watch {
             self.composed = Some(trace);
             result?;
         }
+        if let Some(mut trace) = self.mutation.take() {
+            let result = trace.enter_base(self, i, role, op);
+            self.mutation = Some(trace);
+            result?;
+        }
         self.runtime = Some(Runtime {
             op,
             token,
@@ -1413,6 +1431,11 @@ impl Watch {
             self.composed = Some(trace);
             checked?;
         }
+        if let Some(mut trace) = self.mutation.take() {
+            let checked = trace.finish_base(self, p.op, id, p.arg, result, p.before.clone());
+            self.mutation = Some(trace);
+            checked?;
+        }
         self.record(ResourceGraphEvent::Primitive {
             operation: p.op,
             owner: id,
@@ -1423,6 +1446,11 @@ impl Watch {
         })
     }
     pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if let Some(trace) = &self.mutation
+            && trace.extra_pending()
+        {
+            return trace.before_extra_instruction(cpu, i);
+        }
         if let Some(trace) = &self.composed {
             trace.check_suspended(self, cpu)?;
         }
@@ -1438,6 +1466,18 @@ impl Watch {
         Ok(())
     }
     pub(super) fn entered(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if self
+            .mutation
+            .as_ref()
+            .is_some_and(mutation::Trace::extra_pending)
+        {
+            let mut trace = self.mutation.take().ok_or("missing mutation trace")?;
+            let result = trace.after_extra_instruction(self, cpu, i);
+            self.mutation = Some(trace);
+            result?;
+            self.refresh(cpu)?;
+            return Ok(());
+        }
         if i.mnemonic() == M::Syscall {
             // Syscall RAX has already become its result; exact pending
             // operation and observed mapping distinguish the fixed requests.
@@ -1481,6 +1521,11 @@ impl Watch {
             self.composed = Some(trace);
             result?;
         }
+        if let Some(mut trace) = self.mutation.take() {
+            let result = trace.observe_marker(self, cpu, i);
+            self.mutation = Some(trace);
+            result?;
+        }
         if let Some((&function, _)) = self.functions.iter().find(|(_, r)| r.0 == cpu.ip) {
             if i.mnemonic() != M::Call {
                 return err("resource fixture entered helper without direct CALL");
@@ -1500,6 +1545,10 @@ impl Watch {
             }
             let site = self.site(i)?;
             self.enter_runtime(cpu, i, op, site)?;
+        } else if let Some(mut trace) = self.mutation.take() {
+            let result = trace.enter_extra_if_target(self, cpu, i);
+            self.mutation = Some(trace);
+            result?;
         }
         Ok(())
     }

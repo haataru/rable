@@ -17,7 +17,14 @@ rable build examples/closed-typed-sequence/fresh-owner.rb --profile typed-sequen
 
 The explicit build profile requires a standalone, closed, acyclic,
 parameterless verified main with a `u8` result and typed Copy sequence
-ownership. A single-function module follows the original one-frame route.
+ownership. For one function the compiler inspects every stored block,
+including dormant branches. A graph with no mutation keeps the original
+one-frame route. A graph using only `vec_try_pop` or only `vec_try_replace`
+selects the corresponding one-frame Vector-only extension. Combining both
+operations in one graph is not supported; it is rejected without fallback.
+Both operations return the previous typed element as `Some` on success,
+or `None` if there is no such element. Replace preserves length and other
+elements. Pop shortens the initialized prefix without allocating.
 A multi-function module selects the separate composed owner-only route:
 helpers may return a fresh owner or consume one owner and return that exact
 nominal owner identity. Distinct suspended caller owners retain their values.
@@ -31,6 +38,13 @@ nominal record types. It uses fixed constant capacity and index requests,
 with up to 64 bytes per owner and at most three positive growth responses per
 completed path. Zero-size requests consume no response. Move, explicit drop,
 initialized element read and length are supported in this restricted shape.
+
+For example, build `examples/closed-typed-sequence/pop-status.rb` or
+`examples/closed-typed-sequence/replace-sample.rb` with the same explicit
+profile. The first returns the popped byte; the second returns the code field
+of the replaced record rather than the replacement. Both return 17 when
+their one reservation is denied. Allocation denial and incomplete schedules
+are compared in the models, not induced in the ordinary host process.
 
 The two composed examples exercise ownership-preserving transfer through a
 helper and a fresh-owner factory while an unrelated caller owner remains

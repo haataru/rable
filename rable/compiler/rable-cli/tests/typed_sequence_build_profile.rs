@@ -471,3 +471,84 @@ fn typed_profile_help_names_closed_owner_helpers() {
         "{report}"
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const POP_STATUS: &str = include_str!("../../../examples/closed-typed-sequence/pop-status.rb");
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const REPLACE_SAMPLE: &str =
+    include_str!("../../../examples/closed-typed-sequence/replace-sample.rb");
+
+/// The builder observes each retained candidate once; never launch the published copy here.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_profile_builds_one_frame_pop_and_replace_from_source_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source_text, profile, expected) in [
+        ("pop-status", POP_STATUS, "pop-only", 93),
+        ("replace-sample", REPLACE_SAMPLE, "replace-only", 137),
+    ] {
+        let path = dir.path().join(format!("{name}.rb"));
+        let output = dir.path().join(name);
+        fs::write(&path, source_text).unwrap();
+        assert_proof_only(&path);
+        let built = build(&path, &output);
+        assert_eq!(built.status.code(), Some(0), "{}", text(&built));
+        assert!(built.stderr.is_empty(), "{}", text(&built));
+        let report = String::from_utf8(built.stdout).unwrap();
+        let summary = format!(
+            "built {}: typed-sequence profile, {profile}; 2 full modeled allocation histories (maximum 1 positive growth responses), 0 shorter complete and 1 shorter incomplete histories; controlled ordinary native exit {expected}",
+            output.display()
+        );
+        assert_eq!(report.lines().next(), Some(summary.as_str()), "{report}");
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF\x02\x01"));
+        assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+        assert_eq!(
+            fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        rejected(build(&path, &output));
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(path).unwrap(), source_text);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.rb");
+    let output = dir.path().join("program");
+    let mixed = POP_STATUS.replace("match vec_try_pop", "let dormant:bool=false; if dormant { match vec_try_replace(&mut codes,0,9){ Option::<u8>::Some(old)=>{}, Option::<u8>::None=>{}, } } else {} match vec_try_pop");
+    assert_ne!(mixed, POP_STATUS);
+    for (src, diagnostic) in [
+        (mixed, "mixes Pop and Replace"),
+        (
+            REPLACE_SAMPLE.replace("reserve(&mut rows,1)", "reserve(&mut rows,17)"),
+            "typed Replace byte graph",
+        ),
+    ] {
+        fs::write(&source, src).unwrap();
+        assert_proof_only(&source);
+        let built = build(&source, &output);
+        assert!(
+            String::from_utf8_lossy(&built.stderr).contains(diagnostic),
+            "{}",
+            text(&built)
+        );
+        rejected(built);
+        assert!(!output.exists());
+    }
+    fs::write(
+        &source,
+        POP_STATUS.replace("result==17 || result==93", "result==99"),
+    )
+    .unwrap();
+    let verify = run("verify-sequence-module", &source, &["--json"]);
+    assert!(!verify.status.success(), "{}", text(&verify));
+    rejected(build(&source, &output));
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}

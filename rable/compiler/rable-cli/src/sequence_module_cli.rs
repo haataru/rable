@@ -806,6 +806,31 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
             failure.describe()
         ),
     })?;
+    // Multiple stored functions always select the existing composed route.
+    // For exactly one frame classify every stored exit, not the reached path.
+    // A selected graph rejection is final; never retry the ordinary profile.
+    if proof.module().functions.len() == 1
+        && rable_codegen::typed_mutation_profile(&proof)?.is_some()
+    {
+        let report = rable_codegen::build_typed_mutation_elf(&proof, output)?;
+        let profile = match report.profile {
+            rable_logic::TypedMutationProfile::Pop => "pop-only",
+            rable_logic::TypedMutationProfile::Replace => "replace-only",
+        };
+        println!(
+            "built {}: typed-sequence profile, {profile}; {} full modeled allocation histories (maximum {} positive growth responses), {} shorter complete and {} shorter incomplete histories; controlled ordinary native exit {}",
+            output.display(),
+            report.modeled_full_histories,
+            report.max_growth_responses,
+            report.modeled_short_complete,
+            report.modeled_short_incomplete,
+            report.native_status,
+        );
+        println!(
+            "Bounded one-frame Vector mutation validation only; shorter missing responses are not ordinary executions. The native run observes exit status and descriptors, not a physical heap trace."
+        );
+        return Ok(0);
+    }
     let report = rable_codegen::build_typed_sequence_elf(&proof, output)?;
     println!(
         "built {}: typed-sequence profile; {} modeled allocation histories (maximum {} positive growth responses); controlled ordinary native exit {}",
