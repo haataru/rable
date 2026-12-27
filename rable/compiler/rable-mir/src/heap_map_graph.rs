@@ -26,6 +26,8 @@ pub enum HeapMapTier {
     Slots64,
     /// Largest supported finite source/proof tier.
     Slots256,
+    /// Explicit private sparse source/proof tier with a tighter work horizon.
+    Slots4096,
 }
 impl HeapMapTier {
     pub const fn max_slots(self) -> u64 {
@@ -34,6 +36,7 @@ impl HeapMapTier {
             Self::Slots16 => 16,
             Self::Slots64 => 64,
             Self::Slots256 => 256,
+            Self::Slots4096 => 4096,
         }
     }
 
@@ -42,10 +45,36 @@ impl HeapMapTier {
             || (capacity >= 2 && capacity <= self.max_slots() && capacity.is_power_of_two())
     }
 
-    /// At most two live map backings plus one proposed temporary table.
+    /// Total stored operation sites, including cleanup and no-op reserves.
+    pub const fn max_operations(self) -> usize {
+        match self {
+            Self::Slots4096 => 16,
+            _ => MAX_OPERATIONS,
+        }
+    }
+
+    /// Positive literal sites, not just consumed responses on one history.
+    pub const fn max_positive_reserve_sites(self) -> usize {
+        match self {
+            Self::Slots4096 => 2,
+            _ => MAX_POSITIVE_RESERVE_SITES,
+        }
+    }
+
+    /// Actual live mappings and proposed temporary mapping together.
+    /// Slots4096 has at most two because only two positive sites exist.
+    pub const fn peak_mappings(self) -> u64 {
+        match self {
+            Self::Slots4096 => 2,
+            _ => 3,
+        }
+    }
+
+    /// At most two live map backings plus one proposed temporary table
+    /// (two combined mappings in the restricted Slots4096 tier).
     /// This is a finite modeled budget, not physical allocation evidence.
     pub const fn peak_slots(self) -> u64 {
-        3 * self.max_slots()
+        self.peak_mappings() * self.max_slots()
     }
 
     /// Exact initialized slot extent, not the OS page-rounded mapping.
@@ -53,7 +82,7 @@ impl HeapMapTier {
         self.max_slots() * SLOT_BYTES
     }
 
-    /// At most two live backings plus one proposed temporary backing.
+    /// Tier-specific combined live and temporary mapping budget.
     pub const fn peak_bytes(self) -> u64 {
         self.peak_slots() * SLOT_BYTES
     }
@@ -293,7 +322,7 @@ impl Lower {
     }
 
     fn add_site(&mut self, span: Span, operation: Operation) -> Result<(), ProjectionError> {
-        if self.sites.len() >= MAX_OPERATIONS {
+        if self.sites.len() >= self.tier.max_operations() {
             return Err(ProjectionError::Bounds);
         }
         self.sites.push(Site { span, operation });
@@ -336,7 +365,7 @@ impl Lower {
                 }
                 if target > 0 {
                     self.positive_reserve_sites += 1;
-                    if self.positive_reserve_sites > MAX_POSITIVE_RESERVE_SITES {
+                    if self.positive_reserve_sites > self.tier.max_positive_reserve_sites() {
                         return Err(ProjectionError::Bounds);
                     }
                 }
@@ -403,6 +432,8 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
 /// Even a no-op reserve or a reserve beyond a missing-response prefix is
 /// included. Non-capacity literals and comments cannot affect selection.
 pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError> {
+    // Only the accepted public Slots256 horizon is considered here.
+    // The explicit private Slots4096 tier never affects this route.
     let mut graph = lower_source_with_tier(source, HeapMapTier::Slots256)?;
     let max = graph
         .sites
@@ -435,8 +466,8 @@ pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError>
 }
 
 /// Select an exact private capacity tier; no inference or fallback to a
-/// larger tier. The unchanged syntax, owner/operation/site boundaries and
-/// exact source text remain binding even for larger initialized tables.
+/// larger tier. The exact source text and syntax/owner boundaries remain
+/// binding. A larger table may have a strictly tighter work/site horizon.
 pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, ProjectionError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ProjectionError::Bounds);
