@@ -289,8 +289,8 @@ fn invalid_profile_cleanup_and_noop_are_not_oom() {
 #[test]
 fn raw_observer_records_require_identity_bytes_and_exact_accesses() {
     use rable_semantics::heap_map_comparison::{
-        Kind, Mismatch, ObservedEvent as E, ObservedMapping, ObservedStep, ObservedTable,
-        compare_completed_prefix,
+        Kind, Mismatch, ObservedEvent as E, ObservedMapping, ObservedMissing, ObservedStep,
+        ObservedTable, compare_completed_prefix, compare_finished, compare_missing,
     };
     let ops = [
         Op::Empty { owner: 0 },
@@ -444,6 +444,61 @@ fn raw_observer_records_require_identity_bytes_and_exact_accesses() {
     let short = evaluate(&ops, &[]).unwrap();
     assert_eq!(short.completion, Completion::MissingResponse { site: 1 });
     assert_eq!(compare_completed_prefix(&short, &records[..1]), Ok(()));
+    assert_eq!(compare_finished(&expected, &records, 1, 0), Ok(()));
+    assert_eq!(
+        compare_finished(&expected, &records, 0, 1)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::AllocationConsumption
+    );
+    assert_eq!(
+        compare_finished(&short, &records[..1], 0, 0)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Completion
+    );
+    let missing = ObservedMissing {
+        site: 1,
+        args: [token, 2, 0, 0],
+        requested_bytes: 48,
+        allocations_consumed: 0,
+        owners: vec![(0, token)],
+        tables: vec![empty],
+        mappings: vec![],
+    };
+    assert_eq!(compare_missing(&short, &records[..1], &missing), Ok(()));
+    let mut corrupt = missing.clone();
+    corrupt.requested_bytes = 96;
+    assert_eq!(
+        compare_missing(&short, &records[..1], &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Arguments
+    );
+    let mut corrupt = missing.clone();
+    corrupt.site = 2;
+    assert_eq!(
+        compare_missing(&short, &records[..1], &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::Completion
+    );
+    let mut corrupt = missing.clone();
+    corrupt.allocations_consumed = 1;
+    assert_eq!(
+        compare_missing(&short, &records[..1], &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::AllocationConsumption
+    );
+    let mut corrupt = missing;
+    corrupt.tables[0].base = base;
+    assert_eq!(
+        compare_missing(&short, &records[..1], &corrupt)
+            .unwrap_err()
+            .mismatch,
+        Mismatch::TableBinding
+    );
     assert_eq!(
         compare_completed_prefix(&short, &records)
             .unwrap_err()
