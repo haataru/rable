@@ -3,7 +3,10 @@
 //! execution. Host Vecs are mathematical simulation data, not target storage.
 use crate::resource_reference::ReserveResponse;
 use rable_mir::owned_sequence::LoanMode;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub type Place = usize;
 /// Proposed packed Copy entry: initialized bool tag and two u64 lanes. This
@@ -369,9 +372,12 @@ impl State {
 }
 
 /// Stable read-only cursor, valid only during the specific shared loan that
-/// created it. The private active loan ID prevents re-use after end/reborrow.
+/// created it, in the same store. The private active loan ID prevents
+/// re-use after end/reborrow; a store-instance token excludes equal local
+/// numeric identities from independent stores.
 #[derive(Debug)]
 pub struct Cursor {
+    instance: Arc<()>,
     holder: Place,
     loan_id: u64,
     identity: u64,
@@ -381,6 +387,10 @@ pub struct Cursor {
 /// Mathematical map owner store; no native authority or allocator object.
 #[derive(Debug)]
 pub struct Store {
+    // Host-only opaque model instance identity, outside transaction scratch.
+    // Arc pointer identity (not equality of unit contents) binds cursors.
+    // A surviving cursor keeps the token alive even if its store is dropped.
+    instance: Arc<()>,
     state: State,
 }
 impl Store {
@@ -389,6 +399,7 @@ impl Store {
             return Err(Error::OutsideProfile);
         }
         Ok(Self {
+            instance: Arc::new(()),
             state: State {
                 limits,
                 owners: BTreeMap::new(),
@@ -596,6 +607,7 @@ impl Store {
             .get(&loan.lender)
             .ok_or(Error::Invariant)?;
         Ok(Cursor {
+            instance: Arc::clone(&self.instance),
             holder,
             loan_id: loan.id,
             identity: table.id,
@@ -604,6 +616,9 @@ impl Store {
         })
     }
     pub fn next(&self, cursor: &mut Cursor) -> Result<Option<(u64, u64)>, Error> {
+        if !Arc::ptr_eq(&self.instance, &cursor.instance) {
+            return Err(Error::StaleCursor);
+        }
         self.state.check()?;
         let loan = self
             .state

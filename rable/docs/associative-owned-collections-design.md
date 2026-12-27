@@ -105,9 +105,11 @@ A direct lender is suspended during an active loan in this conservative
 model. Shared holders read the exact frozen table and may coexist, exclusive
 holders can mutate and resize with unchanged owner identity, and forwarding,
 move/drop of a lender or holder, and shared writes reject. A shared cursor
-records the precise loan identity, owner identity and revision; every
+records the opaque originating store instance, precise loan identity, owner
+identity and revision; every
 successful step advances to the next occupied slot and an ended/reused
-holder cannot resurrect an old cursor. This is a scoped whole-owner model,
+holder cannot resurrect an old cursor. Equal numeric identities or even
+identical copied observations from another store confer no authority. This is a scoped whole-owner model,
 not general source lifetimes, mutable/owning iteration or non-Copy drop.
 
 The separate `dynamic_map_owner` Rust test suite compares the entire physical
@@ -116,10 +118,9 @@ across 32 complete allocation-choice vectors, initial capacities 0/1/3/7,
 growth to 11/37/257, collision/replacement/removal and missing responses.
 It checks exact denial/overflow/limit behavior, temporary peak accounting,
 peer preservation, scoped alias errors, cursor re-use, transfer/retirement
-and identity exhaustion. These are source-only tests until the guarded run
-passes. No generated process or target allocator is exercised. A formal Lean
-placement-trace theorem can separately prove arbitrary predicate counts for
-accepted rehashes; neither that theorem nor these tests establish native
+and identity exhaustion. Five guarded Rust semantic tests pass, including the independent-store
+cursor rejection; the code remains a model. No generated process or target allocator is exercised. The separate checked Lean placement-trace model proves arbitrary predicate
+counts for accepted rehashes (16 axiom-audited theorem reports); neither that theorem nor these tests establish native
 refinement or authorize a public `HashMap` build.
 
 ## Owned `HashMap<K,V>` / `HashSet<T>` milestones

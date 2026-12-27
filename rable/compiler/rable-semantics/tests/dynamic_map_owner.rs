@@ -439,3 +439,46 @@ fn generation_and_role_bounds_cannot_create_aliases_or_retire_twice() {
     unchanged(&mut s, Err(Error::OutsideProfile), |s| s.create(0));
     s.check().unwrap();
 }
+
+#[test]
+fn foreign_store_cursor_rejected_even_with_equal_numeric_ids_and_revision() {
+    fn make(values: [u64; 2]) -> Store {
+        let mut store = Store::new(limits()).unwrap();
+        store.create(0).unwrap();
+        store.try_reserve(0, 4, Some(R::Available)).unwrap();
+        store.put(0, 1, values[0]).unwrap();
+        store.put(0, 3, values[1]).unwrap();
+        store.borrow(0, 10, LoanMode::Shared).unwrap();
+        store
+    }
+    let a = make([42, 43]);
+    let b = make([91, 92]);
+    let equivalent = make([42, 43]);
+    let a_before = a.snapshot();
+    let b_before = b.snapshot();
+    // Equal observation labels or even equal complete value snapshots do
+    // not give permission over another independent Store instance.
+    assert_eq!(a_before.loans, b_before.loans);
+    let ta = owner(&a_before, 0);
+    let tb = owner(&b_before, 0);
+    assert_eq!(
+        (ta.identity, ta.backing, ta.revision),
+        (tb.identity, tb.backing, tb.revision)
+    );
+    assert_ne!(ta.initialized, tb.initialized);
+    assert_eq!(a_before, equivalent.snapshot());
+    let mut cursor = a.cursor(10).unwrap();
+    assert_eq!(b.next(&mut cursor), Err(Error::StaleCursor));
+    assert_eq!(equivalent.next(&mut cursor), Err(Error::StaleCursor));
+    assert_eq!(a.next(&mut cursor), Ok(Some((1, 42))));
+    assert_eq!(b.next(&mut cursor), Err(Error::StaleCursor));
+    assert_eq!(a.next(&mut cursor), Ok(Some((3, 43))));
+    assert_eq!(a.next(&mut cursor), Ok(None));
+    assert_eq!(a.snapshot(), a_before);
+    assert_eq!(b.snapshot(), b_before);
+    // While an old cursor survives, a newly created store cannot reuse the
+    // instance token, even with the same logical owner and loan IDs.
+    drop(a);
+    let recreated = make([42, 43]);
+    assert_eq!(recreated.next(&mut cursor), Err(Error::StaleCursor));
+}
