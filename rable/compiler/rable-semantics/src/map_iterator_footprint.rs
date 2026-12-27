@@ -438,9 +438,8 @@ fn next_result(
     let CollectionType::Map { key, value } = view.collection else {
         return Err(Error::Catalog);
     };
-    for index in view.position..view.capacity {
+    for (index, s) in o.slots.iter().enumerate().skip(view.position) {
         let backing = view.backing.ok_or(Error::Invariant)?;
-        let s = &o.slots[index];
         raw::lane(events, backing, index, 0, u64::from(s.occupied), false);
         if s.occupied {
             let v = s.value.ok_or(Error::Invariant)?;
