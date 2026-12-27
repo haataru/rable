@@ -359,7 +359,9 @@ jobs:
             heap_map_gate::private_wide_heap_map_fixed_literal_proof_and_reference_histories
             heap_map_gate::private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link
             heap_map_gate::private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories
-            heap_map_gate::candidate_heap_map_public_rejects_private_wide_before_publication
+            heap_map_gate::candidate_heap_map_public_requires_exact_selected_tier_before_publication
+            heap_map_gate::candidate_heap_map_public_wide_model_only_same_image_publication
+            heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
             typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch
@@ -471,7 +473,9 @@ jobs:
           --skip heap_map_gate::private_wide_heap_map_fixed_literal_proof_and_reference_histories
           --skip heap_map_gate::private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link
           --skip heap_map_gate::private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories
-          --skip heap_map_gate::candidate_heap_map_public_rejects_private_wide_before_publication
+          --skip heap_map_gate::candidate_heap_map_public_requires_exact_selected_tier_before_publication
+          --skip heap_map_gate::candidate_heap_map_public_wide_model_only_same_image_publication
+          --skip heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
           --skip typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch

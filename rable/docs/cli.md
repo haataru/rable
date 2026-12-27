@@ -1073,7 +1073,8 @@ The standalone verified main has no parameters, returns u64 with an explicit
 finite exit-domain contract, and declares only Alloc. This first native
 associative owner admits exactly `HashMap<u64,u64>` with literal operations,
 direct call-scoped owner borrows and explicit move/drop. Capacities exactly
-0/2/4/8, at most two live owners, at most three positive reserve sites and
+0/2/4/8/16/32/64, minimum runtime tier selected deterministically from the
+largest stored literal reserve site, at most two live owners, at most three positive reserve sites and
 64 operations. See [the precise staged source model](heap-map-private-profile.md)
 for intrinsic results and supported source shape.
 
@@ -1083,6 +1084,7 @@ machine observations for every full and shorter allocation history. It
 rejects malformed, unsupported or inconclusive graphs without fallback and
 never executes generated code during compilation. The retained image is
 published without clobbering an existing output, including dangling links.
-The report gives full and shorter complete/incomplete counts, modeled normal
+The report gives selected maximum table slots, full and shorter
+complete/incomplete counts, modeled normal
 exit and modeled exit codes. This is not arbitrary generic HashMap, borrowed
 iteration, proof of Linux behavior or a general allocator interface.

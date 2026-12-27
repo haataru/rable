@@ -575,6 +575,7 @@ pub(crate) struct LinkedHeapMap {
     bytes: Vec<u8>,
     plan: HeapMapPlan,
     tier: HeapMapTier,
+    selected_for_public: bool,
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
     original: fs::File,
@@ -594,7 +595,10 @@ impl LinkedHeapMap {
         matched: &crate::heap_map_gate::ModelMatched<'_>,
         output: &Path,
     ) -> Result<(), String> {
-        if self.tier != HeapMapTier::Slots8 || !std::ptr::eq(self, matched.artifact()) {
+        if !self.selected_for_public
+            || self.tier != matched.tier()
+            || !std::ptr::eq(self, matched.artifact())
+        {
             return Err("heap map publication token belongs to another image".into());
         }
         let output = crate::typed_sequence::destination(output)?;
@@ -621,6 +625,9 @@ impl LinkedHeapMap {
     }
     pub(crate) fn tier(&self) -> HeapMapTier {
         self.tier
+    }
+    pub(crate) fn is_public_candidate(&self) -> bool {
+        self.selected_for_public
     }
     pub(crate) fn check(&self) -> Result<(), String> {
         self.check_mode(0o400)
@@ -685,8 +692,8 @@ pub(crate) fn link_heap_map(
     link_heap_map_in(proof, directory)
 }
 
-/// Production admission is explicitly narrow; wide linking has a separate
-/// test-only typed path and cannot use this public destination directory seam.
+/// Original narrow route remains unchanged and refuses all wider proofs.
+/// Public wide linking requires the separate sealed selected-source token.
 pub(crate) fn link_heap_map_in(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
     directory: tempfile::TempDir,
@@ -694,7 +701,21 @@ pub(crate) fn link_heap_map_in(
     if proof.graph().tier() != HeapMapTier::Slots8 {
         return Err("wide map proof requires the explicit private wide emitter".into());
     }
-    link_exact_heap_map(proof, directory)
+    link_exact_heap_map(proof, directory, true)
+}
+
+/// Only a source-selected proof with independently matched pure histories
+/// can reach this production linker. The raw explicit wider proof linker
+/// remains test-only; the selected token cannot be created by an emitter.
+pub(crate) fn link_heap_map_selected_in(
+    selected: &crate::heap_map_gate::SelectedMapInputs,
+    directory: tempfile::TempDir,
+) -> Result<LinkedHeapMap, String> {
+    let proof = selected.proof();
+    match proof.graph().tier() {
+        HeapMapTier::Slots8 => link_heap_map_in(proof, directory),
+        HeapMapTier::Slots16 | HeapMapTier::Slots64 => link_exact_heap_map(proof, directory, true),
+    }
 }
 
 #[cfg(test)]
@@ -705,26 +726,22 @@ pub(crate) fn link_heap_map_wide(
         return Err("ordinary map proof is not an explicit wide tier".into());
     }
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    link_exact_heap_map(proof, directory)
+    link_exact_heap_map(proof, directory, false)
 }
 
 fn link_exact_heap_map(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
     directory: tempfile::TempDir,
+    selected_for_public: bool,
 ) -> Result<LinkedHeapMap, String> {
-    #[cfg(test)]
     use buffer_link::HeapMapRuntimeTier as Runtime;
     let graph = proof.graph();
     let tier = graph.tier();
     let (object, capture) = object(graph)?;
     let runtime = match tier {
         HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
-        #[cfg(test)]
         HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
-        #[cfg(test)]
         HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
-        #[cfg(not(test))]
-        _ => return Err("private wide heap-map emitter is not available in production".into()),
     };
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -743,6 +760,7 @@ fn link_exact_heap_map(
         bytes,
         plan: capture.plan,
         tier,
+        selected_for_public,
         directory,
         path,
         original,

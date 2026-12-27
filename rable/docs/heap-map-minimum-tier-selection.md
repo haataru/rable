@@ -1,10 +1,9 @@
-# Minimum-tier source classification (inactive public extension)
+# Minimum-tier source classification and model-only public extension
 
-The current public heap-map route remains restricted to the original
-Slots8 image and runtime. This source/proof step provides
-`lower_source_minimum_tier(source)` and `verify_minimum_tier(source)`
-for eventual review and activation. Neither API can publish or execute
-a program. The existing default and explicit with-tier APIs retain
+The public-extension candidate uses the same heap-map build route and
+`lower_source_minimum_tier(source)` / `verify_minimum_tier(source)` to select
+Slots8, Slots16 or Slots64 from the exact stored literal reserve sites.
+These source/proof APIs themselves cannot publish or execute a program. The existing default and explicit with-tier APIs retain
 their original meaning.
 
 ## Deterministic selection
@@ -35,14 +34,15 @@ histories for every valid capacity and multiple-site sources in varied
 order, exact no-reserve/narrow compatibility, wrong tier rejection,
 capacity 1/3/17/65/257/overflow, dynamic expressions, unsupported
 types/effects/branches/modules and refuted contracts. The existing
-public-narrow denial test additionally checks valid classified private
-wide fixtures still do not produce a public output.
+selected-tier linker tests reject test-only private wide artifacts and
+wrong explicit tier proofs. New compile-only wide source cases also compare
+all histories of the published original and keep legacy narrow bytes unchanged.
 
-## Activation gate (future, separate from this source patch)
+## Activation gate (public candidate)
 
-After exact wider independent machine acceptance and separate controlled
-fixed native runs pass CI, a reviewed production change may use the sealed
-minimum-tier proof in the existing model-only heap-map build. This is
+Publication to main still requires exact wider independent machine acceptance,
+separate controlled fixed native runs, integrated checks and CI. The candidate
+uses the sealed minimum-tier proof in the existing model-only heap-map build. This is
 the sole route, not a fallback. Preserve old Slots8 runtime compiler flags
 and absence of a tier marker. Slots16/64 use only their exact separately
 validated private runtime variant and immutable read-only marker value
@@ -64,7 +64,7 @@ for different source, and no retry on failed narrow or wide gate.
 Retain existing wrong-marker, same-source wrong-tier and changed inode
 negatives; add independent public custom wide sources, exact selected
 tier/report, strict no-fallback/output rejection and old narrow artifact
-compatibility regressions. Update CLI help/docs only at actual activation.
+compatibility regressions. The candidate includes the exact CLI help/report and documentation update.
 
 This is still a bounded one-frame u64/u64 Copy associative owner,
 not generic Eq/Hash admission, an unrestricted heap, a borrowed

@@ -18,8 +18,8 @@ scoped-loan, text and file profiles remain unchanged, with no fallback or
 automatic promotion. In particular a generic HashMap source rejected in an
 older route must remain rejected. The scope is the exact graph in
 [heap-map-private-profile.md](heap-map-private-profile.md): u64/u64 Copy keys
-and values, one straight-line verified main, literal operands, 0/2/4/8 slot
-capacity, no more than two simultaneously live owners, three positive
+and values, one straight-line verified main, literal operands, 0/2/4/8/16/32/64 slot
+capacity, exact minimum source-selected runtime tier, no more than two simultaneously live owners, three positive
 reserve sites, direct call borrows only, explicit move/drop. No generic key,
 escaping borrow, implicit allocation, arbitrary host effect or branching.
 

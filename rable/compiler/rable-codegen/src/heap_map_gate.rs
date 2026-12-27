@@ -248,12 +248,38 @@ fn schedules(k: usize) -> impl Iterator<Item = (usize, Vec<ReserveResponse>)> {
 // Shared pure preparation seam for a future public route within the exact
 // sealed one-frame source profile. Fixed literal fixtures independently
 // check this result below. No emitter, output, or host authority is granted.
+// Original fixture and explicit narrow proof preparation stays separate
+// from public deterministic source classification.
+#[cfg(test)]
 fn prepare_source(source: &str) -> Result<GateInputs, String> {
     let verified = proof::verify(source).map_err(|e| format!("map proof: {e:?}"))?;
+    prepare_verified(source, verified)
+}
+
+/// Only the exact minimum-tier source proof and its independently matched
+/// reference histories can construct this token. Explicit with-tier
+/// proofs (including artificially wider same-source graphs) do not.
+pub(crate) struct SelectedMapInputs {
+    inputs: GateInputs,
+}
+impl SelectedMapInputs {
+    pub(crate) fn proof(&self) -> &VerifiedHeapMap {
+        &self.inputs.verified
+    }
+}
+fn prepare_selected(source: &str) -> Result<SelectedMapInputs, String> {
+    let verified = proof::verify_minimum_tier(source).map_err(|e| format!("map proof: {e:?}"))?;
+    Ok(SelectedMapInputs {
+        inputs: prepare_verified(source, verified)?,
+    })
+}
+
+fn prepare_verified(source: &str, verified: VerifiedHeapMap) -> Result<GateInputs, String> {
     let graph = verified.graph();
     let k = graph.positive_reserve_sites();
+    let tier = decoded_tier(graph.tier());
     if graph.source() != source
-        || graph.tier() != graph::HeapMapTier::Slots8
+        || tier.max_slots() != graph.tier().max_slots()
         || k > graph::MAX_POSITIVE_RESERVE_SITES
         || verified.histories().len() != (1 << (k + 1)) - 1
     {
@@ -274,7 +300,7 @@ fn prepare_source(source: &str) -> Result<GateInputs, String> {
         if matches.next().is_some() {
             return Err("duplicate map proof schedule".into());
         }
-        let expected = reference::evaluate(&operations, &responses)
+        let expected = reference::evaluate_tier(tier, &operations, &responses)
             .map_err(|e| format!("map reference: {e:?}"))?;
         let returned = compare_pure(graph, h, &expected)?;
         if responses.len() == k && returned.is_none() {
@@ -595,11 +621,20 @@ fn observe(
     model_closed_heap_map_elf_tier_checked(image, FUEL, plan, &choices, decoded_tier(graph.tier()))
 }
 
+fn different_decoded_tier(tier: graph::HeapMapTier) -> rable_semantics::HeapMapTier {
+    decoded_tier(if tier == graph::HeapMapTier::Slots8 {
+        graph::HeapMapTier::Slots16
+    } else {
+        graph::HeapMapTier::Slots8
+    })
+}
+
 /// Bounded exact finite model evidence for an emitted one-frame heap map.
 /// This does not claim complete OS/allocator refinement or generated host
 /// execution during compilation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeapMapArtifactReport {
+    pub max_table_slots: u64,
     pub max_positive_reserve_sites: usize,
     pub modeled_full_histories: usize,
     pub modeled_short_complete: usize,
@@ -614,6 +649,7 @@ type Linked = crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap;
 /// publish an arbitrary linked image or a fixture that skipped the gate.
 pub(crate) struct ModelMatched<'a> {
     artifact: &'a Linked,
+    tier: graph::HeapMapTier,
     report: HeapMapArtifactReport,
 }
 
@@ -622,11 +658,17 @@ impl<'a> ModelMatched<'a> {
         self.artifact
     }
 
-    fn check(inputs: &GateInputs, artifact: &'a Linked) -> Result<Self, String> {
+    pub(crate) fn tier(&self) -> graph::HeapMapTier {
+        self.tier
+    }
+
+    fn check(selected: &SelectedMapInputs, artifact: &'a Linked) -> Result<Self, String> {
         use rable_semantics::HeapMapModelRun;
-        let graph = inputs.verified.graph();
-        if artifact.source() != graph.source()
-            || graph.tier() != graph::HeapMapTier::Slots8
+        let inputs = &selected.inputs;
+        let graph = selected.proof().graph();
+        let tier = decoded_tier(graph.tier());
+        if !artifact.is_public_candidate()
+            || artifact.source() != graph.source()
             || artifact.tier() != graph.tier()
         {
             return Err("heap map linked source identity differs from sealed proof".into());
@@ -646,6 +688,26 @@ impl<'a> ModelMatched<'a> {
         if compare_catalog(graph, &bad_catalog).is_ok() {
             return Err("heap map altered catalog accepted".into());
         }
+        // The image must reject every *other* tier marker independently,
+        // including a wide image whose operations would fit Slots8.
+        for other in [
+            graph::HeapMapTier::Slots8,
+            graph::HeapMapTier::Slots16,
+            graph::HeapMapTier::Slots64,
+        ] {
+            if other != graph.tier() {
+                let mismatch = rable_semantics::model_closed_heap_map_elf_tier_checked(
+                    artifact.bytes(),
+                    FUEL,
+                    plan,
+                    &[],
+                    decoded_tier(other),
+                );
+                if !matches!(mismatch, Err(e) if e.contains("tier marker")) {
+                    return Err("heap map cross-tier marker accepted or unexpected error".into());
+                }
+            }
+        }
         let mut full = 0;
         let mut short_complete = 0;
         let mut short_incomplete = 0;
@@ -662,6 +724,29 @@ impl<'a> ModelMatched<'a> {
             }
             let actual = observe(graph, artifact.bytes(), plan, &responses)?;
             compare_machine_history(graph, plan, history, &actual)?;
+            let (ops, actual_tier) = match &actual {
+                HeapMapModelRun::Complete(o) => (&o.operations, o.tier),
+                HeapMapModelRun::MissingResponse(o) => (&o.operations, o.tier),
+            };
+            // Same exposed event/extent bound as the private wide gate.
+            // Slots8 keeps its prior per-operation bound; no new
+            // aggregate bound is imposed on the old narrow path.
+            if actual_tier != tier
+                || tier
+                    .max_total_events()
+                    .is_some_and(|max| ops.iter().map(|o| o.events.len()).sum::<usize>() > max)
+                || ops.iter().any(|op| {
+                    op.events.len() > 16_384
+                        || [&op.before, &op.after].into_iter().any(|maps| {
+                            maps.len() > 2
+                                || maps
+                                    .iter()
+                                    .any(|m| m.bytes.len() as u64 > tier.max_mapping_bytes())
+                        })
+                })
+            {
+                return Err("heap map observed tier/event or mapping extent differs".into());
+            }
             artifact.check()?;
             if artifact.bytes() != retained.as_slice() {
                 return Err("heap map linked bytes changed".into());
@@ -689,7 +774,9 @@ impl<'a> ModelMatched<'a> {
                     wrong_offset.operations[0].offset ^= 1;
                     let mut wrong_owner = observed.clone();
                     wrong_owner.operations[0].result[0] = 0;
-                    for changed in [wrong_exit, wrong_offset, wrong_owner] {
+                    let mut wrong_tier = observed.clone();
+                    wrong_tier.tier = different_decoded_tier(graph.tier());
+                    for changed in [wrong_exit, wrong_offset, wrong_owner, wrong_tier] {
                         if compare_machine_history(
                             graph,
                             plan,
@@ -743,17 +830,25 @@ impl<'a> ModelMatched<'a> {
                         return Err("heap map full schedule missing response".into());
                     }
                     short_incomplete += 1;
-                    let mut wrong = observed;
-                    wrong.requested_bytes ^= 1;
-                    if compare_machine_history(
-                        graph,
-                        plan,
-                        history,
-                        &HeapMapModelRun::MissingResponse(wrong),
-                    )
-                    .is_ok()
-                    {
-                        return Err("heap map altered missing boundary accepted".into());
+                    let mut wrong_extent = observed.clone();
+                    wrong_extent.requested_bytes ^= 1;
+                    let mut wrong_tier = observed.clone();
+                    wrong_tier.tier = different_decoded_tier(graph.tier());
+                    let mut wrong_offset = observed.clone();
+                    wrong_offset.offset ^= 1;
+                    let mut wrong_arg = observed;
+                    wrong_arg.args[0] ^= 1;
+                    for changed in [wrong_extent, wrong_tier, wrong_offset, wrong_arg] {
+                        if compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::MissingResponse(changed),
+                        )
+                        .is_ok()
+                        {
+                            return Err("heap map altered missing boundary accepted".into());
+                        }
                     }
                 }
             }
@@ -770,7 +865,9 @@ impl<'a> ModelMatched<'a> {
         }
         Ok(Self {
             artifact,
+            tier: graph.tier(),
             report: HeapMapArtifactReport {
+                max_table_slots: graph.tier().max_slots(),
                 max_positive_reserve_sites: k,
                 modeled_full_histories: full,
                 modeled_short_complete: short_complete,
@@ -787,19 +884,19 @@ impl<'a> ModelMatched<'a> {
     }
 }
 
-/// Explicit narrow initial heap-map profile: standalone one-frame fixed
-/// u64/u64 Copy keys/values, capacities 0/2/4/8 and source-derived finite
+/// Explicit bounded heap-map profile: standalone one-frame fixed u64/u64
+/// Copy keys/values, exact source-selected power-of-two capacities up to 64 and finite
 /// allocation histories. No generated process is run during compilation.
 pub fn build_heap_map_elf(
     source: &str,
     output: &std::path::Path,
 ) -> Result<HeapMapArtifactReport, String> {
     let output = crate::typed_sequence::destination(output)?;
-    let inputs = prepare_source(source)?;
+    let inputs = prepare_selected(source)?;
     let parent = output.parent().ok_or("heap map destination lacks parent")?;
     let dir = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     let artifact =
-        crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(&inputs.verified, dir)?;
+        crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(&inputs, dir)?;
     ModelMatched::check(&inputs, &artifact)?.publish(&output)
 }
 
@@ -1258,17 +1355,28 @@ fn candidate_heap_map_model_only_publication_without_launch() {
     {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("published");
-        let inputs = prepare_source(source).unwrap();
+        let inputs = prepare_selected(source).unwrap();
         let scratch = tempfile::tempdir_in(dir.path()).unwrap();
-        let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(
-            &inputs.verified,
-            scratch,
+        let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(
+            &inputs, scratch,
         )
         .unwrap();
+        // Exact backward compatibility: the old explicit Slots8 linker
+        // and the new selected path produce identical bytes without a tier
+        // marker. Neither generated program is launched.
+        let legacy = prepare_source(source).unwrap();
+        let legacy_artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(
+            &legacy.verified,
+            tempfile::tempdir_in(dir.path()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(legacy_artifact.bytes(), artifact.bytes());
+        assert_eq!(artifact.tier(), graph::HeapMapTier::Slots8);
         let matched = ModelMatched::check(&inputs, &artifact).unwrap();
         let before = fs::metadata(artifact.private_path()).unwrap();
         let bytes = artifact.bytes().to_vec();
         let report = matched.publish(&target).unwrap();
+        assert_eq!(report.max_table_slots, 8);
         assert_eq!(report.max_positive_reserve_sites, k);
         assert_eq!(report.modeled_full_histories, 1 << k);
         assert_eq!(report.modeled_short_complete, short_complete);
@@ -1320,15 +1428,15 @@ fn candidate_heap_map_rejects_changed_original_source_and_late_occupant() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out");
-    let inputs = prepare_source(PUBLIC_COLLISION).unwrap();
-    let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(
-        &inputs.verified,
+    let inputs = prepare_selected(PUBLIC_COLLISION).unwrap();
+    let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(
+        &inputs,
         tempfile::tempdir_in(dir.path()).unwrap(),
     )
     .unwrap();
     // Different exact source, same operation graph and outcomes: cannot
     // reuse the old retained artifact as if compiled from new bytes.
-    let altered = prepare_source(&format!("\n{PUBLIC_COLLISION}")).unwrap();
+    let altered = prepare_selected(&format!("\n{PUBLIC_COLLISION}")).unwrap();
     assert!(ModelMatched::check(&altered, &artifact).is_err());
     let matched = ModelMatched::check(&inputs, &artifact).unwrap();
     fs::write(&target, b"late occupant").unwrap();
@@ -1841,38 +1949,38 @@ fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories(
 }
 
 #[test]
-fn candidate_heap_map_public_rejects_private_wide_before_publication() {
+fn candidate_heap_map_public_requires_exact_selected_tier_before_publication() {
     use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map_in, link_heap_map_wide};
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("not-published");
     for w in WIDE_FIXTURES {
-        // The new structural selector is test-only evidence here. Even
-        // a valid classified wide graph does not enable public admission.
-        let classified = proof::verify_minimum_tier(w.fixture.source).unwrap();
-        assert_eq!(classified.graph().tier(), w.tier);
-        assert!(build_heap_map_elf(w.fixture.source, &target).is_err());
-        assert!(!target.exists());
+        let selected = prepare_selected(w.fixture.source).unwrap();
+        assert_eq!(selected.proof().graph().tier(), w.tier);
         let inputs = prepare_wide(w).unwrap();
-        assert_eq!(classified.graph(), inputs.verified.graph());
-        assert_eq!(classified.histories(), inputs.verified.histories());
+        assert_eq!(selected.proof().graph(), inputs.verified.graph());
+        assert_eq!(selected.proof().histories(), inputs.verified.histories());
+        // Explicit raw wider proof still has no narrow public linking
+        // authority. A test-only wide image remains a private fixture,
+        // even for the exact same source, proof and tier.
         assert!(
             link_heap_map_in(&inputs.verified, tempfile::tempdir_in(dir.path()).unwrap()).is_err()
         );
         let artifact = link_heap_map_wide(&inputs.verified).unwrap();
-        assert!(ModelMatched::check(&inputs, &artifact).is_err());
+        assert!(!artifact.is_public_candidate());
+        assert!(ModelMatched::check(&selected, &artifact).is_err());
+        assert!(!target.exists());
         artifact.check().unwrap();
     }
     // Even identical source whose operations also fit the narrow tier
     // may not reuse a wide-marked artifact for a public narrow proof.
-    let narrow = prepare_source(PUBLIC_COLLISION).unwrap();
+    let narrow = prepare_selected(PUBLIC_COLLISION).unwrap();
     let wide = proof::verify_with_tier(PUBLIC_COLLISION, Slots16).unwrap();
     let artifact = link_heap_map_wide(&wide).unwrap();
-    assert_eq!(artifact.source(), narrow.verified.graph().source());
+    assert_eq!(artifact.source(), narrow.proof().graph().source());
     assert!(ModelMatched::check(&narrow, &artifact).is_err());
     assert!(!target.exists());
     artifact.check().unwrap();
 }
-
 // Separate fixed normal Linux preflight evidence; an arbitrary wide graph or
 // ordinary model-only linked artifact cannot manufacture this type.
 #[cfg(test)]
@@ -1940,4 +2048,106 @@ pub(crate) fn prepare_fixed_wide_physical(
     check_wide_artifact(w, &inputs, &artifact)?;
     artifact.check()?;
     Ok(FixedWideMapPreflight { kind, artifact })
+}
+
+#[cfg(test)]
+const PUBLIC_WIDE16: &str = include_str!("../tests/fixtures/public_heap_map_16.rb");
+#[cfg(test)]
+const PUBLIC_WIDE64: &str = include_str!("../tests/fixtures/public_heap_map_64.rb");
+
+#[test]
+fn candidate_heap_map_public_wide_model_only_same_image_publication() {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    for (source, tier, k, normal, shorter) in [
+        (PUBLIC_WIDE16, Slots16, 1, 61, 1),
+        (PUBLIC_WIDE64, Slots64, 3, 107, 7),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("published");
+        let selected = prepare_selected(source).unwrap();
+        assert_eq!(selected.proof().graph().tier(), tier);
+        let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(
+            &selected,
+            tempfile::tempdir_in(dir.path()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(artifact.tier(), tier);
+        let matched = ModelMatched::check(&selected, &artifact).unwrap();
+        let initial = fs::metadata(artifact.private_path()).unwrap();
+        let retained = artifact.bytes().to_vec();
+        let plan = artifact.plan().clone();
+        let report = matched.publish(&target).unwrap();
+        assert_eq!(report.max_table_slots, tier.max_slots());
+        assert_eq!(report.max_positive_reserve_sites, k);
+        assert_eq!(report.modeled_full_histories, 1 << k);
+        assert_eq!(report.modeled_short_complete, 0);
+        assert_eq!(report.modeled_short_incomplete, shorter);
+        assert_eq!(report.modeled_normal_status, normal);
+        assert_eq!(report.modeled_exit_codes, [0, normal]);
+        let actual = fs::metadata(&target).unwrap();
+        assert_eq!((actual.dev(), actual.ino()), (initial.dev(), initial.ino()));
+        assert_eq!(actual.permissions().mode() & 0o7777, 0o500);
+        drop(artifact);
+        assert_eq!(fs::metadata(&target).unwrap().nlink(), 1);
+        let bytes = fs::read(&target).unwrap();
+        assert_eq!(bytes, retained);
+        // Reobserve the exact published bytes through every selected
+        // history, not a relink or a process launch.
+        for history in &selected.inputs.histories {
+            let actual =
+                observe(selected.proof().graph(), &bytes, &plan, &history.responses).unwrap();
+            compare_machine_history(selected.proof().graph(), &plan, history, &actual).unwrap();
+        }
+        assert!(build_heap_map_elf(source, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out");
+    for source in [
+        PUBLIC_WIDE16.replace("result==0 || result==61", "result==0"),
+        PUBLIC_WIDE16.replace("&mut m,16", "&mut m,17"),
+        PUBLIC_WIDE16.replace("&mut m,16", "&mut m,8+8"),
+        PUBLIC_WIDE64.replace("&mut table,64", "&mut table,65"),
+        PUBLIC_WIDE64.replace("&mut table,64", "&mut table,18446744073709551615"),
+        PUBLIC_WIDE64.replace("HashMap<u64,u64>", "HashMap<u8,u64>"),
+        PUBLIC_WIDE64.replace("map_drop(table);", ""),
+    ] {
+        assert!(build_heap_map_elf(&source, &target).is_err());
+        assert!(!target.exists());
+    }
+    let selected = prepare_selected(PUBLIC_WIDE16).unwrap();
+    // Identical source/graph (other than explicit tier) cannot accept a
+    // valid but wrong runtime tier. No private test artifact can forge
+    // the selected public proof tier.
+    let wider = proof::verify_with_tier(PUBLIC_WIDE16, Slots64).unwrap();
+    let wrong = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_wide(&wider).unwrap();
+    assert_eq!(wrong.source(), selected.proof().graph().source());
+    assert!(ModelMatched::check(&selected, &wrong).is_err());
+    let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(
+        &selected,
+        tempfile::tempdir_in(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let changed_source = prepare_selected(&format!("\n{PUBLIC_WIDE16}")).unwrap();
+    assert!(ModelMatched::check(&changed_source, &artifact).is_err());
+    let matched = ModelMatched::check(&selected, &artifact).unwrap();
+    fs::write(&target, b"late").unwrap();
+    assert!(matched.publish(&target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+    let target2 = dir.path().join("second");
+    let matched = ModelMatched::check(&selected, &artifact).unwrap();
+    let previous = artifact.private_path().with_file_name("previous");
+    fs::rename(artifact.private_path(), &previous).unwrap();
+    fs::copy(&previous, artifact.private_path()).unwrap();
+    assert_eq!(fs::read(artifact.private_path()).unwrap(), artifact.bytes());
+    assert!(matched.publish(&target2).is_err());
+    assert!(!target2.exists());
 }

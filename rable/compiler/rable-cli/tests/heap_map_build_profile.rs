@@ -109,3 +109,78 @@ fn heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber() {
     assert!(!build(dir.path()).status.success());
     assert!(fs::symlink_metadata(&out).unwrap().is_symlink());
 }
+
+const WIDE16: &str = include_str!("../../rable-codegen/tests/fixtures/public_heap_map_16.rb");
+const WIDE64: &str = include_str!("../../rable-codegen/tests/fixtures/public_heap_map_64.rb");
+
+#[test]
+fn heap_map_cli_builds_custom_wider_tiers_without_execution() {
+    for (source, cap, status, histories) in [
+        (WIDE16, 16, 61, "2 full modeled allocation histories"),
+        (WIDE64, 64, 107, "8 full modeled allocation histories"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("main.rb"), source).unwrap();
+        let result = build(dir.path());
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report = String::from_utf8_lossy(&result.stdout);
+        assert!(report.contains(&format!("selected tier {cap} slots")));
+        assert!(report.contains(histories));
+        assert!(report.contains(&format!("modeled ordinary exit {status}")));
+        assert!(report.contains("the generated ELF was not executed"));
+        let target = dir.path().join("out");
+        let bytes = fs::read(&target).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(!build(dir.path()).status.success());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.rb");
+    let target = dir.path().join("out");
+    for source in [
+        WIDE16.replace("result==0 || result==61", "result==0"),
+        WIDE16.replace("&mut m,16", "&mut m,17"),
+        WIDE16.replace("&mut m,16", "&mut m,8+8"),
+        WIDE64.replace("&mut table,64", "&mut table,65"),
+        WIDE64.replace("&mut table,64", "&mut table,18446744073709551615"),
+        WIDE64.replace("HashMap<u64,u64>", "HashMap<u8,u64>"),
+        WIDE64.replace("map_drop(table);", ""),
+    ] {
+        fs::write(&main, source).unwrap();
+        assert!(!build(dir.path()).status.success());
+        assert!(!target.exists());
+    }
+    fs::write(&main, WIDE64).unwrap();
+    for args in [
+        vec!["build", "main.rb", "-o", "out"],
+        vec![
+            "build",
+            "main.rb",
+            "--profile",
+            "typed-sequence",
+            "-o",
+            "out",
+        ],
+        vec!["build", "main.rb", "--profile", "resource", "-o", "out"],
+        vec!["build", "main.rb", "--profile", "heap-map", "-o", "main.rb"],
+    ] {
+        assert!(!cli(dir.path(), &args).status.success());
+        assert!(!target.exists());
+        assert_eq!(fs::read_to_string(&main).unwrap(), WIDE64);
+    }
+    std::os::unix::fs::symlink("missing", &target).unwrap();
+    assert!(!build(dir.path()).status.success());
+    assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+}

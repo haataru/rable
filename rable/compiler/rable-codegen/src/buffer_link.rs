@@ -149,27 +149,21 @@ fn validate_object_kind(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HeapMapRuntimeTier {
     Slots8,
-    #[cfg(test)]
     Slots16,
-    #[cfg(test)]
     Slots64,
 }
 impl HeapMapRuntimeTier {
     fn slots(self) -> u64 {
         match self {
             Self::Slots8 => 8,
-            #[cfg(test)]
             Self::Slots16 => 16,
-            #[cfg(test)]
             Self::Slots64 => 64,
         }
     }
     fn cfg(self) -> Option<&'static str> {
         match self {
             Self::Slots8 => None,
-            #[cfg(test)]
             Self::Slots16 => Some("rable_buffer_heap_map_slots16"),
-            #[cfg(test)]
             Self::Slots64 => Some("rable_buffer_heap_map_slots64"),
         }
     }

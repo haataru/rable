@@ -128,3 +128,5 @@ wrong owner token despite identical bytes, missing proof/unknown status,
 and overlength or exhausted schedules. Each negative must fail before any
 publication or physical launch. Existing gates and fixed approved native
 regressions remain independently preserved.
+
+The public-extension candidate selects the minimum tier from all stored literal reserve sites before proof, uses the same exact wider retained-image model comparison, and keeps fixed private wider artifacts ineligible for public publication. See [minimum-tier selection](heap-map-minimum-tier-selection.md). No generated process during any explicit build.
