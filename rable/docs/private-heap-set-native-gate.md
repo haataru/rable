@@ -1,4 +1,4 @@
-# Private Set emitter/gate integration plan
+# Private Set emitter/gate integration
 
 This private source candidate starts from `VerifiedHeapSet`, not Map Graph or
 MapPut. Two fixed sources cover i16 collisions/wrap and bool peer, u8
@@ -8,8 +8,11 @@ Bool true (machine exit 1), with all full response returns independently
 computed from the first allocation. Missing sites are [2,3,12] and
 [2,3,10]. Duplicate status is 1 with no lane writes/revision change;
 full status is 2. Source SetContains/SetRemove expose only Bool, not a
-previous value. These tests are model-only compiled fixtures, not public
-admission or physical evidence.
+previous value. Every complete and shorter allocation history is checked in the independent
+model. Both fixed source fixtures additionally have a controlled ordinary Linux
+observation of exit 1 after the original retained image passed the full gate.
+These observations do not cover actual allocation denial, general Set source
+admission, or public compilation.
 
 ## Shared layout, separate operations and authority
 
@@ -47,7 +50,9 @@ full/short schedules and precise missing reserve. Reject other mode/tier,
 changed source/plan/bytes, missing history, unsupported return before
 link, and forged duplicate write. Keep one original non-executable 0400
 image + held descriptor; no path/publication getter. Reobserve exact same
-bytes before/after each proof history, no relink, no process. No native
-host authority exists in the emitter or gate. Only a separate explicitly
-approved future fixed physical gate could launch one exact original after
-all of these checks; not part of this source stage.
+bytes before/after each proof history, no relink, no process. No native host authority exists in the emitter or model gate. A separate
+private physical test gate accepts only these two exact fixed source kinds,
+rechecks the original retained image and all histories, and launches once
+under controlled bounds. These ignored tests are individually required in
+CI after their model-only checks; no general launch or publication path is
+provided.
