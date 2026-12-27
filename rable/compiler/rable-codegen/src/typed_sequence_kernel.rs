@@ -17,7 +17,7 @@ use cranelift_object::object::{
 };
 use rable_logic::{
     ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand, NativeSequenceLayout,
-    PreparedTypedMachineLayout, TypedMachineRole, TypedMachineSlot,
+    PreparedTypedMachineLayout, TypedMachineRole,
 };
 use rable_semantics::{
     ResourceFixturePrimitive as P, TypedGraphFixtureFrame, TypedGraphShape, TypedSampleCallSite,

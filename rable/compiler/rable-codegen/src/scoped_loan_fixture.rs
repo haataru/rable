@@ -745,15 +745,15 @@ fn compare_complete(
             }
             (_, copy) => copy,
         };
-        if let Some((dest, bytes)) = copy {
-            if !b.copies.iter().any(|c| {
+        if let Some((dest, bytes)) = copy
+            && !b.copies.iter().any(|c| {
                 c.activation == b.activation
                     && usize::from(c.copy.local) == dest
                     && c.copy.bytes == bytes
                     && c.copy.freshly_written.iter().all(|&x| x)
-            }) {
-                return Err("actual scoped Copy projection differs".into());
-            }
+            })
+        {
+            return Err("actual scoped Copy projection differs".into());
         }
     }
     if boundaries.next().is_some() || loans.next().is_some() {
