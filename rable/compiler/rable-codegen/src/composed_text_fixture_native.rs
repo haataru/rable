@@ -209,6 +209,7 @@ impl<'p, 'g> Retained<'p, 'g> {
         )
         .map_err(|e| format!("exact text lower: {e:?}"))?;
         let verified = plan.graph().verified_module();
+        super::compare::check_scope(verified.module())?;
         if verified.module() != &source
             || plan.capacity_limit() != CAP
             || plan.max_growth_responses() != kind.growth()

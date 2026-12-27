@@ -1245,6 +1245,10 @@ fn all(source: &str, expected_status: u8, expected_prefixes: &[(&[u8], bool)], e
         (matched.normal, matched.count, matched.growth),
         (expected_status, 1usize << k, k)
     );
+    assert_eq!(
+        matched.short_complete + matched.short_exhausted,
+        (1usize << k) - 1
+    );
     let mut complete = Vec::new();
     for schedule in schedules(k) {
         let result =
@@ -1454,6 +1458,24 @@ fn reusable_text_gate_rejects_descriptor_decoder_and_false_exhaustion_without_la
         })
         .is_err()
     );
+}
+#[test]
+fn reusable_text_scope_checks_dormant_shapes_and_owner_roles() {
+    let m = lower(&single(&[0xc2, 0x80], 2));
+    super::compare::check_scope(&m).unwrap();
+    let mut bad = m.clone();
+    bad.shapes.push(Ty::I16);
+    assert!(super::compare::check_scope(&bad).is_err());
+    let mut bad = m;
+    let wide = bad.shapes.iter().position(|s| *s == Ty::U64).unwrap();
+    let local = bad
+        .functions
+        .iter_mut()
+        .flat_map(|f| f.locals.iter_mut())
+        .find(|l| matches!(l.kind, LocalKind::Owner(_)))
+        .unwrap();
+    local.kind = LocalKind::Owner(ir::OwnerType::vector(wide));
+    assert!(super::compare::check_scope(&bad).is_err());
 }
 #[test]
 fn decoded_text_recover_retry_peer_and_helper_all_three_growth_histories() {

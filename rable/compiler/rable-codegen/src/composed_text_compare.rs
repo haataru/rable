@@ -4,11 +4,13 @@ use super::differential::{
     check_descriptor, compare_decoded, event, exhausted, live, schedules, site,
 };
 use rable_logic::{
-    ComposedByteCompletion, ComposedByteStep, PreparedComposedTextMachineLayout, SequenceByteError,
-    SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
-    SequenceModuleResult, SequenceOwnerSnapshot, TextConversionKind as LogicConversion,
-    evaluate_composed_text_graph,
+    ByteSequenceEvent, ComposedByteCompletion, ComposedByteEvent, ComposedByteStep,
+    PreparedComposedTextMachineLayout, SequenceByteError, SequenceGrowthOutcome,
+    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation, SequenceModuleResult,
+    SequenceModuleSite, SequenceOwnerSnapshot, TextConversionKind as LogicConversion,
+    TextMachineSite, evaluate_composed_text_graph,
 };
+use rable_mir::Ty;
 use rable_mir::owned_sequence as seq;
 use rable_mir::owned_sequence::Value as SourceValue;
 use rable_semantics::{
@@ -20,6 +22,39 @@ use rable_semantics::{
     resource_reference::ReserveResponse as R,
 };
 type Result<T> = std::result::Result<T, String>;
+
+/// Deliberately narrow supported source catalog, including stored dormant
+/// declarations. The current independent native comparator does not encode
+/// nominal records, arbitrary scalar owners, loans or Unit calls.
+pub(super) fn check_scope(module: &seq::SequenceModule) -> Result<()> {
+    if module
+        .shapes
+        .iter()
+        .any(|ty| !matches!(ty, Ty::Bool | Ty::U8 | Ty::U16 | Ty::U64))
+    {
+        return Err("text profile supports only bool/u8/u16/u64 Copy shapes".into());
+    }
+    let owner = |o: seq::OwnerType| match (o.flavor, module.shapes.get(o.shape)) {
+        (seq::OwnerFlavor::Utf8Text, Some(Ty::U8))
+        | (seq::OwnerFlavor::Vector, Some(Ty::U8 | Ty::U16)) => Ok(()),
+        _ => Err("text profile supports String, Vec<u8> and Vec<u16> owners".to_owned()),
+    };
+    for function in &module.functions {
+        for local in &function.locals {
+            match local.kind {
+                seq::LocalKind::Owner(o) => owner(o)?,
+                seq::LocalKind::Value(_) => (),
+                _ => return Err("text profile does not support whole-owner loans".into()),
+            }
+        }
+        match function.result {
+            seq::FunctionResult::Owner(o) => owner(o)?,
+            seq::FunctionResult::Copy(_) => (),
+            _ => return Err("text profile does not support Unit returns".into()),
+        }
+    }
+    Ok(())
+}
 fn proof_owner(s: &Snapshot) -> SequenceOwnerSnapshot {
     SequenceOwnerSnapshot {
         identity: s.id.generation(),
@@ -129,10 +164,23 @@ pub(super) struct Complete {
     pub(super) steps: Vec<ComposedByteStep>,
     pub(super) proof: SequenceModuleObservation,
 }
+enum History {
+    Complete(Complete),
+    Exhausted {
+        site: SequenceModuleSite,
+        steps: Vec<ComposedByteStep>,
+    },
+}
 pub(super) fn reference_history(
     plan: &PreparedComposedTextMachineLayout<'_>,
     s: &[A],
 ) -> Result<Option<Complete>> {
+    Ok(match history(plan, s)? {
+        History::Complete(fact) => Some(fact),
+        History::Exhausted { .. } => None,
+    })
+}
+fn history(plan: &PreparedComposedTextMachineLayout<'_>, s: &[A]) -> Result<History> {
     if s.len() > plan.max_growth_responses() || plan.max_growth_responses() > 3 {
         return Err("text reference history outside bound".into());
     }
@@ -180,24 +228,43 @@ pub(super) fn reference_history(
             if !verified.observations().contains(&proof) {
                 return Err("text source history outside proved rows".into());
             }
-            Ok(Some(Complete {
+            Ok(History::Complete(Complete {
                 status: *status,
                 consumed: source.reserves_consumed,
                 steps: expected,
                 proof,
             }))
         }
-        ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse)
-            if unused == 0
-                && matches!(
-                    byte.completion,
-                    ComposedByteCompletion::Stopped {
-                        error: SequenceByteError::MissingResponse,
-                        ..
-                    }
-                ) =>
-        {
-            Ok(None)
+        ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse) if unused == 0 => {
+            let ComposedByteCompletion::Stopped {
+                site,
+                error: SequenceByteError::MissingResponse,
+            } = byte.completion
+            else {
+                return Err("text reference exhaustion disagrees with byte model".into());
+            };
+            let f = u16::try_from(site.function).map_err(|_| "text exhaust function")?;
+            let b = u16::try_from(site.site.block).map_err(|_| "text exhaust block")?;
+            let op = site
+                .site
+                .op
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| "text exhaust op")?;
+            let target = plan.frames().get(site.function).and_then(|frame| {
+                frame.reserve_byte_target(TextMachineSite {
+                    function: f,
+                    block: b,
+                    op,
+                })
+            });
+            if target.is_none_or(|n| n == 0) {
+                return Err("text exhaustion is not a sealed positive reserve site".into());
+            }
+            Ok(History::Exhausted {
+                site,
+                steps: expected,
+            })
         }
         _ => Err("text nonordinary or mismatched completion".into()),
     }
@@ -209,6 +276,8 @@ pub(super) struct MatchedHistories {
     pub(super) normal: u8,
     pub(super) count: usize,
     pub(super) growth: usize,
+    pub(super) short_complete: usize,
+    pub(super) short_exhausted: usize,
 }
 
 fn compare_history(
@@ -216,11 +285,11 @@ fn compare_history(
     descriptor: &TextTypedFixturePlan,
     schedule: &[A],
     observe: &mut impl FnMut(&[A]) -> Result<TextTypedObservation>,
-) -> Result<Option<Complete>> {
-    let expected = reference_history(plan, schedule)?;
-    let Some(fact) = expected else {
+) -> Result<History> {
+    let expected = history(plan, schedule)?;
+    let History::Complete(fact) = expected else {
         return match observe(schedule) {
-            Err(error) if exhausted(&error) => Ok(None),
+            Err(error) if exhausted(&error) => Ok(expected),
             Err(error) => Err(format!("wrong text exhaustion failure: {error}")),
             Ok(_) => Err("incomplete text history produced a decoded result".into()),
         };
@@ -248,7 +317,7 @@ fn compare_history(
         descriptor,
         &actual,
     )?;
-    Ok(Some(fact))
+    Ok(History::Complete(fact))
 }
 
 /// Complete finite model correspondence of a closed text graph. The caller
@@ -258,6 +327,7 @@ pub(super) fn compare_all(
     descriptor: &TextTypedFixturePlan,
     mut observe: impl FnMut(&[A]) -> Result<TextTypedObservation>,
 ) -> Result<MatchedHistories> {
+    check_scope(plan.graph().verified_module().module())?;
     check_descriptor(plan, descriptor)?;
     let k = plan.max_growth_responses();
     if k > 3 {
@@ -267,8 +337,10 @@ pub(super) fn compare_all(
     let mut covered = Vec::new();
     let mut normal = None;
     for schedule in schedules(k) {
-        let fact = compare_history(plan, descriptor, &schedule, &mut observe)?
-            .ok_or("full text schedule exhausted")?;
+        let History::Complete(fact) = compare_history(plan, descriptor, &schedule, &mut observe)?
+        else {
+            return Err("full text schedule exhausted".into());
+        };
         if schedule.iter().all(|a| *a == A::Available) && normal.replace(fact.status).is_some() {
             return Err("duplicate text normal history".into());
         }
@@ -284,20 +356,49 @@ pub(super) fn compare_all(
     {
         return Err("text proof coverage differs".into());
     }
+    let (mut short_complete, mut short_exhausted) = (0, 0);
     for n in 0..k {
         for schedule in schedules(n) {
-            if let Some(short) = compare_history(plan, descriptor, &schedule, &mut observe)?
-                && !complete
-                    .iter()
-                    .any(|(full, fact)| full.starts_with(&schedule) && *fact == short)
-            {
-                return Err("short completed text history differs from full prefix".into());
+            match compare_history(plan, descriptor, &schedule, &mut observe)? {
+                History::Complete(short) => {
+                    if !complete
+                        .iter()
+                        .any(|(full, fact)| full.starts_with(&schedule) && *fact == short)
+                    {
+                        return Err("short completed text history differs from full prefix".into());
+                    }
+                    short_complete += 1;
+                }
+                History::Exhausted { site, steps } => {
+                    if !complete.iter().any(|(full, fact)| {
+                        full.starts_with(&schedule)
+                            && fact.steps.starts_with(&steps)
+                            && fact.steps.get(steps.len()).is_some_and(|next| {
+                                next.site == site
+                                    && matches!(
+                                        next.event,
+                                        ComposedByteEvent::Operation(ByteSequenceEvent::Reserve {
+                                            response: Some(_),
+                                            ..
+                                        })
+                                    )
+                            })
+                    }) {
+                        return Err("short exhausted text history lacks exact positive-reserve continuation".into());
+                    }
+                    short_exhausted += 1;
+                }
             }
         }
+    }
+    if short_complete + short_exhausted != (1usize << k) - 1 {
+        return Err("wrong number of short text histories".into());
     }
     Ok(MatchedHistories {
         normal: normal.ok_or("missing all-available text history")?,
         count: complete.len(),
         growth: k,
+        short_complete,
+        short_exhausted,
     })
 }
