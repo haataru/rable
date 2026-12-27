@@ -1090,10 +1090,7 @@ fn compare_source_and_byte(
     match &source.completion {
         ModuleCompletion::Returned(Some(Value::U8(status)))
             if byte.completion == ComposedByteCompletion::Returned(*status)
-                && byte.live.is_empty() =>
-        {
-            ()
-        }
+                && byte.live.is_empty() => {}
         ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse)
             if unused == 0
                 && matches!(
