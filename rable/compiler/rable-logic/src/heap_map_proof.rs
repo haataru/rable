@@ -218,7 +218,10 @@ impl State {
         }
         let live_maps = self.owners.values().filter(|o| o.backing.is_some()).count() as u64;
         let peak_maps = live_maps.checked_add(1).ok_or(ProofError::Invariant)?;
-        let peak_bytes = self.live_bytes()?.checked_add(target_bytes).ok_or(ProofError::Invariant)?;
+        let peak_bytes = self
+            .live_bytes()?
+            .checked_add(target_bytes)
+            .ok_or(ProofError::Invariant)?;
         if peak_maps > self.tier.peak_mappings() || peak_bytes > self.tier.peak_bytes() {
             return Err(ProofError::Invariant);
         }
