@@ -1,23 +1,21 @@
 //! Independent model-only acceptance for actual whole FilePrefixComposite
 //! source. Expected lanes, outcomes and descriptor lifecycle come from
 //! literal byte arithmetic and the sealed independent source observation.
-use super::{PreparedFixture, prepare_fixture};
+use super::{
+    PreparedFixture,
+    compare::{CompareFailure, compare_complete},
+    prepare_fixture,
+};
 use rable_logic::{
     file_prefix_composite::{VerifiedFilePrefixComposite, verify_file_prefix_composite},
-    file_prefix_composite_reference::{
-        CompositeCompletion, CompositeReport, interpret_verified_file_prefix_composite,
-    },
+    file_prefix_composite_reference::{CompositeCompletion, CompositeReport},
 };
 use rable_mir::file_prefix_composite::check_file_prefix_composite_source;
 use rable_semantics::{
-    DescriptorEvent, DescriptorRole, ElfFilePrefixCompositeObservation, FileClosePolicy,
-    FileOpenOutcome, FileOpenPolicy, FilePrefixAllocationRole, FilePrefixCompositePolicy,
-    FileValidatorRead, FileValidatorReadRole, FileValidatorResponseKind, OpenFailure,
+    ElfFilePrefixCompositeObservation, FileClosePolicy, FileOpenPolicy, FilePrefixAllocationRole,
+    FilePrefixCompositePolicy, FileValidatorRead, FileValidatorReadRole, OpenFailure,
     ResourceFixtureAllocation as A,
-    file_prefix_reference::{
-        CloseResponse, CloseStatus, Completion, CopyPrefix, LiveResources, OpenOutcome,
-        OpenResponse, ReadResponse, Region, ReleaseOutcome, ReserveOutcome, Schedule,
-    },
+    file_prefix_reference::{Completion, CopyPrefix, Fault, Incomplete},
 };
 
 const DRIVER: &str =
@@ -142,56 +140,13 @@ fn policy<'a>(n: u64, reads: &'a [FileValidatorRead<'a>]) -> FilePrefixComposite
         },
     }
 }
-fn reserve(allocations: &[A], index: usize) -> ReserveOutcome {
-    match allocations.get(index) {
-        Some(A::Available) => ReserveOutcome::Available,
-        Some(A::Denied) => ReserveOutcome::Denied,
-        None => ReserveOutcome::Unknown,
-    }
-}
-fn reference_reads<'a>(reads: &[FileValidatorRead<'a>]) -> Vec<ReadResponse<'a>> {
-    reads
-        .iter()
-        .map(|r| match r {
-            FileValidatorRead::Data(bytes) => ReadResponse::Data(bytes),
-            FileValidatorRead::Eof => ReadResponse::Eof,
-            FileValidatorRead::Error => ReadResponse::Error,
-        })
-        .collect()
-}
-fn reference_schedule<'a>(
-    p: FilePrefixCompositePolicy<'_>,
-    reads: &'a [ReadResponse<'a>],
-) -> Schedule<'a> {
-    Schedule {
-        path_reserve: reserve(p.allocations, 0),
-        open: match p.open {
-            FileOpenPolicy::Opened => OpenResponse::Opened,
-            FileOpenPolicy::Deny(_) => OpenResponse::Denied,
-        },
-        // The zero-capacity main reserve cannot consume a positive mapping
-        // response. Probe still reserves one distinct byte before any read.
-        main_reserve: if p.max_bytes == 0 {
-            ReserveOutcome::Available
-        } else {
-            reserve(p.allocations, 1)
-        },
-        probe_reserve: reserve(p.allocations, if p.max_bytes == 0 { 1 } else { 2 }),
-        reads,
-        close: match p.close {
-            FileClosePolicy::Closed => CloseResponse::Closed,
-            FileClosePolicy::Error => CloseResponse::Error,
-        },
-        release: ReleaseOutcome::Released,
-    }
-}
 fn reference(
     proof: &VerifiedFilePrefixComposite,
     p: FilePrefixCompositePolicy<'_>,
 ) -> CompositeReport {
-    let reads = reference_reads(p.reads);
-    interpret_verified_file_prefix_composite(proof, reference_schedule(p, &reads), 100_000).unwrap()
+    super::compare::reference(proof, p).unwrap()
 }
+
 fn packed(bytes: &[u8]) -> CopyPrefix {
     let mut lanes = [0u8; 16];
     lanes[..bytes.len()].copy_from_slice(bytes);
@@ -202,86 +157,11 @@ fn packed(bytes: &[u8]) -> CopyPrefix {
     }
 }
 
-// Expected acquired roles depend only on the chosen abstract open stage.
-// Track exact releases, success/failure, no duplicate acquisition or leak.
-fn descriptors(p: FilePrefixCompositePolicy<'_>, actual: &ElfFilePrefixCompositeObservation) {
-    use DescriptorRole::{Directory, Probe, Readable};
-    use OpenFailure::*;
-    let expected: &[DescriptorRole] = if p.allocations.first() != Some(&A::Available) {
-        &[]
-    } else {
-        match p.open {
-            FileOpenPolicy::Deny(ProbeOpen) => &[],
-            FileOpenPolicy::Deny(
-                ProbeStat
-                | ProbeMissingMask
-                | ProbeNotRegular
-                | ProbeFilesystem
-                | ProbeUnsupportedFilesystem
-                | DirectoryOpen,
-            ) => &[Probe],
-            FileOpenPolicy::Deny(DirectoryFilesystem | DirectoryWrongFilesystem | ReadableOpen) => {
-                &[Probe, Directory]
-            }
-            _ => &[Probe, Directory, Readable],
-        }
-    };
-    let mut acquired = Vec::new();
-    let mut live = Vec::new();
-    for event in &actual.file.descriptors {
-        match *event {
-            DescriptorEvent::Acquired(role) => {
-                assert!(!acquired.contains(&role));
-                acquired.push(role);
-                live.push(role);
-            }
-            DescriptorEvent::Released { role, success } => {
-                let slot = live
-                    .iter()
-                    .position(|&id| id == role)
-                    .expect("release without acquired descriptor");
-                live.remove(slot);
-                let expected_failure = matches!(
-                    (p.open, role),
-                    (FileOpenPolicy::Deny(DirectoryClose), Directory)
-                        | (FileOpenPolicy::Deny(ProbeClose), Probe)
-                ) || (p.open == FileOpenPolicy::Opened
-                    && role == Readable
-                    && p.close == FileClosePolicy::Error);
-                assert_eq!(success, !expected_failure);
-            }
-        }
-    }
-    assert_eq!(acquired, expected);
-    assert!(live.is_empty());
-    if p.allocations.first() == Some(&A::Available) && p.open == FileOpenPolicy::Opened {
-        assert_eq!(
-            actual.file.descriptors,
-            [
-                DescriptorEvent::Acquired(Probe),
-                DescriptorEvent::Acquired(Directory),
-                DescriptorEvent::Acquired(Readable),
-                DescriptorEvent::Released {
-                    role: Directory,
-                    success: true
-                },
-                DescriptorEvent::Released {
-                    role: Probe,
-                    success: true
-                },
-                DescriptorEvent::Released {
-                    role: Readable,
-                    success: p.close == FileClosePolicy::Closed
-                }
-            ]
-        );
-    }
-}
-
 // Both test-only image types must independently check their held bytes
 // before and after each model observation. The executable's private marker
 // invokes these same cases, without converting the model-only fixture.
 trait ModelObservation {
+    fn proof(&self) -> &VerifiedFilePrefixComposite;
     fn observe(
         &self,
         policy: FilePrefixCompositePolicy<'_>,
@@ -289,6 +169,9 @@ trait ModelObservation {
     fn check_bytes(&self) -> Result<(), String>;
 }
 impl ModelObservation for PreparedFixture<'_> {
+    fn proof(&self) -> &VerifiedFilePrefixComposite {
+        self.proof
+    }
     fn observe(
         &self,
         policy: FilePrefixCompositePolicy<'_>,
@@ -314,8 +197,11 @@ fn compare(
     analyzer: Analyzer,
     expected: Expected<'_>,
 ) -> ElfFilePrefixCompositeObservation {
-    let want = reference(proof, p);
-    let actual = fixture.observe(p).unwrap();
+    assert!(std::ptr::eq(proof, fixture.proof()));
+    let matched = compare_complete(fixture.proof(), p, |policy| fixture.observe(policy)).unwrap();
+    let want = &matched.reference;
+    // Keep an independent literal oracle outside the reusable comparator.
+    // The full reference/decoded comparison alone is not the literal test.
     let exit = match expected {
         Expected::Application(bytes) => {
             let lanes = packed(bytes);
@@ -328,7 +214,11 @@ fn compare(
                 panic!("expected literal application")
             };
             assert_eq!(status.value(), value);
-            let call = actual.helper.as_ref().expect("actual helper missing");
+            let call = matched
+                .actual
+                .helper
+                .as_ref()
+                .expect("actual helper missing");
             assert_eq!(
                 (call.lo, call.hi, call.used),
                 (lanes.lo, lanes.hi, lanes.used)
@@ -344,132 +234,12 @@ fn compare(
             assert_eq!(status.tagged_code(), code);
             assert_eq!(want.helper_calls, 0);
             assert!(want.helper_input.is_none());
-            assert!(actual.helper.is_none());
+            assert!(matched.actual.helper.is_none());
             code
         }
     };
-    let report = &want.acquisition;
-    assert_eq!(
-        report.live_resources,
-        LiveResources {
-            path: false,
-            main: false,
-            probe: false,
-            files: 0
-        }
-    );
-    assert_eq!(
-        (actual.file.elf.exit_arg, actual.file.elf.exit),
-        (u64::from(exit), exit)
-    );
-    match (&report.open, &actual.file.open) {
-        (None, None) => (),
-        (Some(w), Some(g)) => {
-            assert_eq!(g.path, w.path);
-            assert_eq!(g.path, b"input.txt");
-            assert_eq!(
-                g.outcome,
-                match (w.outcome, p.open) {
-                    (OpenOutcome::Opened, FileOpenPolicy::Opened) => FileOpenOutcome::Opened,
-                    (OpenOutcome::Denied, FileOpenPolicy::Deny(stage)) =>
-                        FileOpenOutcome::Denied(stage),
-                    _ => panic!("reference open result diverges from supplied policy"),
-                }
-            );
-        }
-        _ => panic!("open event presence differs from independent reference"),
-    }
-    assert_eq!(
-        actual.file.close,
-        report.close.map(|c| match c {
-            CloseStatus::Closed => FileClosePolicy::Closed,
-            CloseStatus::Error => FileClosePolicy::Error,
-        })
-    );
-    assert_eq!(actual.file.reads.len(), report.reads.len());
-    assert_eq!(actual.file.reads_consumed, report.reads_consumed);
-    assert_eq!(actual.file.unused_reads, report.unused_reads);
-    let (mut main, mut probe) = (Vec::new(), Vec::new());
-    for (got, want) in actual.file.reads.iter().zip(&report.reads) {
-        let prefix = match want.region {
-            Region::Main => {
-                assert_eq!(got.role, FileValidatorReadRole::Main);
-                &mut main
-            }
-            Region::Probe => {
-                assert_eq!(got.role, FileValidatorReadRole::Probe);
-                &mut probe
-            }
-        };
-        assert_eq!(got.offset, prefix.len() as u64);
-        assert_eq!((got.requested, got.actual), (want.requested, want.actual));
-        assert_eq!(
-            got.response,
-            match want.status {
-                0 => FileValidatorResponseKind::Data,
-                1 => FileValidatorResponseKind::Eof,
-                2 => FileValidatorResponseKind::Error,
-                _ => panic!("unexpected source response"),
-            }
-        );
-        prefix.extend_from_slice(&want.bytes);
-        assert_eq!(got.prefix_after.as_slice(), prefix.as_slice());
-    }
-    assert_eq!(
-        main,
-        report
-            .main_prefix
-            .as_ref()
-            .map(|s| s.bytes.clone())
-            .unwrap_or_default()
-    );
-    assert_eq!(
-        probe,
-        report
-            .probe_prefix
-            .as_ref()
-            .map(|s| s.bytes.clone())
-            .unwrap_or_default()
-    );
-    descriptors(p, &actual);
-    let mut allocation_rows = Vec::new();
-    for (role, size, reserved) in [
-        (FilePrefixAllocationRole::Path, 9, report.path_reserved),
-        (
-            FilePrefixAllocationRole::Main,
-            p.max_bytes,
-            report.main_reserved,
-        ),
-        (FilePrefixAllocationRole::Probe, 1, report.probe_reserved),
-    ] {
-        if size != 0
-            && let Some(ok) = reserved
-        {
-            allocation_rows.push((role, size, if ok { A::Available } else { A::Denied }));
-        }
-    }
-    assert_eq!(
-        actual
-            .allocations
-            .iter()
-            .map(|r| (r.role, r.size, r.response))
-            .collect::<Vec<_>>(),
-        allocation_rows
-    );
-    assert_eq!(actual.allocations_consumed, allocation_rows.len());
-    assert_eq!(
-        actual.unused_allocations,
-        p.allocations.len() - allocation_rows.len()
-    );
-    assert_eq!(
-        actual
-            .allocations
-            .iter()
-            .map(|r| r.response)
-            .collect::<Vec<_>>(),
-        p.allocations[..allocation_rows.len()]
-    );
-    actual
+    assert_eq!(matched.exit, exit);
+    matched.actual
 }
 
 fn check_success_corpus(
@@ -769,5 +539,105 @@ fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject(
         fixture
             .observe(policy(16, &[FileValidatorRead::Eof]))
             .is_err()
+    );
+}
+
+#[test]
+fn private_file_prefix_fallible_comparator_rejects_nonordinary_before_decoder() {
+    use FileValidatorRead::{Data, Eof};
+    let checked = proof(&source(16, Analyzer::Digits));
+    fn never(
+        _: FilePrefixCompositePolicy<'_>,
+    ) -> Result<ElfFilePrefixCompositeObservation, String> {
+        panic!("nonordinary source reached decoder");
+    }
+    for reads in [&[][..], &[Data(b"x")][..], &[Data(b"0123456789abcdef")][..]] {
+        assert_eq!(
+            compare_complete(&checked, policy(16, reads), never).unwrap_err(),
+            CompareFailure::Incomplete(Incomplete::MissingReadResponse)
+        );
+    }
+    for reads in [
+        &[Data(b"")][..],
+        &[Data(b"0123456789abcdef"), Data(b"xy")][..],
+    ] {
+        assert!(matches!(
+            compare_complete(&checked, policy(16, reads), never),
+            Err(CompareFailure::Policy(_))
+        ));
+    }
+    assert_eq!(
+        compare_complete(&checked, policy(16, &[Data(b"0123456789abcdefg")]), never).unwrap_err(),
+        CompareFailure::Fault(Fault::MalformedData {
+            requested: 16,
+            actual: 17
+        })
+    );
+    for allocations in [&[][..], &[A::Available][..], &[A::Available; 2][..]] {
+        let p = FilePrefixCompositePolicy {
+            allocations,
+            ..policy(16, &[Eof])
+        };
+        assert!(matches!(
+            compare_complete(&checked, p, never),
+            Err(CompareFailure::Incomplete(_))
+        ));
+    }
+    for p in [
+        policy(0, &[Eof]),
+        FilePrefixCompositePolicy {
+            allocations: &[A::Available; 4],
+            ..policy(16, &[Eof])
+        },
+    ] {
+        assert!(matches!(
+            compare_complete(&checked, p, never),
+            Err(CompareFailure::Policy(_))
+        ));
+    }
+    assert_eq!(
+        compare_complete(&checked, policy(16, &[Eof]), |_| Err(
+            "decoder refused".into()
+        ))
+        .unwrap_err(),
+        CompareFailure::Decoder("decoder refused".into())
+    );
+}
+
+#[test]
+fn private_file_prefix_fallible_comparator_rejects_changed_decoded_observation() {
+    use FileValidatorRead::{Data, Eof};
+    let checked = proof(&source(16, Analyzer::Digits));
+    let fixture = prepare_fixture(&checked).unwrap();
+    let reads = [Data(b"7"), Eof];
+    let p = policy(16, &reads);
+    let actual = fixture.observe(p).unwrap();
+    let mut wrong_call = actual.clone();
+    wrong_call.helper.as_mut().unwrap().lo ^= 1;
+    assert_eq!(
+        compare_complete(&checked, p, |_| Ok(wrong_call)).unwrap_err(),
+        CompareFailure::Mismatch("actual helper arguments")
+    );
+    let mut wrong_read = actual.clone();
+    wrong_read.file.reads[0].prefix_after[0] ^= 1;
+    assert_eq!(
+        compare_complete(&checked, p, |_| Ok(wrong_read)).unwrap_err(),
+        CompareFailure::Mismatch("actual initialized bytes after read")
+    );
+    let mut wrong_allocation = actual.clone();
+    wrong_allocation.allocations[0].size += 1;
+    assert_eq!(
+        compare_complete(&checked, p, |_| Ok(wrong_allocation)).unwrap_err(),
+        CompareFailure::Mismatch("actual allocation role/size/result")
+    );
+    let mut wrong_descriptors = actual.clone();
+    wrong_descriptors.file.descriptors.swap(3, 4);
+    assert_eq!(
+        compare_complete(&checked, p, |_| Ok(wrong_descriptors)).unwrap_err(),
+        CompareFailure::Mismatch("actual descriptor acquisition/release order or result")
+    );
+    assert_eq!(
+        compare_complete(&checked, p, |_| Ok(actual)).unwrap().exit,
+        2
     );
 }

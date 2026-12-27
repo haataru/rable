@@ -108,6 +108,9 @@ impl<'p> RetainedNative<'p> {
     }
 }
 impl ModelObservation for RetainedNative<'_> {
+    fn proof(&self) -> &VerifiedFilePrefixComposite {
+        self.proof
+    }
     fn check_bytes(&self) -> Result<(), String> {
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
         if !meta.is_file()

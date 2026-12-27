@@ -728,5 +728,8 @@ impl PreparedFixture<'_> {
     }
 }
 
+#[path = "file_prefix_composite_compare.rs"]
+mod compare;
+
 #[path = "file_prefix_composite_fixture_cases.rs"]
 mod cases;
