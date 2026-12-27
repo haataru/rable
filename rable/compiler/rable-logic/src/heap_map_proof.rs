@@ -479,6 +479,61 @@ pub fn verify_minimum_tier(source: &str) -> R<VerifiedHeapMap> {
     verify_graph(graph)
 }
 
+/// Dispatch exactly once from a structurally classified source; a rejected
+/// proof is never retried in the other dialect. This is proof, not linking.
+#[derive(Debug)]
+pub struct ClassifiedMapProof {
+    inner: SelectedProof,
+}
+
+#[derive(Debug)]
+enum SelectedProof {
+    Legacy(VerifiedHeapMap),
+    Typed(VerifiedTypedHeapMap),
+}
+
+impl ClassifiedMapProof {
+    pub fn typed(&self) -> Option<&VerifiedTypedHeapMap> {
+        match &self.inner {
+            SelectedProof::Typed(proof) => Some(proof),
+            _ => None,
+        }
+    }
+    pub fn into_legacy(self) -> Option<VerifiedHeapMap> {
+        match self.inner {
+            SelectedProof::Legacy(proof) => Some(proof),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ClassifiedMapProofError {
+    Projection(graph::ProjectionError),
+    Legacy(ProofError),
+    Typed(TypedProofError),
+}
+
+pub fn verify_classified(source: &str) -> Result<ClassifiedMapProof, ClassifiedMapProofError> {
+    let classified =
+        graph::classify_heap_map_source(source).map_err(ClassifiedMapProofError::Projection)?;
+    if let Some(graph) = classified.legacy() {
+        return verify_graph(graph.clone())
+            .map(|proof| ClassifiedMapProof {
+                inner: SelectedProof::Legacy(proof),
+            })
+            .map_err(ClassifiedMapProofError::Legacy);
+    }
+    let graph = classified
+        .typed()
+        .expect("sealed classifier has exactly one graph");
+    typed::verify_typed_graph(graph.clone())
+        .map(|proof| ClassifiedMapProof {
+            inner: SelectedProof::Typed(proof),
+        })
+        .map_err(ClassifiedMapProofError::Typed)
+}
+
 fn verify_graph(graph: Graph) -> R<VerifiedHeapMap> {
     if graph.sites().len() > graph.tier().max_operations()
         || graph.positive_reserve_sites() > graph.tier().max_positive_reserve_sites()

@@ -15,9 +15,15 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
     let source = super::project::load_heap_map_source(path).map_err(|why| why.human(path))?;
     let report = rable_codegen::build_heap_map_elf(&source, output)
         .map_err(|why| format!("{}: heap-map rejected: {why}", path.display()))?;
+    let domain = if report.typed {
+        "typed bool/u8/i16/u64 Copy keys/values, capacities 0/2/4/8"
+    } else {
+        "u64/u64 Copy keys/values, capacities 0/2/4/8/16/32/64/128/256"
+    };
     println!(
-        "built {}: bounded heap-map profile; u64/u64 Copy keys/values, capacities 0/2/4/8/16/32/64/128/256; selected tier {} slots; {} full modeled allocation histories (maximum {} positive reserve sites), {} shorter complete and {} shorter incomplete histories; modeled ordinary exit {}; modeled exits {:?}",
+        "built {}: bounded heap-map profile; {}; selected tier {} slots; {} full modeled allocation histories (maximum {} positive reserve sites), {} shorter complete and {} shorter incomplete histories; modeled ordinary exit {}; modeled exits {:?}",
         output.display(),
+        domain,
         report.max_table_slots,
         report.modeled_full_histories,
         report.max_positive_reserve_sites,
