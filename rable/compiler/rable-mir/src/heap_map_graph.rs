@@ -385,6 +385,9 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
     lower_source_with_tier(source, HeapMapTier::Slots8)
 }
 
+// Single horizon shared by legacy minimum projection and future dialect classifier.
+const LEGACY_MINIMUM_HORIZON: HeapMapTier = HeapMapTier::Slots64;
+
 /// Classify once from the complete structurally checked raw source.
 /// Parsing uses the finite Slots64 *shape* horizon only, never tries a
 /// narrow proof/emitter, and derives the minimum tier from every stored
@@ -392,7 +395,10 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
 /// Even a no-op reserve or a reserve beyond a missing-response prefix is
 /// included. Non-capacity literals and comments cannot affect selection.
 pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError> {
-    let mut graph = lower_source_with_tier(source, HeapMapTier::Slots64)?;
+    minimize_legacy_tier(lower_source_with_tier(source, LEGACY_MINIMUM_HORIZON)?)
+}
+
+fn minimize_legacy_tier(mut graph: Graph) -> Result<Graph, ProjectionError> {
     let max = graph
         .sites
         .iter()
@@ -431,6 +437,19 @@ pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, 
         |ty| *ty == Type::U64,
         "expected verified no-argument u64 main with exact Alloc effect and one finite contract",
     )?;
+    lower_legacy_main(source, tier, main)
+}
+
+fn lower_legacy_main(
+    source: &str,
+    tier: HeapMapTier,
+    main: rable_syntax::Function,
+) -> Result<Graph, ProjectionError> {
+    // Also called by the single-parse classifier: never skip the original
+    // exact u64 return gate when that classifier admitted wider syntax.
+    if main.ret != Type::U64 {
+        return reject(main.span, "expected exact u64 legacy map return type");
+    }
     let mut allowed = BTreeSet::new();
     return_contract(&main.ensures[0], &mut allowed)?;
     let mut lower = Lower {
@@ -495,6 +514,83 @@ pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, 
         allowed_returns: allowed.into_iter().collect(),
         positive_reserve_sites: lower.positive_reserve_sites,
     })
+}
+
+/// A source-selected layout is structural evidence only. This wrapper has
+/// no raw graph constructor, proof/emitter authority or fallback conversion.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClassifiedHeapMap {
+    inner: ClassifiedGraph,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ClassifiedGraph {
+    Legacy(Graph),
+    Typed(TypedGraph),
+}
+
+impl ClassifiedHeapMap {
+    pub fn legacy(&self) -> Option<&Graph> {
+        match &self.inner {
+            ClassifiedGraph::Legacy(graph) => Some(graph),
+            ClassifiedGraph::Typed(_) => None,
+        }
+    }
+
+    pub fn typed(&self) -> Option<&TypedGraph> {
+        match &self.inner {
+            ClassifiedGraph::Legacy(_) => None,
+            ClassifiedGraph::Typed(graph) => Some(graph),
+        }
+    }
+}
+
+/// Private future admission classifier. Parse exactly one envelope, classify
+/// all declared owner/result types before selecting a projection, and consume
+/// that same parsed function once. No syntax rewriting or retry after error.
+/// A non-u64/u64 map or a parameterized put/lookup result requests the typed
+/// dialect. Unparameterized put/lookup results request legacy, and mixing
+/// those two conventions is rejected even for a different owner. Untyped
+/// reserve results are common to both. The old all-u64/u64 no-parameter
+/// spelling remains legacy; literals or comments cannot select a dialect.
+/// This does not enable public typed proof, codegen or native compilation.
+pub fn classify_heap_map_source(source: &str) -> Result<ClassifiedHeapMap, ProjectionError> {
+    let main = parse_closed_main(
+        source,
+        |ty| crate::typed_map_scalar::ScalarKind::from_syntax(ty).is_ok(),
+        "expected verified no-argument scalar main with exact Alloc effect and one finite contract",
+    )?;
+    let mut typed_requested = false;
+    let mut legacy_result = None;
+    for stmt in &main.body {
+        let StmtKind::Let {
+            ty: Some(Type::Named(name, args)),
+            ..
+        } = &stmt.kind
+        else {
+            continue;
+        };
+        match (name.as_str(), args.as_slice()) {
+            ("HashMap", [Type::U64, Type::U64]) => {}
+            ("HashMap", _) => typed_requested = true,
+            ("MapPutResult" | "MapLookupResult", []) => legacy_result = Some(stmt.span),
+            ("MapPutResult" | "MapLookupResult", _) => typed_requested = true,
+            _ => {}
+        }
+    }
+    let inner = if typed_requested {
+        if let Some(span) = legacy_result {
+            return reject(span, "mixed legacy and typed map result declarations");
+        }
+        ClassifiedGraph::Typed(typed::lower_typed_main(source, main)?)
+    } else {
+        ClassifiedGraph::Legacy(minimize_legacy_tier(lower_legacy_main(
+            source,
+            LEGACY_MINIMUM_HORIZON,
+            main,
+        )?)?)
+    };
+    Ok(ClassifiedHeapMap { inner })
 }
 
 fn parse_closed_main(

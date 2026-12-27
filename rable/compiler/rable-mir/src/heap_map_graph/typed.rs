@@ -296,6 +296,13 @@ pub fn lower_typed_source(source: &str) -> Result<TypedGraph, ProjectionError> {
         |ty| ScalarKind::from_syntax(ty).is_ok(),
         "expected verified no-argument typed scalar main with exact Alloc effect and one finite contract",
     )?;
+    lower_typed_main(source, main)
+}
+
+pub(super) fn lower_typed_main(
+    source: &str,
+    main: rable_syntax::Function,
+) -> Result<TypedGraph, ProjectionError> {
     let return_kind =
         ScalarKind::from_syntax(&main.ret).map_err(|_| ProjectionError::Unsupported {
             span: main.span,
