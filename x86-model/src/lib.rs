@@ -9,7 +9,8 @@ mod closed_heap_map;
 pub use closed_heap_map::{
     HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapModelRun,
     HeapMapObservation, HeapMapOperation, HeapMapOperationObservation, HeapMapPlan, HeapMapSite,
-    HeapMapTableState, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
+    HeapMapTableState, HeapMapTier, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
+    model_closed_heap_map_elf_tier, model_closed_heap_map_elf_tier_checked,
 };
 mod closed_text_append_observation;
 mod file_fold;

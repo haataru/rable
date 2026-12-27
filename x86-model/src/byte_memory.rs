@@ -1,6 +1,6 @@
 //! Deterministic writable memory for the opt-in byte-buffer ELF profile.
 //! This is an abstract process memory: it never invokes a host syscall.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 pub(super) const MAX_MAPPING: u64 = 1024 * 1024;
 const MAX_LIVE: usize = 17; // sixteen owners plus a replacement during grow
 const MAX_STATIC: u64 = 64 * 1024;
@@ -35,6 +35,9 @@ pub enum ResourceFixtureAllocation {
 // and its write bit masks are not widened. Exact aligned u64 heap accesses
 // are expanded into byte events without trusting a runtime ledger.
 struct HeapMapSchedule {
+    tier: super::closed_heap_map::HeapMapTier,
+    total_events: Cell<usize>,
+    event_exhausted: Cell<bool>,
     decisions: Vec<ResourceFixtureAllocation>,
     used: usize,
     events: RefCell<Option<Vec<super::closed_heap_map::HeapMapEvent>>>,
@@ -110,11 +113,21 @@ impl Memory {
     pub(super) fn new_heap_map_fixture(
         decisions: &[ResourceFixtureAllocation],
     ) -> Result<Self, String> {
+        Self::new_heap_map_fixture_tier(decisions, super::closed_heap_map::HeapMapTier::Slots8)
+    }
+
+    pub(super) fn new_heap_map_fixture_tier(
+        decisions: &[ResourceFixtureAllocation],
+        tier: super::closed_heap_map::HeapMapTier,
+    ) -> Result<Self, String> {
         if decisions.len() > 3 {
             return Err("heap map allocation schedule outside bound".into());
         }
-        let mut m = Self::new(192)?;
+        let mut m = Self::new(tier.max_mapping_bytes())?;
         m.heap_map = Some(HeapMapSchedule {
+            tier,
+            total_events: Cell::new(0),
+            event_exhausted: Cell::new(false),
             decisions: decisions.to_vec(),
             used: 0,
             events: RefCell::new(None),
@@ -126,11 +139,39 @@ impl Memory {
     pub(super) fn is_heap_map_fixture(&self) -> bool {
         self.heap_map.is_some()
     }
+    pub(super) fn heap_map_tier(&self) -> Result<super::closed_heap_map::HeapMapTier, String> {
+        self.heap_map
+            .as_ref()
+            .map(|s| s.tier)
+            .ok_or("missing heap map schedule".into())
+    }
     pub(super) fn heap_map_consumed(&self) -> Result<usize, String> {
         self.heap_map
             .as_ref()
             .map(|s| s.used)
             .ok_or("missing heap map schedule".into())
+    }
+    pub(super) fn heap_map_event_exhausted(&self) -> bool {
+        self.heap_map
+            .as_ref()
+            .is_some_and(|s| s.event_exhausted.get())
+    }
+    fn heap_map_charge_events(s: &HeapMapSchedule, op_len: usize, n: usize) -> bool {
+        let total = s.total_events.get().checked_add(n);
+        if s.event_exhausted.get()
+            || op_len
+                .checked_add(n)
+                .is_none_or(|v| v > super::closed_heap_map::MAX_MAP_EVENTS)
+            || s.tier
+                .max_total_events()
+                .is_some_and(|limit| total.is_none_or(|v| v > limit))
+            || total.is_none()
+        {
+            s.event_exhausted.set(true);
+            return false;
+        }
+        s.total_events.set(total.expect("checked event sum"));
+        true
     }
     pub(super) fn begin_heap_map_events(&mut self) -> Result<(), String> {
         let s = self.heap_map.as_mut().ok_or("missing heap map schedule")?;
@@ -208,7 +249,7 @@ impl Memory {
             if rows
                 .len()
                 .checked_add(len)
-                .is_none_or(|n| n > super::closed_heap_map::MAX_MAP_EVENTS)
+                .is_none_or(|n| n > super::closed_heap_map::MAX_MAP_CONTROL_WRITES)
             {
                 return false;
             }
@@ -244,7 +285,7 @@ impl Memory {
         };
         if bytes.len() != 8
             || !addr.is_multiple_of(8)
-            || events.len() > super::closed_heap_map::MAX_MAP_EVENTS - 8
+            || !Self::heap_map_charge_events(s, events.len(), 8)
         {
             return false;
         }
@@ -265,7 +306,7 @@ impl Memory {
         let events = borrowed
             .as_mut()
             .ok_or("heap map syscall outside operation")?;
-        if events.len() >= super::closed_heap_map::MAX_MAP_EVENTS {
+        if !Self::heap_map_charge_events(s, events.len(), 1) {
             return Err("heap map event bound exceeded".into());
         }
         events.push(event);
@@ -524,7 +565,7 @@ impl Memory {
                 return Err("resource fixture live map bound exceeded".into());
             }
         } else if let Some(schedule) = &mut self.heap_map {
-            if !matches!(len, 48 | 96 | 192) || schedule.events.get_mut().is_none() {
+            if !schedule.tier.allows_mapping_bytes(len) || schedule.events.get_mut().is_none() {
                 return Err("heap map allocation outside admitted operation or capacity".into());
             }
             let response = *schedule
@@ -667,6 +708,91 @@ mod tests {
         let mut legacy = Memory::new_resource_fixture(&[Available]).unwrap();
         assert!(legacy.map(args(96)).is_err());
     }
+    #[test]
+    fn heap_map_tiers_allow_only_explicit_capacities_and_exact_last_lane() {
+        use super::super::closed_heap_map::HeapMapTier::*;
+        use ResourceFixtureAllocation::{Available, Denied};
+        for (tier, max) in [(Slots8, 8), (Slots16, 16), (Slots64, 64)] {
+            for slots in 0u64..=128 {
+                let allowed = [2, 4, 8, 16, 32, 64].contains(&slots) && slots <= max;
+                let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
+                m.begin_heap_map_events().unwrap();
+                let result = m.map(args(slots * 24));
+                assert_eq!(result.is_ok(), allowed, "{tier:?} {slots}");
+                if let Ok(base) = result {
+                    let end = base + slots * 24;
+                    assert!(m.write(end - 8, &9u64.to_le_bytes()));
+                    assert!(m.read(end - 8, &mut [0; 8]));
+                    assert!(!m.read(end, &mut [0; 8]));
+                    assert!(!m.write(end - 9, &[0; 8]));
+                    assert!(!m.write(end - 8, &[0; 16]));
+                    assert!(m.unmap(base, slots * 24 - 8).is_err());
+                    assert!(m.unmap(base, slots * 24).is_ok());
+                    assert!(!m.read(base, &mut [0; 8]));
+                    assert_eq!(m.heap_map_consumed().unwrap(), 1);
+                    assert_eq!(m.finish_heap_map_events().unwrap().len(), 18);
+                } else {
+                    assert_eq!(m.heap_map_consumed().unwrap(), 0);
+                    assert!(m.finish_heap_map_events().unwrap().is_empty());
+                }
+            }
+            let mut m =
+                Memory::new_heap_map_fixture_tier(&[Available, Denied, Available], tier).unwrap();
+            m.begin_heap_map_events().unwrap();
+            let a = m.map(args(max * 24)).unwrap();
+            assert_eq!(m.map(args(max * 24)).unwrap(), ENOMEM);
+            let b = m.map(args(max * 24)).unwrap();
+            assert_ne!(a, b);
+            assert!(
+                m.map(args(max * 24))
+                    .unwrap_err()
+                    .contains("schedule exhausted")
+            );
+            assert_eq!(m.heap_map_snapshot().unwrap().len(), 2);
+            assert!(m.unmap(a, max * 24).is_ok());
+            assert!(m.unmap(b, max * 24).is_ok());
+            assert_eq!(m.heap_map_consumed().unwrap(), 3);
+            assert!(m.heap_map_snapshot().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn heap_map_wide_aggregate_budget_is_exact_and_narrow_per_operation_unchanged() {
+        use super::super::closed_heap_map::{HeapMapTier::*, MAX_MAP_EVENTS};
+        use ResourceFixtureAllocation::Available;
+        for tier in [Slots8, Slots16, Slots64] {
+            let mut m = Memory::new_heap_map_fixture_tier(&[Available], tier).unwrap();
+            m.begin_heap_map_events().unwrap();
+            let base = m.map(args(48)).unwrap();
+            m.finish_heap_map_events().unwrap();
+            let limit = tier.max_total_events().unwrap_or(4 * MAX_MAP_EVENTS);
+            // Allocation consumed one event; all accesses here are aligned
+            // eight-byte lanes and each operation is within its old ceiling.
+            let mut remaining = (limit - 1) / 8;
+            while remaining != 0 {
+                let chunk = remaining.min(MAX_MAP_EVENTS / 8);
+                m.begin_heap_map_events().unwrap();
+                for _ in 0..chunk {
+                    assert!(m.read(base, &mut [0; 8]));
+                }
+                assert_eq!(m.finish_heap_map_events().unwrap().len(), chunk * 8);
+                remaining -= chunk;
+            }
+            m.begin_heap_map_events().unwrap();
+            assert_eq!(m.read(base, &mut [0; 8]), tier == Slots8);
+            assert_eq!(m.heap_map_event_exhausted(), tier != Slots8);
+            assert_eq!(m.heap_map_consumed().unwrap(), 1);
+        }
+        let mut m = Memory::new_heap_map_fixture_tier(&[Available], Slots64).unwrap();
+        m.begin_heap_map_events().unwrap();
+        let base = m.map(args(48)).unwrap();
+        for _ in 0..(MAX_MAP_EVENTS - 1) / 8 {
+            assert!(m.read(base, &mut [0; 8]));
+        }
+        assert!(!m.read(base, &mut [0; 8]));
+        assert!(m.heap_map_event_exhausted());
+    }
+
     #[test]
     fn static_contents_and_zero_tail_are_distinct_from_unmapped_space() {
         let mut m = Memory::new(MAX_MAPPING).unwrap();
