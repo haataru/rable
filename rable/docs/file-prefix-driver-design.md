@@ -1,6 +1,6 @@
-# Staged bounded file-prefix acquisition
+# Bounded fixed-file prefix composition
 
-**Staged source-bound composite proof and private decoded machine model.**
+**Explicit bounded build profile.** The source-bound symbolic acquisition remains a distinct checked component.
 `rable_mir::file_prefix::FilePrefixPlan` is a separate structural candidate.
 The concrete [source fixture](../compiler/rable-mir/tests/fixtures/file-prefix/acquire-prefix-draft.rb.txt)
 is recognized by `lower_file_prefix_source`, which returns only the exact
@@ -150,7 +150,7 @@ native admission token.
 
 ## Private decoded machine regression
 
-A test-only emitter lowers the exact composite acquisition plan using the
+The private model-only fixture lowers the exact composite acquisition plan using the
 existing bounded buffer and file runtime. At observed EOF it reads only
 the initialized prefix, packs the lanes and extent, closes and drops the
 resources, and invokes the scalar wrapper only on Ready. Its privately
@@ -182,14 +182,51 @@ The private input file, unused stdin and empty stdout/stderr remain
 unchanged. This is ordinary exit and fixture-integrity evidence, not proof
 of host read partitions, memory cleanup or universal machine refinement.
 
-## Remaining boundary
+## Explicit native build and limits
 
-The composite has no public build or executable admission route. The
-private physical result covers only the exact fixed scratch-file sources
-and tested ordinary host responses. User-selected file paths, an
-unrestricted file API and a generic native effectful calling convention
-remain outside this staged profile.
+```sh
+scratch=$(mktemp -d)
+target/debug/rable build examples/closed-file-prefix/main.rb --profile file-prefix -o "$scratch/prefix"
+printf '7' > "$scratch/input.txt"
+(cd "$scratch" && ./prefix)
+# exit 3; no stdout
+```
 
-Nothing in this note permits publishing a file artifact, loading
-caller-selected files, or treating interpreter budgets or test deadlines
-as isolation.
+The separate `build --profile file-prefix` requires an unused explicit
+output path, Linux x86-64, trusted source, and the exact standalone source
+shape above. Ordinary `build`, `run`, `validate`, `verify-resource`, and
+other explicit profiles do not fall back to it. The source loader reads
+only the specified source snapshot, rejects module/import/visibility
+markers, and never opens a caller-supplied runtime input file at build time.
+
+The build checks representative abstract schedules on the exact retained
+machine image before any controlled process: all reachable transport
+families and returned close outcomes, every modeled open-denial stage,
+positive reservation denial, main/probe terminal responses, each extent
+0..N with selected literal byte patterns and whole/fragmented reads.
+These are finite representatives, not an exhaustive enumeration of all
+byte values or host behavior. Exact designated incomplete/malformed/invalid
+policy negatives must reject; unrelated errors cannot satisfy a negative
+control. The complete model corpus (including physical-row rechecks) is
+bounded by 96 cases, 7 negative checks (at most 8), 5,000,000 instructions
+per case and a 32,000,000-instruction aggregate complete-case guard. A proof
+or reference/model exhaustion is non-admission.
+
+Only after all applicable model and negative checks succeed, the build
+executes the original retained candidate on at most six generated private
+scratch cases (missing/empty, varied bounded bytes, and overlong input).
+The expected exit is determined from the independent source/model for each
+exact fixture. Each child has a five-second timeout and the corpus a
+twenty-second bound; fixture bytes and stdio must remain unchanged, and the
+process must return normally. These host observations check exit status and
+scratch contents/stdio, not physical allocation/read/cleanup trace or every
+modeled error. The original exact image is checked again before atomic
+same-filesystem no-clobber publication.
+
+When a user later launches the emitted ELF, it opens fixed relative
+`input.txt` in the chosen trusted working directory, read-only, with a
+literal bound N <= 16 and one positive probe. It does not choose arbitrary
+paths or provide a general filesystem API. No independent security audit,
+adversarial sandbox, namespace confinement, arbitrary host guarantee or
+universal backend refinement follows from these checks. Use trusted code,
+binaries, tools, working directories and file data.

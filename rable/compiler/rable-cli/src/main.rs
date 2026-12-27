@@ -4,6 +4,7 @@ mod bulk_stream_cli;
 mod byte_buffer_cli;
 mod constant_stdout;
 mod file_buffer_cli;
+mod file_prefix_cli;
 mod help;
 mod linear_file;
 mod mir_file;
@@ -58,6 +59,7 @@ impl ObjectAbi {
 enum BuildProfile {
     Resource,
     TypedSequence,
+    FilePrefix,
 }
 
 enum Action {
@@ -110,6 +112,7 @@ enum Action {
     Build(PathBuf),
     BuildResource(PathBuf),
     BuildTypedSequence(PathBuf),
+    BuildFilePrefix(PathBuf),
     BuildObject {
         entry: String,
         output: PathBuf,
@@ -469,9 +472,11 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     BuildProfile::Resource
                 } else if name == "typed-sequence" {
                     BuildProfile::TypedSequence
+                } else if name == "file-prefix" {
+                    BuildProfile::FilePrefix
                 } else {
                     return Err(
-                        "unknown build profile; supported explicit profiles: resource, typed-sequence"
+                        "unknown build profile; supported explicit profiles: resource, typed-sequence, file-prefix"
                             .into(),
                     );
                 });
@@ -491,6 +496,9 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
             }
             Some(BuildProfile::TypedSequence) => Action::BuildTypedSequence(
                 output.ok_or("build --profile typed-sequence requires -o OUTPUT")?,
+            ),
+            Some(BuildProfile::FilePrefix) => Action::BuildFilePrefix(
+                output.ok_or("build --profile file-prefix requires -o OUTPUT")?,
             ),
             None => {
                 let out = match output {
@@ -818,6 +826,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::VerifyResource { json } => resource_cli::verify(path, json),
         Action::BuildResource(output) => resource_cli::build(path, &output),
         Action::BuildTypedSequence(output) => sequence_module_cli::build(path, &output),
+        Action::BuildFilePrefix(output) => file_prefix_cli::build(path, &output),
         Action::VerifyPureByteIo { json } => pure_byte_io_cli::verify(path, json),
         Action::VerifyPureLineIo { json } => pure_line_io_cli::verify(path, json),
         Action::VerifyLineAbi => pure_line_io_cli::verify_abi(path),

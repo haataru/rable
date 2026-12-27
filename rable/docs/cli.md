@@ -843,6 +843,29 @@ observes exit and descriptors rather than a physical allocator trace; neither
 profile is an adversarial sandbox. See the [resource limits](bounded-resource-build-profile.md)
 and [typed-sequence limits](bounded-typed-sequence-build-profile.md).
 
+## Explicit bounded read-only file-prefix build
+
+```sh
+mkdir -p out
+rable build examples/closed-file-prefix/main.rb --profile file-prefix -o out/prefix
+```
+
+The standalone verified source has one fixed read-only acquisition of
+relative `input.txt` with literal N in 0..16, an ordinary total pure
+`analyze(lo:u64, hi:u64, used:u64)->u8`, and the exact typed main match.
+Only after successful EOF, close and owner cleanup can the actual packed
+Copy bytes reach the helper. Application returns are 0..127; transport
+errors 2..7 are tagged as 130..135. No caller-supplied runtime path,
+ordinary fallback or generic native File API is admitted.
+
+The explicit build requires an unused `-o OUTPUT`, rechecks the whole
+source proof, and checks finite representative decoded histories and
+negative controls. It executes the exact candidate only against its own
+private generated scratch files before no-clobber publication; it does not
+open your working-directory `input.txt` at build time. Running the output
+uses its fixed relative path in a trusted working directory. Finite tests
+are not host isolation or physical resource-trace evidence. See [the
+profile and budget limits](file-prefix-driver-design.md).
 ## Experimental initialized-value sequence checker
 
 `rable verify-sequence FILE.rb [--json]` is an explicit proof-only entry point for the

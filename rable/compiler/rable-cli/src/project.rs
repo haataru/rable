@@ -146,6 +146,64 @@ pub(crate) fn load_pure_line_io(
         .map_err(|e| FrontEndFailure::diagnostics("pure-line-stdio", &loader.sources.files, e))
 }
 
+/// The file-prefix profile parses exactly the selected source snapshot. It
+/// never discovers other modules or reads the runtime input.txt at build
+/// time. Reject module directives and visibility markers before passing the
+/// complete standalone declarations to the exact composite checker.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn load_file_prefix(
+    path: &Path,
+) -> Result<rable_mir::file_prefix_composite::CheckedFilePrefixComposite, FrontEndFailure> {
+    let error = |message: String| FrontEndFailure::message_at("file-prefix", path, message);
+    let name = path
+        .file_name()
+        .ok_or_else(|| error("expected a standalone source file path".into()))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = parent
+        .canonicalize()
+        .map_err(|why| error(format!("source directory: {why}")))?;
+    let canonical = root
+        .join(name)
+        .canonicalize()
+        .map_err(|why| error(why.to_string()))?;
+    if !canonical.starts_with(&root) {
+        return Err(error("standalone source escapes its directory".into()));
+    }
+    let metadata = fs::metadata(&canonical).map_err(|why| error(why.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES as u64 {
+        return Err(error(format!(
+            "source must be a regular file of at most {MAX_SOURCE_BYTES} bytes"
+        )));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&canonical)
+        .and_then(|file| {
+            file.take((MAX_SOURCE_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|why| error(why.to_string()))?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(error(format!("source exceeds {MAX_SOURCE_BYTES} bytes")));
+    }
+    let snapshots = [SourceFile {
+        path: path.to_owned(),
+        source: String::from_utf8(bytes)
+            .map_err(|why| error(format!("source is not UTF-8: {why}")))?,
+        offset: 0,
+    }];
+    // parse_module parses only the in-memory file and retains directives;
+    // unlike load_sources, it cannot follow a declared module path.
+    let parsed = rable_syntax::parse_module(&snapshots[0].source)
+        .map_err(|why| FrontEndFailure::diagnostics("file-prefix", &snapshots, why))?;
+    if !parsed.modules.is_empty() || !parsed.imports.is_empty() || !parsed.public.is_empty() {
+        return Err(error("file-prefix profile requires standalone source without modules, imports or visibility markers".into()));
+    }
+    rable_mir::file_prefix_composite::check_file_prefix_composite_source(&parsed.program)
+        .map_err(|why| FrontEndFailure::diagnostics("file-prefix", &snapshots, why))
+}
 /// Standalone compositional byte-owner source. The ordinary verify/build
 /// paths do not fall back to this profile; loading alone produces no proof
 /// or executable admission. Only explicit resource verification/build use it.

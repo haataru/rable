@@ -26,7 +26,7 @@ echo "$?"  # 42: the program's result, not a verification failure
 target/debug/rable validate examples/answer.rb
 ```
 
-Use a fresh output filename for each `build`. The explicit bounded native ownership profiles require the same Linux toolchain and local `/usr/bin/prlimit` (util-linux); no additional runtime tools are needed by the generated static ELF.
+Use a fresh output filename for each `build`. The explicit bounded native ownership and file-prefix profiles require the same Linux toolchain and local `/usr/bin/prlimit` (util-linux); no additional runtime tools are needed by the generated static ELF.
 
 ```sh
 mkdir -p out
@@ -51,6 +51,20 @@ printf '91\n92\n' | out/temp-stream
 
 The first reads one bounded line; the second retains state across up to 32 line attempts. Both use verified ordinary pure continuations with a separate bounded transport (up to 16 stored input bytes and 16 output bytes per line). The public build gates use finite decoded and controlled native observations. See the [line profile](docs/bounded-line-output.md#bounded-report-executable) and [stream profile](docs/bounded-stream-public-acceptance.md) for precise stop/error behavior.
 
+For a real local read-only example, use the separate explicit file profile:
+
+```sh
+scratch=$(mktemp -d)
+target/debug/rable build examples/closed-file-prefix/main.rb --profile file-prefix -o "$scratch/prefix"
+printf '7' > "$scratch/input.txt"
+(cd "$scratch" && ./prefix)
+# exit 3; no stdout
+```
+
+The build only uses its own private controlled scratch fixtures. The runtime
+program uses fixed relative `input.txt` in the trusted working directory;
+this is not a general file API or an adversarial sandbox. See the [bounded
+file-prefix limits](docs/file-prefix-driver-design.md).
 ## Reading the implementation
 
 | Path | Start here for |
@@ -64,6 +78,6 @@ The first reads one bounded line; the second retains state across up to 32 line 
 | [Tessera](../tessera/) | Standalone explicit proof checking, distinct from MIR verification. |
 | [x86 model](../x86-model/) | The supported machine semantics used by translation validation. |
 
-The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented. The [closed owned byte-buffer example](examples/owned-byte-buffer/) additionally verifies and compiles a restricted `Vec<u8>` profile to a static native binary with explicit allocation failure. The [one-byte stream example](examples/stdio-byte/) adds explicit fallible stdin/stdout to the closed profile. The [owned String example](examples/owned-string/) adds proof-checked consuming conversions between byte and text owners, with no copy or native retag. The [consuming UTF-8 Result example](examples/owning-result/) adds a typed failure branch returning the original byte owner unchanged. The [read-only file marker](examples/readonly-file/) adds a linear local `File` resource with a single bounded byte read and explicit close; decoded validation checks isolated abstract file policies without opening user files. The [cyclic file-validator fixture](docs/file-capability-language.md#private-bounded-validator-regression) adds private decoded and controlled scratch-file observations, but no public cyclic file build. The explicit [closed resource profile](docs/bounded-resource-build-profile.md) admits bounded compositional `Vec<u8>` owner graphs, and the separate [closed typed-sequence profile](docs/bounded-typed-sequence-build-profile.md) admits a one-frame native Copy-element subset. The earlier [typed byte graph](docs/generic-owned-sequence-design.md#checked-byte-representation-milestone) is its source-bound representation layer, not an unrestricted `Vec<T>` guarantee. A general allocator interface, arbitrary raw memory access, general source I/O and a bootable kernel are not supported.
+The supported programming model is narrower than Rust. Bounded aggregates, checked references and freestanding computation objects are implemented. The [closed owned byte-buffer example](examples/owned-byte-buffer/) additionally verifies and compiles a restricted `Vec<u8>` profile to a static native binary with explicit allocation failure. The [one-byte stream example](examples/stdio-byte/) adds explicit fallible stdin/stdout to the closed profile. The [owned String example](examples/owned-string/) adds proof-checked consuming conversions between byte and text owners, with no copy or native retag. The [consuming UTF-8 Result example](examples/owning-result/) adds a typed failure branch returning the original byte owner unchanged. The [read-only file marker](examples/readonly-file/) adds a linear local `File` resource with a single bounded byte read and explicit close; decoded validation checks isolated abstract file policies without opening user files. The [cyclic file-validator fixture](docs/file-capability-language.md#private-bounded-validator-regression) adds private decoded and controlled scratch-file observations, but that validator itself has no public build. The separate [bounded file-prefix profile](docs/file-prefix-driver-design.md) admits a fixed read-only `input.txt` composition with literal bound 0..16, cleanup before a proved pure helper, and independent representative model and controlled scratch execution checks. The explicit [closed resource profile](docs/bounded-resource-build-profile.md) admits bounded compositional `Vec<u8>` owner graphs, and the separate [closed typed-sequence profile](docs/bounded-typed-sequence-build-profile.md) admits a one-frame native Copy-element subset. The earlier [typed byte graph](docs/generic-owned-sequence-design.md#checked-byte-representation-milestone) is its source-bound representation layer, not an unrestricted `Vec<T>` guarantee. A general allocator interface, arbitrary raw memory access, general source I/O and a bootable kernel are not supported.
 
 The [core and standard library expansion](docs/core-stdlib-rfc.md) documents the next ownership and heap integration stages. General ownership, heap and I/O integration remains incomplete; the closed profile (up to four distinct byte owners) is deliberately separate from ordinary pure MIR admission.

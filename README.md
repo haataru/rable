@@ -45,6 +45,8 @@ Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-ac
 
 - **[Closed typed sequences](rable/docs/bounded-typed-sequence-build-profile.md).** `build FILE.rb --profile typed-sequence -o OUTPUT` admits a narrower standalone one-frame native profile with initialized Copy scalar or nonempty flat scalar-record elements. Nominal identity, exact bytes, explicit cleanup and allocation choices are checked. Neither ownership profile supplies general `Vec<T>`, unrestricted lifetimes or host I/O.
 
+- **[Bounded file-prefix composition](rable/examples/closed-file-prefix/).** `build FILE.rb --profile file-prefix -o OUTPUT` acquires at most 16 bytes from fixed relative read-only `input.txt`, performs explicit cleanup, then calls the selected ordinary verified helper with the packed prefix. Representative decoded histories and controlled private scratch executions gate the exact ELF before publication. This is not arbitrary-path file I/O or a sandbox.
+
 - **[One-byte stream](rable/examples/stdio-byte/).** A closed I/O-effect program distinguishes a read byte, end of input and read/write failure. It can echo any byte in a static ELF; its return contract is checked over modeled I/O outcomes, not arbitrary host behavior.
 
 - **[Bounded line report](rable/docs/bounded-line-output.md#bounded-report-executable).** `build-line-report` reads at most one LF-framed line (16 stored bytes, 17 completed read responses), calls an ordinary verified pure continuation and writes up to 16 proved output bytes. The [raw echo](rable/examples/line-report/raw_echo.rb) preserves binary data; the [temperature report](rable/library/temperature_line_output_example.rb) composes the existing parser and formatter. A fixed decoded and controlled native corpus gates the exact ELF before the local output is published. No C or Python application adapter is needed. This is one-line I/O, not an unrestricted effect ABI.
@@ -64,7 +66,7 @@ Ordinary values include [bounded nested Copy sums](rable/docs/nested-copy-sum-ac
 
 ## Getting started
 
-On x86-64 Linux, use the Rust toolchain pinned in [CI](.github/workflows/ci.yml), GNU binutils (`as` and `ld`) and the Z3 shared library. The explicit checked native ownership builds also need the local `/usr/bin/prlimit` utility (util-linux) for their controlled process check. The generated static executable does not need the compiler, solver or these build tools.
+On x86-64 Linux, use the Rust toolchain pinned in [CI](.github/workflows/ci.yml), GNU binutils (`as` and `ld`) and the Z3 shared library. The explicit checked native ownership and file-prefix builds also need the local `/usr/bin/prlimit` utility (util-linux) for their controlled process check. The generated static executable does not need the compiler, solver or these build tools.
 
 ```sh
 cd rable
