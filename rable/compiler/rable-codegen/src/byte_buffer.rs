@@ -14,7 +14,9 @@ mod file_acquisition_lower;
 mod file_prefix_composite_fixture;
 pub use file_prefix_composite_fixture::{FilePrefixArtifactReport, build_file_prefix_elf};
 mod file_fold_fixture;
-pub use file_fold_fixture::{FileFoldArtifactReport,FileFoldReportArtifact,build_file_fold_elf,build_file_report_elf};
+pub use file_fold_fixture::{
+    FileFoldArtifactReport, FileFoldReportArtifact, build_file_fold_elf, build_file_report_elf,
+};
 #[cfg(test)]
 mod file_validator_fixture;
 
