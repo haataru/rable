@@ -16,6 +16,7 @@ pub mod line_output_fields;
 pub mod owned_sequence;
 pub mod ownership;
 pub mod pure_byte_io;
+pub mod pure_file_fold;
 pub mod pure_line_io;
 pub mod pure_line_output;
 pub mod pure_prefix_continuation;
