@@ -269,6 +269,10 @@ PY
        grep -Fq 'selected tier {} slots;' compiler/rable-cli/src/heap_map_cli.rs; then
         smoke_flags+=(--heap-map-profile)
     fi
+    if [[ "$help" == *--heap-map-256-profile* ]] &&
+       grep -Fq 'capacities 0/2/4/8/16/32/64/128/256;' compiler/rable-cli/src/heap_map_cli.rs; then
+        smoke_flags+=(--heap-map-256-profile)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \

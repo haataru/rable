@@ -1084,8 +1084,8 @@ def smoke_model_build_profile(work, report, check, profile, repository_path,
     unchanged_output(collision)
 
 
-def smoke_heap_map_profile(work, report, check):
-    """Inspect four fixed public map builds; none of their ELFs is invoked."""
+def smoke_heap_map_profile(work, report, check, *, slots256=False):
+    """Inspect fixed public map builds; none of their ELFs is invoked."""
     fixture_root = "rable/compiler/rable-codegen/tests/fixtures/"
     marker = (
         "Exact finite source/reference/decoded image validation; the generated ELF "
@@ -1101,10 +1101,16 @@ def smoke_heap_map_profile(work, report, check):
         ("16", "public_heap_map_16.rb", 16, 1, 0, 1, 61),
         ("64", "public_heap_map_64.rb", 64, 3, 0, 7, 107),
     ]
+    if slots256:
+        # The 128 reserve precedes both insertions, so key255 survives with
+        # value113 iff that reserve succeeds. The 256 reserve always wants
+        # growth, even if the earlier allocation was denied; each shorter
+        # schedule is incomplete. Independent complete exits: 0,0,113,113.
+        fixtures = [("256", "public_heap_map_256.rb", 256, 2, 0, 3, 113)]
     for case, path, tier, growth, complete, incomplete, status in fixtures:
         summary = (
             "built program: bounded heap-map profile; u64/u64 Copy keys/values, "
-            "capacities 0/2/4/8/16/32/64; "
+            "capacities 0/2/4/8/16/32/64/128/256; "
             f"selected tier {tier} slots; {1 << growth} full modeled allocation histories "
             f"(maximum {growth} positive reserve sites), {complete} shorter complete "
             f"and {incomplete} shorter incomplete histories; modeled ordinary exit {status}; "
@@ -1241,6 +1247,8 @@ def run_smoke(options, report):
         smoke_new_model_profiles(options, work, report, check)
         if options.heap_map_profile:
             smoke_heap_map_profile(work, report, check)
+        if options.heap_map_256_profile:
+            smoke_heap_map_profile(work, report, check, slots256=True)
 
 
 def main():
@@ -1281,6 +1289,8 @@ def main():
                         help="also compile and inspect the sampled model-only fixed file-fold profile")
     parser.add_argument("--heap-map-profile", action="store_true",
                         help="also compile and inspect four bounded model-only heap-map programs")
+    parser.add_argument("--heap-map-256-profile", action="store_true",
+                        help="also compile and inspect the fixed public 256-slot heap-map program")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1314,7 +1324,8 @@ def main():
                        + (4 if options.mixed_typed_sequence_profile else 0)
                        + (4 if options.scoped_loan_profile else 0)
                        + (4 if options.file_fold_profile else 0)
-                       + (16 if options.heap_map_profile else 0))
+                       + (16 if options.heap_map_profile else 0)
+                       + (4 if options.heap_map_256_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
