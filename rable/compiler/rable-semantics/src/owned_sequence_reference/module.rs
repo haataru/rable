@@ -1,5 +1,6 @@
 //! Independent, closed sequence module execution. Caller slots are
-//! suspended, except explicitly taken owner authorities. All quantities
+//! suspended, except explicitly taken owners and call-scoped lent backing
+//! descriptors. A loan is never a second owning slot. All quantities
 //! here are mathematical values; no external storage is accessed.
 use super::*;
 
@@ -21,11 +22,32 @@ pub struct ModuleSnapshot {
     pub owner: Snapshot,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModuleLoanPlace {
+    pub function: ir::FunctionId,
+    pub activation: usize,
+    pub local: LocalId,
+}
+
+/// Exact original lender and temporary formal. This is observation data,
+/// not a transferable source owner or a way to construct another loan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModuleLoanBinding {
+    pub lender: ModuleLoanPlace,
+    pub holder: ModuleLoanPlace,
+    pub mode: ir::LoanMode,
+    pub shape: ir::ShapeId,
+    pub identity: Identity,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ModuleArgument {
     Copy(TypedValue),
     /// Immutable snapshot of the taken descriptor in the caller's slot.
     Take(Snapshot),
+    /// Immutable old snapshot at the original owning caller role.
+    Share(Snapshot),
+    Mut(Snapshot),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,12 +70,20 @@ pub enum ModuleEvent {
         arguments: Vec<ModuleArgument>,
         dest: ir::CallDest,
     },
+    LoanStart {
+        binding: ModuleLoanBinding,
+        before: Snapshot,
+    },
     Operation(Event),
     Return {
         caller: Option<ModuleSite>,
         arguments: Vec<ModuleArgument>,
         value: ModuleResult,
         relation_holds: bool,
+    },
+    LoanEnd {
+        binding: ModuleLoanBinding,
+        after: Snapshot,
     },
     Resume {
         callee_activation: usize,
@@ -66,7 +96,9 @@ pub enum ModuleEvent {
 pub struct ModuleStep {
     pub site: ModuleSite,
     pub event: ModuleEvent,
-    /// Entire active owner frame including suspended caller activations.
+    /// Entire active descriptor frame including suspended peers. A lent
+    /// descriptor is present only at its exact loan holder (not its lender)
+    /// until all loans are restored; LoanStart/End identify that binding.
     pub live: Vec<ModuleSnapshot>,
 }
 
@@ -117,11 +149,19 @@ struct Context {
     activation: usize,
     caller: Option<ModuleSite>,
     arguments: Vec<ModuleArgument>,
+    loans: Vec<ModuleLoanBinding>,
     /// First unminted logical identity when the activation begins.
     frontier: u64,
 }
 
 impl Context {
+    fn place(&self, local: LocalId) -> ModuleLoanPlace {
+        ModuleLoanPlace {
+            function: self.function,
+            activation: self.activation,
+            local,
+        }
+    }
     fn site(&self, block: usize, op: Option<usize>) -> ModuleSite {
         ModuleSite {
             function: self.function,
@@ -177,7 +217,7 @@ fn slot_snapshots<'a>(
         .iter()
         .enumerate()
         .filter_map(|(local, slot)| match slot {
-            Slot::Owner(owner) => Some(ModuleSnapshot {
+            Slot::Owner(owner) | Slot::Loan { owner, .. } => Some(ModuleSnapshot {
                 function: context.function,
                 activation: context.activation,
                 owner: snapshot(local, owner),
@@ -205,8 +245,9 @@ impl ModuleModel<'_> {
         let frames = self
             .suspended
             .iter()
-            .map(|f| (f.graph, f.slots.as_slice()))
+            .map(|f| (&f.context, f.graph, f.slots.as_slice()))
             .chain(std::iter::once((
+                &self.context,
                 self.inner.program,
                 self.inner.locals.as_slice(),
             )));
@@ -214,7 +255,9 @@ impl ModuleModel<'_> {
         let mut cells = 0u64;
         let mut locals = 0usize;
         let mut cost = 1u64;
-        for (frame, slots) in frames {
+        let mut holders = Vec::new();
+        let mut lenders = Vec::new();
+        for (context, frame, slots) in frames {
             if frame.locals.len() != slots.len() {
                 return Err(ModuleCompletion::Fault(Fault::Invariant));
             }
@@ -226,11 +269,47 @@ impl ModuleModel<'_> {
             cost = cost
                 .checked_add(slots.len() as u64)
                 .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            let mut active_loans = Vec::new();
             for (i, slot) in slots.iter().enumerate() {
-                let Slot::Owner(owner) = slot else { continue };
+                let decl = frame.locals[i];
+                let owner = match slot {
+                    Slot::Owner(owner) if decl.kind == ir::LocalKind::Owner(owner.shape) => owner,
+                    Slot::Loan { binding, owner }
+                        if !decl.mutable
+                            && decl.kind.loan() == Some((binding.mode, binding.shape))
+                            && binding.holder == context.place(i)
+                            && binding.identity == owner.id
+                            && binding.shape == owner.shape
+                            && context.loans.contains(binding)
+                            && context.caller.is_some_and(|site| {
+                                site.function == binding.lender.function
+                                    && site.activation == binding.lender.activation
+                            }) =>
+                    {
+                        if holders.contains(binding) {
+                            return Err(ModuleCompletion::Fault(Fault::Invariant));
+                        }
+                        holders.push(*binding);
+                        active_loans.push(*binding);
+                        owner
+                    }
+                    Slot::Lent(binding)
+                        if context.activation != self.context.activation
+                            && decl.kind == ir::LocalKind::Owner(binding.shape)
+                            && binding.lender == context.place(i)
+                            && (binding.mode == ir::LoanMode::Shared || decl.mutable) =>
+                    {
+                        if lenders.contains(binding) {
+                            return Err(ModuleCompletion::Fault(Fault::Invariant));
+                        }
+                        lenders.push(*binding);
+                        continue;
+                    }
+                    Slot::Value(_) | Slot::Vacant => continue,
+                    _ => return Err(ModuleCompletion::Fault(Fault::Invariant)),
+                };
                 let layout = self.inner.shape(owner.shape)?;
-                if frame.locals[i].kind != ir::LocalKind::Owner(owner.shape)
-                    || owner.initialized.len() as u64 > owner.capacity
+                if owner.initialized.len() as u64 > owner.capacity
                     || owner.capacity > layout.cap
                     || owner.id.0 >= self.inner.next_id
                     || ids.contains(&owner.id)
@@ -250,6 +329,19 @@ impl ModuleModel<'_> {
                         .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
                 }
             }
+            if active_loans.len() != context.loans.len()
+                || context.loans.iter().any(|b| !active_loans.contains(b))
+            {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+        }
+        if holders.len() != lenders.len()
+            || holders.iter().any(|b| !lenders.contains(b))
+            || holders
+                .iter()
+                .any(|b| b.lender.activation >= b.holder.activation)
+        {
+            return Err(ModuleCompletion::Fault(Fault::Invariant));
         }
         if ids.len() > self.inner.owner_bound
             || ids.len() > ir::MAX_LIVE_OWNERS
@@ -305,6 +397,29 @@ impl ModuleModel<'_> {
                         return Err(ModuleCompletion::Fault(Fault::Invariant));
                     }
                 }
+                ModuleArgument::Share(entry) | ModuleArgument::Mut(entry) => {
+                    let mode = if matches!(arg, ModuleArgument::Share(_)) {
+                        ir::LoanMode::Shared
+                    } else {
+                        ir::LoanMode::Exclusive
+                    };
+                    let Slot::Loan { binding, owner } = self.inner.slot(formal)? else {
+                        return Err(ModuleCompletion::Fault(Fault::WrongRole));
+                    };
+                    if binding.mode != mode
+                        || binding.holder != self.context.place(formal)
+                        || binding.lender.local != entry.local
+                        || binding.identity != entry.id
+                        || binding.shape != entry.shape
+                        || owner.id != entry.id
+                        || owner.shape != entry.shape
+                        || owner.capacity != entry.capacity
+                        || owner.initialized != entry.initialized
+                        || !self.context.loans.contains(binding)
+                    {
+                        return Err(ModuleCompletion::Fault(Fault::Invariant));
+                    }
+                }
             }
         }
         self.inner.charge(argument_cost(&self.context.arguments)?)?;
@@ -354,7 +469,7 @@ impl ModuleModel<'_> {
         // any authority. All Takes are validated against the same caller
         // state and must refer to distinct live descriptors.
         let mut arguments = Vec::with_capacity(args.len());
-        let mut takes = Vec::new();
+        let mut transfers = Vec::new();
         let mut formals = Vec::new();
         for (arg, &formal) in args.iter().zip(&f.params) {
             if formals.contains(&formal) {
@@ -379,17 +494,44 @@ impl ModuleModel<'_> {
                 (ir::CallArg::Take(source), ir::LocalKind::Owner(shape)) => {
                     let owner = self.inner.owner(*source)?;
                     if owner.shape != shape
-                        || takes
+                        || transfers
                             .iter()
-                            .any(|&(local, _, id)| local == *source || id == owner.id)
+                            .any(|&(local, _, id, _)| local == *source || id == owner.id)
                         || dest == ir::CallDest::Owner(*source)
                     {
                         return Err(ModuleCompletion::Fault(Fault::WrongRole));
                     }
                     self.inner.charge(prefix_cost(&owner.initialized)?)?;
                     let owner = self.inner.owner(*source)?;
-                    takes.push((*source, formal, owner.id));
+                    transfers.push((*source, formal, owner.id, None));
                     arguments.push(ModuleArgument::Take(snapshot(*source, owner)));
+                }
+                (ir::CallArg::Share(source) | ir::CallArg::Mut(source), kind) => {
+                    let mode = if matches!(arg, ir::CallArg::Share(_)) {
+                        ir::LoanMode::Shared
+                    } else {
+                        ir::LoanMode::Exclusive
+                    };
+                    let owner = self.inner.owner(*source)?; // owner-only: no reborrow/forwarding
+                    if kind.loan() != Some((mode, owner.shape))
+                        || (mode == ir::LoanMode::Exclusive
+                            && !self.inner.local_decl(*source)?.mutable)
+                        || transfers
+                            .iter()
+                            .any(|&(local, _, id, _)| local == *source || id == owner.id)
+                        || dest == ir::CallDest::Owner(*source)
+                    {
+                        return Err(ModuleCompletion::Fault(Fault::WrongRole));
+                    }
+                    self.inner.charge(prefix_cost(&owner.initialized)?)?;
+                    let owner = self.inner.owner(*source)?;
+                    transfers.push((*source, formal, owner.id, Some(mode)));
+                    let before = snapshot(*source, owner);
+                    arguments.push(if mode == ir::LoanMode::Shared {
+                        ModuleArgument::Share(before)
+                    } else {
+                        ModuleArgument::Mut(before)
+                    });
                 }
                 _ => return Err(ModuleCompletion::Fault(Fault::WrongType)),
             }
@@ -399,7 +541,77 @@ impl ModuleModel<'_> {
             .checked_add(1)
             .filter(|&n| n <= ir::MAX_WORK)
             .ok_or(ModuleCompletion::Incomplete(Incomplete::OutsideProfile))?;
+        let mut loans = Vec::new();
+        let mut starts = Vec::new();
+        for ((arg, &formal), slot) in arguments.iter().zip(&f.params).zip(args) {
+            let (before, mode) = match arg {
+                ModuleArgument::Share(before) => (before, ir::LoanMode::Shared),
+                ModuleArgument::Mut(before) => (before, ir::LoanMode::Exclusive),
+                _ => continue,
+            };
+            if !matches!(slot, ir::CallArg::Share(_) | ir::CallArg::Mut(_)) {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            let binding = ModuleLoanBinding {
+                lender: self.context.place(before.local),
+                holder: ModuleLoanPlace {
+                    function: callee,
+                    activation,
+                    local: formal,
+                },
+                mode,
+                shape: before.shape,
+                identity: before.id,
+            };
+            loans.push(binding);
+            starts.push((binding, before.clone()));
+        }
         self.inner.charge(argument_cost(&arguments)?)?;
+        // Preflight enough fuel for the whole loan-start/entry bundle before
+        // publishing Call or touching any owner slot. Legacy no-loan paths
+        // retain their original charging and observation order.
+        if !starts.is_empty() {
+            let projected_locals = self
+                .suspended
+                .iter()
+                .try_fold(self.inner.locals.len(), |sum, frame| {
+                    sum.checked_add(frame.slots.len())
+                })
+                .and_then(|sum| sum.checked_add(f.locals.len()))
+                .ok_or(ModuleCompletion::Fault(Fault::Invariant))?;
+            if projected_locals > self.local_bound || projected_locals > ir::MAX_LOCALS {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            let current = self.observation_cost()?;
+            let post = current
+                .checked_add(f.locals.len() as u64)
+                .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            let mut required = current
+                .checked_add(
+                    post.checked_mul((starts.len() + 1) as u64)
+                        .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?,
+                )
+                .and_then(|n| n.checked_add(f.locals.len() as u64))
+                .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            required = required
+                .checked_add(argument_cost(&arguments)?)
+                .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            for arg in &arguments {
+                if let ModuleArgument::Copy(value) = arg {
+                    required = required
+                        .checked_add(nodes(&value.value)?)
+                        .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+                }
+            }
+            for (_, before) in &starts {
+                required = required
+                    .checked_add(prefix_cost(&before.initialized)?)
+                    .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            }
+            if self.inner.fuel < required {
+                return Err(ModuleCompletion::Incomplete(Incomplete::Fuel));
+            }
+        }
         self.observe(
             site,
             ModuleEvent::Call {
@@ -412,11 +624,28 @@ impl ModuleModel<'_> {
 
         let next = graph(self.module, f);
         let mut slots = vacant_slots(f.locals.len());
-        // These are actual ownership packets, not snapshot clones.
-        // Transfer directly into the distinct destination slots before
-        // the next observation; no in-flight owner is double-counted.
-        for (source, formal, _) in takes {
-            slots[formal] = std::mem::replace(&mut self.inner.locals[source], Slot::Vacant);
+        // Each transfer moves the sole backing descriptor. Lender roles
+        // are occupied placeholders, never another live owner or vacant slot.
+        for (source, formal, id, mode) in transfers {
+            let packet = std::mem::replace(&mut self.inner.locals[source], Slot::Vacant);
+            let Slot::Owner(owner) = packet else {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            };
+            if let Some(mode) = mode {
+                let binding = *loans
+                    .iter()
+                    .find(|b| {
+                        b.lender.local == source
+                            && b.holder.local == formal
+                            && b.identity == id
+                            && b.mode == mode
+                    })
+                    .ok_or(ModuleCompletion::Fault(Fault::Invariant))?;
+                self.inner.locals[source] = Slot::Lent(binding);
+                slots[formal] = Slot::Loan { binding, owner };
+            } else {
+                slots[formal] = Slot::Owner(owner);
+            }
         }
         let suspended = Suspended {
             context: std::mem::replace(
@@ -426,6 +655,7 @@ impl ModuleModel<'_> {
                     activation,
                     caller: Some(site),
                     arguments,
+                    loans,
                     frontier: self.inner.next_id,
                 },
             ),
@@ -435,6 +665,10 @@ impl ModuleModel<'_> {
             dest,
         };
         self.suspended.push(suspended);
+        for (binding, before) in starts {
+            self.inner.charge(prefix_cost(&before.initialized)?)?;
+            self.observe(site, ModuleEvent::LoanStart { binding, before })?;
+        }
         self.enter()
     }
 
@@ -461,6 +695,72 @@ impl ModuleModel<'_> {
             local,
             self.inner.owner(local)?,
         )))
+    }
+
+    /// All original exact holder/lender roles must match before any normal
+    /// closure can change a slot. Shared loans retain the entire old value;
+    /// the allowed exclusive operations only grow capacity/append values.
+    fn loan_restorations(
+        &self,
+        caller: &Suspended<'_>,
+    ) -> MProgress<Vec<(ModuleLoanBinding, Snapshot)>> {
+        let f = &self.module.functions[self.context.function];
+        let mut result = Vec::new();
+        for (&formal, arg) in f.params.iter().zip(&self.context.arguments) {
+            let (before, mode) = match arg {
+                ModuleArgument::Share(before) => (before, ir::LoanMode::Shared),
+                ModuleArgument::Mut(before) => (before, ir::LoanMode::Exclusive),
+                _ => continue,
+            };
+            let binding = ModuleLoanBinding {
+                lender: caller.context.place(before.local),
+                holder: self.context.place(formal),
+                mode,
+                shape: before.shape,
+                identity: before.id,
+            };
+            let Slot::Loan {
+                binding: held,
+                owner,
+            } = self.inner.slot(formal)?
+            else {
+                return Err(ModuleCompletion::Fault(Fault::WrongRole));
+            };
+            let lender = caller
+                .graph
+                .locals
+                .get(before.local)
+                .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
+            if *held != binding
+                || !self.context.loans.contains(&binding)
+                || owner.id != binding.identity
+                || owner.shape != binding.shape
+                || lender.kind != ir::LocalKind::Owner(binding.shape)
+                || (mode == ir::LoanMode::Exclusive && !lender.mutable)
+                || !matches!(caller.slots.get(before.local),Some(Slot::Lent(saved)) if *saved==binding)
+            {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            let unchanged =
+                owner.capacity == before.capacity && owner.initialized == before.initialized;
+            if (mode == ir::LoanMode::Shared && !unchanged)
+                || (mode == ir::LoanMode::Exclusive
+                    && (owner.capacity < before.capacity
+                        || !owner.initialized.starts_with(&before.initialized)))
+            {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            if result.iter().any(|(b, _)| *b == binding) {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            result.push((binding, snapshot(before.local, owner)));
+        }
+        if result.len() != self.context.loans.len()
+            || result.iter().map(|(b, _)| b).ne(self.context.loans.iter())
+        {
+            return Err(ModuleCompletion::Fault(Fault::Invariant));
+        }
+        Ok(result)
     }
 
     fn returning(
@@ -496,14 +796,59 @@ impl ModuleModel<'_> {
             return Err(ModuleCompletion::Postcondition { site });
         }
 
+        let loan_post_cost = if self.context.loans.is_empty() {
+            None
+        } else {
+            Some(
+                self.observation_cost()?
+                    .checked_sub(self.inner.locals.len() as u64)
+                    .ok_or(ModuleCompletion::Fault(Fault::Invariant))?,
+            )
+        };
         let Some(caller) = self.suspended.last() else {
-            if self.context.caller.is_some() || matches!(result, ModuleResult::Owner(_)) {
+            if !self.context.loans.is_empty()
+                || self.context.caller.is_some()
+                || matches!(result, ModuleResult::Owner(_))
+            {
                 return Err(ModuleCompletion::Fault(Fault::Invariant));
             }
             return Ok(None);
         };
         if self.context.caller != Some(caller.site) {
             return Err(ModuleCompletion::Fault(Fault::Invariant));
+        }
+        let restorations = self.loan_restorations(caller)?;
+        if let Some(post) = loan_post_cost {
+            // Preflight all end observations and caller Copy assignment.
+            // On insufficient fuel, Return remains evidence only: neither
+            // original lender roles nor an ordinary Resume are published.
+            let mut required = post
+                .checked_mul((restorations.len() + 1) as u64)
+                .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            for (_, after) in &restorations {
+                required = required
+                    .checked_add(prefix_cost(&after.initialized)?)
+                    .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            }
+            if let (ir::CallDest::Copy(dest), ModuleResult::Copy(value)) = (caller.dest, &result) {
+                let decl = caller
+                    .graph
+                    .locals
+                    .get(dest)
+                    .ok_or(ModuleCompletion::Fault(Fault::WrongRole))?;
+                if decl.kind != ir::LocalKind::Value(value.shape)
+                    || (!decl.mutable && !matches!(caller.slots.get(dest), Some(Slot::Vacant)))
+                {
+                    return Err(ModuleCompletion::Fault(Fault::WrongRole));
+                }
+                self.inner.check_value(value.shape, &value.value)?;
+                required = required
+                    .checked_add(nodes(&value.value)?)
+                    .ok_or(ModuleCompletion::Incomplete(Incomplete::Fuel))?;
+            }
+            if self.inner.fuel < required {
+                return Err(ModuleCompletion::Incomplete(Incomplete::Fuel));
+            }
         }
         // Check the caller destination before removing authority from
         // the callee. The actual owner is moved exactly once; its old
@@ -533,6 +878,20 @@ impl ModuleModel<'_> {
             }
             _ => return Err(ModuleCompletion::Fault(Fault::WrongType)),
         };
+        let mut restored_packets = Vec::with_capacity(restorations.len());
+        for (binding, _) in &restorations {
+            let Slot::Loan {
+                binding: held,
+                owner,
+            } = std::mem::replace(&mut self.inner.locals[binding.holder.local], Slot::Vacant)
+            else {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            };
+            if held != *binding {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            restored_packets.push((*binding, owner));
+        }
         let caller = self
             .suspended
             .pop()
@@ -541,6 +900,13 @@ impl ModuleModel<'_> {
         self.context = caller.context;
         self.inner.program = caller.graph;
         self.inner.locals = caller.slots;
+        for (binding, owner) in restored_packets {
+            if !matches!(self.inner.locals.get(binding.lender.local),Some(Slot::Lent(old)) if *old==binding)
+            {
+                return Err(ModuleCompletion::Fault(Fault::Invariant));
+            }
+            self.inner.locals[binding.lender.local] = Slot::Owner(owner);
+        }
         match (caller.dest, &mut result, packet) {
             (ir::CallDest::Copy(dest), ModuleResult::Copy(value), None) => {
                 self.inner.assign(dest, value)?
@@ -555,6 +921,10 @@ impl ModuleModel<'_> {
                 returned.local = dest;
             }
             _ => return Err(ModuleCompletion::Fault(Fault::WrongType)),
+        }
+        for (binding, after) in restorations {
+            self.inner.charge(prefix_cost(&after.initialized)?)?;
+            self.observe(caller.site, ModuleEvent::LoanEnd { binding, after })?;
         }
         self.observe(
             caller.site,
@@ -670,6 +1040,7 @@ pub fn run_module(
             activation: 0,
             caller: None,
             arguments: vec![],
+            loans: vec![],
             frontier: 0,
         },
         suspended: vec![],
