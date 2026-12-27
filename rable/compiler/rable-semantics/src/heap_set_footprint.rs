@@ -208,8 +208,8 @@ fn owner(s: &typed::Snapshot, place: usize) -> Result<dynamic::OwnerSnapshot, Er
 
 /// Exact 24-byte backing projection, shared with the existing raw map.
 /// Every stale and occupied neutral value lane remains eight zero bytes.
-pub fn mappings(s: &typed::Snapshot) -> Result<Vec<map::Mapping>, Error> {
-    let raw = dynamic::Snapshot {
+pub(crate) fn raw_snapshot(s: &typed::Snapshot) -> Result<dynamic::Snapshot, Error> {
+    Ok(dynamic::Snapshot {
         owners: s
             .owners
             .iter()
@@ -222,8 +222,11 @@ pub fn mappings(s: &typed::Snapshot) -> Result<Vec<map::Mapping>, Error> {
         next_owner: s.next_owner,
         next_backing: s.next_backing,
         next_loan: s.next_loan,
-    };
-    Ok(map::mappings(&raw)?)
+    })
+}
+
+pub fn mappings(s: &typed::Snapshot) -> Result<Vec<map::Mapping>, Error> {
+    Ok(map::mappings(&raw_snapshot(s)?)?)
 }
 
 /// Model a closed straight-line set graph using the same Store and observed
