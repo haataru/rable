@@ -69,11 +69,13 @@ fn make_new(path: &Path) -> Result<fs::File> {
 enum ExactPhysical<'a> {
     Narrow(&'a Ready),
     Wide(&'a WideReady),
+    Slots256(&'a Slots256Ready),
 }
 fn run_original(gate: ExactPhysical<'_>) -> Result<u8> {
     let f = match gate {
         ExactPhysical::Narrow(g) => g.preflight.artifact(),
         ExactPhysical::Wide(g) => g.preflight.artifact(),
+        ExactPhysical::Slots256(g) => g.preflight.artifact(),
     };
     let dir = tempfile::tempdir_in(f.directory.path()).map_err(|e| e.to_string())?;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
@@ -316,4 +318,134 @@ fn private_wide_heap_map_grow64_native_after_exact_gate() {
 #[ignore = "explicit controlled Linux wide HashMap peer64 fixture; no default launch"]
 fn private_wide_heap_map_peer64_native_after_exact_gate() {
     assert_eq!(WideReady::new(WideKind::Peer64).unwrap().run().unwrap(), 77);
+}
+
+// Only the two sparse 256 fixtures have a physical constructor. The dense
+// boundary fixture remains solely in the independent model test corpus.
+use crate::heap_map_gate::{
+    FixedSlots256MapNativeKind as Slots256Kind, FixedSlots256MapPreflight,
+    prepare_fixed_slots256_physical,
+};
+struct Slots256Ready {
+    preflight: FixedSlots256MapPreflight,
+}
+impl Slots256Ready {
+    fn new(kind: Slots256Kind) -> Result<Self> {
+        let preflight = prepare_fixed_slots256_physical(kind)?;
+        if preflight.kind() != kind {
+            return Err("sparse 256 map fixed kind differs".into());
+        }
+        let ready = Self { preflight };
+        ready.check()?;
+        Ok(ready)
+    }
+    fn check(&self) -> Result<()> {
+        let f = self.preflight.artifact();
+        if f.tier() != rable_mir::heap_map_graph::HeapMapTier::Slots256 || f.is_public_candidate() {
+            return Err("sparse 256 map exact private tier differs".into());
+        }
+        f.check()
+    }
+    fn run(self) -> Result<u8> {
+        self.check()?;
+        let f = self.preflight.artifact();
+        // All 15 exact full/short histories for this retained original have
+        // been matched. Only now change this held file's mode by descriptor.
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = f.check_mode(0o500) {
+            let _ = f
+                .original
+                .set_permissions(fs::Permissions::from_mode(0o400));
+            return Err(e);
+        }
+        let actual = run_original(ExactPhysical::Slots256(&self));
+        let unchanged = f.check_mode(0o500);
+        f.original
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|e| e.to_string())?;
+        unchanged?;
+        self.check()?;
+        let status = actual?;
+        if status != self.preflight.kind().normal() {
+            return Err(format!(
+                "sparse 256 map normal child exit differs: {status}"
+            ));
+        }
+        Ok(status)
+    }
+}
+
+#[test]
+fn private_slots256_heap_map_physical_both_preflight_without_launch() {
+    for kind in [Slots256Kind::Collision256, Slots256Kind::Peer256] {
+        let ready = Slots256Ready::new(kind).unwrap();
+        ready.check().unwrap();
+        let f = ready.preflight.artifact();
+        assert_eq!(
+            f.original.metadata().unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        assert_eq!(
+            fs::metadata(&f.path).unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+    }
+}
+
+#[test]
+fn private_slots256_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch() {
+    let ready = Slots256Ready::new(Slots256Kind::Collision256).unwrap();
+    let f = ready.preflight.artifact();
+    let sibling = f.directory.path().join("retained-link");
+    fs::hard_link(&f.path, &sibling).unwrap();
+    assert!(ready.check().is_err());
+    fs::remove_file(&sibling).unwrap();
+    ready.check().unwrap();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(ready.check().is_err());
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    ready.check().unwrap();
+    let old = f.directory.path().join("retained-original");
+    fs::rename(&f.path, &old).unwrap();
+    fs::copy(&old, &f.path).unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), f.bytes);
+    assert!(ready.check().is_err());
+
+    let ready = Slots256Ready::new(Slots256Kind::Peer256).unwrap();
+    let f = ready.preflight.artifact();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&f.path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    fs::set_permissions(&f.path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(ready.check().is_err());
+}
+
+#[test]
+#[ignore = "explicit controlled Linux sparse 256-slot HashMap collision fixture; no default launch"]
+fn private_slots256_heap_map_collision256_native_after_exact_gate() {
+    assert_eq!(
+        Slots256Ready::new(Slots256Kind::Collision256)
+            .unwrap()
+            .run()
+            .unwrap(),
+        105
+    );
+}
+
+#[test]
+#[ignore = "explicit controlled Linux sparse 256-slot HashMap peer fixture; no default launch"]
+fn private_slots256_heap_map_peer256_native_after_exact_gate() {
+    assert_eq!(
+        Slots256Ready::new(Slots256Kind::Peer256)
+            .unwrap()
+            .run()
+            .unwrap(),
+        77
+    );
 }
