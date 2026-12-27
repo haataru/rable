@@ -170,6 +170,20 @@ fn acquisition_scope(plan: &FileValidatorPlan) -> Result<(), String> {
     Ok(())
 }
 
+/// Build the compiler-owned fixed acquisition plan for a checked standalone
+/// pure fold. This does not read the runtime file or expose arbitrary paths.
+/// The application source has no effectful acquisition driver: the compiler
+/// owns it, and verification consumes both independently sealed components.
+pub fn verify_fixed_file_fold(
+    pure: &PureFileFold,
+    limit: u64,
+) -> Result<VerifiedFileFold, FileFoldProofError> {
+    let acquisition =
+        FileValidatorPlan::canonical(reference::FIXED_PATH, limit).map_err(|why| {
+            FileFoldProofError::Shape(format!("fixed file fold acquisition: {why:?}"))
+        })?;
+    verify_file_fold(pure, &acquisition)
+}
 pub fn verify_file_fold(
     pure: &PureFileFold,
     acquisition: &FileValidatorPlan,

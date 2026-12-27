@@ -13,8 +13,8 @@ mod stream_lower;
 mod file_acquisition_lower;
 mod file_prefix_composite_fixture;
 pub use file_prefix_composite_fixture::{FilePrefixArtifactReport, build_file_prefix_elf};
-#[cfg(test)]
 mod file_fold_fixture;
+pub use file_fold_fixture::{FileFoldArtifactReport, build_file_fold_elf};
 #[cfg(test)]
 mod file_validator_fixture;
 

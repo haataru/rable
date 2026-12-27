@@ -4,7 +4,6 @@
 use super::*;
 use rable_mir::{file_prefix::FilePrefixPlan, file_validator::MAX_VALIDATOR_BYTES};
 
-#[cfg(test)]
 use rable_mir::file_validator::FileValidatorPlan;
 
 pub(super) const PATH: &[u8] = b"input.txt";
@@ -29,7 +28,6 @@ impl AcquisitionLayout {
     // Callers separately recheck their exact sealed graph before obtaining
     // these ordinary local identities. No source, proof or role is coerced
     // from one profile into the other.
-    #[cfg(test)]
     pub(super) fn validator(plan: &FileValidatorPlan) -> Self {
         let i = &plan.ids;
         Self {
@@ -300,7 +298,6 @@ pub(super) fn open_checked(
 
 // Shared only by the two private fixtures after exact validator proof rebinding.
 // This routine never accepts a caller-selected file operation or runtime index.
-#[cfg(test)]
 pub(super) fn validator_op(
     lower: &mut Lower<'_, '_>,
     layout: &AcquisitionLayout,

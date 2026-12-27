@@ -433,3 +433,51 @@ policies including each actual decoded helper call, and executes the
 same cases with controlled native fixtures on the unchanged candidate.
 There is no general native refinement theorem. See the
 [profile and validation notes](../../docs/typed-pure-byte-stdio.md).
+
+## Bounded acquired-file fold admission (backend API)
+
+`verify_fixed_file_fold` builds a fixed acquisition plan for a checked
+standalone ordinary source projection; `build_file_fold_elf` consumes only
+that verified composition, not arbitrary source, MIR, or a separately
+selected entry point. The CLI profile is not exposed here. Its supported
+source roots are `fold_init()->State`, `fold_step(State,u64,u64,u64)->State`,
+and `fold_finish(State)->u8`, with a nominal State of one to eight flat
+integer/bool Copy fields. Each ordinary function must be verified, total,
+effect-free and non-generic. Original preconditions are preserved; generated
+wrappers establish/preserve the state invariant and prove an application
+exit status of 0..127. Unknown proofs, unsupported calls/ABI/layout, and
+incomplete model observations reject rather than fall back to another path.
+
+The compiler owns the fixed relative `input.txt` read-only acquisition and
+capacity (0..4096 bytes). The canonical acquisition proof covers EOF,
+partial progress, transport failures, consuming close and resource cleanup
+under its explicit abstract file/allocation semantics. On success the
+machine caller copies only initialized bytes into a bounded private stack
+slot after successful close, releases the buffers, then calls the proved
+roots over exact sequential nonempty chunks of at most 16 bytes (little
+endian lo/hi/used, zero inactive lanes). An empty file passes init directly
+to finish. Binary data is accepted as data even if the acquisition's strict
+UTF-8 predicate is false. Transport exits 130..135 are disjoint from
+application statuses and trigger no application callbacks.
+
+The static Linux x86-64 ELF is first retained with non-executable 0400 mode.
+The checked builder binds exact object and linked function identities,
+call relocations and private frame metadata, then compares a finite sampled
+corpus against the independent acquisition/source MIR reference and decoded
+machine observation, including actual callback arguments, returned state,
+ordered snapshot, and exact exit. The threshold allocation policy samples
+path denial and, where possible, main-buffer denial; it does not realize
+all independent allocation-denial histories. The abstract acquisition proof
+covers those histories separately. Sampled model cases do not prove native
+behavior for every possible file byte sequence, read partition, resource
+schedule, compiler/runtime implementation, or real Linux host. The separately
+ignored physical regression is only for a fixed trusted development fixture,
+not general public candidate execution or a physical resource trace.
+
+Compilation starts no generated executable and never opens a caller's
+runtime input.txt. A candidate is rejected on budget exhaustion or a
+comparison mismatch. Only after the model gate does it become executable
+and get atomically hard-linked without replacing an existing output. The
+runtime opens its fixed file only when the program is launched in a trusted
+working directory. The checked private temporary identity checks are not a
+sandbox against concurrent same-UID mutation.

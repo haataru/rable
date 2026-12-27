@@ -1,5 +1,6 @@
-//! Private relocatable machine fixture for a sealed bounded file fold.
-//! No public builder, child process, or user-selected file is involved.
+//! Native caller lowering for a sealed bounded file fold.
+//! The sampled checked build gate is separate; no runtime-file read or
+//! application process can be triggered by object generation.
 use super::file_acquisition_lower::{AcquisitionLayout, exact_buffer, open_checked, validator_op};
 use super::file_prefix_composite_fixture::{bind_text, capture_text, read_image};
 use super::*;
@@ -8,8 +9,11 @@ use rable_logic::file_fold::{FileFoldScratch, PrivateFileFoldAbi, VerifiedFileFo
 use rable_mir::file_validator::{self, FileValidatorOp, FileValidatorPlan};
 use std::os::unix::fs::PermissionsExt;
 
+#[path = "file_fold_build.rs"]
+mod build;
 #[path = "file_fold_object.rs"]
 mod object;
+pub use build::{FileFoldArtifactReport, build_file_fold_elf};
 
 #[derive(Clone, Copy)]
 struct Calls {
@@ -269,5 +273,6 @@ fn fold_finish(s:State)->u8
     }
 }
 
+#[cfg(test)]
 #[path = "file_fold_model_cases.rs"]
 mod model_cases;
