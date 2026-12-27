@@ -512,6 +512,21 @@ impl Watch {
                 }
                 self.unmapped = false;
                 self.owners[r as usize] = None;
+                let window = cpu.file_fold_window.as_ref().ok_or("missing fold frame")?;
+                if r == Role::Probe
+                    && self.file(cpu)?.close == Some(FileClosePolicy::Closed)
+                    && self
+                        .file(cpu)?
+                        .validator_progress()?
+                        .2
+                        .last()
+                        .is_some_and(|last| last.response == FileValidatorResponseKind::Eof)
+                    && let Some(main) = self.owners[Role::Main as usize]
+                {
+                    window.protected.set(Some((main.base, self.n)));
+                } else if r == Role::Main {
+                    window.protected.set(None);
+                }
             }
             Callee::Read => {
                 let (_, _, byte, seen) = cpu

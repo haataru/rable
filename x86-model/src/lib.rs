@@ -988,6 +988,9 @@ impl Cpu<'_> {
                 let val = self.xmm[xmm_index(i.op1_register())?]
                     .ok_or("read of unspecified vector register")?;
                 let addr = self.addr(i)?;
+                if let Some(window) = &self.file_fold_window {
+                    window.mapped(addr, &val, true)?;
+                }
                 if !self.memory.as_mut().unwrap().write(addr, &val) {
                     return err("vector store outside modeled writable memory");
                 }
