@@ -534,6 +534,9 @@ impl Watch {
             }
             image.instr(entry)?;
         }
+        if let Some(trace) = &self.composed {
+            trace.validate_mutation_entries(image)?;
+        }
         Ok(())
     }
     fn record(&mut self, event: ResourceGraphEvent) -> Result<(), String> {

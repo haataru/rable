@@ -100,7 +100,7 @@ impl State {
     pub(super) fn prepare(
         metadata: &[ComposedMutationFixtureFrame],
         frames: &BTreeMap<u16, ComposedTypedFixtureFrame>,
-        _state: &GenericTypedState,
+        state: &GenericTypedState,
         resource: &mut [ResourceGraphFrame],
         values: &mut BTreeSet<u16>,
         mut stored: usize,
@@ -156,6 +156,7 @@ impl State {
                     || dest.shape != e.shape
                     || dest.width != e.stride
                     || e.stride == 0
+                    || state.width(e.shape) != Some(e.stride)
                     || e.some_block == e.none_block
                 {
                     return err("composed mutation nominal extent differs");
@@ -453,6 +454,20 @@ impl Trace {
         self.state.binding(id, role.shape)?;
         m.push(p, id, a, None, result, before, watch.snapshot())?;
         self.budget(watch)
+    }
+    pub(in super::super) fn validate_mutation_entries(
+        &self,
+        image: &Image<'_>,
+    ) -> Result<(), String> {
+        if let Some(m) = &self.mixed {
+            for &(start, end) in m.symbols.values() {
+                if (start..end).contains(&image.entry) {
+                    return err("composed mutation symbol aliases process entry");
+                }
+                image.instr(start)?;
+            }
+        }
+        Ok(())
     }
     pub(in super::super) fn mutation_extra_pending(&self) -> bool {
         self.mixed.as_ref().is_some_and(|m| m.extra.is_some())
@@ -921,6 +936,95 @@ mod tests {
         ];
         State::prepare(m, &frames, &state, &mut resource, &mut BTreeSet::new(), 0)?;
         Ok(())
+    }
+    #[test]
+    fn composed_mutation_actual_group_rejects_bad_old_payload_and_unchanged_peer() {
+        let fixture = mutation(0, TypedMutationExitOperation::Pop);
+        let e = fixture.exits[0];
+        let site = fixture.markers[0];
+        let state = GenericTypedState::new(&[
+            TypedGraphShape {
+                shape: 0,
+                width: 4,
+                bool_lanes: vec![],
+            },
+            TypedGraphShape {
+                shape: 1,
+                width: 4,
+                bool_lanes: vec![],
+            },
+        ])
+        .unwrap();
+        let owners = vec![TypedSampleOwnerBinding {
+            local: 0,
+            shape: 0,
+            stride: 4,
+            id: 1,
+        }];
+        let prior = vec![
+            ResourceFixtureSnapshot {
+                id: 1,
+                capacity: 4,
+                bytes: vec![1, 2, 3, 4],
+            },
+            ResourceFixtureSnapshot {
+                id: 2,
+                capacity: 4,
+                bytes: vec![9, 8, 7, 6],
+            },
+        ];
+        let mut after = prior.clone();
+        after[0].bytes.clear();
+        let group = fixture
+            .calls
+            .iter()
+            .enumerate()
+            .map(|(i, &call)| {
+                let (argument, second_argument, result) = match call.primitive {
+                    P::Cap => (None, None, 4),
+                    P::Len => (None, None, if i == 1 { 4 } else { 0 }),
+                    P::Read => (
+                        Some(u64::from(call.lane.unwrap())),
+                        None,
+                        i64::from(call.lane.unwrap()) + 1,
+                    ),
+                    P::TruncateTail => (Some(4), Some(4), 0),
+                    _ => unreachable!(),
+                };
+                TypedMutationPrimitiveObservation {
+                    site: call,
+                    owner_id: 1,
+                    argument,
+                    second_argument,
+                    result,
+                    before: prior.clone(),
+                    after: if i < 6 { prior.clone() } else { after.clone() },
+                    owners_before: owners.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let copies = vec![TypedSampleCopyObservation {
+            local: 1,
+            shape: 0,
+            bytes: vec![1, 2, 3, 4],
+            freshly_written: vec![true; 4],
+        }];
+        let roles = frame(0).owners;
+        let check = |g: &[TypedMutationPrimitiveObservation],
+                     l: &[ResourceFixtureSnapshot],
+                     c: &[TypedSampleCopyObservation]| {
+            validate_exit_group(&state, &roles, e, site, g, l, &owners, c, &[0, 255, 255])
+        };
+        assert!(check(&group, &after, &copies).is_ok());
+        let mut bad = copies.clone();
+        bad[0].bytes[0] ^= 1;
+        assert!(check(&group, &after, &bad).is_err());
+        let mut bad = after.clone();
+        bad[1].bytes[0] ^= 1;
+        assert!(check(&group, &bad, &copies).is_err());
+        let mut bad = group.clone();
+        bad[6].second_argument = Some(3);
+        assert!(check(&bad, &after, &copies).is_err());
     }
     #[test]
     fn composed_mutation_descriptor_binds_both_frames_sites_tags_and_lanes() {

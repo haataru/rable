@@ -1241,10 +1241,8 @@ impl Trace {
     }
 }
 
-/// Separate private decoded observation only. The caller must independently
-/// compare the exact descriptor, operation/source identities and finite
-/// histories against the same immutable proved graph and linked bytes.
-#[doc(hidden)]
+/// Independently validate a complete exact mutation boundary in either
+/// one-frame or composed scope. Inputs are actual decoded observations.
 #[allow(clippy::too_many_arguments)] // explicit independent model inputs
 pub(super) fn validate_exit_group(
     state: &GenericTypedState,
@@ -1402,6 +1400,8 @@ pub(super) fn validate_exit_group(
     Ok(())
 }
 
+/// Separate private decoded observation only; the caller must independently compare the exact linked image and source histories.
+#[doc(hidden)]
 pub fn model_closed_typed_mutation_elf(
     bytes: &[u8],
     fuel: u64,
