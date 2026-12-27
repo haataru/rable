@@ -681,3 +681,40 @@ fn composed_mixed_mutation_exact_owner_identity_and_old_payloads_all_histories()
     ));
     assert!(bad.steps.is_empty());
 }
+
+#[test]
+fn composed_mixed_mutation_rejects_wrong_nominal_moved_owner_and_unsupported_stored_sites() {
+    use rable_logic::prepare_composed_mutation_graph;
+    let wrong_nominal = MUTATION.replace("let next:Sample=new Sample", "let next:Peer=new Peer");
+    let moved_owner = MUTATION.replace("vec_try_pop(&mut returned)", "vec_try_pop(&mut samples)");
+    for source in [wrong_nominal, moved_owner] {
+        assert_ne!(source, MUTATION);
+        let ast = rable_syntax::parse(&source).unwrap();
+        if let Ok(module) = ir::lower_module(&ast) {
+            assert!(verify_sequence_module(&module).is_err());
+        }
+    }
+    let false_relation = MUTATION.replace(
+        "proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}]",
+        "proof_prefix(result)==[new Sample{valid:false,reading:32767,code:40}]",
+    );
+    assert_ne!(false_relation, MUTATION);
+    assert!(verify_sequence_module(&lower(&false_relation)).is_err());
+
+    // Proof-supported forms intentionally outside this mathematical machine
+    // profile: a local rather than literal replacement index and a dormant
+    // oversized reserve. Both must fail at preparation, before evaluation.
+    let dynamic_index = MUTATION.replace(
+        "match vec_try_replace(&mut buffer,0,next)",
+        "let position:u64=0;match vec_try_replace(&mut buffer,position,next)",
+    );
+    let dormant = MUTATION.replace(
+        "let grown:bool=vec_try_reserve(&mut buffer,2);",
+        "let dormant:bool=false;if dormant {let huge:bool=vec_try_reserve(&mut buffer,17);}else{}let grown:bool=vec_try_reserve(&mut buffer,2);",
+    );
+    for source in [dynamic_index, dormant] {
+        assert_ne!(source, MUTATION);
+        let proof = verify_sequence_module(&lower(&source)).unwrap();
+        assert!(prepare_composed_mutation_graph(&proof).is_err());
+    }
+}
