@@ -123,8 +123,23 @@ jobs:
       - uses: actions/checkout@v4
       - *install_host
       - *install_z3
-      - name: Test complete Rable CLI default suite
-        run: cargo +1.100.1 test --locked -p rable-cli
+      - name: Check public one-frame mutation rejection and controlled fixtures
+        run: |
+          set -euo pipefail
+          negative='typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract'
+          native='typed_profile_builds_one_frame_pop_and_replace_from_source_files'
+          listed=$(cargo +1.100.1 test --locked -p rable-cli --test typed_sequence_build_profile -- --list)
+          grep -Fx "$negative: test" <<< "$listed"
+          grep -Fx "$native: test" <<< "$listed"
+          cargo +1.100.1 test --locked -p rable-cli --test typed_sequence_build_profile -- "$negative" --exact
+          # Only fixed pop-status.rb and replace-sample.rb; the builder
+          # validates each retained ELF before its one controlled process.
+          cargo +1.100.1 test --locked -p rable-cli --test typed_sequence_build_profile -- "$native" --exact
+      - name: Test remaining Rable CLI default suite
+        run: >-
+          cargo +1.100.1 test --locked -p rable-cli --
+          --skip typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract
+          --skip typed_profile_builds_one_frame_pop_and_replace_from_source_files
 
   compiler_codegen_tests:
     runs-on: ubuntu-24.04
@@ -135,6 +150,35 @@ jobs:
       - uses: actions/checkout@v4
       - *install_host
       - *install_z3
+      - name: Check one-frame mutation models before controlled Linux fixtures
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          model_tests=(
+            typed_mutation_fixture::cases::signed_scalar_pop_all_histories_and_exact_tail_reuse
+            typed_mutation_fixture::cases::nominal_replace_all_histories_and_u64_max_none_exact_old_payloads
+            typed_mutation_fixture::cases::native::private_mutation_gate_rejects_wrong_fixture_and_changed_original_without_launch
+            typed_mutation_fixture::cases::native::private_mutation_normal_gates_complete_without_launch
+            typed_mutation_fixture::compare::tests::exact_exhaustion_diagnostic_rejects_unrelated_or_malformed_errors
+            typed_mutation_fixture::gate::tests::production_mutation_model_gate_matches_both_profiles_without_launch
+            typed_mutation_fixture::gate::tests::production_mutation_rejects_nonmutation_mixed_and_existing_destination
+            typed_mutation_fixture::gate::tests::public_example_model_preflight_checks_full_and_short_schedules_without_launch
+          )
+          native_tests=(
+            typed_mutation_fixture::cases::native::private_signed_scalar_pop_normal_after_exact_model_gate
+            typed_mutation_fixture::cases::native::private_nominal_replace_normal_after_exact_model_gate
+            typed_mutation_fixture::gate::tests::production_mutation_publishes_both_fixed_profiles_after_same_image_gate
+          )
+          for test in "${model_tests[@]}" "${native_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$listed"
+          done
+          for test in "${model_tests[@]}"; do
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
+          # Intentional physical fixtures, each with its own model gate.
+          for test in "${native_tests[@]}"; do
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
           cargo +1.100.1 test --locked -p rable-codegen --
@@ -142,6 +186,17 @@ jobs:
           --skip pure_line_exit::report::private_report_model_matches_actual_source_and_bounded_write_reference
           --skip pure_line_exit::private_stream_candidate::cases::actual_temperature_source_matches_independent_completed_and_rejected_schedules
           --skip pure_line_exit::private_stream_candidate::native::private_repeated_stream_matches_controlled_native_after_all_model_cases
+          --skip typed_mutation_fixture::cases::signed_scalar_pop_all_histories_and_exact_tail_reuse
+          --skip typed_mutation_fixture::cases::nominal_replace_all_histories_and_u64_max_none_exact_old_payloads
+          --skip typed_mutation_fixture::cases::native::private_mutation_gate_rejects_wrong_fixture_and_changed_original_without_launch
+          --skip typed_mutation_fixture::cases::native::private_mutation_normal_gates_complete_without_launch
+          --skip typed_mutation_fixture::compare::tests::exact_exhaustion_diagnostic_rejects_unrelated_or_malformed_errors
+          --skip typed_mutation_fixture::gate::tests::production_mutation_model_gate_matches_both_profiles_without_launch
+          --skip typed_mutation_fixture::gate::tests::production_mutation_rejects_nonmutation_mixed_and_existing_destination
+          --skip typed_mutation_fixture::gate::tests::public_example_model_preflight_checks_full_and_short_schedules_without_launch
+          --skip typed_mutation_fixture::cases::native::private_signed_scalar_pop_normal_after_exact_model_gate
+          --skip typed_mutation_fixture::cases::native::private_nominal_replace_normal_after_exact_model_gate
+          --skip typed_mutation_fixture::gate::tests::production_mutation_publishes_both_fixed_profiles_after_same_image_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
