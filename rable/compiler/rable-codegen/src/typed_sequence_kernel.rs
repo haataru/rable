@@ -39,6 +39,11 @@ pub(super) fn build_composed_typed_sequence_elf(
 // sealed composed metadata for the exact same lowering.
 enum FramePlan<'p, 'g> {
     Single(&'p PreparedTypedMachineLayout<'g>),
+    #[cfg(test)]
+    ComposedMutation {
+        graph: &'p rable_logic::PreparedComposedMutationGraph<'g>,
+        frame: &'p rable_logic::ComposedMachineFrame,
+    },
     Composed {
         graph: &'p rable_logic::PreparedComposedByteGraph<'g>,
         frame: &'p rable_logic::ComposedMachineFrame,
@@ -49,18 +54,24 @@ impl FramePlan<'_, '_> {
         match self {
             Self::Single(plan) => plan.slots(),
             Self::Composed { frame, .. } => frame.slots(),
+            #[cfg(test)]
+            Self::ComposedMutation { frame, .. } => frame.slots(),
         }
     }
     fn layout(&self, shape: usize) -> Option<&NativeSequenceLayout<'_>> {
         match self {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
             Self::Composed { graph, .. } => graph.layout(shape),
+            #[cfg(test)]
+            Self::ComposedMutation { graph, .. } => graph.layout(shape),
         }
     }
     fn frame_bytes(&self) -> u32 {
         match self {
             Self::Single(plan) => plan.frame_bytes(),
             Self::Composed { frame, .. } => frame.marker_offset(),
+            #[cfg(test)]
+            Self::ComposedMutation { frame, .. } => frame.marker_offset(),
         }
     }
     fn reserve_byte_target(&self, block: usize, op: usize) -> Option<u64> {
@@ -73,12 +84,28 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
+            #[cfg(test)]
+            Self::ComposedMutation { frame, .. } => {
+                frame.reserve_byte_target(rable_logic::ComposedMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
         }
     }
     fn read_byte_range(&self, block: usize, op: usize) -> Option<std::ops::Range<u64>> {
         match self {
             Self::Single(plan) => plan.read_byte_range(block, op),
             Self::Composed { frame, .. } => {
+                frame.read_byte_range(rable_logic::ComposedMachineSite {
+                    function: frame.function(),
+                    block: narrow(block).ok()?,
+                    op: Some(narrow(op).ok()?),
+                })
+            }
+            #[cfg(test)]
+            Self::ComposedMutation { frame, .. } => {
                 frame.read_byte_range(rable_logic::ComposedMachineSite {
                     function: frame.function(),
                     block: narrow(block).ok()?,
@@ -124,6 +151,13 @@ enum Tag {
         site: rable_semantics::ComposedTypedCallSite,
     },
     ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
+    #[cfg(test)]
+    MutationCall {
+        id: FuncId,
+        site: rable_semantics::TypedMutationCallSite,
+    },
+    #[cfg(test)]
+    MutationMarker(rable_semantics::TypedMutationMarkerSite),
 }
 
 struct Lower<'a, 'p, 'g> {

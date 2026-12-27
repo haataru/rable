@@ -47,7 +47,7 @@ const PRIMITIVES: [(P, &str, usize); 9] = [
     (P::TruncateTail, "rable_buffer_truncate_tail", 3),
 ];
 
-fn model_site(site: Site) -> model::TypedMutationSite {
+pub(super) fn model_site(site: Site) -> model::TypedMutationSite {
     match site {
         Site::Instruction { block, op } => model::TypedMutationSite::Instruction { block, op },
         Site::Return { block } => model::TypedMutationSite::Return { block },
@@ -60,7 +60,7 @@ fn model_site(site: Site) -> model::TypedMutationSite {
         },
     }
 }
-fn model_primitive(p: P) -> model::TypedMutationPrimitive {
+pub(super) fn model_primitive(p: P) -> model::TypedMutationPrimitive {
     use model::TypedMutationPrimitive as M;
     match p {
         P::New => M::New,
@@ -74,7 +74,7 @@ fn model_primitive(p: P) -> model::TypedMutationPrimitive {
         P::TruncateTail => M::TruncateTail,
     }
 }
-fn model_guard(g: Guard) -> model::TypedMutationCallGuard {
+pub(super) fn model_guard(g: Guard) -> model::TypedMutationCallGuard {
     use model::TypedMutationCallGuard as M;
     match g {
         Guard::Always => M::Always,
@@ -83,7 +83,7 @@ fn model_guard(g: Guard) -> model::TypedMutationCallGuard {
         Guard::Some => M::Some,
     }
 }
-fn model_outcome(o: Outcome) -> model::TypedMutationMarkerOutcome {
+pub(super) fn model_outcome(o: Outcome) -> model::TypedMutationMarkerOutcome {
     use model::TypedMutationMarkerOutcome as M;
     match o {
         Outcome::Ordinary => M::Ordinary,
@@ -91,7 +91,7 @@ fn model_outcome(o: Outcome) -> model::TypedMutationMarkerOutcome {
         Outcome::None => M::None,
     }
 }
-fn exit_descriptor(e: rable_logic::TypedMutationExitSite) -> TypedMutationExitSite {
+pub(super) fn exit_descriptor(e: rable_logic::TypedMutationExitSite) -> TypedMutationExitSite {
     TypedMutationExitSite {
         block: e.block,
         owner: e.owner,
@@ -1313,7 +1313,7 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
 
 // Only this separate mutation gate may request the exact tail runtime.
 // The legacy byte runtime link path and its imports are unchanged.
-fn compile_mutation_runtime(profile: Profile) -> Result<Vec<u8>, String> {
+pub(super) fn compile_mutation_runtime(profile: Profile) -> Result<Vec<u8>, String> {
     if profile == Profile::Replace {
         return buffer_link::compile_buffer_runtime(false, false);
     }

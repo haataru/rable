@@ -23,6 +23,71 @@ mod build;
 mod cases;
 pub(super) use build::build_composed;
 
+#[cfg(test)]
+#[path = "composed_mutation_emit.rs"]
+mod mutation;
+
+#[derive(Clone, Copy)]
+enum Plan<'p, 'g> {
+    Ordinary(&'p PreparedComposedTypedMachineLayout<'g>),
+    #[cfg(test)]
+    Mutation(&'p rable_logic::PreparedComposedMutationMachineLayout<'g>),
+}
+macro_rules! plan_access {
+    ($name:ident, $ty:ty) => {
+        fn $name(self) -> $ty {
+            match self {
+                Self::Ordinary(p) => p.$name(),
+                #[cfg(test)]
+                Self::Mutation(p) => p.$name(),
+            }
+        }
+    };
+}
+impl<'p, 'g> Plan<'p, 'g> {
+    plan_access!(frames, &'p [ComposedMachineFrame]);
+    plan_access!(entry, u16);
+    plan_access!(capacity_limit, u64);
+    plan_access!(max_growth_responses, usize);
+    plan_access!(event_bound, usize);
+    plan_access!(max_depth, usize);
+    plan_access!(max_activations, usize);
+    fn bodies(self) -> &'p [rable_logic::ComposedByteFrame] {
+        match self {
+            Self::Ordinary(p) => p.graph().frames(),
+            #[cfg(test)]
+            Self::Mutation(p) => p.graph().frames(),
+        }
+    }
+    fn module(self) -> &'p rable_mir::owned_sequence::SequenceModule {
+        match self {
+            Self::Ordinary(p) => p.graph().verified_module().module(),
+            #[cfg(test)]
+            Self::Mutation(p) => p.graph().verified_module().module(),
+        }
+    }
+    fn layout(self, shape: usize) -> Option<&'p NativeSequenceLayout<'p>> {
+        match self {
+            Self::Ordinary(p) => p.graph().layout(shape),
+            #[cfg(test)]
+            Self::Mutation(p) => p.graph().layout(shape),
+        }
+    }
+    fn local_plan(self, frame: &'p ComposedMachineFrame) -> FramePlan<'p, 'p> {
+        match self {
+            Self::Ordinary(p) => FramePlan::Composed {
+                graph: p.graph(),
+                frame,
+            },
+            #[cfg(test)]
+            Self::Mutation(p) => FramePlan::ComposedMutation {
+                graph: p.graph(),
+                frame,
+            },
+        }
+    }
+}
+
 const FUEL: u64 = 5_000_000;
 
 fn symbol(function: u16, entry: u16) -> String {
@@ -105,32 +170,28 @@ fn marker(
 
 // Only the checked reachable closure can contribute symbols. Source-level
 // bodies remain authenticated by the sealed graph even when unreachable.
-fn closure(plan: &PreparedComposedTypedMachineLayout<'_>) -> Result<BTreeSet<usize>, String> {
+fn closure(plan: Plan<'_, '_>) -> Result<BTreeSet<usize>, String> {
     let mut pending = vec![usize::from(plan.entry())];
     let mut live = BTreeSet::new();
     while let Some(function) = pending.pop() {
         if !live.insert(function) {
             continue;
         }
-        let body = plan
-            .graph()
-            .frames()
-            .get(function)
-            .ok_or("missing composed body")?;
+        let body = plan.bodies().get(function).ok_or("missing composed body")?;
         let f = plan
             .frames()
             .get(function)
             .ok_or("missing composed frame")?;
         if narrow(function)? != f.function()
             || function >= 64
-            || body.schedule.first() != Some(&body.entry)
+            || f.emission_order().first() != Some(&body.entry)
             || f.explicit_frame_bytes() > 256 * 8
             || !f.explicit_frame_bytes().is_multiple_of(8)
         {
             return Err("unsupported composed fixture extent or source order".into());
         }
         abi(f)?;
-        for &block in &body.schedule {
+        for &block in f.emission_order() {
             for (op, instruction) in body.blocks[block].instructions.iter().enumerate() {
                 if let ComposedByteInstruction::OwnerCall { callee, take, dest } = instruction {
                     let call = f
@@ -156,16 +217,13 @@ fn closure(plan: &PreparedComposedTypedMachineLayout<'_>) -> Result<BTreeSet<usi
     }
     Ok(live)
 }
-fn required(
-    plan: &PreparedComposedTypedMachineLayout<'_>,
-    live: &BTreeSet<usize>,
-) -> Result<BTreeSet<P>, String> {
+fn required(plan: Plan<'_, '_>, live: &BTreeSet<usize>) -> Result<BTreeSet<P>, String> {
     let mut set = BTreeSet::new();
     use ByteSequenceInstruction as I;
     for &f in live {
-        let body = &plan.graph().frames()[f];
+        let body = &plan.bodies()[f];
         let frame = &plan.frames()[f];
-        for &block in &body.schedule {
+        for &block in frame.emission_order() {
             for (op, inst) in body.blocks[block].instructions.iter().enumerate() {
                 let ComposedByteInstruction::Local(inst) = inst else {
                     continue;
@@ -199,6 +257,27 @@ fn required(
                     }
                 }
             }
+            #[cfg(test)]
+            if matches!(plan, Plan::Mutation(_)) {
+                if let Some(meta) = frame.mutation(source_site(frame, block, None)?) {
+                    for call in &meta.calls {
+                        use rable_logic::TypedMutationPrimitive as M;
+                        match call.primitive {
+                            M::Cap => {
+                                set.insert(P::Cap);
+                            }
+                            M::Len => {
+                                set.insert(P::Len);
+                            }
+                            M::Read => {
+                                set.insert(P::Read);
+                            }
+                            M::Write | M::TruncateTail => {}
+                            _ => return Err("unsupported composed mutation import".into()),
+                        }
+                    }
+                }
+            }
         }
     }
     if !set.contains(&P::New) || !set.contains(&P::Release) {
@@ -210,17 +289,26 @@ fn required(
 fn lower_composed<'p, 'g>(
     module: &mut ObjectModule,
     ctx: &mut cranelift_codegen::Context,
-    plan: &'p PreparedComposedTypedMachineLayout<'g>,
+    plan: Plan<'p, 'g>,
     frame: &'p ComposedMachineFrame,
     functions: &BTreeMap<usize, FuncId>,
     runtime_ids: &'p [Option<FuncId>; 7],
+    #[cfg(test)] extra: [Option<FuncId>; 2],
 ) -> Result<Vec<Tag>, String> {
-    let body = &plan.graph().frames()[usize::from(frame.function())];
+    let body = &plan.bodies()[usize::from(frame.function())];
     let runtime = runtime_ids.map(|id| {
         id.map(|id| {
             let reference = module.declare_func_in_func(id, &mut ctx.func);
             ctx.func.dfg.ext_funcs[reference].colocated = true;
             reference
+        })
+    });
+    #[cfg(test)]
+    let extras = extra.map(|id| {
+        id.map(|id| {
+            let reference = module.declare_func_in_func(id, &mut ctx.func);
+            ctx.func.dfg.ext_funcs[reference].colocated = true;
+            (id, reference)
         })
     });
     let helpers = functions
@@ -241,18 +329,15 @@ fn lower_composed<'p, 'g>(
     ));
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
-    let blocks = body
-        .schedule
+    let blocks = frame
+        .emission_order()
         .iter()
         .map(|&id| (id, b.create_block()))
         .collect();
     b.switch_to_block(entry);
     let mut lower = Lower {
         b,
-        plan: FramePlan::Composed {
-            graph: plan.graph(),
-            frame,
-        },
+        plan: plan.local_plan(frame),
         slot,
         blocks,
         runtime_ids,
@@ -288,7 +373,7 @@ fn lower_composed<'p, 'g>(
         ComposedMachinePhase::Enter,
     )?;
     lower.b.ins().jump(lower.blocks[&body.entry], &[]);
-    for &block in &body.schedule {
+    for &block in frame.emission_order() {
         lower.block = block;
         lower.b.switch_to_block(lower.blocks[&block]);
         let b = &body.blocks[block];
@@ -436,6 +521,13 @@ fn lower_composed<'p, 'g>(
                 lower.clear(*local)?;
                 lower.b.ins().return_(&[token]);
             }
+            #[cfg(test)]
+            ComposedByteExit::Mutation(exit) if matches!(plan, Plan::Mutation(_)) => {
+                let meta = frame
+                    .mutation(at)
+                    .ok_or("missing sealed composed mutation exit")?;
+                mutation::lower_exit(&mut lower, meta, exit, &extras)?;
+            }
             ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::Mutation(_) => {
                 return Err("text conversion outside composed native vector profile".into());
             }
@@ -449,9 +541,11 @@ fn lower_composed<'p, 'g>(
 struct CapturedFrame {
     frame: ComposedTypedFixtureFrame,
     bytes: Vec<u8>,
+    #[cfg(test)]
+    mutation: Option<rable_semantics::ComposedMutationFixtureFrame>,
 }
 fn capture_composed(
-    plan: &PreparedComposedTypedMachineLayout<'_>,
+    plan: Plan<'_, '_>,
     frame: &ComposedMachineFrame,
     before: &ir::Function,
     code: &CompiledCode,
@@ -492,8 +586,7 @@ fn capture_composed(
                 slot: cell,
                 shape: narrow(shape)?,
                 stride: narrow(
-                    plan.graph()
-                        .layout(shape)
+                    plan.layout(shape)
                         .ok_or("missing composed owner shape")?
                         .stride() as usize,
                 )?,
@@ -525,6 +618,8 @@ fn capture_composed(
             {
                 let id = match tag {
                     Some(Tag::Call { id, .. } | Tag::Helper { id, .. }) => id,
+                    #[cfg(test)]
+                    Some(Tag::MutationCall { id, .. }) => id,
                     _ => return Err("composed call lacks exact source tag".into()),
                 };
                 if target_id(before, &before.dfg.ext_funcs[func_ref].name)? != id.as_u32()
@@ -533,7 +628,10 @@ fn capture_composed(
                     return Err("composed actual call identity differs".into());
                 }
             } else if let Some(tag) = tag {
-                if !matches!(tag, Tag::ComposedMarker(_)) {
+                let marker = matches!(tag, Tag::ComposedMarker(_));
+                #[cfg(test)]
+                let marker = marker || matches!(tag, Tag::MutationMarker(_));
+                if !marker {
                     return Err("unexpected composed source tag on instruction".into());
                 }
                 let ir::InstructionData::StackStore {
@@ -563,6 +661,8 @@ fn capture_composed(
     let mut finalized = BTreeSet::new();
     let mut primitives = Vec::new();
     let mut calls = Vec::new();
+    #[cfg(test)]
+    let mut mutation_calls = Vec::new();
     let mut relocs = code.buffer.relocs().iter().collect::<Vec<_>>();
     relocs.sort_unstable_by_key(|r| r.offset);
     for reloc in relocs {
@@ -599,6 +699,13 @@ fn capture_composed(
                 calls.push(site);
                 id
             }
+            #[cfg(test)]
+            Some(Tag::MutationCall { id, site }) => {
+                let mut site = *site;
+                site.offset = start;
+                mutation_calls.push(site);
+                id
+            }
             _ => return Err("composed relocation wrong source tag".into()),
         };
         if reloc.kind != Reloc::X86CallPCRel4
@@ -613,10 +720,15 @@ fn capture_composed(
         }
     }
     let mut markers = Vec::new();
+    #[cfg(test)]
+    let mut mutation_markers = Vec::new();
     for (index, tag) in tags.iter().enumerate() {
-        let Tag::ComposedMarker(marker) = tag else {
+        let marker = matches!(tag, Tag::ComposedMarker(_));
+        #[cfg(test)]
+        let marker = marker || matches!(tag, Tag::MutationMarker(_));
+        if !marker {
             continue;
-        };
+        }
         let mut ranges = locs
             .iter()
             .filter(|l| l.loc.bits() == (index + 1) as u32 && l.start < l.end);
@@ -626,10 +738,22 @@ fn capture_composed(
         if ranges.next().is_some() || l.end as usize > bytes.len() || !finalized.insert(index) {
             return Err("ambiguous composed marker range".into());
         }
-        let mut m = *marker;
-        m.start = l.start;
-        m.end = l.end;
-        markers.push(m);
+        match tag {
+            Tag::ComposedMarker(m) => {
+                let mut m = *m;
+                m.start = l.start;
+                m.end = l.end;
+                markers.push(m);
+            }
+            #[cfg(test)]
+            Tag::MutationMarker(m) => {
+                let mut m = *m;
+                m.start = l.start;
+                m.end = l.end;
+                mutation_markers.push(m);
+            }
+            _ => return Err("composed marker tag differs".into()),
+        }
     }
     if finalized.len() != tags.len() {
         return Err("composed compiled tag coverage differs".into());
@@ -641,6 +765,11 @@ fn capture_composed(
         .chain(calls.iter().map(|s| (s.offset, s.offset + 5)))
         .chain(markers.iter().map(|m| (m.start, m.end)))
         .collect::<Vec<_>>();
+    #[cfg(test)]
+    {
+        ranges.extend(mutation_calls.iter().map(|s| (s.offset, s.offset + 5)));
+        ranges.extend(mutation_markers.iter().map(|s| (s.start, s.end)));
+    }
     ranges.sort_unstable();
     if ranges.windows(2).any(|p| p[0].1 > p[1].0) {
         return Err("composed call/marker ranges overlap".into());
@@ -660,6 +789,22 @@ fn capture_composed(
             abi: abi(frame)?,
         },
         bytes: bytes.to_vec(),
+        #[cfg(test)]
+        mutation: if matches!(plan, Plan::Mutation(_)) {
+            let exits = frame
+                .mutations()
+                .filter(|m| frame.emission_order().contains(&usize::from(m.site.block)))
+                .map(|m| crate::typed_mutation_fixture::exit_descriptor(m.exit))
+                .collect::<Vec<_>>();
+            (!exits.is_empty()).then_some(rable_semantics::ComposedMutationFixtureFrame {
+                function: frame.function(),
+                exits,
+                calls: mutation_calls,
+                markers: mutation_markers,
+            })
+        } else {
+            None
+        },
     })
 }
 impl CapturedFrame {
@@ -692,13 +837,19 @@ impl CapturedFrame {
         // Only exact captured PC-relative immediates may be relocated; the
         // observer checks the actual linked call destinations independently.
         if linked {
-            for offset in self
+            let offsets = self
                 .frame
                 .primitives
                 .iter()
                 .map(|p| p.offset)
-                .chain(self.frame.calls.iter().map(|c| c.offset))
-            {
+                .chain(self.frame.calls.iter().map(|c| c.offset));
+            #[cfg(test)]
+            let offsets = offsets.chain(
+                self.mutation
+                    .iter()
+                    .flat_map(|f| f.calls.iter().map(|c| c.offset)),
+            );
+            for offset in offsets {
                 let start = offset as usize + 1;
                 let end = start + 4;
                 expected
@@ -720,6 +871,9 @@ impl CapturedFrame {
 fn object(
     plan: &PreparedComposedTypedMachineLayout<'_>,
 ) -> Result<(Vec<u8>, Vec<CapturedFrame>), String> {
+    object_inner(Plan::Ordinary(plan))
+}
+fn object_inner(plan: Plan<'_, '_>) -> Result<(Vec<u8>, Vec<CapturedFrame>), String> {
     let live = closure(plan)?;
     let imports = required(plan, &live)?;
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -766,6 +920,41 @@ fn object(
                 .map_err(|e| e.to_string())?,
         );
     }
+    #[cfg(test)]
+    let mut extra = [None; 2];
+    #[cfg(test)]
+    let mut extra_imports = BTreeSet::new();
+    #[cfg(test)]
+    if matches!(plan, Plan::Mutation(_)) {
+        use rable_logic::TypedMutationPrimitive as M;
+        for &function in &live {
+            for meta in plan.frames()[function].mutations().filter(|m| {
+                plan.frames()[function]
+                    .emission_order()
+                    .contains(&usize::from(m.site.block))
+            }) {
+                for call in &meta.calls {
+                    let i = match call.primitive {
+                        M::Write => 0,
+                        M::TruncateTail => 1,
+                        _ => continue,
+                    };
+                    if extra[i].is_none() {
+                        let name = mutation::EXTRAS[i];
+                        let mut sig = ir::Signature::new(isa::CallConv::SystemV);
+                        sig.params = vec![ir::AbiParam::new(I64); 3];
+                        sig.returns.push(ir::AbiParam::new(I64));
+                        extra[i] = Some(
+                            module
+                                .declare_function(name, Linkage::Import, &sig)
+                                .map_err(|e| e.to_string())?,
+                        );
+                        extra_imports.insert(name);
+                    }
+                }
+            }
+        }
+    }
     let mut captured = Vec::new();
     for &function in &live {
         let id = functions[&function];
@@ -775,7 +964,16 @@ fn object(
             ir::UserFuncName::user(0, id.as_u32()),
             signatures[&function].clone(),
         );
-        let tags = lower_composed(&mut module, &mut ctx, plan, frame, &functions, &runtime_ids)?;
+        let tags = lower_composed(
+            &mut module,
+            &mut ctx,
+            plan,
+            frame,
+            &functions,
+            &runtime_ids,
+            #[cfg(test)]
+            extra,
+        )?;
         let before = ctx.func.clone();
         ctx.verify(module.isa()).map_err(|e| e.to_string())?;
         module
@@ -791,15 +989,13 @@ fn object(
         )?);
     }
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
-    buffer_link::validate_object(
-        &bytes,
-        &PRIMITIVES
-            .into_iter()
-            .filter(|(p, _)| imports.contains(p))
-            .map(|(_, i)| buffer_link::FUNCTIONS[i].0)
-            .collect(),
-        &["rable_main"].into(),
-    )?;
+    let required = PRIMITIVES
+        .into_iter()
+        .filter(|(p, _)| imports.contains(p))
+        .map(|(_, i)| buffer_link::FUNCTIONS[i].0);
+    #[cfg(test)]
+    let required = required.chain(extra_imports);
+    buffer_link::validate_object(&bytes, &required.collect(), &["rable_main"].into())?;
     for c in &captured {
         c.bind(&bytes, plan.entry(), false)?;
     }
@@ -813,9 +1009,15 @@ fn descriptor_from_capture(
     plan: &PreparedComposedTypedMachineLayout<'_>,
     captured: Vec<CapturedFrame>,
 ) -> Result<ComposedTypedFixturePlan, String> {
+    descriptor_inner(Plan::Ordinary(plan), captured)
+}
+fn descriptor_inner(
+    plan: Plan<'_, '_>,
+    captured: Vec<CapturedFrame>,
+) -> Result<ComposedTypedFixturePlan, String> {
     let mut shapes = Vec::new();
-    for shape in 0..plan.graph().verified_module().module().shapes.len() {
-        let l = plan.graph().layout(shape).ok_or("missing composed shape")?;
+    for shape in 0..plan.module().shapes.len() {
+        let l = plan.layout(shape).ok_or("missing composed shape")?;
         shapes.push(TypedGraphShape {
             shape: narrow(shape)?,
             width: narrow(l.stride() as usize)?,

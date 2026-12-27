@@ -100,8 +100,16 @@ pub struct ComposedMachineFrame {
     mutations: BTreeMap<ComposedMachineSite, ComposedMutationSite>,
     // Per-block local event cost excluding nested call expansions.
     costs: Vec<usize>,
+    emission_order: Vec<usize>,
 }
 impl ComposedMachineFrame {
+    /// Topological emission order excludes only structurally unreachable
+    /// blocks and a statically impossible Some edge (literal range cannot fit
+    /// the sealed 64-byte width). All stored sites remain validated and
+    /// receive metadata before this reachability restriction.
+    pub fn emission_order(&self) -> &[usize] {
+        &self.emission_order
+    }
     pub fn function(&self) -> u16 {
         self.function
     }
@@ -604,6 +612,7 @@ fn prepare_frame(
         reads: BTreeMap::new(),
         mutations: BTreeMap::new(),
         costs: Vec::new(),
+        emission_order: Vec::new(),
     };
     add_marker(
         &mut frame,
@@ -688,6 +697,37 @@ fn prepare_frame(
             return Err(E::Bounds);
         }
         frame.costs.push(cost);
+    }
+    let mut reachable = BTreeSet::from([body.entry]);
+    for &block in &body.schedule {
+        if !reachable.contains(&block) {
+            continue;
+        }
+        frame.emission_order.push(block);
+        let at = site(function, block, None)?;
+        let next = match &body.blocks[block].exit {
+            ComposedByteExit::Goto(n) => [Some(*n), None],
+            ComposedByteExit::Branch {
+                then_block,
+                else_block,
+                ..
+            } => [Some(*then_block), Some(*else_block)],
+            ComposedByteExit::Mutation(_) => {
+                let m = frame.mutation(at).ok_or(E::BadSite(at))?;
+                [
+                    m.some_marker.map(|_| usize::from(m.exit.some_block)),
+                    Some(usize::from(m.exit.none_block)),
+                ]
+            }
+            ComposedByteExit::ReturnScalar(_) | ComposedByteExit::ReturnOwner(_) => [None, None],
+            ComposedByteExit::TryFromUtf8 { .. } => return Err(E::BadSite(at)),
+        };
+        reachable.extend(next.into_iter().flatten());
+    }
+    if frame.emission_order.first() != Some(&body.entry)
+        || frame.emission_order.len() != reachable.len()
+    {
+        return Err(E::BadFrame(id));
     }
     Ok(frame)
 }
