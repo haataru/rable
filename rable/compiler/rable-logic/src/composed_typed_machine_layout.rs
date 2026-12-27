@@ -1002,8 +1002,8 @@ fn validate_history(
         let at = dynamic_site(step.site)?;
         let meta = frames.get(step.site.function).ok_or_else(bad)?;
         let expected = pending.take();
-        if let Some((function, activation, block)) = mutation_path.take() {
-            if step.site.function != function
+        if let Some((function, activation, block)) = mutation_path.take()
+            && (step.site.function != function
                 || step.site.activation != activation
                 || !reaches_next_marker(
                     graph,
@@ -1011,10 +1011,9 @@ fn validate_history(
                     block,
                     step.site.site.block,
                     step.site.site.op,
-                )
-            {
-                return Err(bad());
-            }
+                ))
+        {
+            return Err(bad());
         }
         let mut pop = false;
         let mut mutation_marker = false;
