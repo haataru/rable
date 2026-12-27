@@ -24,6 +24,8 @@ pub enum HeapMapTier {
     Slots8,
     Slots16,
     Slots64,
+    /// Explicit private source/proof tier only; not selected by the public classifier.
+    Slots256,
 }
 impl HeapMapTier {
     pub const fn max_slots(self) -> u64 {
@@ -31,6 +33,7 @@ impl HeapMapTier {
             Self::Slots8 => 8,
             Self::Slots16 => 16,
             Self::Slots64 => 64,
+            Self::Slots256 => 256,
         }
     }
 
@@ -43,6 +46,16 @@ impl HeapMapTier {
     /// This is a finite modeled budget, not physical allocation evidence.
     pub const fn peak_slots(self) -> u64 {
         3 * self.max_slots()
+    }
+
+    /// Exact initialized slot extent, not the OS page-rounded mapping.
+    pub const fn max_mapping_bytes(self) -> u64 {
+        self.max_slots() * SLOT_BYTES
+    }
+
+    /// At most two live backings plus one proposed temporary backing.
+    pub const fn peak_bytes(self) -> u64 {
+        self.peak_slots() * SLOT_BYTES
     }
 }
 
@@ -390,6 +403,8 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
 /// Even a no-op reserve or a reserve beyond a missing-response prefix is
 /// included. Non-capacity literals and comments cannot affect selection.
 pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError> {
+    // Public classification remains intentionally capped at the accepted
+    // Slots64 profile. Explicit private Slots256 cannot affect this route.
     let mut graph = lower_source_with_tier(source, HeapMapTier::Slots64)?;
     let max = graph
         .sites

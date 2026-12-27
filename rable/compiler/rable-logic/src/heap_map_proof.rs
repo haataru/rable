@@ -135,9 +135,30 @@ fn ids_are_partitioned(
     live.all(|id| id < end && all.insert(id)) && all.into_iter().eq(0..end)
 }
 
+fn slot_bytes(n: usize) -> R<u64> {
+    u64::try_from(n)
+        .ok()
+        .and_then(|n| n.checked_mul(graph::SLOT_BYTES))
+        .ok_or(ProofError::Invariant)
+}
+
 impl State {
+    fn live_bytes(&self) -> R<u64> {
+        self.owners.values().try_fold(0u64, |total, owner| {
+            total
+                .checked_add(slot_bytes(owner.slots.len())?)
+                .ok_or(ProofError::Invariant)
+        })
+    }
+
     fn check(&self) -> R<()> {
-        if self.owners.len() > graph::MAX_LIVE_OWNERS
+        if self.live_bytes()?
+            > self
+                .tier
+                .max_mapping_bytes()
+                .checked_mul(graph::MAX_LIVE_OWNERS as u64)
+                .ok_or(ProofError::Invariant)?
+            || self.owners.len() > graph::MAX_LIVE_OWNERS
             || !ids_are_partitioned(
                 &self.retired_owners,
                 self.owners.values().map(|o| o.identity),
@@ -154,6 +175,7 @@ impl State {
         for (&place, owner) in &self.owners {
             if place != owner.place
                 || !self.tier.allows_capacity(owner.slots.len() as u64)
+                || slot_bytes(owner.slots.len())? > self.tier.max_mapping_bytes()
                 || owner.backing.is_none() != owner.slots.is_empty()
                 || members(&owner.slots)?.len() != owner.len
             {
@@ -234,22 +256,22 @@ impl State {
                 dest,
             } => {
                 let old = self.owner(owner)?.clone();
+                let target_bytes = target
+                    .checked_mul(graph::SLOT_BYTES)
+                    .ok_or(ProofError::Invariant)?;
                 if !self.tier.allows_capacity(target)
-                    || target.checked_mul(graph::SLOT_BYTES).is_none()
+                    || target_bytes > self.tier.max_mapping_bytes()
                 {
                     return Err(ProofError::Invariant);
                 }
                 if target <= old.slots.len() as u64 {
                     pair(dest, 0, 0)
                 } else {
-                    let peak = self
-                        .owners
-                        .values()
-                        .map(|o| o.slots.len())
-                        .sum::<usize>()
-                        .checked_add(target as usize)
+                    let peak_bytes = self
+                        .live_bytes()?
+                        .checked_add(target_bytes)
                         .ok_or(ProofError::Invariant)?;
-                    if peak as u64 > self.tier.peak_slots() {
+                    if peak_bytes > self.tier.peak_bytes() {
                         return Err(ProofError::Invariant);
                     }
                     let response = responses.get(*consumed).ok_or(ProofError::Invariant)?;
@@ -257,7 +279,9 @@ impl State {
                     match response {
                         ReserveResponse::Denied => pair(dest, 2, 0),
                         ReserveResponse::Available => {
-                            let mut slots = vec![Slot::default(); target as usize];
+                            let extent =
+                                usize::try_from(target).map_err(|_| ProofError::Invariant)?;
+                            let mut slots = vec![Slot::default(); extent];
                             for entry in old.slots.iter().filter(|s| s.tag == 1) {
                                 let i = vacancy(&slots, entry.key).ok_or(ProofError::Invariant)?;
                                 slots[i] = *entry;
