@@ -244,7 +244,14 @@ pub fn mappings_tier(tier: HeapMapTier, snapshot: &Snapshot) -> Result<Vec<Mappi
     Ok(result)
 }
 
-fn lane(events: &mut Vec<Event>, backing: u64, slot: usize, field: u64, value: u64, write: bool) {
+pub(crate) fn lane(
+    events: &mut Vec<Event>,
+    backing: u64,
+    slot: usize,
+    field: u64,
+    value: u64,
+    write: bool,
+) {
     events.push(Event::Lane {
         backing,
         offset: slot as u64 * SLOT_BYTES + field * 8,
@@ -255,7 +262,11 @@ fn lane(events: &mut Vec<Event>, backing: u64, slot: usize, field: u64, value: u
 
 /// Scan every actual slot, not just the prefix before a previous deletion.
 /// Read only occupied keys and the matching value once after the scan.
-fn lookup(events: &mut Vec<Event>, o: &OwnerSnapshot, key: u64) -> Result<Option<usize>, Error> {
+pub(crate) fn lookup(
+    events: &mut Vec<Event>,
+    o: &OwnerSnapshot,
+    key: u64,
+) -> Result<Option<usize>, Error> {
     let Some(backing) = o.backing else {
         return Ok(None);
     };
@@ -275,7 +286,12 @@ fn lookup(events: &mut Vec<Event>, o: &OwnerSnapshot, key: u64) -> Result<Option
     Ok(matched)
 }
 
-fn vacancy(events: &mut Vec<Event>, backing: u64, slots: &[Entry], key: u64) -> Option<usize> {
+pub(crate) fn vacancy(
+    events: &mut Vec<Event>,
+    backing: u64,
+    slots: &[Entry],
+    key: u64,
+) -> Option<usize> {
     let n = slots.len();
     if n == 0 {
         return None;
@@ -291,13 +307,13 @@ fn vacancy(events: &mut Vec<Event>, backing: u64, slots: &[Entry], key: u64) -> 
     None
 }
 
-fn insert(events: &mut Vec<Event>, backing: u64, slot: usize, key: u64, value: u64) {
+pub(crate) fn insert(events: &mut Vec<Event>, backing: u64, slot: usize, key: u64, value: u64) {
     lane(events, backing, slot, 1, key, true);
     lane(events, backing, slot, 2, value, true);
     lane(events, backing, slot, 0, 1, true);
 }
 
-fn growth_events(
+pub(crate) fn growth_events(
     events: &mut Vec<Event>,
     old: &OwnerSnapshot,
     next: &OwnerSnapshot,
