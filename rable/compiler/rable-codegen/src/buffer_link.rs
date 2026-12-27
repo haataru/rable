@@ -34,7 +34,12 @@ fn validate_object_kind(
     exports: &BTreeSet<&str>,
     map_tier: Option<u64>,
 ) -> Result<(), String> {
-    if !matches!(map_tier, None | Some(8 | 16 | 64)) {
+    let admitted = match map_tier {
+        None | Some(8 | 16 | 64) => true,
+        Some(256) => cfg!(test),
+        _ => false,
+    };
+    if !admitted {
         return Err("unknown map object tier".into());
     }
     let map_state = map_tier.is_some();
@@ -151,6 +156,8 @@ pub(super) enum HeapMapRuntimeTier {
     Slots8,
     Slots16,
     Slots64,
+    #[cfg(test)]
+    Slots256,
 }
 impl HeapMapRuntimeTier {
     fn slots(self) -> u64 {
@@ -158,6 +165,8 @@ impl HeapMapRuntimeTier {
             Self::Slots8 => 8,
             Self::Slots16 => 16,
             Self::Slots64 => 64,
+            #[cfg(test)]
+            Self::Slots256 => 256,
         }
     }
     fn cfg(self) -> Option<&'static str> {
@@ -165,6 +174,8 @@ impl HeapMapRuntimeTier {
             Self::Slots8 => None,
             Self::Slots16 => Some("rable_buffer_heap_map_slots16"),
             Self::Slots64 => Some("rable_buffer_heap_map_slots64"),
+            #[cfg(test)]
+            Self::Slots256 => Some("rable_buffer_heap_map_slots256"),
         }
     }
 }
@@ -243,6 +254,7 @@ fn private_heap_map_runtime_exact_wide_tiers_and_cross_tier_denial_without_launc
         HeapMapRuntimeTier::Slots8,
         HeapMapRuntimeTier::Slots16,
         HeapMapRuntimeTier::Slots64,
+        HeapMapRuntimeTier::Slots256,
     ];
     for tier in tiers {
         let bytes = compile_heap_map_runtime_tier(tier).unwrap();
@@ -259,6 +271,52 @@ fn private_heap_map_runtime_exact_wide_tiers_and_cross_tier_denial_without_launc
         assert!(
             validate_object(&bytes, &BTreeSet::new(), &FUNCTIONS.map(|(n, _)| n).into()).is_err()
         );
+    }
+}
+#[test]
+fn private_slots256_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("runtime.rs"), RUNTIME_SOURCE).unwrap();
+    for flags in [
+        vec!["rable_buffer_heap_map_slots256"],
+        vec![
+            "rable_buffer_heap_map",
+            "rable_buffer_heap_map_slots16",
+            "rable_buffer_heap_map_slots256",
+        ],
+        vec![
+            "rable_buffer_heap_map",
+            "rable_buffer_heap_map_slots64",
+            "rable_buffer_heap_map_slots256",
+        ],
+        vec![
+            "rable_buffer_heap_map",
+            "rable_buffer_heap_map_slots256",
+            "rable_buffer_utf8",
+        ],
+    ] {
+        let mut command = Command::new("rustc");
+        command.current_dir(dir.path()).args([
+            "--edition",
+            "2024",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--crate-type",
+            "lib",
+            "--emit=obj",
+            "-C",
+            "panic=abort",
+        ]);
+        for flag in flags {
+            command.args(["--cfg", flag]);
+        }
+        let result = command
+            .args(["runtime.rs", "-o", "invalid.o"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("heap-map"));
+        assert!(!dir.path().join("invalid.o").exists());
     }
 }
 #[cfg(test)]
