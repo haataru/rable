@@ -221,6 +221,14 @@ pub(crate) fn load_heap_map_source(path: &Path) -> Result<String, FrontEndFailur
     Ok(source.source)
 }
 
+/// Separate explicit Set source snapshot; no imports or other source files
+/// are read by this profile. Set projection parses the exact owned bytes.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn load_heap_set_source(path: &Path) -> Result<String, FrontEndFailure> {
+    let [source] = read_standalone_snapshot(path, "heap-set", true)?;
+    Ok(source.source)
+}
+
 /// The file-prefix profile preserves its existing standalone source rules.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) fn load_file_prefix(

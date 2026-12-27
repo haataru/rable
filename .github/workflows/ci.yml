@@ -205,6 +205,18 @@ jobs:
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
             cargo +1.100.1 test --locked -p rable-cli --test command_help -- "$test" --exact
           done
+      - name: Check public heap-set build without generated execution
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-cli --test heap_set_build_profile -- --list)
+          model_tests=(
+            heap_set_cli_builds_custom_typed_sources_without_execution
+            heap_set_cli_rejects_invalid_mixed_old_profiles_and_no_clobber
+          )
+          for test in "${model_tests[@]}"; do
+            [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
+            cargo +1.100.1 test --locked -p rable-cli --test heap_set_build_profile -- "$test" --exact
+          done
       - name: Test remaining Rable CLI default suite
         run: >-
           cargo +1.100.1 test --locked -p rable-cli --
@@ -215,6 +227,8 @@ jobs:
           --skip heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber
           --skip heap_map_cli_builds_custom_wider_tiers_without_execution
           --skip heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback
+          --skip heap_set_cli_builds_custom_typed_sources_without_execution
+          --skip heap_set_cli_rejects_invalid_mixed_old_profiles_and_no_clobber
           --skip build_help_describes_the_output_without_opening_any_input
           --skip all_commands_in_the_overview_offer_focused_help
           --skip unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored
@@ -415,6 +429,8 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_both_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
             heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
+            heap_set_gate::candidate_heap_set_public_model_only_same_retained_image
+            heap_set_gate::candidate_heap_set_public_rejects_bad_source_mode_and_late_tamper_without_launch
             typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch
@@ -549,6 +565,8 @@ jobs:
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_both_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           --skip heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
+          --skip heap_set_gate::candidate_heap_set_public_model_only_same_retained_image
+          --skip heap_set_gate::candidate_heap_set_public_rejects_bad_source_mode_and_late_tamper_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_all_three_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch

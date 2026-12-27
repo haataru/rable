@@ -41,7 +41,6 @@ fn validate_object_kind(
 // inferred from exports. Legacy callers retain the original validator API.
 enum ObjectMode {
     MapOrBuffer(Option<u64>),
-    #[cfg(test)]
     Set,
 }
 fn validate_object_mode(
@@ -61,7 +60,6 @@ fn validate_object_mode(
                 map_tier.filter(|&n| n != 8).map(|n| ("rable_map_tier", n)),
             )
         }
-        #[cfg(test)]
         ObjectMode::Set => (true, Some(("rable_set_mode", 1u64))),
     };
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
@@ -256,7 +254,6 @@ fn map_exports() -> BTreeSet<&'static str> {
     .into()
 }
 
-#[cfg(test)]
 fn set_exports() -> BTreeSet<&'static str> {
     [
         "rable_map_create",
@@ -269,7 +266,6 @@ fn set_exports() -> BTreeSet<&'static str> {
     .into()
 }
 
-#[cfg(test)]
 pub(super) fn compile_heap_set_runtime() -> Result<Vec<u8>, String> {
     let bytes = compile_collection_runtime_object(Some("rable_buffer_heap_set"), false)?;
     validate_object_mode(&bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set)?;
