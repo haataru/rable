@@ -914,6 +914,7 @@ pub fn model_closed_typed_sample_fixture_elf(
         typed: Some(Trace::new(frame)),
         composed: None,
         mutation: None,
+        text: None,
         root: fixed_id(ResourceFixtureFunction::Main),
         generic: false,
     };
@@ -1025,6 +1026,7 @@ pub fn model_closed_typed_graph_elf(
         typed: Some(Trace::new_generic(&carrier, shapes)),
         composed: None,
         mutation: None,
+        text: None,
         root,
         generic: true,
     };

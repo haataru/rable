@@ -179,6 +179,35 @@ jobs:
           for test in "${native_tests[@]}"; do
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
+      - name: Check private String model and controlled Linux fixtures
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --ignored --list)
+          model_tests=(
+            typed_sequence_kernel::composed_text_fixture::exact_private_text_emission_valid_invalid_and_denied
+            typed_sequence_kernel::composed_text_fixture::differential::decoded_text_literal_boundary_matrix_all_schedules
+            typed_sequence_kernel::composed_text_fixture::differential::decoded_text_recover_retry_peer_and_helper_all_three_growth_histories
+            typed_sequence_kernel::composed_text_fixture::native::private_text_all_exact_originals_pass_full_preflight_without_launch
+            typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_changed_original_without_launch
+            typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_byte_identical_replacement_without_launch
+            typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_wrong_descriptor_and_incomplete_without_launch
+          )
+          native_tests=(
+            typed_sequence_kernel::composed_text_fixture::native::private_text_valid_native_after_exact_model_gate
+            typed_sequence_kernel::composed_text_fixture::native::private_text_invalid_native_after_exact_model_gate
+            typed_sequence_kernel::composed_text_fixture::native::private_text_recovered_native_after_exact_model_gate
+          )
+          for test in "${model_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$listed"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
+          # Each fixed source constructs a fresh original and checks all
+          # complete/short histories before its single normal process.
+          for test in "${native_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$ignored"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact --ignored
+          done
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
           cargo +1.100.1 test --locked -p rable-codegen --
@@ -197,6 +226,16 @@ jobs:
           --skip typed_mutation_fixture::cases::native::private_signed_scalar_pop_normal_after_exact_model_gate
           --skip typed_mutation_fixture::cases::native::private_nominal_replace_normal_after_exact_model_gate
           --skip typed_mutation_fixture::gate::tests::production_mutation_publishes_both_fixed_profiles_after_same_image_gate
+          --skip typed_sequence_kernel::composed_text_fixture::exact_private_text_emission_valid_invalid_and_denied
+          --skip typed_sequence_kernel::composed_text_fixture::differential::decoded_text_literal_boundary_matrix_all_schedules
+          --skip typed_sequence_kernel::composed_text_fixture::differential::decoded_text_recover_retry_peer_and_helper_all_three_growth_histories
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_all_exact_originals_pass_full_preflight_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_changed_original_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_byte_identical_replacement_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_wrong_descriptor_and_incomplete_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_valid_native_after_exact_model_gate
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_invalid_native_after_exact_model_gate
+          --skip typed_sequence_kernel::composed_text_fixture::native::private_text_recovered_native_after_exact_model_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04

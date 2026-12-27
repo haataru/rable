@@ -1147,6 +1147,7 @@ pub fn model_closed_composed_typed_elf(
         typed: None,
         composed: Some(trace),
         mutation: None,
+        text: None,
         root: plan.entry,
         generic: true,
     };
