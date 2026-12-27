@@ -114,11 +114,30 @@ fn max_slots(tier: HeapMapTier) -> u64 {
         HeapMapTier::Slots16 => 16,
         HeapMapTier::Slots64 => 64,
         HeapMapTier::Slots256 => 256,
+        HeapMapTier::Slots4096 => 4096,
     }
 }
 
+fn max_operations(tier: HeapMapTier) -> usize {
+    if tier == HeapMapTier::Slots4096 {
+        16
+    } else {
+        MAX_OPERATIONS
+    }
+}
+fn max_growth_sites(tier: HeapMapTier) -> usize {
+    if tier == HeapMapTier::Slots4096 {
+        2
+    } else {
+        MAX_GROWTH_SITES
+    }
+}
 fn peak_bytes(tier: HeapMapTier) -> u64 {
-    3 * max_slots(tier) * SLOT_BYTES
+    // Strictly at most two grants can be consumed in this private sparse
+    // tier, including a temporary rehash table. Existing profiles keep
+    // their previous three-map horizon.
+    let maps = if tier == HeapMapTier::Slots4096 { 2 } else { 3 };
+    maps * max_slots(tier) * SLOT_BYTES
 }
 
 fn event_limit(tier: HeapMapTier, reserve: bool) -> Option<usize> {
@@ -138,6 +157,14 @@ fn event_limit(tier: HeapMapTier, reserve: bool) -> Option<usize> {
         (HeapMapTier::Slots256, true) => Some(32_768),
         // 256 tag scan + 60 occupied keys + <=61 vacancy tags + 3 writes.
         (HeapMapTier::Slots256, false) => Some(3_040),
+        // 16 sites / 2 positive reserves => <=12 earlier successful puts
+        // at a strict growth (create/drop/old reserve/current reserve).
+        // 12,288 fresh zeros + 2,048 old tags + 24 key/value reads + 78
+        // cyclic probes + 36 writes = 14,474 lanes => 115,794 byte events
+        // incl map/unmap. Shared private work cap leaves measured headroom.
+        (HeapMapTier::Slots4096, true) => Some(131_072),
+        // 4,096 tags + 12 occupied keys + <=13 probe tags +3 writes.
+        (HeapMapTier::Slots4096, false) => Some(32_992),
     }
 }
 
@@ -149,6 +176,8 @@ fn total_event_limit(tier: HeapMapTier) -> Option<usize> {
         // r <= 3 positive reserve sites. (64-r)*3040+r*24210 <= 258070.
         // Zero reserves consume no allocation or heap accesses.
         HeapMapTier::Slots256 => Some(327_680),
+        // (16-r)*32992+r*115794 <= 693476 with r<=2.
+        HeapMapTier::Slots4096 => Some(1_048_576),
     }
 }
 
@@ -328,13 +357,13 @@ pub fn evaluate_tier(
     ops: &[Operation],
     responses: &[ReserveResponse],
 ) -> Result<Evaluation, Error> {
-    if ops.len() > MAX_OPERATIONS
-        || responses.len() > MAX_GROWTH_SITES
+    if ops.len() > max_operations(tier)
+        || responses.len() > max_growth_sites(tier)
         || ops
             .iter()
             .filter(|o| matches!(o, Operation::Reserve { target, .. } if *target > 0))
             .count()
-            > MAX_GROWTH_SITES
+            > max_growth_sites(tier)
         || ops
             .iter()
             .any(|o| matches!(o, Operation::Reserve { target, .. } if !valid_cap(tier,*target)))
@@ -390,7 +419,7 @@ pub fn evaluate_tier(
         live_and_temporary_slots: peak_bytes(tier) / SLOT_BYTES,
         owners: 2,
         loans: 0,
-        generations: MAX_OPERATIONS as u64,
+        generations: max_operations(tier) as u64,
     })?;
     let mut steps = Vec::new();
     let mut used = 0;
@@ -409,10 +438,11 @@ pub fn evaluate_tier(
                 let old = owner(&before, place)?;
                 let wants_growth = target > old.initialized.len() as u64;
                 if wants_growth {
-                    let live: u64 = mappings_tier(tier, &before)?
-                        .iter()
-                        .map(|m| m.bytes.len() as u64)
-                        .sum();
+                    let live_maps = mappings_tier(tier, &before)?;
+                    if tier == HeapMapTier::Slots4096 && live_maps.len() >= 2 {
+                        return Err(Error::OutsideProfile);
+                    }
+                    let live: u64 = live_maps.iter().map(|m| m.bytes.len() as u64).sum();
                     if live
                         .checked_add(
                             target
