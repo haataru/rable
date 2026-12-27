@@ -469,6 +469,14 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_both_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
+            buffer_link::private_heap_map_iterator_runtime_exact_sidecar_marker_and_cross_mode_without_launch
+            buffer_link::private_heap_map_iterator_runtime_rejects_mixed_and_standalone_cfg_without_launch
+            typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_exact_fixed_proof_reference_catalog_without_launch
+            typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_fixed_original_and_frame_plan_without_launch
+            typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_exact_same_original_all_decoded_histories_without_launch
+            typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_contract_and_lender_negatives_without_link
+            typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_physical_both_preflight_without_launch
+            typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           )
           native_tests=(
             typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
@@ -631,6 +639,14 @@ jobs:
           --skip typed_sequence_kernel::heap_map_fixture::private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_both_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
+          --skip buffer_link::private_heap_map_iterator_runtime_exact_sidecar_marker_and_cross_mode_without_launch
+          --skip buffer_link::private_heap_map_iterator_runtime_rejects_mixed_and_standalone_cfg_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_exact_fixed_proof_reference_catalog_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_fixed_original_and_frame_plan_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_exact_same_original_all_decoded_histories_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_contract_and_lender_negatives_without_link
+          --skip typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_physical_both_preflight_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::iterator::private_map_iterator_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_peer_move_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_zero_and_noop_native_after_exact_gate

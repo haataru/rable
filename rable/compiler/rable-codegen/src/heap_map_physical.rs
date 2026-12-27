@@ -73,18 +73,46 @@ enum ExactPhysical<'a> {
     Slots4096(&'a Slots4096Ready),
     Set(&'a SetReady),
     Typed(&'a TypedReady),
+    Iterator(&'a super::iterator::IteratorReady),
+}
+impl ExactPhysical<'_> {
+    fn map_original(&self) -> Option<&LinkedHeapMap> {
+        Some(match self {
+            Self::Narrow(g) => g.preflight.artifact(),
+            Self::Wide(g) => g.preflight.artifact(),
+            Self::Slots256(g) => g.preflight.artifact(),
+            Self::Slots4096(g) => g.preflight.artifact(),
+            Self::Set(g) => &g.preflight.artifact().inner,
+            // Typed wrapper accessed only through the sealed fixed-source preflight.
+            Self::Typed(g) => &g.preflight.artifact().inner,
+            Self::Iterator(_) => return None,
+        })
+    }
+    fn paths(&self) -> Result<(&Path, &Path)> {
+        match self {
+            Self::Iterator(g) => Ok(g.paths()),
+            _ => {
+                let f = self.map_original().ok_or("fixed map original absent")?;
+                Ok((f.directory.path(), &f.path))
+            }
+        }
+    }
+    fn check_executable(&self) -> Result<()> {
+        match self {
+            Self::Iterator(g) => g.check_executable(),
+            _ => self
+                .map_original()
+                .ok_or("fixed map original absent")?
+                .check_mode(0o500),
+        }
+    }
+}
+pub(super) fn run_iterator_original(ready: &super::iterator::IteratorReady) -> Result<u8> {
+    run_original(ExactPhysical::Iterator(ready))
 }
 fn run_original(gate: ExactPhysical<'_>) -> Result<u8> {
-    let f = match gate {
-        ExactPhysical::Narrow(g) => g.preflight.artifact(),
-        ExactPhysical::Wide(g) => g.preflight.artifact(),
-        ExactPhysical::Slots256(g) => g.preflight.artifact(),
-        ExactPhysical::Slots4096(g) => g.preflight.artifact(),
-        ExactPhysical::Set(g) => &g.preflight.artifact().inner,
-        // Typed wrapper accessed only through the sealed fixed-source preflight.
-        ExactPhysical::Typed(g) => &g.preflight.artifact().inner,
-    };
-    let dir = tempfile::tempdir_in(f.directory.path()).map_err(|e| e.to_string())?;
+    let (directory, path) = gate.paths()?;
+    let dir = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     let stdin = dir.path().join("stdin");
@@ -100,14 +128,14 @@ fn run_original(gate: ExactPhysical<'_>) -> Result<u8> {
     let mut command = Command::new("/usr/bin/prlimit");
     command
         .args(["--core=0:0", "--fsize=4096:4096", "--"])
-        .arg(&f.path)
+        .arg(path)
         .env_clear()
         .env("PATH", "")
         .current_dir(dir.path())
         .stdin(input.try_clone().map_err(|e| e.to_string())?)
         .stdout(output)
         .stderr(err);
-    f.check_mode(0o500)?;
+    gate.check_executable()?;
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let status = loop {
         let intact = file_length(&stdin) == Some(INPUT.len() as u64)
