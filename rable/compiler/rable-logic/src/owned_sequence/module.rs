@@ -1147,12 +1147,10 @@ mod tests {
             events: vec![],
         };
         let entry = &module.functions[module.entry];
-        for index in 0..3 {
+        for (index, op) in entry.blocks[0].ops[..3].iter().enumerate() {
             let site = root.site(Some(index));
             replay
-                .context(site, |ctx| {
-                    ctx.apply(&mut root.state, &entry.blocks[0].ops[index], site.site)
-                })
+                .context(site, |ctx| ctx.apply(&mut root.state, op, site.site))
                 .unwrap();
             root.op += 1;
         }
