@@ -717,7 +717,6 @@ pub(super) fn report_image(
     Ok((image, report_frame(frame)?))
 }
 
-#[cfg(test)]
 fn report_frame(frame: Frame) -> Result<rable_semantics::FileFoldReportFrame, String> {
     let [formatter_site, write_site] = frame.report_sites.ok_or("missing report descriptor")?;
     Ok(rable_semantics::FileFoldReportFrame {
@@ -735,10 +734,9 @@ fn report_frame(frame: Frame) -> Result<rable_semantics::FileFoldReportFrame, St
     })
 }
 
-/// Fresh retained compiler image, only in controlled Linux fixture tests.
+/// Fresh proof-bound retained image for sampled build or fixed physical fixture.
 /// No API accepts arbitrary input ELF bytes; the proof and original file are
 /// kept live for the complete no-launch model gate and optional child test.
-#[cfg(test)]
 pub(super) struct ReportOriginal<'p> {
     pub(super) proof: &'p rable_logic::file_fold::VerifiedFileFoldReport,
     pub(super) image: Vec<u8>,
@@ -747,19 +745,40 @@ pub(super) struct ReportOriginal<'p> {
     pub(super) path: std::path::PathBuf,
     file: fs::File,
     id: (u64, u64),
+    mode: u32,
 }
 
-#[cfg(test)]
 impl<'p> ReportOriginal<'p> {
+    #[cfg(test)]
     pub(super) fn new(
         proof: &'p rable_logic::file_fold::VerifiedFileFoldReport,
     ) -> Result<Self, String> {
-        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        Self::new_in(
+            proof,
+            tempfile::tempdir().map_err(|e| e.to_string())?,
+            0o500,
+        )
+    }
+    pub(super) fn for_build(
+        proof: &'p rable_logic::file_fold::VerifiedFileFoldReport,
+        parent: &Path,
+    ) -> Result<Self, String> {
+        Self::new_in(
+            proof,
+            tempfile::tempdir_in(parent).map_err(|e| e.to_string())?,
+            0o400,
+        )
+    }
+    fn new_in(
+        proof: &'p rable_logic::file_fold::VerifiedFileFoldReport,
+        directory: tempfile::TempDir,
+        mode: u32,
+    ) -> Result<Self, String> {
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         let path = directory.path().join("held-file-fold-report");
         let abi = proof.private_abi()?;
-        let (image, frame) = link_inner(abi.fold(), Some(&abi), &path, 0o500)?;
+        let (image, frame) = link_inner(abi.fold(), Some(&abi), &path, mode)?;
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
         let m = file.metadata().map_err(|e| e.to_string())?;
@@ -771,6 +790,7 @@ impl<'p> ReportOriginal<'p> {
             path,
             file,
             id: (m.dev(), m.ino()),
+            mode,
         };
         original.check()?;
         Ok(original)
@@ -787,7 +807,7 @@ impl<'p> ReportOriginal<'p> {
                 && m.nlink() == 1
                 && (m.dev(), m.ino()) == self.id
                 && m.len() == self.image.len() as u64
-                && m.permissions().mode() & 0o7777 == 0o500
+                && m.permissions().mode() & 0o7777 == self.mode
         };
         if !meta_ok(&m)
             || !meta_ok(&fd)
@@ -808,11 +828,24 @@ impl<'p> ReportOriginal<'p> {
         }
         Ok(())
     }
+    pub(super) fn publish(mut self, output: &Path) -> Result<(), String> {
+        if self.mode != 0o400 {
+            return Err("not a held sampled report candidate".into());
+        }
+        self.check()?;
+        self.file
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        self.mode = 0o500;
+        self.check()?;
+        // Never replace an existing file or symlink; candidate directory is
+        // inside the canonical output parent for same-filesystem publication.
+        fs::hard_link(&self.path, output).map_err(|e| format!("cannot publish file report: {e}"))
+    }
 }
 
 /// The physical fixture gets one fresh retained original. There is no
 /// conversion of model-only bytes or caller-provided image into this type.
-#[cfg(test)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(test)]
 pub(super) struct Original<'p> {

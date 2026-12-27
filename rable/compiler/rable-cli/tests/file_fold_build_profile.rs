@@ -167,3 +167,139 @@ fn file_fold_profile_rejects_bad_source_contracts_and_directives_before_output()
     assert!(fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
     assert!(!d.path().join("missing-output").exists());
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const REPORT_SOURCE: &str = include_str!("../../../examples/bounded-file-report/main.rb");
+fn report_profile(cwd: &Path, source: &Path, output: &Path) -> Output {
+    run(
+        cwd,
+        "build",
+        source,
+        &["--profile", "file-report", "-o", output.to_str().unwrap()],
+    )
+}
+#[test]
+fn file_report_requires_explicit_build_and_output() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("unread.rb");
+    let out = d.path().join("out");
+    let o = out.to_str().unwrap();
+    for args in [
+        vec!["--profile", "file-report"],
+        vec!["--profile=file-report", "-o", o],
+        vec!["--profile", "file-report", "-o", o, "--input", "input.txt"],
+        vec!["--profile", "file-report", "-o", o, "--limit", "17"],
+        vec![
+            "--profile",
+            "file-report",
+            "-o",
+            o,
+            "--profile",
+            "file-fold",
+        ],
+    ] {
+        let r = run(d.path(), "build", &src, &args);
+        assert_eq!(r.status.code(), Some(2), "{}", text(&r));
+        assert!(!out.exists());
+    }
+    reject(
+        &run(d.path(), "verify", &src, &["--profile", "file-report"]),
+        "--profile is supported only by build",
+    );
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn file_report_unsupported_host_refuses_before_reading_source() {
+    let d = tempfile::tempdir().unwrap();
+    reject(
+        &report_profile(
+            d.path(),
+            &d.path().join("missing.rb"),
+            &d.path().join("out"),
+        ),
+        "requires Linux x86-64",
+    );
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn file_report_profile_builds_without_generated_child_or_runtime_input_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("report.rb");
+    let out = d.path().join("out");
+    let input = d.path().join("input.txt");
+    let missing = d.path().join("untouched");
+    std::os::unix::fs::symlink(&missing, &input).unwrap();
+    fs::write(&src, REPORT_SOURCE).unwrap();
+    let r = report_profile(d.path(), &src, &out);
+    assert!(r.status.success(), "{}", text(&r));
+    let msg = String::from_utf8_lossy(&r.stdout);
+    for marker in [
+        "file-report profile",
+        "capacity 4096 bytes",
+        "26 output failure cases",
+        "3 negative checks",
+        "maximum sampled output 13 bytes",
+        "finite sampled translation validation",
+        "No generated process or runtime input access",
+    ] {
+        assert!(msg.contains(marker), "{marker}: {}", text(&r));
+    }
+    assert!(r.stderr.is_empty(), "{}", text(&r));
+    let bytes = fs::read(&out).unwrap();
+    assert!(bytes.starts_with(b"ELF"));
+    assert_eq!(
+        fs::symlink_metadata(&out).unwrap().permissions().mode() & 0o7777,
+        0o500
+    );
+    assert_eq!(fs::read_link(&input).unwrap(), missing);
+    assert!(!missing.exists());
+    reject(&report_profile(d.path(), &src, &out), "already exists");
+    reject(
+        &report_profile(d.path(), &src, &input),
+        "must differ from fixed runtime input",
+    );
+    assert_eq!(fs::read(&out).unwrap(), bytes);
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn file_report_rejects_bad_contracts_source_and_existing_paths_before_output() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("report.rb");
+    let out = d.path().join("out");
+    let bad = REPORT_SOURCE.replace("used:13", "used:17");
+    assert_ne!(bad, REPORT_SOURCE);
+    fs::write(&src, bad).unwrap();
+    reject(
+        &report_profile(d.path(), &src, &out),
+        "file-report ordinary proof did not complete",
+    );
+    assert!(!out.exists());
+    fs::write(&src, SOURCE).unwrap();
+    reject(&report_profile(d.path(), &src, &out), "file-report");
+    assert!(!out.exists());
+    fs::write(&src, format!("mod absent;\n{REPORT_SOURCE}")).unwrap();
+    reject(
+        &report_profile(d.path(), &src, &out),
+        "without modules, imports or methods",
+    );
+    assert!(!out.exists());
+    fs::write(&src, REPORT_SOURCE).unwrap();
+    let input = d.path().join("input.txt");
+    fs::write(&input, REPORT_SOURCE).unwrap();
+    reject(
+        &report_profile(d.path(), &input, &out),
+        "standalone .rb source",
+    );
+    let link = d.path().join("link.rb");
+    std::os::unix::fs::symlink(&input, &link).unwrap();
+    reject(
+        &report_profile(d.path(), &link, &out),
+        "source may not be a symlink",
+    );
+    let target = d.path().join("absent-output");
+    std::os::unix::fs::symlink(&target, &out).unwrap();
+    reject(&report_profile(d.path(), &src, &out), "already exists");
+    assert_eq!(fs::read_link(&out).unwrap(), target);
+    assert!(!target.exists());
+}

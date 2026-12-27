@@ -159,9 +159,9 @@ fn read_standalone_snapshot(
         .file_name()
         .ok_or_else(|| error("expected a standalone source file path".into()))?;
     if require_rb && path.extension().is_none_or(|s| s != "rb") {
-        return Err(error(
-            "file-fold requires a standalone .rb source, not a runtime input".into(),
-        ));
+        return Err(error(format!(
+            "{profile} requires a standalone .rb source, not a runtime input"
+        )));
     }
     let parent = path
         .parent()
@@ -176,7 +176,7 @@ fn read_standalone_snapshot(
             .file_type()
             .is_symlink()
     {
-        return Err(error("file-fold source may not be a symlink".into()));
+        return Err(error(format!("{profile} source may not be a symlink")));
     }
     let canonical = root
         .join(name)
@@ -186,7 +186,7 @@ fn read_standalone_snapshot(
         return Err(error("standalone source escapes its directory".into()));
     }
     if require_rb && canonical.extension().is_none_or(|s| s != "rb") {
-        return Err(error("file-fold requires canonical .rb source".into()));
+        return Err(error(format!("{profile} requires canonical .rb source")));
     }
     let metadata = fs::metadata(&canonical).map_err(|why| error(why.to_string()))?;
     if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES as u64 {
@@ -257,6 +257,31 @@ pub(crate) fn load_file_fold(
     }
     rable_mir::pure_file_fold::lower_standalone(&parsed.program)
         .map_err(|why| FrontEndFailure::diagnostics("file-fold", &snapshots, why))
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn load_file_report(
+    path: &Path,
+) -> Result<rable_mir::pure_file_fold::PureFileFoldReport, FrontEndFailure> {
+    let error = |message: String| FrontEndFailure::message_at("file-report", path, message);
+    let snapshots = read_standalone_snapshot(path, "file-report", true)?;
+    let raw = rable_syntax::parse_project_module(&snapshots[0].source)
+        .map_err(|why| FrontEndFailure::diagnostics("file-report", &snapshots, why))?;
+    if !raw.modules().is_empty() || !raw.imports().is_empty() || raw.has_pending_methods() {
+        return Err(error(
+            "file-report requires standalone ordinary source without modules, imports or methods"
+                .into(),
+        ));
+    }
+    let parsed = raw
+        .elaborate_local()
+        .map_err(|why| FrontEndFailure::diagnostics("file-report", &snapshots, why))?;
+    if !parsed.public.is_empty() {
+        return Err(error(
+            "file-report requires standalone source without visibility markers".into(),
+        ));
+    }
+    rable_mir::pure_file_fold::lower_report_standalone(&parsed.program)
+        .map_err(|why| FrontEndFailure::diagnostics("file-report", &snapshots, why))
 }
 /// Standalone compositional byte-owner source. The ordinary verify/build
 /// paths do not fall back to this profile; loading alone produces no proof
