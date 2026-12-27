@@ -827,6 +827,7 @@ jobs:
           bash formal/lean/check-owned-record-tables.sh
           bash formal/lean/check-owned-aggregate-sums.sh
           bash formal/lean/check-dynamic-map-rehash.sh
+          bash formal/lean/check-dynamic-map-byte-layout.sh
           lean -DwarningAsError=true formal/lean/OwnedBufferFootprint.lean
           lean -DwarningAsError=true formal/lean/FirstVecProfile.lean
           lean -DwarningAsError=true formal/lean/ExclusiveSubsliceFrame.lean
