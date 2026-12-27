@@ -344,18 +344,12 @@ pub(crate) fn prepare_one_frame_layout(
                 if matches!(
                     profile,
                     OneFrameProfile::ReplaceModel | OneFrameProfile::MixedModel
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Exit::TryPop { .. }
                 if matches!(
                     profile,
                     OneFrameProfile::PopModel | OneFrameProfile::MixedModel
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Exit::Return(None)
             | Exit::ReturnOwner(_)
             | Exit::TryPop { .. }
