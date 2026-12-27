@@ -976,7 +976,7 @@ fn typed_sample_rejects_moved_nominal_and_false_return_relations() {
     assert!(
         error.iter().any(|e| e
             .message
-            .contains("taken owner must have exact Vec element type")),
+            .contains("taken owner must have exact shape and owner flavor")),
         "{error:?}"
     );
 
