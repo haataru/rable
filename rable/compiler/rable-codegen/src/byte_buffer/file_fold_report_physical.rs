@@ -93,6 +93,30 @@ fn should_reject(
 ) -> bool {
     model_closed_file_fold_report_elf(img, 5_000_000, p, f, writes).is_err()
 }
+fn exact_reason(
+    image: &[u8],
+    p: FileValidatorPolicy<'_>,
+    frame: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+    expected: &str,
+) -> Result<(), String> {
+    let error = model_closed_file_fold_report_elf(image, 5_000_000, p, frame, writes)
+        .err()
+        .ok_or("physical report model accepted incomplete/malformed schedule")?;
+    let suffix = error
+        .strip_prefix(expected)
+        .and_then(|s| s.strip_prefix(" at 0x"))
+        .and_then(|s| s.strip_suffix(" (Syscall)"));
+    if error == expected
+        || suffix.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "physical report expected negative {expected}, got {error}"
+        ))
+    }
+}
 struct Ready<'a, 'p> {
     original: &'a object::ReportOriginal<'p>,
     cases: [Case; 7],
@@ -239,17 +263,77 @@ impl<'a, 'p> Ready<'a, 'p> {
         }
         let image = &original.image;
         let frame = &original.frame;
-        if !should_reject(image, policy(&small), frame, &[])
-            || !should_reject(image, policy(&[]), frame, &success)
-            || !should_reject(
-                image,
-                policy(&[FileValidatorRead::Data(&[])]),
-                frame,
-                &success,
-            )
+        use rable_semantics::{
+            bounded_file_fold_reference::Completion as FoldCompletion,
+            bounded_file_report_reference::{Completion as ReportCompletion, WriteCompletion},
+            file_validator_reference::{Fault, Incomplete},
+        };
+        let schedule = |reads| Schedule {
+            path_reserve: ReserveOutcome::Available,
+            main_reserve: ReserveOutcome::Available,
+            probe_reserve: ReserveOutcome::Available,
+            open: OpenResponse::Opened,
+            reads,
+            close: CloseResponse::Closed,
+            release: ReleaseOutcome::Released,
+        };
+        let small_ref = [ReadResponse::Data(sample), ReadResponse::Eof];
+        let reference = original
+            .proof
+            .interpret(schedule(&small_ref), &[])
+            .map_err(|e| format!("missing write reference: {e:?}"))?;
+        if reference.completion != ReportCompletion::Write(WriteCompletion::Incomplete)
+            || !reference.formatter_attempted
+            || !reference.events.is_empty()
+            || !reference.delivered.is_empty()
         {
-            return Err("physical model accepted missing/malformed response".into());
+            return Err("physical missing write reference completion differs".into());
         }
+        let missing = original
+            .proof
+            .interpret(schedule(&[]), &[WriteReply::Progress(1)])
+            .map_err(|e| format!("missing read reference: {e:?}"))?;
+        let malformed = original
+            .proof
+            .interpret(
+                schedule(&[ReadResponse::Data(&[])]),
+                &[WriteReply::Progress(1)],
+            )
+            .map_err(|e| format!("malformed read reference: {e:?}"))?;
+        if missing.fold.completion
+            != FoldCompletion::AcquisitionIncomplete(Incomplete::MissingReadResponse)
+            || malformed.fold.completion
+                != FoldCompletion::AcquisitionFault(Fault::MalformedData {
+                    requested: N as u64,
+                    actual: 0,
+                })
+            || [&missing, &malformed].iter().any(|r| {
+                r.formatter_attempted || !r.events.is_empty() || !r.fold.attempted.is_empty()
+            })
+        {
+            return Err("physical missing or malformed read reference completion differs".into());
+        }
+        exact_reason(
+            image,
+            policy(&small),
+            frame,
+            &[],
+            "report write schedule exhausted (inconclusive)",
+        )?;
+        exact_reason(
+            image,
+            policy(&[]),
+            frame,
+            &success,
+            "file validator read schedule exhausted (inconclusive)",
+        )?;
+        exact_reason(
+            image,
+            policy(&[FileValidatorRead::Data(&[])]),
+            frame,
+            &success,
+            "file validator supplied data outside bounds (inconclusive)",
+        )?;
         let mut changed = frame.clone();
         changed.formatter_site = frame.write_site;
         if !should_reject(image, policy(&small), &changed, &success) {
