@@ -327,8 +327,7 @@ fn lower_text<'p, 'g>(
     frame: &'p TextMachineFrame,
     functions: &BTreeMap<usize, FuncId>,
     runtime_ids: &'p [Option<FuncId>; 7],
-    utf8_id: Option<FuncId>,
-    append_id: Option<FuncId>,
+    additional_ids: (Option<FuncId>, Option<FuncId>),
 ) -> Result<Vec<Tag>, String> {
     let body = &plan.graph().frames()[usize::from(frame.function())];
     let runtime = runtime_ids.map(|id| {
@@ -338,6 +337,7 @@ fn lower_text<'p, 'g>(
             reference
         })
     });
+    let (utf8_id, append_id) = additional_ids;
     let utf8 = utf8_id.map(|id| {
         let reference = module.declare_func_in_func(id, &mut ctx.func);
         ctx.func.dfg.ext_funcs[reference].colocated = true;
@@ -1209,8 +1209,7 @@ fn object_with_layout(plan: &dyn MachineView<'_>) -> Result<(Vec<u8>, Vec<Captur
             frame,
             &functions,
             &runtime_ids,
-            Some(utf8_id),
-            append_id,
+            (Some(utf8_id), append_id),
         )?;
         let before = ctx.func.clone();
         ctx.verify(module.isa()).map_err(|e| e.to_string())?;
