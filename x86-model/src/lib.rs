@@ -7,11 +7,15 @@ use std::collections::BTreeMap;
 mod bulk_stdio;
 mod closed_heap_map;
 pub use closed_heap_map::{
-    HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapMode,
-    HeapMapModelRun, HeapMapObservation, HeapMapOperation, HeapMapOperationObservation,
-    HeapMapPlan, HeapMapSite, HeapMapTableState, HeapMapTier, HeapSetKeyKind, HeapSetPlan,
-    model_closed_heap_map_elf, model_closed_heap_map_elf_checked, model_closed_heap_map_elf_tier,
-    model_closed_heap_map_elf_tier_checked, model_closed_heap_set_elf_checked,
+    HeapMapEvent, HeapMapIteratorCursor, HeapMapIteratorMissingResponse, HeapMapIteratorModelRun,
+    HeapMapIteratorObservation, HeapMapIteratorOperation, HeapMapIteratorOperationObservation,
+    HeapMapIteratorPlan, HeapMapIteratorScalarKind, HeapMapIteratorSite, HeapMapMapping,
+    HeapMapMarker, HeapMapMissingResponse, HeapMapMode, HeapMapModelRun, HeapMapObservation,
+    HeapMapOperation, HeapMapOperationObservation, HeapMapPlan, HeapMapSite, HeapMapTableState,
+    HeapMapTier, HeapSetKeyKind, HeapSetPlan, model_closed_heap_map_elf,
+    model_closed_heap_map_elf_checked, model_closed_heap_map_elf_tier,
+    model_closed_heap_map_elf_tier_checked, model_closed_heap_map_iterator_elf_checked,
+    model_closed_heap_set_elf_checked,
 };
 mod closed_text_append_observation;
 mod file_fold;

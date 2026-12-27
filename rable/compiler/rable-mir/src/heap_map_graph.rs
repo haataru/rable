@@ -3,8 +3,14 @@
 //! Every graph comes from exact source bytes; clients cannot install operations.
 use rable_syntax::{BinOp, Effect, Expr, ExprKind, Span, StmtKind, Type};
 use std::collections::{BTreeMap, BTreeSet};
+mod iterator;
 mod set;
 mod typed;
+pub use iterator::{
+    CursorId, MAX_MAP_CURSOR_ACTIVATIONS, MAX_NEXT_PER_MAP_CURSOR, MapCursorWitness,
+    MapIteratorField, MapIteratorGraph, MapIteratorOperation, MapIteratorResultKind,
+    MapIteratorReturnValue, MapIteratorSite, lower_map_iterator_source,
+};
 pub use set::{
     SetField, SetGraph, SetOperation, SetResultKind, SetReturnValue, SetSite, lower_set_source,
 };

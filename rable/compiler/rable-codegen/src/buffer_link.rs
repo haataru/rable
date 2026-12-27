@@ -42,6 +42,8 @@ fn validate_object_kind(
 enum ObjectMode {
     MapOrBuffer(Option<u64>),
     Set,
+    #[cfg(test)]
+    Iterator,
 }
 fn validate_object_mode(
     bytes: &[u8],
@@ -49,7 +51,7 @@ fn validate_object_mode(
     exports: &BTreeSet<&str>,
     mode: ObjectMode,
 ) -> Result<(), String> {
-    let (map_state, expected_marker) = match mode {
+    let (map_state, iter_state, expected_marker) = match mode {
         ObjectMode::MapOrBuffer(map_tier) => {
             let admitted = matches!(map_tier, None | Some(8 | 16 | 64 | 256 | 4096));
             if !admitted {
@@ -57,10 +59,13 @@ fn validate_object_mode(
             }
             (
                 map_tier.is_some(),
+                false,
                 map_tier.filter(|&n| n != 8).map(|n| ("rable_map_tier", n)),
             )
         }
-        ObjectMode::Set => (true, Some(("rable_set_mode", 1u64))),
+        ObjectMode::Set => (true, false, Some(("rable_set_mode", 1u64))),
+        #[cfg(test)]
+        ObjectMode::Iterator => (true, true, Some(("rable_map_iter_mode", 1u64))),
     };
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid buffer ELF: {e}"))?;
@@ -82,13 +87,17 @@ fn validate_object_mode(
     let mut actual_imports = BTreeSet::new();
     let mut actual_exports = BTreeSet::new();
     let mut actual_map_state = false;
+    let mut actual_iter_state = false;
     let mut actual_marker = None;
     for symbol in file.symbols() {
         let name = symbol.name().map_err(|e| e.to_string())?;
         if symbol.is_weak() {
             return Err(format!("weak buffer symbol: {name}"));
         }
-        if matches!(name, "rable_map_tier" | "rable_set_mode") {
+        if matches!(
+            name,
+            "rable_map_tier" | "rable_map_iter_mode" | "rable_set_mode"
+        ) {
             let (expected_name, expected) =
                 expected_marker.ok_or("unexpected collection marker")?;
             let section = symbol
@@ -112,6 +121,34 @@ fn validate_object_mode(
             {
                 return Err("map tier marker differs".into());
             }
+            continue;
+        }
+        if name == "rable_map_iter_state" {
+            let section = symbol
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .ok_or("iterator state section absent")?;
+            let data = section
+                .data_range(symbol.address(), symbol.size())
+                .map_err(|e| e.to_string())?
+                .ok_or("iterator state outside data")?;
+            if !iter_state
+                || actual_iter_state
+                || !symbol.is_global()
+                || !symbol.is_definition()
+                || symbol.kind() != SymbolKind::Data
+                || section.kind() != SectionKind::Data
+                || section.align() < 8
+                || !symbol.address().is_multiple_of(8)
+                || symbol.size() != 184
+                || data.len() != 184
+                || data[..128].iter().any(|&b| b != 0)
+                || data[128..136] != 1u64.to_le_bytes()
+                || data[136..].iter().any(|&b| b != 0)
+            {
+                return Err("iterator sidecar ABI differs".into());
+            }
+            actual_iter_state = true;
             continue;
         }
         if symbol.is_undefined() {
@@ -164,6 +201,7 @@ fn validate_object_mode(
     if &actual_imports != imports
         || &actual_exports != exports
         || actual_map_state != map_state
+        || actual_iter_state != iter_state
         || actual_marker != expected_marker
     {
         return Err("buffer object symbol set differs from fixed ABI".into());
@@ -337,6 +375,7 @@ fn private_heap_set_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
         Some("rable_buffer_heap_map_slots64"),
         Some("rable_buffer_heap_map_slots256"),
         Some("rable_buffer_heap_map_slots4096"),
+        Some("rable_buffer_heap_map_iterator"),
         Some("rable_buffer_bulk"),
         Some("rable_buffer_utf8"),
         Some("rable_buffer_stream"),
@@ -368,6 +407,154 @@ fn private_heap_set_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
         assert!(!result.status.success());
         let errors = String::from_utf8_lossy(&result.stderr);
         assert!(errors.contains("heap-set") || errors.contains("heap-map"));
+        assert!(!dir.path().join("invalid.o").exists());
+    }
+}
+
+#[cfg(test)]
+fn iterator_exports() -> BTreeSet<&'static str> {
+    let mut exports = map_exports();
+    exports.extend([
+        "rable_map_iter_begin",
+        "rable_map_iter_next",
+        "rable_map_iter_end",
+    ]);
+    exports
+}
+
+#[cfg(test)]
+pub(super) fn compile_heap_map_iterator_runtime() -> Result<Vec<u8>, String> {
+    let bytes = compile_collection_runtime_object(Some("rable_buffer_heap_map_iterator"), true)?;
+    validate_object_mode(
+        &bytes,
+        &BTreeSet::new(),
+        &iterator_exports(),
+        ObjectMode::Iterator,
+    )?;
+    Ok(bytes)
+}
+
+#[test]
+fn private_heap_map_iterator_runtime_exact_sidecar_marker_and_cross_mode_without_launch() {
+    let bytes = compile_heap_map_iterator_runtime().unwrap();
+    let set = compile_heap_set_runtime().unwrap();
+    assert!(
+        validate_object_mode(
+            &set,
+            &BTreeSet::new(),
+            &iterator_exports(),
+            ObjectMode::Iterator
+        )
+        .is_err()
+    );
+    assert!(
+        validate_object_mode(&bytes, &BTreeSet::new(), &set_exports(), ObjectMode::Set).is_err()
+    );
+    for tier in [
+        HeapMapRuntimeTier::Slots8,
+        HeapMapRuntimeTier::Slots16,
+        HeapMapRuntimeTier::Slots64,
+        HeapMapRuntimeTier::Slots256,
+        HeapMapRuntimeTier::Slots4096,
+    ] {
+        let map = compile_heap_map_runtime_tier(tier).unwrap();
+        assert!(
+            validate_object_mode(
+                &map,
+                &BTreeSet::new(),
+                &iterator_exports(),
+                ObjectMode::Iterator
+            )
+            .is_err()
+        );
+        assert!(
+            validate_object_mode(&map, &BTreeSet::new(), &map_exports(), ObjectMode::Iterator)
+                .is_err()
+        );
+        assert!(
+            validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))
+                .is_err()
+        );
+        assert!(
+            validate_object_kind(
+                &bytes,
+                &BTreeSet::new(),
+                &iterator_exports(),
+                Some(tier.slots())
+            )
+            .is_err()
+        );
+    }
+    assert!(validate_object(&bytes, &BTreeSet::new(), &FUNCTIONS.map(|(n, _)| n).into()).is_err());
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    for (name, relative) in [
+        ("rable_map_iter_mode", 0),
+        ("rable_map_iter_state", 0),
+        ("rable_map_iter_state", 128),
+        ("rable_map_iter_state", 176),
+    ] {
+        let symbol = file.symbols().find(|s| s.name() == Ok(name)).unwrap();
+        let section = file
+            .section_by_index(symbol.section_index().unwrap())
+            .unwrap();
+        let (offset, _) = section.file_range().unwrap();
+        assert!(relative < symbol.size());
+        let at = usize::try_from(offset + symbol.address() - section.address() + relative).unwrap();
+        let mut wrong = bytes.clone();
+        wrong[at] ^= 1;
+        assert!(
+            validate_object_mode(
+                &wrong,
+                &BTreeSet::new(),
+                &iterator_exports(),
+                ObjectMode::Iterator
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn private_heap_map_iterator_runtime_rejects_mixed_and_standalone_cfg_without_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("runtime.rs"), RUNTIME_SOURCE).unwrap();
+    for mixed in [
+        None,
+        Some("rable_buffer_heap_map_slots16"),
+        Some("rable_buffer_heap_map_slots64"),
+        Some("rable_buffer_heap_map_slots256"),
+        Some("rable_buffer_heap_map_slots4096"),
+        Some("rable_buffer_heap_set"),
+        Some("rable_buffer_bulk"),
+        Some("rable_buffer_utf8"),
+        Some("rable_buffer_stream"),
+        Some("rable_buffer_file"),
+        Some("rable_buffer_path_valid"),
+        Some("rable_buffer_typed_tail"),
+    ] {
+        let mut command = Command::new("rustc");
+        command.current_dir(dir.path()).args([
+            "--edition",
+            "2024",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--crate-type",
+            "lib",
+            "--emit=obj",
+            "-C",
+            "panic=abort",
+            "--cfg",
+            "rable_buffer_heap_map_iterator",
+        ]);
+        if let Some(flag) = mixed {
+            command.args(["--cfg", "rable_buffer_heap_map", "--cfg", flag]);
+        }
+        let result = command
+            .args(["runtime.rs", "-o", "invalid.o"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("heap-map"));
         assert!(!dir.path().join("invalid.o").exists());
     }
 }
