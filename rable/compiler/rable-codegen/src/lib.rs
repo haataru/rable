@@ -1265,9 +1265,9 @@ pub use typed_mutation_fixture::{
     build_typed_mutation_elf, typed_mutation_profile,
 };
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod typed_sample_fixture;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod heap_map_gate;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod typed_sample_fixture;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod buffer_link;

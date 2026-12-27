@@ -346,6 +346,19 @@ fn compare_machine_history(
     actual: &rable_semantics::HeapMapModelRun,
 ) -> Result<(), String> {
     use rable_semantics::{HeapMapModelRun, heap_map_comparison::compare_machine};
+    let decoded_sites = match actual {
+        HeapMapModelRun::Complete(actual) => &actual.operations,
+        HeapMapModelRun::MissingResponse(actual) => &actual.operations,
+    };
+    for observation in decoded_sites {
+        let descriptor = plan
+            .sites
+            .get(usize::try_from(observation.site).map_err(|_| "heap map site extent")?)
+            .ok_or("decoded heap map site missing from catalog")?;
+        if observation.offset != descriptor.offset {
+            return Err("heap map decoded operation offset mismatch".into());
+        }
+    }
     compare_machine(&history.expected, actual)
         .map_err(|why| format!("heap map decoded/reference comparison: {why:?}"))?;
     match (actual, history.expected.completion, history.returned) {
@@ -542,6 +555,17 @@ fn private_heap_map_exact_same_image_proof_reference_and_decoded_histories() {
                     );
                     // Exact actual result and allocation trace, not just
                     // terminal status or live-owner count, are binding.
+                    let mut wrong_offset = observed.clone();
+                    wrong_offset.operations[0].offset ^= 1;
+                    assert!(
+                        compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::Complete(wrong_offset)
+                        )
+                        .is_err()
+                    );
                     let mut wrong_owner = observed.clone();
                     wrong_owner.operations[0].result[0] = 0;
                     assert!(
