@@ -533,6 +533,10 @@ fn compare(
 /// A false typed contract is refuted before constructing reference evidence.
 pub fn verify_typed(source: &str) -> R<VerifiedTypedHeapMap> {
     let graph = graph::lower_typed_source(source).map_err(TypedProofError::Projection)?;
+    verify_typed_graph(graph)
+}
+
+pub(super) fn verify_typed_graph(graph: TypedGraph) -> R<VerifiedTypedHeapMap> {
     check_catalog(&graph)?;
     let mut histories = Vec::new();
     for len in 0..=graph.positive_reserve_sites() {

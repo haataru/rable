@@ -1,14 +1,19 @@
-//! Private typed heap-map machine admission tests. This module never launches
-//! a generated process, admits a public path, or converts to a legacy Graph.
-//! The same held nonexecutable image is decoded for every allocation schedule.
-use crate::typed_sequence_kernel::heap_map_fixture::{LinkedTypedHeapMap, link_typed_heap_map};
+//! Bounded typed heap-map machine admission. No generated process during
+//! build, no legacy graph conversion. One retained image for every history.
+use crate::heap_map_gate::HeapMapArtifactReport;
+#[cfg(test)]
+use crate::typed_sequence_kernel::heap_map_fixture::link_typed_heap_map;
+use crate::typed_sequence_kernel::heap_map_fixture::{
+    LinkedTypedHeapMap, link_typed_heap_map_selected_in,
+};
+#[cfg(test)]
+use rable_logic::heap_map_proof::verify_typed;
 use rable_logic::heap_map_proof::{
-    TypedCompletion, TypedHistory, VerifiedTypedHeapMap, verify_typed,
+    ClassifiedMapProof, TypedCompletion, TypedHistory, VerifiedTypedHeapMap,
 };
-use rable_mir::{
-    heap_map_graph::{self as graph, Operation, TypedGraph},
-    typed_map_scalar::{CollectionType, ScalarKind},
-};
+use rable_mir::heap_map_graph::{self as graph, Operation, TypedGraph};
+#[cfg(test)]
+use rable_mir::typed_map_scalar::{CollectionType, ScalarKind};
 use rable_semantics::{
     HeapMapModelRun, HeapMapOperation as M, HeapMapPlan, HeapMapTier,
     ResourceFixtureAllocation as A, model_closed_heap_map_elf_tier_checked,
@@ -17,7 +22,9 @@ use rable_semantics::{
     typed_heap_map_observation::check_canonical_observation,
 };
 
+#[cfg(test)]
 const STATUS: &str = include_str!("heap_map_gate_fixtures/typed_i16_bool_peer.rb");
+#[cfg(test)]
 const PAYLOAD: &str = include_str!("heap_map_gate_fixtures/typed_u8_i16_peer.rb");
 const FUEL: u64 = 1_000_000;
 
@@ -227,13 +234,172 @@ fn match_all(
     Ok(runs)
 }
 
+/// Selected source proof is sealed by `verify_classified`. An explicit private
+/// proof cannot be wrapped into this token, even with identical graph/bytes.
+pub(crate) struct SelectedTypedMapInputs {
+    selected: ClassifiedMapProof,
+}
+impl SelectedTypedMapInputs {
+    pub(crate) fn proof(&self) -> &VerifiedTypedHeapMap {
+        self.selected.typed().expect("sealed selected typed proof")
+    }
+    fn new(selected: ClassifiedMapProof, source: &str) -> Result<Self, String> {
+        let proof = selected.typed().ok_or("map proof is not selected typed")?;
+        let graph = proof.graph();
+        let k = graph.positive_reserve_sites();
+        if graph.source() != source
+            || graph.tier() != graph::HeapMapTier::Slots8
+            || k > graph::MAX_POSITIVE_RESERVE_SITES
+            || proof.histories().len() != (1usize << (k + 1)) - 1
+            || proof.references().len() != proof.histories().len()
+        {
+            return Err("selected typed map source/tier/proof coverage differs".into());
+        }
+        Ok(Self { selected })
+    }
+}
+
+/// Private-to-gate constructor; the emitter only has the artifact accessor.
+/// Exact identity, checked typed graph, raw/typed independent observations,
+/// and all finite response histories are required before publication.
+pub(crate) struct TypedModelMatched<'a> {
+    artifact: &'a LinkedTypedHeapMap,
+    report: HeapMapArtifactReport,
+}
+impl<'a> TypedModelMatched<'a> {
+    pub(crate) fn artifact(&self) -> &'a LinkedTypedHeapMap {
+        self.artifact
+    }
+    fn check(
+        selected: &SelectedTypedMapInputs,
+        artifact: &'a LinkedTypedHeapMap,
+    ) -> Result<Self, String> {
+        if !artifact.is_typed_public_candidate() {
+            return Err("private typed image cannot publish".into());
+        }
+        let proof = selected.proof();
+        check_link_binding(proof, artifact)?;
+        let retained = artifact.bytes().to_vec();
+        let k = proof.graph().positive_reserve_sites();
+        let runs = match_all(proof, artifact)?;
+        let schedules = (0..=k).flat_map(|len| {
+            (0..(1usize << len)).map(move |mask| {
+                (0..len)
+                    .map(|bit| {
+                        if mask & (1 << bit) == 0 {
+                            Available
+                        } else {
+                            Denied
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        if runs.len() != (1usize << (k + 1)) - 1 {
+            return Err("typed exact model schedule extent differs".into());
+        }
+        for other in [
+            HeapMapTier::Slots16,
+            HeapMapTier::Slots64,
+            HeapMapTier::Slots256,
+        ] {
+            let wrong = model_closed_heap_map_elf_tier_checked(
+                artifact.bytes(),
+                FUEL,
+                artifact.plan(),
+                &[],
+                other,
+            );
+            if !matches!(wrong, Err(e) if e.contains("tier marker")) {
+                return Err("typed linked tier marker mismatch accepted".into());
+            }
+        }
+        let mut full = 0;
+        let mut short_complete = 0;
+        let mut short_incomplete = 0;
+        let mut normal = None;
+        let mut exits = std::collections::BTreeSet::new();
+        for ((h, actual), expected) in proof.histories().iter().zip(&runs).zip(schedules) {
+            if h.responses != expected {
+                return Err("typed exact response catalog differs".into());
+            }
+            match actual {
+                HeapMapModelRun::Complete(actual) => {
+                    let status = actual.elf.exit;
+                    exits.insert(status);
+                    if expected.len() == k {
+                        full += 1;
+                        if expected.iter().all(|&r| r == Available)
+                            && normal.replace(status).is_some()
+                        {
+                            return Err("duplicate typed normal model history".into());
+                        }
+                    } else {
+                        short_complete += 1;
+                    }
+                }
+                HeapMapModelRun::MissingResponse(_) => {
+                    if expected.len() == k {
+                        return Err("typed full allocation history is incomplete".into());
+                    }
+                    short_incomplete += 1;
+                }
+            }
+        }
+        if full != 1usize << k
+            || short_complete + short_incomplete != (1usize << k) - 1
+            || observe(artifact, &vec![Available; k + 1]).is_ok()
+        {
+            return Err("typed exact full/short history coverage differs".into());
+        }
+        artifact.check()?;
+        if artifact.bytes() != retained {
+            return Err("typed retained image bytes differ".into());
+        }
+        Ok(Self {
+            artifact,
+            report: HeapMapArtifactReport {
+                typed: true,
+                max_table_slots: 8,
+                max_positive_reserve_sites: k,
+                modeled_full_histories: full,
+                modeled_short_complete: short_complete,
+                modeled_short_incomplete: short_incomplete,
+                modeled_normal_status: normal.ok_or("typed normal modeled status missing")?,
+                modeled_exit_codes: exits.into_iter().collect(),
+            },
+        })
+    }
+    fn publish(self, output: &std::path::Path) -> Result<HeapMapArtifactReport, String> {
+        self.artifact.publish_typed_matched(&self, output)?;
+        Ok(self.report)
+    }
+}
+
+pub(crate) fn build_typed_selected(
+    classified: ClassifiedMapProof,
+    source: &str,
+    output: &std::path::Path,
+) -> Result<HeapMapArtifactReport, String> {
+    let output = crate::typed_sequence::destination(output)?;
+    let selected = SelectedTypedMapInputs::new(classified, source)?;
+    let parent = output
+        .parent()
+        .ok_or("typed map destination lacks parent")?;
+    let directory = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let artifact = link_typed_heap_map_selected_in(&selected, directory)?;
+    TypedModelMatched::check(&selected, &artifact)?.publish(&output)
+}
+
 // Only these two exact sources can construct the separate physical token.
 // Neither a caller-supplied source nor a pre-existing typed image can do so.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FixedTypedMapNativeKind {
     Status,
     Payload,
 }
+#[cfg(test)]
 impl FixedTypedMapNativeKind {
     fn source(self) -> &'static str {
         match self {
@@ -261,10 +427,12 @@ impl FixedTypedMapNativeKind {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct FixedTypedMapPreflight {
     kind: FixedTypedMapNativeKind,
     artifact: LinkedTypedHeapMap,
 }
+#[cfg(test)]
 impl FixedTypedMapPreflight {
     pub(crate) fn kind(&self) -> FixedTypedMapNativeKind {
         self.kind
@@ -274,6 +442,7 @@ impl FixedTypedMapPreflight {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_fixed_typed_physical(
     kind: FixedTypedMapNativeKind,
 ) -> Result<FixedTypedMapPreflight, String> {
@@ -289,6 +458,9 @@ pub(crate) fn prepare_fixed_typed_physical(
         return Err("fixed typed map exact source/profile/coverage differs".into());
     }
     let artifact = link_typed_heap_map(&proof)?;
+    if artifact.is_typed_public_candidate() {
+        return Err("fixed typed physical artifact acquired publication authority".into());
+    }
     let retained = artifact.bytes().to_vec();
     let runs = match_all(&proof, &artifact)?;
     // Enumerate the expected complete and shorter schedules independently;
@@ -356,6 +528,7 @@ pub(crate) fn prepare_fixed_typed_physical(
     Ok(FixedTypedMapPreflight { kind, artifact })
 }
 
+#[cfg(test)]
 fn fixture(
     source: &str,
     returned: impl Fn(&[ReserveResponse]) -> u64,
@@ -523,4 +696,100 @@ fn typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link() {
         let mut m: HashMap<u8,bool> = map_empty(); map_drop(m); return cast::<u64>(256);
     }";
     assert!(link_typed_heap_map(&verify_typed(oversized).unwrap()).is_err());
+}
+
+#[cfg(test)]
+const PUBLIC_STATUS: &str = include_str!("../tests/fixtures/public_typed_heap_map_status.rb");
+#[cfg(test)]
+const PUBLIC_PAYLOAD: &str = include_str!("../tests/fixtures/public_typed_heap_map_payload.rb");
+
+#[test]
+fn typed_selected_public_same_retained_image_model_only() {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    for (source, k, normal) in [(PUBLIC_STATUS, 1, 1), (PUBLIC_PAYLOAD, 2, 91)] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let classified = rable_logic::heap_map_proof::verify_classified(source).unwrap();
+        let selected = SelectedTypedMapInputs::new(classified, source).unwrap();
+        let private = link_typed_heap_map(selected.proof()).unwrap();
+        assert!(TypedModelMatched::check(&selected, &private).is_err());
+        let artifact =
+            link_typed_heap_map_selected_in(&selected, tempfile::tempdir_in(dir.path()).unwrap())
+                .unwrap();
+        let initial = fs::metadata(artifact.private_path()).unwrap();
+        let retained = artifact.bytes().to_vec();
+        let matched = TypedModelMatched::check(&selected, &artifact).unwrap();
+        let report = matched.publish(&out).unwrap();
+        assert!(report.typed);
+        assert_eq!(report.max_table_slots, 8);
+        assert_eq!(report.modeled_full_histories, 1usize << k);
+        assert_eq!(
+            report.modeled_short_complete + report.modeled_short_incomplete,
+            (1usize << k) - 1
+        );
+        assert_eq!(report.modeled_normal_status, normal);
+        assert_eq!(report.modeled_exit_codes, [0, normal]);
+        let actual = fs::metadata(&out).unwrap();
+        assert_eq!((actual.dev(), actual.ino()), (initial.dev(), initial.ino()));
+        assert_eq!(actual.permissions().mode() & 0o7777, 0o500);
+        drop(artifact);
+        assert_eq!(fs::metadata(&out).unwrap().nlink(), 1);
+        assert_eq!(fs::read(&out).unwrap(), retained);
+        assert!(crate::heap_map_gate::build_heap_map_elf(source, &out).is_err());
+        assert_eq!(fs::read(&out).unwrap(), retained);
+    }
+}
+
+#[test]
+fn typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    for invalid in [
+        PUBLIC_STATUS.replace(
+            "result==cast::<u64>(0) || result==cast::<u64>(1)",
+            "result==cast::<u64>(0)",
+        ),
+        PUBLIC_STATUS.replace("HashMap<bool,i16>", "HashMap<bool,u8>"),
+        PUBLIC_STATUS.replace("MapPutResult<i16>", "MapPutResult"),
+        PUBLIC_STATUS.replace("&mut m,2", "&mut m,16"),
+        PUBLIC_PAYLOAD.replace(
+            "map_get(&moved,cast::<i16>(-1))",
+            "map_get(&moved,cast::<u64>(1))",
+        ),
+        PUBLIC_PAYLOAD.replace("map_drop(moved);", ""),
+    ] {
+        assert!(crate::heap_map_gate::build_heap_map_elf(&invalid, &out).is_err());
+        assert!(!out.exists());
+    }
+    let selected = SelectedTypedMapInputs::new(
+        rable_logic::heap_map_proof::verify_classified(PUBLIC_STATUS).unwrap(),
+        PUBLIC_STATUS,
+    )
+    .unwrap();
+    let changed = format!("\n{PUBLIC_STATUS}");
+    let changed = SelectedTypedMapInputs::new(
+        rable_logic::heap_map_proof::verify_classified(&changed).unwrap(),
+        &changed,
+    )
+    .unwrap();
+    let artifact =
+        link_typed_heap_map_selected_in(&selected, tempfile::tempdir_in(dir.path()).unwrap())
+            .unwrap();
+    assert!(TypedModelMatched::check(&changed, &artifact).is_err());
+    let matched = TypedModelMatched::check(&selected, &artifact).unwrap();
+    fs::write(&out, b"late").unwrap();
+    assert!(matched.publish(&out).is_err());
+    assert_eq!(fs::read(&out).unwrap(), b"late");
+    let matched = TypedModelMatched::check(&selected, &artifact).unwrap();
+    let original = artifact.private_path().with_file_name("retained-original");
+    fs::rename(artifact.private_path(), &original).unwrap();
+    fs::copy(&original, artifact.private_path()).unwrap();
+    assert_eq!(fs::read(artifact.private_path()).unwrap(), artifact.bytes());
+    let out2 = dir.path().join("out2");
+    assert!(matched.publish(&out2).is_err());
+    assert!(!out2.exists());
 }

@@ -280,3 +280,31 @@ fn same_word_peer_identity_never_changes_type_or_state() {
         );
     }
 }
+
+#[test]
+fn classified_typed_false_contract_never_retries_legacy_proof() {
+    use rable_logic::heap_map_proof::{
+        ClassifiedMapProofError, TypedProofError, verify_classified,
+    };
+    let source = r#"#[verified] fn main()->u64 effects [Alloc] ensures {result==cast::<u64>(1)} {
+        let mut m:HashMap<u64,u64> = map_empty();
+        let r:MapReserveResult = map_try_reserve(&mut m,2);
+        let p:MapPutResult<u64> = map_put(&mut m,cast::<u64>(1),cast::<u64>(3));
+        let g:MapLookupResult<u64> = map_get(&m,cast::<u64>(1));
+        map_drop(m);
+        return g.status;
+    }"#;
+    assert!(matches!(
+        verify_classified(source),
+        Err(ClassifiedMapProofError::Typed(
+            TypedProofError::Refuted { .. }
+        ))
+    ));
+    let valid = source.replace(
+        "result==cast::<u64>(1)",
+        "result==cast::<u64>(0) || result==cast::<u64>(1)",
+    );
+    let proof = verify_classified(&valid).unwrap();
+    assert_eq!(proof.typed().unwrap().graph().source(), valid);
+    assert!(proof.into_legacy().is_none());
+}

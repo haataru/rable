@@ -190,6 +190,8 @@ jobs:
             heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber
             heap_map_cli_builds_custom_wider_tiers_without_execution
             heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback
+            heap_map_cli_builds_custom_typed_sources_without_execution
+            heap_map_cli_rejects_typed_mixed_or_unsupported_sources_no_fallback
           )
           for test in "${model_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
@@ -215,6 +217,8 @@ jobs:
           --skip heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber
           --skip heap_map_cli_builds_custom_wider_tiers_without_execution
           --skip heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback
+          --skip heap_map_cli_builds_custom_typed_sources_without_execution
+          --skip heap_map_cli_rejects_typed_mixed_or_unsupported_sources_no_fallback
           --skip build_help_describes_the_output_without_opening_any_input
           --skip all_commands_in_the_overview_offer_focused_help
           --skip unknown_topic_is_a_usage_error_and_trailing_tokens_are_not_ignored
@@ -412,6 +416,8 @@ jobs:
             typed_heap_map_gate::typed_map_u8_i16_negative_payload_and_u8_return_all_exact_decoded_histories
             typed_heap_map_gate::typed_map_rejects_relabelled_source_plan_stale_bits_and_return
             typed_heap_map_gate::typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link
+            typed_heap_map_gate::typed_selected_public_same_retained_image_model_only
+            typed_heap_map_gate::typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_both_preflight_without_launch
             typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
             heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper
@@ -546,6 +552,8 @@ jobs:
           --skip typed_heap_map_gate::typed_map_u8_i16_negative_payload_and_u8_return_all_exact_decoded_histories
           --skip typed_heap_map_gate::typed_map_rejects_relabelled_source_plan_stale_bits_and_return
           --skip typed_heap_map_gate::typed_map_rejects_bad_contract_coercion_and_full_width_exit_before_link
+          --skip typed_heap_map_gate::typed_selected_public_same_retained_image_model_only
+          --skip typed_heap_map_gate::typed_selected_public_rejects_mixed_false_and_changed_artifact_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_both_preflight_without_launch
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_physical_rejects_replaced_changed_wrong_mode_or_link_without_launch
           --skip heap_map_gate::candidate_heap_map_public_wide_rejects_bad_source_marker_and_late_tamper

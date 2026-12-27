@@ -268,6 +268,7 @@ impl SelectedMapInputs {
         &self.inputs.verified
     }
 }
+#[cfg(test)]
 fn prepare_selected(source: &str) -> Result<SelectedMapInputs, String> {
     let verified = proof::verify_minimum_tier(source).map_err(|e| format!("map proof: {e:?}"))?;
     Ok(SelectedMapInputs {
@@ -635,6 +636,7 @@ fn different_decoded_tier(tier: graph::HeapMapTier) -> rable_semantics::HeapMapT
 /// execution during compilation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeapMapArtifactReport {
+    pub typed: bool,
     pub max_table_slots: u64,
     pub max_positive_reserve_sites: usize,
     pub modeled_full_histories: usize,
@@ -869,6 +871,7 @@ impl<'a> ModelMatched<'a> {
             artifact,
             tier: graph.tier(),
             report: HeapMapArtifactReport {
+                typed: false,
                 max_table_slots: graph.tier().max_slots(),
                 max_positive_reserve_sites: k,
                 modeled_full_histories: full,
@@ -886,15 +889,24 @@ impl<'a> ModelMatched<'a> {
     }
 }
 
-/// Explicit bounded heap-map profile: standalone one-frame fixed u64/u64
-/// Copy keys/values, exact source-selected power-of-two capacities up to 64 and finite
-/// allocation histories. No generated process is run during compilation.
+/// Explicit bounded one-frame heap-map profile. Select exact legacy or typed
+/// proof from a single parsed source snapshot. No proof/backend fallback or
+/// generated process during compilation.
 pub fn build_heap_map_elf(
     source: &str,
     output: &std::path::Path,
 ) -> Result<HeapMapArtifactReport, String> {
     let output = crate::typed_sequence::destination(output)?;
-    let inputs = prepare_selected(source)?;
+    let classified = proof::verify_classified(source).map_err(|e| format!("map proof: {e:?}"))?;
+    if classified.typed().is_some() {
+        return crate::typed_heap_map_gate::build_typed_selected(classified, source, &output);
+    }
+    let verified = classified
+        .into_legacy()
+        .ok_or("map proof missing legacy graph")?;
+    let inputs = SelectedMapInputs {
+        inputs: prepare_verified(source, verified)?,
+    };
     let parent = output.parent().ok_or("heap map destination lacks parent")?;
     let dir = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     let artifact =
@@ -2045,6 +2057,26 @@ fn candidate_heap_map_public_requires_exact_selected_tier_before_publication() {
     // Even identical source whose operations also fit the narrow tier
     // may not reuse a wide-marked artifact for a public narrow proof.
     let narrow = prepare_selected(PUBLIC_COLLISION).unwrap();
+    // Compare pre-classifier legacy linking with actual newly classified
+    // public build bytes, including every previously selected runtime tier.
+    for source in [
+        PUBLIC_COLLISION,
+        PUBLIC_WIDE16,
+        PUBLIC_WIDE64,
+        PUBLIC_WIDE256,
+    ] {
+        let old = prepare_selected(source).unwrap();
+        let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_selected_in(
+            &old,
+            tempfile::tempdir_in(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let output = dir.path().join("legacy-identical");
+        let report = build_heap_map_elf(source, &output).unwrap();
+        assert!(!report.typed);
+        assert_eq!(std::fs::read(&output).unwrap(), artifact.bytes());
+        std::fs::remove_file(output).unwrap();
+    }
     let wide = proof::verify_with_tier(PUBLIC_COLLISION, Slots16).unwrap();
     let artifact = link_heap_map_wide(&wide).unwrap();
     assert_eq!(artifact.source(), narrow.proof().graph().source());

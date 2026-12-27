@@ -194,3 +194,77 @@ fn heap_map_cli_wider_sources_reject_unsupported_capacity_and_no_fallback() {
     assert!(!build(dir.path()).status.success());
     assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
 }
+
+const TYPED_STATUS: &str =
+    include_str!("../../rable-codegen/tests/fixtures/public_typed_heap_map_status.rb");
+const TYPED_PAYLOAD: &str =
+    include_str!("../../rable-codegen/tests/fixtures/public_typed_heap_map_payload.rb");
+
+#[test]
+fn heap_map_cli_builds_custom_typed_sources_without_execution() {
+    for (source, normal, full) in [(TYPED_STATUS, 1, 2), (TYPED_PAYLOAD, 91, 4)] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("main.rb"), source).unwrap();
+        let result = build(dir.path());
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report = String::from_utf8_lossy(&result.stdout);
+        assert!(report.contains("typed bool/u8/i16/u64 Copy keys/values"));
+        assert!(report.contains("selected tier 8 slots"));
+        assert!(report.contains(&format!("{full} full modeled allocation histories")));
+        assert!(report.contains(&format!("modeled ordinary exit {normal}")));
+        assert!(report.contains("the generated ELF was not executed"));
+        let out = dir.path().join("out");
+        let bytes = fs::read(&out).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(!build(dir.path()).status.success());
+        assert_eq!(fs::read(&out).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn heap_map_cli_rejects_typed_mixed_or_unsupported_sources_no_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.rb");
+    let out = dir.path().join("out");
+    for changed in [
+        TYPED_STATUS.replace(
+            "result==cast::<u64>(0) || result==cast::<u64>(1)",
+            "result==cast::<u64>(0)",
+        ),
+        TYPED_STATUS.replace("MapPutResult<i16>", "MapPutResult"),
+        TYPED_STATUS.replace("HashMap<bool,i16>", "HashMap<bool,u64>"),
+        TYPED_STATUS.replace("&mut m,2", "&mut m,16"),
+        TYPED_PAYLOAD.replace("map_drop(moved);", ""),
+    ] {
+        fs::write(&main, changed).unwrap();
+        assert!(!build(dir.path()).status.success());
+        assert!(!out.exists());
+    }
+    fs::write(&main, TYPED_PAYLOAD).unwrap();
+    for args in [
+        vec!["build", "main.rb", "-o", "out"],
+        vec![
+            "build",
+            "main.rb",
+            "--profile",
+            "typed-sequence",
+            "-o",
+            "out",
+        ],
+        vec!["build", "main.rb", "--profile", "resource", "-o", "out"],
+    ] {
+        assert!(!cli(dir.path(), &args).status.success());
+        assert!(!out.exists());
+    }
+    std::os::unix::fs::symlink("missing", &out).unwrap();
+    assert!(!build(dir.path()).status.success());
+    assert!(fs::symlink_metadata(&out).unwrap().is_symlink());
+}

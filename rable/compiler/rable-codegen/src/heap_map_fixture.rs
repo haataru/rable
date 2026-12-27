@@ -35,7 +35,6 @@ trait EmissionGraph {
     fn return_value(&self) -> ReturnValue;
     fn payload_kind(&self, result: usize) -> Option<ScalarKind>;
     fn legacy_graph(&self) -> Option<&Graph>;
-    #[cfg(test)]
     fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph>;
 }
 impl EmissionGraph for Graph {
@@ -66,12 +65,10 @@ impl EmissionGraph for Graph {
     fn legacy_graph(&self) -> Option<&Graph> {
         Some(self)
     }
-    #[cfg(test)]
     fn typed_graph(&self) -> Option<&rable_mir::heap_map_graph::TypedGraph> {
         None
     }
 }
-#[cfg(test)]
 impl EmissionGraph for rable_mir::heap_map_graph::TypedGraph {
     fn source(&self) -> &str {
         self.source()
@@ -700,6 +697,11 @@ impl LinkedHeapMap {
         {
             return Err("heap map publication token belongs to another image".into());
         }
+        self.publish_original(output)
+    }
+
+    // Private primitive shared only by exact raw/typed publication tokens.
+    fn publish_original(&self, output: &Path) -> Result<(), String> {
         let output = crate::typed_sequence::destination(output)?;
         if self.path.parent().and_then(Path::parent) != output.parent() {
             return Err("heap map publication requires exact destination parent".into());
@@ -848,6 +850,7 @@ enum GraphLinkAdmission<'a> {
     },
     #[cfg(test)]
     TypedPrivate(&'a rable_logic::heap_map_proof::VerifiedTypedHeapMap),
+    TypedSelected(&'a crate::typed_heap_map_gate::SelectedTypedMapInputs),
 }
 
 fn link_exact_heap_map(
@@ -892,6 +895,15 @@ fn link_graph_exact(
         {
             false
         }
+        GraphLinkAdmission::TypedSelected(selected)
+            if tier == HeapMapTier::Slots8
+                && graph
+                    .typed_graph()
+                    .is_some_and(|g| std::ptr::eq(g, selected.proof().graph())) =>
+        {
+            // Never confer raw/legacy publication authority to a typed image.
+            false
+        }
         _ => return Err("heap map graph lacks matching proof authority".into()),
     };
     let (object, capture) = object(graph)?;
@@ -927,17 +939,33 @@ fn link_graph_exact(
     Ok(result)
 }
 
-// Test-only typed artifact. No exposed path, mode-change, publication or raw
-// LinkedHeapMap getter. Only the fixed-source physical test child may act on
-// the private original after matching all histories. The exact sealed typed
-// graph travels with the image.
-#[cfg(test)]
+// The typed graph and authority are separate from the raw legacy image.
+// A selected typed artifact may publish only through its own exact matched
+// token. A private typed artifact cannot use either publication route.
 pub(crate) struct LinkedTypedHeapMap {
     inner: LinkedHeapMap,
     graph: rable_mir::heap_map_graph::TypedGraph,
+    selected_for_typed_public: bool,
 }
-#[cfg(test)]
 impl LinkedTypedHeapMap {
+    pub(crate) fn is_typed_public_candidate(&self) -> bool {
+        self.selected_for_typed_public
+    }
+    pub(crate) fn publish_typed_matched(
+        &self,
+        matched: &crate::typed_heap_map_gate::TypedModelMatched<'_>,
+        output: &Path,
+    ) -> Result<(), String> {
+        if !self.selected_for_typed_public || !std::ptr::eq(self, matched.artifact()) {
+            return Err("typed map publication token belongs to another image".into());
+        }
+        self.check()?;
+        self.inner.publish_original(output)
+    }
+    #[cfg(test)]
+    pub(crate) fn private_path(&self) -> &Path {
+        &self.inner.path
+    }
     pub(crate) fn graph(&self) -> &rable_mir::heap_map_graph::TypedGraph {
         &self.graph
     }
@@ -958,10 +986,9 @@ impl LinkedTypedHeapMap {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn link_typed_heap_map(
+fn check_typed_exit_profile(
     proof: &rable_logic::heap_map_proof::VerifiedTypedHeapMap,
-) -> Result<LinkedTypedHeapMap, String> {
+) -> Result<(), String> {
     use rable_logic::heap_map_proof::TypedCompletion;
     let graph = proof.graph();
     // Linux local exit ABI is byte-sized. For the first private typed
@@ -998,13 +1025,46 @@ pub(crate) fn link_typed_heap_map(
             TypedCompletion::MissingResponse { .. } => false,
         })
     {
-        return Err("typed map return outside private bounded exit profile".into());
+        return Err("typed map return outside bounded byte exit profile".into());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn link_typed_heap_map(
+    proof: &rable_logic::heap_map_proof::VerifiedTypedHeapMap,
+) -> Result<LinkedTypedHeapMap, String> {
+    check_typed_exit_profile(proof)?;
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let inner = link_graph_exact(graph, directory, GraphLinkAdmission::TypedPrivate(proof))?;
+    let inner = link_graph_exact(
+        proof.graph(),
+        directory,
+        GraphLinkAdmission::TypedPrivate(proof),
+    )?;
     let result = LinkedTypedHeapMap {
         inner,
-        graph: graph.clone(),
+        graph: proof.graph().clone(),
+        selected_for_typed_public: false,
+    };
+    result.check()?;
+    Ok(result)
+}
+
+pub(crate) fn link_typed_heap_map_selected_in(
+    selected: &crate::typed_heap_map_gate::SelectedTypedMapInputs,
+    directory: tempfile::TempDir,
+) -> Result<LinkedTypedHeapMap, String> {
+    let proof = selected.proof();
+    check_typed_exit_profile(proof)?;
+    let inner = link_graph_exact(
+        proof.graph(),
+        directory,
+        GraphLinkAdmission::TypedSelected(selected),
+    )?;
+    let result = LinkedTypedHeapMap {
+        inner,
+        graph: proof.graph().clone(),
+        selected_for_typed_public: true,
     };
     result.check()?;
     Ok(result)
