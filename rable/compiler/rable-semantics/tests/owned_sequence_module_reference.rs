@@ -22,7 +22,9 @@ const OWNER: usize = 0;
 fn copied_arg(arg: &ModuleArgument) -> Value {
     match arg {
         ModuleArgument::Copy(value) => value.value.clone(),
-        ModuleArgument::Take(_) => panic!("unexpected owner actual in copy-only fixture"),
+        ModuleArgument::Take(_) | ModuleArgument::Share(_) | ModuleArgument::Mut(_) => {
+            panic!("unexpected resource actual in copy-only fixture")
+        }
     }
 }
 

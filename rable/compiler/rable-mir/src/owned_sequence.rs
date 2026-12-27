@@ -49,9 +49,38 @@ pub enum Value {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoanMode {
+    Shared,
+    Exclusive,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalKind {
     Value(ShapeId),
     Owner(ShapeId),
+    /// A call-scoped whole-owner reference, never an owning local or
+    /// a by-value operand. These roles can only be immutable formals.
+    Shared(ShapeId),
+    Exclusive(ShapeId),
+}
+
+impl LocalKind {
+    pub fn loan(self) -> Option<(LoanMode, ShapeId)> {
+        match self {
+            Self::Shared(shape) => Some((LoanMode::Shared, shape)),
+            Self::Exclusive(shape) => Some((LoanMode::Exclusive, shape)),
+            Self::Value(_) | Self::Owner(_) => None,
+        }
+    }
+
+    pub fn shape(self) -> ShapeId {
+        match self {
+            Self::Value(shape)
+            | Self::Owner(shape)
+            | Self::Shared(shape)
+            | Self::Exclusive(shape) => shape,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +99,9 @@ pub enum Operand {
 pub enum CallArg {
     Copy(Operand),
     Take(LocalId),
+    /// Lend an actual live owning caller role for this entire direct call.
+    Share(LocalId),
+    Mut(LocalId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,7 +167,8 @@ pub enum Op {
     Drop {
         owner: LocalId,
     },
-    /// A module-only direct call; Take transfers the unique owner.
+    /// A module-only direct call; Take transfers the unique owner, while
+    /// Share/Mut lend one distinct whole owner until normal call return.
     Call {
         callee: FunctionId,
         args: Vec<CallArg>,
@@ -325,6 +358,7 @@ pub enum Issue {
     CallDepth,
     InvalidOrigin,
     UnsupportedOwnerTransfer,
+    UnsupportedLoan,
     InvalidField,
 }
 

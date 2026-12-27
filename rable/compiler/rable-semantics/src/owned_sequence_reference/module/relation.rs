@@ -13,7 +13,9 @@ pub(super) fn argument_cost(arguments: &[ModuleArgument]) -> Progress<u64> {
     arguments.iter().try_fold(0u64, |sum, arg| {
         let cost = match arg {
             ModuleArgument::Copy(value) => nodes(&value.value)?,
-            ModuleArgument::Take(owner) => prefix_cost(&owner.initialized)?,
+            ModuleArgument::Take(owner)
+            | ModuleArgument::Share(owner)
+            | ModuleArgument::Mut(owner) => prefix_cost(&owner.initialized)?,
         };
         sum.checked_add(cost + 1)
             .ok_or(Completion::Incomplete(Incomplete::Fuel))

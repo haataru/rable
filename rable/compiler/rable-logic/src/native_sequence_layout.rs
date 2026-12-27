@@ -284,6 +284,9 @@ pub(crate) fn prepare_one_frame_layout(
         return Err(UnsupportedModule);
     }
     let main = &module.functions[0];
+    if main.locals.iter().any(|local| local.kind.loan().is_some()) {
+        return Err(UnsupportedModule);
+    }
     // First executable candidate (future work) would have a scalar exit
     // status, never an externally returned aggregate or owner.
     let FunctionResult::Copy(result) = main.result else {

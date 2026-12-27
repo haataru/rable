@@ -19,7 +19,7 @@ struct ProofFailure {
     error: SequenceModuleProofError,
     function: Option<String>,
     modeled_owner_return: Option<String>,
-    owner_profile: bool,
+    profile: &'static str,
     declaration: Option<project::SequenceSourceDeclaration>,
     call_chain: Vec<String>,
     readable_refutation: Option<String>,
@@ -53,7 +53,7 @@ impl ProofFailure {
             error,
             function,
             modeled_owner_return,
-            owner_profile: owner_profile(module),
+            profile: module_profile(module),
             declaration,
             call_chain,
             readable_refutation,
@@ -115,15 +115,30 @@ const DESCRIPTION: &str = "Every modeled ordinary path from closed main meets th
 
 const COPY_PROFILE: &str = "closed-copy-call-sequence-proof-only";
 const OWNER_PROFILE: &str = "closed-owner-transfer-sequence-proof-only";
+const LOAN_PROFILE: &str = "closed-whole-owner-loan-sequence-proof-only";
+
+fn module_profile(module: &SequenceModule) -> &'static str {
+    if module.functions.iter().any(|function| {
+        function
+            .locals
+            .iter()
+            .any(|local| local.kind.loan().is_some())
+    }) {
+        LOAN_PROFILE
+    } else if owner_profile(module) {
+        OWNER_PROFILE
+    } else {
+        COPY_PROFILE
+    }
+}
 
 fn owner_profile(module: &SequenceModule) -> bool {
     module.functions.iter().any(|function| {
         matches!(function.result, FunctionResult::Owner(_))
             || function.params.iter().any(|id| {
-                function
-                    .locals
-                    .get(*id)
-                    .is_some_and(|local| matches!(local.kind, LocalKind::Owner(_)))
+                function.locals.get(*id).is_some_and(|local| {
+                    matches!(local.kind, LocalKind::Owner(_)) || local.kind.loan().is_some()
+                })
             })
     })
 }
@@ -262,6 +277,12 @@ fn readable_return_failure(
                         display_value(module.shapes.get(*shape), value)
                     }
                     SequenceModuleArgument::Take(owner) => display_owner(module, owner),
+                    SequenceModuleArgument::Share(owner) => {
+                        format!("shared loan of {}", display_owner(module, owner))
+                    }
+                    SequenceModuleArgument::Mut(owner) => {
+                        format!("exclusive loan of {}", display_owner(module, owner))
+                    }
                 })
                 .collect();
             let result = match actual.as_ref() {
@@ -525,8 +546,18 @@ fn owner_return_snapshot(
             SequenceModuleArgument::Copy { shape, value } => {
                 copy_json(&mut out, module, *shape, value)
             }
-            SequenceModuleArgument::Take(snapshot) => {
-                out.push_str("{\"mode\":\"take\",\"owner\":");
+            SequenceModuleArgument::Take(snapshot)
+            | SequenceModuleArgument::Share(snapshot)
+            | SequenceModuleArgument::Mut(snapshot) => {
+                let mode = match argument {
+                    SequenceModuleArgument::Take(_) => "take",
+                    SequenceModuleArgument::Share(_) => "share",
+                    SequenceModuleArgument::Mut(_) => "mut",
+                    _ => unreachable!("owner-shaped argument arm"),
+                };
+                out.push_str("{\"mode\":");
+                report_json::quoted(&mut out, mode);
+                out.push_str(",\"owner\":");
                 owner_json(&mut out, module, snapshot);
                 out.push('}');
             }
@@ -570,22 +601,15 @@ fn json_report(path: &Path, result: &Verification) -> String {
         Err(Failure::Source(_)) => "error",
         Err(Failure::Proof(failure)) => failure.status(),
     };
-    let typed_owner_profile = match result {
-        Ok(proof) => owner_profile(proof.module()),
-        Err(Failure::Proof(failure)) => failure.owner_profile,
+    let profile = match result {
+        Ok(proof) => module_profile(proof.module()),
+        Err(Failure::Proof(failure)) => failure.profile,
         // Front-end failure produced no typed module. Keep the existing
         // command-family label for backwards compatible error reports.
-        Err(Failure::Source(_)) => false,
+        Err(Failure::Source(_)) => COPY_PROFILE,
     };
     let mut out = String::from("{\"schema_version\":1,\"profile\":");
-    report_json::quoted(
-        &mut out,
-        if typed_owner_profile {
-            OWNER_PROFILE
-        } else {
-            COPY_PROFILE
-        },
-    );
+    report_json::quoted(&mut out, profile);
     out.push_str(",\"proof_scope\":\"closed-main-reachable-calls\",\"file\":");
     report_json::quoted(&mut out, &path.to_string_lossy());
     out.push_str(",\"status\":");
@@ -768,6 +792,45 @@ mod tests {
         Block, CallArg, CallDest, CapacityTerm, Effect, Exit, LocalDecl, Op, Operand, OwnerOrigin,
         OwnerRelation, OwnerState, PrefixTerm, ReturnRelation, SequenceFunction,
     };
+
+    #[test]
+    fn loan_profile_identifies_proof_only_result_and_preserves_no_execution() {
+        let source = r#"
+            #[verified] fn inspect(v:&Vec<i16>)->u8 effects [Alloc]
+            ensures{result==42}
+            {let n:u64=vec_len(v);return 42;}
+            #[verified] fn main()->u8 effects [Alloc] ensures{result==42}
+            {
+              let values:Vec<i16>=vec_empty::<i16>();
+              let answer:u8=inspect(&values);
+              vec_drop(values);return answer;
+            }
+        "#;
+        let module =
+            rable_mir::owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let proof = verify_sequence_module(&module).unwrap();
+        let report = json_report(Path::new("loan.rb"), &Ok(proof));
+        assert!(report.contains(LOAN_PROFILE));
+        assert!(report.contains("\"proof_verified\":true"));
+        assert!(report.contains("\"admitted\":false"));
+        assert!(report.contains("\"execution_supported\":false"));
+        let wrong = source.replacen("ensures{result==42}", "ensures{result==43}", 1);
+        let module =
+            rable_mir::owned_sequence::lower_module(&rable_syntax::parse(&wrong).unwrap()).unwrap();
+        let error = verify_sequence_module(&module).unwrap_err();
+        let report = json_report(
+            Path::new("loan.rb"),
+            &Err(Failure::Proof(Box::new(ProofFailure::new(
+                error,
+                &module,
+                &[],
+            )))),
+        );
+        assert!(report.contains(LOAN_PROFILE));
+        assert!(report.contains("\"proof_verified\":false"));
+        assert!(report.contains("\"mode\":\"share\""));
+        assert!(report.contains("\"admitted\":false"));
+    }
 
     // Exercise the real typed proof result before the owner source grammar
     // is enabled. No artificial source admission or fabricated diagnostic.

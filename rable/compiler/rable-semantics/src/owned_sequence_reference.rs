@@ -8,8 +8,8 @@ use rable_mir::{LocalId, Ty};
 
 mod module;
 pub use module::{
-    ModuleArgument, ModuleCompletion, ModuleEvent, ModuleRejected, ModuleReport, ModuleResult,
-    ModuleSite, ModuleSnapshot, ModuleStep, run_module,
+    ModuleArgument, ModuleCompletion, ModuleEvent, ModuleLoanBinding, ModuleLoanPlace,
+    ModuleRejected, ModuleReport, ModuleResult, ModuleSite, ModuleSnapshot, ModuleStep, run_module,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -173,6 +173,14 @@ enum Slot {
     Vacant,
     Value(ir::Value),
     Owner(Owner),
+    /// A sole existing backing descriptor, temporarily held by an exact
+    /// borrowed formal. No owning operation may consume this slot.
+    Loan {
+        binding: ModuleLoanBinding,
+        owner: Owner,
+    },
+    /// The exact suspended caller role, not vacant and not a second owner.
+    Lent(ModuleLoanBinding),
 }
 
 /// Borrow the exact common type catalog and one function's graph.
@@ -313,6 +321,60 @@ impl Model<'_> {
         }
     }
 
+    fn storage_shape(&self, local: LocalId, write: bool) -> Progress<ir::ShapeId> {
+        let declaration = self.local_decl(local)?;
+        match declaration.kind {
+            ir::LocalKind::Owner(shape) if !write || declaration.mutable => Ok(shape),
+            ir::LocalKind::Shared(shape) if !write && !declaration.mutable => Ok(shape),
+            ir::LocalKind::Exclusive(shape) if !declaration.mutable => Ok(shape),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
+    fn storage(&self, local: LocalId, write: bool) -> Progress<&Owner> {
+        let shape = self.storage_shape(local, write)?;
+        match self.slot(local)? {
+            Slot::Owner(owner) if self.owner_shape(local)? == shape && owner.shape == shape => {
+                Ok(owner)
+            }
+            Slot::Loan { binding, owner }
+                if self.local_kind(local)?.loan() == Some((binding.mode, shape))
+                    && binding.holder.local == local
+                    && binding.shape == shape
+                    && binding.identity == owner.id
+                    && owner.shape == shape =>
+            {
+                Ok(owner)
+            }
+            Slot::Vacant => fault(Fault::Uninitialized),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
+    fn storage_mut(&mut self, local: LocalId) -> Progress<&mut Owner> {
+        let shape = self.storage_shape(local, true)?;
+        let kind = self.local_kind(local)?;
+        match self.locals.get_mut(local) {
+            Some(Slot::Owner(owner))
+                if kind == ir::LocalKind::Owner(shape) && owner.shape == shape =>
+            {
+                Ok(owner)
+            }
+            Some(Slot::Loan { binding, owner })
+                if kind == ir::LocalKind::Exclusive(shape)
+                    && binding.mode == ir::LoanMode::Exclusive
+                    && binding.holder.local == local
+                    && binding.shape == shape
+                    && binding.identity == owner.id
+                    && owner.shape == shape =>
+            {
+                Ok(owner)
+            }
+            Some(Slot::Vacant) => fault(Fault::Uninitialized),
+            _ => fault(Fault::WrongRole),
+        }
+    }
+
     fn value_shape(&self, local: LocalId) -> Progress<ir::ShapeId> {
         match self.local_kind(local)? {
             ir::LocalKind::Value(shape) => Ok(shape),
@@ -449,6 +511,9 @@ impl Model<'_> {
         // selected primitive. Spare capacity is only a number.
         let mut ids = Vec::new();
         for (local, slot) in self.locals.iter().enumerate() {
+            if matches!(slot, Slot::Loan { .. } | Slot::Lent(_)) {
+                return fault(Fault::Invariant);
+            }
             if let Slot::Owner(owner) = slot {
                 let shape = self.shape(owner.shape)?;
                 if self.owner_shape(local)? != owner.shape
@@ -551,7 +616,7 @@ impl Model<'_> {
                 if self
                     .locals
                     .iter()
-                    .filter(|s| matches!(s, Slot::Owner(_)))
+                    .filter(|s| matches!(s, Slot::Owner(_) | Slot::Loan { .. }))
                     .count()
                     >= ir::MAX_LIVE_OWNERS
                 {
@@ -575,16 +640,14 @@ impl Model<'_> {
                 target,
                 success,
             } => {
-                if !self.local_decl(*owner)?.mutable {
-                    return fault(Fault::WrongRole);
-                }
+                self.storage_shape(*owner, true)?;
                 let typed = self.operand(target)?;
                 let target = scalar_u64(&typed)?;
-                let shape = self.owner(*owner)?.shape;
+                let shape = self.storage(*owner, false)?.shape;
                 if target > self.shape(shape)?.cap {
                     return incomplete(Incomplete::OutsideProfile);
                 }
-                let current = self.owner(*owner)?.capacity;
+                let current = self.storage(*owner, false)?.capacity;
                 // No-op growth does not consume any supplied response.
                 let response = if target > current {
                     let response = self
@@ -599,7 +662,7 @@ impl Model<'_> {
                 };
                 let accepted = response != Some(ReserveResponse::Denied);
                 if response == Some(ReserveResponse::Available) {
-                    self.owner_mut(*owner)?.capacity = target;
+                    self.storage_mut(*owner)?.capacity = target;
                 }
                 self.scalar(*success, ir::Value::Bool(accepted))?;
                 Ok(Event::Reserve {
@@ -614,18 +677,16 @@ impl Model<'_> {
                 value,
                 success,
             } => {
-                if !self.local_decl(*owner)?.mutable {
-                    return fault(Fault::WrongRole);
-                }
+                self.storage_shape(*owner, true)?;
                 let typed = self.operand(value)?;
-                let resource = self.owner(*owner)?;
+                let resource = self.storage(*owner, false)?;
                 if resource.shape != typed.shape {
                     return fault(Fault::WrongType);
                 }
                 let accepted = resource.initialized.len() < resource.capacity as usize;
                 if accepted {
                     self.charge(nodes(&typed.value)?)?;
-                    self.owner_mut(*owner)?
+                    self.storage_mut(*owner)?
                         .initialized
                         .push(typed.value.clone());
                 }
@@ -638,7 +699,7 @@ impl Model<'_> {
             }
             O::At { owner, index, dest } => {
                 let index = scalar_u64(&self.operand(index)?)?;
-                let resource = self.owner(*owner)?;
+                let resource = self.storage(*owner, false)?;
                 let shape = resource.shape;
                 let index_usize = usize::try_from(index)
                     .map_err(|_| Completion::Fault(Fault::IndexOutsidePrefix))?;
@@ -650,7 +711,7 @@ impl Model<'_> {
                 self.charge(cost)?;
                 let typed = TypedValue {
                     shape,
-                    value: self.owner(*owner)?.initialized[index_usize].clone(),
+                    value: self.storage(*owner, false)?.initialized[index_usize].clone(),
                 };
                 self.assign(*dest, &typed)?;
                 Ok(Event::At {
@@ -661,7 +722,7 @@ impl Model<'_> {
                 })
             }
             O::Len { owner, dest } => {
-                let length = self.owner(*owner)?.initialized.len() as u64;
+                let length = self.storage(*owner, false)?.initialized.len() as u64;
                 self.scalar(*dest, ir::Value::U64(length))?;
                 Ok(Event::Len {
                     owner: *owner,

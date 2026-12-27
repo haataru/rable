@@ -1432,7 +1432,20 @@ impl<'a> Mono<'a> {
         Ok(ast::Param {
             name: p.name.clone(),
             ty: if self.sequence_owner_functions {
-                self.local_type(&p.ty, p.span, depth + 1)?
+                // Only an actual sequence-module formal may specialize a
+                // concrete whole-owner reference. This does not admit a
+                // reference local, return type or other owner profile.
+                if let Type::Ref { mutable, inner } = &p.ty
+                    && matches!(inner.as_ref(), Type::Named(name, _) if name == "Vec")
+                {
+                    self.visit(depth + 1, p.span)?;
+                    Type::Ref {
+                        mutable: *mutable,
+                        inner: Box::new(self.local_type(inner, p.span, depth + 2)?),
+                    }
+                } else {
+                    self.local_type(&p.ty, p.span, depth + 1)?
+                }
             } else {
                 self.ty(&p.ty, p.span, depth + 1)?
             },

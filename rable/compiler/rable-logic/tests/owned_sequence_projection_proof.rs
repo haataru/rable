@@ -298,6 +298,10 @@ fn complete_owner_module_paths_project_only_some_initialized_payload() {
     assert_eq!(proof.normal_paths(), 2);
     assert_eq!(proof.bounds().peak_owners, 2);
     for row in proof.observations() {
+        assert!(!row.events.iter().any(|e| matches!(
+            e,
+            SequenceModuleEvent::LoanStart { .. } | SequenceModuleEvent::LoanEnd { .. }
+        )));
         let available = matches!(
             row.events[0],
             SequenceModuleEvent::Growth {

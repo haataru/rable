@@ -1161,7 +1161,7 @@ admission.
 | --- | --- |
 | `verify-resource FILE.rb` | Compositional bounded byte-owner contracts. |
 | `verify-sequence FILE.rb` | Closed, acyclic single-frame initialized sequence; finite ordinary reserve outcomes. |
-| `verify-sequence-module FILE.rb` | Closed main and actual reached helpers, including explicit owner transfer/return; all reachable modeled outcomes, not a universal proof of arbitrary helper inputs. |
+| `verify-sequence-module FILE.rb` | Closed main and actual reached helpers, including explicit owner transfer/return and call-scoped whole-owner loans; all reachable modeled outcomes, not a universal proof of arbitrary helper inputs. |
 
 The sequence profiles support bounded concrete scalar, record and array
 elements, exact initialized prefixes, immediate conditional copy results

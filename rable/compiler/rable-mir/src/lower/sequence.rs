@@ -446,6 +446,27 @@ impl<'a> SourceBuilder<'a> {
         }
         Ok(seq::LocalKind::Value(self.copy_shape(t, span)?))
     }
+    fn param_kind(&mut self, t: &Type, span: Span) -> R<seq::LocalKind> {
+        if let Type::Ref { mutable, inner } = t {
+            let Type::Named(name, args) = inner.as_ref() else {
+                return Err(error(
+                    span,
+                    "loan formal requires exactly &Vec<T> or &mut Vec<T>",
+                ));
+            };
+            let [element] = args.as_slice() else {
+                return Err(error(span, "loan formal requires one concrete Vec element"));
+            };
+            need(name == "Vec", span, "loan formal requires a whole Vec")?;
+            let shape = self.copy_shape(element, span)?;
+            return Ok(if *mutable {
+                seq::LocalKind::Exclusive(shape)
+            } else {
+                seq::LocalKind::Shared(shape)
+            });
+        }
+        self.local_kind(t, span)
+    }
     fn slot(&mut self, kind: seq::LocalKind, mutable: bool, span: Span) -> R<LocalId> {
         need(
             self.locals.len() < seq::MAX_LOCALS,
@@ -531,6 +552,27 @@ impl<'a> SourceBuilder<'a> {
             "wrong borrow mode or immutable owner",
         )?;
         Ok((b.id, shape))
+    }
+    /// Loan formals are already scoped references. They are used directly,
+    /// never reborrowed. Only the four admitted storage primitives call
+    /// this helper; pop/replace and call packets use owner-only borrowing.
+    fn storage(&self, e: &ast::Expr, mutate: bool) -> R<(LocalId, seq::ShapeId)> {
+        if matches!(e.kind, E::Var(_)) {
+            let b = self.direct(e)?;
+            let Some((mode, shape)) = b.kind.loan() else {
+                return Err(error(
+                    e.span,
+                    "owned Vec primitive requires explicit borrow",
+                ));
+            };
+            need(
+                !mutate || mode == seq::LoanMode::Exclusive,
+                e.span,
+                "shared loan cannot mutate storage",
+            )?;
+            return Ok((b.id, shape));
+        }
+        self.borrow_owner(e, mutate)
     }
     fn operand(&mut self, e: &ast::Expr, shape: seq::ShapeId) -> R<seq::Operand> {
         self.charge(e.span)?;
@@ -627,19 +669,61 @@ impl<'a> SourceBuilder<'a> {
         )?;
         let callee = sig.callee;
         let mut operands = Vec::with_capacity(args.len());
+        let mut resources = BTreeSet::new();
+        let mut takes = Vec::new();
+        // Validate the entire packet before consuming any owning binding.
+        // Borrowing a local is not a source-level move; its owner remains
+        // available after this synchronous call, never as another actual
+        // in the same packet.
         for (arg, kind) in args.iter().zip(&sig.params) {
-            operands.push(match kind {
+            let actual = match kind {
                 seq::LocalKind::Value(shape) => seq::CallArg::Copy(self.operand(arg, *shape)?),
                 seq::LocalKind::Owner(shape) => {
-                    let (owner, actual) = self.consume(arg)?;
+                    let b = self.direct(arg)?;
                     need(
-                        actual == *shape,
+                        b.kind == seq::LocalKind::Owner(*shape),
                         arg.span,
                         "taken owner must have exact Vec element type",
                     )?;
-                    seq::CallArg::Take(owner)
+                    need(
+                        resources.insert(b.id),
+                        arg.span,
+                        "call resource actuals must be distinct",
+                    )?;
+                    takes.push(arg);
+                    seq::CallArg::Take(b.id)
                 }
-            });
+                seq::LocalKind::Shared(shape) | seq::LocalKind::Exclusive(shape) => {
+                    let exclusive = matches!(kind, seq::LocalKind::Exclusive(_));
+                    let (owner, element) = self.borrow_owner(arg, exclusive)?;
+                    need(
+                        element == *shape,
+                        arg.span,
+                        "lent owner must have exact Vec element type",
+                    )?;
+                    need(
+                        resources.insert(owner),
+                        arg.span,
+                        "call resource actuals must be distinct",
+                    )?;
+                    if exclusive {
+                        seq::CallArg::Mut(owner)
+                    } else {
+                        seq::CallArg::Share(owner)
+                    }
+                }
+            };
+            operands.push(actual);
+        }
+        if let seq::CallDest::Owner(id) = dest {
+            need(
+                !resources.contains(&id),
+                span,
+                "owner result destination aliases call resource",
+            )?;
+        }
+        for arg in takes {
+            self.consume(arg)?;
         }
         self.emit(
             seq::Op::Call {
@@ -660,7 +744,7 @@ impl<'a> SourceBuilder<'a> {
                         e.span,
                         "reserve returns bool",
                     )?;
-                    let (owner, _) = self.borrow_owner(owner, true)?;
+                    let (owner, _) = self.storage(owner, true)?;
                     let u64_shape = self.intern(Ty::U64, e.span)?;
                     seq::Op::ReserveTo {
                         owner,
@@ -670,7 +754,7 @@ impl<'a> SourceBuilder<'a> {
                 }
                 ("vec_try_push", [owner, value]) => {
                     need(self.shapes[shape] == Ty::Bool, e.span, "push returns bool")?;
-                    let (owner, element) = self.borrow_owner(owner, true)?;
+                    let (owner, element) = self.storage(owner, true)?;
                     seq::Op::Push {
                         owner,
                         value: self.operand(value, element)?,
@@ -679,11 +763,11 @@ impl<'a> SourceBuilder<'a> {
                 }
                 ("vec_len", [owner]) => {
                     need(self.shapes[shape] == Ty::U64, e.span, "len returns u64")?;
-                    let (owner, _) = self.borrow_owner(owner, false)?;
+                    let (owner, _) = self.storage(owner, false)?;
                     seq::Op::Len { owner, dest }
                 }
                 ("vec_at", [owner, index]) => {
-                    let (owner, element) = self.borrow_owner(owner, false)?;
+                    let (owner, element) = self.storage(owner, false)?;
                     need(
                         element == shape,
                         e.span,
@@ -968,6 +1052,9 @@ impl<'a> SourceBuilder<'a> {
                     match kind {
                         seq::LocalKind::Value(shape) => self.copy_rhs(dest, shape, value)?,
                         seq::LocalKind::Owner(shape) => self.owner_rhs(dest, shape, value)?,
+                        seq::LocalKind::Shared(_) | seq::LocalKind::Exclusive(_) => {
+                            return Err(error(stmt.span, "loan roles are formal parameters only"));
+                        }
                     }
                     self.scopes.last_mut().expect("scope").insert(
                         name.clone(),
@@ -1166,7 +1253,7 @@ fn module_signature(program: &ast::Program) -> R<seq::FunctionId> {
             need(
                 !p.mutable && params.insert(p.name.as_str()),
                 p.span,
-                "owned sequence module parameters must be distinct immutable copy or owner bindings",
+                "owned sequence module parameters must be distinct immutable copy, owner or scoped loan bindings",
             )?;
         }
         contract_shape(f, owner_type(&f.ret))?;
@@ -1197,7 +1284,7 @@ fn lower_module_concrete(
         let params = f
             .params
             .iter()
-            .map(|p| catalog.local_kind(&p.ty, p.span))
+            .map(|p| catalog.param_kind(&p.ty, p.span))
             .collect::<R<Vec<_>>>()?;
         let result = if f.ret == Type::Unit {
             seq::FunctionResult::Unit
@@ -1205,6 +1292,9 @@ fn lower_module_concrete(
             match catalog.local_kind(&f.ret, f.span)? {
                 seq::LocalKind::Value(shape) => seq::FunctionResult::Copy(shape),
                 seq::LocalKind::Owner(shape) => seq::FunctionResult::Owner(shape),
+                seq::LocalKind::Shared(_) | seq::LocalKind::Exclusive(_) => {
+                    return Err(error(f.span, "loan cannot be a function result"));
+                }
             }
         };
         signatures.insert(
@@ -1260,7 +1350,9 @@ fn lower_module_concrete(
                     .iter()
                     .filter_map(|(&name, &(id, kind))| match kind {
                         seq::LocalKind::Value(shape) => Some((name, (id, &b.shapes[shape]))),
-                        seq::LocalKind::Owner(_) => None,
+                        seq::LocalKind::Owner(_)
+                        | seq::LocalKind::Shared(_)
+                        | seq::LocalKind::Exclusive(_) => None,
                     })
                     .collect::<BTreeMap<_, _>>();
                 return_relation(

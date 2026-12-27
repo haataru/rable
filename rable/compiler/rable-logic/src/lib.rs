@@ -135,10 +135,11 @@ pub use typed_machine_layout::{
 pub mod owned;
 mod owned_sequence;
 pub use owned_sequence::{
-    OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome, SequenceModuleArgument,
-    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleProofError, SequenceModuleResult,
-    SequenceModuleSite, SequenceNormalObservation, SequenceOwnerSnapshot, SequenceSite,
-    VerifiedOwnedSequence, VerifiedSequenceModule, verify_owned_sequence, verify_sequence_module,
+    LoanBinding, LoanPlace, OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome,
+    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceNormalObservation,
+    SequenceOwnerSnapshot, SequenceSite, VerifiedOwnedSequence, VerifiedSequenceModule,
+    verify_owned_sequence, verify_sequence_module,
 };
 pub mod portable;
 pub mod read_prefix_rule;

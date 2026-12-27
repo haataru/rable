@@ -4,15 +4,15 @@
 //! or admission to a source, host or native execution route.
 use ir::LocalDecl;
 use rable_mir::owned_sequence::{
-    self as ir, CheckedSequence, Diagnostic, Exit, LocalKind, Op, Operand, SequenceProgram,
-    ShapeId, Value,
+    self as ir, CheckedSequence, Diagnostic, Exit, LoanMode, LocalKind, Op, Operand,
+    SequenceProgram, ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod module;
 pub use module::{
-    SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    LoanBinding, LoanPlace, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
     SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
     VerifiedSequenceModule, verify_sequence_module,
 };
@@ -281,6 +281,18 @@ struct TypedValue {
 enum Slot {
     Value(TypedValue),
     Owner(Identity),
+    /// Temporary scoped storage access, never a transferable owning slot.
+    Borrowed {
+        id: Identity,
+        mode: LoanMode,
+    },
+    /// The caller retains logical owner identity, but the sole descriptor
+    /// is held by the exact callee formal until checked normal return.
+    SuspendedLoan {
+        id: Identity,
+        mode: LoanMode,
+        holder: LoanPlace,
+    },
     // A consumed binding is not an uninitialized destination.
     Spent,
 }
@@ -412,6 +424,38 @@ impl Context<'_> {
         Ok(*id)
     }
 
+    /// Storage access is distinct from owner authority. The four allowed
+    /// direct primitives use this lookup; creation/move/drop/take/return
+    /// and conditional owner mutations keep the owner-only lookup.
+    fn storage(
+        &self,
+        state: &State,
+        local: LocalId,
+        mutation: bool,
+        site: SequenceSite,
+    ) -> Result<Identity> {
+        let decl = self
+            .locals
+            .get(local)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+        let Some((mode, shape)) = decl.kind.loan() else {
+            return self.owner(state, local, mutation, site);
+        };
+        let Some(Slot::Borrowed { id, mode: actual }) =
+            state.slots.get(local).and_then(Option::as_ref)
+        else {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        };
+        if decl.mutable
+            || mode != *actual
+            || (mutation && mode != LoanMode::Exclusive)
+            || state.live.get(id).is_none_or(|b| b.shape != shape)
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        Ok(*id)
+    }
+
     fn write(
         &mut self,
         state: &mut State,
@@ -477,6 +521,28 @@ impl Context<'_> {
                     {
                         return Err(OwnedSequenceProofError::InvalidState(site));
                     }
+                }
+                Some(Slot::Borrowed { id, mode }) => {
+                    let d = self.locals[local];
+                    let Some((expected, shape)) = d.kind.loan() else {
+                        return Err(OwnedSequenceProofError::InvalidState(site));
+                    };
+                    if d.mutable
+                        || expected != *mode
+                        || !identities.insert(*id)
+                        || *id >= state.next_id
+                        || state.live.get(id).is_none_or(|b| b.shape != shape)
+                    {
+                        return Err(OwnedSequenceProofError::InvalidState(site));
+                    }
+                }
+                Some(Slot::SuspendedLoan { id, mode, .. }) => {
+                    self.owner_shape(local, *mode == LoanMode::Exclusive, site)?;
+                    if *id >= state.next_id || state.live.contains_key(id) {
+                        return Err(OwnedSequenceProofError::InvalidState(site));
+                    }
+                    // Genuinely suspended identities have exactly one
+                    // matching active holder in the module stack checker.
                 }
             }
         }
@@ -724,7 +790,7 @@ impl Context<'_> {
                 target,
                 success,
             } => {
-                let id = self.owner(state, *owner, true, site)?;
+                let id = self.storage(state, *owner, true, site)?;
                 let target = self.u64(state, target, site)?;
                 let current = &state.live[&id];
                 let maximum = self.max_capacity(current.shape, site)?;
@@ -768,7 +834,7 @@ impl Context<'_> {
                 value,
                 success,
             } => {
-                let id = self.owner(state, *owner, true, site)?;
+                let id = self.storage(state, *owner, true, site)?;
                 let v = self.value(state, value, site)?;
                 let b = state
                     .live
@@ -784,7 +850,7 @@ impl Context<'_> {
                 self.scalar(state, *success, Ty::Bool, Value::Bool(room), site)?;
             }
             Op::At { owner, index, dest } => {
-                let id = self.owner(state, *owner, false, site)?;
+                let id = self.storage(state, *owner, false, site)?;
                 let i = self.u64(state, index, site)?;
                 let b = &state.live[&id];
                 if i >= b.prefix.len() as u64 {
@@ -803,7 +869,7 @@ impl Context<'_> {
                 self.write(state, *dest, v, site)?;
             }
             Op::Len { owner, dest } => {
-                let id = self.owner(state, *owner, false, site)?;
+                let id = self.storage(state, *owner, false, site)?;
                 let len = state.live[&id].prefix.len() as u64;
                 self.scalar(state, *dest, Ty::U64, Value::U64(len), site)?;
             }
