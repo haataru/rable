@@ -1849,10 +1849,9 @@ fn candidate_heap_map_public_rejects_private_wide_before_publication() {
         assert!(build_heap_map_elf(w.fixture.source, &target).is_err());
         assert!(!target.exists());
         let inputs = prepare_wide(w).unwrap();
-        assert!(link_heap_map_in(
-            &inputs.verified,
-            tempfile::tempdir_in(dir.path()).unwrap()
-        ).is_err());
+        assert!(
+            link_heap_map_in(&inputs.verified, tempfile::tempdir_in(dir.path()).unwrap()).is_err()
+        );
         let artifact = link_heap_map_wide(&inputs.verified).unwrap();
         assert!(ModelMatched::check(&inputs, &artifact).is_err());
         artifact.check().unwrap();
