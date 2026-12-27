@@ -159,9 +159,9 @@ fn exact_all_copy_kind_cursor_shapes_and_distinct_result_fields() {
             r#"#[verified] fn main()->{name} effects [Alloc] ensures {{ result=={literal} }} {{
             let mut m:HashMap<{name},{name}> = map_empty();
             let r:MapReserveResult=map_try_reserve(&mut m,2);
-            let p:MapPutResult<{name}>=map_put(&mut m,{literal},{literal});
-            let mut c:MapCursor<{name},{name}>=map_iter_begin(&m);
-            let n:MapIterResult<{name},{name}>=map_iter_next(&mut c);
+            let p:MapPutResult<{name}> = map_put(&mut m,{literal},{literal});
+            let mut c:MapCursor<{name},{name}> = map_iter_begin(&m);
+            let n:MapIterResult<{name},{name}> = map_iter_next(&mut c);
             map_iter_end(c); map_drop(m); return n.key;
         }}"#
         );
@@ -355,7 +355,7 @@ fn exact_cursor_and_overall_source_budgets() {
         Err(ProjectionError::Bounds)
     ));
     let twice = format!(
-        "{empty}{begin}map_iter_end(c);let mut d:MapCursor<bool,bool>=map_iter_begin(&m); map_iter_end(d);"
+        "{empty}{begin}map_iter_end(c);let mut d:MapCursor<bool,bool> = map_iter_begin(&m); map_iter_end(d);"
     );
     assert_eq!(
         lower_map_iterator_source(&source(&format!("{twice} map_drop(m);")))
@@ -366,7 +366,7 @@ fn exact_cursor_and_overall_source_budgets() {
     );
     assert!(matches!(
         lower_map_iterator_source(&source(&format!(
-            "{twice}let mut e:MapCursor<bool,bool>=map_iter_begin(&m); map_iter_end(e);map_drop(m);"
+            "{twice}let mut e:MapCursor<bool,bool> = map_iter_begin(&m); map_iter_end(e);map_drop(m);"
         ))),
         Err(ProjectionError::Bounds)
     ));
