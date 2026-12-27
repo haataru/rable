@@ -221,6 +221,7 @@ fn lower_pair<'p, 'g>(
                 }
                 ComposedByteInstruction::TextLen { .. }
                 | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::TextAppend { .. }
                 | ComposedByteInstruction::IntoBytes { .. }
                 | ComposedByteInstruction::TextMove { .. }
                 | ComposedByteInstruction::TextDrop { .. } => {
@@ -347,7 +348,7 @@ fn lower_pair<'p, 'g>(
             ComposedByteExit::ReturnOwner(_) => {
                 return Err("source owner return outside scoped ABI".into());
             }
-            ComposedByteExit::TryFromUtf8 { .. } => {
+            ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::Mutation(_) => {
                 return Err("text conversion outside composed native vector profile".into());
             }
             ComposedByteExit::ReturnUnit => {
