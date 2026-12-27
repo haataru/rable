@@ -127,6 +127,14 @@ mod native_sequence_transactions;
 pub use native_sequence_transactions::{
     SequenceByteError, SequenceByteReserve, SequenceByteSnapshot, SequenceByteTransactions,
 };
+mod typed_mutation_machine_layout;
+pub use typed_mutation_machine_layout::{
+    PreparedTypedMutationMachineLayout, TypedMutationCallGuard, TypedMutationCallSite,
+    TypedMutationExitKind, TypedMutationExitOperation, TypedMutationExitSite,
+    TypedMutationLayoutError, TypedMutationMachineSite, TypedMutationMarker,
+    TypedMutationMarkerOutcome, TypedMutationPrimitive, TypedMutationProfile,
+    prepare_typed_pop_machine_layout, prepare_typed_replace_machine_layout,
+};
 mod typed_machine_layout;
 pub use typed_machine_layout::{
     PreparedTypedMachineLayout, TypedMachineLayoutError, TypedMachineRole, TypedMachineSlot,
