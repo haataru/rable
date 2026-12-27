@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn private_abi_rejects_a_different_verified_helper_from_another_whole_source() {
-        let original = format!("{ACQUIRE}\n{MAIN}");
+        let original = format!("{ACQUIRE}\n{ENTRY}");
         let source = rable_syntax::parse(&original).unwrap();
         let checked = check_file_prefix_composite_source(&source).unwrap();
         let mut proof = verify_file_prefix_composite(&checked).unwrap();
