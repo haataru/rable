@@ -1431,4 +1431,7 @@ mod cases;
 mod compare;
 #[path = "typed_mutation_gate.rs"]
 mod gate;
-pub use gate::{TypedMutationArtifactReport, build_typed_mutation_elf, typed_mutation_profile};
+pub use gate::{
+    MixedMutationArtifactReport, TypedMutationArtifactReport, build_mixed_mutation_elf,
+    build_typed_mutation_elf, typed_mutation_profile,
+};

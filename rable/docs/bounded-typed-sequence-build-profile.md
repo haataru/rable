@@ -19,9 +19,14 @@ The explicit build profile requires a standalone, closed, acyclic,
 parameterless verified main with a `u8` result and typed Copy sequence
 ownership. For one function the compiler inspects every stored block,
 including dormant branches. A graph with no mutation keeps the original
-one-frame route. A graph using only `vec_try_pop` or only `vec_try_replace`
-selects the corresponding one-frame Vector-only extension. Combining both
-operations in one graph is not supported; it is rejected without fallback.
+one-frame route. A graph using `vec_try_pop`, `vec_try_replace`, or both
+selects the corresponding one-frame Vector-only extension. A mixed graph uses
+one combined history and the exact runtime containing both operations. Mixed
+publication is model-only: the compiler compares all full and shorter
+histories against the exact proof, independent source and byte evaluator and
+decoded image, then publishes that retained image without running it during
+compilation. The one-kind routes retain their controlled normal process
+observation. No mixed graph is retried through another route.
 Both operations return the previous typed element as `Some` on success,
 or `None` if there is no such element. Replace preserves length and other
 elements. Pop shortens the initialized prefix without allocating.
@@ -44,7 +49,10 @@ For example, build `examples/closed-typed-sequence/pop-status.rb` or
 profile. The first returns the popped byte; the second returns the code field
 of the replaced record rather than the replacement. Both return 17 when
 their one reservation is denied. Allocation denial and incomplete schedules
-are compared in the models, not induced in the ordinary host process.
+are compared in the models, not induced in the ordinary host process. The
+combined `mixed-status.rb` fixture replaces 93 by 41 and pops 41, with 17
+for a denied modeled reservation. Its build report records the modeled
+normal exit, not a physical execution.
 
 The two composed examples exercise ownership-preserving transfer through a
 helper and a fresh-owner factory while an unrelated caller owner remains
