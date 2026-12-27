@@ -228,6 +228,30 @@ jobs:
           # exact acquisition/cleanup, transport and original-image gate.
           grep -Fx "$native: test" <<< "$ignored"
           cargo +1.100.1 test --locked -p rable-codegen --lib -- "$native" --exact --ignored
+      - name: Check private scoped loans and mixed mutation before controlled fixed Linux fixtures
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --ignored --list)
+          model_tests=(
+            typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution
+            typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
+            typed_mutation_fixture::cases::private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch
+            typed_mutation_fixture::cases::native::private_mixed_physical_gate_matches_exact_original_without_launch
+          )
+          native_tests=(
+            typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
+            typed_mutation_fixture::cases::native::private_mixed_mutation_normal_after_exact_model_gate
+          )
+          for test in "${model_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$listed"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
+          # Each private fixed source repeats its exact retained-image gate.
+          for test in "${native_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$ignored"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact --ignored
+          done
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
           cargo +1.100.1 test --locked -p rable-codegen --
@@ -261,6 +285,12 @@ jobs:
           --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_retained_physical_marker_without_launch
           --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_changed_original_refused_before_launch
           --skip byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
+          --skip typed_mutation_fixture::cases::private_mixed_mutation_model_preserves_old_values_and_exact_history_without_launch
+          --skip typed_mutation_fixture::cases::native::private_mixed_physical_gate_matches_exact_original_without_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
+          --skip typed_mutation_fixture::cases::native::private_mixed_mutation_normal_after_exact_model_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
