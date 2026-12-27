@@ -205,7 +205,7 @@ fn compare(
             }
         );
         prefix.extend_from_slice(&want.bytes);
-        assert_eq!(&got.prefix_after, prefix);
+        assert_eq!(got.prefix_after.as_slice(), prefix.as_slice());
     }
     match expected {
         Ok(content) => {
@@ -363,6 +363,22 @@ fn bounded_file_fold_private_same_image_source_reference_and_decoded_machine() {
             Err(Transport::ReadError),
         );
         cases += 1;
+        let mut probe_error = oversize.clone();
+        *probe_error.last_mut().unwrap() = FileValidatorRead::Error;
+        compare(
+            &proof,
+            &image,
+            &frame,
+            policy(n, &probe_error),
+            Err(Transport::ReadError),
+        );
+        cases += 1;
+        for reads in [&bad, &oversize] {
+            let mut denied = policy(n, reads);
+            denied.close = FileClosePolicy::Error;
+            compare(&proof, &image, &frame, denied, Err(Transport::CloseError));
+            cases += 1;
+        }
         let mut unopened = policy(n, &[]);
         unopened.open = FileOpenPolicy::Deny(OpenFailure::ProbeOpen);
         compare(&proof, &image, &frame, unopened, Err(Transport::OpenDenied));
@@ -390,9 +406,26 @@ fn bounded_file_fold_private_same_image_source_reference_and_decoded_machine() {
         }
         // Incomplete and malformed read schedules are not application results.
         assert!(model_closed_file_fold_elf(&image, 5_000_000, policy(n, &[]), &frame).is_err());
+        let malformed = vec![0u8; n.max(1) as usize + 1];
+        for reads in [
+            [FileValidatorRead::Data(&[])],
+            [FileValidatorRead::Data(&malformed)],
+        ] {
+            assert!(
+                model_closed_file_fold_elf(&image, 5_000_000, policy(n, &reads), &frame).is_err()
+            );
+        }
+        if n > 0 {
+            let mut wrong = frame.clone();
+            wrong.step_site = wrong.step_site.map(|s| s + 1);
+            let reads = [FileValidatorRead::Data(&data), FileValidatorRead::Eof];
+            assert!(
+                model_closed_file_fold_elf(&image, 5_000_000, policy(n, &reads), &wrong).is_err()
+            );
+        }
         let mut wrong = frame.clone();
         wrong.init_site = wrong.init_site.checked_add(1).unwrap();
         assert!(model_closed_file_fold_elf(&image, 5_000_000, policy(n, &empty), &wrong).is_err());
     }
-    assert_eq!(cases, 55);
+    assert_eq!(cases, 67);
 }
