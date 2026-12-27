@@ -7,6 +7,7 @@ use super::file_acquisition_lower::{
     require_equal, reserve_exact,
 };
 use super::*;
+use cranelift_module::FuncId;
 use cranelift_object::object::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationKind,
     RelocationTarget, SectionKind, SymbolKind, read::elf::ElfFile64,
