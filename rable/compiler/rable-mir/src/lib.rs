@@ -11,6 +11,7 @@ mod effect_loop_source;
 pub mod file_prefix;
 pub mod file_prefix_composite;
 pub mod file_validator;
+pub mod heap_map_graph;
 pub mod line_abi;
 pub mod line_output_abi;
 pub mod line_output_fields;
