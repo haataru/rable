@@ -149,6 +149,10 @@ user-facing results and reproducibility evidence for one exact revision.
    The independent `--heap-map-256-profile` opt-in adds four more
    compile/metadata/refusal checks for one fixed 256-slot source (138
    with all fifteen opt-ins), also without executing the generated ELF.
+   The separate `--typed-heap-map-profile` opt-in adds eight checks
+   (146 with all sixteen opt-ins) for the two fixed bool/i16 and i16/u8
+   typed Slots8 sources; compile, inspect and refuse only, never execute
+   their generated programs.
    Registration is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.
