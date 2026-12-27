@@ -1183,7 +1183,9 @@ fn compare_all(
                         .collect::<R<Vec<_>>>()?;
                     live.sort_by_key(|s| s.local);
                     require_eq!(byte.live, live);
-                    let err = observe(&schedule).expect_err("missing allocation cannot return");
+                    let err = observe(&schedule)
+                        .err()
+                        .ok_or("missing allocation cannot return")?;
                     const E: &str = "resource fixture allocation schedule exhausted (inconclusive)";
                     require!(
                         err == E
@@ -1267,14 +1269,18 @@ fn proof(source: &str) -> rable_logic::VerifiedSequenceModule {
 
 // Literal oracle separate from source and byte evaluator: every Some payload
 // is the bytes present before actual mutation (not new value, not zero fill).
-fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
+fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) -> R<()> {
     let selected = actual
         .boundaries
         .iter()
         .filter(|b| matches!(b.site.site, S::Exit { .. }))
         .collect::<Vec<_>>();
-    let denied = schedule[0] == A::Denied;
-    assert_eq!(
+    let denied = *schedule
+        .first()
+        .ok_or("literal mutation history incomplete")?
+        == A::Denied;
+    require!(schedule.len() <= 3 && (denied || schedule.len() == 3));
+    require_eq!(
         actual.elf.exit,
         if denied {
             17
@@ -1284,21 +1290,21 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
             42
         }
     );
-    assert_eq!(actual.allocations_consumed, if denied { 1 } else { 3 });
-    assert_eq!(
+    require_eq!(actual.allocations_consumed, if denied { 1 } else { 3 });
+    require_eq!(
         actual.unused_allocations,
         schedule.len() - actual.allocations_consumed
     );
     let outcomes = selected.iter().map(|b| b.site.outcome).collect::<Vec<_>>();
     if denied {
-        assert_eq!(outcomes, [O::None]);
+        require_eq!(outcomes, [O::None]);
     } else if pop {
-        assert_eq!(
+        require_eq!(
             outcomes,
             [O::None, O::Some, O::Some, O::Some, O::None, O::Some]
         );
     } else {
-        assert_eq!(
+        require_eq!(
             outcomes,
             [O::None, O::None, O::None, O::Some, O::Some, O::Some]
         );
@@ -1306,15 +1312,18 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
     let mut before = 0;
     let mut old_values = Vec::new();
     for boundary in &actual.boundaries {
-        let issued = &actual.events[before..boundary.primitive_count];
+        let issued = actual
+            .events
+            .get(before..boundary.primitive_count)
+            .ok_or("literal mutation primitive range differs")?;
         before = boundary.primitive_count;
         if let S::Exit { .. } = boundary.site.site {
             if boundary.site.outcome == O::None {
-                assert_eq!(
+                require_eq!(
                     issued.iter().map(|e| e.site.primitive).collect::<Vec<_>>(),
                     [P::Cap, P::Len]
                 );
-                assert!(
+                require!(
                     boundary
                         .copies
                         .iter()
@@ -1326,7 +1335,7 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
                     .iter()
                     .filter(|c| c.freshly_written.iter().all(|b| *b))
                     .collect::<Vec<_>>();
-                assert_eq!(fresh.len(), 1);
+                require_eq!(fresh.len(), 1);
                 old_values.push(fresh[0].bytes.clone());
             }
         }
@@ -1342,19 +1351,23 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
             vec![0, 128, 1, 42],
         ]
     };
-    assert_eq!(old_values, expected);
+    require_eq!(old_values, expected);
     // Exact retired backing, including peer distinct identity and nominal role.
     let releases = actual
         .events
         .iter()
         .filter(|e| e.site.primitive == P::Release)
         .collect::<Vec<_>>();
-    assert_eq!(releases.len(), 2);
+    require_eq!(releases.len(), 2);
     for e in releases {
-        let map = e.before.iter().find(|map| map.id == e.owner_id).unwrap();
+        let map = e
+            .before
+            .iter()
+            .find(|map| map.id == e.owner_id)
+            .ok_or("literal release lacks exact backing")?;
         if e.owner_id == 1 {
             let width = if pop { 2 } else { 4 };
-            assert_eq!(
+            require_eq!(
                 map.capacity,
                 if denied {
                     0
@@ -1364,7 +1377,7 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
                     2 * width
                 }
             );
-            assert_eq!(
+            require_eq!(
                 map.bytes,
                 if denied || pop {
                     vec![]
@@ -1373,9 +1386,9 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
                 }
             );
         } else {
-            assert_eq!(e.owner_id, 2);
+            require_eq!(e.owner_id, 2);
             let available = !denied && schedule[1] == A::Available;
-            assert_eq!(
+            require_eq!(
                 map.capacity,
                 if available {
                     if pop { 1 } else { 4 }
@@ -1383,7 +1396,7 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
                     0
                 }
             );
-            assert_eq!(
+            require_eq!(
                 map.bytes,
                 if !available {
                     vec![]
@@ -1393,21 +1406,26 @@ fn literal(schedule: &[A], actual: &TypedMutationObservation, pop: bool) {
                     vec![0, 128, 1, 42]
                 }
             );
-            assert_ne!(
-                e.owners_before.iter().find(|o| o.id == 2).unwrap().shape,
-                actual
-                    .events
-                    .iter()
-                    .find(|e| e.owner_id == 1 && e.site.primitive == P::Release)
-                    .unwrap()
-                    .owners_before
-                    .iter()
-                    .find(|o| o.id == 1)
-                    .unwrap()
-                    .shape
-            );
+            let peer_shape = e
+                .owners_before
+                .iter()
+                .find(|o| o.id == 2)
+                .ok_or("literal peer owner absent")?
+                .shape;
+            let value_shape = actual
+                .events
+                .iter()
+                .find(|e| e.owner_id == 1 && e.site.primitive == P::Release)
+                .ok_or("literal value release absent")?
+                .owners_before
+                .iter()
+                .find(|o| o.id == 1)
+                .ok_or("literal value owner absent")?
+                .shape;
+            require!(peer_shape != value_shape);
         }
     }
+    Ok(())
 }
 
 fn check_fixture(plan: &PreparedTypedMutationMachineLayout<'_>, pop: bool) {
@@ -1417,7 +1435,7 @@ fn check_fixture(plan: &PreparedTypedMutationMachineLayout<'_>, pop: bool) {
         let observed = fixture.observe(schedule)?;
         // compare_all also observes shorter completed prefixes. Missing replies
         // reject before a literal completion can be asserted.
-        literal(schedule, &observed, pop);
+        literal(schedule, &observed, pop)?;
         Ok(observed)
     })
     .unwrap();
@@ -1505,3 +1523,6 @@ fn nominal_replace_all_histories_and_u64_max_none_exact_old_payloads() {
     let plan = prepare_typed_replace_machine_layout(&graph).unwrap();
     check_fixture(&plan, false);
 }
+
+#[path = "typed_mutation_fixture_native.rs"]
+mod native;
