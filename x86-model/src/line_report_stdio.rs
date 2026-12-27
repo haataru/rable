@@ -325,6 +325,7 @@ mod tests {
             },
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
+            file_fold_window: None,
             fixture_result: None,
             repeated_state_slot: None,
             resource_frames: Vec::new(),
