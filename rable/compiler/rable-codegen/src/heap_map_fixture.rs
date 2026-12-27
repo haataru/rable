@@ -1542,8 +1542,10 @@ fn private_set_linker_rejects_map_mode_oversized_return_and_replaced_original_wi
     assert!(link_graph_exact(proof.graph(),tempfile::tempdir().unwrap(),GraphLinkAdmission::Legacy {proof:&rable_logic::heap_map_proof::verify("#[verified] fn main()->u64 effects [Alloc] ensures {result==0} {let mut m:HashMap<u64,u64> = map_empty(); map_drop(m); return 0;}").unwrap(),admission:LinkAdmission::LegacyNarrow}).is_err());
     let too_large=verify_set("#[verified] fn main()->u64 effects [Alloc] ensures {result==cast::<u64>(256)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<u64>(256);}").unwrap();
     assert!(link_heap_set(&too_large).is_err());
-    let math_only=verify_set("#[verified] fn main()->i16 effects [Alloc] ensures {result==cast::<i16>(-1)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<i16>(-1);}").unwrap();
-    assert!(link_heap_set(&math_only).is_err());
+    let math_only = verify_set(
+        "#[verified] fn main()->i16 effects [Alloc] ensures {result==cast::<i16>(-1)} {let mut s:HashSet<u8> = set_empty(); set_drop(s); return cast::<i16>(-1);}",
+    );
+    assert!(math_only.is_err());
     let path = &image.inner.path;
     let old = path.with_file_name("retained-original");
     fs::rename(path, &old).unwrap();
