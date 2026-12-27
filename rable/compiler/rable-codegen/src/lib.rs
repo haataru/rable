@@ -1249,9 +1249,9 @@ mod typed_sequence_kernel;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use typed_sequence::{TypedSequenceArtifactReport, build_typed_sequence_elf};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use typed_sequence_kernel::{TextArtifactReport, build_text_elf};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use typed_sequence_kernel::{ScopedLoanArtifactReport, build_scoped_loan_elf};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use typed_sequence_kernel::{TextArtifactReport, build_text_elf};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_mutation_fixture;

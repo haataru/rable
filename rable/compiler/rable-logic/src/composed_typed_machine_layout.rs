@@ -851,6 +851,7 @@ fn validate_history(
             | ComposedByteEvent::ScopedReturn { .. }
             | ComposedByteEvent::ScopedResume { .. }
             | ComposedByteEvent::LoanStart { .. }
+            | ComposedByteEvent::LoanEnd { .. }
             | ComposedByteEvent::Mutation(_) => return Err(bad()),
         };
         let a = stack.last().ok_or_else(bad)?;
