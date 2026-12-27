@@ -383,6 +383,43 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
     lower_source_with_tier(source, HeapMapTier::Slots8)
 }
 
+/// Classify once from the complete structurally checked raw source.
+/// Parsing uses the finite Slots64 *shape* horizon only, never tries a
+/// narrow proof/emitter, and derives the minimum tier from every stored
+/// literal reserve target. This API has no native/public build authority.
+/// Even a no-op reserve or a reserve beyond a missing-response prefix is
+/// included. Non-capacity literals and comments cannot affect selection.
+pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError> {
+    let mut graph = lower_source_with_tier(source, HeapMapTier::Slots64)?;
+    let max = graph
+        .sites
+        .iter()
+        .filter_map(|site| match site.operation {
+            Operation::Reserve { target, .. } => Some(target),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let tier = match max {
+        0 | 2 | 4 | 8 => HeapMapTier::Slots8,
+        16 => HeapMapTier::Slots16,
+        32 | 64 => HeapMapTier::Slots64,
+        _ => return reject(Span::default(), "unsupported capacity tier"),
+    };
+    // Recheck the selected tier over the exact stored graph; no
+    // reconstruction, second parse, source change or retry is possible.
+    if graph.sites.iter().any(|site| {
+        matches!(
+            site.operation,
+            Operation::Reserve { target, .. } if !tier.allows_capacity(target)
+        )
+    }) {
+        return reject(Span::default(), "capacity outside selected tier");
+    }
+    graph.tier = tier;
+    Ok(graph)
+}
+
 /// Select an exact private capacity tier; no inference or fallback to a
 /// larger tier. The unchanged syntax, owner/operation/site boundaries and
 /// exact source text remain binding even for larger initialized tables.

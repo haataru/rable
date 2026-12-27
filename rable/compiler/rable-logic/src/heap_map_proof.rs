@@ -429,6 +429,18 @@ pub fn verify(source: &str) -> R<VerifiedHeapMap> {
 /// wider tier is inferred on rejection and no response history is skipped.
 pub fn verify_with_tier(source: &str, tier: HeapMapTier) -> R<VerifiedHeapMap> {
     let graph = graph::lower_source_with_tier(source, tier).map_err(ProofError::Projection)?;
+    verify_graph(graph)
+}
+
+/// Future explicit heap-map profile selection: determine the tier from
+/// structurally accepted source before proving it once. No failed proof,
+/// model error or unsupported capacity can trigger a larger-tier retry.
+pub fn verify_minimum_tier(source: &str) -> R<VerifiedHeapMap> {
+    let graph = graph::lower_source_minimum_tier(source).map_err(ProofError::Projection)?;
+    verify_graph(graph)
+}
+
+fn verify_graph(graph: Graph) -> R<VerifiedHeapMap> {
     let mut histories = Vec::new();
     for len in 0..=graph.positive_reserve_sites() {
         for mask in 0..(1 << len) {

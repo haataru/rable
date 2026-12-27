@@ -1846,9 +1846,15 @@ fn candidate_heap_map_public_rejects_private_wide_before_publication() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("not-published");
     for w in WIDE_FIXTURES {
+        // The new structural selector is test-only evidence here. Even
+        // a valid classified wide graph does not enable public admission.
+        let classified = proof::verify_minimum_tier(w.fixture.source).unwrap();
+        assert_eq!(classified.graph().tier(), w.tier);
         assert!(build_heap_map_elf(w.fixture.source, &target).is_err());
         assert!(!target.exists());
         let inputs = prepare_wide(w).unwrap();
+        assert_eq!(classified.graph(), inputs.verified.graph());
+        assert_eq!(classified.histories(), inputs.verified.histories());
         assert!(
             link_heap_map_in(&inputs.verified, tempfile::tempdir_in(dir.path()).unwrap()).is_err()
         );
