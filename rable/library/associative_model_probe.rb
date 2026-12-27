@@ -99,8 +99,8 @@ fn set_observed()->u64
     assert(denied.status==2);
     let grown=set_grow(denied.state,4,true);
     assert(grown.status==0);
-    let len=set_len(grown.state);
-    assert(len==1);
+    let count=set_len(grown.state);
+    assert(count==1);
     let item=set_next(grown.state,0);
     assert(item.present && item.key==2 && item.next<=4);
     let end=set_next(grown.state,item.next);
@@ -114,7 +114,7 @@ fn set_observed()->u64
     packed=packed*2+bit(absent);
     packed=packed*4+cast::<u64>(denied.status);
     packed=packed*4+cast::<u64>(grown.status);
-    packed=packed*4+len;
+    packed=packed*4+count;
     packed=packed*8+item.key;
     packed=packed*8+item.next;
     packed=packed*2+bit(item.present);
