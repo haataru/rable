@@ -11,6 +11,8 @@ rable verify-sequence-module examples/closed-typed-sequence/signed-scalar.rb --j
 rable build examples/closed-typed-sequence/signed-scalar.rb --profile typed-sequence -o /tmp/signed-scalar
 rable build examples/closed-typed-sequence/distinct-records.rb --profile typed-sequence -o /tmp/distinct-records
 rable build examples/closed-typed-sequence/zero-growth.rb --profile typed-sequence -o /tmp/zero-growth
+rable build examples/closed-typed-sequence/take-return.rb --profile typed-sequence -o /tmp/take-return
+rable build examples/closed-typed-sequence/fresh-owner.rb --profile typed-sequence -o /tmp/fresh-owner
 ```
 
 The explicit build profile requires a standalone, closed, acyclic,
@@ -29,6 +31,11 @@ nominal record types. It uses fixed constant capacity and index requests,
 with up to 64 bytes per owner and at most three positive growth responses per
 completed path. Zero-size requests consume no response. Move, explicit drop,
 initialized element read and length are supported in this restricted shape.
+
+The two composed examples exercise ownership-preserving transfer through a
+helper and a fresh-owner factory while an unrelated caller owner remains
+live. Their ordinary results are 173 and 181 respectively, with four complete
+modeled response vectors and two maximum positive growth replies each.
 
 The composed route checks each complete finite allocation response vector,
 all shorter completed histories, and explicitly rejected incomplete prefixes

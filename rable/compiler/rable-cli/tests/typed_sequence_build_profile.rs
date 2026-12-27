@@ -350,3 +350,124 @@ fn typed_profile_has_no_other_host_backend() {
     rejected(invalid);
     assert!(!output.exists());
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const COMPOSED_TAKE: &str = include_str!("../../../examples/closed-typed-sequence/take-return.rb");
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const COMPOSED_FRESH: &str = include_str!("../../../examples/closed-typed-sequence/fresh-owner.rb");
+
+// Real CLI loader, not a direct codegen call and not the fixed private
+// regression source. The build performs its controlled observation once;
+// this integration test does NOT run the resulting file a second time.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_profile_builds_composed_take_and_fresh_from_source_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source_text, status) in [
+        ("take-return", COMPOSED_TAKE, 173),
+        ("fresh-owner", COMPOSED_FRESH, 181),
+    ] {
+        let source = dir.path().join(format!("{name}.rb"));
+        let output = dir.path().join(name);
+        fs::write(&source, source_text).unwrap();
+        assert_proof_only(&source);
+        assert!(!output.exists());
+        let built = build(&source, &output);
+        assert_eq!(built.status.code(), Some(0), "{}", text(&built));
+        assert!(built.stderr.is_empty(), "{}", text(&built));
+        let report = String::from_utf8(built.stdout).unwrap();
+        let expected = format!(
+            "built {}: typed-sequence profile; 4 modeled allocation histories (maximum 2 positive growth responses); controlled ordinary native exit {status}",
+            output.display()
+        );
+        assert_eq!(report.lines().next(), Some(expected.as_str()), "{report}");
+        assert!(report.contains("not a physical heap trace"), "{report}");
+        let meta = fs::symlink_metadata(&output).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o500);
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF\x02\x01")); // ELF64 little-endian
+        assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62); // x86-64
+        assert_eq!(fs::read_to_string(&source).unwrap(), source_text);
+        let collision = build(&source, &output);
+        assert!(String::from_utf8_lossy(&collision.stderr).contains("output already exists"));
+        rejected(collision);
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+// No host child can follow a rejected proof/graph or destination preflight.
+// A source-only proof of a larger reserve must not silently retry another
+// build profile to get an executable.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_composed_profile_rejects_outside_graph_false_contract_and_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.rb");
+    let output = dir.path().join("not-created");
+    let outside = COMPOSED_TAKE
+        .replace("proof_cap(result)==2", "proof_cap(result)==17")
+        .replace(
+            "vec_try_reserve(&mut buffer,2)",
+            "vec_try_reserve(&mut buffer,17)",
+        );
+    assert_ne!(outside, COMPOSED_TAKE);
+    fs::write(&source, &outside).unwrap();
+    assert_proof_only(&source);
+    let result = build(&source, &output);
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("composed typed byte graph"),
+        "{}",
+        text(&result)
+    );
+    rejected(result);
+    assert!(!output.exists());
+    assert!(!source.with_extension("").exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let false_contract = COMPOSED_FRESH.replace("result==17 || result==181", "result==1");
+    assert_ne!(false_contract, COMPOSED_FRESH);
+    fs::write(&source, false_contract).unwrap();
+    let proof = run("verify-sequence-module", &source, &["--json"]);
+    assert!(!proof.status.success(), "{}", text(&proof));
+    rejected(build(&source, &output));
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    fs::write(&source, COMPOSED_FRESH).unwrap();
+    let existing = dir.path().join("sentinel");
+    fs::write(&existing, b"untouched").unwrap();
+    let result = build(&source, &existing);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("output already exists"));
+    rejected(result);
+    assert_eq!(fs::read(&existing).unwrap(), b"untouched");
+    let dangling = dir.path().join("dangling");
+    let target = dir.path().join("absent");
+    std::os::unix::fs::symlink(&target, &dangling).unwrap();
+    rejected(build(&source, &dangling));
+    assert_eq!(fs::read_link(&dangling).unwrap(), target);
+    assert!(!target.exists());
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn typed_profile_help_names_closed_owner_helpers() {
+    let help = Command::new(env!("CARGO_BIN_EXE_rable"))
+        .args(["build", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success(), "{}", text(&help));
+    let report = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        report.contains("typed-sequence") && report.contains("fresh-owner and Take/return helpers"),
+        "{}",
+        text(&help)
+    );
+    assert!(
+        report.contains("Never overwrites an existing output."),
+        "{report}"
+    );
+}
