@@ -123,8 +123,10 @@ The independent test resolves both actual modules, compares membership with
 Rust `BTreeSet`, checks every initialized slot (including stale fields),
 covers 0 and maximal u64 keys, collisions, full duplicate insertion and
 allocation-denial rollback, and refutes a false duplicate-insertion claim.
-This is pending source/MIR verification; nothing here allocates real storage
-or admits a generated native artifact.
+The combined resolved map/set source contracts and 181 set-oracle histories
+pass in the isolated model candidate; the false duplicate-insertion contract
+is refuted. Nothing here allocates real storage or admits a generated native
+artifact.
 
 A future `HashMap<K,V>`/`HashSet<K>` must not accept an unchecked
 `Eq`/`Hash` declaration as a proof axiom. Begin with a closed set of

@@ -37,8 +37,9 @@ allocator succeeded is insufficient.
 
 ## Associative collections and cursor iteration
 
-The existing bounded value map and staged pure hash-map model are distinct
-from a heap owner. See [associative collection design](associative-owned-collections-design.md)
+The existing bounded value map and pure four-slot hash-map/set models are
+distinct from a heap owner. The u64 set facade reuses the map's collision,
+removal and modeled growth semantics rather than creating a second table. See [associative collection design](associative-owned-collections-design.md)
 for explicit collision, replacement, removal, transactional rehash and
 iterator obligations, and the path to owned `HashMap<K,V>` and `HashSet<T>`.
 
