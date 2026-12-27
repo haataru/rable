@@ -142,7 +142,7 @@ fn fold(
     slot: ir::StackSlot,
     s: FileFoldScratch,
     calls: Calls,
-) {
+) -> Value {
     let i = &plan.ids;
     for id in [i.path, i.file, i.probe, i.main] {
         let v = lower.get(id);
@@ -217,7 +217,7 @@ fn fold(
         .ins()
         .icmp_imm(IntCC::UnsignedLessThanOrEqual, v, 127);
     lower.require(ok);
-    lower.b.ins().return_(&[v]);
+    v
 }
 
 #[test]
@@ -280,3 +280,7 @@ mod model_cases;
 #[cfg(test)]
 #[path = "file_fold_report_compare.rs"]
 mod report_compare;
+
+#[cfg(test)]
+#[path = "file_fold_report_machine_cases.rs"]
+mod report_machine_cases;

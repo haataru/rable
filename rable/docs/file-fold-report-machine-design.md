@@ -57,14 +57,23 @@ the observation, not overwritten by that process exit. Missing responses,
 malformed descriptor, invalid returned extent, wrong call/return, invalid
 slot access, unexpected syscall or exhausted fuel must fail closed.
 
-The current staged code has proof-bound ABI geometry and the distinct
-opt-in CPU observation route, including the actual decoded formatter
-slot/call and one-byte writer boundary hooks. Isolated synthetic CPU tests
-seed only the successful earlier fold boundary and decode sample call,
-store/load/return and syscall instructions; they do not prove execution of
-an emitted source program. The independent source comparison consumes
-only actual observer output in its eventual use. No new caller/formatter
-emitter, native/host launch or public CLI admission is implied. Next steps
-are build and bind the actual formatter and caller objects, then validate
-one exact compiled ELF against the source reference across all first
-write-failure positions and acquisition histories before physical checks.
+The current staged implementation has the proof-bound ABI geometry,
+distinct opt-in CPU observation route, independently compared report
+transcript, and a private model-only caller/formatter emitter. It reuses
+the exact existing file acquisition and fold compilation; the formatter
+has a distinct local symbol namespace and verified reachable closure.
+It reads the exact returned extent and each initialized active byte from
+the compiler-owned report slot, calls the existing one-byte runtime, and
+preserves the original application exit on success.
+
+The test-only image constructor binds the source, compiler-owned stack
+geometry, finalized direct call sites, object bytes and linked text.
+Its retained temporary image is mode 0400. Test scenarios provide
+virtual read/write responses for the independent CPU model, not actual
+host input or output. They include 0/17/257/4096-byte file bounds, empty
+and shortened output, all sixteen first-write failure positions, and
+acquisition failures. The old file-only public build remains separate.
+These are bounded source/translation comparisons, not exhaustive
+validation over all possible input files.
+
+No generated process launch or public report CLI admission is implied.
