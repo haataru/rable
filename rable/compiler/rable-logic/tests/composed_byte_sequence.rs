@@ -491,6 +491,10 @@ struct Peer { valid:bool, reading:i16, code:u8 }
 #[verified]
 fn alter(input:Vec<Sample>)->Vec<Sample> effects [Alloc]
 ensures{proof_same_owner(result,old(input))}
+ensures{
+    (proof_cap(result)==proof_cap(old(input)) && proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}]) ||
+    (proof_cap(result)==2 && proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}])
+}
 {
     let mut buffer:Vec<Sample>=input;
     let grown:bool=vec_try_reserve(&mut buffer,2);
