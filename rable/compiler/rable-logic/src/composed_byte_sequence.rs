@@ -249,7 +249,7 @@ fn literal_u64(layouts: &Layouts<'_>, value: &ByteSequenceOperand) -> Option<u64
     };
     Some(u64::from_le_bytes(value.bytes.as_slice().try_into().ok()?))
 }
-fn successors(exit: &ComposedByteExit) -> [Option<BlockId>; 2] {
+pub(crate) fn successors(exit: &ComposedByteExit) -> [Option<BlockId>; 2] {
     match exit {
         ComposedByteExit::Goto(next) => [Some(*next), None],
         ComposedByteExit::Branch {

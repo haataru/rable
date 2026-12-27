@@ -30,6 +30,16 @@ pub struct TypedMachineSlot {
     reserved_width: u32,
 }
 
+/// Common relative role geometry. This is not a machine address/ABI and
+/// cannot grant owner authority or erase flavor from a consumer's role.
+pub(crate) fn aligned_role_geometry(offset: u32, width: u32) -> Option<(u32, u32)> {
+    if width == 0 || !offset.is_multiple_of(8) {
+        return None;
+    }
+    let reserved = width.checked_add(7)? & !7;
+    Some((reserved, offset.checked_add(reserved)?))
+}
+
 impl TypedMachineSlot {
     pub(crate) fn at(role: TypedMachineRole, offset: u32, width: u32) -> Option<Self> {
         let reserved_width = width.checked_add(7)? & !7;
@@ -255,11 +265,9 @@ pub fn prepare_typed_machine_layout<'a>(
             }
             LocalKind::Owner(_) => return Err(E::UnsupportedText),
         };
-        let reserved_width = width.checked_add(7).ok_or(E::FrameLimit)? & !7;
         let offset = frame_bytes;
-        frame_bytes = frame_bytes
-            .checked_add(reserved_width)
-            .ok_or(E::FrameLimit)?;
+        let (reserved_width, end) = aligned_role_geometry(offset, width).ok_or(E::FrameLimit)?;
+        frame_bytes = end;
         if frame_bytes > FRAME_LIMIT {
             return Err(E::FrameLimit);
         }
