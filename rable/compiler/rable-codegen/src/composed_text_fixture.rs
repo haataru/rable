@@ -1440,12 +1440,8 @@ mod native;
 mod build;
 pub use build::{TextArtifactReport, build_text_elf};
 
-/// Private test-only image. The ordinary Text emitter and public profile
-/// continue to call the old sealed layout; no path escapes this test.
 #[cfg(test)]
-#[test]
-fn private_append_multibyte_model_exact_full_short_histories() {
-    const SOURCE: &str = r#"
+const APPEND_GROWTH_SOURCE: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==21 || result==22 || result==42} {
  let mut a:Vec<u8>=vec_empty::<u8>();
  let mut b:Vec<u8>=vec_empty::<u8>();
@@ -1472,7 +1468,10 @@ fn private_append_multibyte_model_exact_full_short_histories() {
  }
 }
 "#;
-    evaluate_private_append_histories(SOURCE, 42, ExpectedPrivateAppend::Growth);
+
+#[test]
+fn private_append_multibyte_model_exact_full_short_histories() {
+    evaluate_private_append_histories(ExpectedPrivateAppend::Growth);
 }
 
 #[cfg(test)]
@@ -1484,82 +1483,211 @@ enum ExpectedPrivateAppend {
 }
 
 #[cfg(test)]
-fn evaluate_private_append_histories(source: &str, normal: u8, route: ExpectedPrivateAppend) {
-    use compare::History;
-    use rable_logic::{
-        ByteSequenceEvent, ComposedByteEvent, prepare_composed_text_append_layout,
-        prepare_composed_text_graph, prepare_composed_text_machine_layout, verify_sequence_module,
-    };
-    use rable_semantics::{
-        ResourceFixtureAllocation as A, TextTypedAppendFixturePlan, model_closed_text_append_elf,
-    };
-    use std::os::unix::fs::PermissionsExt;
-    let module = differential::lower(source);
-    compare::check_scope(&module).unwrap();
-    let proof = verify_sequence_module(&module).unwrap();
-    let graph = prepare_composed_text_graph(&proof).unwrap();
-    assert!(prepare_composed_text_machine_layout(&graph).is_err());
-    let layout = prepare_composed_text_append_layout(&graph).unwrap();
-    assert_eq!(layout.max_growth_responses(), 3);
-    let (obj, captured) = object_with_layout(&layout).unwrap();
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("model-only-append");
-    let runtime = buffer_link::compile_buffer_runtime(true, true).unwrap();
-    link_parts(&obj, Some(&runtime), None, &path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    let path = fs::canonicalize(path).unwrap();
-    let bytes = read_image(&path).unwrap();
-    for c in &captured {
-        c.bind(&bytes, layout.entry(), true).unwrap();
+impl ExpectedPrivateAppend {
+    fn source(self) -> &'static str {
+        match self {
+            Self::Growth => APPEND_GROWTH_SOURCE,
+            Self::NoGrowth => include_str!("../tests/fixtures/private_text_append_no_growth.rb"),
+            Self::Refusal => include_str!("../tests/fixtures/private_text_append_cap_refusal.rb"),
+        }
     }
-    let append_sites = captured
-        .iter()
-        .flat_map(|f| f.append_calls.iter().copied())
-        .collect::<Vec<_>>();
-    let [linked] = append_sites.as_slice() else {
-        panic!("expected exactly one captured append call");
-    };
-    let all_sites = layout.append().sites().collect::<Vec<_>>();
-    let [meta] = all_sites.as_slice() else {
-        panic!("expected exact append metadata");
-    };
-    assert_eq!(
-        (
+    fn normal(self) -> u8 {
+        if self == Self::Refusal { 44 } else { 42 }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AppendImageMode {
+    ModelOnly,
+    Physical,
+}
+#[cfg(test)]
+impl AppendImageMode {
+    fn permissions(self) -> u32 {
+        match self {
+            Self::ModelOnly => 0o400,
+            Self::Physical => 0o500,
+        }
+    }
+}
+#[cfg(test)]
+struct AppendImage<'p, 'g> {
+    kind: ExpectedPrivateAppend,
+    plan: &'p rable_logic::PreparedComposedTextAppendLayout<'g>,
+    mode: AppendImageMode,
+    desc: rable_semantics::TextTypedAppendFixturePlan,
+    sealed_desc: rable_semantics::TextTypedAppendFixturePlan,
+    bytes: Vec<u8>,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    original: fs::File,
+}
+#[cfg(test)]
+impl<'p, 'g> AppendImage<'p, 'g> {
+    fn new(
+        kind: ExpectedPrivateAppend,
+        plan: &'p rable_logic::PreparedComposedTextAppendLayout<'g>,
+        mode: AppendImageMode,
+    ) -> Result<Self, String> {
+        use rable_logic::{
+            prepare_composed_byte_graph, prepare_composed_text_machine_layout,
+            prepare_native_sequence_layout,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let verified = plan.graph().verified_module();
+        let module = differential::lower(kind.source());
+        compare::check_scope(&module)?;
+        if verified.module() != &module
+            || plan.capacity_limit() != CAP
+            || plan.max_growth_responses() != 3
+            || prepare_composed_text_machine_layout(plan.graph()).is_ok()
+            || prepare_native_sequence_layout(verified).is_ok()
+            || prepare_composed_byte_graph(verified).is_ok()
+        {
+            return Err("append exact source/profile differs".into());
+        }
+        let (obj, captured) = object_with_layout(plan)?;
+        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let path = directory.path().join(match mode {
+            AppendImageMode::ModelOnly => "append-model-only",
+            AppendImageMode::Physical => "append-fixed-original",
+        });
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err("append destination already exists".into());
+        }
+        let runtime = buffer_link::compile_buffer_runtime(true, true)?;
+        link_parts(&obj, Some(&runtime), None, &path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode.permissions()))
+            .map_err(|e| e.to_string())?;
+        let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let bytes = read_image(&path)?;
+        for c in &captured {
+            c.bind(&bytes, plan.entry(), true)?;
+        }
+        let append_sites = captured
+            .iter()
+            .flat_map(|f| f.append_calls.iter().copied())
+            .collect::<Vec<_>>();
+        let [linked] = append_sites.as_slice() else {
+            return Err("expected exactly one captured append site".into());
+        };
+        let all_sites = plan.append().sites().collect::<Vec<_>>();
+        let [meta] = all_sites.as_slice() else {
+            return Err("expected exactly one sealed append site".into());
+        };
+        if (
             linked.role.function,
             linked.role.block,
-            Some(linked.role.op)
-        ),
-        (meta.site.function, meta.site.block, meta.site.op)
-    );
-    assert_eq!(
-        (
+            Some(linked.role.op),
             linked.role.dst_local,
             linked.role.src_local,
-            linked.role.success_local
-        ),
-        (
+            linked.role.success_local,
+            linked.role.dst_slot,
+            linked.role.src_slot,
+            linked.role.success_slot,
+            linked.role.byte_shape,
+        ) != (
+            meta.site.function,
+            meta.site.block,
+            meta.site.op,
             meta.destination.local,
             meta.source.local,
-            meta.success.local
-        )
-    );
-    let descriptor = TextTypedAppendFixturePlan {
-        text: descriptor_from_capture(&layout, captured).unwrap(),
-        append_sites,
+            meta.success.local,
+            narrow(meta.destination.offset as usize / 8)?,
+            narrow(meta.source.offset as usize / 8)?,
+            narrow(meta.success.offset as usize / 8)?,
+            meta.byte_shape,
+        ) {
+            return Err("append exact linked role differs".into());
+        }
+        let desc = rable_semantics::TextTypedAppendFixturePlan {
+            text: descriptor_from_capture(plan, captured)?,
+            append_sites,
+        };
+        differential::check_descriptor(plan, &desc.text)?;
+        let original = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let result = Self {
+            kind,
+            plan,
+            mode,
+            sealed_desc: desc.clone(),
+            desc,
+            bytes,
+            directory,
+            path,
+            original,
+        };
+        result.check()?;
+        Ok(result)
+    }
+    fn check(&self) -> Result<(), String> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let retained = self.original.metadata().map_err(|e| e.to_string())?;
+        if !dir.is_dir()
+            || dir.permissions().mode() & 0o7777 != 0o700
+            || !meta.is_file()
+            || meta.dev() != retained.dev()
+            || meta.ino() != retained.ino()
+            || meta.nlink() != 1
+            || meta.permissions().mode() & 0o7777 != self.mode.permissions()
+        {
+            return Err("append original identity or mode differs".into());
+        }
+        if self.desc != self.sealed_desc {
+            return Err("append linked descriptors differ".into());
+        }
+        differential::check_descriptor(self.plan, &self.desc.text)?;
+        check_image(&self.path, &self.directory, &self.bytes)
+    }
+    fn observe(
+        &self,
+        s: &[ResourceFixtureAllocation],
+    ) -> Result<rable_semantics::TextTypedAppendDecodedObservation, String> {
+        if s.len() > 3 {
+            return Err("append observation outside response bound".into());
+        }
+        self.check()?;
+        let actual =
+            rable_semantics::model_closed_text_append_elf(&self.bytes, FUEL, &self.desc, s);
+        self.check()?;
+        actual
+    }
+}
+#[cfg(test)]
+fn evaluate_private_append_histories(kind: ExpectedPrivateAppend) {
+    use rable_logic::{
+        prepare_composed_text_append_layout, prepare_composed_text_graph, verify_sequence_module,
     };
-    differential::check_descriptor(&layout, &descriptor.text).unwrap();
+    let module = differential::lower(kind.source());
+    let proof = verify_sequence_module(&module).unwrap();
+    let graph = prepare_composed_text_graph(&proof).unwrap();
+    let plan = prepare_composed_text_append_layout(&graph).unwrap();
+    let retained = AppendImage::new(kind, &plan, AppendImageMode::ModelOnly).unwrap();
+    compare_append_evidence(&retained);
+}
+#[cfg(test)]
+fn compare_append_evidence(fixture: &AppendImage<'_, '_>) {
+    use compare::History;
+    use rable_logic::{ByteSequenceEvent, ComposedByteEvent};
+    use rable_semantics::ResourceFixtureAllocation as A;
+    let layout = fixture.plan;
+    let route = fixture.kind;
+    let normal = route.normal();
+    let module = layout.graph().verified_module().module();
+    let proof = layout.graph().verified_module();
+    let descriptor = &fixture.desc;
+    fixture.check().unwrap();
     let mut complete = Vec::new();
     let mut covered = Vec::new();
     let (mut short_complete, mut short_exhausted) = (0, 0);
     for n in (0..=3).rev() {
         for s in differential::schedules(n) {
-            check_image(&path, &directory, &bytes).unwrap();
-            assert_eq!(
-                fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o400
-            );
-            let actual = model_closed_text_append_elf(&bytes, FUEL, &descriptor, &s);
-            check_image(&path, &directory, &bytes).unwrap();
+            let actual = fixture.observe(&s);
             let expected = match s.as_slice() {
                 [A::Denied, ..] => Some(20),
                 [A::Available, A::Denied, ..] => Some(21),
@@ -1567,10 +1695,18 @@ fn evaluate_private_append_histories(source: &str, normal: u8, route: ExpectedPr
                 [A::Available, A::Available, A::Available] => Some(normal),
                 _ => None,
             };
-            match compare::history(&layout, &s).unwrap() {
+            match compare::history(layout, &s).unwrap() {
                 History::Complete(fact) => {
                     let observed = actual.unwrap_or_else(|e| panic!("append schedule {s:?}: {e}"));
                     assert_eq!(Some(fact.status), expected);
+                    assert_eq!(
+                        fact.consumed,
+                        match fact.status {
+                            20 => 1,
+                            21 => 2,
+                            _ => 3,
+                        }
+                    );
                     assert_eq!(
                         (
                             observed.text.elf.exit,
@@ -1586,7 +1722,7 @@ fn evaluate_private_append_histories(source: &str, normal: u8, route: ExpectedPr
                         )
                     );
                     differential::compare_decoded_with_append(
-                        &module,
+                        module,
                         &fact.steps,
                         &descriptor.text,
                         &observed.text,
@@ -1623,6 +1759,31 @@ fn evaluate_private_append_histories(source: &str, normal: u8, route: ExpectedPr
                                 assert!(matches!(&a.route, Route::BoundRefusal));
                             }
                         }
+                        let before = a.before.iter().find(|h| h.id == a.destination.id).unwrap();
+                        let source = a.before.iter().find(|h| h.id == a.source.id).unwrap();
+                        let after = a.after.iter().find(|h| h.id == a.destination.id).unwrap();
+                        let (old, capacity, suffix) = match route {
+                            ExpectedPrivateAppend::Growth => {
+                                (vec![194, 128], 2, vec![226, 130, 172])
+                            }
+                            ExpectedPrivateAppend::NoGrowth => {
+                                (vec![194, 128], 8, vec![226, 130, 172])
+                            }
+                            ExpectedPrivateAppend::Refusal => (vec![97; 64], 64, vec![98]),
+                        };
+                        assert_eq!(before.bytes, old);
+                        assert_eq!(before.capacity, capacity);
+                        assert_eq!(source.bytes, suffix);
+                        assert_eq!(source.capacity, suffix.len() as u64);
+                        let mut final_bytes = old;
+                        if route != ExpectedPrivateAppend::Refusal && fact.status == normal {
+                            final_bytes.extend(suffix);
+                            assert_eq!(a.success, 1);
+                        } else {
+                            assert_eq!(a.success, 0);
+                        }
+                        assert_eq!(after.capacity, capacity.max(final_bytes.len() as u64));
+                        assert_eq!(after.bytes, final_bytes);
                         let peer = a
                             .before
                             .iter()
@@ -1698,19 +1859,15 @@ fn evaluate_private_append_histories(source: &str, normal: u8, route: ExpectedPr
 #[cfg(test)]
 #[test]
 fn private_append_without_growth_preserves_populated_peer() {
-    evaluate_private_append_histories(
-        include_str!("../tests/fixtures/private_text_append_no_growth.rb"),
-        42,
-        ExpectedPrivateAppend::NoGrowth,
-    );
+    evaluate_private_append_histories(ExpectedPrivateAppend::NoGrowth);
 }
 
 #[cfg(test)]
 #[test]
 fn private_append_capacity_refusal_preserves_populated_peer() {
-    evaluate_private_append_histories(
-        include_str!("../tests/fixtures/private_text_append_cap_refusal.rb"),
-        44,
-        ExpectedPrivateAppend::Refusal,
-    );
+    evaluate_private_append_histories(ExpectedPrivateAppend::Refusal);
 }
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[path = "composed_text_append_fixture_native.rs"]
+mod append_native;
