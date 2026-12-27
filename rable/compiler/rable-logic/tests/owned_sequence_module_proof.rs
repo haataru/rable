@@ -75,6 +75,7 @@ fn snapshot(s: &Snapshot) -> SequenceOwnerSnapshot {
     SequenceOwnerSnapshot {
         identity: s.id.generation(),
         shape: s.shape,
+        flavor: s.flavor,
         capacity: s.capacity,
         prefix: s.initialized.clone(),
     }
@@ -126,7 +127,7 @@ fn return_shapes(
             }
             ModuleArgument::Take(s) => {
                 validate_owner(s);
-                LocalKind::Owner(s.shape)
+                LocalKind::Owner(s.owner_type())
             }
             ModuleArgument::Share(_) | ModuleArgument::Mut(_) => {
                 panic!("old fixture received a loan")
@@ -142,7 +143,7 @@ fn return_shapes(
         }
         ModuleResult::Owner(s) => {
             validate_owner(s);
-            ir::FunctionResult::Owner(s.shape)
+            ir::FunctionResult::Owner(s.owner_type())
         }
     };
     assert_eq!(function.result, kind);
@@ -213,7 +214,11 @@ fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObse
                     return_value: outcome(value),
                 });
             }
-            ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
+            ModuleEvent::LoanStart { .. }
+            | ModuleEvent::LoanEnd { .. }
+            | ModuleEvent::Operation(
+                Event::TextConversion { .. } | Event::TextLen { .. } | Event::TextAt { .. },
+            ) => {
                 panic!("old fixture received a loan event")
             }
             _ => {}
@@ -276,7 +281,7 @@ fn decl(kind: LocalKind, mutable: bool) -> LocalDecl {
     LocalDecl { kind, mutable }
 }
 fn owner(shape: usize) -> LocalDecl {
-    decl(LocalKind::Owner(shape), true)
+    decl(LocalKind::Owner(ir::OwnerType::vector(shape)), true)
 }
 fn copy(shape: usize, mutable: bool) -> LocalDecl {
     decl(LocalKind::Value(shape), mutable)
@@ -495,7 +500,8 @@ fn exact_reachable_helper_body_replay_and_global_growth_return_order() {
             match event {
                 SequenceModuleEvent::OwnerCall { .. }
                 | SequenceModuleEvent::LoanStart { .. }
-                | SequenceModuleEvent::LoanEnd { .. } => {
+                | SequenceModuleEvent::LoanEnd { .. }
+                | SequenceModuleEvent::TextConversion { .. } => {
                     panic!("copy-only fixture has no resource call")
                 }
                 SequenceModuleEvent::Growth { site, outcome } => {
@@ -715,7 +721,9 @@ fn uncalled_false_relation_is_not_proved_but_malformed_unreachable_metadata_reje
                     SequenceModuleEvent::Growth { site, .. }
                     | SequenceModuleEvent::Return { site, .. }
                     | SequenceModuleEvent::OwnerCall { site, .. } => site,
-                    SequenceModuleEvent::LoanStart { .. } | SequenceModuleEvent::LoanEnd { .. } => {
+                    SequenceModuleEvent::LoanStart { .. }
+                    | SequenceModuleEvent::LoanEnd { .. }
+                    | SequenceModuleEvent::TextConversion { .. } => {
                         panic!("old fixture received a loan")
                     }
                 };
@@ -1212,7 +1220,7 @@ fn teaching_trace(
             .map(|s| {
                 assert_eq!(
                     module.functions[s.function].locals[s.owner.local].kind,
-                    LocalKind::Owner(s.owner.shape)
+                    LocalKind::Owner(s.owner.owner_type())
                 );
                 teaching_snapshot(module, s.activation, &s.owner, &names, &ids)
             })

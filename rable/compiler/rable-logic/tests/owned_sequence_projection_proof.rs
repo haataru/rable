@@ -76,7 +76,7 @@ fn value(shape: usize, mutable: bool) -> LocalDecl {
 }
 fn owner(shape: usize, mutable: bool) -> LocalDecl {
     LocalDecl {
-        kind: LocalKind::Owner(shape),
+        kind: LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(shape)),
         mutable,
     }
 }
@@ -300,7 +300,9 @@ fn complete_owner_module_paths_project_only_some_initialized_payload() {
     for row in proof.observations() {
         assert!(!row.events.iter().any(|e| matches!(
             e,
-            SequenceModuleEvent::LoanStart { .. } | SequenceModuleEvent::LoanEnd { .. }
+            SequenceModuleEvent::LoanStart { .. }
+                | SequenceModuleEvent::LoanEnd { .. }
+                | SequenceModuleEvent::TextConversion { .. }
         )));
         let available = matches!(
             row.events[0],

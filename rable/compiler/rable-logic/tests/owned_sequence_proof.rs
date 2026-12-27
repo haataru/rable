@@ -179,9 +179,9 @@ fn journal() -> SequenceProgram {
     SequenceProgram {
         shapes: vec![record("Cell"), Ty::U64, Ty::Bool],
         locals: vec![
-            decl(LocalKind::Owner(T), true),
-            decl(LocalKind::Owner(T), true),
-            decl(LocalKind::Owner(T), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
             decl(LocalKind::Value(B), true),
             decl(LocalKind::Value(T), true),
             decl(LocalKind::Value(T), true),
@@ -324,7 +324,7 @@ fn zero_leaf_elements_still_consume_logical_capacity() {
     let p = SequenceProgram {
         shapes: vec![Ty::Array(Box::new(Ty::U8), 0), Ty::U64, Ty::Bool],
         locals: vec![
-            decl(LocalKind::Owner(T), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
             decl(LocalKind::Value(B), true),
             decl(LocalKind::Value(T), false),
         ],
@@ -369,7 +369,7 @@ fn incomplete_enumeration_is_never_a_token() {
     let p = SequenceProgram {
         shapes: vec![Ty::U8, Ty::U64, Ty::Bool],
         locals: vec![
-            decl(LocalKind::Owner(T), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
             decl(LocalKind::Value(B), true),
         ],
         blocks: vec![block(
@@ -441,7 +441,7 @@ fn complete_scalar_and_fixed_aggregate_elements_roundtrip_without_width_erasure(
         let p = SequenceProgram {
             shapes,
             locals: vec![
-                decl(LocalKind::Owner(0), true),
+                decl(LocalKind::Owner(ir::OwnerType::vector(0)), true),
                 decl(LocalKind::Value(b), true),
                 decl(LocalKind::Value(0), false),
             ],
@@ -496,9 +496,9 @@ fn independent_decision_tree_preserves_distinct_owner_shapes_and_frames() {
     let p = SequenceProgram {
         shapes: vec![record("Cell"), Ty::U64, Ty::Bool],
         locals: vec![
-            decl(LocalKind::Owner(T), true),
-            decl(LocalKind::Owner(B), true),
-            decl(LocalKind::Owner(T), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(B)), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(T)), true),
             decl(LocalKind::Value(B), true),
             decl(LocalKind::Value(T), true),
             decl(LocalKind::Value(B), true),

@@ -4,8 +4,8 @@
 //! or admission to a source, host or native execution route.
 use ir::LocalDecl;
 use rable_mir::owned_sequence::{
-    self as ir, CheckedSequence, Diagnostic, Exit, LoanMode, LocalKind, Op, Operand,
-    SequenceProgram, ShapeId, Value,
+    self as ir, CheckedSequence, Diagnostic, Exit, LoanMode, LocalKind, Op, Operand, OwnerFlavor,
+    OwnerType, SequenceProgram, ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId, Ty};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,7 @@ mod module;
 pub use module::{
     LoanBinding, LoanPlace, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
     SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
-    VerifiedSequenceModule, verify_sequence_module,
+    TextConversionKind, VerifiedSequenceModule, verify_sequence_module,
 };
 
 const MAX_PATHS: usize = 8192;
@@ -300,8 +300,18 @@ enum Slot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Buffer {
     shape: ShapeId,
+    flavor: OwnerFlavor,
     capacity: u64,
     prefix: Vec<Value>,
+}
+
+impl Buffer {
+    fn owner_type(&self) -> OwnerType {
+        OwnerType {
+            shape: self.shape,
+            flavor: self.flavor,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -394,7 +404,7 @@ impl Context<'_> {
         }
     }
 
-    fn owner_shape(&self, local: LocalId, mutation: bool, site: SequenceSite) -> Result<ShapeId> {
+    fn owner_type(&self, local: LocalId, mutation: bool, site: SequenceSite) -> Result<OwnerType> {
         let Some(decl) = self.locals.get(local) else {
             return Err(OwnedSequenceProofError::InvalidState(site));
         };
@@ -414,11 +424,11 @@ impl Context<'_> {
         mutation: bool,
         site: SequenceSite,
     ) -> Result<Identity> {
-        let shape = self.owner_shape(local, mutation, site)?;
+        let owner = self.owner_type(local, mutation, site)?;
         let Some(Slot::Owner(id)) = state.slots.get(local).and_then(Option::as_ref) else {
             return Err(OwnedSequenceProofError::InvalidState(site));
         };
-        if state.live.get(id).is_none_or(|b| b.shape != shape) {
+        if state.live.get(id).is_none_or(|b| b.owner_type() != owner) {
             return Err(OwnedSequenceProofError::InvalidState(site));
         }
         Ok(*id)
@@ -439,7 +449,11 @@ impl Context<'_> {
             .get(local)
             .ok_or(OwnedSequenceProofError::InvalidState(site))?;
         let Some((mode, shape)) = decl.kind.loan() else {
-            return self.owner(state, local, mutation, site);
+            let id = self.owner(state, local, mutation, site)?;
+            if state.live[&id].flavor != OwnerFlavor::Vector {
+                return Err(OwnedSequenceProofError::InvalidState(site));
+            }
+            return Ok(id);
         };
         let Some(Slot::Borrowed { id, mode: actual }) =
             state.slots.get(local).and_then(Option::as_ref)
@@ -449,7 +463,10 @@ impl Context<'_> {
         if decl.mutable
             || mode != *actual
             || (mutation && mode != LoanMode::Exclusive)
-            || state.live.get(id).is_none_or(|b| b.shape != shape)
+            || state
+                .live
+                .get(id)
+                .is_none_or(|b| b.owner_type() != OwnerType::vector(shape))
         {
             return Err(OwnedSequenceProofError::InvalidState(site));
         }
@@ -505,7 +522,7 @@ impl Context<'_> {
             match slot {
                 None => {}
                 Some(Slot::Spent) => {
-                    self.owner_shape(local, false, site)?;
+                    self.owner_type(local, false, site)?;
                 }
                 Some(Slot::Value(v)) => {
                     if self.locals[local].kind != LocalKind::Value(v.shape) {
@@ -514,10 +531,10 @@ impl Context<'_> {
                     self.validate_value(v.shape, &v.value, site)?;
                 }
                 Some(Slot::Owner(id)) => {
-                    let shape = self.owner_shape(local, false, site)?;
+                    let owner = self.owner_type(local, false, site)?;
                     if !identities.insert(*id)
                         || *id >= state.next_id
-                        || state.live.get(id).is_none_or(|b| b.shape != shape)
+                        || state.live.get(id).is_none_or(|b| b.owner_type() != owner)
                     {
                         return Err(OwnedSequenceProofError::InvalidState(site));
                     }
@@ -531,14 +548,20 @@ impl Context<'_> {
                         || expected != *mode
                         || !identities.insert(*id)
                         || *id >= state.next_id
-                        || state.live.get(id).is_none_or(|b| b.shape != shape)
+                        || state
+                            .live
+                            .get(id)
+                            .is_none_or(|b| b.owner_type() != OwnerType::vector(shape))
                     {
                         return Err(OwnedSequenceProofError::InvalidState(site));
                     }
                 }
                 Some(Slot::SuspendedLoan { id, mode, .. }) => {
-                    self.owner_shape(local, *mode == LoanMode::Exclusive, site)?;
-                    if *id >= state.next_id || state.live.contains_key(id) {
+                    let owner = self.owner_type(local, *mode == LoanMode::Exclusive, site)?;
+                    if owner.flavor != OwnerFlavor::Vector
+                        || *id >= state.next_id
+                        || state.live.contains_key(id)
+                    {
                         return Err(OwnedSequenceProofError::InvalidState(site));
                     }
                     // Genuinely suspended identities have exactly one
@@ -567,6 +590,9 @@ impl Context<'_> {
                 .ok_or(OwnedSequenceProofError::ResourceLimit)?;
             for value in &b.prefix {
                 self.validate_value(b.shape, value, site)?;
+            }
+            if b.flavor == OwnerFlavor::Utf8Text && !self.valid_text_prefix(b, site)? {
+                return Err(OwnedSequenceProofError::InvalidState(site));
             }
         }
         if peak_cells > self.checked.peak_cells {
@@ -603,16 +629,115 @@ impl Context<'_> {
         site: SequenceSite,
     ) -> Result<(Identity, ShapeId)> {
         let id = self.owner(state, owner, true, site)?;
-        let shape = state.live[&id].shape;
-        if self
-            .locals
-            .get(dest)
-            .is_none_or(|decl| decl.mutable || decl.kind != LocalKind::Value(shape))
+        let owner = state.live[&id].owner_type();
+        let shape = owner.shape;
+        if owner.flavor != OwnerFlavor::Vector
+            || self
+                .locals
+                .get(dest)
+                .is_none_or(|decl| decl.mutable || decl.kind != LocalKind::Value(shape))
             || !state.slots.get(dest).is_some_and(Option::is_none)
         {
             return Err(OwnedSequenceProofError::InvalidState(site));
         }
         Ok((id, shape))
+    }
+
+    /// Strict byte grammar on precisely the initialized U8 prefix. Unused
+    /// capacity does not stand for bytes and is never read. Proof work is
+    /// charged proportional to the inspected length.
+    fn valid_text_prefix(&mut self, b: &Buffer, site: SequenceSite) -> Result<bool> {
+        if self.ty(b.shape, site)? != &Ty::U8
+            || b.prefix.len() as u64 > b.capacity
+            || b.capacity > self.max_capacity(b.shape, site)?
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        charge(&mut self.work, b.prefix.len() + 1)?;
+        let mut bytes = Vec::with_capacity(b.prefix.len());
+        for value in &b.prefix {
+            let Value::U8(byte) = value else {
+                return Err(OwnedSequenceProofError::InvalidState(site));
+            };
+            bytes.push(*byte);
+        }
+        Ok(crate::byte_utf8::valid_utf8(&bytes))
+    }
+
+    fn checked_text_owner(
+        &mut self,
+        state: &State,
+        local: LocalId,
+        site: SequenceSite,
+    ) -> Result<Identity> {
+        let id = self.owner(state, local, false, site)?;
+        let b = &state.live[&id];
+        if b.flavor != OwnerFlavor::Utf8Text || !self.valid_text_prefix(b, site)? {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        Ok(id)
+    }
+
+    fn retag(
+        &self,
+        state: &mut State,
+        id: Identity,
+        source: LocalId,
+        dest: LocalId,
+        target: OwnerType,
+        site: SequenceSite,
+    ) -> Result<()> {
+        if source == dest
+            || self.owner_type(dest, false, site)? != target
+            || !state.slots.get(dest).is_some_and(Option::is_none)
+            || state.live.get(&id).is_none_or(|b| b.shape != target.shape)
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        // Sole descriptor unchanged: only binding and exact flavor change.
+        state
+            .live
+            .get_mut(&id)
+            .ok_or(OwnedSequenceProofError::InvalidState(site))?
+            .flavor = target.flavor;
+        state.slots[source] = Some(Slot::Spent);
+        state.slots[dest] = Some(Slot::Owner(id));
+        Ok(())
+    }
+
+    fn try_from_utf8(
+        &mut self,
+        state: &mut State,
+        source: LocalId,
+        ok_dest: LocalId,
+        err_dest: LocalId,
+        site: SequenceSite,
+    ) -> Result<bool> {
+        let id = self.owner(state, source, false, site)?;
+        let buffer = &state.live[&id];
+        let shape = buffer.shape;
+        if buffer.flavor != OwnerFlavor::Vector
+            || source == ok_dest
+            || source == err_dest
+            || ok_dest == err_dest
+            || self.owner_type(ok_dest, false, site)? != OwnerType::text(shape)
+            || self.owner_type(err_dest, false, site)? != OwnerType::vector(shape)
+            || self.locals[ok_dest].mutable
+            || self.locals[err_dest].mutable
+            || !state.slots.get(ok_dest).is_some_and(Option::is_none)
+            || !state.slots.get(err_dest).is_some_and(Option::is_none)
+        {
+            return Err(OwnedSequenceProofError::InvalidState(site));
+        }
+        let valid = self.valid_text_prefix(buffer, site)?;
+        let (dest, target) = if valid {
+            (ok_dest, OwnerType::text(shape))
+        } else {
+            (err_dest, OwnerType::vector(shape))
+        };
+        self.retag(state, id, source, dest, target, site)?;
+        self.invariant(state, site)?;
+        Ok(valid)
     }
 
     fn try_pop(
@@ -732,8 +857,9 @@ impl Context<'_> {
                 self.write(state, *dest, v, site)?;
             }
             Op::Empty { owner } => {
-                let shape = self.owner_shape(*owner, false, site)?;
-                if state.slots[*owner].is_some() {
+                let owner_type = self.owner_type(*owner, false, site)?;
+                let shape = owner_type.shape;
+                if owner_type.flavor != OwnerFlavor::Vector || state.slots[*owner].is_some() {
                     return Err(OwnedSequenceProofError::InvalidState(site));
                 }
                 let id = state.next_id;
@@ -746,6 +872,7 @@ impl Context<'_> {
                         id,
                         Buffer {
                             shape,
+                            flavor: OwnerFlavor::Vector,
                             capacity: 0,
                             prefix: vec![],
                         },
@@ -758,7 +885,7 @@ impl Context<'_> {
             }
             Op::Move { source, dest } => {
                 let id = self.owner(state, *source, false, site)?;
-                if self.owner_shape(*dest, false, site)? != state.live[&id].shape
+                if self.owner_type(*dest, false, site)? != state.live[&id].owner_type()
                     || state.slots[*dest].is_some()
                 {
                     return Err(OwnedSequenceProofError::InvalidState(site));
@@ -766,6 +893,11 @@ impl Context<'_> {
                 // Transfer the sole binding, never clone a resource.
                 state.slots[*source] = Some(Slot::Spent);
                 state.slots[*dest] = Some(Slot::Owner(id));
+            }
+            Op::IntoBytes { source, dest } => {
+                let id = self.checked_text_owner(state, *source, site)?;
+                let target = OwnerType::vector(state.live[&id].shape);
+                self.retag(state, id, *source, *dest, target, site)?;
             }
             Op::Project {
                 source,
@@ -849,8 +981,12 @@ impl Context<'_> {
                 }
                 self.scalar(state, *success, Ty::Bool, Value::Bool(room), site)?;
             }
-            Op::At { owner, index, dest } => {
-                let id = self.storage(state, *owner, false, site)?;
+            Op::At { owner, index, dest } | Op::TextAt { owner, index, dest } => {
+                let id = if matches!(op, Op::TextAt { .. }) {
+                    self.checked_text_owner(state, *owner, site)?
+                } else {
+                    self.storage(state, *owner, false, site)?
+                };
                 let i = self.u64(state, index, site)?;
                 let b = &state.live[&id];
                 if i >= b.prefix.len() as u64 {
@@ -868,8 +1004,12 @@ impl Context<'_> {
                 };
                 self.write(state, *dest, v, site)?;
             }
-            Op::Len { owner, dest } => {
-                let id = self.storage(state, *owner, false, site)?;
+            Op::Len { owner, dest } | Op::TextLen { owner, dest } => {
+                let id = if matches!(op, Op::TextLen { .. }) {
+                    self.checked_text_owner(state, *owner, site)?
+                } else {
+                    self.storage(state, *owner, false, site)?
+                };
                 let len = state.live[&id].prefix.len() as u64;
                 self.scalar(state, *dest, Ty::U64, Value::U64(len), site)?;
             }
@@ -1028,7 +1168,9 @@ pub fn verify_owned_sequence(
                     };
                     index = 0;
                 }
-                Exit::ReturnOwner(_) => return Err(OwnedSequenceProofError::InvalidState(site)),
+                Exit::TryFromUtf8 { .. } | Exit::ReturnOwner(_) => {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                }
                 Exit::Return(value) => {
                     ctx.invariant(&state, site)?;
                     if !state.live.is_empty() {
@@ -1091,6 +1233,119 @@ mod tests {
     use super::*;
     use ir::Block;
 
+    #[test]
+    fn text_retag_validates_both_slots_and_rejects_malformed_text_before_raw_access() {
+        let shapes = [Ty::U8, Ty::U16];
+        let locals = [
+            LocalDecl {
+                kind: LocalKind::Owner(OwnerType::vector(0)),
+                mutable: false,
+            },
+            LocalDecl {
+                kind: LocalKind::Owner(OwnerType::text(0)),
+                mutable: false,
+            },
+            LocalDecl {
+                kind: LocalKind::Owner(OwnerType::vector(0)),
+                mutable: false,
+            },
+            LocalDecl {
+                kind: LocalKind::Owner(OwnerType::vector(1)),
+                mutable: false,
+            },
+            LocalDecl {
+                kind: LocalKind::Owner(OwnerType::vector(0)),
+                mutable: false,
+            },
+        ];
+        let checked = CheckedSequence {
+            shapes: shapes.iter().map(|t| ir::shape(t).unwrap()).collect(),
+            peak_owners: 2,
+            peak_cells: 128,
+            work: 0,
+        };
+        let mut ctx = Context {
+            shapes: &shapes,
+            locals: &locals,
+            checked: &checked,
+            work: MAX_PROOF_WORK,
+        };
+        let site = SequenceSite { block: 0, op: None };
+        let peer = Buffer {
+            shape: 1,
+            flavor: OwnerFlavor::Vector,
+            capacity: 1,
+            prefix: vec![Value::U16(65535)],
+        };
+        for (prefix, valid) in [
+            (
+                vec![Value::U8(0xe2), Value::U8(0x82), Value::U8(0xac)],
+                true,
+            ),
+            (vec![Value::U8(0xe2), Value::U8(0x82)], false),
+        ] {
+            let mut state = State {
+                slots: vec![Some(Slot::Owner(0)), None, None, Some(Slot::Owner(1)), None],
+                live: BTreeMap::from([
+                    (
+                        0,
+                        Buffer {
+                            shape: 0,
+                            flavor: OwnerFlavor::Vector,
+                            capacity: 4,
+                            prefix: prefix.clone(),
+                        },
+                    ),
+                    (1, peer.clone()),
+                ]),
+                next_id: 2,
+                growth: vec![],
+            };
+            ctx.invariant(&state, site).unwrap();
+            // Validate even the unchosen destination. A spent slot cannot be
+            // revived as a conditional payload or a second descriptor.
+            let bad = if valid { 2 } else { 1 };
+            state.slots[bad] = Some(Slot::Spent);
+            let saved = state.clone();
+            assert!(ctx.try_from_utf8(&mut state, 0, 1, 2, site).is_err());
+            assert_eq!(state.slots, saved.slots);
+            assert_eq!(state.live, saved.live);
+            state.slots[bad] = None;
+            assert_eq!(ctx.try_from_utf8(&mut state, 0, 1, 2, site), Ok(valid));
+            assert_eq!(state.next_id, 2);
+            assert!(state.growth.is_empty());
+            assert_eq!(state.live[&1], peer);
+            assert_eq!(state.live[&0].capacity, 4);
+            assert_eq!(state.live[&0].prefix, prefix);
+            assert_eq!(state.slots[0], Some(Slot::Spent));
+            assert_eq!(state.slots[if valid { 1 } else { 2 }], Some(Slot::Owner(0)));
+            assert!(state.slots[bad].is_none());
+            if valid {
+                assert!(ctx.storage(&state, 1, false, site).is_err());
+                let original = state.clone();
+                assert_eq!(
+                    state.live.get_mut(&0).unwrap().prefix.pop(),
+                    Some(Value::U8(0xac))
+                );
+                assert!(ctx.invariant(&state, site).is_err());
+                assert!(
+                    ctx.apply(&mut state, &Op::IntoBytes { source: 1, dest: 4 }, site)
+                        .is_err()
+                );
+                assert!(state.slots[4].is_none());
+                let mut state = original;
+                assert!(
+                    ctx.apply(&mut state, &Op::IntoBytes { source: 1, dest: 4 }, site)
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(state.live[&0].owner_type(), OwnerType::vector(0));
+                assert_eq!(state.live[&0].prefix, prefix);
+                assert_eq!(state.live[&1], peer);
+            }
+        }
+    }
+
     fn element(n: u8, flag: bool) -> Value {
         Value::Record {
             name: "Outer".into(),
@@ -1138,15 +1393,15 @@ mod tests {
             shapes: vec![ty, Ty::U64, Ty::Bool],
             locals: vec![
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
                 LocalDecl {
@@ -1382,15 +1637,15 @@ mod tests {
             shapes: vec![ty, Ty::U64, Ty::Bool],
             locals: vec![
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
                 LocalDecl {
@@ -1402,7 +1657,7 @@ mod tests {
                     mutable: false,
                 },
                 LocalDecl {
-                    kind: LocalKind::Owner(0),
+                    kind: LocalKind::Owner(OwnerType::vector(0)),
                     mutable: true,
                 },
             ],

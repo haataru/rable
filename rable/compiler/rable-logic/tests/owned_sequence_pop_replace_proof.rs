@@ -107,7 +107,7 @@ fn sequence(return_local: usize) -> SequenceProgram {
     // freed by pop. Every supposedly unreachable opposite branch has a
     // structurally valid cleanup and a forbidden return.
     let mut locals = vec![
-        decl(LocalKind::Owner(0), true),
+        decl(LocalKind::Owner(ir::OwnerType::vector(0)), true),
         decl(LocalKind::Value(2), true),
     ];
     locals.resize(16, decl(LocalKind::Value(0), false));
@@ -224,7 +224,7 @@ fn zero_leaf_value_some_is_not_empty_none() {
     let p = SequenceProgram {
         shapes: vec![Ty::Array(Box::new(Ty::U8), 0), Ty::U64, Ty::Bool],
         locals: vec![
-            decl(LocalKind::Owner(0), true),
+            decl(LocalKind::Owner(ir::OwnerType::vector(0)), true),
             decl(LocalKind::Value(2), true),
             decl(LocalKind::Value(0), false),
         ],

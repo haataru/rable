@@ -97,8 +97,8 @@ pub use owned_sequence::{
     LoanBinding, LoanPlace, OwnedSequenceProofError, SequenceGrowthDecision, SequenceGrowthOutcome,
     SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
     SequenceModuleProofError, SequenceModuleResult, SequenceModuleSite, SequenceNormalObservation,
-    SequenceOwnerSnapshot, SequenceSite, VerifiedOwnedSequence, VerifiedSequenceModule,
-    verify_owned_sequence, verify_sequence_module,
+    SequenceOwnerSnapshot, SequenceSite, TextConversionKind, VerifiedOwnedSequence,
+    VerifiedSequenceModule, verify_owned_sequence, verify_sequence_module,
 };
 pub mod portable;
 pub mod read_prefix_rule;

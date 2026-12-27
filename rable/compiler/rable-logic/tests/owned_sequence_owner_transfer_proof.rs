@@ -30,6 +30,7 @@ fn snapshot(s: &Snapshot) -> SequenceOwnerSnapshot {
     SequenceOwnerSnapshot {
         identity: s.id.generation(),
         shape: s.shape,
+        flavor: s.flavor,
         capacity: s.capacity,
         prefix: s.initialized.clone(),
     }
@@ -126,7 +127,11 @@ fn compare_independent_paths(module: &SequenceModule, proof: &VerifiedSequenceMo
                         return_value: outcome(value),
                     });
                 }
-                ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
+                ModuleEvent::LoanStart { .. }
+                | ModuleEvent::LoanEnd { .. }
+                | ModuleEvent::Operation(
+                    Event::TextConversion { .. } | Event::TextLen { .. } | Event::TextAt { .. },
+                ) => {
                     panic!("old transfer fixture received a loan event")
                 }
                 _ => {}
@@ -150,7 +155,7 @@ fn compare_independent_paths(module: &SequenceModule, proof: &VerifiedSequenceMo
 
 fn own(shape: usize, mutable: bool) -> LocalDecl {
     LocalDecl {
-        kind: LocalKind::Owner(shape),
+        kind: LocalKind::Owner(ir::OwnerType::vector(shape)),
         mutable,
     }
 }
@@ -296,7 +301,7 @@ fn transfer_module(ty: Ty, x: Value, y: Value, fallback: Value) -> SequenceModul
                     block(vec![push(1, local(0), 2)], Exit::ReturnOwner(1)),
                     block(vec![], Exit::ReturnOwner(1)),
                 ],
-                result: FunctionResult::Owner(0),
+                result: FunctionResult::Owner(ir::OwnerType::vector(0)),
                 effects: vec![Effect::Alloc],
                 returns: owner_relation(
                     OwnerOrigin::Fresh,
@@ -312,7 +317,7 @@ fn transfer_module(ty: Ty, x: Value, y: Value, fallback: Value) -> SequenceModul
                     vec![Op::Move { source: 0, dest: 2 }, push(2, local(1), 3)],
                     Exit::ReturnOwner(2),
                 )],
-                result: FunctionResult::Owner(0),
+                result: FunctionResult::Owner(ir::OwnerType::vector(0)),
                 effects: vec![Effect::Alloc],
                 returns: owner_relation(
                     OwnerOrigin::TransferParam(0),
@@ -333,7 +338,7 @@ fn transfer_module(ty: Ty, x: Value, y: Value, fallback: Value) -> SequenceModul
                 )],
                 // For this closed caller only, at most one append can
                 // succeed. No universal function theorem is implied.
-                result: FunctionResult::Owner(0),
+                result: FunctionResult::Owner(ir::OwnerType::vector(0)),
                 effects: vec![Effect::Alloc],
                 returns: owner_relation(
                     OwnerOrigin::TransferParam(0),
@@ -456,7 +461,9 @@ fn fresh_and_nested_transfer_have_exact_snapshots_under_four_owner_peak() {
                         );
                     }
                 }
-                SequenceModuleEvent::LoanStart { .. } | SequenceModuleEvent::LoanEnd { .. } => {
+                SequenceModuleEvent::LoanStart { .. }
+                | SequenceModuleEvent::LoanEnd { .. }
+                | SequenceModuleEvent::TextConversion { .. } => {
                     panic!("old transfer fixture received a loan event")
                 }
                 _ => {}
@@ -571,7 +578,7 @@ fn multiple_take_consumes_one_owner_and_returns_the_other_identity() {
                 locals: vec![own(0, false), own(0, false)],
                 entry: 0,
                 blocks: vec![block(vec![drop(0)], Exit::ReturnOwner(1))],
-                result: FunctionResult::Owner(0),
+                result: FunctionResult::Owner(ir::OwnerType::vector(0)),
                 effects: vec![Effect::Alloc],
                 returns: owner_relation(OwnerOrigin::TransferParam(1), vec![old_state(1)]),
             },
@@ -698,8 +705,14 @@ fn check_sample_histories(module: &SequenceModule, proof: &VerifiedSequenceModul
     let ReturnRelation::Owner(relation) = &f.returns else {
         panic!("missing exact owner result");
     };
-    assert_eq!(f.locals[f.params[0]].kind, LocalKind::Owner(shape));
-    assert_eq!(f.result, FunctionResult::Owner(shape));
+    assert_eq!(
+        f.locals[f.params[0]].kind,
+        LocalKind::Owner(ir::OwnerType::vector(shape))
+    );
+    assert_eq!(
+        f.result,
+        FunctionResult::Owner(ir::OwnerType::vector(shape))
+    );
     assert_eq!(relation.origin, OwnerOrigin::TransferParam(f.params[0]));
     assert_eq!(
         relation.states,
