@@ -6,12 +6,17 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K,
 use std::collections::BTreeMap;
 mod bulk_stdio;
 mod file_io;
+mod file_prefix_composite;
 pub use file_io::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
     FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,
     FileReadObservation, FileReadPolicy, FileValidatorPolicy, FileValidatorRead,
     FileValidatorReadObservation, FileValidatorReadRole, FileValidatorResponseKind,
     MAX_VALIDATOR_BYTES, OpenFailure,
+};
+pub use file_prefix_composite::{
+    ElfFilePrefixCompositeObservation, FilePrefixAllocationObservation, FilePrefixAllocationRole,
+    FilePrefixCallObservation, FilePrefixCompositePolicy, model_closed_file_prefix_composite_elf,
 };
 mod byte_memory;
 mod closed_resource_fixture;
@@ -1516,6 +1521,7 @@ enum CallWatch<'w> {
     ClosedStreamFixture(&'w mut closed_stream_fixture::FixtureWatch),
     RepeatedStreamFixture(&'w mut repeated_stream_fixture::RepeatedWatch),
     ClosedResource(&'w mut closed_resource_fixture::Watch),
+    FilePrefixComposite(&'w mut file_prefix_composite::Watch),
 }
 
 impl CallWatch<'_> {
@@ -1527,15 +1533,17 @@ impl CallWatch<'_> {
             Self::ClosedStreamFixture(watch) => watch.init_entry,
             Self::RepeatedStreamFixture(watch) => watch.init_entry,
             Self::ClosedResource(watch) => watch.main_entry(),
+            Self::FilePrefixComposite(watch) => watch.entry(),
         }
     }
 
-    fn before(&self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
+    fn before(&mut self, cpu: &Cpu<'_>, instruction: &Instruction) -> Result<(), String> {
         match self {
             Self::Report(watch) => watch.before(cpu, instruction),
             Self::ClosedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::ClosedResource(watch) => watch.before(cpu, instruction),
+            Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1548,6 +1556,7 @@ impl CallWatch<'_> {
             Self::ClosedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::RepeatedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::ClosedResource(watch) => watch.entered(cpu, instruction),
+            Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1592,6 +1601,9 @@ fn model_observed<'a>(
         if let CallWatch::ClosedResource(resource) = watch {
             resource.validate_entries(&image)?;
         }
+        if let CallWatch::FilePrefixComposite(composite) = watch {
+            composite.validate_entries(&image)?;
+        }
     }
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
@@ -1616,7 +1628,7 @@ fn model_observed<'a>(
     }
     for steps in 0..fuel {
         let i = cpu.image.instr(cpu.ip)?;
-        if let Some(watch) = &watch {
+        if let Some(watch) = watch.as_mut() {
             watch.before(&cpu, &i)?;
         }
         let exit = cpu
@@ -1628,6 +1640,9 @@ fn model_observed<'a>(
             watch.entered(&mut cpu, &i)?;
         }
         if let Some(exit_arg) = exit {
+            if let Some(CallWatch::FilePrefixComposite(composite)) = &watch {
+                composite.finish(&cpu, exit_arg)?;
+            }
             if let Some(file) = &cpu.file {
                 file.finish()?;
                 if cpu

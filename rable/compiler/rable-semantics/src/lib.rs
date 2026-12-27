@@ -36,6 +36,10 @@ pub use rable_x86_model::{
     model_closed_file_validator_elf, model_linux_file_elf,
 };
 pub use rable_x86_model::{
+    ElfFilePrefixCompositeObservation, FilePrefixAllocationObservation, FilePrefixAllocationRole,
+    FilePrefixCallObservation, FilePrefixCompositePolicy, model_closed_file_prefix_composite_elf,
+};
+pub use rable_x86_model::{
     ElfObservation, ElfPureByteStdioObservation, ElfStdioObservation, ElfStreamObservation, Stdin,
     StdioPolicy, Stdout, StreamPolicy, model_linux_byte_buffer_elf, model_linux_elf,
     model_linux_pure_byte_stdio_elf, model_linux_stdio_elf, model_linux_stream_elf,

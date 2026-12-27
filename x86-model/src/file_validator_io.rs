@@ -98,6 +98,12 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
+    // Internal observation only: the existing validator established the
+    // prefix from actual modeled reads. Never expose its mapping address.
+    pub(super) fn progress(&self) -> (&[u8], bool, &[FileValidatorReadObservation]) {
+        (&self.main, self.terminal, &self.reads)
+    }
+
     pub(super) fn unused_reads(&self) -> usize {
         self.policy.reads.len() - self.reads.len()
     }

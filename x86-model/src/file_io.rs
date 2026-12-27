@@ -241,6 +241,15 @@ impl<'a> Environment<'a> {
         self.validator.is_some()
     }
 
+    pub(super) fn validator_progress(
+        &self,
+    ) -> Result<(&[u8], bool, &[FileValidatorReadObservation]), String> {
+        self.validator
+            .as_ref()
+            .map(validator::Validator::progress)
+            .ok_or_else(|| "missing closed file validator progress".into())
+    }
+
     pub(super) fn read_validator(
         &mut self,
         memory: &mut Memory,
