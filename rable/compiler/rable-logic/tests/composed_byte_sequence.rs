@@ -485,50 +485,7 @@ ensures{proof_cap(result)==proof_cap(old(text)) && proof_prefix(result)==proof_p
     );
 }
 
-const MUTATION: &str = r#"
-struct Sample { valid:bool, reading:i16, code:u8 }
-struct Peer { valid:bool, reading:i16, code:u8 }
-#[verified]
-fn alter(input:Vec<Sample>)->Vec<Sample> effects [Alloc]
-ensures{proof_same_owner(result,old(input))}
-ensures{
-    (proof_cap(result)==proof_cap(old(input)) && proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}]) ||
-    (proof_cap(result)==2 && proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}])
-}
-{
-    let mut buffer:Vec<Sample>=input;
-    let grown:bool=vec_try_reserve(&mut buffer,2);
-    let next:Sample=new Sample{valid:false,reading:32767,code:41};
-    match vec_try_replace(&mut buffer,18446744073709551615,next) {
-        Option::<Sample>::Some(unexpected)=>{}, Option::<Sample>::None=>{},
-    }
-    match vec_try_replace(&mut buffer,0,next) {
-        Option::<Sample>::Some(prior)=>{}, Option::<Sample>::None=>{},
-    }
-    return buffer;
-}
-#[verified]
-fn main()->u8 effects [Alloc] ensures{result==17 || result==19 || result==41}
-{
-    let mut samples:Vec<Sample>=vec_empty::<Sample>();
-    let mut peers:Vec<Peer>=vec_empty::<Peer>();
-    let ready:bool=vec_try_reserve(&mut samples,1);
-    if ready {} else {vec_drop(peers);vec_drop(samples);return 17;}
-    let item:Sample=new Sample{valid:true,reading:-32768,code:173};
-    let added:bool=vec_try_push(&mut samples,item);
-    if added {} else {vec_drop(peers);vec_drop(samples);return 99;}
-    let peer_ready:bool=vec_try_reserve(&mut peers,1);
-    if peer_ready {} else {vec_drop(peers);vec_drop(samples);return 19;}
-    let peer:Peer=new Peer{valid:true,reading:-32768,code:42};
-    let saved:bool=vec_try_push(&mut peers,peer);
-    if saved {} else {vec_drop(peers);vec_drop(samples);return 99;}
-    let mut returned:Vec<Sample>=alter(samples);
-    match vec_try_pop(&mut returned){
-        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},
-        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},
-    }
-}
-"#;
+const MUTATION: &str = include_str!("fixtures/composed_mixed_mutation.rb");
 
 #[test]
 fn composed_mixed_mutation_exact_owner_identity_and_old_payloads_all_histories() {
@@ -717,4 +674,93 @@ fn composed_mixed_mutation_rejects_wrong_nominal_moved_owner_and_unsupported_sto
         let proof = verify_sequence_module(&lower(&source)).unwrap();
         assert!(prepare_composed_mutation_graph(&proof).is_err());
     }
+}
+
+#[test]
+fn composed_mutation_machine_metadata_has_unique_frame_tags_and_exact_lane_groups() {
+    use rable_logic::{
+        TypedMutationCallGuard as G, TypedMutationExitOperation as O, TypedMutationPrimitive as P,
+        prepare_composed_mutation_graph, prepare_composed_mutation_machine_layout,
+    };
+    let checked = verify_sequence_module(&lower(MUTATION)).unwrap();
+    let graph = prepare_composed_mutation_graph(&checked).unwrap();
+    let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
+    assert_eq!(plan.max_growth_responses(), 3);
+    assert_eq!(plan.max_depth(), 2);
+    assert_eq!(plan.frames().len(), 2);
+    assert!(plan.explicit_stack_bound() <= 4096 && plan.event_bound() <= 4096);
+    let mut tags = std::collections::BTreeSet::new();
+    let mut sites = 0;
+    for frame in plan.frames() {
+        for marker in frame.markers() {
+            assert!(tags.insert(marker.value));
+        }
+        for m in frame.mutations() {
+            sites += 1;
+            assert_eq!(m.site.function, frame.function());
+            assert!(m.site.op.is_none());
+            assert_eq!(m.exit.stride, 4);
+            assert!(tags.insert(m.none_marker));
+            let group = m
+                .calls
+                .iter()
+                .map(|x| (x.primitive, x.lane, x.guard))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                &group[..2],
+                &[(P::Cap, None, G::Always), (P::Len, None, G::Always)]
+            );
+            assert_eq!(
+                m.calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+                (0..group.len() as u16).collect::<Vec<_>>()
+            );
+            match m.exit.operation {
+                O::Replace {
+                    index: u64::MAX,
+                    range: None,
+                } => assert_eq!(group.len(), 2),
+                O::Replace {
+                    index: 0,
+                    range: Some((0, 4)),
+                } => {
+                    assert!(tags.insert(m.some_marker.unwrap()));
+                    assert_eq!(
+                        &group[2..6],
+                        &[
+                            (P::Read, Some(0), G::Some),
+                            (P::Read, Some(1), G::Some),
+                            (P::Read, Some(2), G::Some),
+                            (P::Read, Some(3), G::Some)
+                        ]
+                    );
+                    assert_eq!(
+                        &group[6..10],
+                        &[
+                            (P::Write, Some(0), G::Some),
+                            (P::Write, Some(1), G::Some),
+                            (P::Write, Some(2), G::Some),
+                            (P::Write, Some(3), G::Some)
+                        ]
+                    );
+                    assert_eq!(
+                        &group[10..],
+                        &[(P::Len, None, G::Some), (P::Cap, None, G::Some)]
+                    );
+                }
+                O::Pop => {
+                    assert!(tags.insert(m.some_marker.unwrap()));
+                    assert_eq!(group[6], (P::TruncateTail, None, G::Some));
+                    assert_eq!(
+                        &group[7..],
+                        &[(P::Len, None, G::Some), (P::Cap, None, G::Some)]
+                    );
+                }
+                other => panic!("unexpected exact mutation exit: {other:?}"),
+            }
+            if matches!(m.exit.operation, O::Replace { range: None, .. }) {
+                assert!(m.some_marker.is_none());
+            }
+        }
+    }
+    assert_eq!(sites, 3);
 }

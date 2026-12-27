@@ -3,10 +3,13 @@
 //! admission. Relative role cells and phase markers describe obligations for
 //! an independent future decoder, not evidence that any actual frame exists.
 use crate::{
-    ByteSequenceInstruction as Op, ByteSequenceOperand, ComposedByteCompletion, ComposedByteEvent,
-    ComposedByteExit, ComposedByteInstruction, ComposedByteReturn, PreparedComposedByteGraph,
+    ByteMutationEvent, ByteMutationExit, ByteSequenceInstruction as Op, ByteSequenceOperand,
+    ComposedByteCompletion, ComposedByteEvent, ComposedByteExit, ComposedByteInstruction,
+    ComposedByteReturn, PreparedComposedByteGraph, PreparedComposedMutationGraph,
     SequenceModuleSite, TypedByteOwnerSnapshot, TypedMachineRole, TypedMachineSlot,
-    evaluate_composed_byte_graph,
+    TypedMutationCallSite, TypedMutationExitOperation, TypedMutationExitSite,
+    evaluate_composed_byte_graph, evaluate_composed_mutation_graph,
+    typed_mutation_machine_layout::mutation_exit_call_specs,
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{
@@ -72,6 +75,17 @@ pub enum ComposedMachineLayoutError {
 use ComposedMachineLayoutError as E;
 type Result<T> = std::result::Result<T, E>;
 
+/// A mutation exit is qualified by the containing frame's function ID.
+/// Marker tags share the global static namespace with ordinary phase tags.
+/// These are expected primitive templates, not evidence of machine CALLs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposedMutationSite {
+    pub site: ComposedMachineSite,
+    pub exit: TypedMutationExitSite,
+    pub some_marker: Option<u16>,
+    pub none_marker: u16,
+    pub calls: Vec<TypedMutationCallSite>,
+}
 #[derive(Debug)]
 pub struct ComposedMachineFrame {
     function: u16,
@@ -83,6 +97,7 @@ pub struct ComposedMachineFrame {
     returns: BTreeMap<ComposedMachineSite, u16>,
     reserves: BTreeMap<ComposedMachineSite, u64>,
     reads: BTreeMap<ComposedMachineSite, Range<u64>>,
+    mutations: BTreeMap<ComposedMachineSite, ComposedMutationSite>,
     // Per-block local event cost excluding nested call expansions.
     costs: Vec<usize>,
 }
@@ -134,6 +149,12 @@ impl ComposedMachineFrame {
     }
     pub fn reserve_byte_target(&self, site: ComposedMachineSite) -> Option<u64> {
         self.reserves.get(&site).copied()
+    }
+    pub fn mutations(&self) -> impl Iterator<Item = &ComposedMutationSite> {
+        self.mutations.values()
+    }
+    pub fn mutation(&self, site: ComposedMachineSite) -> Option<&ComposedMutationSite> {
+        self.mutations.get(&site)
     }
     pub fn read_byte_range(&self, site: ComposedMachineSite) -> Option<Range<u64>> {
         self.reads.get(&site).cloned()
@@ -189,6 +210,83 @@ impl PreparedComposedTypedMachineLayout<'_> {
     }
 }
 
+/// Evidence-only composed mutation machine metadata. Distinct from the old
+/// typed native plan and from the one-frame mutation layout.
+#[derive(Debug)]
+pub struct PreparedComposedMutationMachineLayout<'a> {
+    graph: &'a PreparedComposedMutationGraph<'a>,
+    frames: Vec<ComposedMachineFrame>,
+    explicit_stack_bound: u32,
+    bound: Bound,
+}
+impl PreparedComposedMutationMachineLayout<'_> {
+    pub fn graph(&self) -> &PreparedComposedMutationGraph<'_> {
+        self.graph
+    }
+    pub fn frames(&self) -> &[ComposedMachineFrame] {
+        &self.frames
+    }
+    pub fn entry(&self) -> u16 {
+        self.graph.entry() as u16
+    }
+    pub fn max_growth_responses(&self) -> usize {
+        self.graph.max_growth_responses()
+    }
+    pub fn explicit_stack_bound(&self) -> u32 {
+        self.explicit_stack_bound
+    }
+    pub fn event_bound(&self) -> usize {
+        self.bound.events
+    }
+    pub fn max_depth(&self) -> usize {
+        self.bound.depth
+    }
+    pub fn max_activations(&self) -> usize {
+        self.bound.activations
+    }
+    pub fn capacity_limit(&self) -> u64 {
+        MAX_BYTES
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Graph<'a> {
+    Vector(&'a PreparedComposedByteGraph<'a>),
+    Mutation(&'a PreparedComposedMutationGraph<'a>),
+}
+macro_rules! graph_access {
+    ($name:ident, $ty:ty) => {
+        fn $name(self) -> $ty {
+            match self {
+                Self::Vector(g) => g.$name(),
+                Self::Mutation(g) => g.$name(),
+            }
+        }
+    };
+}
+impl<'a> Graph<'a> {
+    graph_access!(verified_module, &'a crate::VerifiedSequenceModule);
+    graph_access!(frames, &'a [crate::ComposedByteFrame]);
+    graph_access!(entry, usize);
+    graph_access!(max_growth_responses, usize);
+    graph_access!(trace_bound, usize);
+    fn layout(self, shape: usize) -> Option<&'a crate::NativeSequenceLayout<'a>> {
+        match self {
+            Self::Vector(g) => g.layout(shape),
+            Self::Mutation(g) => g.layout(shape),
+        }
+    }
+    fn evaluate(self, responses: &[R]) -> crate::ComposedByteReport {
+        match self {
+            Self::Vector(g) => evaluate_composed_byte_graph(g, responses),
+            Self::Mutation(g) => evaluate_composed_mutation_graph(g, responses),
+        }
+    }
+    fn allows_mutation(self) -> bool {
+        matches!(self, Self::Mutation(_))
+    }
+}
+
 fn narrow(n: usize) -> Result<u16> {
     u16::try_from(n).map_err(|_| E::Bounds)
 }
@@ -202,7 +300,7 @@ fn site(function: usize, block: usize, op: Option<usize>) -> Result<ComposedMach
 fn dynamic_site(s: SequenceModuleSite) -> Result<ComposedMachineSite> {
     site(s.function, s.site.block, s.site.op)
 }
-fn abi(graph: &PreparedComposedByteGraph<'_>, function: usize) -> Result<ComposedMachineAbi> {
+fn abi(graph: Graph<'_>, function: usize) -> Result<ComposedMachineAbi> {
     let f = &graph.verified_module().module().functions[function];
     let bad = E::BadFrame(narrow(function)?);
     if function == graph.entry() {
@@ -251,29 +349,24 @@ fn add_marker(
     phase: ComposedMachinePhase,
     next: &mut usize,
 ) -> Result<()> {
-    *next = next.checked_add(1).ok_or(E::Bounds)?;
-    if *next > MAX_EVENTS
-        || frame
-            .markers
-            .insert(
-                (site, phase),
-                ComposedMachineMarker {
-                    site,
-                    phase,
-                    value: narrow(*next)?,
-                },
-            )
-            .is_some()
+    let value = next_tag(next)?;
+    if frame
+        .markers
+        .insert((site, phase), ComposedMachineMarker { site, phase, value })
+        .is_some()
     {
         return Err(E::Bounds);
     }
     Ok(())
 }
-fn literal(
-    graph: &PreparedComposedByteGraph<'_>,
-    value: &ByteSequenceOperand,
-    at: ComposedMachineSite,
-) -> Result<u64> {
+fn next_tag(next: &mut usize) -> Result<u16> {
+    *next = next.checked_add(1).ok_or(E::Bounds)?;
+    if *next > MAX_EVENTS {
+        return Err(E::Bounds);
+    }
+    narrow(*next)
+}
+fn literal(graph: Graph<'_>, value: &ByteSequenceOperand, at: ComposedMachineSite) -> Result<u64> {
     let ByteSequenceOperand::Literal(value) = value else {
         return Err(E::BadSite(at));
     };
@@ -289,7 +382,7 @@ fn literal(
     ))
 }
 fn bytes(
-    graph: &PreparedComposedByteGraph<'_>,
+    graph: Graph<'_>,
     frame: &ComposedMachineFrame,
     owner: usize,
     at: ComposedMachineSite,
@@ -305,7 +398,7 @@ fn bytes(
 // one marker plus two observer edges per primitive invocation. No actual
 // runtime operation is called; these are finite structural bounds only.
 fn local_cost(
-    graph: &PreparedComposedByteGraph<'_>,
+    graph: Graph<'_>,
     frame: &mut ComposedMachineFrame,
     op: &Op,
     at: ComposedMachineSite,
@@ -338,8 +431,128 @@ fn local_cost(
     };
     Ok(1 + 2 * calls)
 }
+fn mutation_site(
+    graph: Graph<'_>,
+    frame: &ComposedMachineFrame,
+    at: ComposedMachineSite,
+    exit: &ByteMutationExit,
+    next: &mut usize,
+) -> Result<ComposedMutationSite> {
+    if !graph.allows_mutation() || at.op.is_some() {
+        return Err(E::BadSite(at));
+    }
+    let (owner, dest, some_block, none_block, operation) = match exit {
+        ByteMutationExit::TryPop {
+            owner,
+            dest,
+            some_block,
+            none_block,
+        } => (
+            *owner,
+            *dest,
+            *some_block,
+            *none_block,
+            TypedMutationExitOperation::Pop,
+        ),
+        ByteMutationExit::TryReplace {
+            owner,
+            index,
+            value,
+            dest,
+            some_block,
+            none_block,
+        } => {
+            let shape = owner_shape(frame, *owner).ok_or(E::BadSite(at))?;
+            let stride = bytes(graph, frame, *owner, at)?;
+            match value {
+                ByteSequenceOperand::Local(l) => {
+                    if !matches!(frame.slots.get(*l).map(TypedMachineSlot::role), Some(TypedMachineRole::Copy{shape:s,..}) if s==shape)
+                    {
+                        return Err(E::BadSite(at));
+                    }
+                }
+                ByteSequenceOperand::Literal(v) => {
+                    if v.shape != shape
+                        || graph
+                            .layout(shape)
+                            .is_none_or(|l| l.decode_copy_bytes(&v.bytes).is_none())
+                    {
+                        return Err(E::BadSite(at));
+                    }
+                }
+            }
+            let index = literal(graph, index, at)?;
+            let range = if index >= MAX_BYTES / stride {
+                None
+            } else {
+                let start = index.checked_mul(stride).ok_or(E::BadSite(at))?;
+                let end = start
+                    .checked_add(stride)
+                    .filter(|n| *n <= MAX_BYTES)
+                    .ok_or(E::BadSite(at))?;
+                Some((start, end))
+            };
+            (
+                *owner,
+                *dest,
+                *some_block,
+                *none_block,
+                TypedMutationExitOperation::Replace { index, range },
+            )
+        }
+        ByteMutationExit::Ordinary(_) => return Err(E::BadSite(at)),
+    };
+    let Some(TypedMachineRole::Owner {
+        shape,
+        mutable: true,
+    }) = frame.slots.get(owner).map(TypedMachineSlot::role)
+    else {
+        return Err(E::BadSite(at));
+    };
+    if !matches!(frame.slots.get(dest).map(TypedMachineSlot::role),Some(TypedMachineRole::Copy{shape:s,mutable:false}) if s==shape)
+        || some_block == none_block
+    {
+        return Err(E::BadSite(at));
+    }
+    let exit = TypedMutationExitSite {
+        block: at.block,
+        owner: narrow(owner)?,
+        dest: narrow(dest)?,
+        shape: narrow(shape)?,
+        stride: narrow(bytes(graph, frame, owner, at)? as usize)?,
+        some_block: narrow(some_block)?,
+        none_block: narrow(none_block)?,
+        operation,
+    };
+    let calls = mutation_exit_call_specs(exit)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (primitive, lane, guard))| {
+            Ok(TypedMutationCallSite {
+                site: exit.site(),
+                owner: exit.owner,
+                primitive,
+                lane,
+                guard,
+                ordinal: narrow(i)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let some_marker = exit
+        .operation
+        .some_possible()
+        .then(|| next_tag(next))
+        .transpose()?;
+    Ok(ComposedMutationSite {
+        site: at,
+        exit,
+        calls,
+        some_marker,
+        none_marker: next_tag(next)?,
+    })
+}
 fn prepare_frame(
-    graph: &PreparedComposedByteGraph<'_>,
+    graph: Graph<'_>,
     abis: &[ComposedMachineAbi],
     function: usize,
     next: &mut usize,
@@ -389,6 +602,7 @@ fn prepare_frame(
         returns: BTreeMap::new(),
         reserves: BTreeMap::new(),
         reads: BTreeMap::new(),
+        mutations: BTreeMap::new(),
         costs: Vec::new(),
     };
     add_marker(
@@ -444,16 +658,16 @@ fn prepare_frame(
             }
         }
         let at = site(function, block, None)?;
-        match b.exit {
+        match &b.exit {
             ComposedByteExit::ReturnOwner(local) => {
-                let shape = owner_shape(&frame, local).ok_or(E::BadSite(at))?;
+                let shape = owner_shape(&frame, *local).ok_or(E::BadSite(at))?;
                 match frame.abi {
                     ComposedMachineAbi::FreshOwner { shape: s }
                     | ComposedMachineAbi::TakeReturnOwner { shape: s, .. }
                         if usize::from(s) == shape => {}
                     _ => return Err(E::BadSite(at)),
                 }
-                frame.returns.insert(at, narrow(local)?);
+                frame.returns.insert(at, narrow(*local)?);
                 add_marker(&mut frame, at, ComposedMachinePhase::Return, next)?;
             }
             ComposedByteExit::ReturnScalar(_) => {
@@ -462,9 +676,12 @@ fn prepare_frame(
                 }
                 add_marker(&mut frame, at, ComposedMachinePhase::Return, next)?;
             }
-            ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::Mutation(_) => {
-                return Err(E::BadSite(at));
+            ComposedByteExit::Mutation(exit) => {
+                let m = mutation_site(graph, &frame, at, exit, next)?;
+                cost = cost.checked_add(1 + 2 * m.calls.len()).ok_or(E::Bounds)?;
+                frame.mutations.insert(at, m);
             }
+            ComposedByteExit::TryFromUtf8 { .. } => return Err(E::BadSite(at)),
             ComposedByteExit::Goto(_) | ComposedByteExit::Branch { .. } => (),
         }
         if cost > MAX_EVENTS {
@@ -475,7 +692,7 @@ fn prepare_frame(
     Ok(frame)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 struct Bound {
     events: usize,
     depth: usize,
@@ -488,7 +705,7 @@ fn checked_bound(b: Bound) -> Result<Bound> {
     Ok(b)
 }
 fn expanded_bound(
-    graph: &PreparedComposedByteGraph<'_>,
+    graph: Graph<'_>,
     frames: &[ComposedMachineFrame],
     function: usize,
     memo: &mut [Option<Bound>],
@@ -523,14 +740,26 @@ fn expanded_bound(
                     .max(child.depth.checked_add(1).ok_or(E::Bounds)?);
             }
         }
-        let next = match b.exit {
-            ComposedByteExit::Goto(n) => [Some(n), None],
+        let next = match &b.exit {
+            ComposedByteExit::Goto(n) => [Some(*n), None],
             ComposedByteExit::Branch {
                 then_block,
                 else_block,
                 ..
-            } => [Some(then_block), Some(else_block)],
+            } => [Some(*then_block), Some(*else_block)],
             ComposedByteExit::ReturnScalar(_) | ComposedByteExit::ReturnOwner(_) => [None, None],
+            ComposedByteExit::Mutation(
+                ByteMutationExit::TryPop {
+                    some_block,
+                    none_block,
+                    ..
+                }
+                | ByteMutationExit::TryReplace {
+                    some_block,
+                    none_block,
+                    ..
+                },
+            ) if graph.allows_mutation() => [Some(*some_block), Some(*none_block)],
             ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::Mutation(_) => {
                 return Err(E::BadSite(site(function, block, None)?));
             }
@@ -588,11 +817,8 @@ fn same_value(a: &TypedByteOwnerSnapshot, b: &TypedByteOwnerSnapshot) -> bool {
         && a.byte_capacity == b.byte_capacity
         && a.initialized == b.initialized
 }
-fn valid_snapshot(
-    plan: &PreparedComposedTypedMachineLayout<'_>,
-    snapshot: &TypedByteOwnerSnapshot,
-) -> bool {
-    let Some(layout) = plan.graph.layout(snapshot.shape) else {
+fn valid_snapshot(graph: Graph<'_>, snapshot: &TypedByteOwnerSnapshot) -> bool {
+    let Some(layout) = graph.layout(snapshot.shape) else {
         return false;
     };
     let stride = layout.stride();
@@ -609,18 +835,159 @@ fn valid_snapshot(
 // Check the interpretation's actual sequence against the static frame
 // descriptors. It was independently evaluated from source-bound byte ops;
 // neither this check nor the proof's set of histories drives execution.
+fn reaches_next_marker(
+    graph: Graph<'_>,
+    function: usize,
+    start: usize,
+    target: usize,
+    op: Option<usize>,
+) -> bool {
+    let Some(frame) = graph.frames().get(function) else {
+        return false;
+    };
+    let mut todo = vec![start];
+    let mut seen = BTreeSet::new();
+    while let Some(b) = todo.pop() {
+        let Some(block) = frame.blocks.get(b) else {
+            return false;
+        };
+        if b == target {
+            return if block.instructions.is_empty() {
+                op.is_none()
+            } else {
+                op == Some(0)
+            };
+        }
+        if !seen.insert(b) || !block.instructions.is_empty() {
+            continue;
+        }
+        match &block.exit {
+            ComposedByteExit::Goto(n) => todo.push(*n),
+            ComposedByteExit::Branch {
+                then_block,
+                else_block,
+                ..
+            } => todo.extend([*then_block, *else_block]),
+            _ => (),
+        }
+    }
+    false
+}
+
+fn validate_mutation(
+    graph: Graph<'_>,
+    meta: &ComposedMutationSite,
+    event: &ByteMutationEvent,
+    site: SequenceModuleSite,
+    prior: &[crate::ComposedByteOwner],
+    live: &[crate::ComposedByteOwner],
+) -> Option<usize> {
+    let exit = meta.exit;
+    if live.len() != prior.len() || site.site.op.is_some() {
+        return None;
+    }
+    let old_owner = prior.iter().find(|o| {
+        o.activation == site.activation
+            && o.function == site.function
+            && o.owner.local == usize::from(exit.owner)
+    })?;
+    let new_owner = live.iter().find(|o| {
+        o.activation == site.activation
+            && o.function == site.function
+            && o.owner.local == usize::from(exit.owner)
+    })?;
+    if old_owner.owner.identity != new_owner.owner.identity
+        || old_owner.owner.byte_capacity != new_owner.owner.byte_capacity
+        || old_owner.owner.shape != usize::from(exit.shape)
+        || new_owner.owner.shape != usize::from(exit.shape)
+        || prior
+            .iter()
+            .filter(|o| *o != old_owner)
+            .any(|o| !live.contains(o))
+    {
+        return None;
+    }
+    let bytes = &old_owner.owner.initialized;
+    let width = usize::from(exit.stride);
+    let layout = graph.layout(usize::from(exit.shape))?;
+    if width == 0 || !bytes.len().is_multiple_of(width) || layout.stride() != u64::from(exit.stride)
+    {
+        return None;
+    }
+    let (old, range, replacement) = match (event, exit.operation) {
+        (ByteMutationEvent::TryPop { owner, dest, old }, TypedMutationExitOperation::Pop)
+            if (*owner, *dest) == (usize::from(exit.owner), usize::from(exit.dest)) =>
+        {
+            (
+                old,
+                bytes
+                    .len()
+                    .checked_sub(width)
+                    .map(|start| start..bytes.len()),
+                None,
+            )
+        }
+        (
+            ByteMutationEvent::TryReplace {
+                owner,
+                dest,
+                index,
+                value,
+                old,
+            },
+            TypedMutationExitOperation::Replace { index: i, range },
+        ) if (*owner, *dest, *index) == (usize::from(exit.owner), usize::from(exit.dest), i)
+            && value.shape == usize::from(exit.shape)
+            && layout.decode_copy_bytes(&value.bytes).is_some() =>
+        {
+            (
+                old,
+                range.and_then(|(a, b)| {
+                    let a = usize::try_from(a).ok()?;
+                    let b = usize::try_from(b).ok()?;
+                    (b <= bytes.len()).then_some(a..b)
+                }),
+                Some(value),
+            )
+        }
+        _ => return None,
+    };
+    let mut expected = bytes.clone();
+    if let Some(range) = range {
+        let before = bytes.get(range.clone())?;
+        let old = old.as_ref()?;
+        if meta.some_marker.is_none()
+            || old.shape != usize::from(exit.shape)
+            || old.bytes.as_slice() != before
+        {
+            return None;
+        }
+        if let Some(v) = replacement {
+            expected.get_mut(range)?.copy_from_slice(&v.bytes);
+        } else {
+            expected.truncate(range.start);
+        }
+        (new_owner.owner.initialized == expected).then_some(usize::from(exit.some_block))
+    } else {
+        (old.is_none() && new_owner.owner.initialized == expected)
+            .then_some(usize::from(exit.none_block))
+    }
+}
+
 fn validate_history(
-    plan: &PreparedComposedTypedMachineLayout<'_>,
+    graph: Graph<'_>,
+    frames: &[ComposedMachineFrame],
+    bound: Bound,
     mask: usize,
     responses: &[R],
 ) -> Result<()> {
     let bad = || E::BadHistory(mask);
-    let report = evaluate_composed_byte_graph(plan.graph, responses);
+    let report = graph.evaluate(responses);
     let ComposedByteCompletion::Returned(status) = report.completion else {
         return Err(bad());
     };
     if !report.live.is_empty()
-        || report.steps.len() > plan.event_bound
+        || report.steps.len() > bound.events
         || report.responses_consumed + report.unused_responses != responses.len()
     {
         return Err(bad());
@@ -629,14 +996,31 @@ fn validate_history(
     let mut pending = None;
     let mut next = 0usize;
     let mut consumed = 0usize;
+    let mut prior = &[][..];
+    let mut mutation_path = None;
     for step in &report.steps {
         let at = dynamic_site(step.site)?;
-        let meta = plan.frames.get(step.site.function).ok_or_else(bad)?;
+        let meta = frames.get(step.site.function).ok_or_else(bad)?;
         let expected = pending.take();
+        if let Some((function, activation, block)) = mutation_path.take() {
+            if step.site.function != function
+                || step.site.activation != activation
+                || !reaches_next_marker(
+                    graph,
+                    function,
+                    block,
+                    step.site.site.block,
+                    step.site.site.op,
+                )
+            {
+                return Err(bad());
+            }
+        }
         let mut pop = false;
+        let mut mutation_marker = false;
         let phase = match &step.event {
             ComposedByteEvent::Enter { caller, arguments } => {
-                if arguments.iter().any(|a| !valid_snapshot(plan, a)) {
+                if arguments.iter().any(|a| !valid_snapshot(graph, a)) {
                     return Err(bad());
                 }
                 if step.site.activation != next
@@ -646,7 +1030,7 @@ fn validate_history(
                 }
                 match expected {
                     None if next == 0
-                        && step.site.function == plan.graph.entry()
+                        && step.site.function == graph.entry()
                         && caller.is_none()
                         && arguments.is_empty() => {}
                     Some(Pending::Enter {
@@ -684,7 +1068,7 @@ fn validate_history(
                     caller: *caller,
                     arguments: arguments.clone(),
                 });
-                if next > plan.max_activations || stack.len() > plan.max_depth {
+                if next > bound.activations || stack.len() > bound.depth {
                     return Err(bad());
                 }
                 ComposedMachinePhase::Enter
@@ -695,7 +1079,7 @@ fn validate_history(
                 arguments,
                 dest,
             } => {
-                if expected.is_some() || arguments.iter().any(|a| !valid_snapshot(plan, a)) {
+                if expected.is_some() || arguments.iter().any(|a| !valid_snapshot(graph, a)) {
                     return Err(bad());
                 }
                 let call = *meta.call(at).ok_or_else(bad)?;
@@ -756,7 +1140,7 @@ fn validate_history(
                 let a = stack.last().ok_or_else(bad)?;
                 if *caller != a.caller
                     || *arguments != a.arguments
-                    || arguments.iter().any(|a| !valid_snapshot(plan, a))
+                    || arguments.iter().any(|a| !valid_snapshot(graph, a))
                 {
                     return Err(bad());
                 }
@@ -764,10 +1148,7 @@ fn validate_history(
                     (ComposedMachineAbi::EntryU8, ComposedByteReturn::Copy(v), None)
                         if stack.len() == 1
                             && step.live.is_empty()
-                            && plan
-                                .graph
-                                .layout(v.shape)
-                                .is_some_and(|l| l.ty() == &Ty::U8)
+                            && graph.layout(v.shape).is_some_and(|l| l.ty() == &Ty::U8)
                             && v.bytes == [status] => {}
                     (
                         ComposedMachineAbi::FreshOwner { shape }
@@ -775,7 +1156,7 @@ fn validate_history(
                         ComposedByteReturn::Owner(v),
                         Some(caller),
                     ) => {
-                        if !valid_snapshot(plan, v)
+                        if !valid_snapshot(graph, v)
                             || usize::from(shape) != v.shape
                             || meta.return_owner_local(at).map(usize::from) != Some(v.local)
                             || !step
@@ -790,8 +1171,7 @@ fn validate_history(
                         {
                             return Err(bad());
                         }
-                        let parent = plan
-                            .frames
+                        let parent = frames
                             .get(caller.function)
                             .and_then(|f| f.call(dynamic_site(*caller).ok()?))
                             .ok_or_else(bad)?;
@@ -838,13 +1218,25 @@ fn validate_history(
             ComposedByteEvent::TextLen { .. }
             | ComposedByteEvent::TextAt { .. }
             | ComposedByteEvent::TextConversion { .. }
-            | ComposedByteEvent::TextDrop { .. }
-            | ComposedByteEvent::Mutation(_) => return Err(bad()),
+            | ComposedByteEvent::TextDrop { .. } => return Err(bad()),
+            ComposedByteEvent::Mutation(event) => {
+                if expected.is_some() || !graph.allows_mutation() {
+                    return Err(bad());
+                }
+                let m = meta.mutation(at).ok_or_else(bad)?;
+                let target = validate_mutation(graph, m, event, step.site, prior, &step.live)
+                    .ok_or_else(bad)?;
+                mutation_path = Some((step.site.function, step.site.activation, target));
+                mutation_marker = true;
+                // Mutation has its own outcome-qualified marker value, not
+                // an ordinary Local marker, and never grants native admission.
+                ComposedMachinePhase::Local
+            }
         };
         let a = stack.last().ok_or_else(bad)?;
         if a.function != step.site.function
             || a.id != step.site.activation
-            || meta.marker(at, phase).is_none()
+            || (!mutation_marker && meta.marker(at, phase).is_none())
             || step.live.len() > ir::MAX_LIVE_OWNERS
         {
             return Err(bad());
@@ -857,27 +1249,29 @@ fn validate_history(
                 .any(|a| a.id == live.activation && a.function == live.function)
                 || !ids.insert(live.owner.identity)
                 || !roles.insert((live.activation, live.owner.local))
-                || owner_shape(&plan.frames[live.function], live.owner.local)
-                    != Some(live.owner.shape)
-                || !valid_snapshot(plan, &live.owner)
+                || owner_shape(&frames[live.function], live.owner.local) != Some(live.owner.shape)
+                || !valid_snapshot(graph, &live.owner)
             {
                 return Err(bad());
             }
         }
+        prior = &step.live;
         if pop {
             stack.pop();
         }
     }
-    if !stack.is_empty() || pending.is_some() || next == 0 || consumed != report.responses_consumed
+    if !stack.is_empty()
+        || pending.is_some()
+        || mutation_path.is_some()
+        || next == 0
+        || consumed != report.responses_consumed
     {
         return Err(bad());
     }
     Ok(())
 }
 
-pub fn prepare_composed_typed_machine_layout<'a>(
-    graph: &'a PreparedComposedByteGraph<'a>,
-) -> Result<PreparedComposedTypedMachineLayout<'a>> {
+fn prepare_metadata(graph: Graph<'_>) -> Result<(Vec<ComposedMachineFrame>, u32, Bound)> {
     if graph.max_growth_responses() > MAX_GROWTH || graph.trace_bound() > MAX_EVENTS {
         return Err(E::Bounds);
     }
@@ -914,14 +1308,6 @@ pub fn prepare_composed_typed_machine_layout<'a>(
         expanded_bound(graph, &frames, function, &mut memo, &mut BTreeSet::new())?;
     }
     let bound = memo[graph.entry()].ok_or(E::Bounds)?;
-    let plan = PreparedComposedTypedMachineLayout {
-        graph,
-        frames,
-        explicit_stack_bound,
-        event_bound: bound.events,
-        max_depth: bound.depth,
-        max_activations: bound.activations,
-    };
     // All complete binary schedules, including the sole [] history if K=0.
     for mask in 0..(1usize << graph.max_growth_responses()) {
         let responses = (0..graph.max_growth_responses())
@@ -933,14 +1319,134 @@ pub fn prepare_composed_typed_machine_layout<'a>(
                 }
             })
             .collect::<Vec<_>>();
-        validate_history(&plan, mask, &responses)?;
+        validate_history(graph, &frames, bound, mask, &responses)?;
     }
-    Ok(plan)
+    Ok((frames, explicit_stack_bound, bound))
+}
+
+pub fn prepare_composed_typed_machine_layout<'a>(
+    graph: &'a PreparedComposedByteGraph<'a>,
+) -> Result<PreparedComposedTypedMachineLayout<'a>> {
+    let (frames, explicit_stack_bound, bound) = prepare_metadata(Graph::Vector(graph))?;
+    Ok(PreparedComposedTypedMachineLayout {
+        graph,
+        frames,
+        explicit_stack_bound,
+        event_bound: bound.events,
+        max_depth: bound.depth,
+        max_activations: bound.activations,
+    })
+}
+
+pub fn prepare_composed_mutation_machine_layout<'a>(
+    graph: &'a PreparedComposedMutationGraph<'a>,
+) -> Result<PreparedComposedMutationMachineLayout<'a>> {
+    let (frames, explicit_stack_bound, bound) = prepare_metadata(Graph::Mutation(graph))?;
+    Ok(PreparedComposedMutationMachineLayout {
+        graph,
+        frames,
+        explicit_stack_bound,
+        bound,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composed_mutation_history_rejects_forged_old_payload_peer_and_role() {
+        let source = include_str!("../tests/fixtures/composed_mixed_mutation.rb");
+        let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let checked = crate::verify_sequence_module(&module).unwrap();
+        let graph = crate::prepare_composed_mutation_graph(&checked).unwrap();
+        let plan = prepare_composed_mutation_machine_layout(&graph).unwrap();
+        let report = evaluate_composed_mutation_graph(&graph, &[R::Available; 3]);
+        let i = report
+            .steps
+            .iter()
+            .position(|s| {
+                matches!(
+                    s.event,
+                    ComposedByteEvent::Mutation(ByteMutationEvent::TryReplace { old: Some(_), .. })
+                )
+            })
+            .unwrap();
+        let original = &report.steps[i];
+        let prior = &report.steps[i - 1].live;
+        let meta = plan.frames()[original.site.function]
+            .mutation(dynamic_site(original.site).unwrap())
+            .unwrap();
+        assert_eq!(
+            validate_mutation(
+                Graph::Mutation(&graph),
+                meta,
+                &match &original.event {
+                    ComposedByteEvent::Mutation(e) => e.clone(),
+                    _ => unreachable!(),
+                },
+                original.site,
+                prior,
+                &original.live
+            ),
+            Some(usize::from(meta.exit.some_block))
+        );
+        let ComposedByteEvent::Mutation(ref event) = original.event else {
+            unreachable!()
+        };
+        let mut bad = event.clone();
+        let ByteMutationEvent::TryReplace {
+            old: Some(payload), ..
+        } = &mut bad
+        else {
+            unreachable!()
+        };
+        payload.bytes[0] ^= 1;
+        assert!(
+            validate_mutation(
+                Graph::Mutation(&graph),
+                meta,
+                &bad,
+                original.site,
+                prior,
+                &original.live
+            )
+            .is_none()
+        );
+        let mut changed = original.live.clone();
+        let peer = changed
+            .iter_mut()
+            .find(|o| o.activation != original.site.activation)
+            .unwrap();
+        peer.owner.initialized[0] ^= 1;
+        assert!(
+            validate_mutation(
+                Graph::Mutation(&graph),
+                meta,
+                event,
+                original.site,
+                prior,
+                &changed
+            )
+            .is_none()
+        );
+        let mut forged = event.clone();
+        let ByteMutationEvent::TryReplace { dest, .. } = &mut forged else {
+            unreachable!()
+        };
+        *dest += 1;
+        assert!(
+            validate_mutation(
+                Graph::Mutation(&graph),
+                meta,
+                &forged,
+                original.site,
+                prior,
+                &original.live
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn expanded_metadata_rejects_each_exceeded_bound() {
