@@ -428,6 +428,8 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_collision16_native_after_exact_gate
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_grow64_native_after_exact_gate
             typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_peer64_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_collision256_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_peer256_native_after_exact_gate
           )
           for test in "${model_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
@@ -435,9 +437,9 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
           # Fixed source and retained original image, exact full/short model
-          # gate before each of the six approved ordinary Linux runs (three
-          # narrow, three wide); no denial sweep or public/user-selected
-          # executable here.
+          # gate before each of the eight approved ordinary Linux runs (three
+          # narrow, three wide and two sparse Slots256). Dense Slots256
+          # remains model-only; no denial sweep or public/user-selected executable.
           for test in "${native_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
             [[ $(grep -Fxc "$test: test" <<< "$ignored") == 1 ]]
@@ -552,6 +554,8 @@ jobs:
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_collision16_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_grow64_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_wide_heap_map_peer64_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_collision256_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots256_heap_map_peer256_native_after_exact_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
