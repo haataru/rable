@@ -333,6 +333,22 @@ impl RoleWrites {
             }
         }
     }
+    // Used only by the separate map decoder, on the one fixed caller role
+    // frame. Existing resource activation behavior is not changed.
+    pub(super) fn heap_map_frame(base: u64, words: usize) -> Self {
+        let mut frame = Self::new(0, base, words);
+        frame.recent = Some(vec![0; words]);
+        frame
+    }
+    pub(super) fn heap_map_take_writes(&mut self) -> Vec<u8> {
+        let n = self.fresh.len();
+        self.recent
+            .replace(vec![0; n])
+            .expect("heap map role frame armed")
+    }
+    pub(super) fn heap_map_initialized(&self) -> bool {
+        self.fresh.iter().all(|&m| m == 255)
+    }
     fn initialized(&self, index: usize) -> bool {
         self.fresh.get(index) == Some(&255)
     }
