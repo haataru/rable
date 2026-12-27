@@ -56,7 +56,9 @@ macro_rules! require_eq {
         }
     };
 }
+#[cfg(test)]
 pub(super) use require;
+#[cfg(test)]
 pub(super) use require_eq;
 
 fn narrow(n: usize) -> R<u16> {

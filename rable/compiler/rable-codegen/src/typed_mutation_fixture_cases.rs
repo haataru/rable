@@ -17,7 +17,7 @@ use rable_semantics::{
 use std::collections::BTreeSet;
 type R<T> = Result<T, String>;
 
-const POP: &str = r#"
+pub(super) const POP: &str = r#"
 #[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==73}
 {
  let mut values:Vec<i16>=vec_empty::<i16>();
@@ -43,7 +43,7 @@ const POP: &str = r#"
 }
 "#;
 
-const REPLACE: &str = r#"
+pub(super) const REPLACE: &str = r#"
 struct Packet {reading:i16,present:bool,code:u8}
 struct Peer {reading:i16,present:bool,code:u8}
 #[verified] fn main()->u8 effects [Alloc] ensures{result==17 || result==42}
@@ -70,7 +70,7 @@ struct Peer {reading:i16,present:bool,code:u8}
 }
 "#;
 
-fn proof(source: &str) -> rable_logic::VerifiedSequenceModule {
+pub(super) fn proof(source: &str) -> rable_logic::VerifiedSequenceModule {
     let source = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
     verify_sequence_module(&source).unwrap()
 }

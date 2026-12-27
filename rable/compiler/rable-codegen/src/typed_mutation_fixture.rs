@@ -1,5 +1,5 @@
-//! Private typed mutation emitter. Separate from legacy typed and resource entry paths.
-//! Only a sealed exact one-frame mutation catalog may create this model-only image.
+//! Exact bounded typed mutation emitter, separate from legacy typed and resource entry paths.
+//! The model-only test image and the production gate retain independent originals.
 use super::*;
 use cranelift_codegen::{
     CompiledCode, FinalizedRelocTarget,
@@ -22,10 +22,13 @@ use rable_logic::{
     TypedMutationPrimitive as P, TypedMutationProfile as Profile,
 };
 use rable_semantics as model;
+#[cfg(test)]
 use rable_semantics::{
-    ResourceFixtureAllocation, TypedGraphShape, TypedMutationCallSite, TypedMutationExitSite,
-    TypedMutationFixtureFrame, TypedMutationMarkerSite, TypedMutationObservation, TypedSampleCopy,
-    TypedSampleOwner, model_closed_typed_mutation_elf,
+    ResourceFixtureAllocation, TypedMutationObservation, model_closed_typed_mutation_elf,
+};
+use rable_semantics::{
+    TypedGraphShape, TypedMutationCallSite, TypedMutationExitSite, TypedMutationFixtureFrame,
+    TypedMutationMarkerSite, TypedSampleCopy, TypedSampleOwner,
 };
 
 const CAP: u64 = 64;
@@ -1307,8 +1310,8 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-// This is intentionally a private opt-in compiler invocation, not an
-// additional configurable flag in the production runtime link path.
+// Only this separate mutation gate may request the exact tail runtime.
+// The legacy byte runtime link path and its imports are unchanged.
 fn compile_mutation_runtime(profile: Profile) -> Result<Vec<u8>, String> {
     if profile == Profile::Replace {
         return buffer_link::compile_buffer_runtime(false, false);
@@ -1350,6 +1353,7 @@ fn compile_mutation_runtime(profile: Profile) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+#[cfg(test)]
 pub(super) struct PreparedMutationFixture<'p, 'g> {
     plan: &'p PreparedTypedMutationMachineLayout<'g>,
     bytes: Vec<u8>,
@@ -1357,6 +1361,7 @@ pub(super) struct PreparedMutationFixture<'p, 'g> {
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
 }
+#[cfg(test)]
 pub(super) fn prepare_mutation_fixture<'p, 'g>(
     plan: &'p PreparedTypedMutationMachineLayout<'g>,
 ) -> Result<PreparedMutationFixture<'p, 'g>, String> {
@@ -1388,6 +1393,7 @@ pub(super) fn prepare_mutation_fixture<'p, 'g>(
     fixture.check_bytes()?;
     Ok(fixture)
 }
+#[cfg(test)]
 impl PreparedMutationFixture<'_, '_> {
     fn check_bytes(&self) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
@@ -1417,7 +1423,11 @@ impl PreparedMutationFixture<'_, '_> {
     }
 }
 
+#[cfg(test)]
 #[path = "typed_mutation_fixture_cases.rs"]
 mod cases;
 #[path = "typed_mutation_compare.rs"]
 mod compare;
+#[path = "typed_mutation_gate.rs"]
+mod gate;
+pub use gate::{TypedMutationArtifactReport, build_typed_mutation_elf};

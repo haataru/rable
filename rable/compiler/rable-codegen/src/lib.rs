@@ -1247,8 +1247,10 @@ mod typed_sequence_kernel;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use typed_sequence::{TypedSequenceArtifactReport, build_typed_sequence_elf};
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_mutation_fixture;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use typed_mutation_fixture::{TypedMutationArtifactReport, build_typed_mutation_elf};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_sample_fixture;
 
