@@ -349,7 +349,7 @@ fn lower_scoped<'p, 'g>(
             ComposedByteExit::TryFromUtf8 { .. } => {
                 return Err("text conversion outside composed native vector profile".into());
             }
-            ComposedByteExit::ReturnUnit => {
+            ComposedByteExit::Mutation(_) => {
                 let holder = frame
                     .return_holder(at)
                     .ok_or("scoped unit return holder absent")?

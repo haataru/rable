@@ -532,7 +532,7 @@ fn lower_text<'p, 'g>(
                 marker(&mut lower, frame, at, TextMachinePhase::Return)?;
                 lower.b.ins().return_(&[*v]);
             }
-            ComposedByteExit::ReturnUnit => {
+            ComposedByteExit::Mutation(_) => {
                 return Err("unit return outside private native text profile".into());
             }
             ComposedByteExit::ReturnOwner(local) => {

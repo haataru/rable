@@ -270,6 +270,136 @@ impl Machine<'_, '_, '_> {
         })
     }
 
+    fn mutate(&mut self, exit: &ByteMutationExit) -> Result<(BlockId, ComposedByteEvent)> {
+        if !self.graph.layouts.allows_mutation() {
+            return Err(Error::WrongRole);
+        }
+        let (owner, dest, some_block, none_block, replacement) = match exit {
+            ByteMutationExit::TryPop {
+                owner,
+                dest,
+                some_block,
+                none_block,
+            } => (*owner, *dest, *some_block, *none_block, None),
+            ByteMutationExit::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                none_block,
+            } => (
+                *owner,
+                *dest,
+                *some_block,
+                *none_block,
+                Some((self.number(index)?, self.operand(value)?)),
+            ),
+            ByteMutationExit::Ordinary(_) => return Err(Error::Invariant),
+        };
+        let decl = self.declaration(owner)?;
+        let LocalKind::Owner(owner_type) = decl.kind else {
+            return Err(Error::WrongRole);
+        };
+        let shape = owner_type.shape;
+        if owner_type.flavor != OwnerFlavor::Vector
+            || !decl.mutable
+            || self.declaration(dest)?.mutable
+            || self.copy_shape(dest)? != shape
+        {
+            return Err(Error::WrongRole);
+        }
+        if self
+            .current()?
+            .copies
+            .get(dest)
+            .ok_or(Error::WrongRole)?
+            .is_some()
+        {
+            return Err(Error::Occupied);
+        }
+        let layout = self.graph.layout(shape).ok_or(Error::WrongType)?;
+        let width = usize::try_from(layout.stride()).map_err(|_| Error::Limit)?;
+        if let Some((_, value)) = &replacement
+            && (value.shape != shape || layout.decode_copy_bytes(&value.bytes).is_none())
+        {
+            return Err(Error::WrongType);
+        }
+        let place = self.place(owner)?;
+        let len = self.storage.len(place)?;
+        let some = replacement
+            .as_ref()
+            .map_or(len != 0, |(index, _)| *index < len);
+        let old_width = if some { width } else { 0 };
+        let removed = if replacement.is_none() { old_width } else { 0 };
+        let live_work = self
+            .live()
+            .iter()
+            .try_fold(1usize, |n, o| n.checked_add(o.owner.initialized.len() + 1))
+            .ok_or(Error::Limit)?;
+        let event_work = replacement
+            .as_ref()
+            .map_or(0, |(_, v)| v.bytes.len())
+            .checked_add(old_width)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(Error::Limit)?;
+        let trace_work = live_work
+            .checked_sub(removed)
+            .and_then(|n| n.checked_add(event_work))
+            .ok_or(Error::Limit)?;
+        if !self.storage.well_formed()
+            || self.steps.len() >= self.graph.trace_bound
+            || self.remaining
+                < trace_work
+                    .checked_add(old_width.max(1))
+                    .ok_or(Error::Limit)?
+        {
+            return Err(Error::Limit);
+        }
+        // Validate the fresh destination and its byte/trace work before the
+        // keyed storage transaction. Its checked nominal old value is then
+        // written to the current frame only; suspended owner cells are untouched.
+        self.charge(old_width.max(1))?;
+        let event = match replacement {
+            Some((index, value)) => {
+                let old = self
+                    .storage
+                    .replace_packed(place, index, shape, &value.bytes)?
+                    .map(|bytes| PackedSequenceCopy { shape, bytes });
+                if old.is_some() != some {
+                    return Err(Error::Invariant);
+                }
+                if let Some(value) = &old {
+                    self.current_mut()?.copies[dest] = Some(value.clone());
+                }
+                ByteMutationEvent::TryReplace {
+                    owner,
+                    index,
+                    value,
+                    dest,
+                    old,
+                }
+            }
+            None => {
+                let old = self
+                    .storage
+                    .pop_packed(place, shape)?
+                    .map(|bytes| PackedSequenceCopy { shape, bytes });
+                if old.is_some() != some {
+                    return Err(Error::Invariant);
+                }
+                if let Some(value) = &old {
+                    self.current_mut()?.copies[dest] = Some(value.clone());
+                }
+                ByteMutationEvent::TryPop { owner, dest, old }
+            }
+        };
+        Ok((
+            if some { some_block } else { none_block },
+            ComposedByteEvent::Mutation(event),
+        ))
+    }
+
     fn preflight_conversion_trace(&self, before: &TypedByteOwnerSnapshot) -> Result<()> {
         if !self.graph.layouts.allows_text()
             || !self.storage.well_formed()
@@ -565,7 +695,8 @@ impl Machine<'_, '_, '_> {
             | ComposedByteEvent::Return { .. }
             | ComposedByteEvent::ScopedEnter { .. }
             | ComposedByteEvent::ScopedReturn { .. }
-            | ComposedByteEvent::LoanStart { .. } => None,
+            | ComposedByteEvent::LoanStart { .. }
+            | ComposedByteEvent::Mutation(_) => None,
         };
         if !loan_start
             && (site.function != active.function
@@ -646,6 +777,15 @@ impl Machine<'_, '_, '_> {
             ComposedByteEvent::TextConversion { before, after, .. } => {
                 before.initialized.len() + after.initialized.len() + 2
             }
+            ComposedByteEvent::Mutation(event) => match event {
+                ByteMutationEvent::TryPop { old, .. } => {
+                    1 + old.as_ref().map_or(0, |v| v.bytes.len())
+                }
+                ByteMutationEvent::TryReplace { value, old, .. } => {
+                    1 + value.bytes.len() + old.as_ref().map_or(0, |v| v.bytes.len())
+                }
+                ByteMutationEvent::Ordinary(_) => return Err(Error::Invariant),
+            },
             ComposedByteEvent::Operation(op) => match op {
                 ByteSequenceEvent::Copy { value, .. }
                 | ByteSequenceEvent::Project { value, .. }
@@ -1256,6 +1396,13 @@ impl Machine<'_, '_, '_> {
                     ComposedByteExit::ReturnOwner(local) if graph.layouts.allows_loans() => {
                         self.scoped_return(at, Some(*local), None).map(|_| None)
                     }
+                    ComposedByteExit::Mutation(exit) => (|| {
+                        let (next, event) = self.mutate(exit)?;
+                        self.observe(at, event)?;
+                        self.current_mut()?.block = next;
+                        self.current_mut()?.op = 0;
+                        Ok(None)
+                    })(),
                     ComposedByteExit::ReturnOwner(local) => {
                         self.return_owner(at, *local).map(|_| None)
                     }

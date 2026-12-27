@@ -466,7 +466,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     /// even the unused operand on None, and compare the logical index before
     /// scaling (u64::MAX is an ordinary out-of-range index, not overflow).
     /// All fallible checks and byte work charges precede the sole write.
-    fn replace_packed(
+    pub(crate) fn replace_packed(
         &mut self,
         local: ByteOwnerPlace,
         index: u64,
@@ -532,7 +532,11 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     /// Mathematical removal of exactly the last initialized element. The
     /// backing identity/capacity is unchanged; spare storage is not exposed.
     /// No allocator response, hidden write, or partially published value.
-    fn pop_packed(&mut self, local: ByteOwnerPlace, shape: ShapeId) -> R<Option<Vec<u8>>> {
+    pub(crate) fn pop_packed(
+        &mut self,
+        local: ByteOwnerPlace,
+        shape: ShapeId,
+    ) -> R<Option<Vec<u8>>> {
         self.role(local, true)?;
         let owner = self.vector(local, true)?;
         if owner.shape != shape {

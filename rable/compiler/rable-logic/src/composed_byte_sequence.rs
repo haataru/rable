@@ -2,8 +2,8 @@
 //! Existing source proofs remain authoritative; this checks a deliberately
 //! smaller representation, not a second verifier or executable admission.
 use crate::{
-    ByteSequenceEvent, ByteSequenceInstruction, ByteSequenceOperand, LoanBinding, LoanPlace,
-    NativeSequenceLayout, NativeSequenceLayoutError, PackedSequenceCopy,
+    ByteMutationEvent, ByteMutationExit, ByteSequenceEvent, ByteSequenceInstruction, ByteSequenceOperand,
+    LoanBinding, LoanPlace, NativeSequenceLayout, NativeSequenceLayoutError, PackedSequenceCopy,
     SequenceByteError as Error, SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent,
     SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
     SequenceSite, TextConversionKind, TypedByteOwnerSnapshot, VerifiedSequenceModule,
@@ -83,6 +83,7 @@ pub enum ComposedByteExit {
         err_block: BlockId,
     },
     ReturnUnit,
+    Mutation(ByteMutationExit),
     ReturnScalar(ByteSequenceOperand),
     ReturnOwner(LocalId),
 }
@@ -122,6 +123,7 @@ enum ModelProfile {
     VectorOnly,
     TextExtension,
     ScopedLoans,
+    VectorMutation,
 }
 
 #[derive(Debug)]
@@ -129,6 +131,11 @@ struct Layouts<'a> {
     verified: &'a VerifiedSequenceModule,
     layouts: Vec<NativeSequenceLayout<'a>>,
     profile: ModelProfile,
+}
+impl Layouts<'_> {
+    fn allows_mutation(&self) -> bool {
+        self.profile == ModelProfile::VectorMutation
+    }
 }
 impl ByteOwnerLayouts for Layouts<'_> {
     fn module(&self) -> &ir::SequenceModule {
@@ -167,6 +174,12 @@ pub struct PreparedComposedTextGraph<'a> {
 /// token, text authority, or conversion to the old vector plans.
 #[derive(Debug)]
 pub struct PreparedScopedLoanByteGraph<'a> {
+    core: PreparedComposedCore<'a>,
+}
+/// Model-only composed Vector mutation. This separate sealed graph cannot
+/// enter existing native Vector/Text or one-frame mutation preparations.
+#[derive(Debug)]
+pub struct PreparedComposedMutationGraph<'a> {
     core: PreparedComposedCore<'a>,
 }
 impl PreparedComposedCore<'_> {
@@ -216,6 +229,7 @@ macro_rules! graph_accessors {
 graph_accessors!(PreparedComposedByteGraph);
 graph_accessors!(PreparedComposedTextGraph);
 graph_accessors!(PreparedScopedLoanByteGraph);
+graph_accessors!(PreparedComposedMutationGraph);
 fn site(function: FunctionId, block: BlockId, op: Option<usize>) -> SequenceModuleSite {
     SequenceModuleSite {
         function,
@@ -262,6 +276,18 @@ pub(crate) fn successors(exit: &ComposedByteExit) -> [Option<BlockId>; 2] {
             err_block,
             ..
         } => [Some(*ok_block), Some(*err_block)],
+        ComposedByteExit::Mutation(
+            ByteMutationExit::TryPop {
+                some_block,
+                none_block,
+                ..
+            }
+            | ByteMutationExit::TryReplace {
+                some_block,
+                none_block,
+                ..
+            },
+        ) => [Some(*some_block), Some(*none_block)],
         _ => [None, None],
     }
 }
@@ -624,6 +650,40 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                     err_block: *err_block,
                 }
             }
+            Exit::TryPop {
+                owner,
+                dest,
+                some_block,
+                none_block,
+            } if layouts.allows_mutation() && owner_shape(f, *owner).is_some() => {
+                ComposedByteExit::Mutation(ByteMutationExit::TryPop {
+                    owner: *owner,
+                    dest: *dest,
+                    some_block: *some_block,
+                    none_block: *none_block,
+                })
+            }
+            Exit::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                none_block,
+            } if layouts.allows_mutation() && owner_shape(f, *owner).is_some() => {
+                let index = lower_byte_operand(layouts, index).map_err(|e| E::Lowering(at, e))?;
+                if literal_u64(layouts, &index).is_none() {
+                    return Err(E::UnsupportedSite(at));
+                }
+                ComposedByteExit::Mutation(ByteMutationExit::TryReplace {
+                    owner: *owner,
+                    index,
+                    value: lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at, e))?,
+                    dest: *dest,
+                    some_block: *some_block,
+                    none_block: *none_block,
+                })
+            }
             Exit::Return(None) if layouts.allows_loans() && !main => ComposedByteExit::ReturnUnit,
             Exit::Return(Some(value)) if main || layouts.allows_loans() => {
                 ComposedByteExit::ReturnScalar(
@@ -736,6 +796,29 @@ pub fn prepare_scoped_loan_byte_graph(
     prepare_core(verified, ModelProfile::ScopedLoans)
         .map(|core| PreparedScopedLoanByteGraph { core })
 }
+pub fn prepare_composed_mutation_graph(
+    verified: &VerifiedSequenceModule,
+) -> Prep<PreparedComposedMutationGraph<'_>> {
+    let exits = || {
+        verified
+            .module()
+            .functions
+            .iter()
+            .flat_map(|f| f.blocks.iter().map(|b| &b.exit))
+    };
+    if !exits().any(|e| matches!(e, Exit::TryPop { .. }))
+        || !exits().any(|e| matches!(e, Exit::TryReplace { .. }))
+        || !verified.observations().iter().any(|r| {
+            r.events
+                .iter()
+                .any(|e| matches!(e, SequenceModuleEvent::OwnerCall { .. }))
+        })
+    {
+        return Err(E::UnsupportedFrame(verified.module().entry));
+    }
+    prepare_core(verified, ModelProfile::VectorMutation)
+        .map(|core| PreparedComposedMutationGraph { core })
+}
 fn prepare_core(
     verified: &VerifiedSequenceModule,
     profile: ModelProfile,
@@ -764,7 +847,7 @@ fn prepare_core(
     if profile == ModelProfile::TextExtension && !contains_text {
         return Err(E::UnsupportedFrame(module.entry));
     }
-    if (profile == ModelProfile::VectorOnly && module.functions.len() < 2)
+    if (profile != ModelProfile::TextExtension && module.functions.len() < 2)
         || checked.peak_owners > ir::MAX_LIVE_OWNERS
         || checked.call_depth > ir::MAX_CALL_DEPTH
     {
@@ -915,6 +998,7 @@ pub enum ComposedByteEvent {
         dest: LocalId,
     },
     Operation(ByteSequenceEvent),
+    Mutation(ByteMutationEvent),
     TextLen {
         owner: LocalId,
         dest: LocalId,
@@ -1189,6 +1273,12 @@ pub fn evaluate_composed_text_graph(
 }
 pub fn evaluate_scoped_loan_byte_graph(
     plan: &PreparedScopedLoanByteGraph<'_>,
+    responses: &[R],
+) -> ComposedByteReport {
+    evaluate_core(&plan.core, responses)
+}
+pub fn evaluate_composed_mutation_graph(
+    plan: &PreparedComposedMutationGraph<'_>,
     responses: &[R],
 ) -> ComposedByteReport {
     evaluate_core(&plan.core, responses)

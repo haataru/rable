@@ -675,7 +675,7 @@ pub(super) fn compare_decoded(
                 }
                 TextTypedPhase::Local
             }
-            E::ScopedEnter { .. }
+            E::Mutation(_) => {
             | E::ScopedCall { .. }
             | E::ScopedReturn { .. }
             | E::ScopedResume { .. }

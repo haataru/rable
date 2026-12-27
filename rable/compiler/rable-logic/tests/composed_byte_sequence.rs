@@ -43,12 +43,16 @@ fn bytes(v: &Value) -> Vec<u8> {
                 })
                 .collect()
         }
-        Value::I16(i16::MIN) => vec![0, 128],
-        Value::Record { name, fields }
-            if name == "Sample"
-                && fields == &[Value::Bool(true), Value::I16(i16::MIN), Value::U8(173)] =>
-        {
-            vec![1, 0, 128, 173]
+        Value::I16(v) => {
+            let n = i32::from(*v).rem_euclid(65536);
+            vec![(n % 256) as u8, (n / 256) as u8]
+        }
+        Value::Record { name, fields } if name == "Sample" || name == "Peer" => {
+            assert!(matches!(
+                fields.as_slice(),
+                [Value::Bool(_), Value::I16(_), Value::U8(_)]
+            ));
+            fields.iter().flat_map(bytes).collect()
         }
         other => panic!("unexpected literal fixture value {other:?}"),
     }
@@ -135,6 +139,26 @@ fn event(event: &ModuleEvent) -> ComposedByteEvent {
             dest: *dest,
             owner: snapshot(s),
         },
+        ModuleEvent::Operation(Event::TryPop { owner, dest, old }) => {
+            ComposedByteEvent::Mutation(rable_logic::ByteMutationEvent::TryPop {
+                owner: *owner,
+                dest: *dest,
+                old: old.as_ref().map(copy),
+            })
+        }
+        ModuleEvent::Operation(Event::TryReplace {
+            owner,
+            index,
+            value,
+            dest,
+            old,
+        }) => ComposedByteEvent::Mutation(rable_logic::ByteMutationEvent::TryReplace {
+            owner: *owner,
+            index: *index,
+            value: copy(value),
+            dest: *dest,
+            old: old.as_ref().map(copy),
+        }),
         ModuleEvent::Operation(op) => ComposedByteEvent::Operation(match op {
             Event::Copy { dest, value } => E::Copy {
                 dest: *dest,
@@ -459,4 +483,238 @@ ensures{proof_cap(result)==proof_cap(old(text)) && proof_prefix(result)==proof_p
     assert!(
         matches!(prepare_composed_byte_graph(&proof),Err(ComposedBytePreparationError::UnsupportedFrame(f)) if f==helper)
     );
+}
+
+const MUTATION: &str = r#"
+struct Sample { valid:bool, reading:i16, code:u8 }
+struct Peer { valid:bool, reading:i16, code:u8 }
+#[verified]
+fn alter(input:Vec<Sample>)->Vec<Sample> effects [Alloc]
+ensures{proof_same_owner(result,old(input))}
+ensures{
+    (proof_cap(result)==proof_cap(old(input)) && proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}]) ||
+    (proof_cap(result)==2 && proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}])
+}
+{
+    let mut buffer:Vec<Sample>=input;
+    let grown:bool=vec_try_reserve(&mut buffer,2);
+    let next:Sample=new Sample{valid:false,reading:32767,code:41};
+    match vec_try_replace(&mut buffer,18446744073709551615,next) {
+        Option::<Sample>::Some(unexpected)=>{}, Option::<Sample>::None=>{},
+    }
+    match vec_try_replace(&mut buffer,0,next) {
+        Option::<Sample>::Some(prior)=>{}, Option::<Sample>::None=>{},
+    }
+    return buffer;
+}
+#[verified]
+fn main()->u8 effects [Alloc] ensures{result==17 || result==19 || result==41}
+{
+    let mut samples:Vec<Sample>=vec_empty::<Sample>();
+    let mut peers:Vec<Peer>=vec_empty::<Peer>();
+    let ready:bool=vec_try_reserve(&mut samples,1);
+    if ready {} else {vec_drop(peers);vec_drop(samples);return 17;}
+    let item:Sample=new Sample{valid:true,reading:-32768,code:173};
+    let added:bool=vec_try_push(&mut samples,item);
+    if added {} else {vec_drop(peers);vec_drop(samples);return 99;}
+    let peer_ready:bool=vec_try_reserve(&mut peers,1);
+    if peer_ready {} else {vec_drop(peers);vec_drop(samples);return 19;}
+    let peer:Peer=new Peer{valid:true,reading:-32768,code:42};
+    let saved:bool=vec_try_push(&mut peers,peer);
+    if saved {} else {vec_drop(peers);vec_drop(samples);return 99;}
+    let mut returned:Vec<Sample>=alter(samples);
+    match vec_try_pop(&mut returned){
+        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},
+        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},
+    }
+}
+"#;
+
+#[test]
+fn composed_mixed_mutation_exact_owner_identity_and_old_payloads_all_histories() {
+    use rable_logic::{
+        ByteMutationEvent as M, evaluate_composed_mutation_graph, prepare_composed_mutation_graph,
+        prepare_composed_text_graph,
+    };
+    let module = lower(MUTATION);
+    let proof = verify_sequence_module(&module).unwrap();
+    // Existing native-preparation graph types remain strictly unavailable.
+    assert!(prepare_native_sequence_layout(&proof).is_err());
+    assert!(prepare_composed_byte_graph(&proof).is_err());
+    assert!(prepare_composed_text_graph(&proof).is_err());
+    assert!(
+        prepare_composed_mutation_graph(&verify_sequence_module(&lower(TAKE)).unwrap()).is_err()
+    );
+    let graph = prepare_composed_mutation_graph(&proof).unwrap();
+    assert_eq!(graph.max_growth_responses(), 3);
+    let mut completed = 0;
+    let mut incomplete = 0;
+    for k in 0..=3 {
+        for mask in 0..(1usize << k) {
+            let schedule = (0..k)
+                .map(|i| {
+                    if mask & (1 << i) == 0 {
+                        R::Denied
+                    } else {
+                        R::Available
+                    }
+                })
+                .collect::<Vec<_>>();
+            let source = run_module(&module, &schedule, ir::MAX_WORK as u64).unwrap();
+            let modeled = evaluate_composed_mutation_graph(&graph, &schedule);
+            let steps = source
+                .steps
+                .iter()
+                .map(|step| ComposedByteStep {
+                    site: site(step.site),
+                    event: event(&step.event),
+                    live: live(&step.live),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(modeled.steps, steps, "{schedule:?}");
+            assert_eq!(modeled.live, live(&source.live));
+            assert_eq!(modeled.responses_consumed, source.reserves_consumed);
+            assert_eq!(modeled.unused_responses, k - source.reserves_consumed);
+            match source.completion {
+                ModuleCompletion::Returned(Some(Value::U8(value))) => {
+                    let expected = if schedule[0] == R::Denied {
+                        17
+                    } else if schedule[1] == R::Denied {
+                        19
+                    } else {
+                        41
+                    };
+                    assert_eq!(value, expected);
+                    assert_eq!(
+                        modeled.completion,
+                        ComposedByteCompletion::Returned(expected)
+                    );
+                    if k < 3 {
+                        completed += 1;
+                    }
+                    if expected == 41 {
+                        let kinds = modeled
+                            .steps
+                            .iter()
+                            .filter_map(|s| match &s.event {
+                                ComposedByteEvent::Mutation(M::TryReplace { old, .. }) => {
+                                    Some((s.site.activation, true, old.clone()))
+                                }
+                                ComposedByteEvent::Mutation(M::TryPop { old, .. }) => {
+                                    Some((s.site.activation, false, old.clone()))
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        assert_eq!(kinds.len(), 3);
+                        assert_eq!((kinds[0].0, kinds[0].1, &kinds[0].2), (1, true, &None));
+                        assert_eq!(kinds[1].0, 1);
+                        let previous = kinds[1].2.as_ref().unwrap();
+                        let popped = kinds[2].2.as_ref().unwrap();
+                        assert!(kinds[1].1 && !kinds[2].1 && kinds[2].0 == 0);
+                        assert_eq!(previous.shape, popped.shape);
+                        assert_eq!(previous.bytes, [1, 0, 128, 173]);
+                        assert_eq!(popped.bytes, [0, 255, 127, 41]);
+                        let call = modeled
+                            .steps
+                            .iter()
+                            .find(|s| matches!(s.event, ComposedByteEvent::Call { .. }))
+                            .unwrap();
+                        let ComposedByteEvent::Call { arguments, .. } = &call.event else {
+                            unreachable!()
+                        };
+                        let resumed = modeled
+                            .steps
+                            .iter()
+                            .find(|s| matches!(s.event, ComposedByteEvent::Resume { .. }))
+                            .unwrap();
+                        let ComposedByteEvent::Resume {
+                            owner: returned, ..
+                        } = &resumed.event
+                        else {
+                            unreachable!()
+                        };
+                        assert_eq!(returned.identity, arguments[0].identity);
+                        assert_eq!(returned.shape, arguments[0].shape);
+                        let peer = call
+                            .live
+                            .iter()
+                            .find(|o| o.owner.identity != returned.identity)
+                            .unwrap();
+                        assert_ne!(peer.owner.shape, returned.shape);
+                        assert_eq!(peer.owner.initialized, [1, 0, 128, 42]);
+                        assert!(resumed.live.contains(peer));
+                        assert_eq!(returned.initialized, [0, 255, 127, 41]);
+                    }
+                }
+                ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse) => {
+                    assert!(k < 3);
+                    incomplete += 1;
+                    let ComposedByteCompletion::Stopped {
+                        site,
+                        error: SequenceByteError::MissingResponse,
+                    } = modeled.completion
+                    else {
+                        panic!("wrong model stop");
+                    };
+                    let at = site
+                        .site
+                        .op
+                        .expect("missing response only at a stored operation");
+                    assert!(matches!(
+                        module.functions[site.function].blocks[site.site.block].ops[at],
+                        ir::Op::ReserveTo { .. }
+                    ));
+                }
+                other => panic!("unexpected source completion {other:?}"),
+            }
+        }
+    }
+    assert_eq!((completed, incomplete), (4, 3));
+    let bad = evaluate_composed_mutation_graph(&graph, &[R::Available; 4]);
+    assert!(matches!(
+        bad.completion,
+        ComposedByteCompletion::Stopped {
+            error: SequenceByteError::OutsideProfile,
+            ..
+        }
+    ));
+    assert!(bad.steps.is_empty());
+}
+
+#[test]
+fn composed_mixed_mutation_rejects_wrong_nominal_moved_owner_and_unsupported_stored_sites() {
+    use rable_logic::prepare_composed_mutation_graph;
+    let wrong_nominal = MUTATION.replace("let next:Sample=new Sample", "let next:Peer=new Peer");
+    let moved_owner = MUTATION.replace("vec_try_pop(&mut returned)", "vec_try_pop(&mut samples)");
+    for source in [wrong_nominal, moved_owner] {
+        assert_ne!(source, MUTATION);
+        let ast = rable_syntax::parse(&source).unwrap();
+        if let Ok(module) = ir::lower_module(&ast) {
+            assert!(verify_sequence_module(&module).is_err());
+        }
+    }
+    let false_relation = MUTATION.replace(
+        "proof_prefix(result)==[new Sample{valid:false,reading:32767,code:41}]",
+        "proof_prefix(result)==[new Sample{valid:false,reading:32767,code:40}]",
+    );
+    assert_ne!(false_relation, MUTATION);
+    assert!(verify_sequence_module(&lower(&false_relation)).is_err());
+
+    // Proof-supported forms intentionally outside this mathematical machine
+    // profile: a local rather than literal replacement index and a dormant
+    // oversized reserve. Both must fail at preparation, before evaluation.
+    let dynamic_index = MUTATION.replace(
+        "match vec_try_replace(&mut buffer,0,next)",
+        "let position:u64=0;match vec_try_replace(&mut buffer,position,next)",
+    );
+    let dormant = MUTATION.replace(
+        "let grown:bool=vec_try_reserve(&mut buffer,2);",
+        "let dormant:bool=false;if dormant {let huge:bool=vec_try_reserve(&mut buffer,17);}else{}let grown:bool=vec_try_reserve(&mut buffer,2);",
+    );
+    for source in [dynamic_index, dormant] {
+        assert_ne!(source, MUTATION);
+        let proof = verify_sequence_module(&lower(&source)).unwrap();
+        assert!(prepare_composed_mutation_graph(&proof).is_err());
+    }
 }
