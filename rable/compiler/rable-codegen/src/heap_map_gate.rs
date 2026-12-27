@@ -69,6 +69,7 @@ fn decoded_tier(tier: graph::HeapMapTier) -> rable_semantics::HeapMapTier {
         G::Slots16 => M::Slots16,
         G::Slots64 => M::Slots64,
         G::Slots256 => M::Slots256,
+        G::Slots4096 => M::Slots4096,
     }
 }
 
@@ -270,6 +271,9 @@ impl SelectedMapInputs {
 }
 fn prepare_selected(source: &str) -> Result<SelectedMapInputs, String> {
     let verified = proof::verify_minimum_tier(source).map_err(|e| format!("map proof: {e:?}"))?;
+    if verified.graph().tier() == graph::HeapMapTier::Slots4096 {
+        return Err("private Slots4096 is not public heap-map admission".into());
+    }
     if verified.graph().tier() == graph::HeapMapTier::Slots256 {
         return Err("private Slots256 is not public heap-map admission".into());
     }
@@ -671,8 +675,10 @@ impl<'a> ModelMatched<'a> {
         let inputs = &selected.inputs;
         let graph = selected.proof().graph();
         let tier = decoded_tier(graph.tier());
-        if graph.tier() == graph::HeapMapTier::Slots256
-            || !artifact.is_public_candidate()
+        if matches!(
+            graph.tier(),
+            graph::HeapMapTier::Slots256 | graph::HeapMapTier::Slots4096
+        ) || !artifact.is_public_candidate()
             || artifact.source() != graph.source()
             || artifact.tier() != graph.tier()
         {
@@ -2528,4 +2534,339 @@ fn private_slots256_refuses_public_and_wrong_tier_or_contract_without_launch() {
     assert!(ModelMatched::check(&public, &private).is_err());
     assert!(!target.exists());
     private.check().unwrap();
+}
+
+// Private sparse 4096-slot gates. A single test visits all histories serially,
+// retaining only one decoded and one independent reference row at a time.
+// No fixture here has a physical/preflight constructor or publication token.
+#[cfg(test)]
+const SPARSE4096_FIXTURES: [WideFixture; 3] = [
+    WideFixture {
+        fixture: Fixture {
+            name: "wide_rehash4096",
+            source: include_str!("heap_map_gate_fixtures/wide_rehash4096.rb"),
+            k: 2,
+            complete_returns: &[2, 1, 2, 1],
+        },
+        tier: graph::HeapMapTier::Slots4096,
+        operations: 16,
+    },
+    WideFixture {
+        fixture: Fixture {
+            name: "wide_peer4096",
+            source: include_str!("heap_map_gate_fixtures/wide_peer4096.rb"),
+            k: 2,
+            complete_returns: &[0, 77, 0, 77],
+        },
+        tier: graph::HeapMapTier::Slots4096,
+        operations: 16,
+    },
+    WideFixture {
+        fixture: Fixture {
+            name: "wide_ordinary4096",
+            source: include_str!("heap_map_gate_fixtures/wide_ordinary4096.rb"),
+            k: 1,
+            complete_returns: &[2, 0],
+        },
+        tier: graph::HeapMapTier::Slots4096,
+        operations: 16,
+    },
+];
+
+#[cfg(test)]
+fn sparse4096_literal(
+    w: WideFixture,
+    mask: usize,
+    responses: &[ReserveResponse],
+) -> (Option<u64>, Option<usize>, u64) {
+    let (missing, peak) = match (w.fixture.name, responses) {
+        ("wide_rehash4096", []) => (Some(1), 0),
+        ("wide_rehash4096", [Denied]) => (Some(14), 0),
+        ("wide_rehash4096", [Available]) => (Some(14), 49_152),
+        ("wide_rehash4096", [Denied, Denied]) => (None, 0),
+        ("wide_rehash4096", [Available, Denied]) => (None, 49_152),
+        ("wide_rehash4096", [Denied, Available]) => (None, 98_304),
+        ("wide_rehash4096", [Available, Available]) => (None, 147_456),
+        ("wide_peer4096", []) => (Some(2), 0),
+        ("wide_peer4096", [Denied]) => (Some(3), 0),
+        ("wide_peer4096", [Available]) => (Some(3), 98_304),
+        ("wide_peer4096", [Denied, Denied]) => (None, 0),
+        ("wide_peer4096", [Denied, Available] | [Available, Denied]) => (None, 98_304),
+        ("wide_peer4096", [Available, Available]) => (None, 196_608),
+        ("wide_ordinary4096", []) => (Some(1), 0),
+        ("wide_ordinary4096", [Denied]) => (None, 0),
+        ("wide_ordinary4096", [Available]) => (None, 98_304),
+        _ => panic!("unlisted sparse fixture schedule"),
+    };
+    (
+        missing.is_none().then(|| w.fixture.complete_returns[mask]),
+        missing,
+        peak,
+    )
+}
+
+/// Reconstruct instantaneous extents from observed allocate/release events,
+/// including transient simultaneous old and new backing during rehash.
+/// Exact event/address/byte identity is independently verified by the usual
+/// comparator before this separate literal capacity/peak check.
+#[cfg(test)]
+fn sparse4096_machine_extent(ops: &[rable_semantics::HeapMapOperationObservation]) -> (u64, usize) {
+    use rable_semantics::HeapMapEvent;
+    use std::collections::BTreeMap;
+    let mut live = BTreeMap::new();
+    let mut peak = 0u64;
+    let mut total_events = 0usize;
+    for op in ops {
+        let map_extents = |maps: &[rable_semantics::HeapMapMapping]| {
+            assert!(maps.len() <= 2);
+            let mut extents = BTreeMap::new();
+            for map in maps {
+                let bytes = u64::try_from(map.bytes.len()).unwrap();
+                assert!(bytes <= 98_304 && bytes != 0 && bytes.is_multiple_of(24));
+                assert!(extents.insert(map.base, bytes).is_none());
+            }
+            extents
+        };
+        assert_eq!(live, map_extents(&op.before));
+        assert!(op.events.len() <= 131_072);
+        total_events = total_events.checked_add(op.events.len()).unwrap();
+        for event in &op.events {
+            match event {
+                HeapMapEvent::Allocate { bytes, base } => {
+                    assert!(*bytes <= 98_304 && *bytes != 0 && *bytes.is_multiple_of(24));
+                    if let Some(base) = base {
+                        assert!(live.insert(*base, *bytes).is_none());
+                        assert!(live.len() <= 2);
+                        let extent = live
+                            .values()
+                            .copied()
+                            .try_fold(0u64, u64::checked_add)
+                            .unwrap();
+                        assert!(extent <= 196_608);
+                        peak = peak.max(extent);
+                    }
+                }
+                HeapMapEvent::Release { base, bytes } => {
+                    assert_eq!(live.remove(base), Some(*bytes));
+                }
+                HeapMapEvent::Access { .. } => {}
+            }
+        }
+        assert_eq!(live, map_extents(&op.after));
+    }
+    assert!(total_events <= 1_048_576);
+    (peak, total_events)
+}
+
+#[test]
+fn private_sparse4096_exact_same_image_proof_reference_and_decoded_histories() {
+    use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map, link_heap_map_wide};
+    use graph::HeapMapTier::Slots4096;
+    use rable_semantics::{HeapMapModelRun as Run, model_closed_heap_map_elf_tier_checked};
+    let mut totals = (0, 0);
+    for w in SPARSE4096_FIXTURES {
+        let f = w.fixture;
+        let verified = proof::verify_with_tier(f.source, Slots4096).unwrap();
+        let graph = verified.graph();
+        let tier = decoded_tier(Slots4096);
+        assert_eq!(graph.source(), f.source);
+        assert_eq!(graph.tier(), Slots4096);
+        assert_eq!(graph.sites().len(), w.operations);
+        assert_eq!(graph.positive_reserve_sites(), f.k);
+        assert_eq!(verified.histories().len(), (1usize << (f.k + 1)) - 1);
+        assert_eq!(tier.max_sites(), 16);
+        assert_eq!(tier.max_positive_reserve_sites(), 2);
+        assert_eq!(tier.max_live_maps(), 2);
+        assert_eq!(tier.max_mapping_bytes(), 98_304);
+        assert_eq!(tier.max_peak_mapping_bytes(), 196_608);
+        assert_eq!(tier.max_operation_events(), 131_072);
+        assert_eq!(tier.max_total_events(), Some(1_048_576));
+        assert!(link_heap_map(&verified).is_err());
+        assert!(prepare_selected(f.source).is_err());
+
+        let artifact = link_heap_map_wide(&verified).unwrap();
+        assert_eq!(artifact.source(), graph.source());
+        assert_eq!(artifact.tier(), Slots4096);
+        assert!(!artifact.is_public_candidate());
+        artifact.check().unwrap();
+        let retained = artifact.bytes().to_vec();
+        let plan = artifact.plan();
+        let catalog = plan.clone();
+        compare_catalog(graph, plan).unwrap();
+        let mut wrong_catalog = plan.clone();
+        wrong_catalog.sites.swap(0, 1);
+        assert!(compare_catalog(graph, &wrong_catalog).is_err());
+        for other in [Slots8, Slots16, Slots64, Slots256] {
+            let mismatch = model_closed_heap_map_elf_tier_checked(
+                artifact.bytes(),
+                FUEL,
+                plan,
+                &[],
+                decoded_tier(other),
+            );
+            assert!(matches!(mismatch, Err(e) if e.contains("tier marker")));
+        }
+        let operations: Vec<_> = graph
+            .sites()
+            .iter()
+            .map(|s| reference_operation(s.operation))
+            .collect();
+        let mut counts = (0, 0);
+        for (mask, responses) in schedules(f.k) {
+            // Derive every canonical response list independently and locate
+            // exactly one immutable source proof history; no per-row reproof,
+            // relink, artifact mutation, or mutated schedule catalog.
+            let mut proved = verified
+                .histories()
+                .iter()
+                .filter(|h| h.responses == responses);
+            let h = proved.next().unwrap();
+            assert!(proved.next().is_none());
+            let expected = reference::evaluate_tier(tier, &operations, &responses).unwrap();
+            let returned = compare_pure(graph, h, &expected).unwrap();
+            let (literal_return, missing, literal_peak) = sparse4096_literal(w, mask, &responses);
+            assert_eq!(returned, literal_return);
+            assert_eq!(
+                expected.completion,
+                missing.map_or(reference::Completion::Finished, |site| {
+                    reference::Completion::MissingResponse { site }
+                })
+            );
+            assert_eq!(expected.allocations_consumed, responses.len());
+            assert_eq!(expected.unused_allocations, 0);
+            let row = GateHistory {
+                responses,
+                expected,
+                returned,
+            };
+            artifact.check().unwrap();
+            assert_eq!(artifact.bytes(), retained.as_slice());
+            assert_eq!(plan, &catalog);
+
+            // Execute only the independent machine model, with the original
+            // fixed one-million instruction budget. No retry on inconclusive.
+            let mut actual = observe(graph, artifact.bytes(), plan, &row.responses)
+                .unwrap_or_else(|e| panic!("{} {:?}: {e}", f.name, row.responses));
+            compare_machine_history(graph, plan, &row, &actual)
+                .unwrap_or_else(|e| panic!("{} {:?}: {e}", f.name, row.responses));
+
+            let (ops, actual_tier) = match &actual {
+                Run::Complete(o) => (&o.operations, o.tier),
+                Run::MissingResponse(o) => (&o.operations, o.tier),
+            };
+            assert_eq!(actual_tier, tier);
+            let (peak, events) = sparse4096_machine_extent(ops);
+            assert_eq!(peak, literal_peak);
+            if row.responses.len() == f.k && row.responses.iter().all(|&r| r == Available) {
+                match f.name {
+                    "wide_rehash4096" => assert_eq!(ops[14].events.len(), 115_794),
+                    "wide_peer4096" => assert_eq!(peak, 196_608),
+                    "wide_ordinary4096" => assert_eq!(ops[14].events.len(), 32_992),
+                    _ => unreachable!(),
+                }
+            }
+            match &actual {
+                Run::Complete(o) => {
+                    counts.0 += 1;
+                    assert!(o.elf.instructions <= FUEL);
+                    eprintln!(
+                        "{} {:?}: complete instructions={} exact_events={events} peak_bytes={peak}",
+                        f.name, row.responses, o.elf.instructions
+                    );
+                }
+                Run::MissingResponse(_) => {
+                    counts.1 += 1;
+                    eprintln!(
+                        "{} {:?}: missing response exact_completed_events={events} peak_bytes={peak}",
+                        f.name, row.responses
+                    );
+                }
+            }
+            // Tamper a single decoded row in place, not a series of large
+            // cloned snapshots. The actual row has already been compared in
+            // full. Terminate after the final negative, then drop the row.
+            if let Run::Complete(o) = &mut actual {
+                o.elf.exit_arg ^= 256;
+            } else if let Run::MissingResponse(o) = &mut actual {
+                o.requested_bytes ^= 1;
+            }
+            assert!(compare_machine_history(graph, plan, &row, &actual).is_err());
+            if let Run::Complete(o) = &mut actual {
+                o.elf.exit_arg ^= 256;
+                o.operations[0].offset ^= 1;
+            } else if let Run::MissingResponse(o) = &mut actual {
+                o.requested_bytes ^= 1;
+                o.offset ^= 1;
+            }
+            assert!(compare_machine_history(graph, plan, &row, &actual).is_err());
+            if let Run::Complete(o) = &mut actual {
+                o.operations[0].offset ^= 1;
+            } else if let Run::MissingResponse(o) = &mut actual {
+                o.offset ^= 1;
+            }
+            match &actual {
+                Run::Complete(o) => {
+                    let event_index = o.operations.iter().position(|op| !op.events.is_empty());
+                    let byte_index = o.operations.iter().position(|op| !op.after.is_empty());
+                    if let Some(i) = event_index {
+                        let Run::Complete(o) = &mut actual else {
+                            unreachable!()
+                        };
+                        let event = o.operations[i].events.pop().unwrap();
+                        assert!(compare_machine_history(graph, plan, &row, &actual).is_err());
+                        let Run::Complete(o) = &mut actual else {
+                            unreachable!()
+                        };
+                        o.operations[i].events.push(event);
+                    }
+                    if let Some(i) = byte_index {
+                        let Run::Complete(o) = &mut actual else {
+                            unreachable!()
+                        };
+                        o.operations[i].after[0].bytes[0] ^= 1;
+                        assert!(compare_machine_history(graph, plan, &row, &actual).is_err());
+                        let Run::Complete(o) = &mut actual else {
+                            unreachable!()
+                        };
+                        o.operations[i].after[0].bytes[0] ^= 1;
+                    }
+                    let Run::Complete(o) = &mut actual else {
+                        unreachable!()
+                    };
+                    o.tier = decoded_tier(Slots256);
+                }
+                Run::MissingResponse(_) => {
+                    let Run::MissingResponse(o) = &mut actual else {
+                        unreachable!()
+                    };
+                    o.tier = decoded_tier(Slots256);
+                }
+            }
+            assert!(compare_machine_history(graph, plan, &row, &actual).is_err());
+            artifact.check().unwrap();
+            assert_eq!(artifact.bytes(), retained.as_slice());
+            assert_eq!(plan, &catalog);
+        }
+        assert_eq!(counts, (1usize << f.k, (1usize << f.k) - 1));
+        totals.0 += counts.0;
+        totals.1 += counts.1;
+        assert!(observe(graph, artifact.bytes(), plan, &vec![Available; f.k + 1]).is_err());
+        artifact.check().unwrap();
+        assert_eq!(artifact.bytes(), retained.as_slice());
+        assert_eq!(plan, &catalog);
+    }
+    assert_eq!(totals, (10, 7));
+}
+
+#[test]
+fn private_sparse4096_public_denial_and_wrong_source_before_link() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = target_dir.path().join("not-published");
+    for w in SPARSE4096_FIXTURES {
+        let f = w.fixture;
+        assert!(proof::verify_minimum_tier(f.source).is_err());
+        assert!(proof::verify_with_tier(f.source, Slots256).is_err());
+        assert!(build_heap_map_elf(f.source, &target).is_err());
+        assert!(!target.exists());
+    }
 }
