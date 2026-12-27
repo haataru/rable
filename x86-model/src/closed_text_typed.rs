@@ -586,6 +586,15 @@ fn exact_writes(recent: &[u8], slots: &[u16]) -> bool {
 }
 
 impl Trace {
+    pub(super) fn validate_append_entries(
+        &self,
+        image: &Image<'_>,
+        watch: &Watch,
+    ) -> Result<(), String> {
+        self.append
+            .as_ref()
+            .map_or(Ok(()), |mode| mode.validate_entries(image, watch))
+    }
     pub(super) fn append_pending(&self) -> bool {
         self.append
             .as_ref()

@@ -534,6 +534,9 @@ impl Watch {
             }
             image.instr(entry)?;
         }
+        if let Some(trace) = &self.text {
+            trace.validate_append_entries(image, self)?;
+        }
         Ok(())
     }
     fn record(&mut self, event: ResourceGraphEvent) -> Result<(), String> {

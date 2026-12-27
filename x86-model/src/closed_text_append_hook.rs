@@ -49,6 +49,27 @@ pub(super) struct AppendMode {
     pub(super) consumed: usize,
 }
 impl AppendMode {
+    pub(super) fn validate_entries(&self, image: &Image<'_>, watch: &Watch) -> Result<(), String> {
+        if (self.target.0..self.target.1).contains(&image.entry) {
+            return err("append linked symbol aliases process entry");
+        }
+        image.instr(self.target.0)?;
+        for site in &self.sites {
+            let ip = watch.functions[&site.role.function]
+                .0
+                .checked_add(u64::from(site.offset))
+                .ok_or("append site address overflow")?;
+            let i = image.instr(ip)?;
+            if i.mnemonic() != M::Call
+                || i.op0_kind() != K::NearBranch64
+                || i.near_branch64() != self.target.0
+                || i.next_ip() != ip + 5
+            {
+                return err("stored append descriptor does not bind actual direct CALL");
+            }
+        }
+        Ok(())
+    }
     pub(super) fn new(
         bytes: &[u8],
         sites: &[TextAppendLinkedSite],
