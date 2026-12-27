@@ -3,7 +3,9 @@
 //! not evidence by themselves; only a separate decoder can authenticate them.
 use crate::{
     dynamic_map_reference::Snapshot,
-    heap_map_reference::{Completion, Evaluation, Event, Operation, Outcome, SLOT_BYTES, mappings},
+    heap_map_reference::{
+        Completion, Evaluation, Event, HeapMapTier, Operation, Outcome, SLOT_BYTES, mappings_tier,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -52,6 +54,7 @@ pub struct ObservedStep {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mismatch {
+    Tier,
     StepCount,
     Site,
     Kind,
@@ -71,8 +74,8 @@ pub struct ComparisonError {
     pub mismatch: Mismatch,
 }
 
-#[derive(Default)]
 struct Bindings {
+    tier: HeapMapTier,
     /// Retired generation bindings stay here, never implying access rights.
     backings: BTreeMap<u64, (u64, u64)>,
     /// Actual runtime tokens are strictly monotonically minted, and never recycled.
@@ -155,7 +158,7 @@ impl Bindings {
             return Err(Mismatch::TableBinding);
         }
         let mut expected_maps = Vec::new();
-        for m in mappings(snapshot).map_err(|_| Mismatch::MappingBytes)? {
+        for m in mappings_tier(self.tier, snapshot).map_err(|_| Mismatch::MappingBytes)? {
             expected_maps.push(ObservedMapping {
                 base: self.base(m.backing)?,
                 bytes: m.bytes,
@@ -251,7 +254,12 @@ fn compare_records(
             mismatch: Mismatch::StepCount,
         });
     }
-    let mut b = Bindings::default();
+    let mut b = Bindings {
+        tier: expected.tier(),
+        backings: BTreeMap::new(),
+        owners: BTreeMap::new(),
+        last_token: 0,
+    };
     for (site, (want, got)) in expected.steps.iter().zip(observed).enumerate() {
         let fail = |mismatch| ComparisonError { site, mismatch };
         let mut check = || -> Result<(), Mismatch> {
@@ -486,7 +494,27 @@ pub fn compare_machine(
     expected: &Evaluation,
     run: &rable_x86_model::HeapMapModelRun,
 ) -> Result<(), ComparisonError> {
+    compare_machine_tier(HeapMapTier::Slots8, expected, run)
+}
+
+/// Opt-in widened comparison, with the selected tier authenticated against
+/// both the independent reference evaluation and the decoder's actual result.
+pub fn compare_machine_tier(
+    tier: HeapMapTier,
+    expected: &Evaluation,
+    run: &rable_x86_model::HeapMapModelRun,
+) -> Result<(), ComparisonError> {
     use rable_x86_model::HeapMapModelRun as Run;
+    let actual_tier = match run {
+        Run::Complete(actual) => actual.tier,
+        Run::MissingResponse(actual) => actual.tier,
+    };
+    if expected.tier() != tier || actual_tier != tier {
+        return Err(ComparisonError {
+            site: 0,
+            mismatch: Mismatch::Tier,
+        });
+    }
     match run {
         Run::Complete(actual) => compare_finished(
             expected,

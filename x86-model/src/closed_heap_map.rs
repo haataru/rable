@@ -9,11 +9,47 @@ use super::{
     err, word,
 };
 use std::collections::{BTreeMap, BTreeSet};
-pub(super) const MAX_MAP_EVENTS: usize = 16384;
+pub(super) const MAX_MAP_CONTROL_WRITES: usize = 16_384;
+pub(super) const MAX_MAP_EVENTS: usize = 16_384;
 const MAX_OPS: usize = 64;
 const CONTROL_BYTES: usize = 520;
 const ENTRY_BYTES: u64 = 24;
 const SAVED: [R; 5] = [R::RBX, R::R12, R::R13, R::R14, R::R15];
+/// Explicitly sealed bounded capacity tiers. Larger tiers do not alter the
+/// existing narrow observer, ordinary memory model, or resource profiles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeapMapTier {
+    Slots8,
+    Slots16,
+    Slots64,
+}
+impl HeapMapTier {
+    pub const fn max_slots(self) -> u64 {
+        match self {
+            Self::Slots8 => 8,
+            Self::Slots16 => 16,
+            Self::Slots64 => 64,
+        }
+    }
+    pub const fn allows_slots(self, slots: u64) -> bool {
+        slots == 0 || (slots >= 2 && slots <= self.max_slots() && slots.is_power_of_two())
+    }
+    pub const fn max_mapping_bytes(self) -> u64 {
+        self.max_slots() * ENTRY_BYTES
+    }
+    pub(super) const fn allows_mapping_bytes(self, bytes: u64) -> bool {
+        bytes.is_multiple_of(ENTRY_BYTES) && self.allows_slots(bytes / ENTRY_BYTES)
+    }
+    /// Wide aggregate byte/event bounds. The legacy narrow observer retains
+    /// its existing per-operation bound without a new aggregate restriction.
+    pub const fn max_total_events(self) -> Option<usize> {
+        match self {
+            Self::Slots8 => None,
+            Self::Slots16 => Some(32_768),
+            Self::Slots64 => Some(131_072),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum HeapMapOperation {
     Create,
@@ -109,6 +145,7 @@ pub struct HeapMapOperationObservation {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeapMapObservation {
+    pub tier: HeapMapTier,
     pub elf: ElfObservation,
     pub operations: Vec<HeapMapOperationObservation>,
     pub allocations_consumed: usize,
@@ -235,7 +272,7 @@ impl HeapMapPlan {
 // Binding of the fixed map-only static descriptor. It is not a caller-directed
 // memory address. Symbol must be a global STT_OBJECT, exact size, allocated
 // writable nonexecutable section. The image loader separately validates maps.
-fn state_address(bytes: &[u8]) -> Result<u64, String> {
+fn state_address(bytes: &[u8], image: &Image<'_>, tier: HeapMapTier) -> Result<u64, String> {
     let off = usize::try_from(word(bytes, 40, 8)?).map_err(|_| "heap map section offset")?;
     let n = word(bytes, 60, 2)? as usize;
     if word(bytes, 58, 2)? != 64 || n == 0 || n > 1024 {
@@ -281,10 +318,46 @@ fn state_address(bytes: &[u8]) -> Result<u64, String> {
         return err("heap map symbol bound");
     }
     let mut found = None;
+    let mut found_tier = false;
     for s in symbols.as_chunks::<24>().0 {
         let at = word(s, 0, 4)? as usize;
         if at >= strings.len() {
             return err("heap map symbol name invalid");
+        }
+        if strings[at..].starts_with(b"rable_map_tier\0") {
+            if found_tier || tier == HeapMapTier::Slots8 {
+                return err("unexpected or duplicate heap map tier marker");
+            }
+            let h = section(word(s, 6, 2)? as usize)?;
+            let base = word(s, 8, 8)?;
+            let off = base
+                .checked_sub(word(h, 16, 8)?)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("heap map tier marker extent")?;
+            if s[4] != 0x11
+                || s[5] != 0
+                || word(h, 4, 4)? != 1
+                || word(h, 8, 8)? & 7 != 2
+                || word(s, 16, 8)? != 8
+                || base == 0
+                || !base.is_multiple_of(8)
+                || word(data(h)?, off, 8)? != tier.max_slots()
+                || image.code.iter().any(|r| {
+                    let end = r.addr + r.data.len() as u64;
+                    base.checked_add(8)
+                        .is_none_or(|stop| base < end && r.addr < stop)
+                })
+                || !image.readonly.iter().any(|r| {
+                    base.checked_sub(r.addr)
+                        .and_then(|n| usize::try_from(n).ok())
+                        .and_then(|n| word(r.data, n, 8).ok())
+                        == Some(tier.max_slots())
+                })
+            {
+                return err("heap map tier marker differs");
+            }
+            found_tier = true;
+            continue;
         }
         if !strings[at..].starts_with(b"rable_map_state\0") {
             continue;
@@ -311,6 +384,9 @@ fn state_address(bytes: &[u8]) -> Result<u64, String> {
         {
             return err("heap map state symbol differs");
         }
+    }
+    if (tier != HeapMapTier::Slots8) != found_tier {
+        return err("missing heap map tier marker");
     }
     found.ok_or("missing heap map state symbol".into())
 }
@@ -346,7 +422,7 @@ impl Control {
                 continue;
             }
             if token >= frontier
-                || !matches!(cap, 0 | 48 | 96 | 192)
+                || !memory.heap_map_tier()?.allows_mapping_bytes(cap)
                 || len != cap
                 || ((base == 0) != (cap == 0))
             {
@@ -400,6 +476,7 @@ impl Control {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeapMapMissingResponse {
+    pub tier: HeapMapTier,
     pub site: u32,
     pub offset: u32,
     pub args: [u64; 4],
@@ -518,7 +595,9 @@ fn fresh_pending(
     {
         return err("move destination occupied");
     }
-    if site.operation == HeapMapOperation::Reserve && !matches!(args[1], 0 | 2 | 4 | 8) {
+    if site.operation == HeapMapOperation::Reserve
+        && !mem(cpu).heap_map_tier()?.allows_slots(args[1])
+    {
         return err("heap map requested capacity outside profile");
     }
     let result = (site.operation == HeapMapOperation::Move).then_some([token, 0]);
@@ -931,8 +1010,11 @@ fn main_writes(
     Ok(false)
 }
 fn step(cpu: &mut Cpu<'_>, i: &Instruction) -> Result<Option<u64>, String> {
-    cpu.step(i)
-        .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))
+    let result = cpu.step(i);
+    if mem(cpu).heap_map_event_exhausted() {
+        return err("heap map event budget exhausted (inconclusive)");
+    }
+    result.map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))
 }
 fn no_role_writes(cpu: &mut Cpu<'_>) -> Result<(), String> {
     if cpu.resource_frames[0]
@@ -953,10 +1035,24 @@ pub fn model_closed_heap_map_elf_checked(
     plan: &HeapMapPlan,
     choices: &[ResourceFixtureAllocation],
 ) -> Result<HeapMapModelRun, String> {
+    model_closed_heap_map_elf_tier_checked(bytes, fuel, plan, choices, HeapMapTier::Slots8)
+}
+
+/// Exact complete or missing response for an explicitly selected bounded tier.
+pub fn model_closed_heap_map_elf_tier_checked(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &HeapMapPlan,
+    choices: &[ResourceFixtureAllocation],
+    tier: HeapMapTier,
+) -> Result<HeapMapModelRun, String> {
     if bytes.len() > 16 * 1024 * 1024 || fuel == 0 || fuel > 5_000_000 || choices.len() > 3 {
         return err("heap map decoded work bound exceeded");
     }
-    let mut memory = Memory::new_heap_map_fixture(choices)?;
+    let mut memory = match tier {
+        HeapMapTier::Slots8 => Memory::new_heap_map_fixture(choices)?,
+        _ => Memory::new_heap_map_fixture_tier(choices, tier)?,
+    };
     let image = Image::new(bytes, Some(&mut memory))?;
     let funcs = fixed_fixture_symbols(
         bytes,
@@ -977,7 +1073,7 @@ pub fn model_closed_heap_map_elf_checked(
         return err("heap map fixed startup entry differs");
     }
     plan.validate(&image, &funcs)?;
-    memory.bind_heap_map_control(state_address(bytes)?, CONTROL_BYTES)?;
+    memory.bind_heap_map_control(state_address(bytes, &image, tier)?, CONTROL_BYTES)?;
     let initial = Control::read(&memory, &[])?;
     if initial.frontier != 1 || !initial.rows.is_empty() {
         return err("heap map initial static state differs");
@@ -1101,6 +1197,7 @@ pub fn model_closed_heap_map_elf_checked(
                             }
                             no_role_writes(&mut cpu)?;
                             return Ok(HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+                                tier,
                                 site: u32::from(p.site.marker.value) - 1,
                                 offset: p.site.offset,
                                 args: p.args,
@@ -1294,6 +1391,7 @@ pub fn model_closed_heap_map_elf_checked(
                 let exit = step(&mut cpu, &i)?.ok_or("heap map no final exit")?;
                 let consumed = mem(&cpu).heap_map_consumed()?;
                 return Ok(HeapMapModelRun::Complete(HeapMapObservation {
+                    tier,
                     elf: ElfObservation {
                         exit: exit as u8,
                         exit_arg: exit,
@@ -1318,7 +1416,17 @@ pub fn model_closed_heap_map_elf(
     plan: &HeapMapPlan,
     choices: &[ResourceFixtureAllocation],
 ) -> Result<HeapMapObservation, String> {
-    match model_closed_heap_map_elf_checked(bytes, fuel, plan, choices)? {
+    model_closed_heap_map_elf_tier(bytes, fuel, plan, choices, HeapMapTier::Slots8)
+}
+/// Complete result only, with an explicit bounded capacity tier.
+pub fn model_closed_heap_map_elf_tier(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &HeapMapPlan,
+    choices: &[ResourceFixtureAllocation],
+    tier: HeapMapTier,
+) -> Result<HeapMapObservation, String> {
+    match model_closed_heap_map_elf_tier_checked(bytes, fuel, plan, choices, tier)? {
         HeapMapModelRun::Complete(o) => Ok(o),
         HeapMapModelRun::MissingResponse(_) => {
             err("heap map allocation schedule exhausted (inconclusive)")
@@ -1329,6 +1437,87 @@ pub fn model_closed_heap_map_elf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn heap_map_tier_marker_exact_readonly_identity() {
+        use super::super::Load;
+        fn put(b: &mut [u8], at: usize, n: usize, v: u64) {
+            b[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
+        }
+        // Minimal symbol/section fixture: null + STRTAB + SYMTAB + state +
+        // tier rodata. The actual loader remains independently invoked by
+        // the production decoder; here exercise the marker-binding parser.
+        let mut bytes = vec![0u8; 1000];
+        let table = 64usize;
+        let sh = |i: usize| table + i * 64;
+        put(&mut bytes, 40, 8, table as u64);
+        put(&mut bytes, 58, 2, 64);
+        put(&mut bytes, 60, 2, 5);
+        let strings = b"\0rable_map_state\0rable_map_tier\0";
+        bytes[384..384 + strings.len()].copy_from_slice(strings);
+        put(&mut bytes, sh(1) + 4, 4, 3);
+        put(&mut bytes, sh(1) + 24, 8, 384);
+        put(&mut bytes, sh(1) + 32, 8, strings.len() as u64);
+        put(&mut bytes, sh(2) + 4, 4, 2);
+        put(&mut bytes, sh(2) + 24, 8, 432);
+        put(&mut bytes, sh(2) + 32, 8, 72);
+        put(&mut bytes, sh(2) + 40, 4, 1);
+        put(&mut bytes, sh(2) + 56, 8, 24);
+        put(&mut bytes, sh(3) + 4, 4, 1);
+        put(&mut bytes, sh(3) + 8, 8, 3);
+        put(&mut bytes, sh(3) + 16, 8, 0x2000);
+        put(&mut bytes, sh(3) + 32, 8, 520);
+        put(&mut bytes, sh(4) + 4, 4, 1);
+        put(&mut bytes, sh(4) + 8, 8, 2);
+        put(&mut bytes, sh(4) + 16, 8, 0x3000);
+        put(&mut bytes, sh(4) + 24, 8, 512);
+        put(&mut bytes, sh(4) + 32, 8, 8);
+        put(&mut bytes, 456, 4, 1);
+        put(&mut bytes, 460, 1, 0x11);
+        put(&mut bytes, 462, 2, 3);
+        put(&mut bytes, 464, 8, 0x2000);
+        put(&mut bytes, 472, 8, 520);
+        put(&mut bytes, 480, 4, 17); // exact second name after first null
+        put(&mut bytes, 484, 1, 0x11);
+        put(&mut bytes, 486, 2, 4);
+        put(&mut bytes, 488, 8, 0x3000);
+        put(&mut bytes, 496, 8, 8);
+        let inspect = |b: &[u8], tier, loaded: &[u8], executable| {
+            let image = Image {
+                entry: 0,
+                byte_profile: true,
+                code: if executable {
+                    vec![Load {
+                        addr: 0x3000,
+                        data: loaded,
+                    }]
+                } else {
+                    vec![]
+                },
+                readonly: vec![Load {
+                    addr: 0x3000,
+                    data: loaded,
+                }],
+            };
+            state_address(b, &image, tier)
+        };
+        use HeapMapTier::*;
+        for tier in [Slots16, Slots64] {
+            let v = tier.max_slots();
+            put(&mut bytes, 512, 8, v);
+            let loaded = v.to_le_bytes();
+            assert_eq!(inspect(&bytes, tier, &loaded, false), Ok(0x2000));
+            assert!(inspect(&bytes, Slots8, &loaded, false).is_err());
+            assert!(inspect(&bytes, tier, &0u64.to_le_bytes(), false).is_err());
+            assert!(inspect(&bytes, tier, &loaded, true).is_err());
+            put(&mut bytes, sh(4) + 8, 8, 3);
+            assert!(inspect(&bytes, tier, &loaded, false).is_err());
+            put(&mut bytes, sh(4) + 8, 8, 2);
+        }
+        put(&mut bytes, sh(2) + 32, 8, 48); // no marker
+        assert_eq!(inspect(&bytes, Slots8, &[], false), Ok(0x2000));
+        assert!(inspect(&bytes, Slots64, &[], false).is_err());
+    }
+
     fn row(token: u64, base: u64, cap: u64) -> HeapMapTableState {
         HeapMapTableState {
             token,

@@ -40,6 +40,22 @@ compile_error!("typed-tail runtime must be isolated from other optional buffer A
 ))]
 compile_error!("heap-map runtime must be isolated from other optional buffer ABI profiles");
 
+// Widening is selected only by the explicit isolated compiler tier object.
+// Never infer a tier from a runtime reserve argument, combine markers, or
+// alter the original 0/2/4/8 runtime's exported symbols.
+#[cfg(any(
+    all(rable_buffer_heap_map_slots16, not(rable_buffer_heap_map)),
+    all(rable_buffer_heap_map_slots64, not(rable_buffer_heap_map)),
+    all(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64),
+))]
+compile_error!("heap-map wide tier requires one explicit exclusive map configuration");
+
+#[cfg(rable_buffer_heap_map_slots16)]
+#[unsafe(export_name = "rable_map_tier")]
+pub static MAP_RUNTIME_TIER: u64 = 16;
+#[cfg(rable_buffer_heap_map_slots64)]
+#[unsafe(export_name = "rable_map_tier")]
+pub static MAP_RUNTIME_TIER: u64 = 64;
 use core::{arch::asm, ptr};
 
 const LIMIT: i64 = -1;
@@ -1329,7 +1345,18 @@ mod heap_map {
 
     #[inline(always)]
     fn valid_capacity(n: u64) -> bool {
-        matches!(n, 0 | 2 | 4 | 8)
+        #[cfg(not(any(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64)))]
+        {
+            matches!(n, 0 | 2 | 4 | 8)
+        }
+        #[cfg(rable_buffer_heap_map_slots16)]
+        {
+            matches!(n, 0 | 2 | 4 | 8 | 16)
+        }
+        #[cfg(rable_buffer_heap_map_slots64)]
+        {
+            matches!(n, 0 | 2 | 4 | 8 | 16 | 32 | 64)
+        }
     }
     #[inline(always)]
     fn table_slots(b: &Buffer) -> Option<u64> {
@@ -1347,12 +1374,19 @@ mod heap_map {
             48 => Some(2),
             96 => Some(4),
             192 => Some(8),
+            #[cfg(any(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64))]
+            384 => Some(16),
+            #[cfg(rable_buffer_heap_map_slots64)]
+            768 => Some(32),
+            #[cfg(rable_buffer_heap_map_slots64)]
+            1536 => Some(64),
             _ => None,
         }
     }
 
     // Safety: every call site establishes an allocator-backed region of
-    // n*24 bytes (n<=8), slot<n, lane in {0,8,16}, and initialized reads.
+    // n*24 bytes (n<=64 in the explicit wide tier, <=8 by default), slot<n,
+    // lane in {0,8,16}, and initialized reads.
     #[inline(always)]
     unsafe fn read_lane(base: *mut u8, slot: u64, lane: u64) -> u64 {
         unsafe {

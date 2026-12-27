@@ -26,14 +26,19 @@ pub(super) fn validate_object(
     imports: &BTreeSet<&str>,
     exports: &BTreeSet<&str>,
 ) -> Result<(), String> {
-    validate_object_kind(bytes, imports, exports, false)
+    validate_object_kind(bytes, imports, exports, None)
 }
 fn validate_object_kind(
     bytes: &[u8],
     imports: &BTreeSet<&str>,
     exports: &BTreeSet<&str>,
-    map_state: bool,
+    map_tier: Option<u64>,
 ) -> Result<(), String> {
+    if !matches!(map_tier, None | Some(8 | 16 | 64)) {
+        return Err("unknown map object tier".into());
+    }
+    let map_state = map_tier.is_some();
+    let expected_marker = map_tier.filter(|&n| n != 8);
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid buffer ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
@@ -54,10 +59,35 @@ fn validate_object_kind(
     let mut actual_imports = BTreeSet::new();
     let mut actual_exports = BTreeSet::new();
     let mut actual_map_state = false;
+    let mut actual_marker = None;
     for symbol in file.symbols() {
         let name = symbol.name().map_err(|e| e.to_string())?;
         if symbol.is_weak() {
             return Err(format!("weak buffer symbol: {name}"));
+        }
+        if name == "rable_map_tier" {
+            let expected = expected_marker.ok_or("unexpected map tier marker")?;
+            let section = symbol
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .ok_or("map tier marker section absent")?;
+            let data = section
+                .data_range(symbol.address(), symbol.size())
+                .map_err(|e| e.to_string())?
+                .ok_or("map tier marker outside section")?;
+            if !symbol.is_global()
+                || !symbol.is_definition()
+                || symbol.kind() != SymbolKind::Data
+                || section.kind() != SectionKind::ReadOnlyData
+                || section.align() < 8
+                || !symbol.address().is_multiple_of(8)
+                || symbol.size() != 8
+                || data != expected.to_le_bytes()
+                || actual_marker.replace(expected).is_some()
+            {
+                return Err("map tier marker differs".into());
+            }
+            continue;
         }
         if symbol.is_undefined() {
             if symbol.index().0 == 0 && name.is_empty() {
@@ -106,16 +136,52 @@ fn validate_object_kind(
             }
         }
     }
-    if &actual_imports != imports || &actual_exports != exports || actual_map_state != map_state {
+    if &actual_imports != imports
+        || &actual_exports != exports
+        || actual_map_state != map_state
+        || actual_marker != expected_marker
+    {
         return Err("buffer object symbol set differs from fixed ABI".into());
     }
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeapMapRuntimeTier {
+    Slots8,
+    #[cfg(test)]
+    Slots16,
+    #[cfg(test)]
+    Slots64,
+}
+impl HeapMapRuntimeTier {
+    fn slots(self) -> u64 {
+        match self {
+            Self::Slots8 => 8,
+            #[cfg(test)]
+            Self::Slots16 => 16,
+            #[cfg(test)]
+            Self::Slots64 => 64,
+        }
+    }
+    fn cfg(self) -> Option<&'static str> {
+        match self {
+            Self::Slots8 => None,
+            #[cfg(test)]
+            Self::Slots16 => Some("rable_buffer_heap_map_slots16"),
+            #[cfg(test)]
+            Self::Slots64 => Some("rable_buffer_heap_map_slots64"),
+        }
+    }
+}
 pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
+    compile_heap_map_runtime_tier(HeapMapRuntimeTier::Slots8)
+}
+pub(super) fn compile_heap_map_runtime_tier(tier: HeapMapRuntimeTier) -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;
-    run(Command::new("rustc").current_dir(tmp.path()).args([
+    let mut command = Command::new("rustc");
+    command.current_dir(tmp.path()).args([
         "--edition",
         "2024",
         "--target",
@@ -133,12 +199,20 @@ pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
         "warnings",
         "--cfg",
         "rable_buffer_heap_map",
-        "runtime.rs",
-        "-o",
-        "runtime.o",
-    ]))?;
+    ]);
+    if let Some(flag) = tier.cfg() {
+        // The wider exact capacity match must not introduce an indirect jump
+        // table into the bounded independent decoder's direct-control profile.
+        // Leave the original Slots8 compiler arguments unchanged.
+        command.args(["--cfg", flag, "-C", "jump-tables=no"]);
+    }
+    run(command.args(["runtime.rs", "-o", "runtime.o"]))?;
     let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
-    let exports = [
+    validate_object_kind(&bytes, &BTreeSet::new(), &map_exports(), Some(tier.slots()))?;
+    Ok(bytes)
+}
+fn map_exports() -> BTreeSet<&'static str> {
+    [
         "rable_map_create",
         "rable_map_try_reserve",
         "rable_map_put",
@@ -146,10 +220,9 @@ pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
         "rable_map_remove",
         "rable_map_drop",
     ]
-    .into();
-    validate_object_kind(&bytes, &BTreeSet::new(), &exports, true)?;
-    Ok(bytes)
+    .into()
 }
+
 #[test]
 fn private_heap_map_runtime_exact_isolated_object_without_launch() {
     let bytes = compile_heap_map_runtime().unwrap();
@@ -169,6 +242,30 @@ fn private_heap_map_runtime_exact_isolated_object_without_launch() {
         .unwrap();
     assert_eq!(state.size(), 520);
     assert_eq!(state.kind(), SymbolKind::Data);
+}
+#[test]
+fn private_heap_map_runtime_exact_wide_tiers_and_cross_tier_denial_without_launch() {
+    let tiers = [
+        HeapMapRuntimeTier::Slots8,
+        HeapMapRuntimeTier::Slots16,
+        HeapMapRuntimeTier::Slots64,
+    ];
+    for tier in tiers {
+        let bytes = compile_heap_map_runtime_tier(tier).unwrap();
+        for other in tiers {
+            let accepted = validate_object_kind(
+                &bytes,
+                &BTreeSet::new(),
+                &map_exports(),
+                Some(other.slots()),
+            )
+            .is_ok();
+            assert_eq!(accepted, other == tier);
+        }
+        assert!(
+            validate_object(&bytes, &BTreeSet::new(), &FUNCTIONS.map(|(n, _)| n).into()).is_err()
+        );
+    }
 }
 #[cfg(test)]
 fn compile_runtime() -> Result<Vec<u8>, String> {
