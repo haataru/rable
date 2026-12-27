@@ -1,0 +1,173 @@
+# Rable capability matrix: functional MVP checkpoint
+
+**Research preview, 2026-12-27.** This is a revision-specific inventory, not
+a release announcement or a new definition of MVP. The acceptance target
+remains [functional MVP acceptance](mvp-acceptance.md), followed separately
+by the [hardening gate](mvp-hardening-plan.md).
+
+- **Published source baseline:** `4a4712a46fce1350dd5ec1cc7933dab9e538e230`
+  (main at the time of this inventory).
+- **Integration candidate:** `81f27a1398ff34c2fd623eeb12350205db01eb47`.
+  Candidate-only changes are labeled below; their presence at that revision
+  is not a claim that main, the complete integration CI, packaged acceptance
+  or an official release has been updated.
+- Evidence rows describe the admitted source paths and recorded exact
+  fixtures. They do not extrapolate a successful bounded case to an
+  unrestricted implementation of the corresponding feature.
+
+## Reading the evidence
+
+| Evidence | What it establishes | What it does not establish |
+| --- | --- | --- |
+| Source proof | The implementation establishes the supported obligations of the stated contract in the modeled semantics, with inconclusive obligations rejected. Total functions also establish their supported termination conditions. | That the specification describes everything the caller intends, or that every host effect/backend translation is correct. |
+| Independent finite allocation histories | For a sealed closed graph with at most K positive growth responses, the relevant finite schedules of granted/denied requests are compared with the source model, proof observations and decoded exact ELF. Some routes also explicitly compare all shorter completed and incomplete prefixes. | All possible programs, physical heap traces, hostile allocators or actual process behaviors in unmodeled environments. |
+| Representative decoded histories | The same emitted image is compared against independent source and modeled transport/byte observations for a bounded set of representative inputs and response schedules. | Exhaustive proof for every input file/stream or universal compiler refinement. |
+| Controlled Linux observation | The exact model-gated image executes selected ordinary or fixed scratch inputs; return and permitted observable effects are checked according to that fixture. | A real trace of every allocator decision, all possible short writes, arbitrary host inputs or production assurance. |
+| Proof kernel/Lean | Tessera checks explicit dependent proofs; portable linear replay checks its supported certificates; Lean establishes properties of its own formal definitions. | A theorem in one of these systems does not by itself admit arbitrary Rable source or certify the Rust compiler, solver, Cranelift or operating system. |
+
+These distinctions apply even when a test corpus is extensive. A proof-only
+CLI success is not a native artifact. A physical regression of a fixed
+fixture is not a build-time execution gate for general admitted sources.
+
+## Verification and ordinary source
+
+| Public route at baseline | Supported capability | Current boundary |
+| --- | --- | --- |
+| `verify FILE.rb`, ordinary `build FILE.rb` | Typed ordinary functions, checked integer arithmetic and control flow, bounded initialized aggregates, nonescaping supported internal references/slices, imported modules, nominal records and sums, finite generic specialization, Copy-value methods, static traits/bounds. Ordinary verification checks all functions. | Bounded type/layout/call profiles and explicit contracts; generic inference is restricted to known type witnesses and exact const shapes. Recursive layouts, arbitrary reference escape, dynamic dispatch and arbitrary mixed effectful/resource programs are not inferred or admitted by ordinary build. |
+| `check-mir`, `generate-portable`, `check-portable`, `build-portable`, `build-linear` | Canonical typed MIR evidence and independent replay in the documented linear fragment; explicit proof artifacts and source binding. | Portable replay is restricted. Ordinary solver admission and separate explicit Tessera proof checking are not interchangeable. |
+| `verify-resource` | Compositional abstract byte-owner contracts, including admitted move/borrow/return and failure branches. | Proof only; does not emit or execute a resource ELF. |
+| `verify-sequence`, `verify-sequence-module` | Initialized typed sequence proof. The module route checks reachable calls from a closed main, including the supported owner transitions and scoped loans. | Proof only. Uncalled functions receive static checks, so they are not counted as executed histories. Unsupported/inconclusive proof is not admission. |
+| `verify-byte-stdio`, `verify-line-stdio`, `verify-line-abi`, `verify-line-output`, `verify-stream-transition` | Proof of the supported pure callback, layout, output extent or transition relation for the selected input/output profile. | The proof path itself does not perform native I/O or publish an ELF. |
+
+See the [language guide](guide.md), [CLI contracts](cli.md) and
+[proof-only resource profile](bounded-resource-build-profile.md) for precise
+type, contract and layout limits. The ordinary `validate` route can compare
+MIR evaluation, independently decoded machine execution and a real process.
+Ordinary executable validation is an explicit execution operation; do not
+assume that every build route runs a generated program.
+
+## Executable profile matrix
+
+Unless labeled **candidate delta**, rows describe the published baseline.
+Explicit build profiles require an unused output path. Unsupported proof,
+source shape, layouts or comparison results fail rather than retrying an
+unrelated profile.
+
+| Route | Real admitted operation | Key bounds / exclusions | Machine evidence and build-time process |
+| --- | --- | --- | --- |
+| Ordinary `build` / `validate` | Native closed ordinary computation; reusable verified pure library algorithms, bounded call/record/array/slice examples. | Supported ordinary MIR and native ABI only; not arbitrary heap or OS effects. | Source admission and supported concrete MIR/decoded/native comparisons via `validate`; ordinary build is not a universal translation theorem. |
+| `build --profile resource` | Closed standalone `Vec<u8>` graphs, explicit owner moves/cleanup, supported shared/exclusive borrowing and owner-valued function returns. | At most 4 live owners, 64 bytes per owner, 3 positive growth responses per expanded path; other bounded call/frame/event limits. No arbitrary allocators, external inputs, or general Drop. | Exact finite allocation-history comparison plus a controlled ordinary process at baseline. **Candidate delta:** model-only public build, retained non-executable image until same-image model gate and publication; separate fixed Linux examples remain. |
+| `build --profile typed-sequence` | Native initialized Copy scalar or nonempty flat scalar-record vectors; nominal identity, explicit owner cleanup; nonmutating fresh-owner and Take/return helpers. One-frame `vec_try_pop`, `vec_try_replace`, or both, returning previous value or None. | 64 bytes per owner, finite constant capacity/index and bounded calls, at most 3 positive growth responses. No general nested/non-Copy elements, reference escapes or arbitrary mixing of mutation and calls. | Exact finite histories; nonmutating and one-kind mutation also run a controlled ordinary build-time process. One-frame mixed mutation build is model-only. **Candidate delta:** composed graphs with both stored operation kinds admit a separate model-only route; the composed one-kind mutation graph remains unsupported. |
+| `build --profile text` | Closed `String`, `Vec<u8>`, `Vec<u16>`, checked consuming UTF-8 conversion with original-owner recovery on invalid bytes, read initialized bytes and execute supported owner-return helpers. | 64 bytes per owner, at most 3 positive growth choices, only bool/u8/u16/u64 Copy roles, bounded call depth/work. No whole-owner loans, general lifetime system or arbitrary dynamic element shapes in this route. | Complete bounded source/reference/byte/decoded allocation histories; public build does not execute its artifact. **Candidate delta:** `string_try_append(&mut dst, &src)` for distinct String holders, exact suffix, source/peer preservation, transactional growth and above-64-byte refusal; same-image model-only publication, separately fixed Linux growth/no-growth/refusal regressions. |
+| `build --profile scoped-loan` | Closed acyclic direct shared/exclusive `Vec<T>` holder calls to Unit helpers with exact restoration of the original lender. Supported shared reads and exclusive storage updates. | 64-byte machine profile; at most 3 positive growth responses and bounded role/activation/stack budgets. One loan formal per helper at baseline; no escaping/stored references, forwarding, reborrows or arbitrary owner/value mixed ABI. | Complete and shorter histories compared on exact retained compiler image; no generated process at build time. **Candidate delta:** uniform two-loan helpers, distinct lender identities, ordered restoration of both; no mixed arities or unrestricted alias analysis. |
+| `build --profile file-prefix` | Fixed read-only `input.txt` prefix acquisition, cleanup, ordinary verified helper on exact bytes. | 0..16-byte bound and overflow probe. Fixed relative path and trusted working directory. | Proof and representative decoded histories; controlled scratch input/exit comparison gates exact build. Does not read the user's runtime input during compilation. |
+| `build --profile file-fold` | Acquire fixed `input.txt`, close/release, fold verified pure `init/step/finish` over exact chunks and return an application status. | Up to 4096 bytes, 16-byte chunks, flat Copy state (1..8 words), 0..127 application status, transport status separate. No caller path, arbitrary output or arbitrary effectful callback. | Proof plus representative sampled source/decoded histories; no generated process or real runtime-file access during compilation. Fixed Linux acquisition/fold fixtures are separate. |
+| **Candidate-only:** `build --profile file-report` | Same acquisition/fold plus pure `fold_report(State)` and exact final stdout byte sequence. If acquisition fails, no formatter/output. | Fixed 4096-byte file, up to 16 output bytes, write one byte at a time; terminal output failure returns 136, already delivered prefix may remain. | Proof and representative sampled decoded histories, including each first write failure position for largest observed report extent. No build-time generated process or runtime input access. One separate retained fixed Linux fixture covered absent/empty/17/257/4096/4097-byte inputs and initial stdout denial; partial output failures remain modeled. |
+| `build-byte-stdio`, `build-line-stdio`, `build-line-report` | Real stdin byte or one LF-framed line processed by ordinary verified callbacks, optionally real stdout. | One byte, or at most 16 stored line bytes and 17 completed reads; one-line report up to 16 stdout bytes with reserved write-failure exit 255. No arbitrary I/O composition. | Profile-specific decoded/controlled native corpus on exact artifact before publication. |
+| `build-stream-report` | Stateful native stdin/stdout stream; verified pure initializer/transition/formatting, carry state across completed lines and commit it only after completed output. | At most 32 line attempts, each at most 16 input/output bytes; distinct source outcome and process stop (0..6); bounded typed state/ABI. | Profile-specific model and controlled Linux corpus, without C/Python application adapters. Not unbounded streaming or a general event/effect runtime. |
+| `build-object`, scalar object, and corresponding linear object commands | Verified freestanding or scalar transport object; supported ordinary instructions without OS startup wrapper. | Only documented low-level ABI; no general heap, interrupts, scheduler, device layer, or arbitrary operating-system calls. | Hosted object/reference checks and a separate fixed verified journal QEMU component boot with assembly bootstrap; no general Rable bootloader/OS or hardware certification. |
+
+The supported profile names are the actual specific commands in each
+revision's help; **automatic profile selection is not part of either pinned
+revision's public interface**. A future planner must choose a single checked
+whole-source route, reject ambiguous/unsupported programs and never silently
+combine the independently admitted effects. Automatic selection would reduce
+the user's routing burden, not by itself expand what programs can compile.
+
+Details: [resource](bounded-resource-build-profile.md), [typed sequences](bounded-typed-sequence-build-profile.md),
+[Text](bounded-text-build-profile.md), [file-prefix](file-prefix-driver-design.md),
+[stream](bounded-stream-public-acceptance.md), [freestanding](freestanding-design.md),
+[guest evidence](freestanding-guest-observation.md). Candidate-only detailed
+file-report and append evidence lives with the integration candidate; it
+must not be treated as baseline support.
+
+## Programs that show the boundary
+
+Choose each command's documented trusted environment and a fresh output.
+These are representative examples, not proof by example of an unrestricted
+language.
+
+- [Ordinary map](../library/bounded_map_example.rb): exact fixed-capacity
+  associative insertion, replacement, lookup and removal; native and
+  independent scalar-object checks. `BoundedMap<T,N>` uses initialized
+  inline key/value arrays with at most 8 u64 keys, unique active-prefix
+  entries and a linear search, not a hash table or dynamically grown heap.
+- [Bounded deque](../library/bounded_deque_example.rb) and
+  [measurement report](guide.md#measurement-report-a-composed-executable):
+  reusable inline collections and exact typed results; distinguish the
+  proof-only [record-valued deque](../library/record_deque_example.rb)
+  from the observed native scalar examples.
+- [Moved owners](../examples/closed-resource/moved-owners.rb),
+  [typed record sequences](../examples/closed-typed-sequence/distinct-records.rb)
+  and [value replacement+pop](../examples/closed-typed-sequence/mixed-status.rb):
+  real heap-backed closed graphs, but different profile routes.
+- [Fixed file fold](../examples/bounded-file-fold/): read a real binary
+  file in one ELF, close all resources, compute its checksum. The candidate
+  example in `examples/bounded-file-report/` additionally emits the exact
+  bounded checksum text from a source formatter.
+- [Temperature stream](temperature-stream-profile-example.md): a single
+  standalone ELF processes multiple actual measurement lines and remembers
+  the alarm state across lines; fixed transport limits still apply.
+- [Journal guest](freestanding-guest-observation.md): a fixed verified
+  bounded component executed with an independent assembly bootstrap in
+  an isolated emulated guest, not a native Rable OS.
+
+**Candidate-only library milestone:** `library/slice_cursor.rb` adds a
+pure `next<T>(view: &[T], position: u64) -> Option<SliceItem<T>>` for shared
+scalar slices of up to 64 logical elements. It returns an exact copied
+value and next offset, or None when exhausted; the caller resupplies the
+same view. Source proof/reference and actual decoded fixed-image
+comparisons are present at the candidate revision. It does not store a
+reference, establish an iterator lifetime, or provide a general
+`Iterator` implementation, heap-vector traversal or mutating iterator.
+
+## Functional work still needed before the intended MVP
+
+1. **Unified ordinary/effectful composition.** A verified ordinary function
+   should be usable within resource/collection/file/stream operations without
+   requiring a new fixed driver for each combination. Expand the checked
+   effect, ownership and machine representation together. Demonstrate a
+   native program that opens an explicitly supported input with typed
+   failures, transforms variable-sized data using heap-backed collections,
+   emits output, and closes/drops resources on every path. General filesystem,
+   networking, concurrency and arbitrary OS behavior are not current
+   capabilities; scope them explicitly rather than counting a fixed profile
+   as a general API.
+2. **General ownership and collections.** Connect the supported typed
+   resource, mutation, text and loan graphs where their proofs and native
+   ABI genuinely compose. Extend initialization/move/drop and lifetimes
+   across ordinary control flow and aggregate ownership without weakening
+   rejection. Implement heap-backed `HashMap<K,V>` and `HashSet<T>` with
+   explicit admissible key/value shapes and equality/hash semantics, checked
+   membership/uniqueness, exact update/removal, resize/rehash and allocation
+   failure preserving the prior collection. A compact fixed array map
+   alone does not meet that gate.
+3. **Borrowed iteration and lifetimes.** Advance the copied-value cursor
+   toward real borrowed collection iterators with explicit lender identity,
+   validity and scope, disallow stale use after mutation or reallocation,
+   prove exhaustion/progress and preserve unaffected elements. Shared
+   iteration and restricted exclusive traversal should each have their own
+   admitted source and native tests; no reference may escape a holder's
+   lifetime. General lifetime inference and iterator traits remain separate.
+4. **Practical platform boundary.** Improve documented low-level
+   representations, freestanding allocation/storage interfaces and hosted
+   I/O with checked error/effect semantics. Establish reproducible native
+   behavior of the representative systems artifact; separately test any
+   claimed guest/platform behavior. A relocatable object, bounded guest
+   component or a fixed I/O adapter is not a verified OS.
+5. **MVP acceptance and release.** Re-run proof, negative, independent
+   semantic/model and real-program checks for the exact integrated revision.
+   Build the release package reproducibly in the documented environment,
+   verify it outside the checkout, then complete functional acceptance and
+   the separate hardening gate. Do not equate lines of code, passing CI or
+   a percentage estimate with those gates.
+
+## Security scope
+
+Use trusted code, proof artifacts, tooling, binaries and working
+directories. Rable has no comprehensive independent security audit; it is
+not an adversarial sandbox, production certification, universal machine
+correctness theorem or guarantee that a program meets unstated intent.
+See [security policy](../../SECURITY.md). Profile-specific sampled
+comparison and fixed physical observations are intentionally described
+separately throughout this matrix.
