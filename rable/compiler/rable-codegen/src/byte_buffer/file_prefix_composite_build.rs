@@ -406,15 +406,9 @@ impl<'a, 'p> NativeReady<'a, 'p> {
                 match (&content, &matched.reference.completion) {
                     (None, CompositeCompletion::Transport(_)) if matched.exit == 131 => (),
                     (Some(bytes), CompositeCompletion::Transport(_))
-                        if bytes.len() as u64 == n + 1 && matched.exit == 132 =>
-                    {
-                        ()
-                    }
+                        if bytes.len() as u64 == n + 1 && matched.exit == 132 => {}
                     (Some(bytes), CompositeCompletion::Application(_))
-                        if bytes.len() as u64 <= n && matched.exit <= 127 =>
-                    {
-                        ()
-                    }
+                        if bytes.len() as u64 <= n && matched.exit <= 127 => {}
                     _ => return Err("file prefix scratch model result class differs".into()),
                 }
                 expected = Some(matched.exit);
