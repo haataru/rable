@@ -927,8 +927,10 @@ fn link_graph_exact(
     Ok(result)
 }
 
-// Test-only typed artifact. No path, mode-change, publication or raw
-// LinkedHeapMap getter. The exact sealed typed graph travels with the image.
+// Test-only typed artifact. No exposed path, mode-change, publication or raw
+// LinkedHeapMap getter. Only the fixed-source physical test child may act on
+// the private original after matching all histories. The exact sealed typed
+// graph travels with the image.
 #[cfg(test)]
 pub(crate) struct LinkedTypedHeapMap {
     inner: LinkedHeapMap,
