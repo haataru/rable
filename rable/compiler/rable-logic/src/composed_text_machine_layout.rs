@@ -634,7 +634,9 @@ fn prepare_frame(
                 marker(&mut frame, at, TextMachinePhase::Return, next)?;
             }
             ComposedByteExit::Goto(_) | ComposedByteExit::Branch { .. } => {}
-            ComposedByteExit::ReturnUnit | ComposedByteExit::Mutation(_) => return Err(E::BadSite(at)),
+            ComposedByteExit::ReturnUnit | ComposedByteExit::Mutation(_) => {
+                return Err(E::BadSite(at));
+            }
         }
         if cost > MAX_EVENTS {
             return Err(E::Bounds);

@@ -91,9 +91,10 @@ pub use composed_byte_sequence::{
     ComposedByteFrame, ComposedByteInstruction, ComposedByteOwner, ComposedBytePreparationError,
     ComposedByteReport, ComposedByteReturn, ComposedByteStep, PreparedComposedByteGraph,
     PreparedComposedMutationGraph, PreparedComposedTextGraph, PreparedScopedLoanByteGraph,
-    ScopedByteArgument, ScopedByteCallArg, evaluate_composed_byte_graph, evaluate_composed_mutation_graph,
-    evaluate_composed_text_graph, evaluate_scoped_loan_byte_graph, prepare_composed_byte_graph,
-    prepare_composed_mutation_graph, prepare_composed_text_graph, prepare_scoped_loan_byte_graph,
+    ScopedByteArgument, ScopedByteCallArg, evaluate_composed_byte_graph,
+    evaluate_composed_mutation_graph, evaluate_composed_text_graph,
+    evaluate_scoped_loan_byte_graph, prepare_composed_byte_graph, prepare_composed_mutation_graph,
+    prepare_composed_text_graph, prepare_scoped_loan_byte_graph,
 };
 mod native_sequence_graph;
 pub use native_sequence_graph::{

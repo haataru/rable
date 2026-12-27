@@ -676,6 +676,9 @@ pub(super) fn compare_decoded(
                 TextTypedPhase::Local
             }
             E::Mutation(_) => {
+                return Err("mutation event outside native text profile".into());
+            }
+            E::ScopedEnter { .. }
             | E::ScopedCall { .. }
             | E::ScopedReturn { .. }
             | E::ScopedResume { .. }

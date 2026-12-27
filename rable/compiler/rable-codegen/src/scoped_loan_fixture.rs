@@ -351,6 +351,9 @@ fn lower_scoped<'p, 'g>(
                 return Err("text conversion outside composed native vector profile".into());
             }
             ComposedByteExit::Mutation(_) => {
+                return Err("mutation outside scoped native profile".into());
+            }
+            ComposedByteExit::ReturnUnit => {
                 let holder = frame
                     .return_holder(at)
                     .ok_or("scoped unit return holder absent")?

@@ -2,11 +2,12 @@
 //! Existing source proofs remain authoritative; this checks a deliberately
 //! smaller representation, not a second verifier or executable admission.
 use crate::{
-    ByteMutationEvent, ByteMutationExit, ByteSequenceEvent, ByteSequenceInstruction, ByteSequenceOperand,
-    LoanBinding, LoanPlace, NativeSequenceLayout, NativeSequenceLayoutError, PackedSequenceCopy,
-    SequenceByteError as Error, SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent,
-    SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
-    SequenceSite, TextConversionKind, TypedByteOwnerSnapshot, VerifiedSequenceModule,
+    ByteMutationEvent, ByteMutationExit, ByteSequenceEvent, ByteSequenceInstruction,
+    ByteSequenceOperand, LoanBinding, LoanPlace, NativeSequenceLayout, NativeSequenceLayoutError,
+    PackedSequenceCopy, SequenceByteError as Error, SequenceGrowthOutcome, SequenceModuleArgument,
+    SequenceModuleEvent, SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite,
+    SequenceOwnerSnapshot, SequenceSite, TextConversionKind, TypedByteOwnerSnapshot,
+    VerifiedSequenceModule,
     native_sequence_graph::{lower_byte_local_instruction, lower_byte_operand},
     native_sequence_transactions::{ByteOwnerLayouts, ByteOwnerPlace, ByteOwnerStorage},
 };

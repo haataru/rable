@@ -539,6 +539,9 @@ fn lower_text<'p, 'g>(
                 lower.b.ins().return_(&[*v]);
             }
             ComposedByteExit::Mutation(_) => {
+                return Err("mutation outside native text profile".into());
+            }
+            ComposedByteExit::ReturnUnit => {
                 return Err("unit return outside private native text profile".into());
             }
             ComposedByteExit::ReturnOwner(local) => {
