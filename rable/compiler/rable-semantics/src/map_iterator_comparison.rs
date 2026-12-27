@@ -149,6 +149,7 @@ pub fn compare_iterator_catalog(
                     .collect::<Result<Vec<_>, _>>()?
             || p.marker_slot != marker
             || p.slot_words != marker + 1
+            || p.slot_words > 256
             || p.frame_size == 0
             || p.frame_size > 4096
             || !p.frame_size.is_multiple_of(16)
@@ -252,7 +253,7 @@ pub fn compare_iterator_catalog(
             ) != (op, owner, cursor, dest, status, key, value)
                 || a.marker.value != slot(i + 1)?
                 || a.offset < previous_end
-                || a.marker.start < a.offset
+                || a.marker.start <= a.offset
                 || a.marker.end <= a.marker.start
             {
                 return Err(Mismatch::Catalog);
