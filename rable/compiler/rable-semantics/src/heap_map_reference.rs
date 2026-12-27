@@ -10,7 +10,10 @@ pub const SLOT_BYTES: u64 = 24;
 pub const MAX_SLOTS: u64 = 8;
 pub const MAX_LIVE_AND_TEMPORARY_BYTES: u64 = 3 * MAX_SLOTS * SLOT_BYTES;
 pub const MAX_OPERATIONS: usize = 64;
+pub const MAX_OWNER_LOCALS: usize = 8;
 pub const MAX_GROWTH_SITES: usize = 3;
+
+use std::collections::BTreeSet;
 
 pub type Place = usize;
 
@@ -243,7 +246,7 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
         || responses.len() > MAX_GROWTH_SITES
         || ops
             .iter()
-            .filter(|o| matches!(o, Operation::Reserve { .. }))
+            .filter(|o| matches!(o, Operation::Reserve { target, .. } if *target > 0))
             .count()
             > MAX_GROWTH_SITES
         || ops
@@ -251,6 +254,50 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
             .any(|o| matches!(o, Operation::Reserve { target, .. } if !valid_cap(*target)))
     {
         return Err(Error::OutsideProfile);
+    }
+    // Straight-line ownership is independent of reserve success. Validate
+    // the whole operation graph before admitting any short response prefix.
+    let mut declared = BTreeSet::new();
+    let mut live = BTreeSet::new();
+    for &op in ops {
+        let introduce =
+            |place: Place, declared: &mut BTreeSet<Place>, live: &mut BTreeSet<Place>| {
+                if place >= MAX_OWNER_LOCALS {
+                    return Err(Error::OutsideProfile);
+                }
+                if !declared.insert(place) || !live.insert(place) {
+                    return Err(Error::OccupiedPlace);
+                }
+                if live.len() > 2 {
+                    return Err(Error::OutsideProfile);
+                }
+                Ok(())
+            };
+        match op {
+            Operation::Empty { owner } => introduce(owner, &mut declared, &mut live)?,
+            Operation::Move { source, dest } => {
+                if !live.remove(&source) {
+                    return Err(Error::UnknownPlace);
+                }
+                introduce(dest, &mut declared, &mut live)?;
+            }
+            Operation::Drop { owner } => {
+                if !live.remove(&owner) {
+                    return Err(Error::UnknownPlace);
+                }
+            }
+            Operation::Reserve { owner, .. }
+            | Operation::Put { owner, .. }
+            | Operation::Get { owner, .. }
+            | Operation::Remove { owner, .. } => {
+                if !live.contains(&owner) {
+                    return Err(Error::UnknownPlace);
+                }
+            }
+        }
+    }
+    if !live.is_empty() {
+        return Err(Error::Invariant);
     }
     let mut store = Store::new(Limits {
         table_slots: MAX_SLOTS,
