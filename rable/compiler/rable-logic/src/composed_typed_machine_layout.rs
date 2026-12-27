@@ -5,7 +5,7 @@
 use crate::{
     ByteSequenceInstruction as Op, ByteSequenceOperand, ComposedByteCompletion, ComposedByteEvent,
     ComposedByteExit, ComposedByteInstruction, ComposedByteReturn, PreparedComposedByteGraph,
-    SequenceByteSnapshot, SequenceModuleSite, TypedMachineRole, TypedMachineSlot,
+    SequenceModuleSite, TypedByteOwnerSnapshot, TypedMachineRole, TypedMachineSlot,
     evaluate_composed_byte_graph,
 };
 use rable_mir::Ty;
@@ -436,6 +436,11 @@ fn prepare_frame(
                     add_marker(&mut frame, at, ComposedMachinePhase::Resume, next)?;
                     cost = cost.checked_add(4).ok_or(E::Bounds)?;
                 }
+                ComposedByteInstruction::TextLen { .. }
+                | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::IntoBytes { .. }
+                | ComposedByteInstruction::TextMove { .. }
+                | ComposedByteInstruction::TextDrop { .. } => return Err(E::BadSite(at)),
             }
         }
         let at = site(function, block, None)?;
@@ -457,7 +462,8 @@ fn prepare_frame(
                 }
                 add_marker(&mut frame, at, ComposedMachinePhase::Return, next)?;
             }
-            _ => (),
+            ComposedByteExit::TryFromUtf8 { .. } => return Err(E::BadSite(at)),
+            ComposedByteExit::Goto(_) | ComposedByteExit::Branch { .. } => (),
         }
         if cost > MAX_EVENTS {
             return Err(E::Bounds);
@@ -522,7 +528,10 @@ fn expanded_bound(
                 else_block,
                 ..
             } => [Some(then_block), Some(else_block)],
-            _ => [None, None],
+            ComposedByteExit::ReturnScalar(_) | ComposedByteExit::ReturnOwner(_) => [None, None],
+            ComposedByteExit::TryFromUtf8 { .. } => {
+                return Err(E::BadSite(site(function, block, None)?));
+            }
         };
         let mut suffix = Bound::default();
         for n in next.into_iter().flatten() {
@@ -552,7 +561,7 @@ struct Activation {
     function: usize,
     id: usize,
     caller: Option<SequenceModuleSite>,
-    arguments: Vec<SequenceByteSnapshot>,
+    arguments: Vec<TypedByteOwnerSnapshot>,
 }
 #[derive(Debug)]
 enum Pending {
@@ -560,30 +569,33 @@ enum Pending {
         site: SequenceModuleSite,
         activation: usize,
         call: ComposedMachineCall,
-        arguments: Vec<SequenceByteSnapshot>,
+        arguments: Vec<TypedByteOwnerSnapshot>,
     },
     Resume {
         site: SequenceModuleSite,
         activation: usize,
         dest: u16,
-        value: SequenceByteSnapshot,
+        value: TypedByteOwnerSnapshot,
     },
 }
-fn same_value(a: &SequenceByteSnapshot, b: &SequenceByteSnapshot) -> bool {
-    a.identity == b.identity
+fn same_value(a: &TypedByteOwnerSnapshot, b: &TypedByteOwnerSnapshot) -> bool {
+    a.flavor == ir::OwnerFlavor::Vector
+        && b.flavor == ir::OwnerFlavor::Vector
+        && a.identity == b.identity
         && a.shape == b.shape
         && a.byte_capacity == b.byte_capacity
         && a.initialized == b.initialized
 }
 fn valid_snapshot(
     plan: &PreparedComposedTypedMachineLayout<'_>,
-    snapshot: &SequenceByteSnapshot,
+    snapshot: &TypedByteOwnerSnapshot,
 ) -> bool {
     let Some(layout) = plan.graph.layout(snapshot.shape) else {
         return false;
     };
     let stride = layout.stride();
-    snapshot.byte_capacity <= MAX_BYTES
+    snapshot.flavor == ir::OwnerFlavor::Vector
+        && snapshot.byte_capacity <= MAX_BYTES
         && snapshot.byte_capacity.is_multiple_of(stride)
         && snapshot.initialized.len() as u64 <= snapshot.byte_capacity
         && (snapshot.initialized.len() as u64).is_multiple_of(stride)
@@ -622,6 +634,9 @@ fn validate_history(
         let mut pop = false;
         let phase = match &step.event {
             ComposedByteEvent::Enter { caller, arguments } => {
+                if arguments.iter().any(|a| !valid_snapshot(plan, a)) {
+                    return Err(bad());
+                }
                 if step.site.activation != next
                     || stack.iter().any(|a| a.function == step.site.function)
                 {
@@ -678,7 +693,7 @@ fn validate_history(
                 arguments,
                 dest,
             } => {
-                if expected.is_some() {
+                if expected.is_some() || arguments.iter().any(|a| !valid_snapshot(plan, a)) {
                     return Err(bad());
                 }
                 let call = *meta.call(at).ok_or_else(bad)?;
@@ -737,7 +752,10 @@ fn validate_history(
                     return Err(bad());
                 }
                 let a = stack.last().ok_or_else(bad)?;
-                if *caller != a.caller || *arguments != a.arguments {
+                if *caller != a.caller
+                    || *arguments != a.arguments
+                    || arguments.iter().any(|a| !valid_snapshot(plan, a))
+                {
                     return Err(bad());
                 }
                 match (meta.abi, value, caller) {
@@ -755,7 +773,8 @@ fn validate_history(
                         ComposedByteReturn::Owner(v),
                         Some(caller),
                     ) => {
-                        if usize::from(shape) != v.shape
+                        if !valid_snapshot(plan, v)
+                            || usize::from(shape) != v.shape
                             || meta.return_owner_local(at).map(usize::from) != Some(v.local)
                             || !step
                                 .live
@@ -814,6 +833,10 @@ fn validate_history(
                 }
                 ComposedMachinePhase::Resume
             }
+            ComposedByteEvent::TextLen { .. }
+            | ComposedByteEvent::TextAt { .. }
+            | ComposedByteEvent::TextConversion { .. }
+            | ComposedByteEvent::TextDrop { .. } => return Err(bad()),
         };
         let a = stack.last().ok_or_else(bad)?;
         if a.function != step.site.function

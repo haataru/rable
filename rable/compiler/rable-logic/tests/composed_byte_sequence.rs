@@ -5,8 +5,8 @@ use rable_logic::{
     ByteSequenceEvent, ComposedByteCompletion, ComposedByteEvent, ComposedByteOwner,
     ComposedBytePreparationError, ComposedByteReturn, ComposedByteStep, PackedSequenceCopy,
     SequenceByteError, SequenceByteSnapshot, SequenceModuleSite, SequenceSite,
-    evaluate_composed_byte_graph, prepare_composed_byte_graph, prepare_native_sequence_layout,
-    verify_sequence_module,
+    TypedByteOwnerSnapshot, evaluate_composed_byte_graph, prepare_composed_byte_graph,
+    prepare_native_sequence_layout, verify_sequence_module,
 };
 use rable_mir::owned_sequence::{self as ir, CallDest, Value};
 use rable_semantics::owned_sequence_reference::{
@@ -59,12 +59,13 @@ fn copy(v: &TypedValue) -> PackedSequenceCopy {
         bytes: bytes(&v.value),
     }
 }
-fn snapshot(s: &Snapshot) -> SequenceByteSnapshot {
+fn snapshot(s: &Snapshot) -> TypedByteOwnerSnapshot {
     assert_eq!(s.flavor, ir::OwnerFlavor::Vector);
-    SequenceByteSnapshot {
+    TypedByteOwnerSnapshot {
         local: s.local,
         identity: s.id.generation(),
         shape: s.shape,
+        flavor: s.flavor,
         byte_capacity: s.capacity * 4,
         initialized: s.initialized.iter().flat_map(bytes).collect(),
     }
@@ -81,7 +82,7 @@ fn live(snapshots: &[ModuleSnapshot]) -> Vec<ComposedByteOwner> {
     actual.sort_by_key(|s| (s.activation, s.function, s.owner.local));
     actual
 }
-fn args(arguments: &[ModuleArgument]) -> Vec<SequenceByteSnapshot> {
+fn args(arguments: &[ModuleArgument]) -> Vec<TypedByteOwnerSnapshot> {
     arguments
         .iter()
         .map(|arg| match arg {
@@ -196,9 +197,18 @@ fn event(event: &ModuleEvent) -> ComposedByteEvent {
                 dest: *dest,
                 identity: id.generation(),
             },
-            Event::Drop { retired } => E::Drop {
-                retired: snapshot(retired),
-            },
+            Event::Drop { retired } => {
+                let typed = snapshot(retired);
+                E::Drop {
+                    retired: SequenceByteSnapshot {
+                        local: typed.local,
+                        identity: typed.identity,
+                        shape: typed.shape,
+                        byte_capacity: typed.byte_capacity,
+                        initialized: typed.initialized,
+                    },
+                }
+            }
             _ => panic!("unsupported literal fixture operation {op:?}"),
         }),
         _ => panic!("unsupported literal fixture event {event:?}"),

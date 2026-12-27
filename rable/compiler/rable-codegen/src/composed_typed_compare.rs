@@ -8,7 +8,7 @@ use rable_logic::{
     PackedSequenceCopy, PreparedComposedTypedMachineLayout, SequenceByteError,
     SequenceByteSnapshot, SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent,
     SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
-    SequenceSite, evaluate_composed_byte_graph,
+    SequenceSite, TypedByteOwnerSnapshot, evaluate_composed_byte_graph,
 };
 use rable_mir::{
     Ty,
@@ -156,7 +156,7 @@ fn pack(module: &ir::SequenceModule, v: &TypedValue) -> Result<PackedSequenceCop
         bytes: independent_bytes(ty(module, v.shape)?, &v.value)?,
     })
 }
-fn snapshot(module: &ir::SequenceModule, o: &Snapshot) -> Result<SequenceByteSnapshot> {
+fn snapshot(module: &ir::SequenceModule, o: &Snapshot) -> Result<TypedByteOwnerSnapshot> {
     need!(o.flavor == ir::OwnerFlavor::Vector);
     let width = stride(module, o.shape)?;
     let capacity = o
@@ -168,12 +168,27 @@ fn snapshot(module: &ir::SequenceModule, o: &Snapshot) -> Result<SequenceByteSna
     for v in &o.initialized {
         initialized.extend(independent_bytes(ty(module, o.shape)?, v)?);
     }
-    Ok(SequenceByteSnapshot {
+    Ok(TypedByteOwnerSnapshot {
         local: o.local,
         identity: o.id.generation(),
         shape: o.shape,
+        flavor: o.flavor,
         byte_capacity: capacity,
         initialized,
+    })
+}
+fn legacy_vector_snapshot(
+    module: &ir::SequenceModule,
+    owner: &Snapshot,
+) -> Result<SequenceByteSnapshot> {
+    let typed = snapshot(module, owner)?;
+    need!(typed.flavor == ir::OwnerFlavor::Vector);
+    Ok(SequenceByteSnapshot {
+        local: typed.local,
+        identity: typed.identity,
+        shape: typed.shape,
+        byte_capacity: typed.byte_capacity,
+        initialized: typed.initialized,
     })
 }
 fn source_live(
@@ -196,7 +211,7 @@ fn source_live(
 fn args(
     module: &ir::SequenceModule,
     arguments: &[ModuleArgument],
-) -> Result<Vec<SequenceByteSnapshot>> {
+) -> Result<Vec<TypedByteOwnerSnapshot>> {
     arguments
         .iter()
         .map(|arg| match arg {
@@ -311,8 +326,11 @@ fn event(module: &ir::SequenceModule, event: &ModuleEvent) -> Result<C> {
                 identity: id.generation(),
             },
             Event::Drop { retired } => E::Drop {
-                retired: snapshot(module, retired)?,
+                retired: legacy_vector_snapshot(module, retired)?,
             },
+            Event::TextLen { .. } | Event::TextAt { .. } | Event::TextConversion { .. } => {
+                return Err("unexpected text operation in composed native vector profile".into());
+            }
             _ => return Err("unexpected local source op".into()),
         }),
         ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
@@ -427,6 +445,7 @@ fn owner_bindings(
     owners
         .iter()
         .map(|o| {
+            need!(o.owner.flavor == ir::OwnerFlavor::Vector);
             Ok(ComposedTypedOwnerBinding {
                 activation: o.activation as u64,
                 function: narrow(o.function)?,
@@ -442,6 +461,7 @@ fn memory(owners: &[ComposedByteOwner]) -> Result<Vec<ResourceFixtureSnapshot>> 
     let mut out = owners
         .iter()
         .map(|o| {
+            need!(o.owner.flavor == ir::OwnerFlavor::Vector);
             Ok(ResourceFixtureSnapshot {
                 id: identity(o.owner.identity)?,
                 capacity: o.owner.byte_capacity,
@@ -915,7 +935,10 @@ fn compare_decoded(
                     function,
                     arguments: arguments
                         .iter()
-                        .map(|a| Ok(ResourceGraphValue::Owner(identity(a.identity)?)))
+                        .map(|a| {
+                            need!(a.flavor == ir::OwnerFlavor::Vector);
+                            Ok(ResourceGraphValue::Owner(identity(a.identity)?))
+                        })
                         .collect::<Result<Vec<_>>>()?,
                     state: memory(&step.live)?,
                 });
@@ -941,9 +964,32 @@ fn compare_decoded(
                 }
                 ComposedTypedPhase::Local
             }
-            C::Call { .. } => ComposedTypedPhase::Call,
-            C::Return { .. } => ComposedTypedPhase::Return,
-            C::Resume { .. } => ComposedTypedPhase::Resume,
+            C::Call { arguments, .. } => {
+                need!(
+                    arguments
+                        .iter()
+                        .all(|a| a.flavor == ir::OwnerFlavor::Vector)
+                );
+                ComposedTypedPhase::Call
+            }
+            C::Return { arguments, .. } => {
+                need!(
+                    arguments
+                        .iter()
+                        .all(|a| a.flavor == ir::OwnerFlavor::Vector)
+                );
+                ComposedTypedPhase::Return
+            }
+            C::Resume { owner, .. } => {
+                need!(owner.flavor == ir::OwnerFlavor::Vector);
+                ComposedTypedPhase::Resume
+            }
+            C::TextLen { .. }
+            | C::TextAt { .. }
+            | C::TextConversion { .. }
+            | C::TextDrop { .. } => {
+                return Err("text event outside composed native vector profile".into());
+            }
         };
         let Some(ComposedTypedEvent::Boundary(actual)) = decoded.next() else {
             return Err("missing exact source marker boundary".into());
@@ -984,7 +1030,10 @@ fn compare_decoded(
         same!(actual.copies, expected_copies);
         if let C::Return { value, .. } = &step.event {
             let result = match value {
-                ComposedByteReturn::Owner(o) => ResourceGraphValue::Owner(identity(o.identity)?),
+                ComposedByteReturn::Owner(o) => {
+                    need!(o.flavor == ir::OwnerFlavor::Vector);
+                    ResourceGraphValue::Owner(identity(o.identity)?)
+                }
                 ComposedByteReturn::Copy(v) => {
                     let [byte] = v.bytes.as_slice() else {
                         return Err("expected exact scalar u8 return".into());
@@ -1311,7 +1360,10 @@ mod tests {
                 _ => None,
             })
             .unwrap();
+        let packed = legacy_vector_snapshot(&module, retired).unwrap();
+        assert_eq!(packed.identity, retired.id.generation());
         retired.flavor = ir::OwnerFlavor::Utf8Text;
+        assert!(legacy_vector_snapshot(&module, retired).is_err());
         assert!(proof_history(&bad).is_err());
 
         let mut bad = report;

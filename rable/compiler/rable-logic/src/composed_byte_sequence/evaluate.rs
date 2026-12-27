@@ -16,11 +16,11 @@ struct Frame {
     op: usize,
     copies: Vec<Option<PackedSequenceCopy>>,
     caller: Option<Continuation>,
-    arguments: Vec<SequenceByteSnapshot>,
+    arguments: Vec<TypedByteOwnerSnapshot>,
     frontier: u64,
 }
 struct Machine<'p, 'g, 'r> {
-    graph: &'p PreparedComposedByteGraph<'g>,
+    graph: &'p PreparedComposedCore<'g>,
     storage: ByteOwnerStorage<'p, Layouts<'g>>,
     frames: Vec<Frame>,
     next_activation: usize,
@@ -257,11 +257,171 @@ impl Machine<'_, '_, '_> {
             }
             I::Drop { owner } => {
                 let place = self.place(owner)?;
+                if self.storage.snapshot(place)?.flavor != OwnerFlavor::Vector {
+                    return Err(Error::WrongRole);
+                }
                 E::Drop {
-                    retired: self.storage.retire(place)?,
+                    retired: self.storage.retire(place)?.legacy_vector(),
                 }
             }
         })
+    }
+
+    fn preflight_conversion_trace(&self, before: &TypedByteOwnerSnapshot) -> Result<()> {
+        if !self.graph.layouts.allows_text()
+            || !self.storage.well_formed()
+            || self.steps.len() >= self.graph.trace_bound
+        {
+            return Err(Error::Invariant);
+        }
+        let live = self
+            .live()
+            .iter()
+            .try_fold(1usize, |sum, item| {
+                sum.checked_add(item.owner.initialized.len() + 1)
+            })
+            .ok_or(Error::Limit)?;
+        // A retag doesn't change total initialized extent or owner count.
+        let needed = live
+            .checked_add(before.initialized.len() * 2 + 2)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(Error::Limit)?;
+        if self.remaining < needed {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+    fn conversion_event(
+        &self,
+        source: LocalId,
+        before: TypedByteOwnerSnapshot,
+        dest: LocalId,
+        kind: TextConversionKind,
+        frontier: u64,
+        consumed: usize,
+    ) -> Result<ComposedByteEvent> {
+        let after = self.storage.snapshot(self.place(dest)?)?;
+        let expected = match kind {
+            TextConversionKind::IntoBytes => (OwnerFlavor::Utf8Text, OwnerFlavor::Vector),
+            TextConversionKind::Utf8Ok => (OwnerFlavor::Vector, OwnerFlavor::Utf8Text),
+            TextConversionKind::Utf8Err => (OwnerFlavor::Vector, OwnerFlavor::Vector),
+        };
+        if before.identity != after.identity
+            || before.shape != after.shape
+            || before.byte_capacity != after.byte_capacity
+            || before.initialized != after.initialized
+            || (before.flavor, after.flavor) != expected
+            || self.storage.snapshot(self.place(source)?).is_ok()
+            || self.storage.identity_frontier() != frontier
+            || self.consumed != consumed
+        {
+            return Err(Error::Invariant);
+        }
+        Ok(ComposedByteEvent::TextConversion {
+            source,
+            before,
+            dest,
+            after,
+            kind,
+        })
+    }
+    fn convert_into_bytes(&mut self, source: LocalId, dest: LocalId) -> Result<ComposedByteEvent> {
+        let from = self.place(source)?;
+        let to = self.place(dest)?;
+        let before = self.storage.snapshot(from)?;
+        self.preflight_conversion_trace(&before)?;
+        let frontier = self.storage.identity_frontier();
+        let consumed = self.consumed;
+        self.storage.convert_into_bytes(from, to)?;
+        self.conversion_event(
+            source,
+            before,
+            dest,
+            TextConversionKind::IntoBytes,
+            frontier,
+            consumed,
+        )
+    }
+    fn try_from_utf8(
+        &mut self,
+        source: LocalId,
+        ok_dest: LocalId,
+        err_dest: LocalId,
+    ) -> Result<(bool, ComposedByteEvent)> {
+        let from = self.place(source)?;
+        let ok = self.place(ok_dest)?;
+        let err = self.place(err_dest)?;
+        let before = self.storage.snapshot(from)?;
+        self.preflight_conversion_trace(&before)?;
+        let frontier = self.storage.identity_frontier();
+        let consumed = self.consumed;
+        let valid = self.storage.try_from_utf8(from, ok, err)?;
+        let (dest, other, kind) = if valid {
+            (ok_dest, err, TextConversionKind::Utf8Ok)
+        } else {
+            (err_dest, ok, TextConversionKind::Utf8Err)
+        };
+        if !self.storage.fresh(other) {
+            return Err(Error::Invariant);
+        }
+        Ok((
+            valid,
+            self.conversion_event(source, before, dest, kind, frontier, consumed)?,
+        ))
+    }
+    fn execute_text(&mut self, op: &ComposedByteInstruction) -> Result<ComposedByteEvent> {
+        if !self.graph.layouts.allows_text() {
+            return Err(Error::OutsideProfile);
+        }
+        match op {
+            ComposedByteInstruction::TextLen { owner, dest } => {
+                let length = self.storage.text_len(self.place(*owner)?)?;
+                self.write_scalar(*dest, Ty::U64, length.to_le_bytes().to_vec())?;
+                Ok(ComposedByteEvent::TextLen {
+                    owner: *owner,
+                    dest: *dest,
+                    length,
+                })
+            }
+            ComposedByteInstruction::TextAt { owner, index, dest } => {
+                let index = self.number(index)?;
+                let (shape, bytes) = self.storage.text_read_packed(self.place(*owner)?, index)?;
+                let value = PackedSequenceCopy { shape, bytes };
+                self.write(*dest, value.clone())?;
+                Ok(ComposedByteEvent::TextAt {
+                    owner: *owner,
+                    index,
+                    dest: *dest,
+                    value,
+                })
+            }
+            ComposedByteInstruction::IntoBytes { source, dest } => {
+                self.convert_into_bytes(*source, *dest)
+            }
+            ComposedByteInstruction::TextMove { source, dest } => {
+                let from = self.place(*source)?;
+                let to = self.place(*dest)?;
+                if self.storage.snapshot(from)?.flavor != OwnerFlavor::Utf8Text {
+                    return Err(Error::WrongRole);
+                }
+                self.storage.transfer(from, to)?;
+                let identity = self.storage.snapshot(to)?.identity;
+                Ok(ComposedByteEvent::Operation(ByteSequenceEvent::Move {
+                    source: *source,
+                    dest: *dest,
+                    identity,
+                }))
+            }
+            ComposedByteInstruction::TextDrop { owner } => {
+                let place = self.place(*owner)?;
+                if self.storage.snapshot(place)?.flavor != OwnerFlavor::Utf8Text {
+                    return Err(Error::WrongRole);
+                }
+                let retired = self.storage.retire(place)?;
+                Ok(ComposedByteEvent::TextDrop { retired })
+            }
+            _ => Err(Error::WrongRole),
+        }
     }
 
     fn live(&self) -> Vec<ComposedByteOwner> {
@@ -276,11 +436,7 @@ impl Machine<'_, '_, '_> {
             .collect()
     }
     fn vacant(&self, place: ByteOwnerPlace) -> bool {
-        !self
-            .storage
-            .snapshots()
-            .iter()
-            .any(|(actual, _)| *actual == place)
+        self.storage.fresh(place)
     }
     fn observe(&mut self, site: SequenceModuleSite, event: ComposedByteEvent) -> Result<()> {
         if !self.storage.well_formed()
@@ -340,7 +496,16 @@ impl Machine<'_, '_, '_> {
             ComposedByteEvent::Resume { .. } => {
                 Some(active.op.checked_sub(1).ok_or(Error::Invariant)?)
             }
-            ComposedByteEvent::Operation(_) | ComposedByteEvent::Call { .. } => Some(active.op),
+            ComposedByteEvent::Operation(_)
+            | ComposedByteEvent::Call { .. }
+            | ComposedByteEvent::TextLen { .. }
+            | ComposedByteEvent::TextAt { .. }
+            | ComposedByteEvent::TextDrop { .. } => Some(active.op),
+            ComposedByteEvent::TextConversion {
+                kind: TextConversionKind::IntoBytes,
+                ..
+            } => Some(active.op),
+            ComposedByteEvent::TextConversion { .. } => None,
             ComposedByteEvent::Enter { .. } | ComposedByteEvent::Return { .. } => None,
         };
         if site.function != active.function
@@ -383,6 +548,12 @@ impl Machine<'_, '_, '_> {
                     }
             }
             ComposedByteEvent::Resume { owner, .. } => owner.initialized.len() + 1,
+            ComposedByteEvent::TextLen { .. } => 1,
+            ComposedByteEvent::TextAt { value, .. } => value.bytes.len(),
+            ComposedByteEvent::TextDrop { retired } => retired.initialized.len() + 1,
+            ComposedByteEvent::TextConversion { before, after, .. } => {
+                before.initialized.len() + after.initialized.len() + 2
+            }
             ComposedByteEvent::Operation(op) => match op {
                 ByteSequenceEvent::Copy { value, .. }
                 | ByteSequenceEvent::Project { value, .. }
@@ -402,7 +573,7 @@ impl Machine<'_, '_, '_> {
         function: FunctionId,
         activation: usize,
         caller: Option<Continuation>,
-        arguments: Vec<SequenceByteSnapshot>,
+        arguments: Vec<TypedByteOwnerSnapshot>,
         frontier: u64,
     ) -> Result<()> {
         let graph = self.graph;
@@ -455,9 +626,12 @@ impl Machine<'_, '_, '_> {
         if !self.vacant(dest_place) {
             return Err(Error::Occupied);
         }
-        let shape = crate::native_sequence_layout::vector_owner_shape(self.declaration(dest)?.kind)
+        let owner = self
+            .declaration(dest)?
+            .kind
+            .owner_type()
             .ok_or(Error::WrongRole)?;
-        if f.result != FunctionResult::Owner(OwnerType::vector(shape)) {
+        if f.result != FunctionResult::Owner(owner) {
             return Err(Error::WrongType);
         }
         let activation = self.next_activation;
@@ -473,7 +647,7 @@ impl Machine<'_, '_, '_> {
                     activation,
                     local: *param,
                 };
-                if owner_shape(f, *param) != Some(snapshot.shape) || !self.vacant(to) {
+                if owner_type(f, *param) != Some(snapshot.owner_type()) || !self.vacant(to) {
                     return Err(Error::WrongType);
                 }
                 arguments.push(snapshot);
@@ -515,7 +689,7 @@ impl Machine<'_, '_, '_> {
         let frontier = current.frontier;
         let from = self.place(local)?;
         let returned = self.storage.snapshot(from)?;
-        if f.result != FunctionResult::Owner(OwnerType::vector(returned.shape))
+        if f.result != FunctionResult::Owner(returned.owner_type())
             || self
                 .storage
                 .snapshots()
@@ -534,7 +708,7 @@ impl Machine<'_, '_, '_> {
             (OwnerOrigin::TransferParam(param), [entry])
                 if f.params == [param]
                     && returned.identity == entry.identity
-                    && returned.shape == entry.shape => {}
+                    && returned.owner_type() == entry.owner_type() => {}
             _ => return Err(Error::Invariant),
         }
         let parent = self
@@ -552,10 +726,10 @@ impl Machine<'_, '_, '_> {
             local: continuation.dest,
         };
         if !self.vacant(to)
-            || owner_shape(
+            || owner_type(
                 &self.graph.layouts.module().functions[parent.function],
                 to.local,
-            ) != Some(returned.shape)
+            ) != Some(returned.owner_type())
         {
             return Err(Error::WrongRole);
         }
@@ -571,7 +745,7 @@ impl Machine<'_, '_, '_> {
         self.frames.pop().ok_or(Error::Invariant)?;
         let accepted = self.storage.snapshot(to)?;
         if accepted.identity != returned.identity
-            || accepted.shape != returned.shape
+            || accepted.owner_type() != returned.owner_type()
             || accepted.byte_capacity != returned.byte_capacity
             || accepted.initialized != returned.initialized
         {
@@ -628,6 +802,13 @@ impl Machine<'_, '_, '_> {
                     ComposedByteInstruction::OwnerCall { callee, take, dest } => {
                         self.call(at, *callee, *take, *dest).map(|_| None)
                     }
+                    op => self
+                        .execute_text(op)
+                        .and_then(|event| self.observe(at, event))
+                        .and_then(|_| {
+                            self.current_mut()?.op = index.checked_add(1).ok_or(Error::Limit)?;
+                            Ok(None)
+                        }),
                 }
             } else if index != current.instructions.len() {
                 Err(Error::Invariant)
@@ -649,6 +830,20 @@ impl Machine<'_, '_, '_> {
                             None
                         })
                     }),
+                    ComposedByteExit::TryFromUtf8 {
+                        source,
+                        ok_dest,
+                        err_dest,
+                        ok_block,
+                        err_block,
+                    } => (|| {
+                        let (valid, event) = self.try_from_utf8(*source, *ok_dest, *err_dest)?;
+                        self.observe(at, event)?;
+                        let frame = self.current_mut()?;
+                        frame.block = if valid { *ok_block } else { *err_block };
+                        frame.op = 0;
+                        Ok(None)
+                    })(),
                     ComposedByteExit::ReturnOwner(local) => {
                         self.return_owner(at, *local).map(|_| None)
                     }
@@ -688,7 +883,7 @@ impl Machine<'_, '_, '_> {
     }
 }
 
-pub(super) fn run(graph: &PreparedComposedByteGraph<'_>, responses: &[R]) -> ComposedByteReport {
+pub(super) fn run(graph: &PreparedComposedCore<'_>, responses: &[R]) -> ComposedByteReport {
     let mut machine = Machine {
         graph,
         storage: ByteOwnerStorage::new(&graph.layouts),

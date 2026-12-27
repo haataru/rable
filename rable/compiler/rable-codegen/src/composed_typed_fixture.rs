@@ -367,6 +367,13 @@ fn lower_composed<'p, 'g>(
                     lower.owner_store(*dest, result)?;
                     marker(&mut lower, frame, at, ComposedMachinePhase::Resume)?;
                 }
+                ComposedByteInstruction::TextLen { .. }
+                | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::IntoBytes { .. }
+                | ComposedByteInstruction::TextMove { .. }
+                | ComposedByteInstruction::TextDrop { .. } => {
+                    return Err("text instruction outside composed native vector profile".into());
+                }
             }
         }
         let at = source_site(frame, block, None)?;
@@ -428,6 +435,9 @@ fn lower_composed<'p, 'g>(
                 marker(&mut lower, frame, at, ComposedMachinePhase::Return)?;
                 lower.clear(*local)?;
                 lower.b.ins().return_(&[token]);
+            }
+            ComposedByteExit::TryFromUtf8 { .. } => {
+                return Err("text conversion outside composed native vector profile".into());
             }
         }
     }
