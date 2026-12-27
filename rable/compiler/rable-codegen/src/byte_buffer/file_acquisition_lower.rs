@@ -2,10 +2,10 @@
 //! fixed-path acquisition skeletons. These role descriptors are only
 //! lowering metadata, never a validator or prefix proof token.
 use super::*;
-use rable_mir::{
-    file_prefix::FilePrefixPlan,
-    file_validator::{FileValidatorPlan, MAX_VALIDATOR_BYTES},
-};
+use rable_mir::{file_prefix::FilePrefixPlan, file_validator::MAX_VALIDATOR_BYTES};
+
+#[cfg(test)]
+use rable_mir::file_validator::FileValidatorPlan;
 
 pub(super) const PATH: &[u8] = b"input.txt";
 
@@ -29,6 +29,7 @@ impl AcquisitionLayout {
     // Callers separately recheck their exact sealed graph before obtaining
     // these ordinary local identities. No source, proof or role is coerced
     // from one profile into the other.
+    #[cfg(test)]
     pub(super) fn validator(plan: &FileValidatorPlan) -> Self {
         let i = &plan.ids;
         Self {

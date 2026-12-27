@@ -10,10 +10,9 @@ const TRAP: TrapCode = TrapCode::unwrap_user(1);
 mod bulk_stream_lower;
 mod stream_lower;
 
-#[cfg(test)]
 mod file_acquisition_lower;
-#[cfg(test)]
 mod file_prefix_composite_fixture;
+pub use file_prefix_composite_fixture::{FilePrefixArtifactReport, build_file_prefix_elf};
 #[cfg(test)]
 mod file_validator_fixture;
 

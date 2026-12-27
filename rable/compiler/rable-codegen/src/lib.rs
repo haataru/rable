@@ -1147,11 +1147,11 @@ fn link_parts_with_helper(
     link_parts_inner(object, runtime, io_runtime, pure_byte_helper, output)
 }
 
-// Separate private composite fixture linkage. Its caller and pure scalar
+// Separate private checked composite linkage. Its caller and pure scalar
 // companion are independently bound to one exact composed proof, and its
 // runtime is the existing fixed read-only file/buffer object. Do not relax
 // the stdio helper guard or expose a general mixed-runtime entry point.
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn link_file_prefix_parts(
     object: &[u8],
     file_runtime: &[u8],
@@ -1254,6 +1254,8 @@ mod typed_sample_fixture;
 mod buffer_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod byte_buffer;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use byte_buffer::{FilePrefixArtifactReport, build_file_prefix_elf};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod io_link;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

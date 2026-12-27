@@ -1,4 +1,5 @@
-//! Private model-only backend for the exact sealed FilePrefixComposite.
+//! Private backend for the exact sealed FilePrefixComposite. The separate
+//! production gate is the only public checked build route.
 //! The existing read-only file and buffer runtime is unchanged. The caller
 //! may invoke only its own proof-bound ordinary scalar continuation after
 //! the actual checked acquisition's successful close and owner cleanup.
@@ -18,10 +19,12 @@ use rable_mir::{
     file_validator::FileValidatorOp,
     pure_prefix_continuation::MAX_APPLICATION_STATUS,
 };
+#[cfg(test)]
 use rable_semantics::{
     ElfFilePrefixCompositeObservation, FilePrefixCompositePolicy,
     model_closed_file_prefix_composite_elf,
 };
+#[cfg(test)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const FUEL: u64 = 5_000_000;
@@ -629,6 +632,7 @@ fn bind_text(image: &[u8], bindings: &[TextBinding]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 struct PreparedFixture<'p> {
     proof: &'p VerifiedFilePrefixComposite,
     bytes: Vec<u8>,
@@ -674,6 +678,7 @@ fn link_fixture(proof: &VerifiedFilePrefixComposite, output: &Path) -> Result<Ve
     Ok(bytes)
 }
 
+#[cfg(test)]
 fn prepare_fixture(proof: &VerifiedFilePrefixComposite) -> Result<PreparedFixture<'_>, String> {
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = directory.path().join("model-only-file-prefix");
@@ -692,6 +697,7 @@ fn prepare_fixture(proof: &VerifiedFilePrefixComposite) -> Result<PreparedFixtur
     fixture.check_bytes()?;
     Ok(fixture)
 }
+#[cfg(test)]
 impl PreparedFixture<'_> {
     fn check_bytes(&self) -> Result<(), String> {
         let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
@@ -731,5 +737,12 @@ impl PreparedFixture<'_> {
 #[path = "file_prefix_composite_compare.rs"]
 mod compare;
 
+#[cfg(test)]
 #[path = "file_prefix_composite_fixture_cases.rs"]
 mod cases;
+
+#[path = "file_prefix_composite_build.rs"]
+mod build;
+#[path = "file_prefix_composite_corpus.rs"]
+mod corpus;
+pub use build::{FilePrefixArtifactReport, build_file_prefix_elf};
