@@ -259,7 +259,10 @@ impl Scratch {
         if !remainder.is_empty() {
             return err("file fold state slot is not word aligned");
         }
-        let result = words.iter().map(|p| u64::from_le_bytes(*p)).collect::<Vec<_>>();
+        let result = words
+            .iter()
+            .map(|p| u64::from_le_bytes(*p))
+            .collect::<Vec<_>>();
         self.last = result.clone();
         self.phase = Phase::Between;
         if !init {
