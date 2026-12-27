@@ -24,7 +24,6 @@ use rable_semantics::{
     TypedSampleCopy, TypedSampleFixtureFrame, TypedSampleMarker, TypedSampleOwner,
 };
 
-#[cfg(test)]
 #[path = "heap_map_fixture.rs"]
 pub(crate) mod heap_map_fixture;
 

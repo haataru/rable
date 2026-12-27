@@ -1,5 +1,5 @@
-//! Independent fixed-source admission composition for the first heap map.
-//! No public compilation route and no execution of generated host images.
+//! Exact source/independent reference/decoded image admission for the first
+//! heap map. Public compilation is model-only; no generated host process.
 use rable_logic::heap_map_proof::{self as proof, VerifiedHeapMap};
 use rable_mir::heap_map_graph::{self as graph, Field, Graph, ReturnValue};
 use rable_semantics::{
@@ -8,6 +8,7 @@ use rable_semantics::{
     resource_reference::ReserveResponse::{self, Available, Denied},
 };
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Fixture {
     name: &'static str,
@@ -17,6 +18,7 @@ struct Fixture {
     complete_returns: &'static [u64],
 }
 
+#[cfg(test)]
 const FIXTURES: [Fixture; 4] = [
     Fixture {
         name: "collision_rehash",
@@ -232,15 +234,18 @@ fn schedules(k: usize) -> impl Iterator<Item = (usize, Vec<ReserveResponse>)> {
     })
 }
 
-fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
-    let verified = proof::verify(fixture.source).map_err(|e| format!("map proof: {e:?}"))?;
+// Shared pure preparation seam for a future public route within the exact
+// sealed one-frame source profile. Fixed literal fixtures independently
+// check this result below. No emitter, output, or host authority is granted.
+fn prepare_source(source: &str) -> Result<GateInputs, String> {
+    let verified = proof::verify(source).map_err(|e| format!("map proof: {e:?}"))?;
     let graph = verified.graph();
-    if graph.source() != fixture.source
-        || graph.positive_reserve_sites() != fixture.k
-        || fixture.complete_returns.len() != 1 << fixture.k
-        || verified.histories().len() != (1 << (fixture.k + 1)) - 1
+    let k = graph.positive_reserve_sites();
+    if graph.source() != source
+        || k > graph::MAX_POSITIVE_RESERVE_SITES
+        || verified.histories().len() != (1 << (k + 1)) - 1
     {
-        return Err("heap map fixed-source proof coverage mismatch".into());
+        return Err("heap map source proof coverage mismatch".into());
     }
     let operations: Vec<_> = graph
         .sites()
@@ -248,7 +253,7 @@ fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
         .map(|s| reference_operation(s.operation))
         .collect();
     let mut histories = Vec::new();
-    for (mask, responses) in schedules(fixture.k) {
+    for (_, responses) in schedules(k) {
         let mut matches = verified
             .histories()
             .iter()
@@ -260,33 +265,8 @@ fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
         let expected = reference::evaluate(&operations, &responses)
             .map_err(|e| format!("map reference: {e:?}"))?;
         let returned = compare_pure(graph, h, &expected)?;
-        if responses.len() == fixture.k {
-            if returned != Some(fixture.complete_returns[mask]) {
-                return Err(format!(
-                    "{} literal full history mismatch: {responses:?}",
-                    fixture.name
-                ));
-            }
-        } else {
-            let expected_short = if fixture.name == "zero_and_noop" && responses == [Available] {
-                Some(0)
-            } else {
-                None
-            };
-            if returned != expected_short {
-                return Err(format!(
-                    "{} literal short history mismatch: {responses:?}",
-                    fixture.name
-                ));
-            }
-        }
-        let consumed = if fixture.name == "zero_and_noop" && responses.first() == Some(&Available) {
-            1
-        } else {
-            responses.len()
-        };
-        if expected.allocations_consumed != consumed {
-            return Err("literal fixture response consumption mismatch".into());
+        if responses.len() == k && returned.is_none() {
+            return Err("heap map full source schedule incomplete".into());
         }
         histories.push(GateHistory {
             responses,
@@ -298,6 +278,94 @@ fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
         verified,
         histories,
     })
+}
+
+#[cfg(test)]
+fn prepare_pure(fixture: Fixture) -> Result<GateInputs, String> {
+    let inputs = prepare_source(fixture.source)?;
+    if inputs.verified.graph().positive_reserve_sites() != fixture.k
+        || fixture.complete_returns.len() != 1 << fixture.k
+    {
+        return Err("heap map fixed-source proof coverage mismatch".into());
+    }
+    // Preserve all independent literal fixture expectations, including
+    // consumption and prefix behavior, outside the general pure seam.
+    for ((mask, responses), history) in schedules(fixture.k).zip(&inputs.histories) {
+        if responses != history.responses {
+            return Err("heap map fixture schedule ordering mismatch".into());
+        }
+        if responses.len() == fixture.k {
+            if history.returned != Some(fixture.complete_returns[mask]) {
+                return Err(format!(
+                    "{} literal full history mismatch: {responses:?}",
+                    fixture.name
+                ));
+            }
+        } else {
+            let expected_short = if fixture.name == "zero_and_noop" && responses == [Available] {
+                Some(0)
+            } else {
+                None
+            };
+            if history.returned != expected_short {
+                return Err(format!(
+                    "{} literal short history mismatch: {responses:?}",
+                    fixture.name
+                ));
+            }
+        }
+        let consumed = if fixture.name == "zero_and_noop" && responses.first() == Some(&Available) {
+            1
+        } else {
+            responses.len()
+        };
+        if history.expected.allocations_consumed != consumed {
+            return Err("literal fixture response consumption mismatch".into());
+        }
+    }
+    Ok(inputs)
+}
+
+#[test]
+fn candidate_heap_map_source_preparation_is_exact_and_non_fixture_specific() {
+    // Distinct source, no positive allocation sites. Empty schedule is
+    // both the sole full schedule and completed; no fake backing exists.
+    let no_growth = r#"
+#[verified]
+fn main()->u64 effects [Alloc] ensures{result==0}{
+    let mut m:HashMap<u64,u64> = map_empty();
+    let reserved:MapReserveResult=map_try_reserve(&mut m,0);
+    map_drop(m);
+    return reserved.status;
+}
+"#;
+    let prepared = prepare_source(no_growth).unwrap();
+    assert_eq!(prepared.verified.graph().source(), no_growth);
+    assert_eq!(prepared.histories.len(), 1);
+    assert_eq!(prepared.histories[0].responses, []);
+    assert_eq!(prepared.histories[0].returned, Some(0));
+    assert_eq!(prepared.histories[0].expected.allocations_consumed, 0);
+
+    let one_growth = no_growth
+        .replace("result==0", "result==1 || result==2")
+        .replace("&mut m,0", "&mut m,4");
+    let prepared = prepare_source(&one_growth).unwrap();
+    assert_eq!(prepared.verified.graph().source(), one_growth);
+    assert_eq!(prepared.histories.len(), 3);
+    assert_eq!(prepared.histories[0].returned, None);
+    assert_eq!(prepared.histories[1].responses, [Denied]);
+    assert_eq!(prepared.histories[1].returned, Some(2));
+    assert_eq!(prepared.histories[2].responses, [Available]);
+    assert_eq!(prepared.histories[2].returned, Some(1));
+    for malformed in [
+        one_growth.replace("result==1 || result==2", "result==1"),
+        one_growth.replace("map_drop(m);", ""),
+        one_growth.replace("&mut m,4", "&mut m,5"),
+        one_growth.replace("HashMap<u64,u64>", "HashMap<u64,u16>"),
+        one_growth.replace("effects [Alloc]", "effects [Alloc, Io]"),
+    ] {
+        assert!(prepare_source(&malformed).is_err());
+    }
 }
 
 #[test]
@@ -513,6 +581,211 @@ fn observe(
         })
         .collect();
     model_closed_heap_map_elf_checked(image, FUEL, plan, &choices)
+}
+
+/// Bounded exact finite model evidence for an emitted one-frame heap map.
+/// This does not claim complete OS/allocator refinement or generated host
+/// execution during compilation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapMapArtifactReport {
+    pub max_positive_reserve_sites: usize,
+    pub modeled_full_histories: usize,
+    pub modeled_short_complete: usize,
+    pub modeled_short_incomplete: usize,
+    pub modeled_normal_status: u8,
+    pub modeled_exit_codes: Vec<u8>,
+}
+
+type Linked = crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap;
+
+/// Only this module creates a publication token; the emitter itself cannot
+/// publish an arbitrary linked image or a fixture that skipped the gate.
+pub(crate) struct ModelMatched<'a> {
+    artifact: &'a Linked,
+    report: HeapMapArtifactReport,
+}
+
+impl<'a> ModelMatched<'a> {
+    pub(crate) fn artifact(&self) -> &Linked {
+        self.artifact
+    }
+
+    fn check(inputs: &GateInputs, artifact: &'a Linked) -> Result<Self, String> {
+        use rable_semantics::HeapMapModelRun;
+        let graph = inputs.verified.graph();
+        if artifact.source() != graph.source() {
+            return Err("heap map linked source identity differs from sealed proof".into());
+        }
+        let k = graph.positive_reserve_sites();
+        if k > graph::MAX_POSITIVE_RESERVE_SITES
+            || inputs.histories.len() != (1usize << (k + 1)) - 1
+        {
+            return Err("heap map source schedule extent differs".into());
+        }
+        artifact.check()?;
+        let retained = artifact.bytes().to_vec();
+        let plan = artifact.plan();
+        compare_catalog(graph, plan)?;
+        let mut bad_catalog = plan.clone();
+        bad_catalog.sites.swap(0, 1);
+        if compare_catalog(graph, &bad_catalog).is_ok() {
+            return Err("heap map altered catalog accepted".into());
+        }
+        let mut full = 0;
+        let mut short_complete = 0;
+        let mut short_incomplete = 0;
+        let mut normal = None;
+        let mut exits = std::collections::BTreeSet::new();
+        // Compare every full and shorter schedule, on the one held original.
+        for ((_, responses), history) in schedules(k).zip(&inputs.histories) {
+            if history.responses != responses {
+                return Err("heap map schedule differs from exact source coverage".into());
+            }
+            artifact.check()?;
+            if artifact.bytes() != retained.as_slice() {
+                return Err("heap map linked bytes changed".into());
+            }
+            let actual = observe(graph, artifact.bytes(), plan, &responses)?;
+            compare_machine_history(graph, plan, history, &actual)?;
+            artifact.check()?;
+            if artifact.bytes() != retained.as_slice() {
+                return Err("heap map linked bytes changed".into());
+            }
+            match actual {
+                HeapMapModelRun::Complete(observed) => {
+                    let status = observed.elf.exit;
+                    exits.insert(status);
+                    if responses.len() == k {
+                        full += 1;
+                        if responses.iter().all(|&r| r == Available)
+                            && normal.replace(status).is_some()
+                        {
+                            return Err("heap map duplicate normal schedule".into());
+                        }
+                    } else {
+                        short_complete += 1;
+                    }
+                    // Shape-independent tamper negatives use actual model
+                    // observations; no assumptions about a particular key,
+                    // allocation, or a terminal Some/None in source.
+                    let mut wrong_exit = observed.clone();
+                    wrong_exit.elf.exit_arg ^= 256;
+                    let mut wrong_offset = observed.clone();
+                    wrong_offset.operations[0].offset ^= 1;
+                    let mut wrong_owner = observed.clone();
+                    wrong_owner.operations[0].result[0] = 0;
+                    for changed in [wrong_exit, wrong_offset, wrong_owner] {
+                        if compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::Complete(changed),
+                        )
+                        .is_ok()
+                        {
+                            return Err("heap map altered observation accepted".into());
+                        }
+                    }
+                    if let Some(i) = observed
+                        .operations
+                        .iter()
+                        .position(|op| !op.events.is_empty())
+                    {
+                        let mut wrong = observed.clone();
+                        wrong.operations[i].events.pop();
+                        if compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::Complete(wrong),
+                        )
+                        .is_ok()
+                        {
+                            return Err("heap map missing allocation event accepted".into());
+                        }
+                    }
+                    if let Some(i) = observed
+                        .operations
+                        .iter()
+                        .position(|op| !op.after.is_empty())
+                    {
+                        let mut wrong = observed.clone();
+                        wrong.operations[i].after[0].bytes[0] ^= 1;
+                        if compare_machine_history(
+                            graph,
+                            plan,
+                            history,
+                            &HeapMapModelRun::Complete(wrong),
+                        )
+                        .is_ok()
+                        {
+                            return Err("heap map altered backing bytes accepted".into());
+                        }
+                    }
+                }
+                HeapMapModelRun::MissingResponse(observed) => {
+                    if responses.len() == k {
+                        return Err("heap map full schedule missing response".into());
+                    }
+                    short_incomplete += 1;
+                    let mut wrong = observed;
+                    wrong.requested_bytes ^= 1;
+                    if compare_machine_history(
+                        graph,
+                        plan,
+                        history,
+                        &HeapMapModelRun::MissingResponse(wrong),
+                    )
+                    .is_ok()
+                    {
+                        return Err("heap map altered missing boundary accepted".into());
+                    }
+                }
+            }
+        }
+        if full != 1usize << k
+            || short_complete + short_incomplete != (1usize << k) - 1
+            || observe(graph, artifact.bytes(), plan, &vec![Available; k + 1]).is_ok()
+        {
+            return Err("heap map source-derived history bounds differ".into());
+        }
+        artifact.check()?;
+        if artifact.bytes() != retained.as_slice() {
+            return Err("heap map final linked bytes changed".into());
+        }
+        Ok(Self {
+            artifact,
+            report: HeapMapArtifactReport {
+                max_positive_reserve_sites: k,
+                modeled_full_histories: full,
+                modeled_short_complete: short_complete,
+                modeled_short_incomplete: short_incomplete,
+                modeled_normal_status: normal.ok_or("heap map normal modeled result absent")?,
+                modeled_exit_codes: exits.into_iter().collect(),
+            },
+        })
+    }
+
+    fn publish(self, output: &std::path::Path) -> Result<HeapMapArtifactReport, String> {
+        self.artifact.publish_matched(&self, output)?;
+        Ok(self.report)
+    }
+}
+
+/// Explicit narrow initial heap-map profile: standalone one-frame fixed
+/// u64/u64 Copy keys/values, capacities 0/2/4/8 and source-derived finite
+/// allocation histories. No generated process is run during compilation.
+pub fn build_heap_map_elf(
+    source: &str,
+    output: &std::path::Path,
+) -> Result<HeapMapArtifactReport, String> {
+    let output = crate::typed_sequence::destination(output)?;
+    let inputs = prepare_source(source)?;
+    let parent = output.parent().ok_or("heap map destination lacks parent")?;
+    let dir = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let artifact =
+        crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(&inputs.verified, dir)?;
+    ModelMatched::check(&inputs, &artifact)?.publish(&output)
 }
 
 /// One independent ELF per fixed source, retained non-executable. Every
@@ -747,12 +1020,14 @@ fn fixed_full_probe_has_literal_slot_order_and_previous_value() {
 // Only the three fixed benign sources can create this process-preflight
 // evidence. General graph emitters and ordinary model-only artifacts cannot
 // construct it. The retained image is still 0400 throughout this gate.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FixedMapNativeKind {
     CollisionRehash,
     PeerMove,
     ZeroAndNoop,
 }
+#[cfg(test)]
 impl FixedMapNativeKind {
     fn fixture(self) -> Fixture {
         FIXTURES[match self {
@@ -769,10 +1044,12 @@ impl FixedMapNativeKind {
         }
     }
 }
+#[cfg(test)]
 pub(crate) struct FixedMapPreflight {
     kind: FixedMapNativeKind,
     artifact: crate::typed_sequence_kernel::heap_map_fixture::LinkedHeapMap,
 }
+#[cfg(test)]
 impl FixedMapPreflight {
     pub(crate) fn kind(&self) -> FixedMapNativeKind {
         self.kind
@@ -783,6 +1060,7 @@ impl FixedMapPreflight {
         &self.artifact
     }
 }
+#[cfg(test)]
 pub(crate) fn prepare_fixed_physical(
     kind: FixedMapNativeKind,
 ) -> Result<FixedMapPreflight, String> {
@@ -947,4 +1225,106 @@ pub(crate) fn prepare_fixed_physical(
         return Err("map final fixed image differs".into());
     }
     Ok(FixedMapPreflight { kind, artifact })
+}
+
+#[cfg(test)]
+const PUBLIC_COLLISION: &str = include_str!("../tests/fixtures/public_heap_map_collision.rb");
+#[cfg(test)]
+const PUBLIC_RETRY: &str = include_str!("../tests/fixtures/public_heap_map_retry.rb");
+
+#[test]
+fn candidate_heap_map_model_only_publication_without_launch() {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+    for (source, k, normal, short_complete, short_incomplete) in
+        [(PUBLIC_COLLISION, 1, 37, 0, 1), (PUBLIC_RETRY, 2, 11, 1, 2)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("published");
+        let inputs = prepare_source(source).unwrap();
+        let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+        let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(
+            &inputs.verified,
+            scratch,
+        )
+        .unwrap();
+        let matched = ModelMatched::check(&inputs, &artifact).unwrap();
+        let before = fs::metadata(artifact.private_path()).unwrap();
+        let bytes = artifact.bytes().to_vec();
+        let report = matched.publish(&target).unwrap();
+        assert_eq!(report.max_positive_reserve_sites, k);
+        assert_eq!(report.modeled_full_histories, 1 << k);
+        assert_eq!(report.modeled_short_complete, short_complete);
+        assert_eq!(report.modeled_short_incomplete, short_incomplete);
+        assert_eq!(report.modeled_normal_status, normal);
+        assert_eq!(report.modeled_exit_codes, [0, normal]);
+        let after = fs::metadata(&target).unwrap();
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        assert_eq!(after.permissions().mode() & 0o7777, 0o500);
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        drop(artifact);
+        assert_eq!(fs::metadata(&target).unwrap().nlink(), 1);
+        assert!(build_heap_map_elf(source, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert!(bytes.starts_with(b"\x7fELF"));
+    }
+}
+
+#[test]
+fn candidate_heap_map_rejects_bad_source_and_output_without_launch() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out");
+    for source in [
+        PUBLIC_COLLISION.replace("result==0 || result==37", "result==0"),
+        PUBLIC_COLLISION.replace("HashMap<u64,u64>", "HashMap<u64,u8>"),
+        PUBLIC_COLLISION.replace("map_get(&moved,8)", "map_get(&readings,8)"),
+        PUBLIC_COLLISION.replace("map_drop(moved);", ""),
+        PUBLIC_COLLISION.replace("map_drop(moved);", "map_drop(moved); map_drop(moved);"),
+        PUBLIC_COLLISION.replace("effects [Alloc]", "effects [Alloc, Io]"),
+        PUBLIC_COLLISION.replace("map_drop(moved);", "if true {map_drop(moved);}"),
+    ] {
+        assert!(build_heap_map_elf(&source, &target).is_err());
+        assert!(!target.exists());
+    }
+    fs::write(&target, b"preserve").unwrap();
+    assert!(build_heap_map_elf(PUBLIC_COLLISION, &target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"preserve");
+    let missing = dir.path().join("missing");
+    let link = dir.path().join("dangling");
+    std::os::unix::fs::symlink(&missing, &link).unwrap();
+    assert!(build_heap_map_elf(PUBLIC_COLLISION, &link).is_err());
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn candidate_heap_map_rejects_changed_original_source_and_late_occupant() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out");
+    let inputs = prepare_source(PUBLIC_COLLISION).unwrap();
+    let artifact = crate::typed_sequence_kernel::heap_map_fixture::link_heap_map_in(
+        &inputs.verified,
+        tempfile::tempdir_in(dir.path()).unwrap(),
+    )
+    .unwrap();
+    // Different exact source, same operation graph and outcomes: cannot
+    // reuse the old retained artifact as if compiled from new bytes.
+    let altered = prepare_source(&format!("\n{PUBLIC_COLLISION}")).unwrap();
+    assert!(ModelMatched::check(&altered, &artifact).is_err());
+    let matched = ModelMatched::check(&inputs, &artifact).unwrap();
+    fs::write(&target, b"late occupant").unwrap();
+    assert!(matched.publish(&target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"late occupant");
+    let target2 = dir.path().join("other");
+    let matched = ModelMatched::check(&inputs, &artifact).unwrap();
+    let original = artifact.private_path().with_file_name("previous");
+    fs::rename(artifact.private_path(), &original).unwrap();
+    fs::copy(&original, artifact.private_path()).unwrap();
+    assert_eq!(fs::read(artifact.private_path()).unwrap(), artifact.bytes());
+    assert!(matched.publish(&target2).is_err());
+    assert!(!target2.exists());
 }

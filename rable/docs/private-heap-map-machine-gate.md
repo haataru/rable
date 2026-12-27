@@ -1,8 +1,10 @@
 # Private heap-map machine correspondence gate
 
-This is a fixed-fixture acceptance plan for the first genuinely allocated
-associative owner. It does not admit a public `HashMap` build, arbitrary
-source, arbitrary input, host execution, or a new general pointer ABI.
+This describes the fixed-fixture acceptance gate for the first genuinely
+allocated associative owner. The distinct explicit heap-map build candidate
+reuses the independent model comparisons for new admitted closed sources.
+The fixture gate does not itself admit arbitrary source, arbitrary input,
+host execution or a new general pointer ABI.
 
 ## Exact scope
 

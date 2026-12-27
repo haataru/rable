@@ -1,7 +1,8 @@
 # Private first heap-map profile
 
-This is a candidate design and closed source/semantic gate, not a public
-Rable API or emitter. The graph retains exact source bytes and source span
+This documents the deliberately narrow first heap-map profile. The source
+and semantic gate now feeds the separate explicit model-only heap-map build in
+the public-admission candidate; it is not the ordinary Rable collection API. The graph retains exact source bytes and source span
 per operation. Its only constructor parses the existing raw Rable syntax and
 rejects pending methods/traits, imports, declarations, helper functions,
 non-`Alloc` effects, arbitrary contracts and all unrecognized statements.
@@ -56,12 +57,13 @@ not be user-declared):
 
 The status makes zero a legal key or value without sentinel ambiguity.
 
-Next gates: separately project the same source graph into the earlier
+Gate stages: separately project the same source graph into the earlier
 independent Store, compare all histories and full states, then seal
 a machine layout/emitter containing exactly those source operations.
 Decoded machine comparison must bind original image, layout, actual
 allocation choices and backing/retirement identities; it must compare
 each initialized lane and observable result including denied/short
 histories. Only after independent same-image checks may a separately
-approved fixed benign physical fixture be executed. This private structural
-and semantic candidate supplies no physical allocator or native proof.
+approved fixed benign physical fixture be executed. This structural and semantic stage alone supplies no physical allocator or
+native proof; the explicit public build additionally requires exact model
+validation of the retained isolated machine image.
