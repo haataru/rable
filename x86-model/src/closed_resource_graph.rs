@@ -505,6 +505,7 @@ pub fn model_closed_resource_graph_elf(
         returned: None,
         typed: None,
         composed: None,
+        mutation: None,
         root: entry,
         generic: true,
     };
