@@ -199,11 +199,19 @@ jobs:
             typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_changed_original_without_launch
             typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_byte_identical_replacement_without_launch
             typed_sequence_kernel::composed_text_fixture::native::private_text_native_gate_rejects_wrong_descriptor_and_incomplete_without_launch
+            typed_sequence_kernel::composed_text_fixture::private_append_multibyte_model_exact_full_short_histories
+            typed_sequence_kernel::composed_text_fixture::private_append_without_growth_preserves_populated_peer
+            typed_sequence_kernel::composed_text_fixture::private_append_capacity_refusal_preserves_populated_peer
+            typed_sequence_kernel::composed_text_fixture::append_native::private_append_all_exact_originals_pass_full_preflight_without_launch
+            typed_sequence_kernel::composed_text_fixture::append_native::private_append_physical_rejects_replaced_changed_wrong_capture_and_mode_without_launch
           )
           native_tests=(
             typed_sequence_kernel::composed_text_fixture::native::private_text_valid_native_after_exact_model_gate
             typed_sequence_kernel::composed_text_fixture::native::private_text_invalid_native_after_exact_model_gate
             typed_sequence_kernel::composed_text_fixture::native::private_text_recovered_native_after_exact_model_gate
+            typed_sequence_kernel::composed_text_fixture::append_native::private_append_multibyte_native_after_exact_model_gate
+            typed_sequence_kernel::composed_text_fixture::append_native::private_append_no_growth_native_after_exact_model_gate
+            typed_sequence_kernel::composed_text_fixture::append_native::private_append_bound_refusal_native_after_exact_model_gate
           )
           for test in "${model_tests[@]}"; do
             grep -Fx "$test: test" <<< "$listed"
@@ -228,6 +236,7 @@ jobs:
             byte_buffer::file_fold_fixture::report_machine_cases::bounded_file_fold_private_emitted_report_same_image_all_write_positions
             byte_buffer::file_fold_fixture::report_machine_cases::physical::report_retained_physical_marker_without_launch
             byte_buffer::file_fold_fixture::report_machine_cases::physical::report_changed_original_refused_before_launch
+            byte_buffer::file_fold_fixture::report_build::tests::reusable_file_report_empty_output_and_no_clobber_without_child
           )
           native_tests=(
             byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model
@@ -255,6 +264,10 @@ jobs:
             typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_gate_rejects_changed_original_without_launch
             typed_sequence_kernel::composed_typed_fixture::mutation::private_composed_mutation_exact_compiled_histories_without_launch
             typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_physical_model_gate_without_launch
+            typed_sequence_kernel::composed_typed_fixture::mutation::publication::candidate_composed_mutation_model_only_publication_without_launch
+            typed_sequence_kernel::composed_typed_fixture::mutation::publication::candidate_composed_mutation_rejects_unsupported_and_late_occupants_no_launch
+            typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::publication::tests::public_scoped_pair_build_models_independent_sources_without_host_launch
+            typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::publication::tests::pair_preparation_refuses_aliases_forwarding_mixed_arities_and_late_occupants
           )
           native_tests=(
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
@@ -270,6 +283,30 @@ jobs:
           for test in "${native_tests[@]}"; do
             grep -Fx "$test: test" <<< "$ignored"
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact --ignored
+          done
+      - name: Check model-only resource publication and separate fixed native regression
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          model_tests=(
+            closed_resource_fixture::graph::cases::independent_resource_graph_all_schedules_match_source_role_and_decoded_traces
+            closed_resource_fixture::graph::cases::private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings
+            closed_resource_fixture::graph::cases::checked_histories_cover_single_owner_repeated_reader_and_status255
+            closed_resource_fixture::graph::cases::public_closed_resource_build_refuses_existing_and_dangling_output_before_linking
+            closed_resource_fixture::graph::cases::public_closed_resource_build_publishes_only_after_full_model_gate
+            closed_resource_fixture::graph::build::tests::public_resource_model_marker_rejects_changed_held_image_and_no_clobber
+            closed_resource_fixture::graph::cases::native::private_resource_graph_native_marker_rejects_wrong_case_or_changed_image
+          )
+          native_tests=(
+            closed_resource_fixture::graph::cases::native::private_resource_graphs_run_only_after_both_complete_model_gates
+          )
+          for test in "${model_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$listed"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
+          for test in "${native_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$listed"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
@@ -321,6 +358,27 @@ jobs:
           --skip typed_sequence_kernel::composed_typed_fixture::mutation::private_composed_mutation_exact_compiled_histories_without_launch
           --skip typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_physical_model_gate_without_launch
           --skip typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_normal_after_exact_model_gate
+          --skip typed_sequence_kernel::composed_text_fixture::private_append_multibyte_model_exact_full_short_histories
+          --skip typed_sequence_kernel::composed_text_fixture::private_append_without_growth_preserves_populated_peer
+          --skip typed_sequence_kernel::composed_text_fixture::private_append_capacity_refusal_preserves_populated_peer
+          --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_all_exact_originals_pass_full_preflight_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_physical_rejects_replaced_changed_wrong_capture_and_mode_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_multibyte_native_after_exact_model_gate
+          --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_no_growth_native_after_exact_model_gate
+          --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_bound_refusal_native_after_exact_model_gate
+          --skip byte_buffer::file_fold_fixture::report_build::tests::reusable_file_report_empty_output_and_no_clobber_without_child
+          --skip typed_sequence_kernel::composed_typed_fixture::mutation::publication::candidate_composed_mutation_model_only_publication_without_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::mutation::publication::candidate_composed_mutation_rejects_unsupported_and_late_occupants_no_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::publication::tests::public_scoped_pair_build_models_independent_sources_without_host_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::publication::tests::pair_preparation_refuses_aliases_forwarding_mixed_arities_and_late_occupants
+          --skip closed_resource_fixture::graph::cases::independent_resource_graph_all_schedules_match_source_role_and_decoded_traces
+          --skip closed_resource_fixture::graph::cases::private_graph_rejects_missing_excess_responses_and_mismatched_call_bindings
+          --skip closed_resource_fixture::graph::cases::checked_histories_cover_single_owner_repeated_reader_and_status255
+          --skip closed_resource_fixture::graph::cases::public_closed_resource_build_refuses_existing_and_dangling_output_before_linking
+          --skip closed_resource_fixture::graph::cases::public_closed_resource_build_publishes_only_after_full_model_gate
+          --skip closed_resource_fixture::graph::build::tests::public_resource_model_marker_rejects_changed_held_image_and_no_clobber
+          --skip closed_resource_fixture::graph::cases::native::private_resource_graph_native_marker_rejects_wrong_case_or_changed_image
+          --skip closed_resource_fixture::graph::cases::native::private_resource_graphs_run_only_after_both_complete_model_gates
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
