@@ -191,6 +191,21 @@ fn transform(original: &ast::Program) -> Result<PureFileFold, Vec<Diagnostic>> {
             "file fold requires only verified total effect-free ordinary non-generic functions",
         ));
     }
+    // Check the entire original graph before adding any private declaration.
+    // A user body (even a dormant helper) cannot gain a previously missing
+    // callee by referring to the compiler-generated names. No ordinary
+    // source error or unknown function may be repaired by wrapper insertion.
+    let source_projection = lower(original)?;
+    if source_projection.functions.len() != original.functions.len()
+        || source_projection
+            .functions
+            .iter()
+            .any(|f| !f.total || !f.verified)
+    {
+        return Err(fail(
+            "file fold must lower all original source declarations before adding wrappers",
+        ));
+    }
     let select = |name| {
         let mut matches = original
             .functions
@@ -465,6 +480,30 @@ mod tests {
         let invalid = format!("{SOURCE}\n#[verified] #[total] fn main()->u8{{return 0;}}");
         assert!(direct(&invalid).is_err());
     }
+    #[test]
+    fn original_source_cannot_reference_future_private_wrappers() {
+        let root_call = SOURCE.replace("{return 1;}", "{return __rable_file_fold_finish(last);}");
+        let dormant_call = format!(
+            "{SOURCE}\n#[verified] #[total] fn unused(s:State)->u8{{return __rable_file_fold_finish(s);}}"
+        );
+        let dormant_step = format!(
+            "{SOURCE}\n#[verified] #[total] fn unused(s:State)->State{{return __rable_file_fold_step(s,0,0,1);}}"
+        );
+        for source in [root_call, dormant_call, dormant_step] {
+            let parsed = rable_syntax::parse(&source).unwrap();
+            // Errors must come from the original ordinary source, not a
+            // private graph that could make the missing name resolve.
+            let original = lower(&parsed).unwrap_err();
+            assert_eq!(lower_standalone(&parsed).unwrap_err(), original);
+            let project = lower_project(vec![RawModuleUnit {
+                path: vec![],
+                offset: 0,
+                file: rable_syntax::parse_project_module(&source).unwrap(),
+            }]);
+            assert!(project.is_err());
+        }
+    }
+
     #[test]
     fn project_requires_declared_roots_and_preserves_ordinary_helper() {
         let root = format!(
