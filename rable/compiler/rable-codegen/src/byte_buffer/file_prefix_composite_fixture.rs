@@ -660,17 +660,24 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn prepare_fixture(proof: &VerifiedFilePrefixComposite) -> Result<PreparedFixture<'_>, String> {
+// Shared exact object/text binding only. This returns bytes, not any
+// execution marker, and cannot change or convert a PreparedFixture.
+fn link_fixture(proof: &VerifiedFilePrefixComposite, output: &Path) -> Result<Vec<u8>, String> {
     let plan = check(proof)?;
     let (caller, mut captures) = caller_object(plan)?;
     let (helper, helper_captures) = helper_object(proof)?;
     captures.extend(helper_captures);
     let runtime = buffer_link::compile_buffer_runtime_config(false, false, true, true)?;
+    link_file_prefix_parts(&caller, &runtime, &helper, output)?;
+    let bytes = read_image(output)?;
+    bind_text(&bytes, &captures)?;
+    Ok(bytes)
+}
+
+fn prepare_fixture(proof: &VerifiedFilePrefixComposite) -> Result<PreparedFixture<'_>, String> {
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = directory.path().join("model-only-file-prefix");
-    link_file_prefix_parts(&caller, &runtime, &helper, &output)?;
-    let bytes = read_image(&output)?;
-    bind_text(&bytes, &captures)?;
+    let bytes = link_fixture(proof, &output)?;
     let path = fs::canonicalize(&output).map_err(|e| e.to_string())?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).map_err(|e| e.to_string())?;
     let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;

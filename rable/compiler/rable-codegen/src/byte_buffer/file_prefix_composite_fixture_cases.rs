@@ -278,6 +278,30 @@ fn descriptors(p: FilePrefixCompositePolicy<'_>, actual: &ElfFilePrefixComposite
     }
 }
 
+// Both test-only image types must independently check their held bytes
+// before and after each model observation. The executable's private marker
+// invokes these same cases, without converting the model-only fixture.
+trait ModelObservation {
+    fn observe(
+        &self,
+        policy: FilePrefixCompositePolicy<'_>,
+    ) -> Result<ElfFilePrefixCompositeObservation, String>;
+    fn check_bytes(&self) -> Result<(), String>;
+}
+impl ModelObservation for PreparedFixture<'_> {
+    fn observe(
+        &self,
+        policy: FilePrefixCompositePolicy<'_>,
+    ) -> Result<ElfFilePrefixCompositeObservation, String> {
+        PreparedFixture::observe(self, policy)
+    }
+    fn check_bytes(&self) -> Result<(), String> {
+        PreparedFixture::check_bytes(self)
+    }
+}
+
+#[path = "file_prefix_composite_fixture_native.rs"]
+mod native;
 #[derive(Clone, Copy)]
 enum Expected<'a> {
     Application(&'a [u8]),
@@ -285,7 +309,7 @@ enum Expected<'a> {
 }
 fn compare(
     proof: &VerifiedFilePrefixComposite,
-    fixture: &PreparedFixture<'_>,
+    fixture: &impl ModelObservation,
     p: FilePrefixCompositePolicy<'_>,
     analyzer: Analyzer,
     expected: Expected<'_>,
@@ -448,8 +472,11 @@ fn compare(
     actual
 }
 
-#[test]
-fn private_file_prefix_composite_two_real_analyzers_exact_high_lane() {
+fn check_success_corpus(
+    proof: &VerifiedFilePrefixComposite,
+    fixture: &impl ModelObservation,
+    analyzer: Analyzer,
+) -> u64 {
     use FileValidatorRead::{Data, Eof};
     let full = [
         b'1', 0, 0x80, 0xff, b'X', b'Y', b'Z', 0, b'9', 0xff, 0x80, 0, b'A', b'B', b'C', 10,
@@ -462,58 +489,62 @@ fn private_file_prefix_composite_two_real_analyzers_exact_high_lane() {
     assert_eq!(packed(&full), literal);
     let lf_ninth = b"1ABCDEFG\nxyz";
     let lf_first = b"\nabcdefghi";
+    for (reads, bytes) in [
+        (&[Eof, Data(b"x")][..], &[][..]),
+        (&[Data(b"7"), Eof, Data(b"x")][..], &b"7"[..]),
+        (&[Data(lf_first), Eof][..], &lf_first[..]),
+        (
+            &[Data(&lf_ninth[..8]), Data(&lf_ninth[8..]), Eof][..],
+            &lf_ninth[..],
+        ),
+        (&[Data(&full), Eof][..], &full[..]),
+        (&[Data(&full[..8]), Data(&full[8..]), Eof][..], &full[..]),
+    ] {
+        compare(
+            proof,
+            fixture,
+            policy(16, reads),
+            analyzer,
+            Expected::Application(bytes),
+        );
+    }
+    let mut reads: Vec<_> = full.chunks(1).map(Data).collect();
+    reads.push(Eof);
+    let maximum = compare(
+        proof,
+        fixture,
+        policy(16, &reads),
+        analyzer,
+        Expected::Application(&full),
+    );
+    assert_eq!(maximum.file.reads_consumed, 17);
+    fixture.check_bytes().unwrap();
+    maximum.helper.unwrap().value
+}
+
+#[test]
+fn private_file_prefix_composite_two_real_analyzers_exact_high_lane() {
     let mut results = Vec::new();
     for analyzer in [Analyzer::Digits, Analyzer::Lf] {
         let proof = proof(&source(16, analyzer));
         let fixture = prepare_fixture(&proof).unwrap();
-        for (reads, bytes) in [
-            (&[Eof, Data(b"x")][..], &[][..]),
-            (&[Data(b"7"), Eof, Data(b"x")][..], &b"7"[..]),
-            (&[Data(lf_first), Eof][..], &lf_first[..]),
-            (
-                &[Data(&lf_ninth[..8]), Data(&lf_ninth[8..]), Eof][..],
-                &lf_ninth[..],
-            ),
-            (&[Data(&full), Eof][..], &full[..]),
-            (&[Data(&full[..8]), Data(&full[8..]), Eof][..], &full[..]),
-        ] {
-            compare(
-                &proof,
-                &fixture,
-                policy(16, reads),
-                analyzer,
-                Expected::Application(bytes),
-            );
-        }
-        let mut reads: Vec<_> = full.chunks(1).map(Data).collect();
-        reads.push(Eof);
-        let maximum = compare(
-            &proof,
-            &fixture,
-            policy(16, &reads),
-            analyzer,
-            Expected::Application(&full),
-        );
-        assert_eq!(maximum.file.reads_consumed, 17);
-        results.push(maximum.helper.unwrap().value);
-        fixture.check_bytes().unwrap();
+        results.push(check_success_corpus(&proof, &fixture, analyzer));
     }
     assert_eq!(results, [3, 7]);
 }
-
-#[test]
-fn private_file_prefix_composite_transport_and_close_precedence_no_helper() {
+fn check_transport_corpus(
+    proof: &VerifiedFilePrefixComposite,
+    fixture: &impl ModelObservation,
+    analyzer: Analyzer,
+) {
     use FileValidatorRead::{Data, Eof, Error};
-    let analyzer = Analyzer::Digits;
     let full = b"0123456789abcdef";
-    let proof = proof(&source(16, analyzer));
-    let fixture = prepare_fixture(&proof).unwrap();
     // Every concrete open-denial stage; reference exposes the same logical
     // denial, and the decoded descriptor observation distinguishes stages.
     for stage in OpenFailure::ALL {
         compare(
-            &proof,
-            &fixture,
+            proof,
+            fixture,
             FilePrefixCompositePolicy {
                 open: FileOpenPolicy::Deny(stage),
                 ..policy(16, &[Eof])
@@ -523,8 +554,8 @@ fn private_file_prefix_composite_transport_and_close_precedence_no_helper() {
         );
     }
     compare(
-        &proof,
-        &fixture,
+        proof,
+        fixture,
         FilePrefixCompositePolicy {
             allocations: &[A::Denied],
             ..policy(16, &[Eof])
@@ -550,8 +581,8 @@ fn private_file_prefix_composite_transport_and_close_precedence_no_helper() {
             (&[Data(full), Error][..], &[A::Available; 3][..], 130),
         ] {
             compare(
-                &proof,
-                &fixture,
+                proof,
+                fixture,
                 FilePrefixCompositePolicy {
                     allocations: allocation,
                     close,
@@ -568,8 +599,8 @@ fn private_file_prefix_composite_transport_and_close_precedence_no_helper() {
     }
     for reads in [&[Eof][..], &[Data(b"5"), Eof][..], &[Data(full), Eof][..]] {
         compare(
-            &proof,
-            &fixture,
+            proof,
+            fixture,
             FilePrefixCompositePolicy {
                 close: FileClosePolicy::Error,
                 ..policy(16, reads)
@@ -581,6 +612,13 @@ fn private_file_prefix_composite_transport_and_close_precedence_no_helper() {
     fixture.check_bytes().unwrap();
 }
 
+#[test]
+fn private_file_prefix_composite_transport_and_close_precedence_no_helper() {
+    let analyzer = Analyzer::Digits;
+    let proof = proof(&source(16, analyzer));
+    let fixture = prepare_fixture(&proof).unwrap();
+    check_transport_corpus(&proof, &fixture, analyzer);
+}
 #[test]
 fn private_file_prefix_composite_zero_bound_positive_probe() {
     use FileValidatorRead::{Data, Eof, Error};
@@ -653,13 +691,8 @@ fn private_file_prefix_composite_zero_bound_positive_probe() {
     );
 }
 
-#[test]
-fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject() {
+fn check_negative_schedules(proof: &VerifiedFilePrefixComposite, fixture: &impl ModelObservation) {
     use FileValidatorRead::{Data, Eof};
-    let analyzer = Analyzer::Digits;
-    let text = source(16, analyzer);
-    let proof = proof(&text);
-    let mut fixture = prepare_fixture(&proof).unwrap();
     let full = b"0123456789abcdef";
     for reads in [
         &[][..],
@@ -670,7 +703,7 @@ fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject(
         &[Data(full), Data(b"xy")][..],
     ] {
         let p = policy(16, reads);
-        let want = reference(&proof, p);
+        let want = reference(proof, p);
         assert!(!matches!(
             want.completion,
             CompositeCompletion::Application(_) | CompositeCompletion::Transport(_)
@@ -683,7 +716,7 @@ fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject(
             allocations,
             ..policy(16, &[Eof])
         };
-        let want = reference(&proof, p);
+        let want = reference(proof, p);
         assert!(matches!(
             want.completion,
             CompositeCompletion::AcquisitionIncomplete(_)
@@ -700,9 +733,16 @@ fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject(
             .is_err()
     );
     assert!(fixture.observe(policy(0, &[Eof])).is_err());
+}
+
+fn check_source_rejections(text: &str, analyzer: Analyzer) {
     // A changed pure body must be proved anew. A deliberately violated
     // helper clause cannot bind the same retained source or get a fixture.
-    let false_helper = text.replace("ensures { result <= 3 }", "ensures { result == 0 }");
+    let clause = match analyzer {
+        Analyzer::Digits => "ensures { result <= 3 }",
+        Analyzer::Lf => "ensures { result <= 7 }",
+    };
+    let false_helper = text.replace(clause, "ensures { result == 0 }");
     assert_ne!(false_helper, text);
     let false_checked =
         check_file_prefix_composite_source(&rable_syntax::parse(&false_helper).unwrap()).unwrap();
@@ -713,7 +753,21 @@ fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject(
     );
     assert_ne!(swapped, text);
     assert!(check_file_prefix_composite_source(&rable_syntax::parse(&swapped).unwrap()).is_err());
+}
+
+#[test]
+fn private_file_prefix_composite_incomplete_malformed_and_changed_source_reject() {
+    let analyzer = Analyzer::Digits;
+    let text = source(16, analyzer);
+    let proof = proof(&text);
+    let mut fixture = prepare_fixture(&proof).unwrap();
+    check_negative_schedules(&proof, &fixture);
+    check_source_rejections(&text, analyzer);
     fixture.check_bytes().unwrap();
     fixture.bytes.push(0); // test-owned in-memory image differs from retained original
-    assert!(fixture.observe(policy(16, &[Eof])).is_err());
+    assert!(
+        fixture
+            .observe(policy(16, &[FileValidatorRead::Eof]))
+            .is_err()
+    );
 }
