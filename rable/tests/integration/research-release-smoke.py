@@ -632,6 +632,221 @@ def smoke_typed_sequence_profile(work, report, check):
             "dangling typed sequence output was not rejected unchanged")
 
 
+def verify_owner_sequence_json(record, profile, proved, *, declarations=None,
+                               returns=None, owner_calls=None, owner_returns=None, normal_paths=3):
+    verify_json(record, False, "verified" if proved else "refuted")
+    try:
+        result = json.loads(record.get("stdout", ""))
+        require(record, isinstance(result, dict)
+                and result.get("profile") == profile
+                and result.get("proof_scope") == "closed-main-reachable-calls"
+                and result.get("proof_verified") is proved
+                and result.get("execution_supported") is False,
+                "expected closed-main proof-only owner sequence verification")
+        if isinstance(result, dict) and proved:
+            require(record, result.get("declaration_count") == declarations
+                    and result.get("reachable_function_count") == declarations
+                    and result.get("unreached_function_count") == 0
+                    and result.get("normal_paths") == normal_paths
+                    and result.get("observed_return_count") == returns
+                    and result.get("modeled_owner_call_events") == owner_calls
+                    and result.get("modeled_owner_return_events") == owner_returns,
+                    "expected precise reachable owner call/return and modeled path counts")
+        elif isinstance(result, dict):
+            require(record, result.get("normal_paths") is None
+                    and result.get("modeled_owner_call_events") is None,
+                    "refuted proof must not report completed histories")
+    except ValueError:
+        require(record, False, "owner sequence verification did not produce JSON")
+
+
+def smoke_composed_typed_sequence_profile(work, report, check):
+    # Fixed independent expected source outcomes. Three distinct completed
+    # modeled paths (initial denial or two possible later growth outcomes)
+    # are not the same count as the four full supplied response histories.
+    profile = "closed-owner-transfer-sequence-proof-only"
+    generated = {}
+    report["generated_composed_typed_sequence_profile_elfs"] = generated
+    for name, declarations, owner_events, status in [
+        ("take-return", 2, 2, 173), ("fresh-owner", 3, 5, 181),
+    ]:
+        path = f"rable/examples/closed-typed-sequence/{name}.rb"
+        fixture = work / f"{name}.rb"
+        shutil.copy2(ROOT / path, fixture)
+        source_sha = digest(fixture)
+        report["fixtures"][fixture.name] = {"repository_path": path, "sha256": source_sha}
+        proof = check(["./rable", "verify-sequence-module", fixture.name, "--json"], 0)
+        verify_owner_sequence_json(proof, profile, True, declarations=declarations,
+                                   returns=2, owner_calls=owner_events, owner_returns=owner_events)
+        elf = work / name
+        command = ["./rable", "build", fixture.name, "--profile", "typed-sequence", "-o", elf.name]
+        if proof["passed"]:
+            build = check(command, 0, timeout=180)
+        else:
+            build = {"argv": command, "passed": False, "skipped": "sequence proof did not validate"}
+            report["checks"].append(build)
+        summary = (
+            f"built {elf.name}: typed-sequence profile; 4 modeled allocation histories "
+            f"(maximum 2 positive growth responses); controlled ordinary native exit {status}\n"
+            "Bounded standalone typed sequence validation only; the native run observes exit status "
+            "and descriptors, not a physical heap trace."
+        )
+        require(build, build.get("stdout", "").strip() == summary and not build.get("stderr", ""),
+                "expected exact composed typed sequence build report and evidence scope")
+        require(build, elf.is_file() and not elf.is_symlink() and (elf.stat().st_mode & 0o7777) == 0o500,
+                "expected a regular mode-0500 composed typed sequence ELF")
+        require(build, digest(fixture) == source_sha, "source changed during build")
+        if build["passed"]:
+            sha = digest(elf)
+            metadata = elf_target(elf)
+            generated[name] = {"sha256": sha, "bytes": elf.stat().st_size, "elf": metadata}
+            require(build, metadata["type"] == "ET_EXEC", "expected a non-PIE executable")
+        if build["passed"]:
+            report["checks"].append(observe_line_report_elf(
+                work, elf, sha, b"unused composed sequence input", status, b"", 0))
+            duplicate = check(command, 1)
+            duplicate["elf_sha256"] = digest(elf) if elf.is_file() and not elf.is_symlink() else None
+            require(duplicate, "output already exists" in duplicate.get("stderr", "")
+                    and not duplicate.get("stdout", "") and duplicate["elf_sha256"] == sha,
+                    "existing composed typed sequence ELF was not rejected unchanged")
+        else:
+            report["checks"].append({"argv": [f"./{elf.name}"], "passed": False,
+                                     "skipped": "composed typed sequence build did not validate"})
+            report["checks"].append({"argv": command, "passed": False,
+                                     "skipped": "composed typed sequence build did not validate"})
+
+    valid = work / "fresh-owner.rb"
+    negative = work / "false-composed-typed-sequence-contract.rb"
+    source = valid.read_bytes()
+    old = b"ensures{result==17 || result==181}"
+    if source.count(old) != 1:
+        raise ValueError("composed sequence negative no longer identifies one result contract")
+    negative.write_bytes(source.replace(old, b"ensures{result==1}"))
+    report["fixtures"][negative.name] = {"derived_from": valid.name, "sha256": digest(negative)}
+    verify_owner_sequence_json(
+        check(["./rable", "verify-sequence-module", negative.name, "--json"], 1), profile, False)
+    rejected = work / "rejected-composed-sequence-proof"
+    failure = check(["./rable", "build", negative.name, "--profile", "typed-sequence", "-o", rejected.name], 1)
+    require(failure, "refuted" in failure.get("stderr", "").casefold()
+            and not failure.get("stdout", "") and not os.path.lexists(rejected),
+            "refuted composed sequence proof must not publish or fall back")
+
+    valid = work / "take-return.rb"
+    outside = work / "composed-sequence-outside-bound.rb"
+    source = valid.read_bytes()
+    changes = [(b"proof_cap(result)==2", b"proof_cap(result)==17"),
+               (b"vec_try_reserve(&mut buffer,2)", b"vec_try_reserve(&mut buffer,17)")]
+    for old, new in changes:
+        if source.count(old) != 1:
+            raise ValueError("composed sequence outside-bound fixture no longer identifies one reserve")
+        source = source.replace(old, new)
+    outside.write_bytes(source)
+    report["fixtures"][outside.name] = {"derived_from": valid.name, "sha256": digest(outside)}
+    verify_owner_sequence_json(
+        check(["./rable", "verify-sequence-module", outside.name, "--json"], 0),
+        profile, True, declarations=2, returns=2, owner_calls=2, owner_returns=2)
+    rejected = work / "rejected-composed-sequence-bound"
+    failure = check(["./rable", "build", outside.name, "--profile", "typed-sequence", "-o", rejected.name], 1)
+    require(failure, "composed typed byte graph" in failure.get("stderr", "")
+            and not failure.get("stdout", "") and not os.path.lexists(rejected)
+            and not os.path.lexists(outside.with_suffix("")),
+            "proved outside-bound helper must not publish or retry another profile")
+
+    dangling = work / "dangling-composed-typed-sequence"
+    target = "unused-composed-typed-sequence-destination"
+    dangling.symlink_to(target)
+    failure = check(["./rable", "build", valid.name, "--profile", "typed-sequence", "-o", dangling.name], 1)
+    require(failure, "output already exists" in failure.get("stderr", "")
+            and not failure.get("stdout", "") and dangling.is_symlink()
+            and os.readlink(dangling) == target and not os.path.lexists(work / target),
+            "dangling composed typed sequence output was not rejected unchanged")
+
+
+def smoke_whole_owner_loan_proof(work, report, check):
+    # The documented shared/exclusive source is proof-only. Neither this
+    # verification nor the deliberately false proof is a native build.
+    path = "rable/examples/closed-typed-sequence/whole-owner-loan.rb"
+    fixture = work / "whole-owner-loan.rb"
+    shutil.copy2(ROOT / path, fixture)
+    source_sha = digest(fixture)
+    report["fixtures"][fixture.name] = {"repository_path": path, "sha256": source_sha}
+    profile = "closed-whole-owner-loan-sequence-proof-only"
+    proof = check(["./rable", "verify-sequence-module", fixture.name, "--json"], 0)
+    verify_owner_sequence_json(proof, profile, True, declarations=3, returns=3,
+                               owner_calls=6, owner_returns=0)
+    require(proof, digest(fixture) == source_sha and not os.path.lexists(fixture.with_suffix("")),
+            "proof-only loan command changed the source or produced an artifact")
+
+    negative = work / "false-whole-owner-loan-contract.rb"
+    source = fixture.read_bytes()
+    old = b"ensures{result==0 || result==1 || result==2}"
+    if source.count(old) != 1:
+        raise ValueError("loan negative fixture no longer identifies one result contract")
+    negative.write_bytes(source.replace(old, b"ensures{result==0}"))
+    report["fixtures"][negative.name] = {"derived_from": fixture.name, "sha256": digest(negative)}
+    refuted = check(["./rable", "verify-sequence-module", negative.name, "--json"], 1)
+    verify_owner_sequence_json(refuted, profile, False)
+    require(refuted, not os.path.lexists(negative.with_suffix("")),
+            "refuted proof-only loan command produced an artifact")
+
+
+
+def smoke_utf8_owner_proof(work, report, check):
+    # This fixture combines the proved truncated-then-repaired UTF-8 bytes
+    # E2 82 -> E2 82 AC with the exact identity-preserving String helper.
+    # It runs the proof-only command, never a build or a native String child.
+    path = "rable/examples/closed-typed-sequence/utf8-owner-roundtrip.rb"
+    fixture = work / "utf8-owner-roundtrip.rb"
+    shutil.copy2(ROOT / path, fixture)
+    source_sha = digest(fixture)
+    report["fixtures"][fixture.name] = {"repository_path": path, "sha256": source_sha}
+    profile = "closed-utf8-owner-sequence-proof-only"
+    proof = check(["./rable", "verify-sequence-module", fixture.name, "--json"], 0)
+    verify_owner_sequence_json(proof, profile, True, declarations=2, returns=2,
+                               owner_calls=1, owner_returns=1, normal_paths=2)
+    try:
+        result = json.loads(proof.get("stdout", ""))
+        require(proof, isinstance(result, dict) and result.get("modeled_text_conversion_events") == 3,
+                "expected Err, repaired Ok and explicit into-bytes on the one successful growth path")
+    except ValueError:
+        require(proof, False, "UTF-8 proof did not produce JSON")
+    require(proof, digest(fixture) == source_sha and not os.path.lexists(fixture.with_suffix("")),
+            "proof-only UTF-8 command changed the source or produced an artifact")
+
+    negative = work / "false-utf8-owner-contract.rb"
+    source = fixture.read_bytes()
+    old = b"proof_cap(result)==proof_cap(old(text))"
+    if source.count(old) != 1:
+        raise ValueError("UTF-8 owner negative no longer identifies one helper capacity contract")
+    negative.write_bytes(source.replace(old, b"proof_cap(result)==0"))
+    negative_sha = digest(negative)
+    report["fixtures"][negative.name] = {"derived_from": fixture.name, "sha256": negative_sha}
+    refuted = check(["./rable", "verify-sequence-module", negative.name, "--json"], 1)
+    verify_owner_sequence_json(refuted, profile, False)
+    try:
+        result = json.loads(refuted.get("stdout", ""))
+        finding, = result["findings"]
+        snapshot = finding["modeled_owner_return"]
+        argument, = snapshot["arguments"]
+        actual = snapshot["actual"]
+        original = argument["owner"]
+        returned = actual["owner"]
+        prefix = [{"kind": "u8", "value": str(b)} for b in (226, 130, 172)]
+        require(refuted, result.get("modeled_text_conversion_events") is None
+                and finding["function"] == "keep" and finding["status"] == "refuted"
+                and argument["mode"] == "take" and actual["mode"] == "owner"
+                and original == returned
+                and original["identity"] == 0 and original["flavor"] == "utf8-text"
+                and original["shape"] == "U8" and original["capacity"] == 3
+                and original["initialized_length"] == 3 and original["initialized_prefix"] == prefix,
+                "expected the refuted helper's actual unchanged UTF-8 owner and initialized prefix")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        require(refuted, False, "UTF-8 counterexample did not include a typed old/actual owner snapshot")
+    require(refuted, digest(negative) == negative_sha and not os.path.lexists(negative.with_suffix("")),
+            "refuted proof-only UTF-8 command changed the source or produced an artifact")
+
+
+
 def observe_file_prefix_elf(work, elf, original_digest, content, expected):
     record = {"argv": [str(elf)], "input_hex": None if content is None else content.hex(),
               "expected_exit": expected, "runtime_path": "", "passed": False}
@@ -830,6 +1045,12 @@ def run_smoke(options, report):
             smoke_typed_sequence_profile(work, report, check)
         if options.file_prefix_profile:
             smoke_file_prefix_profile(work, report, check)
+        if options.composed_typed_sequence_profile:
+            smoke_composed_typed_sequence_profile(work, report, check)
+        if options.whole_owner_loan_proof:
+            smoke_whole_owner_loan_proof(work, report, check)
+        if options.utf8_owner_proof:
+            smoke_utf8_owner_proof(work, report, check)
 
 
 def main():
@@ -854,6 +1075,12 @@ def main():
                         help="also smoke the explicit bounded closed typed sequence build profile")
     parser.add_argument("--file-prefix-profile", action="store_true",
                         help="also smoke the explicit bounded fixed file prefix build profile")
+    parser.add_argument("--composed-typed-sequence-profile", action="store_true",
+                        help="also smoke closed fresh-owner and Take/return typed sequence helpers")
+    parser.add_argument("--whole-owner-loan-proof", action="store_true",
+                        help="also smoke proof-only shared/exclusive typed sequence calls")
+    parser.add_argument("--utf8-owner-proof", action="store_true",
+                        help="also smoke proof-only scoped UTF-8 owner conversion and helper return")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -879,7 +1106,10 @@ def main():
     expected_checks = (7 + (7 if options.typed_byte_stdio else 0) + (11 if options.line_report else 0)
                        + (13 if options.stream_report else 0) + (13 if options.resource_profile else 0)
                        + (25 if options.typed_sequence_profile else 0)
-                       + (9 if options.file_prefix_profile else 0))
+                       + (9 if options.file_prefix_profile else 0)
+                       + (13 if options.composed_typed_sequence_profile else 0)
+                       + (2 if options.whole_owner_loan_proof else 0)
+                       + (2 if options.utf8_owner_proof else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))
