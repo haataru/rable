@@ -1,7 +1,7 @@
 # Independent fixed-address freestanding object link observation
 
 This experiment is **Linux-hosted**, not a boot or bare-metal demonstration.
-The environment does not provide QEMU, GRUB tooling or an emulator. The fixed
+The original hosted experiment did not use QEMU, GRUB tooling or an emulator. The fixed
 GNU assembler/linker harness in `compiler/rable-codegen/tests/freestanding_linker_harness.rs`
 uses an independently supplied entry (outside the compiler's proof model),
 chooses an ET_EXEC entry address and links the verified scalar ET_REL object
@@ -22,4 +22,4 @@ host image.
 The handwritten entry shim and linker script are not formally verified. This
 does not show bootloader correctness, CPU startup, interrupt safety, physical
 memory mappings, platform I/O, or the absence of all future backend errors.
-No QEMU installation or boot attempt was made.
+No QEMU installation or boot attempt was made for this hosted experiment. A separate [fixed journal guest observation](freestanding-guest-observation.md) later exercised a different verified scalar object in an isolated QEMU boot; it is not a property of the hosted harness described here.

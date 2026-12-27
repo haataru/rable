@@ -17,8 +17,9 @@ The optional explicit second argument --boot, followed by the three SHA-256
 values (object, ELF, flat) from a reviewed prepare-only invocation, starts
 the fixed QEMU TCG fixture only if all three bytestrings reproduce exactly. Tool preflight requires GNU as/ld/objcopy/nm/readelf, grub-file and
 Python, and for boot QEMU, timeout and prlimit. No GRUB ISO or xorriso is used.
-The raw Multiboot loader compatibility must be established by the actual
-isolated boot; static header acceptance alone does not establish it.
+The raw Multiboot loader compatibility was observed in the exact isolated
+boot described in the [guest evidence](../../../docs/freestanding-guest-observation.md).
+Static header acceptance alone does not establish it for other artifacts.
 
 Only the two known oracle inputs from journal_hosted.c are passed: the valid
 (4660, 5) and invalid scalar word (65536, 0). The guest prints both actual
@@ -32,6 +33,5 @@ process nor attaches a physical disk.
 The guest bootstrap, loader, model boundaries and hardware setup are outside
 Rable's source proof. A successful observed run demonstrates this one exact
 guest harness and fixed verified object, not general boot correctness,
-hardware equivalence, or a full no-OS Rable runtime. This test is intentionally
-not enabled in mandatory CI until the controlled fixture has been reviewed and
-accepted.
+hardware equivalence, or a full no-OS Rable runtime. The exact controlled fixture has been observed, but this test deliberately
+remains opt-in and does not change mandatory hosted CI.

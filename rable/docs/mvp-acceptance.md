@@ -16,3 +16,14 @@ The project's owner explicitly defines MVP as a genuinely working general-purpos
 - Representative system artifact must use the language features in combination, execute real behavior and provide reproducible positive, negative and boundary fixtures. The system artifact's scope, runtime assumptions and platform limitations must be explicit.
 - Scope and missing capabilities are reported plainly. Do not identify a target relocatable object, toy fixture, a proof model or a large test count as an entire operating system.
 - Only after functional acceptance switch to [the separate hardening gate](mvp-hardening-plan.md). Report real functional vs test code counts without inflating them, all verified observations, limitations and any unresolved critical defects; publish the reviewed stable revision only after the actual access is available.
+
+## Concrete freestanding component milestone (not full MVP acceptance)
+
+The [fixed journal guest observation](freestanding-guest-observation.md)
+records an actual QEMU x86-64 boot on 2026-12-27: an external assembly
+bootstrap calls a verified bounded Rable record journal without a guest
+operating system, producing exact full 64-bit result pairs (0, 1192965) and
+(1, 0). This meets a narrow representative component/target observation,
+not general bare-metal boot, an OS port, or the remaining memory and
+platform-interface requirements listed above. Existing mandatory hosted
+freestanding acceptance remains in place. The separate guest test is opt-in.

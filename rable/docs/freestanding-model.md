@@ -82,3 +82,7 @@ script. A passed hosted observation is evidence that the checked object
 can execute as a closed computation under this particular Linux harness,
 not evidence that Rable boots an operating system or that all Cranelift
 translations preserve MIR semantics.
+
+For the distinct optional fixed journal guest observation, see
+[freestanding-guest-observation.md](freestanding-guest-observation.md). It
+is not part of this hosted script or its ABI guarantees.
