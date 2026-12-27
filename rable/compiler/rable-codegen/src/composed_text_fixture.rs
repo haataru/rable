@@ -1216,3 +1216,6 @@ ensures{proof_cap(result)==proof_cap(old(t)) && proof_prefix(result)==proof_pref
         );
     }
 }
+
+#[path = "composed_text_differential.rs"]
+mod differential;
