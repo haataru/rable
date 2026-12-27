@@ -429,3 +429,6 @@ fn bounded_file_fold_private_same_image_source_reference_and_decoded_machine() {
     }
     assert_eq!(cases, 67);
 }
+
+#[path = "file_fold_physical.rs"]
+mod physical;

@@ -395,7 +395,11 @@ fn capture(
     })
 }
 
-pub(super) fn image(proof: &VerifiedFileFold) -> Result<(Vec<u8>, Frame), String> {
+fn link_image(
+    proof: &VerifiedFileFold,
+    output: &Path,
+    mode: u32,
+) -> Result<(Vec<u8>, Frame), String> {
     let abi = proof.private_abi()?;
     let plan = abi.acquisition();
     file_validator::check(plan).map_err(|e| format!("fold acquisition: {e:?}"))?;
@@ -462,11 +466,88 @@ pub(super) fn image(proof: &VerifiedFileFold) -> Result<(Vec<u8>, Frame), String
     names.insert("rable_main".into(), true);
     let captures = capture_text(&bytes, &names, &targets)?;
     let runtime = buffer_link::compile_buffer_runtime_config(true, false, true, true)?;
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let output = dir.path().join("model-only-file-fold");
-    link_parts(&bytes, Some(&runtime), None, &output)?;
-    fs::set_permissions(&output, fs::Permissions::from_mode(0o400)).map_err(|e| e.to_string())?;
-    let image = read_image(&output)?;
+    link_parts(&bytes, Some(&runtime), None, output)?;
+    fs::set_permissions(output, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
+    let image = read_image(output)?;
     bind_text(&image, &captures)?;
     Ok((image, frame))
+}
+
+pub(super) fn image(proof: &VerifiedFileFold) -> Result<(Vec<u8>, Frame), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = dir.path().join("model-only-file-fold");
+    link_image(proof, &output, 0o400)
+}
+
+/// The physical fixture gets one fresh retained original. There is no
+/// conversion of model-only bytes or caller-provided image into this type.
+use std::os::unix::fs::MetadataExt;
+pub(super) struct Original<'p> {
+    proof: &'p VerifiedFileFold,
+    bytes: Vec<u8>,
+    frame: Frame,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    id: (u64, u64),
+}
+impl<'p> Original<'p> {
+    pub(super) fn new(proof: &'p VerifiedFileFold) -> Result<Self, String> {
+        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let output = directory.path().join("held-file-fold");
+        let (bytes, frame) = link_image(proof, &output, 0o500)?;
+        let path = fs::canonicalize(output).map_err(|e| e.to_string())?;
+        let m = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let original = Self {
+            proof,
+            bytes,
+            frame,
+            directory,
+            path,
+            id: (m.dev(), m.ino()),
+        };
+        original.check()?;
+        Ok(original)
+    }
+    pub(super) fn check(&self) -> Result<(), String> {
+        let m = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        if !m.is_file()
+            || m.nlink() != 1
+            || (m.dev(), m.ino()) != self.id
+            || m.permissions().mode() & 0o7777 != 0o500
+            || fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
+            || self.path.parent()
+                != Some(
+                    fs::canonicalize(self.directory.path())
+                        .map_err(|e| e.to_string())?
+                        .as_path(),
+                )
+            || read_image(&self.path)? != self.bytes
+        {
+            return Err("held file fold identity differs".into());
+        }
+        Ok(())
+    }
+    pub(super) fn proof(&self) -> &VerifiedFileFold {
+        self.proof
+    }
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+    pub(super) fn directory(&self) -> &Path {
+        self.directory.path()
+    }
+    pub(super) fn descriptor(&self) -> rable_semantics::FileFoldFrame {
+        rable_semantics::FileFoldFrame {
+            frame_size: self.frame.frame_size,
+            slot_offset: self.frame.slot_offset,
+            state_types: self.frame.state_types.clone(),
+            read_site: self.frame.read_site,
+            init_site: self.frame.init_site,
+            step_site: self.frame.step_site,
+            finish_site: self.frame.finish_site,
+        }
+    }
 }
