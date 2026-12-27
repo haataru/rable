@@ -180,10 +180,7 @@ fn literal(schedule: &[A], actual: &ComposedMutationObservation) -> Result<(), S
                     && fresh.len() == 1
                     && fresh[0].copy.shape == selected.shape
                     && fresh[0].copy.bytes == v
-                    && fresh[0].copy.freshly_written == [true; 4] =>
-            {
-                ()
-            }
+                    && fresh[0].copy.freshly_written == [true; 4] => {}
             _ => return Err("literal old payload or exact fresh Copy differs".into()),
         }
     }
