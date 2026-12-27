@@ -603,3 +603,408 @@ fn multiple_take_consumes_one_owner_and_returns_the_other_identity() {
         }
     ));
 }
+
+// Source-level witnesses for the common typed multi-frame refinement. The
+// native one-frame profile is deliberately not changed by these tests.
+const SAMPLE_TRANSFER: &str = include_str!("fixtures/typed_sample_take_return.rb");
+const SAMPLE_FACTORY: &str = include_str!("fixtures/typed_sample_fresh_take_return.rb");
+
+fn lower_sample(source: &str) -> SequenceModule {
+    ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap()
+}
+
+fn sample_shape_and_value(module: &SequenceModule) -> (usize, Value) {
+    let shape = module
+        .shapes
+        .iter()
+        .position(|ty| matches!(ty, Ty::Record { name, .. } if name == "Sample"))
+        .unwrap();
+    assert_eq!(
+        module.shapes[shape],
+        Ty::Record {
+            name: "Sample".into(),
+            fields: vec![
+                ("valid".into(), Ty::Bool),
+                ("reading".into(), Ty::I16),
+                ("code".into(), Ty::U8),
+            ],
+        }
+    );
+    // Independent literal oracle: packed bytes will be [1,0,128,173].
+    (
+        shape,
+        Value::Record {
+            name: "Sample".into(),
+            fields: vec![Value::Bool(true), Value::I16(i16::MIN), Value::U8(173)],
+        },
+    )
+}
+
+fn assert_sample_snapshot(
+    s: &Snapshot,
+    identity: u64,
+    shape: usize,
+    capacity: u64,
+    initialized: &[Value],
+) {
+    assert_eq!(s.id.generation(), identity);
+    assert_eq!(s.shape, shape);
+    assert_eq!(s.capacity, capacity);
+    assert_eq!(s.initialized, initialized);
+}
+
+fn assert_live_sample(
+    step: &rable_semantics::owned_sequence_reference::ModuleStep,
+    activation: usize,
+    function: usize,
+    expected: &Snapshot,
+) {
+    let same: Vec<_> = step
+        .live
+        .iter()
+        .filter(|s| s.owner.id == expected.id)
+        .collect();
+    assert_eq!(same.len(), 1, "{step:?}");
+    assert_eq!(
+        (same[0].activation, same[0].function),
+        (activation, function)
+    );
+    assert_eq!(&same[0].owner, expected);
+}
+
+fn check_sample_histories(module: &SequenceModule, proof: &VerifiedSequenceModule, factory: bool) {
+    assert_eq!(proof.module(), module);
+    assert_eq!(proof.normal_paths(), 3);
+    compare_independent_paths(module, proof);
+    let (shape, sample) = sample_shape_and_value(module);
+    let prefix = std::slice::from_ref(&sample);
+    let id = u64::from(factory);
+    let expand = module
+        .functions
+        .iter()
+        .position(|f| f.name == "expand")
+        .unwrap();
+    let main = module.entry;
+    let f = &module.functions[expand];
+    let ReturnRelation::Owner(relation) = &f.returns else {
+        panic!("missing exact owner result");
+    };
+    assert_eq!(f.locals[f.params[0]].kind, LocalKind::Owner(shape));
+    assert_eq!(f.result, FunctionResult::Owner(shape));
+    assert_eq!(relation.origin, OwnerOrigin::TransferParam(f.params[0]));
+    assert_eq!(
+        relation.states,
+        [
+            OwnerState {
+                capacity: CapacityTerm::OldCapacity(f.params[0]),
+                prefix: PrefixTerm::OldPrefix(f.params[0])
+            },
+            OwnerState {
+                capacity: CapacityTerm::Literal(2),
+                prefix: PrefixTerm::OldPrefix(f.params[0])
+            },
+        ]
+    );
+
+    // Full binary histories, including unused suffix on first denial.
+    // The two positive first-capacity cases have equal source exits, but
+    // different actual returned capacities: exit-only checks are insufficient.
+    for first in [R::Denied, R::Available] {
+        for second in [R::Denied, R::Available] {
+            let schedule = [first, second];
+            let report = run_module(module, &schedule, ir::MAX_WORK as u64).unwrap();
+            let successful_first = first == R::Available;
+            let cap = u64::from(second == R::Available) + 1;
+            assert_eq!(
+                report.completion,
+                ModuleCompletion::Returned(Some(Value::U8(if successful_first {
+                    173
+                } else {
+                    17
+                })))
+            );
+            assert_eq!(
+                report.reserves_consumed,
+                if successful_first { 2 } else { 1 }
+            );
+            assert!(report.live.is_empty());
+            assert_eq!(report.peak_owners, if factory { 2 } else { 1 });
+
+            // The unrelated peer (factory fixture only) is owned by the
+            // root even while it is suspended across the real helper call.
+            for step in &report.steps {
+                let mut unique = std::collections::BTreeSet::new();
+                for live in &step.live {
+                    assert!(unique.insert(live.owner.id.generation()));
+                    if factory && live.owner.id.generation() == 0 {
+                        assert_eq!((live.activation, live.function), (0, main));
+                        assert_sample_snapshot(&live.owner, 0, shape, 0, &[]);
+                    }
+                }
+            }
+
+            let growth: Vec<_> = report
+                .steps
+                .iter()
+                .filter_map(|s| match &s.event {
+                    ModuleEvent::Operation(Event::Reserve {
+                        target,
+                        response,
+                        success,
+                        ..
+                    }) => Some((s.site.function, *target, *response, *success)),
+                    _ => None,
+                })
+                .collect();
+            let mut expected = vec![(main, 1, Some(first), successful_first)];
+            if successful_first {
+                expected.push((expand, 2, Some(second), second == R::Available));
+            }
+            assert_eq!(growth, expected);
+
+            if factory {
+                let factory_function = module
+                    .functions
+                    .iter()
+                    .position(|f| f.name == "make_samples")
+                    .unwrap();
+                let ReturnRelation::Owner(relation) = &module.functions[factory_function].returns
+                else {
+                    panic!("factory result")
+                };
+                assert_eq!(relation.origin, OwnerOrigin::Fresh);
+                let call = report.steps.iter().position(|s| matches!(&s.event, ModuleEvent::Call { callee, .. } if *callee == factory_function)).unwrap();
+                let ModuleEvent::Call {
+                    callee_activation,
+                    arguments,
+                    dest,
+                    ..
+                } = &report.steps[call].event
+                else {
+                    unreachable!()
+                };
+                assert!(arguments.is_empty());
+                assert_eq!(*callee_activation, 1);
+                assert_eq!(report.steps[call].live.len(), 1);
+                assert_eq!(report.steps[call].live[0].owner.id.generation(), 0);
+                assert!(
+                    matches!(&report.steps[call+1].event, ModuleEvent::Enter { arguments, .. } if arguments.is_empty())
+                );
+                assert_eq!(report.steps[call + 1].live.len(), 1);
+                let ret = report.steps.iter().position(|s| matches!(&s.event, ModuleEvent::Return { value: ModuleResult::Owner(_), .. } if s.site.function == factory_function)).unwrap();
+                let ModuleEvent::Return {
+                    value: ModuleResult::Owner(fresh),
+                    relation_holds: true,
+                    ..
+                } = &report.steps[ret].event
+                else {
+                    panic!("fresh return")
+                };
+                assert_sample_snapshot(fresh, 1, shape, 0, &[]);
+                assert_live_sample(&report.steps[ret], 1, factory_function, fresh);
+                let ModuleEvent::Resume {
+                    callee_activation: 1,
+                    dest: resumed,
+                    value: ModuleResult::Owner(accepted),
+                } = &report.steps[ret + 1].event
+                else {
+                    panic!("fresh acceptance")
+                };
+                assert_eq!(resumed, dest);
+                assert_sample_snapshot(accepted, 1, shape, 0, &[]);
+                assert_live_sample(&report.steps[ret + 1], 0, main, accepted);
+                assert_eq!(report.steps[ret + 1].live.len(), 2);
+            }
+
+            let call = report.steps.iter().position(
+                |s| matches!(&s.event, ModuleEvent::Call { callee, .. } if *callee == expand),
+            );
+            if successful_first {
+                let call = call.expect("expand is called only after initialized push");
+                let ModuleEvent::Call {
+                    callee_activation,
+                    arguments,
+                    dest,
+                    ..
+                } = &report.steps[call].event
+                else {
+                    unreachable!()
+                };
+                let activation = *callee_activation;
+                assert_eq!(activation, if factory { 2 } else { 1 });
+                let [ModuleArgument::Take(old)] = arguments.as_slice() else {
+                    panic!("missing Take")
+                };
+                assert_sample_snapshot(old, id, shape, 1, prefix);
+                assert_live_sample(&report.steps[call], 0, main, old);
+                let ModuleEvent::Enter {
+                    arguments: entered,
+                    caller: Some(caller),
+                } = &report.steps[call + 1].event
+                else {
+                    panic!("missing callee entry")
+                };
+                assert_eq!(entered, arguments);
+                assert_eq!(*caller, report.steps[call].site);
+                let formal = report.steps[call + 1]
+                    .live
+                    .iter()
+                    .find(|s| s.owner.id == old.id)
+                    .unwrap();
+                assert_eq!(formal.owner.local, f.params[0]);
+                assert_sample_snapshot(&formal.owner, id, shape, 1, prefix);
+                assert_live_sample(&report.steps[call + 1], activation, expand, &formal.owner);
+                let ret = report.steps.iter().position(|s| matches!(&s.event, ModuleEvent::Return { value: ModuleResult::Owner(_), .. } if s.site.activation == activation)).unwrap();
+                let ModuleEvent::Return {
+                    arguments: captured,
+                    value: ModuleResult::Owner(returned),
+                    relation_holds: true,
+                    ..
+                } = &report.steps[ret].event
+                else {
+                    panic!("returned owner")
+                };
+                assert_eq!(captured, arguments);
+                assert_sample_snapshot(returned, id, shape, cap, prefix);
+                assert_live_sample(&report.steps[ret], activation, expand, returned);
+                let ModuleEvent::Resume {
+                    callee_activation,
+                    dest: resumed,
+                    value: ModuleResult::Owner(accepted),
+                } = &report.steps[ret + 1].event
+                else {
+                    panic!("missing owner acceptance")
+                };
+                assert_eq!(*callee_activation, activation);
+                assert_eq!(resumed, dest);
+                assert_eq!(*resumed, CallDest::Owner(accepted.local));
+                assert_sample_snapshot(accepted, id, shape, cap, prefix);
+                assert_live_sample(&report.steps[ret + 1], 0, main, accepted);
+                assert!(report.steps[ret + 2..].iter().any(|s| matches!(&s.event,
+                    ModuleEvent::Operation(Event::At { index: 0, value, .. })
+                        if value.shape == shape && value.value == sample)));
+            } else {
+                assert!(call.is_none());
+            }
+            let retired: Vec<_> = report
+                .steps
+                .iter()
+                .filter_map(|s| match &s.event {
+                    ModuleEvent::Operation(Event::Drop { retired }) => Some(retired),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(retired.len(), if factory { 2 } else { 1 });
+            assert_sample_snapshot(
+                retired[0],
+                id,
+                shape,
+                if successful_first { cap } else { 0 },
+                if successful_first { prefix } else { &[] },
+            );
+            if factory {
+                assert_sample_snapshot(retired[1], 0, shape, 0, &[]);
+            }
+        }
+    }
+
+    // Existing native one-frame preparation remains deliberately closed.
+    assert!(matches!(
+        rable_logic::prepare_native_sequence_layout(proof),
+        Err(rable_logic::NativeSequenceLayoutError::UnsupportedModule)
+    ));
+}
+
+#[test]
+fn flat_typed_sample_take_and_return_matches_all_full_histories() {
+    let module = lower_sample(SAMPLE_TRANSFER);
+    let proof = verify_sequence_module(&module).unwrap();
+    check_sample_histories(&module, &proof, false);
+}
+
+#[test]
+fn flat_typed_sample_fresh_then_transfer_preserves_suspended_peer() {
+    let module = lower_sample(SAMPLE_FACTORY);
+    let proof = verify_sequence_module(&module).unwrap();
+    check_sample_histories(&module, &proof, true);
+}
+
+#[test]
+fn typed_sample_rejects_moved_nominal_and_false_return_relations() {
+    let moved = SAMPLE_TRANSFER.replace(
+        "let expanded:Vec<Sample>=expand(samples);",
+        "let expanded:Vec<Sample>=expand(samples);vec_drop(samples);",
+    );
+    let error = ir::lower_module(&rable_syntax::parse(&moved).unwrap()).unwrap_err();
+    assert!(
+        error.iter().any(|e| e.message.contains("use after move")),
+        "{error:?}"
+    );
+
+    let wrong_nominal = format!(
+        "struct Other {{ valid:bool, reading:i16, code:u8 }}\n{}",
+        SAMPLE_TRANSFER
+            .replace(
+                "let mut samples:Vec<Sample>=vec_empty::<Sample>();",
+                "let mut samples:Vec<Other>=vec_empty::<Other>();"
+            )
+            .replace("let item:Sample=new Sample", "let item:Other=new Other")
+    );
+    let error = ir::lower_module(&rable_syntax::parse(&wrong_nominal).unwrap()).unwrap_err();
+    assert!(
+        error.iter().any(|e| e
+            .message
+            .contains("taken owner must have exact Vec element type")),
+        "{error:?}"
+    );
+
+    let false_cap = SAMPLE_TRANSFER.replace(
+        " ||\n    (proof_cap(result)==2 && proof_prefix(result)==proof_prefix(old(input)))",
+        "",
+    );
+    assert_ne!(false_cap, SAMPLE_TRANSFER);
+    let module = lower_sample(&false_cap);
+    let Err(SequenceModuleProofError::UnexpectedOwnerReturn {
+        site,
+        arguments,
+        actual,
+        ..
+    }) = verify_sequence_module(&module)
+    else {
+        panic!("growth contract must be refuted")
+    };
+    let (shape, sample) = sample_shape_and_value(&module);
+    let [SequenceModuleArgument::Take(old)] = arguments.as_slice() else {
+        panic!("entry owner snapshot")
+    };
+    let SequenceModuleResult::Owner(returned) = actual.as_ref() else {
+        panic!("actual owner")
+    };
+    assert_eq!(
+        (old.identity, old.shape, old.capacity, old.prefix.as_slice()),
+        (0, shape, 1, std::slice::from_ref(&sample))
+    );
+    assert_eq!(
+        (
+            returned.identity,
+            returned.shape,
+            returned.capacity,
+            returned.prefix.as_slice()
+        ),
+        (0, shape, 2, std::slice::from_ref(&sample))
+    );
+    let report = run_module(&module, &[R::Available, R::Available], ir::MAX_WORK as u64).unwrap();
+    let ModuleCompletion::Postcondition { site: refuted } = report.completion else {
+        panic!("false relation accepted by source reference")
+    };
+    assert_eq!(proof_location(refuted), site);
+    assert!(
+        !report
+            .steps
+            .iter()
+            .any(|s| matches!(&s.event, ModuleEvent::Resume { .. }))
+    );
+    assert!(matches!(&report.steps.last().unwrap().event,
+        ModuleEvent::Return { relation_holds: false, value: ModuleResult::Owner(value), .. }
+        if value.capacity == 2 && value.initialized == [sample]));
+}

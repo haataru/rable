@@ -1,0 +1,378 @@
+//! Independent literal/reference correspondence for actual owner-bearing
+//! calls. Neither the prepared encoder nor proof observations are used to
+//! manufacture expected bytes or event contents.
+use rable_logic::{
+    ByteSequenceEvent, ComposedByteCompletion, ComposedByteEvent, ComposedByteOwner,
+    ComposedBytePreparationError, ComposedByteReturn, ComposedByteStep, PackedSequenceCopy,
+    SequenceByteError, SequenceByteSnapshot, SequenceModuleSite, SequenceSite,
+    evaluate_composed_byte_graph, prepare_composed_byte_graph, prepare_native_sequence_layout,
+    verify_sequence_module,
+};
+use rable_mir::owned_sequence::{self as ir, CallDest, Value};
+use rable_semantics::owned_sequence_reference::{
+    Event, Incomplete, ModuleArgument, ModuleCompletion, ModuleEvent, ModuleResult, ModuleSite,
+    ModuleSnapshot, Snapshot, TypedValue, run_module,
+};
+use rable_semantics::resource_reference::ReserveResponse as R;
+const TAKE: &str = include_str!("fixtures/typed_sample_take_return.rb");
+const FACTORY: &str = include_str!("fixtures/typed_sample_fresh_take_return.rb");
+fn lower(source: &str) -> ir::SequenceModule {
+    ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap()
+}
+fn site(s: ModuleSite) -> SequenceModuleSite {
+    SequenceModuleSite {
+        function: s.function,
+        activation: s.activation,
+        site: SequenceSite {
+            block: s.block,
+            op: s.op,
+        },
+    }
+}
+fn bytes(v: &Value) -> Vec<u8> {
+    match v {
+        Value::Bool(v) => vec![u8::from(*v)],
+        Value::U8(v) => vec![*v],
+        Value::U64(v) => {
+            let mut n = *v;
+            (0..8)
+                .map(|_| {
+                    let b = (n % 256) as u8;
+                    n /= 256;
+                    b
+                })
+                .collect()
+        }
+        Value::I16(i16::MIN) => vec![0, 128],
+        Value::Record { name, fields }
+            if name == "Sample"
+                && fields == &[Value::Bool(true), Value::I16(i16::MIN), Value::U8(173)] =>
+        {
+            vec![1, 0, 128, 173]
+        }
+        other => panic!("unexpected literal fixture value {other:?}"),
+    }
+}
+fn copy(v: &TypedValue) -> PackedSequenceCopy {
+    PackedSequenceCopy {
+        shape: v.shape,
+        bytes: bytes(&v.value),
+    }
+}
+fn snapshot(s: &Snapshot) -> SequenceByteSnapshot {
+    SequenceByteSnapshot {
+        local: s.local,
+        identity: s.id.generation(),
+        shape: s.shape,
+        byte_capacity: s.capacity * 4,
+        initialized: s.initialized.iter().flat_map(bytes).collect(),
+    }
+}
+fn owner(s: &ModuleSnapshot) -> ComposedByteOwner {
+    ComposedByteOwner {
+        function: s.function,
+        activation: s.activation,
+        owner: snapshot(&s.owner),
+    }
+}
+fn live(snapshots: &[ModuleSnapshot]) -> Vec<ComposedByteOwner> {
+    let mut actual = snapshots.iter().map(owner).collect::<Vec<_>>();
+    actual.sort_by_key(|s| (s.activation, s.function, s.owner.local));
+    actual
+}
+fn args(arguments: &[ModuleArgument]) -> Vec<SequenceByteSnapshot> {
+    arguments
+        .iter()
+        .map(|arg| match arg {
+            ModuleArgument::Take(s) => snapshot(s),
+            _ => panic!("nonowner argument"),
+        })
+        .collect()
+}
+fn event(event: &ModuleEvent) -> ComposedByteEvent {
+    use ByteSequenceEvent as E;
+    match event {
+        ModuleEvent::Enter { caller, arguments } => ComposedByteEvent::Enter {
+            caller: caller.map(site),
+            arguments: args(arguments),
+        },
+        ModuleEvent::Call {
+            callee,
+            callee_activation,
+            arguments,
+            dest: CallDest::Owner(dest),
+        } => ComposedByteEvent::Call {
+            callee: *callee,
+            callee_activation: *callee_activation,
+            arguments: args(arguments),
+            dest: *dest,
+        },
+        ModuleEvent::Return {
+            caller,
+            arguments,
+            value,
+            relation_holds,
+        } => {
+            assert!(*relation_holds);
+            ComposedByteEvent::Return {
+                caller: caller.map(site),
+                arguments: args(arguments),
+                value: match value {
+                    ModuleResult::Copy(v) => ComposedByteReturn::Copy(copy(v)),
+                    ModuleResult::Owner(o) => ComposedByteReturn::Owner(snapshot(o)),
+                    _ => panic!("nonowner/unit helper return"),
+                },
+            }
+        }
+        ModuleEvent::Resume {
+            callee_activation,
+            dest: CallDest::Owner(dest),
+            value: ModuleResult::Owner(s),
+        } => ComposedByteEvent::Resume {
+            callee_activation: *callee_activation,
+            dest: *dest,
+            owner: snapshot(s),
+        },
+        ModuleEvent::Operation(op) => ComposedByteEvent::Operation(match op {
+            Event::Copy { dest, value } => E::Copy {
+                dest: *dest,
+                value: copy(value),
+            },
+            Event::Project {
+                source,
+                field,
+                dest,
+                value,
+            } => E::Project {
+                source: *source,
+                field: *field,
+                dest: *dest,
+                value: copy(value),
+            },
+            Event::Empty { owner } => E::Empty { owner: *owner },
+            Event::Reserve {
+                owner,
+                target,
+                response,
+                success,
+            } => E::Reserve {
+                owner: *owner,
+                target: *target,
+                response: *response,
+                success: *success,
+            },
+            Event::Push {
+                owner,
+                value,
+                success,
+            } => E::Push {
+                owner: *owner,
+                value: copy(value),
+                success: *success,
+            },
+            Event::At {
+                owner,
+                index,
+                dest,
+                value,
+            } => E::At {
+                owner: *owner,
+                index: *index,
+                dest: *dest,
+                value: copy(value),
+            },
+            Event::Len {
+                owner,
+                dest,
+                length,
+            } => E::Len {
+                owner: *owner,
+                dest: *dest,
+                length: *length,
+            },
+            Event::Move { source, dest, id } => E::Move {
+                source: *source,
+                dest: *dest,
+                identity: id.generation(),
+            },
+            Event::Drop { retired } => E::Drop {
+                retired: snapshot(retired),
+            },
+            _ => panic!("unsupported literal fixture operation {op:?}"),
+        }),
+        _ => panic!("unsupported literal fixture event {event:?}"),
+    }
+}
+fn compare(source: &str, expect_growth: usize, factory: bool) {
+    let module = lower(source);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(prepare_native_sequence_layout(&proof).is_err());
+    let graph = prepare_composed_byte_graph(&proof).unwrap();
+    assert_eq!(graph.entry(), module.entry);
+    assert_eq!(graph.max_growth_responses(), expect_growth);
+    let mut schedules = Vec::new();
+    for mask in 0..(1usize << expect_growth) {
+        schedules.push(
+            (0..expect_growth)
+                .map(|i| {
+                    if mask & (1 << i) == 0 {
+                        R::Denied
+                    } else {
+                        R::Available
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    schedules.push(vec![R::Denied]);
+    schedules.push(vec![]);
+    schedules.push(vec![R::Available]);
+    for schedule in schedules {
+        let reference = run_module(&module, &schedule, ir::MAX_WORK as u64).unwrap();
+        let actual = evaluate_composed_byte_graph(&graph, &schedule);
+        assert_eq!(actual.responses_consumed, reference.reserves_consumed);
+        assert_eq!(
+            actual.unused_responses,
+            schedule.len() - reference.reserves_consumed
+        );
+        let expected = reference
+            .steps
+            .iter()
+            .map(|step| ComposedByteStep {
+                site: site(step.site),
+                event: event(&step.event),
+                live: live(&step.live),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual.steps, expected, "schedule {schedule:?}");
+        assert_eq!(actual.live, live(&reference.live));
+        match reference.completion {
+            ModuleCompletion::Returned(Some(Value::U8(value))) => {
+                assert_eq!(actual.completion, ComposedByteCompletion::Returned(value));
+                assert_eq!(value, if schedule[0] == R::Denied { 17 } else { 173 });
+                assert!(actual.live.is_empty());
+                let retired = actual
+                    .steps
+                    .iter()
+                    .filter_map(|s| match &s.event {
+                        ComposedByteEvent::Operation(ByteSequenceEvent::Drop { retired }) => {
+                            Some(retired)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(retired.len(), if factory { 2 } else { 1 });
+                assert_eq!(retired[0].identity, u64::from(factory));
+                assert_eq!(
+                    retired[0].initialized,
+                    if value == 17 {
+                        vec![]
+                    } else {
+                        vec![1, 0, 128, 173]
+                    }
+                );
+                if value == 17 {
+                    assert_eq!(retired[0].byte_capacity, 0);
+                } else if expect_growth == 2 {
+                    assert_eq!(
+                        retired[0].byte_capacity,
+                        if schedule[1] == R::Available { 8 } else { 4 }
+                    );
+                }
+                if factory {
+                    assert_eq!(retired[1].identity, 0);
+                    assert!(retired[1].initialized.is_empty());
+                }
+            }
+            ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse) => assert!(matches!(
+                actual.completion,
+                ComposedByteCompletion::Stopped {
+                    error: SequenceByteError::MissingResponse,
+                    ..
+                }
+            )),
+            other => panic!("unexpected source completion {other:?}"),
+        }
+    }
+    let excess = evaluate_composed_byte_graph(&graph, &vec![R::Available; expect_growth + 1]);
+    assert!(matches!(
+        excess.completion,
+        ComposedByteCompletion::Stopped {
+            error: SequenceByteError::OutsideProfile,
+            ..
+        }
+    ));
+    assert!(excess.steps.is_empty());
+}
+#[test]
+fn actual_take_return_byte_trace_matches_independent_reference_all_histories() {
+    compare(TAKE, 2, false);
+}
+#[test]
+fn actual_fresh_take_return_retains_suspended_peer_all_histories() {
+    compare(FACTORY, 2, true);
+}
+#[test]
+fn repeated_helper_calls_keep_distinct_activation_and_global_response_budget() {
+    let repeated = TAKE
+        .replace(
+            "let observed:Sample=vec_at(&expanded,0);",
+            "let repeated:Vec<Sample>=expand(expanded);let observed:Sample=vec_at(&repeated,0);",
+        )
+        .replace("vec_drop(expanded)", "vec_drop(repeated)");
+    compare(&repeated, 3, false);
+    let module = lower(&repeated);
+    let proof = verify_sequence_module(&module).unwrap();
+    let graph = prepare_composed_byte_graph(&proof).unwrap();
+    let actual = evaluate_composed_byte_graph(&graph, &[R::Available, R::Denied, R::Available]);
+    let calls = actual
+        .steps
+        .iter()
+        .filter_map(|step| match &step.event {
+            ComposedByteEvent::Call {
+                callee_activation,
+                arguments,
+                ..
+            } => Some((*callee_activation, arguments[0].identity)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls, [(1, 0), (2, 0)]);
+    let over = repeated
+        .replace(
+            "let observed:Sample=vec_at(&repeated,0);",
+            "let too_many:Vec<Sample>=expand(repeated);let observed:Sample=vec_at(&too_many,0);",
+        )
+        .replace("vec_drop(repeated)", "vec_drop(too_many)");
+    let module = lower(&over);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(matches!(
+        prepare_composed_byte_graph(&proof),
+        Err(ComposedBytePreparationError::History {
+            error: SequenceByteError::MissingResponse,
+            ..
+        })
+    ));
+}
+#[test]
+fn broader_verified_helper_shapes_and_dynamic_reserve_remain_outside_private_model() {
+    let dynamic = TAKE.replace(
+        "let grown:bool=vec_try_reserve(&mut buffer,2);",
+        "let target:u64=2;let grown:bool=vec_try_reserve(&mut buffer,target);",
+    );
+    let module = lower(&dynamic);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(matches!(
+        prepare_composed_byte_graph(&proof),
+        Err(ComposedBytePreparationError::UnsupportedSite(_))
+    ));
+    let scalar = r#"#[verified] fn identity(value:u8)->u8 ensures{result==value}{return value;}
+        #[verified] fn main()->u8 effects [Alloc] ensures{result==42}{let v:Vec<i16>=vec_empty::<i16>();let answer:u8=identity(42);vec_drop(v);return answer;}"#;
+    let module = lower(scalar);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(matches!(
+        prepare_composed_byte_graph(&proof),
+        Err(ComposedBytePreparationError::UnsupportedFrame(_)
+            | ComposedBytePreparationError::UnsupportedSite(_))
+    ));
+}

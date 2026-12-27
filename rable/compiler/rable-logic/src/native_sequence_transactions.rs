@@ -1,7 +1,7 @@
 //! Standalone *mathematical* byte transactions for a prepared one-frame
 //! sequence. This is not a graph evaluator, runtime, native admission, or
 //! model of physical allocations. The ordinary typed reference is separate.
-use crate::PreparedNativeSequence;
+use crate::{NativeSequenceLayout, PreparedNativeSequence};
 use rable_mir::LocalId;
 use rable_mir::owned_sequence::{self as ir, LocalKind, ShapeId, Value};
 use rable_semantics::resource_reference::ReserveResponse;
@@ -37,18 +37,57 @@ pub enum SequenceByteError {
 
 type R<T> = Result<T, SequenceByteError>;
 
-/// No addresses or borrowed handles. Creation/move/retirement are only
-/// mathematical state transitions in exact declared owner slots.
+/// Exact internal owner slot in one source activation. The evaluator is
+/// responsible for binding each activation to one immutable function; a
+/// storage key is mathematical metadata, not an address or authority.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ByteOwnerPlace {
+    pub(crate) activation: usize,
+    pub(crate) function: ir::FunctionId,
+    pub(crate) local: LocalId,
+}
+
+impl ByteOwnerPlace {
+    fn closed(local: LocalId) -> Self {
+        Self {
+            activation: 0,
+            function: 0,
+            local,
+        }
+    }
+}
+
+/// Only an internal immutable checked-layout consumer supplies this view.
+/// The public adapter continues to require the original sealed one-frame
+/// preparation; no caller gains a constructor over arbitrary graph/layouts.
+pub(crate) trait ByteOwnerLayouts {
+    fn module(&self) -> &ir::SequenceModule;
+    fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>>;
+}
+
+impl ByteOwnerLayouts for PreparedNativeSequence<'_> {
+    fn module(&self) -> &ir::SequenceModule {
+        self.verified_module().module()
+    }
+    fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
+        PreparedNativeSequence::layout(self, shape)
+    }
+}
+
+/// The same mathematical byte transactions may be indexed by multiple
+/// activation-local roles internally. One monotonically minted identity
+/// namespace and live-owner budget cover the whole store. Snapshots cannot
+/// be imported to create an owner; transfers move the actual cell once.
 #[derive(Debug)]
-pub struct SequenceByteTransactions<'a> {
-    plan: &'a PreparedNativeSequence<'a>,
-    owners: BTreeMap<LocalId, SequenceByteSnapshot>,
+pub(crate) struct ByteOwnerStorage<'a, L: ByteOwnerLayouts + ?Sized> {
+    plan: &'a L,
+    owners: BTreeMap<ByteOwnerPlace, SequenceByteSnapshot>,
     next: u64,
     remaining: usize,
 }
 
-impl<'a> SequenceByteTransactions<'a> {
-    pub fn new(plan: &'a PreparedNativeSequence<'a>) -> Self {
+impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
+    pub(crate) fn new(plan: &'a L) -> Self {
         Self {
             plan,
             owners: BTreeMap::new(),
@@ -57,16 +96,32 @@ impl<'a> SequenceByteTransactions<'a> {
         }
     }
 
-    /// Full frame at a complete operation boundary; no observation of spare
-    /// storage or partial element writes. Snapshot data conveys no authority.
-    pub fn snapshots(&self) -> Vec<SequenceByteSnapshot> {
-        self.owners.values().cloned().collect()
+    /// Complete live storage observation with fully qualified roles. It
+    /// conveys no authority and cannot be reinserted into the store.
+    pub(crate) fn snapshots(&self) -> Vec<(ByteOwnerPlace, SequenceByteSnapshot)> {
+        self.owners
+            .iter()
+            .map(|(&place, owner)| (place, owner.clone()))
+            .collect()
     }
 
-    fn role(&self, local: LocalId, write: bool) -> R<ShapeId> {
-        let declaration = self.plan.verified_module().module().functions[0]
-            .locals
-            .get(local)
+    /// Mathematical creation frontier, used to distinguish a newly minted
+    /// callee result from a passed owner. No setter or snapshot import.
+    pub(crate) fn identity_frontier(&self) -> u64 {
+        self.next
+    }
+
+    pub(crate) fn snapshot(&self, place: ByteOwnerPlace) -> R<SequenceByteSnapshot> {
+        self.owner(place, false).cloned()
+    }
+
+    fn role(&self, local: ByteOwnerPlace, write: bool) -> R<ShapeId> {
+        let declaration = self
+            .plan
+            .module()
+            .functions
+            .get(local.function)
+            .and_then(|function| function.locals.get(local.local))
             .ok_or(SequenceByteError::WrongRole)?;
         match declaration.kind {
             LocalKind::Owner(shape) if !write || declaration.mutable => Ok(shape),
@@ -84,16 +139,16 @@ impl<'a> SequenceByteTransactions<'a> {
         Ok(())
     }
 
-    fn owner(&self, local: LocalId, write: bool) -> R<&SequenceByteSnapshot> {
+    fn owner(&self, local: ByteOwnerPlace, write: bool) -> R<&SequenceByteSnapshot> {
         let shape = self.role(local, write)?;
         let owner = self.owners.get(&local).ok_or(SequenceByteError::NotLive)?;
-        if owner.shape != shape || owner.local != local {
+        if owner.shape != shape || owner.local != local.local {
             return Err(SequenceByteError::Invariant);
         }
         Ok(owner)
     }
 
-    pub fn create(&mut self, local: LocalId) -> R<()> {
+    pub(crate) fn create(&mut self, local: ByteOwnerPlace) -> R<()> {
         self.charge(1)?;
         let shape = self.role(local, false)?;
         if self.owners.contains_key(&local) {
@@ -107,7 +162,7 @@ impl<'a> SequenceByteTransactions<'a> {
         self.owners.insert(
             local,
             SequenceByteSnapshot {
-                local,
+                local: local.local,
                 identity,
                 shape,
                 byte_capacity: 0,
@@ -117,9 +172,9 @@ impl<'a> SequenceByteTransactions<'a> {
         Ok(())
     }
 
-    pub fn reserve_to(
+    pub(crate) fn reserve_to(
         &mut self,
-        local: LocalId,
+        local: ByteOwnerPlace,
         elements: u64,
         response: Option<ReserveResponse>,
     ) -> R<SequenceByteReserve> {
@@ -153,7 +208,7 @@ impl<'a> SequenceByteTransactions<'a> {
         })
     }
 
-    pub fn push(&mut self, local: LocalId, value: &Value) -> R<bool> {
+    pub(crate) fn push(&mut self, local: ByteOwnerPlace, value: &Value) -> R<bool> {
         let owner = self.owner(local, true)?;
         let shape = owner.shape;
         let layout = self
@@ -168,7 +223,12 @@ impl<'a> SequenceByteTransactions<'a> {
 
     // Internal mathematical byte operand, not a source address or a runtime
     // capability. The exact owner shape is checked again at the boundary.
-    pub(crate) fn push_packed(&mut self, local: LocalId, shape: ShapeId, bytes: &[u8]) -> R<bool> {
+    pub(crate) fn push_packed(
+        &mut self,
+        local: ByteOwnerPlace,
+        shape: ShapeId,
+        bytes: &[u8],
+    ) -> R<bool> {
         let owner = self.owner(local, true)?;
         if owner.shape != shape {
             return Err(SequenceByteError::WrongType);
@@ -203,7 +263,7 @@ impl<'a> SequenceByteTransactions<'a> {
         Ok(true)
     }
 
-    pub fn len(&self, local: LocalId) -> R<u64> {
+    pub(crate) fn len(&self, local: ByteOwnerPlace) -> R<u64> {
         let owner = self.owner(local, false)?;
         let stride = self
             .plan
@@ -217,7 +277,7 @@ impl<'a> SequenceByteTransactions<'a> {
         Ok(size / stride)
     }
 
-    pub fn read_copy(&mut self, local: LocalId, index: u64) -> R<Value> {
+    pub(crate) fn read_copy(&mut self, local: ByteOwnerPlace, index: u64) -> R<Value> {
         let (shape, bytes) = self.read_packed(local, index)?;
         self.plan
             .layout(shape)
@@ -226,7 +286,11 @@ impl<'a> SequenceByteTransactions<'a> {
             .ok_or(SequenceByteError::Invariant)
     }
 
-    pub(crate) fn read_packed(&mut self, local: LocalId, index: u64) -> R<(ShapeId, Vec<u8>)> {
+    pub(crate) fn read_packed(
+        &mut self,
+        local: ByteOwnerPlace,
+        index: u64,
+    ) -> R<(ShapeId, Vec<u8>)> {
         let owner = self.owner(local, false)?;
         let shape = owner.shape;
         let layout = self
@@ -249,7 +313,7 @@ impl<'a> SequenceByteTransactions<'a> {
         Ok((shape, bytes))
     }
 
-    pub fn transfer(&mut self, source: LocalId, dest: LocalId) -> R<()> {
+    pub(crate) fn transfer(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
         let source_shape = self.owner(source, false)?.shape;
         if source_shape != self.role(dest, false)? {
             return Err(SequenceByteError::WrongType);
@@ -262,12 +326,12 @@ impl<'a> SequenceByteTransactions<'a> {
             .owners
             .remove(&source)
             .ok_or(SequenceByteError::Invariant)?;
-        owner.local = dest;
+        owner.local = dest.local;
         self.owners.insert(dest, owner);
         Ok(())
     }
 
-    pub fn retire(&mut self, local: LocalId) -> R<SequenceByteSnapshot> {
+    pub(crate) fn retire(&mut self, local: ByteOwnerPlace) -> R<SequenceByteSnapshot> {
         self.owner(local, false)?;
         self.charge(1)?;
         self.owners
@@ -277,14 +341,14 @@ impl<'a> SequenceByteTransactions<'a> {
 
     /// Independent structural check on the whole active frame. Does not
     /// prove or evaluate arbitrary source operations.
-    pub fn well_formed(&self) -> bool {
+    pub(crate) fn well_formed(&self) -> bool {
         let mut seen = std::collections::BTreeSet::new();
         self.owners.len() <= ir::MAX_LIVE_OWNERS
             && self.owners.iter().all(|(&local, owner)| {
                 let Some(layout) = self.plan.layout(owner.shape) else {
                     return false;
                 };
-                owner.local == local
+                owner.local == local.local
                     && self.role(local, false) == Ok(owner.shape)
                     && owner.identity < self.next
                     && seen.insert(owner.identity)
@@ -297,5 +361,128 @@ impl<'a> SequenceByteTransactions<'a> {
                         .chunks_exact(layout.stride() as usize)
                         .all(|bytes| layout.decode_copy_bytes(bytes).is_some())
             })
+    }
+}
+
+/// Original sealed one-frame transaction adapter. All public methods and
+/// observations retain their existing semantics and local IDs. The shared
+/// core is never exposed to source or executable admission.
+#[derive(Debug)]
+pub struct SequenceByteTransactions<'a> {
+    storage: ByteOwnerStorage<'a, PreparedNativeSequence<'a>>,
+}
+
+impl<'a> SequenceByteTransactions<'a> {
+    pub fn new(plan: &'a PreparedNativeSequence<'a>) -> Self {
+        Self {
+            storage: ByteOwnerStorage::new(plan),
+        }
+    }
+    /// Full frame at a complete operation boundary; no observation of spare
+    /// storage or partial element writes. Snapshot data conveys no authority.
+    pub fn snapshots(&self) -> Vec<SequenceByteSnapshot> {
+        self.storage
+            .snapshots()
+            .into_iter()
+            .map(|(_, owner)| owner)
+            .collect()
+    }
+    pub fn create(&mut self, local: LocalId) -> R<()> {
+        self.storage.create(ByteOwnerPlace::closed(local))
+    }
+    pub fn reserve_to(
+        &mut self,
+        local: LocalId,
+        elements: u64,
+        response: Option<ReserveResponse>,
+    ) -> R<SequenceByteReserve> {
+        self.storage
+            .reserve_to(ByteOwnerPlace::closed(local), elements, response)
+    }
+    pub fn push(&mut self, local: LocalId, value: &Value) -> R<bool> {
+        self.storage.push(ByteOwnerPlace::closed(local), value)
+    }
+    pub(crate) fn push_packed(&mut self, local: LocalId, shape: ShapeId, bytes: &[u8]) -> R<bool> {
+        self.storage
+            .push_packed(ByteOwnerPlace::closed(local), shape, bytes)
+    }
+    pub fn len(&self, local: LocalId) -> R<u64> {
+        self.storage.len(ByteOwnerPlace::closed(local))
+    }
+    pub fn read_copy(&mut self, local: LocalId, index: u64) -> R<Value> {
+        self.storage.read_copy(ByteOwnerPlace::closed(local), index)
+    }
+    pub(crate) fn read_packed(&mut self, local: LocalId, index: u64) -> R<(ShapeId, Vec<u8>)> {
+        self.storage
+            .read_packed(ByteOwnerPlace::closed(local), index)
+    }
+    pub fn transfer(&mut self, source: LocalId, dest: LocalId) -> R<()> {
+        self.storage
+            .transfer(ByteOwnerPlace::closed(source), ByteOwnerPlace::closed(dest))
+    }
+    pub fn retire(&mut self, local: LocalId) -> R<SequenceByteSnapshot> {
+        self.storage.retire(ByteOwnerPlace::closed(local))
+    }
+    /// Independent structural check on the whole active frame. Does not
+    /// prove or evaluate arbitrary source operations.
+    pub fn well_formed(&self) -> bool {
+        self.storage.well_formed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_storage_moves_same_identity_across_activation_local_positions() {
+        let source = include_str!("../tests/fixtures/native_sequence_sample.rb");
+        let ast = rable_syntax::parse(source).unwrap();
+        let module = ir::lower_module(&ast).unwrap();
+        let proof = crate::verify_sequence_module(&module).unwrap();
+        let layout = crate::prepare_native_sequence_layout(&proof).unwrap();
+        let local = module.functions[0]
+            .locals
+            .iter()
+            .position(|local| local.mutable && matches!(local.kind, LocalKind::Owner(_)))
+            .unwrap();
+        let place = |activation| ByteOwnerPlace {
+            activation,
+            function: 0,
+            local,
+        };
+        let mut storage = ByteOwnerStorage::new(&layout);
+        storage.create(place(0)).unwrap();
+        storage.create(place(1)).unwrap();
+        assert_eq!(
+            storage
+                .snapshots()
+                .iter()
+                .map(|(_, owner)| owner.identity)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        storage
+            .reserve_to(place(0), 1, Some(ReserveResponse::Available))
+            .unwrap();
+        let before = storage.snapshots();
+        assert_eq!(
+            storage.transfer(place(0), place(1)),
+            Err(SequenceByteError::Occupied)
+        );
+        assert_eq!(storage.snapshots(), before);
+        storage.transfer(place(0), place(2)).unwrap();
+        let observed = storage.snapshots();
+        assert_eq!(observed[0], before[1]);
+        assert_eq!(observed[1], (place(2), before[0].1.clone()));
+        assert_eq!(storage.len(place(0)), Err(SequenceByteError::NotLive));
+        storage.create(place(3)).unwrap();
+        storage.create(place(4)).unwrap();
+        assert_eq!(storage.create(place(5)), Err(SequenceByteError::Limit));
+        assert!(storage.well_formed());
+        assert_eq!(storage.retire(place(2)).unwrap().identity, 0);
+        storage.create(place(5)).unwrap();
+        assert_eq!(storage.snapshots().last().unwrap().1.identity, 4);
+        assert!(storage.well_formed());
     }
 }

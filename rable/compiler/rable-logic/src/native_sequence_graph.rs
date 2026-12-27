@@ -107,104 +107,112 @@ impl PreparedByteSequenceGraph<'_> {
 
 type R<T> = Result<T, Error>;
 
+pub(crate) fn lower_byte_operand(
+    prepared: &impl crate::native_sequence_transactions::ByteOwnerLayouts,
+    operand: &Operand,
+) -> R<ByteSequenceOperand> {
+    Ok(match operand {
+        Operand::Local(local) => ByteSequenceOperand::Local(*local),
+        Operand::Literal { shape, value } => ByteSequenceOperand::Literal(PackedSequenceCopy {
+            shape: *shape,
+            bytes: prepared
+                .layout(*shape)
+                .ok_or(Error::WrongType)?
+                .encode_copy_bytes(value)
+                .ok_or(Error::WrongType)?,
+        }),
+    })
+}
+
+pub(crate) fn lower_byte_local_instruction(
+    prepared: &impl crate::native_sequence_transactions::ByteOwnerLayouts,
+    locals: &[ir::LocalDecl],
+    op: &Op,
+) -> R<ByteSequenceInstruction> {
+    Ok(match *op {
+        Op::Copy { dest, ref value } => ByteSequenceInstruction::Copy {
+            dest,
+            value: lower_byte_operand(prepared, value)?,
+        },
+        Op::Project {
+            source,
+            field,
+            dest,
+        } => {
+            let LocalKind::Value(shape) = locals.get(source).ok_or(Error::WrongRole)?.kind else {
+                return Err(Error::WrongRole);
+            };
+            let LocalKind::Value(target) = locals.get(dest).ok_or(Error::WrongRole)?.kind else {
+                return Err(Error::WrongRole);
+            };
+            let layout = prepared.layout(shape).ok_or(Error::WrongType)?;
+            let leaf = layout
+                .leaves()
+                .get(field)
+                .filter(|leaf| leaf.field() == Some(field))
+                .ok_or(Error::WrongType)?;
+            if prepared.layout(target).ok_or(Error::WrongType)?.ty() != leaf.ty() {
+                return Err(Error::WrongType);
+            }
+            let end = leaf
+                .offset()
+                .checked_add(leaf.width())
+                .ok_or(Error::Limit)?;
+            if end > layout.stride() {
+                return Err(Error::Invariant);
+            }
+            ByteSequenceInstruction::Project {
+                source,
+                field,
+                dest,
+                start: leaf.offset() as usize,
+                end: end as usize,
+            }
+        }
+        Op::Empty { owner } => ByteSequenceInstruction::Empty { owner },
+        Op::ReserveTo {
+            owner,
+            ref target,
+            success,
+        } => ByteSequenceInstruction::Reserve {
+            owner,
+            target: lower_byte_operand(prepared, target)?,
+            success,
+        },
+        Op::Push {
+            owner,
+            ref value,
+            success,
+        } => ByteSequenceInstruction::Push {
+            owner,
+            value: lower_byte_operand(prepared, value)?,
+            success,
+        },
+        Op::At {
+            owner,
+            ref index,
+            dest,
+        } => ByteSequenceInstruction::At {
+            owner,
+            index: lower_byte_operand(prepared, index)?,
+            dest,
+        },
+        Op::Len { owner, dest } => ByteSequenceInstruction::Len { owner, dest },
+        Op::Move { source, dest } => ByteSequenceInstruction::Move { source, dest },
+        Op::Drop { owner } => ByteSequenceInstruction::Drop { owner },
+        Op::Call { .. } => return Err(Error::WrongRole),
+    })
+}
+
 pub fn lower_byte_sequence_graph<'a>(
     prepared: &'a PreparedNativeSequence<'a>,
 ) -> R<PreparedByteSequenceGraph<'a>> {
     let main = &prepared.verified_module().module().functions[0];
-    let operand = |operand: &Operand| -> R<ByteSequenceOperand> {
-        Ok(match operand {
-            Operand::Local(local) => ByteSequenceOperand::Local(*local),
-            Operand::Literal { shape, value } => ByteSequenceOperand::Literal(PackedSequenceCopy {
-                shape: *shape,
-                bytes: prepared
-                    .layout(*shape)
-                    .ok_or(Error::WrongType)?
-                    .encode_copy_bytes(value)
-                    .ok_or(Error::WrongType)?,
-            }),
-        })
-    };
     let mut blocks = Vec::with_capacity(main.blocks.len());
     for block in &main.blocks {
         let mut instructions = Vec::with_capacity(block.ops.len());
         for op in &block.ops {
-            instructions.push(match *op {
-                Op::Copy { dest, ref value } => ByteSequenceInstruction::Copy {
-                    dest,
-                    value: operand(value)?,
-                },
-                Op::Project {
-                    source,
-                    field,
-                    dest,
-                } => {
-                    let LocalKind::Value(shape) =
-                        main.locals.get(source).ok_or(Error::WrongRole)?.kind
-                    else {
-                        return Err(Error::WrongRole);
-                    };
-                    let LocalKind::Value(target) =
-                        main.locals.get(dest).ok_or(Error::WrongRole)?.kind
-                    else {
-                        return Err(Error::WrongRole);
-                    };
-                    let layout = prepared.layout(shape).ok_or(Error::WrongType)?;
-                    let leaf = layout
-                        .leaves()
-                        .get(field)
-                        .filter(|leaf| leaf.field() == Some(field))
-                        .ok_or(Error::WrongType)?;
-                    if prepared.layout(target).ok_or(Error::WrongType)?.ty() != leaf.ty() {
-                        return Err(Error::WrongType);
-                    }
-                    let end = leaf
-                        .offset()
-                        .checked_add(leaf.width())
-                        .ok_or(Error::Limit)?;
-                    if end > layout.stride() {
-                        return Err(Error::Invariant);
-                    }
-                    ByteSequenceInstruction::Project {
-                        source,
-                        field,
-                        dest,
-                        start: leaf.offset() as usize,
-                        end: end as usize,
-                    }
-                }
-                Op::Empty { owner } => ByteSequenceInstruction::Empty { owner },
-                Op::ReserveTo {
-                    owner,
-                    ref target,
-                    success,
-                } => ByteSequenceInstruction::Reserve {
-                    owner,
-                    target: operand(target)?,
-                    success,
-                },
-                Op::Push {
-                    owner,
-                    ref value,
-                    success,
-                } => ByteSequenceInstruction::Push {
-                    owner,
-                    value: operand(value)?,
-                    success,
-                },
-                Op::At {
-                    owner,
-                    ref index,
-                    dest,
-                } => ByteSequenceInstruction::At {
-                    owner,
-                    index: operand(index)?,
-                    dest,
-                },
-                Op::Len { owner, dest } => ByteSequenceInstruction::Len { owner, dest },
-                Op::Move { source, dest } => ByteSequenceInstruction::Move { source, dest },
-                Op::Drop { owner } => ByteSequenceInstruction::Drop { owner },
-                Op::Call { .. } => return Err(Error::WrongRole),
-            });
+            instructions.push(lower_byte_local_instruction(prepared, &main.locals, op)?);
         }
         let exit = match &block.exit {
             Exit::Goto(next) => ByteSequenceExit::Goto(*next),
@@ -213,11 +221,13 @@ pub fn lower_byte_sequence_graph<'a>(
                 then_block,
                 else_block,
             } => ByteSequenceExit::Branch {
-                condition: operand(condition)?,
+                condition: lower_byte_operand(prepared, condition)?,
                 then_block: *then_block,
                 else_block: *else_block,
             },
-            Exit::Return(Some(value)) => ByteSequenceExit::Return(operand(value)?),
+            Exit::Return(Some(value)) => {
+                ByteSequenceExit::Return(lower_byte_operand(prepared, value)?)
+            }
             Exit::Return(None)
             | Exit::ReturnOwner(_)
             | Exit::TryPop { .. }
