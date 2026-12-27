@@ -225,16 +225,24 @@ jobs:
             byte_buffer::file_fold_fixture::model_cases::bounded_file_fold_private_same_image_source_reference_and_decoded_machine
             byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_retained_physical_marker_without_launch
             byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_changed_original_refused_before_launch
+            byte_buffer::file_fold_fixture::report_machine_cases::bounded_file_fold_private_emitted_report_same_image_all_write_positions
+            byte_buffer::file_fold_fixture::report_machine_cases::physical::report_retained_physical_marker_without_launch
+            byte_buffer::file_fold_fixture::report_machine_cases::physical::report_changed_original_refused_before_launch
           )
-          native='byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model'
+          native_tests=(
+            byte_buffer::file_fold_fixture::model_cases::physical::bounded_file_fold_controlled_linux_after_exact_same_image_model
+            byte_buffer::file_fold_fixture::report_machine_cases::physical::bounded_file_fold_report_controlled_linux_after_exact_same_image_model
+          )
           for test in "${model_tests[@]}"; do
             grep -Fx "$test: test" <<< "$listed"
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
           # Fixed proof, fixed input.txt in fresh private scratch directories,
           # exact acquisition/cleanup, transport and original-image gate.
-          grep -Fx "$native: test" <<< "$ignored"
-          cargo +1.100.1 test --locked -p rable-codegen --lib -- "$native" --exact --ignored
+          for test in "${native_tests[@]}"; do
+            grep -Fx "$test: test" <<< "$ignored"
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact --ignored
+          done
       - name: Check private scoped loans and mixed mutation before controlled fixed Linux fixtures
         run: |
           set -euo pipefail
@@ -243,9 +251,12 @@ jobs:
           model_tests=(
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::private_scoped_loan_machine_compares_all_histories_without_host_execution
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
+            typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::private_scoped_pair_machine_matches_all_histories_without_host_execution
+            typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_gate_rejects_changed_original_without_launch
           )
           native_tests=(
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
+            typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_fixed_source_after_same_original_model_gate
             typed_mutation_fixture::cases::native::private_mixed_mutation_normal_after_exact_model_gate
           )
           for test in "${model_tests[@]}"; do
@@ -297,6 +308,13 @@ jobs:
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
           --skip typed_mutation_fixture::cases::native::private_mixed_mutation_normal_after_exact_model_gate
+          --skip byte_buffer::file_fold_fixture::report_machine_cases::bounded_file_fold_private_emitted_report_same_image_all_write_positions
+          --skip byte_buffer::file_fold_fixture::report_machine_cases::physical::report_retained_physical_marker_without_launch
+          --skip byte_buffer::file_fold_fixture::report_machine_cases::physical::report_changed_original_refused_before_launch
+          --skip byte_buffer::file_fold_fixture::report_machine_cases::physical::bounded_file_fold_report_controlled_linux_after_exact_same_image_model
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::private_scoped_pair_machine_matches_all_histories_without_host_execution
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_gate_rejects_changed_original_without_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_fixed_source_after_same_original_model_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
