@@ -369,6 +369,7 @@ fn lower_composed<'p, 'g>(
                 }
                 ComposedByteInstruction::TextLen { .. }
                 | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::TextAppend { .. }
                 | ComposedByteInstruction::IntoBytes { .. }
                 | ComposedByteInstruction::TextMove { .. }
                 | ComposedByteInstruction::TextDrop { .. } => {

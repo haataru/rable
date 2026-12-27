@@ -2,7 +2,9 @@
 //! into the composed typed-owner profile. No MIR/native admission or runtime
 //! effect is added here. The checked byte layout and distinct owner snapshots
 //! are immutable inputs; only a successful transition returns a changed dst.
-use crate::{PreparedComposedTextGraph, SequenceByteError, TypedByteOwnerSnapshot};
+use crate::{
+    NativeSequenceLayout, PreparedComposedTextGraph, SequenceByteError, TypedByteOwnerSnapshot,
+};
 use rable_mir::{
     Ty,
     owned_sequence::{FunctionId, LocalKind, OwnerFlavor},
@@ -70,6 +72,32 @@ pub fn model_composed_text_append(
     };
     check(dst, true)?;
     check(src, false)?;
+    append_checked_text(layout, dst, src, response)
+}
+
+/// Shared checked prefix transaction; the internal ledger independently
+/// checks the actual live role/activation and mutation permission first.
+pub(crate) fn append_checked_text(
+    layout: &NativeSequenceLayout<'_>,
+    dst: &TypedByteOwnerSnapshot,
+    src: &TypedByteOwnerSnapshot,
+    response: Option<ReserveResponse>,
+) -> Result<ComposedTextAppend, SequenceByteError> {
+    use SequenceByteError as E;
+    if dst.local == src.local
+        || dst.identity == src.identity
+        || dst.shape != src.shape
+        || layout.ty() != &Ty::U8
+        || layout.stride() != 1
+        || [dst, src].iter().any(|o| {
+            o.flavor != OwnerFlavor::Utf8Text
+                || o.initialized.len() as u64 > o.byte_capacity
+                || o.byte_capacity > layout.byte_capacity()
+                || !crate::byte_utf8::valid_utf8(&o.initialized)
+        })
+    {
+        return Err(E::Invariant);
+    }
     let needed = (dst.initialized.len() as u64)
         .checked_add(src.initialized.len() as u64)
         .ok_or(E::Limit)?;

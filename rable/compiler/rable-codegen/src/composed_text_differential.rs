@@ -713,6 +713,9 @@ pub(super) fn compare_decoded(
                 destination = Some(key);
                 TextTypedPhase::Local
             }
+            E::TextAppend { .. } => {
+                return Err("composed String append has no native admission".into());
+            }
             E::TextAt {
                 owner,
                 index,

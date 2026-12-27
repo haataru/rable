@@ -541,6 +541,42 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         self.charge(len + 1)?;
         Ok(len as u64)
     }
+    pub(crate) fn append_text(
+        &mut self,
+        dst: ByteOwnerPlace,
+        src: ByteOwnerPlace,
+        response: Option<ReserveResponse>,
+    ) -> R<crate::ComposedTextAppend> {
+        if dst == src || dst.activation != src.activation || dst.function != src.function {
+            return Err(SequenceByteError::WrongRole);
+        }
+        let a = self.owner(dst, true)?;
+        let b = self.owner(src, false)?;
+        if a.flavor != OwnerFlavor::Utf8Text
+            || b.flavor != OwnerFlavor::Utf8Text
+            || a.identity == b.identity
+        {
+            return Err(SequenceByteError::WrongRole);
+        }
+        let cost = a
+            .initialized
+            .len()
+            .checked_add(b.initialized.len())
+            .ok_or(SequenceByteError::Limit)?;
+        let layout = self
+            .plan
+            .layout(a.shape)
+            .ok_or(SequenceByteError::Invariant)?;
+        let result = crate::composed_text_append::append_checked_text(layout, a, b, response)?;
+        self.charge(cost.checked_add(1).ok_or(SequenceByteError::Limit)?)?;
+        if result.outcome == crate::TextAppendOutcome::Appended {
+            *self
+                .owners
+                .get_mut(&dst)
+                .ok_or(SequenceByteError::Invariant)? = result.destination.clone();
+        }
+        Ok(result)
+    }
     pub(crate) fn text_read_packed(
         &mut self,
         local: ByteOwnerPlace,

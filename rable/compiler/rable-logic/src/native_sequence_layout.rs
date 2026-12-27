@@ -329,7 +329,11 @@ pub(crate) fn prepare_one_frame_layout(
                 | Op::Len { .. }
                 | Op::Move { .. }
                 | Op::Drop { .. } => (),
-                Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
+                Op::Call { .. }
+                | Op::TextLen { .. }
+                | Op::TextAt { .. }
+                | Op::TextAppend { .. }
+                | Op::IntoBytes { .. } => {
                     return Err(UnsupportedOperation(SequenceSite {
                         block,
                         op: Some(op),

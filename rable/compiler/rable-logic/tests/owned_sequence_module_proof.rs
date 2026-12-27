@@ -217,7 +217,10 @@ fn project(module: &SequenceModule, report: &ModuleReport) -> SequenceModuleObse
             ModuleEvent::LoanStart { .. }
             | ModuleEvent::LoanEnd { .. }
             | ModuleEvent::Operation(
-                Event::TextConversion { .. } | Event::TextLen { .. } | Event::TextAt { .. },
+                Event::TextConversion { .. }
+                | Event::TextLen { .. }
+                | Event::TextAt { .. }
+                | Event::TextAppend { .. },
             ) => {
                 panic!("old fixture received a loan event")
             }

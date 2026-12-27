@@ -130,7 +130,10 @@ fn compare_independent_paths(module: &SequenceModule, proof: &VerifiedSequenceMo
                 ModuleEvent::LoanStart { .. }
                 | ModuleEvent::LoanEnd { .. }
                 | ModuleEvent::Operation(
-                    Event::TextConversion { .. } | Event::TextLen { .. } | Event::TextAt { .. },
+                    Event::TextConversion { .. }
+                    | Event::TextLen { .. }
+                    | Event::TextAt { .. }
+                    | Event::TextAppend { .. },
                 ) => {
                     panic!("old transfer fixture received a loan event")
                 }

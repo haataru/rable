@@ -981,6 +981,62 @@ impl Context<'_> {
                 }
                 self.scalar(state, *success, Ty::Bool, Value::Bool(room), site)?;
             }
+            Op::TextAppend { dst, src, success } => {
+                let dst_id = self.checked_text_owner(state, *dst, site)?;
+                let src_id = self.checked_text_owner(state, *src, site)?;
+                self.owner_type(*dst, true, site)?;
+                if dst_id == src_id
+                    || dst == src
+                    || state.live[&dst_id].shape != state.live[&src_id].shape
+                {
+                    return Err(OwnedSequenceProofError::InvalidState(site));
+                }
+                let current = &state.live[&dst_id];
+                let source = &state.live[&src_id];
+                let target = (current.prefix.len() as u64)
+                    .checked_add(source.prefix.len() as u64)
+                    .ok_or(OwnedSequenceProofError::ResourceLimit)?;
+                let maximum = self.max_capacity(current.shape, site)?;
+                if target > maximum {
+                    self.scalar(state, *success, Ty::Bool, Value::Bool(false), site)?;
+                } else {
+                    let growth = target > current.capacity;
+                    charge(&mut self.work, source.prefix.len())?;
+                    let appended = source.prefix.clone();
+                    let mut denied = if growth {
+                        self.charge_clone(state)?;
+                        let mut denied = state.clone();
+                        charge(&mut self.work, 2)?;
+                        denied.growth.push(SequenceGrowthDecision {
+                            site,
+                            outcome: SequenceGrowthOutcome::Denied,
+                        });
+                        state.growth.push(SequenceGrowthDecision {
+                            site,
+                            outcome: SequenceGrowthOutcome::Available,
+                        });
+                        self.scalar(&mut denied, *success, Ty::Bool, Value::Bool(false), site)?;
+                        Some(denied)
+                    } else {
+                        None
+                    };
+                    let owner = state
+                        .live
+                        .get_mut(&dst_id)
+                        .ok_or(OwnedSequenceProofError::InvalidState(site))?;
+                    owner.capacity = owner.capacity.max(target);
+                    owner.prefix.extend(appended);
+                    self.scalar(state, *success, Ty::Bool, Value::Bool(true), site)?;
+                    if !self.valid_text_prefix(&state.live[&dst_id], site)? {
+                        return Err(OwnedSequenceProofError::InvalidState(site));
+                    }
+                    if let Some(denied) = denied.take() {
+                        self.invariant(&denied, site)?;
+                        self.invariant(state, site)?;
+                        return Ok(Some(denied));
+                    }
+                }
+            }
             Op::At { owner, index, dest } | Op::TextAt { owner, index, dest } => {
                 let id = if matches!(op, Op::TextAt { .. }) {
                     self.checked_text_owner(state, *owner, site)?

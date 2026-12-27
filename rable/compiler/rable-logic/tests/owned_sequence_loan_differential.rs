@@ -221,7 +221,10 @@ fn project(report: &ModuleReport) -> Option<SequenceModuleObservation> {
                 })
             }
             ModuleEvent::Operation(
-                Event::TextConversion { .. } | Event::TextLen { .. } | Event::TextAt { .. },
+                Event::TextConversion { .. }
+                | Event::TextLen { .. }
+                | Event::TextAt { .. }
+                | Event::TextAppend { .. },
             ) => panic!("vector-only fixture received text"),
             ModuleEvent::Operation(Event::Reserve {
                 response: Some(r), ..

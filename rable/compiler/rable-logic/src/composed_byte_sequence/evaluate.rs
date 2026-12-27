@@ -395,6 +395,31 @@ impl Machine<'_, '_, '_> {
                     value,
                 })
             }
+            ComposedByteInstruction::TextAppend { dst, src, success } => {
+                let dst_place = self.place(*dst)?;
+                let src_place = self.place(*src)?;
+                let before = self.storage.snapshot(dst_place)?;
+                let response = self.responses.get(self.consumed).copied();
+                let result = self.storage.append_text(dst_place, src_place, response)?;
+                if result.response_consumed {
+                    self.consumed += 1;
+                }
+                let accepted = result.outcome == crate::TextAppendOutcome::Appended;
+                self.write_scalar(*success, Ty::Bool, vec![u8::from(accepted)])?;
+                Ok(ComposedByteEvent::TextAppend {
+                    dst: *dst,
+                    src: *src,
+                    before,
+                    source: result.source,
+                    after: result.destination,
+                    response: if result.response_consumed {
+                        response
+                    } else {
+                        None
+                    },
+                    success: accepted,
+                })
+            }
             ComposedByteInstruction::IntoBytes { source, dest } => {
                 self.convert_into_bytes(*source, *dest)
             }
@@ -500,6 +525,7 @@ impl Machine<'_, '_, '_> {
             | ComposedByteEvent::Call { .. }
             | ComposedByteEvent::TextLen { .. }
             | ComposedByteEvent::TextAt { .. }
+            | ComposedByteEvent::TextAppend { .. }
             | ComposedByteEvent::TextDrop { .. } => Some(active.op),
             ComposedByteEvent::TextConversion {
                 kind: TextConversionKind::IntoBytes,
@@ -550,6 +576,12 @@ impl Machine<'_, '_, '_> {
             ComposedByteEvent::Resume { owner, .. } => owner.initialized.len() + 1,
             ComposedByteEvent::TextLen { .. } => 1,
             ComposedByteEvent::TextAt { value, .. } => value.bytes.len(),
+            ComposedByteEvent::TextAppend {
+                before,
+                source,
+                after,
+                ..
+            } => before.initialized.len() + source.initialized.len() + after.initialized.len() + 3,
             ComposedByteEvent::TextDrop { retired } => retired.initialized.len() + 1,
             ComposedByteEvent::TextConversion { before, after, .. } => {
                 before.initialized.len() + after.initialized.len() + 2

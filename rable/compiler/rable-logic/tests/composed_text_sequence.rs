@@ -213,6 +213,23 @@ fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                 dest: *dest,
                 value: copy(value),
             },
+            Event::TextAppend {
+                dst,
+                src,
+                before,
+                source,
+                after,
+                response,
+                success,
+            } => E::TextAppend {
+                dst: *dst,
+                src: *src,
+                before: snapshot(m, before),
+                source: snapshot(m, source),
+                after: snapshot(m, after),
+                response: *response,
+                success: *success,
+            },
             Event::TextLen {
                 owner,
                 dest,
@@ -420,4 +437,118 @@ fn text_profile_cannot_widen_old_vector_or_native_profiles() {
     let p = verify_sequence_module(&m).unwrap();
     assert!(prepare_composed_byte_graph(&p).is_ok());
     assert!(prepare_composed_text_graph(&p).is_err());
+}
+
+#[test]
+fn composed_append_matches_reference_and_proof_all_histories_but_native_denied() {
+    let source = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==21 || result==22 || result==42} {
+ let mut a:Vec<u8>=vec_empty::<u8>();
+ let mut b:Vec<u8>=vec_empty::<u8>();
+ let first:bool=vec_try_reserve(&mut a,2);
+ if first{}else{vec_drop(a);vec_drop(b);return 20;}
+ let second:bool=vec_try_reserve(&mut b,3);
+ if second{}else{vec_drop(a);vec_drop(b);return 21;}
+ let a0:bool=vec_try_push(&mut a,194);let a1:bool=vec_try_push(&mut a,128);
+ let b0:bool=vec_try_push(&mut b,226);let b1:bool=vec_try_push(&mut b,130);let b2:bool=vec_try_push(&mut b,172);
+ match string_try_from_utf8(a) {
+ Result::<String,Vec<u8>>::Ok(t)=>{
+   let mut dst:String=t;
+   match string_try_from_utf8(b) {
+   Result::<String,Vec<u8>>::Ok(src)=>{
+     let appended:bool=string_try_append(&mut dst,&src);
+     if appended {let n:u64=string_byte_len(&dst);let last:u8=string_byte_at(&dst,4);string_drop(dst);string_drop(src);return 42;}
+     else {let n:u64=string_byte_len(&dst);let last:u8=string_byte_at(&dst,1);string_drop(dst);string_drop(src);return 22;}
+   },
+   Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);string_drop(dst);return 99;},
+   }
+ },
+ Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);vec_drop(b);return 99;},
+ }
+}
+"#;
+    let module = lower(source);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(prepare_composed_byte_graph(&proof).is_err());
+    assert!(prepare_native_sequence_layout(&proof).is_err());
+    let graph = prepare_composed_text_graph(&proof).unwrap();
+    assert_eq!(graph.max_growth_responses(), 3);
+    assert!(rable_logic::prepare_composed_text_machine_layout(&graph).is_err());
+    for len in 0..=3 {
+        for mask in 0..(1usize << len) {
+            let schedule = (0..len)
+                .map(|i| {
+                    if mask & (1 << i) == 0 {
+                        R::Denied
+                    } else {
+                        R::Available
+                    }
+                })
+                .collect::<Vec<_>>();
+            let reference = run_module(&module, &schedule, ir::MAX_WORK as u64).unwrap();
+            let report = evaluate_composed_text_graph(&graph, &schedule);
+            assert_eq!(report.responses_consumed, reference.reserves_consumed);
+            assert_eq!(
+                report.steps,
+                reference
+                    .steps
+                    .iter()
+                    .map(|s| ComposedByteStep {
+                        site: site(s.site),
+                        event: event(&module, &s.event),
+                        live: live(&module, &s.live)
+                    })
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(report.live, live(&module, &reference.live));
+            let expected = match schedule.as_slice() {
+                [R::Denied, ..] => Some(20),
+                [R::Available, R::Denied, ..] => Some(21),
+                [R::Available, R::Available, R::Denied] => Some(22),
+                [R::Available, R::Available, R::Available] => Some(42),
+                _ => None,
+            };
+            match reference.completion {
+                ModuleCompletion::Returned(Some(Value::U8(status))) => {
+                    assert_eq!(Some(status), expected);
+                    assert_eq!(report.completion, ComposedByteCompletion::Returned(status))
+                }
+                ModuleCompletion::Incomplete(Incomplete::MissingReserveResponse) => {
+                    assert_eq!(expected, None);
+                    assert!(matches!(
+                        report.completion,
+                        ComposedByteCompletion::Stopped {
+                            error: SequenceByteError::MissingResponse,
+                            ..
+                        }
+                    ))
+                }
+                other => panic!("unexpected append outcome {other:?}"),
+            }
+            for step in &report.steps {
+                if let E::TextAppend {
+                    before,
+                    source,
+                    after,
+                    response,
+                    success,
+                    ..
+                } = &step.event
+                {
+                    assert_eq!(before.initialized, [194, 128]);
+                    assert_eq!(source.initialized, [226, 130, 172]);
+                    assert_eq!(before.identity, after.identity);
+                    assert!(step.live.iter().any(|o| o.owner == *source));
+                    if *success {
+                        assert_eq!(*response, Some(R::Available));
+                        assert_eq!(after.initialized, [194, 128, 226, 130, 172]);
+                        assert_eq!(after.byte_capacity, 5);
+                    } else {
+                        assert_eq!(*response, Some(R::Denied));
+                        assert_eq!(after, before);
+                    }
+                }
+            }
+        }
+    }
 }

@@ -231,7 +231,11 @@ pub(crate) fn lower_byte_local_instruction(
             owner_role(owner, false)?;
             ByteSequenceInstruction::Drop { owner }
         }
-        Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
+        Op::Call { .. }
+        | Op::TextLen { .. }
+        | Op::TextAt { .. }
+        | Op::TextAppend { .. }
+        | Op::IntoBytes { .. } => {
             return Err(Error::WrongRole);
         }
     })
