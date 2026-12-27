@@ -690,4 +690,27 @@ mod tests {
         );
         assert!(!dir.path().join("absent-target").exists());
     }
+    #[test]
+    fn sampled_candidate_identity_and_atomic_no_clobber_without_child() {
+        let source = super::super::model_cases::SOURCE;
+        let pure = lower_standalone(&rable_syntax::parse(source).unwrap()).unwrap();
+        let proof = verify_fixed_file_fold(&pure, 17).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let c = Candidate::new(&proof, root.path()).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&c.path).unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        fs::rename(&c.path, c.directory.path().join("retired")).unwrap();
+        fs::write(&c.path, &c.bytes).unwrap();
+        fs::set_permissions(&c.path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Ready::new(&c).is_err());
+        let c = Candidate::new(&proof, root.path()).unwrap();
+        let ready = Ready::new(&c).unwrap();
+        let output = root.path().join("racing-output");
+        // Destination appears after model admission, before publication.
+        fs::write(&output, b"preserve").unwrap();
+        assert!(ready.publish(&output).is_err());
+        assert_eq!(fs::read(output).unwrap(), b"preserve");
+    }
 }
