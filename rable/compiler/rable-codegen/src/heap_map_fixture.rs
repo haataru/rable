@@ -4,7 +4,7 @@
 //! finalized relocation/range, and exact linked function bytes. The independent
 //! source/reference and decoder gate owns any interpretation of the evidence.
 use super::*;
-use rable_mir::heap_map_graph::{Field, Graph, Operation as O, ReturnValue};
+use rable_mir::heap_map_graph::{Field, Graph, HeapMapTier, Operation as O, ReturnValue};
 use rable_semantics::{HeapMapMarker, HeapMapOperation as M, HeapMapPlan, HeapMapSite};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 
@@ -62,7 +62,7 @@ fn describe(graph: &Graph) -> Result<(u16, Vec<HeapMapSite>), String> {
                 target,
                 dest,
             } => {
-                if !matches!(*target, 0 | 2 | 4 | 8) {
+                if !graph.tier().allows_capacity(*target) {
                     return Err("map reserve capacity outside native subset".into());
                 }
                 (
@@ -573,6 +573,7 @@ fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
 pub(crate) struct LinkedHeapMap {
     bytes: Vec<u8>,
     plan: HeapMapPlan,
+    tier: HeapMapTier,
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
     original: fs::File,
@@ -583,6 +584,9 @@ impl LinkedHeapMap {
     }
     pub(crate) fn plan(&self) -> &HeapMapPlan {
         &self.plan
+    }
+    pub(crate) fn tier(&self) -> HeapMapTier {
+        self.tier
     }
     pub(crate) fn check(&self) -> Result<(), String> {
         self.check_mode(0o400)
@@ -635,15 +639,38 @@ impl LinkedHeapMap {
         {
             return Err("heap map held image bytes or metadata differ".into());
         }
+        check_linked_tier(&self.bytes, self.tier)?;
         check_image(&self.path, &self.directory, &self.bytes)
     }
 }
 pub(crate) fn link_heap_map(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
 ) -> Result<LinkedHeapMap, String> {
+    if proof.graph().tier() != HeapMapTier::Slots8 {
+        return Err("wide map proof requires the explicit private wide emitter".into());
+    }
+    link_exact_heap_map(proof)
+}
+pub(crate) fn link_heap_map_wide(
+    proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
+) -> Result<LinkedHeapMap, String> {
+    if proof.graph().tier() == HeapMapTier::Slots8 {
+        return Err("ordinary map proof is not an explicit wide tier".into());
+    }
+    link_exact_heap_map(proof)
+}
+fn link_exact_heap_map(
+    proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
+) -> Result<LinkedHeapMap, String> {
+    use buffer_link::HeapMapRuntimeTier as Runtime;
     let graph = proof.graph();
+    let tier = graph.tier();
     let (object, capture) = object(graph)?;
-    let runtime = buffer_link::compile_heap_map_runtime()?;
+    let runtime = match tier {
+        HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
+        HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
+        HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
+    };
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -660,6 +687,7 @@ pub(crate) fn link_heap_map(
     let result = LinkedHeapMap {
         bytes,
         plan: capture.plan,
+        tier,
         directory,
         path,
         original,
@@ -668,5 +696,88 @@ pub(crate) fn link_heap_map(
     Ok(result)
 }
 
+// Check the linked marker independently of the object-side validation. The
+// runtime symbol catalog and exact callable ABI are otherwise unchanged.
+fn check_linked_tier(bytes: &[u8], tier: HeapMapTier) -> Result<(), String> {
+    use cranelift_object::object::SectionKind;
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
+        .map_err(|e| e.to_string())?;
+    let mut markers = file.symbols().filter(|s| s.name() == Ok("rable_map_tier"));
+    let Some(symbol) = markers.next() else {
+        return if tier == HeapMapTier::Slots8 {
+            Ok(())
+        } else {
+            Err("wide map marker missing from retained ELF".into())
+        };
+    };
+    if tier == HeapMapTier::Slots8
+        || markers.next().is_some()
+        || !symbol.is_definition()
+        || !symbol.is_global()
+        || symbol.kind() != SymbolKind::Data
+        || symbol.size() != 8
+        || !symbol.address().is_multiple_of(8)
+    {
+        return Err("linked map tier marker identity differs".into());
+    }
+    let section = file
+        .section_by_index(
+            symbol
+                .section_index()
+                .ok_or("linked map marker section absent")?,
+        )
+        .map_err(|e| e.to_string())?;
+    let data = section
+        .data_range(symbol.address(), symbol.size())
+        .map_err(|e| e.to_string())?
+        .ok_or("linked map marker outside data")?;
+    if section.kind() != SectionKind::ReadOnlyData
+        || section.align() < 8
+        || data != tier.max_slots().to_le_bytes()
+    {
+        return Err("linked map tier marker value/section differs".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_launch() {
+    use rable_logic::heap_map_proof::{verify, verify_with_tier};
+    const SOURCE: &str = r#"
+#[verified] fn main()->u64 effects [Alloc] ensures{result==0 || result==93}{
+ let mut m:HashMap<u64,u64> = map_empty();
+ let growth:MapReserveResult=map_try_reserve(&mut m,CAP);
+ let placed:MapPutResult=map_put(&mut m,128,93);
+ let found:MapLookupResult=map_get(&m,128);
+ map_drop(m);
+ return found.value;
+}
+"#;
+    let small = verify(&SOURCE.replace("CAP", "8")).unwrap();
+    assert!(link_heap_map_wide(&small).is_err());
+    let small_image = link_heap_map(&small).unwrap();
+    assert_eq!(small_image.tier(), HeapMapTier::Slots8);
+    assert!(check_linked_tier(small_image.bytes(), HeapMapTier::Slots16).is_err());
+    for (tier, cap, other) in [
+        (HeapMapTier::Slots16, 16, HeapMapTier::Slots64),
+        (HeapMapTier::Slots64, 64, HeapMapTier::Slots16),
+    ] {
+        let source = SOURCE.replace("CAP", &cap.to_string());
+        assert!(verify(&source).is_err());
+        let proof = verify_with_tier(&source, tier).unwrap();
+        assert_eq!(proof.graph().tier(), tier);
+        assert!(link_heap_map(&proof).is_err());
+        let image = link_heap_map_wide(&proof).unwrap();
+        image.check().unwrap();
+        assert_eq!(image.tier(), tier);
+        assert!(check_linked_tier(image.bytes(), other).is_err());
+        assert!(check_linked_tier(image.bytes(), HeapMapTier::Slots8).is_err());
+        assert_eq!(
+            fs::metadata(&image.path).unwrap().permissions().mode() & 0o7777,
+            0o400
+        );
+        assert_eq!(image.plan().sites.len(), proof.graph().sites().len());
+    }
+}
 #[path = "heap_map_physical.rs"]
 mod physical;
