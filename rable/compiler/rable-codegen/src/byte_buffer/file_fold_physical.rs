@@ -49,8 +49,14 @@ impl<'a, 'p> Ready<'a, 'p> {
     fn new(original: &'a object::Original<'p>) -> Result<Self, String> {
         original.check()?;
         let proof = original.proof();
-        if proof.acquisition().plan().limit != N as u64 {
-            return Err("physical fold fixture only permits N=4096".into());
+        let pure = lower_standalone(
+            &rable_syntax::parse(SOURCE).map_err(|e| format!("fixed fold fixture parse: {e:?}"))?,
+        )
+        .map_err(|e| format!("fixed fold fixture projection: {e:?}"))?;
+        let plan = FileValidatorPlan::canonical(file_acquisition_lower::PATH, N as u64)
+            .map_err(|e| format!("fixed fold fixture plan: {e:?}"))?;
+        if proof.acquisition().plan() != &plan || proof.projection() != pure.projection() {
+            return Err("physical fold requires exact fixed fixture source and acquisition".into());
         }
         let frame = original.descriptor();
         let image = original.bytes();
@@ -101,6 +107,28 @@ impl<'a, 'p> Ready<'a, 'p> {
                 &frame,
                 denied,
                 Err(Transport::AllocationDenied),
+            );
+        }
+        for stage in OpenFailure::ALL {
+            let mut denied = policy(N as u64, &[]);
+            denied.open = FileOpenPolicy::Deny(stage);
+            compare(proof, image, &frame, denied, Err(Transport::OpenDenied));
+        }
+        let full = fixtures[4].input.as_ref().ok_or("missing full scratch")?;
+        let probe = [FileValidatorRead::Data(full), FileValidatorRead::Error];
+        for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
+            let mut error = policy(N as u64, &probe);
+            error.close = close;
+            compare(
+                proof,
+                image,
+                &frame,
+                error,
+                Err(if close == FileClosePolicy::Closed {
+                    Transport::ReadError
+                } else {
+                    Transport::CloseError
+                }),
             );
         }
         for close in [FileClosePolicy::Closed, FileClosePolicy::Error] {
@@ -230,7 +258,11 @@ fn run_original(gate: &Ready<'_, '_>, c: &Case, total: Instant) -> Result<u8, St
         .spawn()
         .map_err(|e| e.to_string())?;
     let bounded = || {
-        identity(&stdin_path) == Some(input_id)
+        fs::read_dir(dir.path())
+            .ok()
+            .and_then(|entries| entries.collect::<Result<Vec<_>, _>>().ok())
+            .is_some_and(|entries| entries.len() == if c.input.is_some() { 4 } else { 3 })
+            && identity(&stdin_path) == Some(input_id)
             && identity(&stdout_path) == Some(out_id)
             && identity(&stderr_path) == Some(err_id)
             && file_id.map_or_else(|| absent(&file), |id| identity(&file) == Some(id))
@@ -287,6 +319,30 @@ fn bounded_file_fold_changed_original_refused_before_launch() {
     let proof = proof();
     let original = object::Original::new(&proof).unwrap();
     fs::set_permissions(original.path(), fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(Ready::new(&original).is_err());
+    fs::set_permissions(original.path(), fs::Permissions::from_mode(0o600)).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(original.path())
+        .unwrap();
+    file.write_all(&[0]).unwrap();
+    drop(file);
+    fs::set_permissions(original.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(Ready::new(&original).is_err());
+    let original = object::Original::new(&proof).unwrap();
+    fs::rename(
+        original.path(),
+        original.directory().join("retired-original"),
+    )
+    .unwrap();
+    create(original.path(), original.bytes()).unwrap();
+    fs::set_permissions(original.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(Ready::new(&original).is_err());
+    let altered = SOURCE.replace("flag:!s.flag", "flag:s.flag");
+    assert_ne!(altered, SOURCE);
+    let pure = lower_standalone(&rable_syntax::parse(&altered).unwrap()).unwrap();
+    let altered = verify_file_fold(&pure, proof.acquisition().plan()).unwrap();
+    let original = object::Original::new(&altered).unwrap();
     assert!(Ready::new(&original).is_err());
 }
 #[test]
