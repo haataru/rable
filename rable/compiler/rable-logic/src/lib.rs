@@ -68,7 +68,8 @@ pub use composed_byte_sequence::{
     ComposedByteBlock, ComposedByteCompletion, ComposedByteEvent, ComposedByteExit,
     ComposedByteFrame, ComposedByteInstruction, ComposedByteOwner, ComposedBytePreparationError,
     ComposedByteReport, ComposedByteReturn, ComposedByteStep, PreparedComposedByteGraph,
-    evaluate_composed_byte_graph, prepare_composed_byte_graph,
+    PreparedComposedTextGraph, evaluate_composed_byte_graph, evaluate_composed_text_graph,
+    prepare_composed_byte_graph, prepare_composed_text_graph,
 };
 mod native_sequence_graph;
 pub use native_sequence_graph::{
@@ -85,6 +86,7 @@ pub use native_sequence_layout::{
 mod native_sequence_transactions;
 pub use native_sequence_transactions::{
     SequenceByteError, SequenceByteReserve, SequenceByteSnapshot, SequenceByteTransactions,
+    TypedByteOwnerSnapshot,
 };
 mod typed_machine_layout;
 pub use typed_machine_layout::{

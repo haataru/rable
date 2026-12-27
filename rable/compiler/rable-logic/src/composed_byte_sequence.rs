@@ -4,9 +4,9 @@
 use crate::{
     ByteSequenceEvent, ByteSequenceInstruction, ByteSequenceOperand, NativeSequenceLayout,
     NativeSequenceLayoutError, PackedSequenceCopy, SequenceByteError as Error,
-    SequenceByteSnapshot, SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent,
-    SequenceModuleObservation, SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot,
-    SequenceSite, VerifiedSequenceModule,
+    SequenceGrowthOutcome, SequenceModuleArgument, SequenceModuleEvent, SequenceModuleObservation,
+    SequenceModuleResult, SequenceModuleSite, SequenceOwnerSnapshot, SequenceSite,
+    TextConversionKind, TypedByteOwnerSnapshot, VerifiedSequenceModule,
     native_sequence_graph::{lower_byte_local_instruction, lower_byte_operand},
     native_sequence_transactions::{ByteOwnerLayouts, ByteOwnerPlace, ByteOwnerStorage},
 };
@@ -29,6 +29,26 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposedByteInstruction {
     Local(ByteSequenceInstruction),
+    TextLen {
+        owner: LocalId,
+        dest: LocalId,
+    },
+    TextAt {
+        owner: LocalId,
+        index: ByteSequenceOperand,
+        dest: LocalId,
+    },
+    IntoBytes {
+        source: LocalId,
+        dest: LocalId,
+    },
+    TextMove {
+        source: LocalId,
+        dest: LocalId,
+    },
+    TextDrop {
+        owner: LocalId,
+    },
     OwnerCall {
         callee: FunctionId,
         take: Option<LocalId>,
@@ -42,6 +62,13 @@ pub enum ComposedByteExit {
         condition: ByteSequenceOperand,
         then_block: BlockId,
         else_block: BlockId,
+    },
+    TryFromUtf8 {
+        source: LocalId,
+        ok_dest: LocalId,
+        err_dest: LocalId,
+        ok_block: BlockId,
+        err_block: BlockId,
     },
     ReturnScalar(ByteSequenceOperand),
     ReturnOwner(LocalId),
@@ -77,10 +104,17 @@ pub enum ComposedBytePreparationError {
 use ComposedBytePreparationError as E;
 type Prep<T> = std::result::Result<T, E>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ModelProfile {
+    VectorOnly,
+    TextExtension,
+}
+
 #[derive(Debug)]
 struct Layouts<'a> {
     verified: &'a VerifiedSequenceModule,
     layouts: Vec<NativeSequenceLayout<'a>>,
+    profile: ModelProfile,
 }
 impl ByteOwnerLayouts for Layouts<'_> {
     fn module(&self) -> &ir::SequenceModule {
@@ -89,17 +123,30 @@ impl ByteOwnerLayouts for Layouts<'_> {
     fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
         self.layouts.get(shape)
     }
+    fn allows_text(&self) -> bool {
+        self.profile == ModelProfile::TextExtension
+    }
 }
 /// Immutable separate model plan; it cannot be converted to the current
 /// one-frame PreparedNativeSequence or consumed by a native route.
 #[derive(Debug)]
-pub struct PreparedComposedByteGraph<'a> {
+struct PreparedComposedCore<'a> {
     layouts: Layouts<'a>,
     frames: Vec<ComposedByteFrame>,
     max_growth: usize,
     trace_bound: usize,
 }
-impl PreparedComposedByteGraph<'_> {
+#[derive(Debug)]
+pub struct PreparedComposedByteGraph<'a> {
+    core: PreparedComposedCore<'a>,
+}
+/// Text-aware mathematical model only. No conversion to a vector or
+/// native preparation, and no ABI or executable admission.
+#[derive(Debug)]
+pub struct PreparedComposedTextGraph<'a> {
+    core: PreparedComposedCore<'a>,
+}
+impl PreparedComposedCore<'_> {
     pub fn verified_module(&self) -> &VerifiedSequenceModule {
         self.layouts.verified
     }
@@ -119,6 +166,32 @@ impl PreparedComposedByteGraph<'_> {
         self.layouts.layout(shape)
     }
 }
+macro_rules! graph_accessors {
+    ($graph:ident) => {
+        impl $graph<'_> {
+            pub fn verified_module(&self) -> &VerifiedSequenceModule {
+                self.core.verified_module()
+            }
+            pub fn frames(&self) -> &[ComposedByteFrame] {
+                self.core.frames()
+            }
+            pub fn entry(&self) -> FunctionId {
+                self.core.entry()
+            }
+            pub fn max_growth_responses(&self) -> usize {
+                self.core.max_growth_responses()
+            }
+            pub fn trace_bound(&self) -> usize {
+                self.core.trace_bound()
+            }
+            pub fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
+                self.core.layout(shape)
+            }
+        }
+    };
+}
+graph_accessors!(PreparedComposedByteGraph);
+graph_accessors!(PreparedComposedTextGraph);
 fn site(function: FunctionId, block: BlockId, op: Option<usize>) -> SequenceModuleSite {
     SequenceModuleSite {
         function,
@@ -126,8 +199,22 @@ fn site(function: FunctionId, block: BlockId, op: Option<usize>) -> SequenceModu
         site: SequenceSite { block, op },
     }
 }
+fn owner_type(f: &ir::SequenceFunction, local: LocalId) -> Option<OwnerType> {
+    f.locals.get(local)?.kind.owner_type()
+}
 fn owner_shape(f: &ir::SequenceFunction, local: LocalId) -> Option<ShapeId> {
-    crate::native_sequence_layout::vector_owner_shape(f.locals.get(local)?.kind)
+    owner_type(f, local)
+        .filter(|o| o.flavor == OwnerFlavor::Vector)
+        .map(|o| o.shape)
+}
+fn text_role(layouts: &Layouts<'_>, f: &ir::SequenceFunction, local: LocalId) -> bool {
+    layouts.allows_text()
+        && owner_type(f, local).is_some_and(|o| {
+            o.flavor == OwnerFlavor::Utf8Text
+                && layouts
+                    .layout(o.shape)
+                    .is_some_and(|l| l.ty() == &Ty::U8 && l.stride() == 1)
+        })
 }
 fn literal_u64(layouts: &Layouts<'_>, value: &ByteSequenceOperand) -> Option<u64> {
     let ByteSequenceOperand::Literal(value) = value else {
@@ -146,6 +233,11 @@ fn successors(exit: &ComposedByteExit) -> [Option<BlockId>; 2] {
             else_block,
             ..
         } => [Some(*then_block), Some(*else_block)],
+        ComposedByteExit::TryFromUtf8 {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(*ok_block), Some(*err_block)],
         _ => [None, None],
     }
 }
@@ -204,10 +296,9 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
         let FunctionResult::Owner(owner) = f.result else {
             return Err(E::UnsupportedFrame(function));
         };
-        if owner.flavor != OwnerFlavor::Vector {
+        if owner.flavor != OwnerFlavor::Vector && !layouts.allows_text() {
             return Err(E::UnsupportedFrame(function));
         }
-        let shape = owner.shape;
         let ReturnRelation::Owner(relation) = &f.returns else {
             return Err(E::UnsupportedFrame(function));
         };
@@ -215,7 +306,7 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
             ([], OwnerOrigin::Fresh) => (),
             ([param], OwnerOrigin::TransferParam(origin))
                 if *param == origin
-                    && owner_shape(f, *param) == Some(shape)
+                    && owner_type(f, *param) == Some(owner)
                     && !f.locals[*param].mutable => {}
             _ => return Err(E::UnsupportedFrame(function)),
         }
@@ -226,7 +317,15 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
     let mut frame_bytes = 0usize;
     for local in &f.locals {
         let width = match local.kind {
-            LocalKind::Owner(owner) if owner.flavor == OwnerFlavor::Vector => 8,
+            LocalKind::Owner(owner)
+                if owner.flavor == OwnerFlavor::Vector
+                    || (layouts.allows_text()
+                        && layouts
+                            .layout(owner.shape)
+                            .is_some_and(|l| l.ty() == &Ty::U8 && l.stride() == 1)) =>
+            {
+                8
+            }
             LocalKind::Owner(_) | LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
                 return Err(E::UnsupportedFrame(function));
             }
@@ -259,9 +358,9 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         .ok_or(E::UnsupportedSite(at))?;
                     if *callee == module.entry
                         || target.result
-                            != FunctionResult::Owner(OwnerType::vector(
-                                owner_shape(f, *dest).ok_or(E::UnsupportedSite(at))?,
-                            ))
+                            != FunctionResult::Owner(
+                                owner_type(f, *dest).ok_or(E::UnsupportedSite(at))?,
+                            )
                     {
                         return Err(E::UnsupportedSite(at));
                     }
@@ -269,8 +368,8 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         ([], []) => None,
                         ([param], [CallArg::Take(source)])
                             if source != dest
-                                && owner_shape(f, *source) == owner_shape(target, *param)
-                                && owner_shape(f, *source).is_some() =>
+                                && owner_type(f, *source) == owner_type(target, *param)
+                                && owner_type(f, *source).is_some() =>
                         {
                             Some(*source)
                         }
@@ -281,6 +380,47 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         take,
                         dest: *dest,
                     }
+                }
+                Op::TextLen { owner, dest } if text_role(layouts, f, *owner) => {
+                    ComposedByteInstruction::TextLen {
+                        owner: *owner,
+                        dest: *dest,
+                    }
+                }
+                Op::TextAt { owner, index, dest } if text_role(layouts, f, *owner) => {
+                    let index =
+                        lower_byte_operand(layouts, index).map_err(|e| E::Lowering(at, e))?;
+                    if literal_u64(layouts, &index).is_none_or(|i| i >= MAX_BYTE_CAPACITY) {
+                        return Err(E::UnsupportedSite(at));
+                    }
+                    ComposedByteInstruction::TextAt {
+                        owner: *owner,
+                        index,
+                        dest: *dest,
+                    }
+                }
+                Op::IntoBytes { source, dest }
+                    if text_role(layouts, f, *source)
+                        && owner_type(f, *source).is_some_and(|o| {
+                            owner_type(f, *dest) == Some(OwnerType::vector(o.shape))
+                        }) =>
+                {
+                    ComposedByteInstruction::IntoBytes {
+                        source: *source,
+                        dest: *dest,
+                    }
+                }
+                Op::Move { source, dest }
+                    if text_role(layouts, f, *source)
+                        && owner_type(f, *source) == owner_type(f, *dest) =>
+                {
+                    ComposedByteInstruction::TextMove {
+                        source: *source,
+                        dest: *dest,
+                    }
+                }
+                Op::Drop { owner } if text_role(layouts, f, *owner) => {
+                    ComposedByteInstruction::TextDrop { owner: *owner }
                 }
                 Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
                     return Err(E::UnsupportedSite(at));
@@ -329,6 +469,26 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                 then_block: *then_block,
                 else_block: *else_block,
             },
+            Exit::TryFromUtf8 {
+                source,
+                ok_dest,
+                err_dest,
+                ok_block,
+                err_block,
+            } if text_role(layouts, f, *ok_dest)
+                && owner_type(f, *ok_dest).is_some_and(|o| {
+                    owner_type(f, *source) == Some(OwnerType::vector(o.shape))
+                        && owner_type(f, *err_dest) == Some(OwnerType::vector(o.shape))
+                }) =>
+            {
+                ComposedByteExit::TryFromUtf8 {
+                    source: *source,
+                    ok_dest: *ok_dest,
+                    err_dest: *err_dest,
+                    ok_block: *ok_block,
+                    err_block: *err_block,
+                }
+            }
             Exit::Return(Some(value)) if main => ComposedByteExit::ReturnScalar(
                 lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at, e))?,
             ),
@@ -369,7 +529,12 @@ fn frame_bound(
         let mut events = 1usize; // local terminator
         for op in &body.instructions {
             match op {
-                ComposedByteInstruction::Local(_) => {
+                ComposedByteInstruction::Local(_)
+                | ComposedByteInstruction::TextLen { .. }
+                | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::IntoBytes { .. }
+                | ComposedByteInstruction::TextMove { .. }
+                | ComposedByteInstruction::TextDrop { .. } => {
                     events = events.checked_add(1).ok_or(E::Bounds)?
                 }
                 ComposedByteInstruction::OwnerCall { callee, .. } => {
@@ -411,12 +576,36 @@ fn frame_bound(
 pub fn prepare_composed_byte_graph(
     verified: &VerifiedSequenceModule,
 ) -> Prep<PreparedComposedByteGraph<'_>> {
+    prepare_core(verified, ModelProfile::VectorOnly).map(|core| PreparedComposedByteGraph { core })
+}
+pub fn prepare_composed_text_graph(
+    verified: &VerifiedSequenceModule,
+) -> Prep<PreparedComposedTextGraph<'_>> {
+    prepare_core(verified, ModelProfile::TextExtension)
+        .map(|core| PreparedComposedTextGraph { core })
+}
+fn prepare_core(
+    verified: &VerifiedSequenceModule,
+    profile: ModelProfile,
+) -> Prep<PreparedComposedCore<'_>> {
     let module = verified.module();
     let checked = ir::check_module(module).map_err(|_| E::InvalidProofBinding)?;
     if &checked != verified.bounds() || module.shapes.len() != checked.shapes.len() {
         return Err(E::InvalidProofBinding);
     }
-    if module.functions.len() < 2
+    let contains_text = module.functions.iter().any(|f| {
+        f.locals.iter().any(|l| {
+            l.kind
+                .owner_type()
+                .is_some_and(|o| o.flavor == OwnerFlavor::Utf8Text)
+        })
+    });
+    if (profile == ModelProfile::TextExtension && !contains_text)
+        || (profile == ModelProfile::VectorOnly && contains_text)
+    {
+        return Err(E::UnsupportedFrame(module.entry));
+    }
+    if (profile == ModelProfile::VectorOnly && module.functions.len() < 2)
         || checked.peak_owners > ir::MAX_LIVE_OWNERS
         || checked.call_depth > ir::MAX_CALL_DEPTH
     {
@@ -437,7 +626,11 @@ pub fn prepare_composed_byte_graph(
     {
         return Err(E::Bounds);
     }
-    let layouts = Layouts { verified, layouts };
+    let layouts = Layouts {
+        verified,
+        layouts,
+        profile,
+    };
     let frames = (0..module.functions.len())
         .map(|function| lower_frame(&layouts, function))
         .collect::<Prep<Vec<_>>>()?;
@@ -455,7 +648,7 @@ pub fn prepare_composed_byte_graph(
         frame_bound(&frames, function, &mut BTreeSet::new(), &mut memo)?;
     }
     let trace_bound = memo[module.entry].ok_or(E::Bounds)?.0;
-    let mut plan = PreparedComposedByteGraph {
+    let mut plan = PreparedComposedCore {
         layouts,
         frames,
         max_growth: 0,
@@ -506,35 +699,56 @@ pub fn prepare_composed_byte_graph(
 pub struct ComposedByteOwner {
     pub function: FunctionId,
     pub activation: usize,
-    pub owner: SequenceByteSnapshot,
+    pub owner: TypedByteOwnerSnapshot,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposedByteReturn {
     Copy(PackedSequenceCopy),
-    Owner(SequenceByteSnapshot),
+    Owner(TypedByteOwnerSnapshot),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposedByteEvent {
     Enter {
         caller: Option<SequenceModuleSite>,
-        arguments: Vec<SequenceByteSnapshot>,
+        arguments: Vec<TypedByteOwnerSnapshot>,
     },
     Call {
         callee: FunctionId,
         callee_activation: usize,
-        arguments: Vec<SequenceByteSnapshot>,
+        arguments: Vec<TypedByteOwnerSnapshot>,
         dest: LocalId,
     },
     Operation(ByteSequenceEvent),
+    TextLen {
+        owner: LocalId,
+        dest: LocalId,
+        length: u64,
+    },
+    TextAt {
+        owner: LocalId,
+        index: u64,
+        dest: LocalId,
+        value: PackedSequenceCopy,
+    },
+    TextConversion {
+        source: LocalId,
+        before: TypedByteOwnerSnapshot,
+        dest: LocalId,
+        after: TypedByteOwnerSnapshot,
+        kind: TextConversionKind,
+    },
+    TextDrop {
+        retired: TypedByteOwnerSnapshot,
+    },
     Return {
         caller: Option<SequenceModuleSite>,
-        arguments: Vec<SequenceByteSnapshot>,
+        arguments: Vec<TypedByteOwnerSnapshot>,
         value: ComposedByteReturn,
     },
     Resume {
         callee_activation: usize,
         dest: LocalId,
-        owner: SequenceByteSnapshot,
+        owner: TypedByteOwnerSnapshot,
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -561,14 +775,22 @@ pub struct ComposedByteReport {
 }
 
 fn owner_proof(
-    plan: &PreparedComposedByteGraph<'_>,
-    owner: &SequenceByteSnapshot,
+    plan: &PreparedComposedCore<'_>,
+    owner: &TypedByteOwnerSnapshot,
 ) -> Result<SequenceOwnerSnapshot> {
     let layout = plan.layout(owner.shape).ok_or(Error::WrongType)?;
     let stride = layout.stride();
     if !owner.byte_capacity.is_multiple_of(stride)
         || !(owner.initialized.len() as u64).is_multiple_of(stride)
         || owner.initialized.len() as u64 > owner.byte_capacity
+    {
+        return Err(Error::Invariant);
+    }
+    if owner.flavor == OwnerFlavor::Utf8Text
+        && (!plan.layouts.allows_text()
+            || layout.ty() != &Ty::U8
+            || stride != 1
+            || std::str::from_utf8(&owner.initialized).is_err())
     {
         return Err(Error::Invariant);
     }
@@ -580,17 +802,17 @@ fn owner_proof(
     Ok(SequenceOwnerSnapshot {
         identity: owner.identity,
         shape: owner.shape,
-        flavor: OwnerFlavor::Vector,
+        flavor: owner.flavor,
         capacity: owner.byte_capacity / stride,
         prefix,
     })
 }
 fn proof_history(
-    plan: &PreparedComposedByteGraph<'_>,
+    plan: &PreparedComposedCore<'_>,
     report: &ComposedByteReport,
     status: u8,
 ) -> Result<SequenceModuleObservation> {
-    let arguments = |args: &[SequenceByteSnapshot]| {
+    let arguments = |args: &[TypedByteOwnerSnapshot]| {
         args.iter()
             .map(|a| Ok(SequenceModuleArgument::Take(owner_proof(plan, a)?)))
             .collect::<Result<Vec<_>>>()
@@ -619,6 +841,20 @@ fn proof_history(
                     R::Available => SequenceGrowthOutcome::Available,
                     R::Denied => SequenceGrowthOutcome::Denied,
                 },
+            }),
+            ComposedByteEvent::TextConversion {
+                source,
+                before,
+                dest,
+                after,
+                kind,
+            } => events.push(SequenceModuleEvent::TextConversion {
+                site: step.site,
+                source: *source,
+                before: owner_proof(plan, before)?,
+                dest: *dest,
+                after: owner_proof(plan, after)?,
+                kind: *kind,
             }),
             ComposedByteEvent::Return {
                 caller,
@@ -660,6 +896,15 @@ pub fn evaluate_composed_byte_graph(
     plan: &PreparedComposedByteGraph<'_>,
     responses: &[R],
 ) -> ComposedByteReport {
+    evaluate_core(&plan.core, responses)
+}
+pub fn evaluate_composed_text_graph(
+    plan: &PreparedComposedTextGraph<'_>,
+    responses: &[R],
+) -> ComposedByteReport {
+    evaluate_core(&plan.core, responses)
+}
+fn evaluate_core(plan: &PreparedComposedCore<'_>, responses: &[R]) -> ComposedByteReport {
     if responses.len() > plan.max_growth {
         return ComposedByteReport {
             completion: ComposedByteCompletion::Stopped {

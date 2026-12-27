@@ -3,9 +3,9 @@
 //! model of physical allocations. The ordinary typed reference is separate.
 use crate::{NativeSequenceLayout, PreparedNativeSequence};
 use rable_mir::LocalId;
-use rable_mir::owned_sequence::{self as ir, LocalKind, ShapeId, Value};
+use rable_mir::owned_sequence::{self as ir, LocalKind, OwnerFlavor, OwnerType, ShapeId, Value};
 use rable_semantics::resource_reference::ReserveResponse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SequenceByteSnapshot {
@@ -14,6 +14,37 @@ pub struct SequenceByteSnapshot {
     pub shape: ShapeId,
     pub byte_capacity: u64,
     pub initialized: Vec<u8>,
+}
+
+/// Only the composed mathematical model uses this flavor-bearing snapshot.
+/// The original Vector/native snapshot and its public ABI remain unchanged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedByteOwnerSnapshot {
+    pub local: LocalId,
+    pub identity: u64,
+    pub shape: ShapeId,
+    pub flavor: OwnerFlavor,
+    pub byte_capacity: u64,
+    pub initialized: Vec<u8>,
+}
+impl TypedByteOwnerSnapshot {
+    pub fn owner_type(&self) -> OwnerType {
+        OwnerType {
+            shape: self.shape,
+            flavor: self.flavor,
+        }
+    }
+    pub(crate) fn legacy_vector(self) -> SequenceByteSnapshot {
+        // Only used by the sealed original vector-only preparation adapter.
+        debug_assert_eq!(self.flavor, OwnerFlavor::Vector);
+        SequenceByteSnapshot {
+            local: self.local,
+            identity: self.identity,
+            shape: self.shape,
+            byte_capacity: self.byte_capacity,
+            initialized: self.initialized,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,6 +94,9 @@ impl ByteOwnerPlace {
 pub(crate) trait ByteOwnerLayouts {
     fn module(&self) -> &ir::SequenceModule;
     fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>>;
+    fn allows_text(&self) -> bool {
+        false
+    }
 }
 
 impl ByteOwnerLayouts for PreparedNativeSequence<'_> {
@@ -81,7 +115,10 @@ impl ByteOwnerLayouts for PreparedNativeSequence<'_> {
 #[derive(Debug)]
 pub(crate) struct ByteOwnerStorage<'a, L: ByteOwnerLayouts + ?Sized> {
     plan: &'a L,
-    owners: BTreeMap<ByteOwnerPlace, SequenceByteSnapshot>,
+    owners: BTreeMap<ByteOwnerPlace, TypedByteOwnerSnapshot>,
+    /// Typed extension only: a previously initialized owner role is not a
+    /// fresh destination even after its actual descriptor has moved/dropped.
+    produced: BTreeSet<ByteOwnerPlace>,
     next: u64,
     remaining: usize,
 }
@@ -91,6 +128,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         Self {
             plan,
             owners: BTreeMap::new(),
+            produced: BTreeSet::new(),
             next: 0,
             remaining: ir::MAX_WORK,
         }
@@ -98,7 +136,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
 
     /// Complete live storage observation with fully qualified roles. It
     /// conveys no authority and cannot be reinserted into the store.
-    pub(crate) fn snapshots(&self) -> Vec<(ByteOwnerPlace, SequenceByteSnapshot)> {
+    pub(crate) fn snapshots(&self) -> Vec<(ByteOwnerPlace, TypedByteOwnerSnapshot)> {
         self.owners
             .iter()
             .map(|(&place, owner)| (place, owner.clone()))
@@ -111,11 +149,11 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         self.next
     }
 
-    pub(crate) fn snapshot(&self, place: ByteOwnerPlace) -> R<SequenceByteSnapshot> {
+    pub(crate) fn snapshot(&self, place: ByteOwnerPlace) -> R<TypedByteOwnerSnapshot> {
         self.owner(place, false).cloned()
     }
 
-    fn role(&self, local: ByteOwnerPlace, write: bool) -> R<ShapeId> {
+    fn role(&self, local: ByteOwnerPlace, write: bool) -> R<OwnerType> {
         let declaration = self
             .plan
             .module()
@@ -124,10 +162,18 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             .and_then(|function| function.locals.get(local.local))
             .ok_or(SequenceByteError::WrongRole)?;
         match declaration.kind {
-            LocalKind::Owner(owner)
-                if owner.flavor == ir::OwnerFlavor::Vector && (!write || declaration.mutable) =>
-            {
-                Ok(owner.shape)
+            LocalKind::Owner(owner) if !write || declaration.mutable => {
+                if owner.flavor == OwnerFlavor::Utf8Text
+                    && (!self.plan.allows_text()
+                        || self.plan.module().shapes.get(owner.shape) != Some(&rable_mir::Ty::U8)
+                        || self
+                            .plan
+                            .layout(owner.shape)
+                            .is_none_or(|l| l.stride() != 1))
+                {
+                    return Err(SequenceByteError::WrongRole);
+                }
+                Ok(owner)
             }
             _ => Err(SequenceByteError::WrongRole),
         }
@@ -143,19 +189,66 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         Ok(())
     }
 
-    fn owner(&self, local: ByteOwnerPlace, write: bool) -> R<&SequenceByteSnapshot> {
-        let shape = self.role(local, write)?;
+    fn owner(&self, local: ByteOwnerPlace, write: bool) -> R<&TypedByteOwnerSnapshot> {
+        let role = self.role(local, write)?;
         let owner = self.owners.get(&local).ok_or(SequenceByteError::NotLive)?;
-        if owner.shape != shape || owner.local != local.local {
+        if owner.owner_type() != role
+            || owner.local != local.local
+            || (owner.flavor == OwnerFlavor::Utf8Text && !self.valid_text(owner)?)
+        {
             return Err(SequenceByteError::Invariant);
         }
         Ok(owner)
     }
 
+    fn vector(&self, local: ByteOwnerPlace, write: bool) -> R<&TypedByteOwnerSnapshot> {
+        let owner = self.owner(local, write)?;
+        if owner.flavor != OwnerFlavor::Vector {
+            return Err(SequenceByteError::WrongRole);
+        }
+        Ok(owner)
+    }
+    fn text(&self, local: ByteOwnerPlace) -> R<&TypedByteOwnerSnapshot> {
+        let owner = self.owner(local, false)?;
+        if owner.flavor != OwnerFlavor::Utf8Text {
+            return Err(SequenceByteError::WrongRole);
+        }
+        Ok(owner)
+    }
+    fn valid_text(&self, owner: &TypedByteOwnerSnapshot) -> R<bool> {
+        let layout = self
+            .plan
+            .layout(owner.shape)
+            .ok_or(SequenceByteError::Invariant)?;
+        if !self.plan.allows_text()
+            || layout.ty() != &rable_mir::Ty::U8
+            || layout.stride() != 1
+            || owner.initialized.len() as u64 > owner.byte_capacity
+            || owner.byte_capacity > layout.byte_capacity()
+        {
+            return Err(SequenceByteError::Invariant);
+        }
+        // Independent of the typed proof's scalar grammar, and never examines
+        // spare capacity or previously removed bytes.
+        Ok(std::str::from_utf8(&owner.initialized).is_ok())
+    }
+    pub(crate) fn fresh(&self, local: ByteOwnerPlace) -> bool {
+        !self.owners.contains_key(&local)
+            && (!self.plan.allows_text() || !self.produced.contains(&local))
+    }
+    fn mark_produced(&mut self, local: ByteOwnerPlace) {
+        if self.plan.allows_text() {
+            self.produced.insert(local);
+        }
+    }
     pub(crate) fn create(&mut self, local: ByteOwnerPlace) -> R<()> {
         self.charge(1)?;
-        let shape = self.role(local, false)?;
-        if self.owners.contains_key(&local) {
+        let role = self.role(local, false)?;
+        if role.flavor != OwnerFlavor::Vector {
+            return Err(SequenceByteError::WrongRole);
+        }
+        let shape = role.shape;
+        if !self.fresh(local) {
             return Err(SequenceByteError::Occupied);
         }
         if self.owners.len() >= ir::MAX_LIVE_OWNERS {
@@ -165,14 +258,16 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         self.next = self.next.checked_add(1).ok_or(SequenceByteError::Limit)?;
         self.owners.insert(
             local,
-            SequenceByteSnapshot {
+            TypedByteOwnerSnapshot {
                 local: local.local,
                 identity,
                 shape,
+                flavor: OwnerFlavor::Vector,
                 byte_capacity: 0,
                 initialized: vec![],
             },
         );
+        self.mark_produced(local);
         Ok(())
     }
 
@@ -182,7 +277,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         elements: u64,
         response: Option<ReserveResponse>,
     ) -> R<SequenceByteReserve> {
-        let owner = self.owner(local, true)?;
+        let owner = self.vector(local, true)?;
         let layout = self
             .plan
             .layout(owner.shape)
@@ -213,7 +308,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     }
 
     pub(crate) fn push(&mut self, local: ByteOwnerPlace, value: &Value) -> R<bool> {
-        let owner = self.owner(local, true)?;
+        let owner = self.vector(local, true)?;
         let shape = owner.shape;
         let layout = self
             .plan
@@ -233,7 +328,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         shape: ShapeId,
         bytes: &[u8],
     ) -> R<bool> {
-        let owner = self.owner(local, true)?;
+        let owner = self.vector(local, true)?;
         if owner.shape != shape {
             return Err(SequenceByteError::WrongType);
         }
@@ -268,6 +363,10 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     }
 
     pub(crate) fn len(&self, local: ByteOwnerPlace) -> R<u64> {
+        self.vector(local, false)?;
+        self.owner_len(local)
+    }
+    fn owner_len(&self, local: ByteOwnerPlace) -> R<u64> {
         let owner = self.owner(local, false)?;
         let stride = self
             .plan
@@ -295,6 +394,10 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         local: ByteOwnerPlace,
         index: u64,
     ) -> R<(ShapeId, Vec<u8>)> {
+        self.vector(local, false)?;
+        self.owner_read_packed(local, index)
+    }
+    fn owner_read_packed(&mut self, local: ByteOwnerPlace, index: u64) -> R<(ShapeId, Vec<u8>)> {
         let owner = self.owner(local, false)?;
         let shape = owner.shape;
         let layout = self
@@ -302,7 +405,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             .layout(owner.shape)
             .ok_or(SequenceByteError::Invariant)?;
         let range = layout
-            .initialized_element_range(index, self.len(local)?)
+            .initialized_element_range(index, self.owner_len(local)?)
             .ok_or(SequenceByteError::Uninitialized)?;
         let bytes = owner
             .initialized
@@ -317,12 +420,97 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         Ok((shape, bytes))
     }
 
+    pub(crate) fn text_len(&mut self, local: ByteOwnerPlace) -> R<u64> {
+        let len = self.text(local)?.initialized.len();
+        self.charge(len + 1)?;
+        Ok(len as u64)
+    }
+    pub(crate) fn text_read_packed(
+        &mut self,
+        local: ByteOwnerPlace,
+        index: u64,
+    ) -> R<(ShapeId, Vec<u8>)> {
+        let len = self.text(local)?.initialized.len();
+        self.charge(len + 1)?;
+        self.owner_read_packed(local, index)
+    }
+    pub(crate) fn try_from_utf8(
+        &mut self,
+        source: ByteOwnerPlace,
+        ok_dest: ByteOwnerPlace,
+        err_dest: ByteOwnerPlace,
+    ) -> R<bool> {
+        let owner = self.vector(source, false)?;
+        let shape = owner.shape;
+        if source == ok_dest
+            || source == err_dest
+            || ok_dest == err_dest
+            || source.activation != ok_dest.activation
+            || source.activation != err_dest.activation
+            || source.function != ok_dest.function
+            || source.function != err_dest.function
+            || self.role(ok_dest, false)? != OwnerType::text(shape)
+            || self.role(err_dest, false)? != OwnerType::vector(shape)
+        {
+            return Err(SequenceByteError::WrongRole);
+        }
+        let declaration = |place: ByteOwnerPlace| {
+            &self.plan.module().functions[place.function].locals[place.local]
+        };
+        if declaration(ok_dest).mutable || declaration(err_dest).mutable {
+            return Err(SequenceByteError::WrongRole);
+        }
+        if !self.fresh(ok_dest) || !self.fresh(err_dest) {
+            return Err(SequenceByteError::Occupied);
+        }
+        let valid = self.valid_text(owner)?;
+        self.charge(owner.initialized.len() + 1)?;
+        let (dest, flavor) = if valid {
+            (ok_dest, OwnerFlavor::Utf8Text)
+        } else {
+            (err_dest, OwnerFlavor::Vector)
+        };
+        self.retag(source, dest, flavor)?;
+        Ok(valid)
+    }
+    pub(crate) fn into_bytes(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
+        let owner = self.text(source)?;
+        if source == dest
+            || source.activation != dest.activation
+            || source.function != dest.function
+            || self.role(dest, false)? != OwnerType::vector(owner.shape)
+        {
+            return Err(SequenceByteError::WrongRole);
+        }
+        if !self.fresh(dest) {
+            return Err(SequenceByteError::Occupied);
+        }
+        self.charge(owner.initialized.len() + 1)?;
+        self.retag(source, dest, OwnerFlavor::Vector)
+    }
+    fn retag(
+        &mut self,
+        source: ByteOwnerPlace,
+        dest: ByteOwnerPlace,
+        flavor: OwnerFlavor,
+    ) -> R<()> {
+        // All role/extent/UTF8/work checks precede the sole cell relocation.
+        let mut cell = self
+            .owners
+            .remove(&source)
+            .ok_or(SequenceByteError::Invariant)?;
+        cell.local = dest.local;
+        cell.flavor = flavor;
+        self.owners.insert(dest, cell);
+        self.mark_produced(dest);
+        Ok(())
+    }
     pub(crate) fn transfer(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
-        let source_shape = self.owner(source, false)?.shape;
-        if source_shape != self.role(dest, false)? {
+        let source_owner = self.owner(source, false)?.owner_type();
+        if source_owner != self.role(dest, false)? {
             return Err(SequenceByteError::WrongType);
         }
-        if self.owners.contains_key(&dest) {
+        if !self.fresh(dest) {
             return Err(SequenceByteError::Occupied);
         }
         self.charge(1)?;
@@ -332,10 +520,11 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             .ok_or(SequenceByteError::Invariant)?;
         owner.local = dest.local;
         self.owners.insert(dest, owner);
+        self.mark_produced(dest);
         Ok(())
     }
 
-    pub(crate) fn retire(&mut self, local: ByteOwnerPlace) -> R<SequenceByteSnapshot> {
+    pub(crate) fn retire(&mut self, local: ByteOwnerPlace) -> R<TypedByteOwnerSnapshot> {
         self.owner(local, false)?;
         self.charge(1)?;
         self.owners
@@ -353,7 +542,9 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
                     return false;
                 };
                 owner.local == local.local
-                    && self.role(local, false) == Ok(owner.shape)
+                    && self.role(local, false) == Ok(owner.owner_type())
+                    && (!self.plan.allows_text() || self.produced.contains(&local))
+                    && (owner.flavor == OwnerFlavor::Vector || self.valid_text(owner) == Ok(true))
                     && owner.identity < self.next
                     && seen.insert(owner.identity)
                     && owner.byte_capacity <= layout.byte_capacity()
@@ -388,7 +579,7 @@ impl<'a> SequenceByteTransactions<'a> {
         self.storage
             .snapshots()
             .into_iter()
-            .map(|(_, owner)| owner)
+            .map(|(_, owner)| owner.legacy_vector())
             .collect()
     }
     pub fn create(&mut self, local: LocalId) -> R<()> {
@@ -425,7 +616,9 @@ impl<'a> SequenceByteTransactions<'a> {
             .transfer(ByteOwnerPlace::closed(source), ByteOwnerPlace::closed(dest))
     }
     pub fn retire(&mut self, local: LocalId) -> R<SequenceByteSnapshot> {
-        self.storage.retire(ByteOwnerPlace::closed(local))
+        self.storage
+            .retire(ByteOwnerPlace::closed(local))
+            .map(TypedByteOwnerSnapshot::legacy_vector)
     }
     /// Independent structural check on the whole active frame. Does not
     /// prove or evaluate arbitrary source operations.
@@ -437,6 +630,173 @@ impl<'a> SequenceByteTransactions<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_retag_preflights_both_roles_initialized_extent_and_work() {
+        let source = r#"#[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==42 || result==43} {
+            let mut raw:Vec<u8>=vec_empty::<u8>();let peer:Vec<u16>=vec_empty::<u16>();
+            let ready:bool=vec_try_reserve(&mut raw,4);if ready{}else{vec_drop(raw);vec_drop(peer);return 20;}
+            let a:bool=vec_try_push(&mut raw,194);let b:bool=vec_try_push(&mut raw,128);
+            match string_try_from_utf8(raw){
+             Result::<String,Vec<u8>>::Ok(t)=>{let again:Vec<u8>=string_into_bytes(t);vec_drop(again);vec_drop(peer);return 42;},
+             Result::<String,Vec<u8>>::Err(v)=>{vec_drop(v);vec_drop(peer);return 43;},
+            }
+        }"#;
+        let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let proof = crate::verify_sequence_module(&module).unwrap();
+        struct TextLayouts<'a> {
+            module: &'a ir::SequenceModule,
+            layouts: Vec<NativeSequenceLayout<'a>>,
+        }
+        impl ByteOwnerLayouts for TextLayouts<'_> {
+            fn module(&self) -> &ir::SequenceModule {
+                self.module
+            }
+            fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
+                self.layouts.get(shape)
+            }
+            fn allows_text(&self) -> bool {
+                true
+            }
+        }
+        let layouts = TextLayouts {
+            module: proof.module(),
+            layouts: proof
+                .module()
+                .shapes
+                .iter()
+                .zip(&proof.bounds().shapes)
+                .enumerate()
+                .map(|(i, (ty, info))| crate::native_sequence_layout::layout(i, ty, info).unwrap())
+                .collect(),
+        };
+        let f = &module.functions[module.entry];
+        let (source, ok_dest, err_dest, ok_block) = f
+            .blocks
+            .iter()
+            .find_map(|b| {
+                if let ir::Exit::TryFromUtf8 {
+                    source,
+                    ok_dest,
+                    err_dest,
+                    ok_block,
+                    ..
+                } = b.exit
+                {
+                    Some((source, ok_dest, err_dest, ok_block))
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let dest = f.blocks[ok_block]
+            .ops
+            .iter()
+            .find_map(|op| {
+                if let ir::Op::IntoBytes { dest, .. } = op {
+                    Some(*dest)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let peer = f
+            .locals
+            .iter()
+            .position(|l| {
+                l.kind
+                    .owner_type()
+                    .is_some_and(|o| module.shapes[o.shape] == rable_mir::Ty::U16)
+            })
+            .unwrap();
+        let place = |local| ByteOwnerPlace {
+            activation: 0,
+            function: module.entry,
+            local,
+        };
+        let (source, ok_dest, err_dest, dest, peer) = (
+            place(source),
+            place(ok_dest),
+            place(err_dest),
+            place(dest),
+            place(peer),
+        );
+        for malformed in [true, false] {
+            let mut storage = ByteOwnerStorage::new(&layouts);
+            storage.create(source).unwrap();
+            storage.create(peer).unwrap();
+            storage
+                .reserve_to(source, 4, Some(ReserveResponse::Available))
+                .unwrap();
+            storage.push(source, &Value::U8(194)).unwrap();
+            storage.push(source, &Value::U8(128)).unwrap();
+            let peer_snapshot = storage.snapshot(peer).unwrap();
+            assert_eq!(storage.create(ok_dest), Err(SequenceByteError::WrongRole));
+            // Spoil the even-unselected Err destination, then retire it.
+            // A consumed role is still not a fresh result slot.
+            if malformed {
+                storage.create(err_dest).unwrap();
+                storage.retire(err_dest).unwrap();
+            }
+            let before = storage.snapshots();
+            let frontier = storage.identity_frontier();
+            if malformed {
+                assert_eq!(
+                    storage.try_from_utf8(source, ok_dest, err_dest),
+                    Err(SequenceByteError::Occupied)
+                );
+                assert_eq!(storage.snapshots(), before);
+                assert_eq!(storage.identity_frontier(), frontier);
+                continue;
+            }
+            storage.remaining = 0;
+            assert_eq!(
+                storage.try_from_utf8(source, ok_dest, err_dest),
+                Err(SequenceByteError::Limit)
+            );
+            assert_eq!(storage.snapshots(), before);
+            storage.remaining = 100;
+            assert_eq!(storage.try_from_utf8(source, ok_dest, err_dest), Ok(true));
+            let valid = storage.snapshot(ok_dest).unwrap();
+            assert_eq!(valid.flavor, OwnerFlavor::Utf8Text);
+            assert_eq!(valid.initialized, [194, 128]);
+            assert_eq!(valid.byte_capacity, 4);
+            assert_eq!(storage.identity_frontier(), frontier);
+            assert_eq!(storage.snapshot(peer).unwrap(), peer_snapshot);
+            assert!(storage.fresh(err_dest));
+            assert_eq!(storage.len(ok_dest), Err(SequenceByteError::WrongRole));
+            assert_eq!(
+                storage.read_packed(ok_dest, 0),
+                Err(SequenceByteError::WrongRole)
+            );
+            assert_eq!(
+                storage.text_read_packed(ok_dest, 2),
+                Err(SequenceByteError::Uninitialized)
+            );
+            assert_eq!(
+                storage.owners.get_mut(&ok_dest).unwrap().initialized.pop(),
+                Some(128)
+            );
+            let forged = storage.snapshots();
+            assert!(!storage.well_formed());
+            assert!(storage.into_bytes(ok_dest, dest).is_err());
+            assert_eq!(storage.snapshots(), forged);
+            storage
+                .owners
+                .get_mut(&ok_dest)
+                .unwrap()
+                .initialized
+                .push(128);
+            assert!(storage.well_formed());
+            storage.into_bytes(ok_dest, dest).unwrap();
+            let restored = storage.snapshot(dest).unwrap();
+            assert_eq!(restored.flavor, OwnerFlavor::Vector);
+            assert_eq!(restored.identity, valid.identity);
+            assert_eq!(restored.initialized, valid.initialized);
+            assert_eq!(restored.byte_capacity, valid.byte_capacity);
+            assert_eq!(storage.snapshot(peer).unwrap(), peer_snapshot);
+        }
+    }
 
     #[test]
     fn shared_storage_moves_same_identity_across_activation_local_positions() {
