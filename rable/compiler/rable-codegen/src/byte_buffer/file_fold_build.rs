@@ -15,7 +15,7 @@ use rable_semantics::{
     },
     model_closed_file_fold_elf,
 };
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 
 const MAX_FUEL: u64 = 5_000_000;
 const MAX_AGGREGATE: u64 = 96_000_000;
@@ -27,6 +27,8 @@ pub struct FileFoldArtifactReport {
     pub modeled_application_cases: usize,
     pub modeled_transport_cases: usize,
     pub modeled_negative_cases: usize,
+    /// Completed-case decoded instructions; the aggregate gate additionally
+    /// reserves two fixed MAX_FUEL negative-control budgets.
     pub modeled_instructions: u64,
     pub modeled_exit_codes: Vec<u8>,
 }
@@ -35,12 +37,15 @@ struct Candidate<'p> {
     directory: tempfile::TempDir,
     path: std::path::PathBuf,
     bytes: Vec<u8>,
+    held: fs::File,
     frame: FileFoldFrame,
     id: (u64, u64),
 }
 impl<'p> Candidate<'p> {
     fn new(proof: &'p VerifiedFileFold, parent: &Path) -> Result<Self, String> {
         let directory = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
         let output = directory.path().join("model-file-fold");
         let (bytes, frame) = object::link_image(proof, &output, 0o400)?;
         let frame = FileFoldFrame {
@@ -53,12 +58,14 @@ impl<'p> Candidate<'p> {
             finish_site: frame.finish_site,
         };
         let path = fs::canonicalize(output).map_err(|e| e.to_string())?;
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let held = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let meta = held.metadata().map_err(|e| e.to_string())?;
         let c = Self {
             proof,
             directory,
             path,
             bytes,
+            held,
             frame,
             id: (meta.dev(), meta.ino()),
         };
@@ -66,7 +73,24 @@ impl<'p> Candidate<'p> {
         Ok(c)
     }
     fn check(&self, mode: u32) -> Result<(), String> {
+        let directory = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
         let m = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let held = self.held.metadata().map_err(|e| e.to_string())?;
+        let mut contents = vec![0; self.bytes.len()];
+        self.held
+            .read_exact_at(&mut contents, 0)
+            .map_err(|e| e.to_string())?;
+        if !directory.is_dir()
+            || directory.permissions().mode() & 0o7777 != 0o700
+            || !held.is_file()
+            || held.nlink() != 1
+            || (held.dev(), held.ino()) != self.id
+            || held.permissions().mode() & 0o7777 != mode
+            || held.len() != self.bytes.len() as u64
+            || contents != self.bytes
+        {
+            return Err("file-fold retained candidate descriptor differs".into());
+        }
         if !m.is_file()
             || m.nlink() != 1
             || (m.dev(), m.ino()) != self.id
@@ -396,7 +420,7 @@ impl<'a, 'p> Ready<'a, 'p> {
                 return Err("file fold model corpus budget".into());
             }
             let fuel = MAX_AGGREGATE
-                .checked_sub(report.modeled_instructions)
+                .checked_sub(2 * MAX_FUEL + report.modeled_instructions)
                 .ok_or("file fold aggregate fuel")?
                 .min(MAX_FUEL);
             let reference = c.interpret(p)?;
