@@ -1,0 +1,444 @@
+//! Private, structurally checked first heap-associative source projection.
+//! This is not a proof, emitter, public compiler profile or native authority.
+//! Every graph comes from exact source bytes; clients cannot install operations.
+use rable_syntax::{BinOp, Effect, Expr, ExprKind, Span, StmtKind, Type};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type OwnerId = usize;
+pub type ResultId = usize;
+pub const CAPACITIES: [u64; 4] = [0, 2, 4, 8];
+pub const SLOT_BYTES: u64 = 24;
+pub const MAX_LIVE_OWNERS: usize = 2;
+pub const MAX_OWNER_LOCALS: usize = 8;
+pub const MAX_OPERATIONS: usize = 64;
+pub const MAX_POSITIVE_RESERVE_SITES: usize = 3;
+const MAX_SOURCE_BYTES: usize = 16_384;
+const MAX_RETURN_VALUES: usize = 16;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operation {
+    Empty {
+        owner: OwnerId,
+    },
+    Reserve {
+        owner: OwnerId,
+        target: u64,
+        dest: ResultId,
+    },
+    Put {
+        owner: OwnerId,
+        key: u64,
+        value: u64,
+        dest: ResultId,
+    },
+    Get {
+        owner: OwnerId,
+        key: u64,
+        dest: ResultId,
+    },
+    Remove {
+        owner: OwnerId,
+        key: u64,
+        dest: ResultId,
+    },
+    Move {
+        source: OwnerId,
+        dest: OwnerId,
+    },
+    Drop {
+        owner: OwnerId,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Site {
+    pub span: Span,
+    pub operation: Operation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Field {
+    Status,
+    Value,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReturnValue {
+    Literal(u64),
+    Field { result: ResultId, field: Field },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResultKind {
+    Reserve,
+    Put,
+    Lookup,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Graph {
+    source: String,
+    sites: Vec<Site>,
+    owner_count: usize,
+    result_kinds: Vec<ResultKind>,
+    return_value: ReturnValue,
+    allowed_returns: Vec<u64>,
+    positive_reserve_sites: usize,
+}
+
+impl Graph {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    pub fn sites(&self) -> &[Site] {
+        &self.sites
+    }
+    pub fn owner_count(&self) -> usize {
+        self.owner_count
+    }
+    pub fn result_count(&self) -> usize {
+        self.result_kinds.len()
+    }
+    pub fn result_kinds(&self) -> &[ResultKind] {
+        &self.result_kinds
+    }
+    pub fn return_value(&self) -> ReturnValue {
+        self.return_value
+    }
+    pub fn allowed_returns(&self) -> &[u64] {
+        &self.allowed_returns
+    }
+    pub fn positive_reserve_sites(&self) -> usize {
+        self.positive_reserve_sites
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectionError {
+    Syntax(Vec<rable_syntax::Diagnostic>),
+    Unsupported { span: Span, reason: &'static str },
+    Bounds,
+    Ownership { span: Span },
+}
+
+fn reject<T>(span: Span, reason: &'static str) -> Result<T, ProjectionError> {
+    Err(ProjectionError::Unsupported { span, reason })
+}
+
+fn integer(expr: &Expr) -> Result<u64, ProjectionError> {
+    if let ExprKind::Int(n) = expr.kind
+        && let Ok(value) = u64::try_from(n)
+    {
+        return Ok(value);
+    }
+    reject(expr.span, "expected exact u64 literal")
+}
+
+fn map_type(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if name == "HashMap" && args.as_slice() == [Type::U64, Type::U64])
+}
+
+fn result_kind(ty: &Type) -> Option<ResultKind> {
+    let Type::Named(name, args) = ty else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    match name.as_str() {
+        "MapReserveResult" => Some(ResultKind::Reserve),
+        "MapPutResult" => Some(ResultKind::Put),
+        "MapLookupResult" => Some(ResultKind::Lookup),
+        _ => None,
+    }
+}
+
+fn return_contract(expr: &Expr, values: &mut BTreeSet<u64>) -> Result<(), ProjectionError> {
+    match &expr.kind {
+        ExprKind::Binary(BinOp::Or, a, b) => {
+            return_contract(a, values)?;
+            return_contract(b, values)?;
+        }
+        ExprKind::Binary(BinOp::Eq, a, b) => {
+            let value = if matches!(a.kind, ExprKind::Result) {
+                integer(b)?
+            } else if matches!(b.kind, ExprKind::Result) {
+                integer(a)?
+            } else {
+                return reject(expr.span, "expected result equality");
+            };
+            if value > u64::from(u8::MAX) {
+                return reject(expr.span, "return contract exceeds bounded exit domain");
+            }
+            values.insert(value);
+            if values.len() > MAX_RETURN_VALUES {
+                return Err(ProjectionError::Bounds);
+            }
+        }
+        _ => {
+            return reject(
+                expr.span,
+                "expected finite disjunction of return equalities",
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Lower {
+    names: BTreeSet<String>,
+    live: BTreeMap<String, OwnerId>,
+    results: BTreeMap<String, (ResultId, ResultKind)>,
+    sites: Vec<Site>,
+    owners: usize,
+    kinds: Vec<ResultKind>,
+    positive_reserve_sites: usize,
+}
+
+impl Lower {
+    fn fresh_name(&mut self, name: &str, span: Span) -> Result<(), ProjectionError> {
+        if !self.names.insert(name.to_owned()) {
+            return reject(span, "shadowing or duplicate local");
+        }
+        Ok(())
+    }
+
+    fn owner(&self, expr: &Expr) -> Result<OwnerId, ProjectionError> {
+        let ExprKind::Var(name) = &expr.kind else {
+            return reject(expr.span, "expected direct owner local");
+        };
+        self.live
+            .get(name)
+            .copied()
+            .ok_or(ProjectionError::Ownership { span: expr.span })
+    }
+
+    fn borrowed_owner(&self, expr: &Expr, expected_mut: bool) -> Result<OwnerId, ProjectionError> {
+        match &expr.kind {
+            ExprKind::Borrow {
+                mutable,
+                expr: inner,
+            } if *mutable == expected_mut => self.owner(inner),
+            _ => reject(expr.span, "expected exact call-scoped owner borrow"),
+        }
+    }
+
+    fn take_owner(&mut self, expr: &Expr) -> Result<OwnerId, ProjectionError> {
+        let id = self.owner(expr)?;
+        let ExprKind::Var(name) = &expr.kind else {
+            unreachable!()
+        };
+        self.live.remove(name);
+        Ok(id)
+    }
+
+    fn add_owner(&mut self, name: &str) -> Result<OwnerId, ProjectionError> {
+        if self.owners >= MAX_OWNER_LOCALS || self.live.len() >= MAX_LIVE_OWNERS {
+            return Err(ProjectionError::Bounds);
+        }
+        let id = self.owners;
+        self.owners += 1;
+        self.live.insert(name.to_owned(), id);
+        Ok(id)
+    }
+
+    fn add_site(&mut self, span: Span, operation: Operation) -> Result<(), ProjectionError> {
+        if self.sites.len() >= MAX_OPERATIONS {
+            return Err(ProjectionError::Bounds);
+        }
+        self.sites.push(Site { span, operation });
+        Ok(())
+    }
+
+    fn let_owner(&mut self, name: &str, value: &Expr, span: Span) -> Result<(), ProjectionError> {
+        let operation = match &value.kind {
+            ExprKind::Call(call, args) if call == "map_empty" && args.is_empty() => {
+                Operation::Empty {
+                    owner: self.add_owner(name)?,
+                }
+            }
+            ExprKind::Var(_) => {
+                let source = self.take_owner(value)?;
+                let dest = self.add_owner(name)?;
+                Operation::Move { source, dest }
+            }
+            _ => return reject(value.span, "unsupported owner initializer"),
+        };
+        self.add_site(span, operation)
+    }
+
+    fn let_result(
+        &mut self,
+        name: &str,
+        kind: ResultKind,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), ProjectionError> {
+        let ExprKind::Call(call, args) = &value.kind else {
+            return reject(value.span, "expected exact map intrinsic");
+        };
+        let dest = self.kinds.len();
+        let operation = match (kind, call.as_str(), args.as_slice()) {
+            (ResultKind::Reserve, "map_try_reserve", [owner, target]) => {
+                let target = integer(target)?;
+                if !CAPACITIES.contains(&target) || target.checked_mul(SLOT_BYTES).is_none() {
+                    return reject(value.span, "unsupported target capacity");
+                }
+                if target > 0 {
+                    self.positive_reserve_sites += 1;
+                    if self.positive_reserve_sites > MAX_POSITIVE_RESERVE_SITES {
+                        return Err(ProjectionError::Bounds);
+                    }
+                }
+                Operation::Reserve {
+                    owner: self.borrowed_owner(owner, true)?,
+                    target,
+                    dest,
+                }
+            }
+            (ResultKind::Put, "map_put", [owner, key, value]) => Operation::Put {
+                owner: self.borrowed_owner(owner, true)?,
+                key: integer(key)?,
+                value: integer(value)?,
+                dest,
+            },
+            (ResultKind::Lookup, "map_get", [owner, key]) => Operation::Get {
+                owner: self.borrowed_owner(owner, false)?,
+                key: integer(key)?,
+                dest,
+            },
+            (ResultKind::Lookup, "map_remove", [owner, key]) => Operation::Remove {
+                owner: self.borrowed_owner(owner, true)?,
+                key: integer(key)?,
+                dest,
+            },
+            _ => return reject(value.span, "unsupported map intrinsic/result type or arity"),
+        };
+        self.kinds.push(kind);
+        self.results.insert(name.to_owned(), (dest, kind));
+        self.add_site(span, operation)
+    }
+
+    fn return_value(&self, expr: &Expr) -> Result<ReturnValue, ProjectionError> {
+        if let ExprKind::Field(base, name) = &expr.kind {
+            let ExprKind::Var(local) = &base.kind else {
+                return reject(base.span, "expected result local");
+            };
+            let Some(&(result, kind)) = self.results.get(local) else {
+                return reject(base.span, "unknown result local");
+            };
+            let field = match name.as_str() {
+                "status" => Field::Status,
+                "value" if kind != ResultKind::Reserve => Field::Value,
+                _ => return reject(expr.span, "unsupported result field"),
+            };
+            Ok(ReturnValue::Field { result, field })
+        } else {
+            Ok(ReturnValue::Literal(integer(expr)?))
+        }
+    }
+}
+
+/// Parse and structurally lower *only* the private first map dialect. No
+/// imports, custom declarations, user functions, mutable result values,
+/// escaped loans, branches, dynamic operands, or unresolved effects exist.
+pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(ProjectionError::Bounds);
+    }
+    let raw = rable_syntax::parse_project_module(source).map_err(ProjectionError::Syntax)?;
+    let raw = raw.into_parts();
+    if !raw.structs.is_empty()
+        || !raw.enums.is_empty()
+        || !raw.constants.is_empty()
+        || !raw.modules.is_empty()
+        || !raw.imports.is_empty()
+        || !raw.public.is_empty()
+        || !raw.methods.is_empty()
+        || raw.method_calls
+        || raw.traits.pending_span().is_some()
+        || raw.functions.len() != 1
+    {
+        return reject(
+            Span::default(),
+            "expected standalone one-function map source",
+        );
+    }
+    let main = &raw.functions[0];
+    if main.name != "main"
+        || !main.verified
+        || !main.params.is_empty()
+        || main.is_generic()
+        || main.ret != Type::U64
+        || main.effects != [Effect::Alloc]
+        || !main.requires.is_empty()
+        || main.ensures.len() != 1
+        || main.decreases.is_some()
+    {
+        return reject(
+            main.span,
+            "expected verified no-argument u64 main with exact Alloc effect and one finite contract",
+        );
+    }
+    let mut allowed = BTreeSet::new();
+    return_contract(&main.ensures[0], &mut allowed)?;
+    let mut lower = Lower::default();
+    let mut ret = None;
+    for (index, stmt) in main.body.iter().enumerate() {
+        match &stmt.kind {
+            StmtKind::Let {
+                name,
+                ty: Some(ty),
+                mutable,
+                value,
+            } => {
+                lower.fresh_name(name, stmt.span)?;
+                if map_type(ty) && *mutable {
+                    lower.let_owner(name, value, stmt.span)?;
+                } else if let Some(kind) = result_kind(ty) {
+                    if *mutable {
+                        return reject(stmt.span, "mutable result not admitted");
+                    }
+                    lower.let_result(name, kind, value, stmt.span)?;
+                } else {
+                    return reject(stmt.span, "unsupported owner or result type");
+                }
+            }
+            StmtKind::Expr(expr) => {
+                let ExprKind::Call(call, args) = &expr.kind else {
+                    return reject(stmt.span, "expected direct map drop");
+                };
+                match (call.as_str(), args.as_slice()) {
+                    ("map_drop", [owner]) => {
+                        let owner = lower.take_owner(owner)?;
+                        lower.add_site(stmt.span, Operation::Drop { owner })?;
+                    }
+                    _ => return reject(stmt.span, "unsupported statement intrinsic"),
+                }
+            }
+            StmtKind::Return(Some(value)) if index + 1 == main.body.len() => {
+                if !lower.live.is_empty() {
+                    return Err(ProjectionError::Ownership { span: stmt.span });
+                }
+                ret = Some(lower.return_value(value)?);
+            }
+            _ => return reject(stmt.span, "unsupported statement or early return"),
+        }
+    }
+    let Some(return_value) = ret else {
+        return reject(main.span, "missing final return");
+    };
+    if lower.owners == 0 {
+        return reject(main.span, "expected at least one map owner");
+    }
+    Ok(Graph {
+        source: source.to_owned(),
+        sites: lower.sites,
+        owner_count: lower.owners,
+        result_kinds: lower.kinds,
+        return_value,
+        allowed_returns: allowed.into_iter().collect(),
+        positive_reserve_sites: lower.positive_reserve_sites,
+    })
+}
