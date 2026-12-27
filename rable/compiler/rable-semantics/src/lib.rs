@@ -15,6 +15,7 @@ pub mod file_reference;
 pub mod file_validator_reference;
 pub mod heap_map_comparison;
 pub mod heap_map_reference;
+pub mod heap_set_footprint;
 mod machine;
 pub mod memory_model;
 mod observation;
