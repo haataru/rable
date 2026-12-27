@@ -12,7 +12,7 @@ fn pop() -> SequenceProgram {
     SequenceProgram {
         shapes: vec![Ty::U8, Ty::U64, Ty::Bool],
         locals: vec![
-            local(LocalKind::Owner(0), true),
+            local(LocalKind::Owner(OwnerType::vector(0)), true),
             local(LocalKind::Value(0), false),
         ],
         entry: 0,
@@ -104,7 +104,7 @@ fn exact_mode_shape_operands_and_unique_payload_producer() {
     p.locals[1].mutable = true;
     assert_eq!(check(&p).unwrap_err().issue, Issue::WrongType);
     let mut p = pop();
-    p.locals[1].kind = LocalKind::Owner(0);
+    p.locals[1].kind = LocalKind::Owner(OwnerType::vector(0));
     assert_eq!(check(&p).unwrap_err().issue, Issue::WrongType);
     let mut p = pop();
     p.locals[1].kind = LocalKind::Value(2);

@@ -9,7 +9,7 @@ fn val(shape: ShapeId, mutable: bool) -> LocalDecl {
 }
 fn owner(shape: ShapeId) -> LocalDecl {
     LocalDecl {
-        kind: LocalKind::Owner(shape),
+        kind: LocalKind::Owner(OwnerType::vector(shape)),
         mutable: true,
     }
 }

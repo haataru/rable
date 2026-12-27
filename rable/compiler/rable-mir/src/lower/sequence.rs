@@ -27,6 +27,13 @@ fn reserved(name: &str) -> bool {
             | "vec_len"
             | "vec_at"
             | "vec_drop"
+            | "String"
+            | "Result"
+            | "string_try_from_utf8"
+            | "string_into_bytes"
+            | "string_byte_len"
+            | "string_byte_at"
+            | "string_drop"
     )
 }
 
@@ -69,7 +76,7 @@ fn signature(program: &ast::Program) -> R<&ast::Function> {
 }
 
 fn owner_type(t: &Type) -> bool {
-    matches!(t, Type::Named(name, _) if name == "Vec")
+    matches!(t, Type::Named(name, _) if name == "Vec" || name == "String")
 }
 
 fn contract_shape(f: &ast::Function, owner: bool) -> R<()> {
@@ -442,7 +449,14 @@ impl<'a> SourceBuilder<'a> {
             let [element] = args.as_slice() else {
                 return Err(error(span, "Vec requires one concrete element type"));
             };
-            return Ok(seq::LocalKind::Owner(self.copy_shape(element, span)?));
+            return Ok(seq::LocalKind::Owner(seq::OwnerType::vector(
+                self.copy_shape(element, span)?,
+            )));
+        }
+        if matches!(t, Type::Named(name, args) if name == "String" && args.is_empty()) {
+            return Ok(seq::LocalKind::Owner(seq::OwnerType::text(
+                self.intern(Ty::U8, span)?,
+            )));
         }
         Ok(seq::LocalKind::Value(self.copy_shape(t, span)?))
     }
@@ -519,10 +533,13 @@ impl<'a> SourceBuilder<'a> {
         };
         self.binding(name, e.span)
     }
-    fn consume(&mut self, e: &ast::Expr) -> R<(LocalId, seq::ShapeId)> {
+    fn consume(&mut self, e: &ast::Expr) -> R<(LocalId, seq::OwnerType)> {
         let b = self.direct(e)?;
         let seq::LocalKind::Owner(shape) = b.kind else {
-            return Err(error(e.span, "expected owning Vec, not copy value"));
+            return Err(error(
+                e.span,
+                "expected owning sequence, not copy value or loan",
+            ));
         };
         let E::Var(name) = &e.kind else {
             unreachable!()
@@ -551,7 +568,34 @@ impl<'a> SourceBuilder<'a> {
             e.span,
             "wrong borrow mode or immutable owner",
         )?;
-        Ok((b.id, shape))
+        need(
+            shape.flavor == seq::OwnerFlavor::Vector,
+            e.span,
+            "Vec primitive or loan cannot use String",
+        )?;
+        Ok((b.id, shape.shape))
+    }
+    fn borrow_text(&self, e: &ast::Expr) -> R<LocalId> {
+        let E::Borrow {
+            mutable: false,
+            expr,
+        } = &e.kind
+        else {
+            return Err(error(
+                e.span,
+                "text byte primitive requires direct shared String borrow",
+            ));
+        };
+        let b = self.direct(expr)?;
+        let Some(owner) = b.kind.owner_type() else {
+            return Err(error(e.span, "expected direct String owner"));
+        };
+        need(
+            owner.flavor == seq::OwnerFlavor::Utf8Text,
+            e.span,
+            "expected String, not raw Vec",
+        )?;
+        Ok(b.id)
     }
     /// Loan formals are already scoped references. They are used directly,
     /// never reborrowed. Only the four admitted storage primitives call
@@ -683,7 +727,7 @@ impl<'a> SourceBuilder<'a> {
                     need(
                         b.kind == seq::LocalKind::Owner(*shape),
                         arg.span,
-                        "taken owner must have exact Vec element type",
+                        "taken owner must have exact shape and owner flavor",
                     )?;
                     need(
                         resources.insert(b.id),
@@ -761,6 +805,31 @@ impl<'a> SourceBuilder<'a> {
                         success: dest,
                     }
                 }
+                ("string_byte_len", [owner]) => {
+                    need(
+                        self.shapes[shape] == Ty::U64,
+                        e.span,
+                        "string_byte_len returns u64",
+                    )?;
+                    seq::Op::TextLen {
+                        owner: self.borrow_text(owner)?,
+                        dest,
+                    }
+                }
+                ("string_byte_at", [owner, index]) => {
+                    need(
+                        self.shapes[shape] == Ty::U8,
+                        e.span,
+                        "string_byte_at returns u8",
+                    )?;
+                    let owner = self.borrow_text(owner)?;
+                    let u64_shape = self.intern(Ty::U64, e.span)?;
+                    seq::Op::TextAt {
+                        owner,
+                        index: self.operand(index, u64_shape)?,
+                        dest,
+                    }
+                }
                 ("vec_len", [owner]) => {
                     need(self.shapes[shape] == Ty::U64, e.span, "len returns u64")?;
                     let (owner, _) = self.storage(owner, false)?;
@@ -795,7 +864,7 @@ impl<'a> SourceBuilder<'a> {
         let value = self.operand(e, shape)?;
         self.emit(seq::Op::Copy { dest, value }, e.span)
     }
-    fn owner_rhs(&mut self, dest: LocalId, shape: seq::ShapeId, e: &ast::Expr) -> R<()> {
+    fn owner_rhs(&mut self, dest: LocalId, shape: seq::OwnerType, e: &ast::Expr) -> R<()> {
         match &e.kind {
             E::GenericCall {
                 name,
@@ -804,7 +873,7 @@ impl<'a> SourceBuilder<'a> {
             } if name == "vec_empty" && type_args.len() == 1 && args.is_empty() => {
                 let element = self.copy_shape(&type_args[0], e.span)?;
                 need(
-                    element == shape,
+                    seq::OwnerType::vector(element) == shape,
                     e.span,
                     "vec_empty type argument differs from exact Vec element",
                 )?;
@@ -815,9 +884,22 @@ impl<'a> SourceBuilder<'a> {
                 need(
                     element == shape,
                     e.span,
-                    "move must preserve exact Vec element type",
+                    "move must preserve exact owner type",
                 )?;
                 self.emit(seq::Op::Move { source, dest }, e.span)
+            }
+            E::Call(name, args) if name == "string_into_bytes" => {
+                let [source] = args.as_slice() else {
+                    return Err(error(e.span, "string_into_bytes takes one String owner"));
+                };
+                let (source, owner) = self.consume(source)?;
+                need(
+                    owner == seq::OwnerType::text(shape.shape)
+                        && shape == seq::OwnerType::vector(owner.shape),
+                    e.span,
+                    "string_into_bytes requires String to Vec<u8>",
+                )?;
+                self.emit(seq::Op::IntoBytes { source, dest }, e.span)
             }
             E::Call(name, args) if self.calls.is_some() && !reserved(name) => {
                 self.helper_call(name, args, seq::CallDest::Owner(dest), e.span)
@@ -913,6 +995,98 @@ impl<'a> SourceBuilder<'a> {
         }
         Ok(())
     }
+    fn utf8_match(
+        &mut self,
+        scrutinee: &ast::Expr,
+        args: &[ast::Expr],
+        arms: &[ast::MatchArm],
+        span: Span,
+    ) -> R<()> {
+        need(
+            self.calls.is_some(),
+            span,
+            "owning text is only supported by the closed sequence module checker",
+        )?;
+        let [source] = args else {
+            return Err(error(
+                scrutinee.span,
+                "string_try_from_utf8 consumes one direct Vec<u8>",
+            ));
+        };
+        let byte = self.intern(Ty::U8, scrutinee.span)?;
+        let expected = [
+            Type::Named("String".into(), vec![]),
+            Type::Named("Vec".into(), vec![Type::U8]),
+        ];
+        need(
+            arms.len() == 2,
+            span,
+            "UTF-8 conversion requires exactly Ok and Err arms",
+        )?;
+        let mut ok = None;
+        let mut err = None;
+        for arm in arms {
+            self.charge(arm.span)?;
+            need(
+                arm.enum_name == "Result" && arm.type_args == expected && arm.bindings.len() == 1,
+                arm.span,
+                "expected exact Result<String,Vec<u8>> payload patterns",
+            )?;
+            let dest = match arm.variant.as_str() {
+                "Ok" => &mut ok,
+                "Err" => &mut err,
+                _ => return Err(error(arm.span, "expected Ok or Err")),
+            };
+            need(
+                dest.replace(arm).is_none(),
+                arm.span,
+                "duplicate UTF-8 conversion arm",
+            )?;
+        }
+        let ok = ok.ok_or_else(|| error(span, "missing UTF-8 Ok arm"))?;
+        let err = err.ok_or_else(|| error(span, "missing UTF-8 Err arm"))?;
+        let (source, owner) = self.consume(source)?;
+        need(
+            owner == seq::OwnerType::vector(byte),
+            scrutinee.span,
+            "UTF-8 conversion consumes exact Vec<u8>",
+        )?;
+        let ok_kind = seq::LocalKind::Owner(seq::OwnerType::text(byte));
+        let err_kind = seq::LocalKind::Owner(seq::OwnerType::vector(byte));
+        let ok_dest = self.slot(ok_kind, false, ok.span)?;
+        let err_dest = self.slot(err_kind, false, err.span)?;
+        let ok_block = self.block(ok.span)?;
+        let err_block = self.block(err.span)?;
+        self.finish(
+            seq::Exit::TryFromUtf8 {
+                source,
+                ok_dest,
+                err_dest,
+                ok_block,
+                err_block,
+            },
+            scrutinee.span,
+        );
+        let binding = |id, kind| LocalBinding {
+            id,
+            kind,
+            mutable: false,
+            available: true,
+        };
+        self.join_arms(
+            ScopedArm {
+                block: ok_block,
+                body: &ok.body,
+                binding: Some((&ok.bindings[0], binding(ok_dest, ok_kind))),
+            },
+            ScopedArm {
+                block: err_block,
+                body: &err.body,
+                binding: Some((&err.bindings[0], binding(err_dest, err_kind))),
+            },
+            span,
+        )
+    }
     fn conditional_match(
         &mut self,
         scrutinee: &ast::Expr,
@@ -925,6 +1099,9 @@ impl<'a> SourceBuilder<'a> {
                 "expected immediate vec_try_pop or vec_try_replace match",
             ));
         };
+        if name == "string_try_from_utf8" {
+            return self.utf8_match(scrutinee, args, arms, span);
+        }
         let (owner, element, replace) = match (name.as_str(), args.as_slice()) {
             ("vec_try_pop", [owner]) => {
                 let (owner, element) = self.borrow_owner(owner, true)?;
@@ -1078,11 +1255,18 @@ impl<'a> SourceBuilder<'a> {
                     let E::Call(name, args) = &e.kind else {
                         return Err(error(e.span, "expected explicit vec_drop statement"));
                     };
-                    if name == "vec_drop" {
+                    if matches!(name.as_str(), "vec_drop" | "string_drop") {
                         let [owner] = args.as_slice() else {
-                            return Err(error(e.span, "vec_drop takes one owner"));
+                            return Err(error(e.span, "drop takes one owner"));
                         };
-                        let (id, _) = self.consume(owner)?;
+                        let (id, owner) = self.consume(owner)?;
+                        need(
+                            (name == "vec_drop" && owner.flavor == seq::OwnerFlavor::Vector)
+                                || (name == "string_drop"
+                                    && owner.flavor == seq::OwnerFlavor::Utf8Text),
+                            e.span,
+                            "drop primitive must match exact owner flavor",
+                        )?;
                         self.emit(seq::Op::Drop { owner: id }, e.span)?;
                     } else if self.calls.is_some() && !reserved(name) {
                         self.helper_call(name, args, seq::CallDest::Unit, e.span)?;
@@ -1112,7 +1296,7 @@ impl<'a> SourceBuilder<'a> {
                             need(
                                 actual == shape,
                                 e.span,
-                                "returned owner must have exact Vec element type",
+                                "returned owner must have exact shape and flavor",
                             )?;
                             seq::Exit::ReturnOwner(owner)
                         }

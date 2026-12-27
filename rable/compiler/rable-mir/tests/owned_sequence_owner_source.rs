@@ -62,20 +62,20 @@ ensures{result==new Sample<i16,const 2>{tick:7,reading:-3,tags:[1,255]} || resul
 fn exact_owner_signature_packets_and_complete_entry_snapshot_contract() {
     let module = lower(RECORD).unwrap();
     let append = &module.functions[0];
-    let FunctionResult::Owner(shape) = append.result else {
+    let FunctionResult::Owner(owner_type) = append.result else {
         panic!()
     };
     assert_eq!(
         append.locals[append.params[0]],
         LocalDecl {
-            kind: LocalKind::Owner(shape),
+            kind: LocalKind::Owner(owner_type),
             mutable: false
         }
     );
     assert_eq!(
         append.locals[append.params[1]],
         LocalDecl {
-            kind: LocalKind::Value(shape),
+            kind: LocalKind::Value(owner_type.shape),
             mutable: false
         }
     );

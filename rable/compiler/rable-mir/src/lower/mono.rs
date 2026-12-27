@@ -1408,6 +1408,12 @@ impl<'a> Mono<'a> {
         })
     }
     fn local_type(&mut self, t: &Type, span: Span, depth: usize) -> R<Type> {
+        if self.sequence_owner_functions
+            && matches!(t, Type::Named(name, args) if name == "String" && args.is_empty())
+        {
+            self.visit(depth, span)?;
+            return Ok(t.clone());
+        }
         if self.sequence_profile
             && let Type::Named(name, args) = t
             && name == "Vec"
@@ -1936,6 +1942,59 @@ impl<'a> Mono<'a> {
                     end,
                     invariants,
                     body: body?,
+                }
+            }
+            S::Match { scrutinee, arms }
+                if self.sequence_owner_functions
+                    && matches!(&scrutinee.kind, E::Call(name, _) if name == "string_try_from_utf8") =>
+            {
+                // Preserve only the exact immediate owning conversion. It is
+                // neither a Copy sum specialization nor a storable Result.
+                let scrutinee = self.expr(scrutinee, d)?;
+                let expected = [
+                    Type::Named("String".into(), vec![]),
+                    Type::Named("Vec".into(), vec![Type::U8]),
+                ];
+                if arms.len() != 2 {
+                    return Err(error(span, "UTF-8 conversion requires exactly Ok and Err"));
+                }
+                let mut out = Vec::new();
+                for arm in arms {
+                    self.visit(d, arm.span)?;
+                    if arm.enum_name != "Result"
+                        || arm.type_args != expected
+                        || !matches!(arm.variant.as_str(), "Ok" | "Err")
+                        || arm.bindings.len() != 1
+                    {
+                        return Err(error(
+                            arm.span,
+                            "UTF-8 conversion requires exact Result<String,Vec<u8>> payload patterns",
+                        ));
+                    }
+                    self.scopes.push(BTreeMap::new());
+                    for name in &arm.bindings {
+                        self.visit(d + 1, arm.span)?;
+                        user_name(name, arm.span)?;
+                        self.bind(name, arm.span)?;
+                    }
+                    let body = arm
+                        .body
+                        .iter()
+                        .map(|stmt| self.stmt(stmt, d + 1))
+                        .collect::<R<_>>();
+                    self.scopes.pop();
+                    out.push(ast::MatchArm {
+                        enum_name: arm.enum_name.clone(),
+                        type_args: arm.type_args.clone(),
+                        variant: arm.variant.clone(),
+                        bindings: arm.bindings.clone(),
+                        body: body?,
+                        span: arm.span,
+                    });
+                }
+                S::Match {
+                    scrutinee,
+                    arms: out,
                 }
             }
             S::Match { scrutinee, arms }

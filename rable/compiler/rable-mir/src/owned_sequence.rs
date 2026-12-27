@@ -55,9 +55,37 @@ pub enum LoanMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerFlavor {
+    Vector,
+    Utf8Text,
+}
+
+/// Exact owner role, not an element-width alias. Text is restricted to the
+/// canonical U8 shape; the checked graph validates this before flow replay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnerType {
+    pub shape: ShapeId,
+    pub flavor: OwnerFlavor,
+}
+impl OwnerType {
+    pub const fn vector(shape: ShapeId) -> Self {
+        Self {
+            shape,
+            flavor: OwnerFlavor::Vector,
+        }
+    }
+    pub const fn text(shape: ShapeId) -> Self {
+        Self {
+            shape,
+            flavor: OwnerFlavor::Utf8Text,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalKind {
     Value(ShapeId),
-    Owner(ShapeId),
+    Owner(OwnerType),
     /// A call-scoped whole-owner reference, never an owning local or
     /// a by-value operand. These roles can only be immutable formals.
     Shared(ShapeId),
@@ -65,6 +93,19 @@ pub enum LocalKind {
 }
 
 impl LocalKind {
+    pub fn owner_type(self) -> Option<OwnerType> {
+        match self {
+            Self::Owner(owner) => Some(owner),
+            _ => None,
+        }
+    }
+    pub fn storage_type(self) -> Option<OwnerType> {
+        match self {
+            Self::Owner(owner) => Some(owner),
+            Self::Shared(shape) | Self::Exclusive(shape) => Some(OwnerType::vector(shape)),
+            Self::Value(_) => None,
+        }
+    }
     pub fn loan(self) -> Option<(LoanMode, ShapeId)> {
         match self {
             Self::Shared(shape) => Some((LoanMode::Shared, shape)),
@@ -75,10 +116,8 @@ impl LocalKind {
 
     pub fn shape(self) -> ShapeId {
         match self {
-            Self::Value(shape)
-            | Self::Owner(shape)
-            | Self::Shared(shape)
-            | Self::Exclusive(shape) => shape,
+            Self::Value(shape) | Self::Shared(shape) | Self::Exclusive(shape) => shape,
+            Self::Owner(owner) => owner.shape,
         }
     }
 }
@@ -160,6 +199,21 @@ pub enum Op {
         owner: LocalId,
         dest: LocalId,
     },
+    /// Text-only initialized byte operations; never a raw vector mutation.
+    TextLen {
+        owner: LocalId,
+        dest: LocalId,
+    },
+    TextAt {
+        owner: LocalId,
+        index: Operand,
+        dest: LocalId,
+    },
+    /// Move the same initialized owner from validated UTF-8 to raw bytes.
+    IntoBytes {
+        source: LocalId,
+        dest: LocalId,
+    },
     Move {
         source: LocalId,
         dest: LocalId,
@@ -201,6 +255,15 @@ pub enum Exit {
         some_block: BlockId,
         none_block: BlockId,
     },
+    /// Consume the unique byte owner. Exactly one branch receives its same
+    /// backing identity/capacity/prefix, reclassified as valid Text on Ok.
+    TryFromUtf8 {
+        source: LocalId,
+        ok_dest: LocalId,
+        err_dest: LocalId,
+        ok_block: BlockId,
+        err_block: BlockId,
+    },
     Return(Option<Operand>),
     ReturnOwner(LocalId),
 }
@@ -226,7 +289,7 @@ pub struct SequenceProgram {
 pub enum FunctionResult {
     Unit,
     Copy(ShapeId),
-    Owner(ShapeId),
+    Owner(OwnerType),
 }
 
 impl FunctionResult {
@@ -359,6 +422,7 @@ pub enum Issue {
     InvalidOrigin,
     UnsupportedOwnerTransfer,
     UnsupportedLoan,
+    UnsupportedText,
     InvalidField,
 }
 

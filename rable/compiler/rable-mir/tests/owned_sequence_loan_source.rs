@@ -148,7 +148,7 @@ fn actual_call_scoped_scalar_loans_keep_exact_mode_and_owner_origin() {
     let owner = main
         .locals
         .iter()
-        .position(|l| l.kind == LocalKind::Owner(shape))
+        .position(|l| l.kind == LocalKind::Owner(OwnerType::vector(shape)))
         .unwrap();
     let actual = calls(main);
     assert_eq!(actual[0], (&[CallArg::Share(owner)][..], 0));
@@ -407,7 +407,10 @@ struct Boxed<T>{item:T,code:u8}
     let ([CallArg::Share(owner)], 0) = actual[0] else {
         panic!("exact shared actual")
     };
-    assert_eq!(main.locals[*owner].kind, LocalKind::Owner(formal.shape()));
+    assert_eq!(
+        main.locals[*owner].kind,
+        LocalKind::Owner(OwnerType::vector(formal.shape()))
+    );
     let other = source.replace(
         "fn inspect(v:&Vec<Boxed<i16>>)",
         "fn inspect(v:&Vec<Boxed<i32>>)",
