@@ -960,7 +960,7 @@ pub(crate) fn prepare_fixed_physical(
     Ok(FixedMapPreflight { kind, artifact })
 }
 
-use graph::HeapMapTier::{Slots16, Slots64, Slots8};
+use graph::HeapMapTier::{Slots8, Slots16, Slots64};
 
 #[derive(Clone, Copy)]
 struct WideFixture {
@@ -1025,11 +1025,9 @@ fn wide_literal(
         ("wide_grow64", [Denied]) => (None, Some(2), 1),
         ("wide_grow64", [Available]) => (None, Some(24), 1),
         ("wide_grow64", [Denied, _]) => (None, Some(24), 2),
-        ("wide_grow64", [Available, last]) => (
-            Some(if *last == Available { 211 } else { 0 }),
-            None,
-            2,
-        ),
+        ("wide_grow64", [Available, last]) => {
+            (Some(if *last == Available { 211 } else { 0 }), None, 2)
+        }
         ("wide_grow64", [first, _, _]) => (
             Some(f.complete_returns[mask]),
             None,
@@ -1039,7 +1037,12 @@ fn wide_literal(
         ("wide_peer64", [_]) => (None, Some(3), 1),
         ("wide_peer64", [_, _]) => (None, Some(9), 2),
         ("wide_peer64", [_, _, _]) => (Some(f.complete_returns[mask]), None, 3),
-        _ => return Err(format!("unknown wide fixture history: {} {responses:?}", f.name)),
+        _ => {
+            return Err(format!(
+                "unknown wide fixture history: {} {responses:?}",
+                f.name
+            ));
+        }
     };
     if used > c {
         return Err("wide literal history consumption exceeds schedule".into());
@@ -1049,8 +1052,8 @@ fn wide_literal(
 
 fn prepare_wide(w: WideFixture) -> Result<GateInputs, String> {
     let f = w.fixture;
-    let verified = proof::verify_with_tier(f.source, w.tier)
-        .map_err(|e| format!("wide map proof: {e:?}"))?;
+    let verified =
+        proof::verify_with_tier(f.source, w.tier).map_err(|e| format!("wide map proof: {e:?}"))?;
     let graph = verified.graph();
     let tier = decoded_tier(w.tier);
     if graph.tier() != w.tier
@@ -1070,7 +1073,10 @@ fn prepare_wide(w: WideFixture) -> Result<GateInputs, String> {
         .collect();
     let mut histories = Vec::new();
     for (mask, responses) in schedules(f.k) {
-        let mut matches = verified.histories().iter().filter(|h| h.responses == responses);
+        let mut matches = verified
+            .histories()
+            .iter()
+            .filter(|h| h.responses == responses);
         let h = matches.next().ok_or("missing wide map proof schedule")?;
         if matches.next().is_some() {
             return Err("duplicate wide map proof schedule".into());
@@ -1079,20 +1085,29 @@ fn prepare_wide(w: WideFixture) -> Result<GateInputs, String> {
             .map_err(|e| format!("wide map reference: {e:?}"))?;
         let returned = compare_pure(graph, h, &expected)?;
         let (literal_return, missing, consumed) = wide_literal(w, mask, &responses)?;
-        let literal_completion = missing.map_or(
-            reference::Completion::Finished,
-            |site| reference::Completion::MissingResponse { site },
-        );
+        let literal_completion = missing.map_or(reference::Completion::Finished, |site| {
+            reference::Completion::MissingResponse { site }
+        });
         if returned != literal_return
             || expected.completion != literal_completion
             || expected.allocations_consumed != consumed
             || expected.unused_allocations != responses.len() - consumed
         {
-            return Err(format!("{} literal history mismatch: {responses:?}", f.name));
+            return Err(format!(
+                "{} literal history mismatch: {responses:?}",
+                f.name
+            ));
         }
-        histories.push(GateHistory { responses, expected, returned });
+        histories.push(GateHistory {
+            responses,
+            expected,
+            returned,
+        });
     }
-    Ok(GateInputs { verified, histories })
+    Ok(GateInputs {
+        verified,
+        histories,
+    })
 }
 
 #[test]
@@ -1100,7 +1115,11 @@ fn private_wide_heap_map_fixed_literal_proof_and_reference_histories() {
     use rable_semantics::dynamic_map_reference::Entry;
     use rable_semantics::heap_map_reference::Event;
     let pair = |status, value| Outcome::Pair { status, value };
-    let member = |key, value| Entry { occupied: true, key, value };
+    let member = |key, value| Entry {
+        occupied: true,
+        key,
+        value,
+    };
     let mut totals = (0, 0);
     for wide in WIDE_FIXTURES {
         let inputs = prepare_wide(wide).unwrap();
@@ -1111,62 +1130,91 @@ fn private_wide_heap_map_fixed_literal_proof_and_reference_histories() {
                 totals.1 += 1;
             }
         }
-        let row = inputs.histories.iter().find(|h| {
-            h.responses == vec![Available; wide.fixture.k]
-        }).unwrap();
+        let row = inputs
+            .histories
+            .iter()
+            .find(|h| h.responses == vec![Available; wide.fixture.k])
+            .unwrap();
         let steps = &row.expected.steps;
         if wide.fixture.name != "wide_peer64" {
-            let mut first = (0..15).map(|i| member(15 + i*16, 102+i)).collect::<Vec<_>>();
+            let mut first = (0..15)
+                .map(|i| member(15 + i * 16, 102 + i))
+                .collect::<Vec<_>>();
             first.push(member(u64::MAX, 101));
             assert_eq!(steps[18].after.owners[0].initialized, first);
             assert_eq!(steps[19].outcome, pair(2, 0));
             assert_eq!(steps[19].before, steps[19].after);
             assert_eq!(steps[19].events.len(), 48);
-            assert!(steps[19].events.iter().all(|e| matches!(e, Event::Lane { write: false, .. })));
+            assert!(
+                steps[19]
+                    .events
+                    .iter()
+                    .all(|e| matches!(e, Event::Lane { write: false, .. }))
+            );
             assert_eq!(steps[20].outcome, pair(1, 101));
-            assert_eq!(steps[20].after.owners[0].initialized[15], Entry {
-                occupied: false, key: u64::MAX, value: 101
-            });
+            assert_eq!(
+                steps[20].after.owners[0].initialized[15],
+                Entry {
+                    occupied: false,
+                    key: u64::MAX,
+                    value: 101
+                }
+            );
             assert_eq!(steps[21].outcome, pair(1, 116));
             assert_eq!(steps[22].outcome, pair(1, 116));
-            assert!(matches!(steps[22].events.last(), Some(Event::Lane {
-                offset:352, value:116, write:true, ..
-            })));
+            assert!(matches!(
+                steps[22].events.last(),
+                Some(Event::Lane {
+                    offset: 352,
+                    value: 116,
+                    write: true,
+                    ..
+                })
+            ));
             first[15] = member(255, 201);
             assert_eq!(steps[23].after.owners[0].initialized, first);
             if wide.tier == Slots64 {
                 let mut rehashed = vec![Entry::default(); 64];
-                let destination = [15,31,47,63,16,32,48,0,17,33,49,1,18,34,50,2];
+                let destination = [15, 31, 47, 63, 16, 32, 48, 0, 17, 33, 49, 1, 18, 34, 50, 2];
                 for (e, i) in first.into_iter().zip(destination) {
                     rehashed[i] = e;
                 }
                 assert_eq!(steps[24].after.owners[0].initialized, rehashed);
-                assert!(matches!(steps[24].events.first(), Some(Event::Allocate {
-                    bytes:1536, backing:Some(_)
-                })));
-                assert!(matches!(steps[24].events.last(), Some(Event::Release {
-                    bytes:384, ..
-                })));
+                assert!(matches!(
+                    steps[24].events.first(),
+                    Some(Event::Allocate {
+                        bytes: 1536,
+                        backing: Some(_)
+                    })
+                ));
+                assert!(matches!(
+                    steps[24].events.last(),
+                    Some(Event::Release { bytes: 384, .. })
+                ));
                 assert_eq!(steps[25].outcome, pair(1, 116));
                 rehashed[3] = member(511, 211);
                 assert_eq!(steps[26].after.owners[0].initialized, rehashed);
-                assert_eq!(steps[27].outcome, pair(1,211));
+                assert_eq!(steps[27].outcome, pair(1, 211));
             }
         } else {
             assert_eq!(steps[9].before.owners[0].initialized.len(), 16);
             assert_eq!(steps[9].before.owners[1].initialized.len(), 64);
             assert_eq!(steps[9].before.owners[1], steps[9].after.owners[1]);
-            assert_eq!(steps[9].after.owners[0].initialized[63], member(127,53));
-            assert_eq!(steps[9].after.owners[0].initialized[0], member(63,51));
-            assert!(matches!(steps[9].events.first(), Some(Event::Allocate {
-                bytes:1536, backing:Some(_)
-            })));
-            assert_eq!(steps[13].outcome, pair(1,77));
-            assert_eq!(steps[15].outcome, pair(1,77));
-            assert_eq!(steps[16].outcome, pair(1,0));
+            assert_eq!(steps[9].after.owners[0].initialized[63], member(127, 53));
+            assert_eq!(steps[9].after.owners[0].initialized[0], member(63, 51));
+            assert!(matches!(
+                steps[9].events.first(),
+                Some(Event::Allocate {
+                    bytes: 1536,
+                    backing: Some(_)
+                })
+            ));
+            assert_eq!(steps[13].outcome, pair(1, 77));
+            assert_eq!(steps[15].outcome, pair(1, 77));
+            assert_eq!(steps[16].outcome, pair(1, 0));
         }
     }
-    assert_eq!(totals, (23,14));
+    assert_eq!(totals, (23, 14));
 }
 
 #[test]
@@ -1174,9 +1222,18 @@ fn private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link() {
     for w in WIDE_FIXTURES {
         assert!(proof::verify(w.fixture.source).is_err());
         let false_source = match w.fixture.name {
-            "wide_collision16" => w.fixture.source.replace("result==0 || result==116","result==0"),
-            "wide_grow64" => w.fixture.source.replace("result==0 || result==211","result==0"),
-            _ => w.fixture.source.replace("result==0 || result==77","result==0"),
+            "wide_collision16" => w
+                .fixture
+                .source
+                .replace("result==0 || result==116", "result==0"),
+            "wide_grow64" => w
+                .fixture
+                .source
+                .replace("result==0 || result==211", "result==0"),
+            _ => w
+                .fixture
+                .source
+                .replace("result==0 || result==77", "result==0"),
         };
         assert!(matches!(
             proof::verify_with_tier(&false_source, w.tier),
@@ -1191,8 +1248,11 @@ fn private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link() {
             "map_try_reserve(&mut m,16)"
         };
         assert!(w.fixture.source.contains(original));
-        for cap in [1,17,65,257,u64::MAX] {
-            let changed = w.fixture.source.replace(original, &original.replace(",16)", &format!(",{cap})")));
+        for cap in [1, 17, 65, 257, u64::MAX] {
+            let changed = w
+                .fixture
+                .source
+                .replace(original, &original.replace(",16)", &format!(",{cap})")));
             assert!(matches!(
                 proof::verify_with_tier(&changed, w.tier),
                 Err(proof::ProofError::Projection(_))
@@ -1205,7 +1265,7 @@ fn private_wide_heap_map_bad_tier_capacity_and_contract_rejected_before_link() {
 fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories() {
     use crate::typed_sequence_kernel::heap_map_fixture::{link_heap_map, link_heap_map_wide};
     use rable_semantics::{HeapMapModelRun as Run, model_closed_heap_map_elf_tier_checked};
-    let mut totals = (0,0);
+    let mut totals = (0, 0);
     for w in WIDE_FIXTURES {
         let inputs = prepare_wide(w).unwrap();
         let graph = inputs.verified.graph();
@@ -1218,13 +1278,21 @@ fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories(
         let retained = artifact.bytes().to_vec();
         compare_catalog(graph, plan).unwrap();
         let mut wrong_catalog = plan.clone();
-        wrong_catalog.sites.swap(0,1);
-        assert!(compare_catalog(graph,&wrong_catalog).is_err());
+        wrong_catalog.sites.swap(0, 1);
+        assert!(compare_catalog(graph, &wrong_catalog).is_err());
         for other in [Slots8, Slots16, Slots64] {
             if other != w.tier {
-                assert!(model_closed_heap_map_elf_tier_checked(
-                    artifact.bytes(), FUEL, plan, &[], decoded_tier(other)
-                ).unwrap_err().contains("tier marker"));
+                assert!(
+                    model_closed_heap_map_elf_tier_checked(
+                        artifact.bytes(),
+                        FUEL,
+                        plan,
+                        &[],
+                        decoded_tier(other)
+                    )
+                    .unwrap_err()
+                    .contains("tier marker")
+                );
             }
         }
         for h in &inputs.histories {
@@ -1232,7 +1300,7 @@ fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories(
             assert_eq!(artifact.bytes(), retained.as_slice());
             let actual = observe(graph, artifact.bytes(), plan, &h.responses)
                 .unwrap_or_else(|e| panic!("{} {:?}: {e}", w.fixture.name, h.responses));
-            compare_machine_history(graph,plan,h,&actual)
+            compare_machine_history(graph, plan, h, &actual)
                 .unwrap_or_else(|e| panic!("{} {:?}: {e}", w.fixture.name, h.responses));
             let (ops, actual_tier) = match &actual {
                 Run::Complete(o) => (&o.operations, o.tier),
@@ -1252,7 +1320,8 @@ fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories(
             }
             // Independently demand rejection of changed decoded tier, exact
             // operation offset, result, event, heap bytes, and short boundary.
-            let reject = |wrong: Run| assert!(compare_machine_history(graph,plan,h,&wrong).is_err());
+            let reject =
+                |wrong: Run| assert!(compare_machine_history(graph, plan, h, &wrong).is_err());
             match &actual {
                 Run::Complete(o) => {
                     totals.0 += 1;
@@ -1298,9 +1367,17 @@ fn private_wide_heap_map_exact_same_image_proof_reference_and_decoded_histories(
             artifact.check().unwrap();
             assert_eq!(artifact.bytes(), retained.as_slice());
         }
-        assert!(observe(graph,artifact.bytes(),plan,&vec![Available; w.fixture.k+1]).is_err());
+        assert!(
+            observe(
+                graph,
+                artifact.bytes(),
+                plan,
+                &vec![Available; w.fixture.k + 1]
+            )
+            .is_err()
+        );
         artifact.check().unwrap();
-        assert_eq!(artifact.bytes(),retained.as_slice());
+        assert_eq!(artifact.bytes(), retained.as_slice());
     }
-    assert_eq!(totals,(23,14));
+    assert_eq!(totals, (23, 14));
 }
