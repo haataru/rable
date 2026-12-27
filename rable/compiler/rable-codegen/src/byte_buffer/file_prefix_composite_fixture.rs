@@ -469,14 +469,14 @@ struct CallBinding {
     offset: usize, // displacement offset within the exact function
     target: String,
 }
-struct TextBinding {
+pub(super) struct TextBinding {
     name: String,
     global: bool,
     bytes: Vec<u8>,
     calls: Vec<CallBinding>,
 }
 
-fn capture_text(
+pub(super) fn capture_text(
     object: &[u8],
     names: &BTreeMap<String, bool>,
     targets: &BTreeSet<String>,
@@ -561,7 +561,7 @@ fn capture_text(
     Ok(result)
 }
 
-fn bind_text(image: &[u8], bindings: &[TextBinding]) -> Result<(), String> {
+pub(super) fn bind_text(image: &[u8], bindings: &[TextBinding]) -> Result<(), String> {
     let elf = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
         .map_err(|e| e.to_string())?;
     if elf.kind() != ObjectKind::Executable
@@ -642,7 +642,7 @@ struct PreparedFixture<'p> {
     inode: u64,
 }
 
-fn read_image(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     if !fs::symlink_metadata(path)
         .map_err(|e| e.to_string())?

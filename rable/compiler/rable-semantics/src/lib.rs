@@ -59,6 +59,9 @@ pub use rable_x86_model::{
     ElfPureLineStdioObservation, LineHelperCallObservation, model_linux_pure_line_stdio_elf,
 };
 pub use rable_x86_model::{
+    FileFoldFrame, FileFoldObservation, FileFoldStep, model_closed_file_fold_elf,
+};
+pub use rable_x86_model::{
     ResourceFixtureAllocation, ResourceFixtureArgument, ResourceFixtureEvent, ResourceFixtureFrame,
     ResourceFixtureFunction, ResourceFixtureObservation, ResourceFixturePrimitive,
     ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot, ResourceFixtureTarget,

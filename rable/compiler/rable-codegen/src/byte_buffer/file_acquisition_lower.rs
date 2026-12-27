@@ -297,3 +297,71 @@ pub(super) fn open_checked(
     lower.b.ins().jump(err_block, &[]);
     Ok(())
 }
+
+// Shared only by the two private fixtures after exact validator proof rebinding.
+// This routine never accepts a caller-selected file operation or runtime index.
+#[cfg(test)]
+pub(super) fn validator_op(
+    lower: &mut Lower<'_, '_>,
+    layout: &AcquisitionLayout,
+    id: usize,
+    op: &rable_mir::file_validator::FileValidatorOp,
+) -> Result<(), String> {
+    use rable_mir::file_validator::FileValidatorOp;
+    match op {
+        FileValidatorOp::Base(
+            op @ (Op::Empty { .. }
+            | Op::Assign { .. }
+            | Op::Eq { .. }
+            | Op::Push { .. }
+            | Op::PathValid { .. }
+            | Op::Utf8Valid { .. }
+            | Op::Drop { .. }),
+        ) => lower.op(op)?,
+        FileValidatorOp::Base(Op::ReserveTo {
+            owner,
+            capacity,
+            success,
+        }) => reserve_exact(lower, *owner, *capacity, *success)?,
+        FileValidatorOp::Base(op @ Op::FileReadInto { .. }) => {
+            read_checked(lower, layout, id, op)?;
+        }
+        FileValidatorOp::Base(op @ Op::FileClose { file, .. }) => {
+            let token = lower.get(*file);
+            live_file(lower, token);
+            lower.op(op)?;
+        }
+        FileValidatorOp::Base(_) => {
+            return Err("unsupported base operation in private file-validator fixture".into());
+        }
+        FileValidatorOp::LtU64 { dest, left, right } => {
+            let lhs = lower.value(*left);
+            let rhs = lower.value(*right);
+            let cmp = lower.b.ins().icmp(IntCC::UnsignedLessThan, lhs, rhs);
+            lower.put_bool(*dest, cmp);
+        }
+        FileValidatorOp::CheckedSubU64 { dest, left, right } => {
+            let lhs = lower.value(*left);
+            let rhs = lower.value(*right);
+            let ok = lower
+                .b
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThanOrEqual, lhs, rhs);
+            lower.require(ok);
+            let value = lower.b.ins().isub(lhs, rhs);
+            lower.put(*dest, value);
+        }
+        FileValidatorOp::CheckedAddU64 { dest, left, right } => {
+            let lhs = lower.value(*left);
+            let rhs = lower.value(*right);
+            let value = lower.b.ins().iadd(lhs, rhs);
+            let ok = lower
+                .b
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThanOrEqual, value, lhs);
+            lower.require(ok);
+            lower.put(*dest, value);
+        }
+    }
+    Ok(())
+}

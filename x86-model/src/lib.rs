@@ -5,8 +5,11 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod file_fold;
+mod file_fold_scratch;
 mod file_io;
 mod file_prefix_composite;
+pub use file_fold::{FileFoldFrame, FileFoldObservation, FileFoldStep, model_closed_file_fold_elf};
 pub use file_io::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
     FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,
@@ -256,6 +259,7 @@ struct Cpu<'a> {
     image: Image<'a>,
     r: [Reg; 16],
     stack: BTreeMap<u64, u8>,
+    file_fold_window: Option<file_fold_scratch::Window>,
     // Only the fixed aggregate fixture observer arms this bounded write bitmap.
     fixture_result: Option<closed_stream_fixture::ResultSlot>,
     repeated_state_slot: Option<closed_stream_fixture::ResultSlot>,
@@ -397,6 +401,9 @@ impl Cpu<'_> {
             .as_ref()
             .is_some_and(|m| m.read(a, &mut bytes[..w]))
         {
+            if let Some(watch) = &self.file_fold_window {
+                watch.mapped(a, &bytes[..w], false)?;
+            }
             return Ok(u64::from_le_bytes(bytes));
         }
         for seg in &self.image.readonly {
@@ -416,7 +423,11 @@ impl Cpu<'_> {
                 .get(&(a + off as u64))
                 .ok_or("uninitialized stack read")?;
         }
-        Ok(u64::from_le_bytes(b))
+        let v = u64::from_le_bytes(b);
+        if let Some(window) = &self.file_fold_window {
+            window.note(a, w, file_fold_scratch::Direction::Read, v)?;
+        }
+        Ok(v)
     }
     fn setmem(&mut self, a: u64, w: usize, v: u64) -> Result<(), String> {
         mask(w)?;
@@ -425,9 +436,15 @@ impl Cpu<'_> {
             .as_mut()
             .is_some_and(|m| m.write(a, &v.to_le_bytes()[..w]))
         {
+            if let Some(watch) = &self.file_fold_window {
+                watch.mapped(a, &v.to_le_bytes()[..w], true)?;
+            }
             return Ok(());
         }
         Self::stack_range(a, w)?;
+        if let Some(window) = &self.file_fold_window {
+            window.note(a, w, file_fold_scratch::Direction::Write, v)?;
+        }
         for (j, b) in v.to_le_bytes()[..w].iter().enumerate() {
             self.stack.insert(a + j as u64, *b);
         }
@@ -492,6 +509,9 @@ impl Cpu<'_> {
     /// arbitrary mapped pointer. The SysV red zone is the only permitted
     /// below-RSP extent. Never turn an integer into a host pointer.
     fn file_stack_range(&self, addr: u64, len: usize) -> Result<(), String> {
+        if let Some(window) = &self.file_fold_window {
+            window.syscall_scratch(addr, len)?;
+        }
         let low = self
             .reg(R::RSP)?
             .checked_sub(128)
@@ -980,6 +1000,9 @@ impl Cpu<'_> {
                 let val = self.xmm[xmm_index(i.op1_register())?]
                     .ok_or("read of unspecified vector register")?;
                 let addr = self.addr(i)?;
+                if let Some(window) = &self.file_fold_window {
+                    window.mapped(addr, &val, true)?;
+                }
                 if !self.memory.as_mut().unwrap().write(addr, &val) {
                     return err("vector store outside modeled writable memory");
                 }
@@ -1538,6 +1561,7 @@ enum CallWatch<'w> {
     RepeatedStreamFixture(&'w mut repeated_stream_fixture::RepeatedWatch),
     ClosedResource(&'w mut closed_resource_fixture::Watch),
     FilePrefixComposite(&'w mut file_prefix_composite::Watch),
+    FileFold(&'w mut file_fold::Watch),
 }
 
 impl CallWatch<'_> {
@@ -1550,6 +1574,7 @@ impl CallWatch<'_> {
             Self::RepeatedStreamFixture(watch) => watch.init_entry,
             Self::ClosedResource(watch) => watch.main_entry(),
             Self::FilePrefixComposite(watch) => watch.entry(),
+            Self::FileFold(watch) => watch.entry(),
         }
     }
 
@@ -1560,6 +1585,7 @@ impl CallWatch<'_> {
             Self::RepeatedStreamFixture(watch) => watch.before(cpu, instruction),
             Self::ClosedResource(watch) => watch.before(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.before(cpu, instruction),
+            Self::FileFold(watch) => watch.before(cpu, instruction),
             _ => Ok(()),
         }
     }
@@ -1573,6 +1599,7 @@ impl CallWatch<'_> {
             Self::RepeatedStreamFixture(watch) => watch.entered(cpu, instruction),
             Self::ClosedResource(watch) => watch.entered(cpu, instruction),
             Self::FilePrefixComposite(watch) => watch.entered(cpu, instruction),
+            Self::FileFold(watch) => watch.entered(cpu, instruction),
         }
     }
 }
@@ -1624,6 +1651,7 @@ fn model_observed<'a>(
     let mut cpu = Cpu {
         r: [Reg::default(); 16],
         stack: BTreeMap::new(),
+        file_fold_window: None,
         fixture_result: None,
         repeated_state_slot: None,
         resource_frames: Vec::new(),
@@ -1647,15 +1675,24 @@ fn model_observed<'a>(
         if let Some(watch) = watch.as_mut() {
             watch.before(&cpu, &i)?;
         }
+        if let Some(window) = &cpu.file_fold_window {
+            window.begin();
+        }
         let exit = cpu
             .step(&i)
             .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))?;
+        if let Some(CallWatch::FileFold(fold)) = watch.as_mut() {
+            fold.accesses(&cpu, &i)?;
+        }
         if exit.is_none()
             && let Some(watch) = watch.as_mut()
         {
             watch.entered(&mut cpu, &i)?;
         }
         if let Some(exit_arg) = exit {
+            if let Some(CallWatch::FileFold(fold)) = &watch {
+                fold.finish(&cpu, exit_arg)?;
+            }
             if let Some(CallWatch::FilePrefixComposite(composite)) = &watch {
                 composite.finish(&cpu, exit_arg)?;
             }

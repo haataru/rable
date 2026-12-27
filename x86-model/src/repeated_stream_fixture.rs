@@ -28,7 +28,7 @@ pub enum StreamFixtureScalar {
     Bool,
 }
 impl StreamFixtureScalar {
-    fn canonical(self, v: u64) -> bool {
+    pub(super) fn canonical(self, v: u64) -> bool {
         match self {
             Self::I8 => v == v as i8 as i64 as u64,
             Self::I16 => v == v as i16 as i64 as u64,
@@ -1097,6 +1097,7 @@ mod tests {
             },
             r: [Reg::default(); 16],
             stack: BTreeMap::new(),
+            file_fold_window: None,
             fixture_result: None,
             repeated_state_slot: None,
             resource_frames: Vec::new(),

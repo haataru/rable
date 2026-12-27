@@ -332,3 +332,100 @@ struct Wide { a:i8,b:i16,c:i32,d:i64,e:u8,f:u16,n:u64,flag:bool }
         ]
     );
 }
+
+#[test]
+fn private_file_fold_abi_binds_exact_closure_and_aligned_snapshot_bounds() {
+    use rable_mir::Ty;
+    let with_dead = format!(
+        "{SOURCE}\n#[verified] #[total] fn unused(n:u8)->u8 ensures{{result==n}}{{return n;}}"
+    );
+    let pure = pure(&with_dead);
+    for n in [0u64, 1, 16, 17, 4096] {
+        let p = verify_file_fold(&pure, &plan(n)).unwrap();
+        let abi = p.private_abi().unwrap();
+        let entries = abi.entries();
+        let roots = abi.roots();
+        assert_eq!(abi.program().functions.get(roots.init), Some(entries.init));
+        assert_eq!(abi.program().functions.get(roots.step), Some(entries.step));
+        assert_eq!(
+            abi.program().functions.get(roots.finish),
+            Some(entries.finish)
+        );
+        assert_ne!(roots.init, roots.step);
+        assert_ne!(roots.step, roots.finish);
+        assert_ne!(roots.init, roots.finish);
+        assert_eq!(
+            abi.state_fields(),
+            &[("count".into(), Ty::U64), ("check".into(), Ty::U64)]
+        );
+        assert_eq!(abi.init_argument_words(), 1);
+        assert_eq!(abi.step_argument_words(), 6);
+        assert_eq!(abi.state_result_words(), 2);
+        assert_eq!(abi.finish_argument_words(), 2);
+        assert_eq!(abi.finish_result_words(), 1);
+        let scratch = abi.scratch();
+        let aligned = (n as u32).div_ceil(8) * 8;
+        assert_eq!(scratch.snapshot_bytes, n as u32);
+        assert_eq!(scratch.snapshot_storage_bytes, aligned);
+        assert_eq!(scratch.committed_offset, aligned);
+        assert_eq!(scratch.proposal_offset, aligned + 16);
+        assert_eq!(scratch.slot_bytes, aligned + 32);
+        assert_eq!(scratch.state_words, 2);
+        let bounds = abi.bounds();
+        assert_eq!(bounds.max_file_reads, n + 1);
+        assert_eq!(bounds.max_snapshot_reads, n);
+        assert_eq!(bounds.max_chunks, n.div_ceil(16));
+        assert_eq!(bounds.max_helper_calls, n.div_ceil(16) + 2);
+        assert_eq!(bounds.max_positive_allocations, if n == 0 { 2 } else { 3 });
+        for f in [
+            entries.init,
+            entries.step,
+            entries.finish,
+            entries.original_step,
+            entries.original_finish,
+        ] {
+            assert!(abi.reachable_function(&f.name));
+        }
+        assert!(abi.reachable_function("add_word"));
+        assert!(!abi.reachable_function("unused"));
+        assert!(!abi.check_proved("unused", 0));
+        assert!(!abi.block_unreachable("unused", 0));
+        assert!(!abi.check_proved(&entries.step.name, u32::MAX));
+    }
+}
+
+#[test]
+fn private_file_fold_abi_maximum_snapshot_and_state_are_disjoint() {
+    let source = r#"
+struct Wide { a:i8,b:i16,c:i32,d:i64,e:u8,f:u16,g:u64,h:bool }
+#[verified] #[total] fn fold_init()->Wide {
+    return new Wide{a:-128,b:-32768,c:-2147483648,d:-9223372036854775808,e:17,f:65535,g:0,h:true};
+}
+#[verified] #[total] fn fold_step(s:Wide,lo:u64,hi:u64,used:u64)->Wide
+    requires{s.e<=127}
+    requires{used>=1 && used<=16}
+{return s;}
+#[verified] #[total] fn fold_finish(last:Wide)->u8
+    requires{last.e<=127}
+    ensures{result<=127}
+{return last.e;}
+"#;
+    let proof = verify_file_fold(&pure(source), &plan(4096)).unwrap();
+    let abi = proof.private_abi().unwrap();
+    let scratch = abi.scratch();
+    assert_eq!(scratch.snapshot_bytes, 4096);
+    assert_eq!(scratch.committed_offset, 4096);
+    assert_eq!(scratch.proposal_offset, 4160);
+    assert_eq!(scratch.slot_bytes, 4224);
+    assert_eq!(
+        scratch.slot_bytes,
+        rable_logic::file_fold::MAX_FOLD_EXPLICIT_SLOT_BYTES
+    );
+    assert_eq!(abi.init_argument_words(), 1);
+    assert_eq!(abi.step_argument_words(), 12);
+    assert_eq!(abi.state_result_words(), 8);
+    assert_eq!(abi.finish_argument_words(), 8);
+    assert_eq!(abi.bounds().max_chunks, 256);
+    assert_eq!(abi.bounds().max_snapshot_reads, 4096);
+    assert_eq!(abi.bounds().max_helper_calls, 258);
+}
