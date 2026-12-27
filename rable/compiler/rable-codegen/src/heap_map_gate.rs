@@ -2633,7 +2633,7 @@ fn sparse4096_machine_extent(ops: &[rable_semantics::HeapMapOperationObservation
         for event in &op.events {
             match event {
                 HeapMapEvent::Allocate { bytes, base } => {
-                    assert!(*bytes <= 98_304 && *bytes != 0 && *bytes.is_multiple_of(24));
+                    assert!(*bytes <= 98_304 && *bytes != 0 && bytes.is_multiple_of(24));
                     if let Some(base) = base {
                         assert!(live.insert(*base, *bytes).is_none());
                         assert!(live.len() <= 2);
