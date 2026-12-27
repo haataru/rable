@@ -245,12 +245,18 @@ fn lower_ordinary_exit(prepared: &PreparedNativeSequence<'_>, exit: &Exit) -> R<
     })
 }
 
-/// Separate, model-only replacement terminator. It is not a legacy return
-/// marker: a future decoder must bind an explicit replacement exit site and
+/// Separate, model-only mutation terminator. It is not a legacy return
+/// marker: a future decoder must bind an explicit mutation exit site and
 /// observe the complete Some/None transaction before selecting the branch.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ByteReplaceExit {
+pub enum ByteMutationExit {
     Ordinary(ByteSequenceExit),
+    TryPop {
+        owner: LocalId,
+        dest: LocalId,
+        some_block: BlockId,
+        none_block: BlockId,
+    },
     TryReplace {
         owner: LocalId,
         index: ByteSequenceOperand,
@@ -261,46 +267,61 @@ pub enum ByteReplaceExit {
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ByteReplaceBlock {
+pub struct ByteMutationBlock {
     pub instructions: Vec<ByteSequenceInstruction>,
-    pub exit: ByteReplaceExit,
+    pub exit: ByteMutationExit,
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub enum ByteReplacePreparationError {
+pub enum ByteMutationPreparationError {
     Layout(NativeSequenceLayoutError),
     Lowering { site: SequenceSite, error: Error },
     Bounds,
     IncompleteHistory(u8),
 }
 
-/// Immutable exact, one-frame replacement byte plan. Deliberately no native
-/// preparation/legacy graph accessor or conversion; existing native and
-/// composed consumers still reject all conditional mutation exits.
+/// Internal shared representation. No public accessor produces this plan
+/// or its native-shaped layout token. Each sealed wrapper fixes which
+/// conditional operation was checked; neither widens legacy admission.
 #[derive(Debug)]
-pub struct PreparedByteReplaceGraph<'a> {
+struct PreparedByteMutationGraph<'a> {
     prepared: PreparedNativeSequence<'a>,
-    blocks: Vec<ByteReplaceBlock>,
+    blocks: Vec<ByteMutationBlock>,
     entry: BlockId,
     max_growth_responses: usize,
 }
-impl PreparedByteReplaceGraph<'_> {
-    pub fn verified_module(&self) -> &VerifiedSequenceModule {
-        self.prepared.verified_module()
-    }
-    pub fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
-        self.prepared.layout(shape)
-    }
-    pub fn blocks(&self) -> &[ByteReplaceBlock] {
-        &self.blocks
-    }
-    pub fn entry(&self) -> BlockId {
-        self.entry
-    }
-    pub fn max_growth_responses(&self) -> usize {
-        self.max_growth_responses
-    }
+
+#[derive(Debug)]
+pub struct PreparedByteReplaceGraph<'a> {
+    inner: PreparedByteMutationGraph<'a>,
 }
+#[derive(Debug)]
+pub struct PreparedBytePopGraph<'a> {
+    inner: PreparedByteMutationGraph<'a>,
+}
+macro_rules! mutation_plan_accessors {
+    ($plan:ident) => {
+        impl $plan<'_> {
+            pub fn verified_module(&self) -> &VerifiedSequenceModule {
+                self.inner.prepared.verified_module()
+            }
+            pub fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
+                self.inner.prepared.layout(shape)
+            }
+            pub fn blocks(&self) -> &[ByteMutationBlock] {
+                &self.inner.blocks
+            }
+            pub fn entry(&self) -> BlockId {
+                self.inner.entry
+            }
+            pub fn max_growth_responses(&self) -> usize {
+                self.inner.max_growth_responses
+            }
+        }
+    };
+}
+mutation_plan_accessors!(PreparedByteReplaceGraph);
+mutation_plan_accessors!(PreparedBytePopGraph);
 
 /// Check the same closed, flat nominal Copy layout with bounded mathematical
 /// replacement. All stored sites, including dead sites, are checked. Only
@@ -311,12 +332,37 @@ impl PreparedByteReplaceGraph<'_> {
 /// fabricate a byte observation. No runtime, ABI, or native admission.
 pub fn prepare_byte_replace_graph(
     verified: &VerifiedSequenceModule,
-) -> Result<PreparedByteReplaceGraph<'_>, ByteReplacePreparationError> {
-    use ByteReplacePreparationError as E;
+) -> Result<PreparedByteReplaceGraph<'_>, ByteMutationPreparationError> {
+    prepare_mutation_graph(
+        verified,
+        crate::native_sequence_layout::OneFrameProfile::ReplaceModel,
+    )
+    .map(|inner| PreparedByteReplaceGraph { inner })
+}
+
+/// Independent one-frame Pop-only mathematical preparation. It preserves
+/// the same bounded Copy layout, literal reserve/read limits and all-eight
+/// growth histories, but still rejects TryReplace, calls, and all effects
+/// beyond the existing mathematical allocation profile.
+pub fn prepare_byte_pop_graph(
+    verified: &VerifiedSequenceModule,
+) -> Result<PreparedBytePopGraph<'_>, ByteMutationPreparationError> {
+    prepare_mutation_graph(
+        verified,
+        crate::native_sequence_layout::OneFrameProfile::PopModel,
+    )
+    .map(|inner| PreparedBytePopGraph { inner })
+}
+
+fn prepare_mutation_graph(
+    verified: &VerifiedSequenceModule,
+    profile: crate::native_sequence_layout::OneFrameProfile,
+) -> Result<PreparedByteMutationGraph<'_>, ByteMutationPreparationError> {
+    use ByteMutationPreparationError as E;
     const CAP: u64 = 64;
     const FRAME: usize = 4096;
     const GROWTH: usize = 3;
-    let prepared = crate::native_sequence_layout::prepare_one_frame_layout(verified, true)
+    let prepared = crate::native_sequence_layout::prepare_one_frame_layout(verified, profile)
         .map_err(E::Layout)?;
     let module = verified.module();
     let main = &module.functions[0];
@@ -398,6 +444,19 @@ pub fn prepare_byte_replace_graph(
             lower_byte_operand(&prepared, operand).map_err(|error| E::Lowering { site, error })
         };
         let exit = match &body.exit {
+            Exit::TryPop {
+                owner,
+                dest,
+                some_block,
+                none_block,
+            } if profile == crate::native_sequence_layout::OneFrameProfile::PopModel => {
+                ByteMutationExit::TryPop {
+                    owner: *owner,
+                    dest: *dest,
+                    some_block: *some_block,
+                    none_block: *none_block,
+                }
+            }
             Exit::TryReplace {
                 owner,
                 index,
@@ -405,7 +464,7 @@ pub fn prepare_byte_replace_graph(
                 dest,
                 some_block,
                 none_block,
-            } => {
+            } if profile == crate::native_sequence_layout::OneFrameProfile::ReplaceModel => {
                 let index = lower(index)?;
                 if literal(&index).is_none() {
                     return Err(E::Lowering {
@@ -413,7 +472,7 @@ pub fn prepare_byte_replace_graph(
                         error: Error::OutsideProfile,
                     });
                 }
-                ByteReplaceExit::TryReplace {
+                ByteMutationExit::TryReplace {
                     owner: *owner,
                     index,
                     value: lower(value)?,
@@ -422,14 +481,14 @@ pub fn prepare_byte_replace_graph(
                     none_block: *none_block,
                 }
             }
-            ordinary => ByteReplaceExit::Ordinary(
+            ordinary => ByteMutationExit::Ordinary(
                 lower_ordinary_exit(&prepared, ordinary)
                     .map_err(|error| E::Lowering { site, error })?,
             ),
         };
-        blocks.push(ByteReplaceBlock { instructions, exit });
+        blocks.push(ByteMutationBlock { instructions, exit });
     }
-    let mut graph = PreparedByteReplaceGraph {
+    let mut graph = PreparedByteMutationGraph {
         prepared,
         blocks,
         entry: main.entry,
@@ -443,7 +502,7 @@ pub fn prepare_byte_replace_graph(
                 ReserveResponse::Available
             }
         });
-        let report = evaluate_byte_replace_graph(&graph, &responses);
+        let report = evaluate_mutation_graph(&graph, &responses);
         if !matches!(report.completion, ByteSequenceCompletion::Returned(_))
             || !report.live.is_empty()
             || report.responses_consumed > GROWTH
@@ -511,11 +570,16 @@ pub struct ByteSequenceStep {
     pub live: Vec<SequenceByteSnapshot>,
 }
 
-/// Replacement-specific observation, intentionally not accepted by legacy
+/// Mutation-specific observation, intentionally not accepted by legacy
 /// native graph comparators. No native return marker is reused for this event.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ByteReplaceEvent {
+pub enum ByteMutationEvent {
     Ordinary(ByteSequenceEvent),
+    TryPop {
+        owner: LocalId,
+        dest: LocalId,
+        old: Option<PackedSequenceCopy>,
+    },
     TryReplace {
         owner: LocalId,
         index: u64,
@@ -525,9 +589,9 @@ pub enum ByteReplaceEvent {
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ByteReplaceStep {
+pub struct ByteMutationStep {
     pub site: SequenceSite,
-    pub event: ByteReplaceEvent,
+    pub event: ByteMutationEvent,
     pub live: Vec<SequenceByteSnapshot>,
 }
 
@@ -552,9 +616,9 @@ pub struct ByteSequenceReport {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub struct ByteReplaceReport {
+pub struct ByteMutationReport {
     pub completion: ByteSequenceCompletion,
-    pub steps: Vec<ByteReplaceStep>,
+    pub steps: Vec<ByteMutationStep>,
     pub live: Vec<SequenceByteSnapshot>,
     pub responses_consumed: usize,
     pub unused_responses: usize,
@@ -563,23 +627,23 @@ pub struct ByteReplaceReport {
 #[derive(Clone, Copy)]
 enum MachineGraph<'a> {
     Ordinary(&'a PreparedByteSequenceGraph<'a>),
-    Replace(&'a PreparedByteReplaceGraph<'a>),
+    Mutation(&'a PreparedByteMutationGraph<'a>),
 }
 enum ModelExit<'a> {
     Ordinary(&'a ByteSequenceExit),
-    Replacement(&'a ByteReplaceExit),
+    Mutation(&'a ByteMutationExit),
 }
 impl<'a> MachineGraph<'a> {
     fn prepared(self) -> &'a PreparedNativeSequence<'a> {
         match self {
             Self::Ordinary(g) => g.prepared,
-            Self::Replace(g) => &g.prepared,
+            Self::Mutation(g) => &g.prepared,
         }
     }
     fn entry(self) -> BlockId {
         match self {
             Self::Ordinary(g) => g.entry,
-            Self::Replace(g) => g.entry,
+            Self::Mutation(g) => g.entry,
         }
     }
     fn block(self, id: BlockId) -> Option<(&'a [ByteSequenceInstruction], ModelExit<'a>)> {
@@ -588,12 +652,13 @@ impl<'a> MachineGraph<'a> {
                 .blocks
                 .get(id)
                 .map(|b| (b.instructions.as_slice(), ModelExit::Ordinary(&b.exit))),
-            Self::Replace(g) => g.blocks.get(id).map(|b| {
+            Self::Mutation(g) => g.blocks.get(id).map(|b| {
                 (
                     b.instructions.as_slice(),
                     match &b.exit {
-                        ByteReplaceExit::Ordinary(exit) => ModelExit::Ordinary(exit),
-                        exit @ ByteReplaceExit::TryReplace { .. } => ModelExit::Replacement(exit),
+                        ByteMutationExit::Ordinary(exit) => ModelExit::Ordinary(exit),
+                        exit @ (ByteMutationExit::TryReplace { .. }
+                        | ByteMutationExit::TryPop { .. }) => ModelExit::Mutation(exit),
                     },
                 )
             }),
@@ -602,7 +667,7 @@ impl<'a> MachineGraph<'a> {
 }
 enum ModelTrace {
     Ordinary(Vec<ByteSequenceStep>),
-    Replace(Vec<ByteReplaceStep>),
+    Mutation(Vec<ByteMutationStep>),
 }
 struct ModelEvaluation {
     completion: ByteSequenceCompletion,
@@ -833,8 +898,8 @@ impl Machine<'_> {
             },
         })
     }
-    fn replace(&mut self, site: SequenceSite, exit: &ByteReplaceExit) -> R<BlockId> {
-        let ByteReplaceExit::TryReplace {
+    fn replace(&mut self, site: SequenceSite, exit: &ByteMutationExit) -> R<BlockId> {
+        let ByteMutationExit::TryReplace {
             owner,
             index,
             value,
@@ -845,7 +910,7 @@ impl Machine<'_> {
         else {
             return Err(Error::Invariant);
         };
-        if !matches!(&self.steps, ModelTrace::Replace(_)) {
+        if !matches!(&self.steps, ModelTrace::Mutation(_)) {
             return Err(Error::Invariant);
         }
         let (owner, dest) = (*owner, *dest);
@@ -905,18 +970,100 @@ impl Machine<'_> {
         if !self.storage.well_formed() {
             return Err(Error::Invariant);
         }
-        let ModelTrace::Replace(steps) = &mut self.steps else {
+        let ModelTrace::Mutation(steps) = &mut self.steps else {
             return Err(Error::Invariant);
         };
-        steps.push(ByteReplaceStep {
+        steps.push(ByteMutationStep {
             site,
-            event: ByteReplaceEvent::TryReplace {
+            event: ByteMutationEvent::TryReplace {
                 owner,
                 index,
                 value,
                 dest,
                 old,
             },
+            live: self.storage.snapshots(),
+        });
+        Ok(if some { *some_block } else { *none_block })
+    }
+
+    fn pop(&mut self, site: SequenceSite, exit: &ByteMutationExit) -> R<BlockId> {
+        let ByteMutationExit::TryPop {
+            owner,
+            dest,
+            some_block,
+            none_block,
+        } = exit
+        else {
+            return Err(Error::Invariant);
+        };
+        if !matches!(&self.steps, ModelTrace::Mutation(_)) {
+            return Err(Error::Invariant);
+        }
+        let (owner, dest) = (*owner, *dest);
+        let decl = self.declaration(owner)?;
+        let LocalKind::Owner(shape) = decl.kind else {
+            return Err(Error::WrongRole);
+        };
+        if !decl.mutable || self.declaration(dest)?.mutable {
+            return Err(Error::WrongRole);
+        }
+        if self.copy_shape(dest)? != shape {
+            return Err(Error::WrongType);
+        }
+        if self.copies.get(dest).ok_or(Error::WrongRole)?.is_some() {
+            return Err(Error::Occupied);
+        }
+        if !self.storage.well_formed() {
+            return Err(Error::Invariant);
+        }
+        let width = usize::try_from(
+            self.graph
+                .prepared()
+                .layout(shape)
+                .ok_or(Error::WrongType)?
+                .stride(),
+        )
+        .map_err(|_| Error::Limit)?;
+        let some = self.storage.len(owner)? > 0;
+        let removed = if some { width } else { 0 };
+        let live_bytes = self
+            .storage
+            .snapshots()
+            .iter()
+            .try_fold(0usize, |sum, s| sum.checked_add(s.initialized.len() + 1))
+            .ok_or(Error::Limit)?;
+        let post_bytes = live_bytes.checked_sub(removed).ok_or(Error::Invariant)?;
+        // Preflight exact post-trace cost, old Copy destination work, and
+        // complete storage tail before any decrement. None never writes.
+        self.charge(
+            post_bytes
+                .checked_add(removed)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(Error::Limit)?,
+        )?;
+        if some {
+            self.charge(removed)?;
+        }
+        let old = self
+            .storage
+            .pop_packed(owner, shape)?
+            .map(|bytes| PackedSequenceCopy { shape, bytes });
+        if old.is_some() != some {
+            return Err(Error::Invariant);
+        }
+        if let Some(old) = &old {
+            self.copies[dest] = Some(old.clone());
+        }
+        if !self.storage.well_formed() {
+            return Err(Error::Invariant);
+        }
+        let ModelTrace::Mutation(steps) = &mut self.steps else {
+            return Err(Error::Invariant);
+        };
+        steps.push(ByteMutationStep {
+            site,
+            event: ByteMutationEvent::TryPop { owner, dest, old },
             live: self.storage.snapshots(),
         });
         Ok(if some { *some_block } else { *none_block })
@@ -940,9 +1087,9 @@ impl Machine<'_> {
         self.charge(bytes + event_bytes + 1)?;
         match &mut self.steps {
             ModelTrace::Ordinary(steps) => steps.push(ByteSequenceStep { site, event, live }),
-            ModelTrace::Replace(steps) => steps.push(ByteReplaceStep {
+            ModelTrace::Mutation(steps) => steps.push(ByteMutationStep {
                 site,
-                event: ByteReplaceEvent::Ordinary(event),
+                event: ByteMutationEvent::Ordinary(event),
                 live,
             }),
         }
@@ -976,13 +1123,20 @@ impl Machine<'_> {
             }
             let exit = match exit {
                 ModelExit::Ordinary(exit) => exit,
-                ModelExit::Replacement(exit) => match self.replace(site, exit) {
-                    Ok(next) => {
-                        block = next;
-                        continue;
+                ModelExit::Mutation(exit) => {
+                    let result = match exit {
+                        ByteMutationExit::TryPop { .. } => self.pop(site, exit),
+                        ByteMutationExit::TryReplace { .. } => self.replace(site, exit),
+                        ByteMutationExit::Ordinary(_) => Err(Error::Invariant),
+                    };
+                    match result {
+                        Ok(next) => {
+                            block = next;
+                            continue;
+                        }
+                        Err(error) => return stopped(site, error),
                     }
-                    Err(error) => return stopped(site, error),
-                },
+                }
             };
             match exit {
                 ByteSequenceExit::Goto(next) => block = *next,
@@ -1038,7 +1192,7 @@ pub fn evaluate_byte_sequence_graph(
     let report = evaluate_model(MachineGraph::Ordinary(graph), responses);
     let (completion, steps) = match report.steps {
         ModelTrace::Ordinary(steps) => (report.completion, steps),
-        ModelTrace::Replace(_) => (
+        ModelTrace::Mutation(_) => (
             ByteSequenceCompletion::Stopped {
                 site: SequenceSite {
                     block: graph.entry,
@@ -1063,10 +1217,26 @@ pub fn evaluate_byte_sequence_graph(
 pub fn evaluate_byte_replace_graph(
     graph: &PreparedByteReplaceGraph<'_>,
     responses: &[ReserveResponse],
-) -> ByteReplaceReport {
-    let report = evaluate_model(MachineGraph::Replace(graph), responses);
+) -> ByteMutationReport {
+    evaluate_mutation_graph(&graph.inner, responses)
+}
+
+/// Execute the isolated mathematical Pop profile. The exact popped old
+/// value is returned only through Some's fresh destination and trace.
+pub fn evaluate_byte_pop_graph(
+    graph: &PreparedBytePopGraph<'_>,
+    responses: &[ReserveResponse],
+) -> ByteMutationReport {
+    evaluate_mutation_graph(&graph.inner, responses)
+}
+
+fn evaluate_mutation_graph(
+    graph: &PreparedByteMutationGraph<'_>,
+    responses: &[ReserveResponse],
+) -> ByteMutationReport {
+    let report = evaluate_model(MachineGraph::Mutation(graph), responses);
     let (completion, steps) = match report.steps {
-        ModelTrace::Replace(steps) => (report.completion, steps),
+        ModelTrace::Mutation(steps) => (report.completion, steps),
         ModelTrace::Ordinary(_) => (
             ByteSequenceCompletion::Stopped {
                 site: SequenceSite {
@@ -1078,7 +1248,7 @@ pub fn evaluate_byte_replace_graph(
             Vec::new(),
         ),
     };
-    ByteReplaceReport {
+    ByteMutationReport {
         completion,
         steps,
         live: report.live,
@@ -1102,7 +1272,7 @@ fn evaluate_model(graph: MachineGraph<'_>, responses: &[ReserveResponse]) -> Mod
         remaining: MAX_TRACE_BYTE_WORK,
         steps: match graph {
             MachineGraph::Ordinary(_) => ModelTrace::Ordinary(Vec::new()),
-            MachineGraph::Replace(_) => ModelTrace::Replace(Vec::new()),
+            MachineGraph::Mutation(_) => ModelTrace::Mutation(Vec::new()),
         },
     };
     let completion = if responses.len() > ir::MAX_OPS {

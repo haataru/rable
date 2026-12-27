@@ -379,6 +379,56 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         Ok(Some(old))
     }
 
+    /// Mathematical removal of exactly the last initialized element. The
+    /// backing identity/capacity is unchanged; spare storage is not exposed.
+    /// No allocator response, hidden write, or partially published value.
+    fn pop_packed(&mut self, local: ByteOwnerPlace, shape: ShapeId) -> R<Option<Vec<u8>>> {
+        let owner = self.owner(local, true)?;
+        if owner.shape != shape {
+            return Err(SequenceByteError::WrongType);
+        }
+        let layout = self
+            .plan
+            .layout(shape)
+            .ok_or(SequenceByteError::Invariant)?;
+        let len = self.len(local)?;
+        if owner.initialized.len() as u64 > owner.byte_capacity
+            || owner.byte_capacity > layout.byte_capacity()
+            || !owner.byte_capacity.is_multiple_of(layout.stride())
+        {
+            return Err(SequenceByteError::Invariant);
+        }
+        if len == 0 {
+            self.charge(1)?;
+            return Ok(None);
+        }
+        let range = layout
+            .initialized_element_range(len.checked_sub(1).ok_or(SequenceByteError::Invariant)?, len)
+            .ok_or(SequenceByteError::Invariant)?;
+        let start = usize::try_from(range.start).map_err(|_| SequenceByteError::Limit)?;
+        let end = usize::try_from(range.end).map_err(|_| SequenceByteError::Limit)?;
+        if end != owner.initialized.len() {
+            return Err(SequenceByteError::Invariant);
+        }
+        let old = owner
+            .initialized
+            .get(start..end)
+            .ok_or(SequenceByteError::Invariant)?
+            .to_vec();
+        layout
+            .decode_copy_bytes(&old)
+            .ok_or(SequenceByteError::Invariant)?;
+        self.charge(old.len())?;
+        // All fallible extent/encoding/work checks precede this one logical
+        // truncation. No record can be visible partially removed.
+        self.owners
+            .get_mut(&local)
+            .ok_or(SequenceByteError::Invariant)?
+            .initialized
+            .truncate(start);
+        Ok(Some(old))
+    }
+
     pub(crate) fn transfer(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
         let source_shape = self.owner(source, false)?.shape;
         if source_shape != self.role(dest, false)? {
@@ -493,6 +543,11 @@ impl<'a> SequenceByteTransactions<'a> {
             .replace_packed(ByteOwnerPlace::closed(local), index, shape, bytes)
     }
 
+    pub(crate) fn pop_packed(&mut self, local: LocalId, shape: ShapeId) -> R<Option<Vec<u8>>> {
+        self.storage
+            .pop_packed(ByteOwnerPlace::closed(local), shape)
+    }
+
     pub fn transfer(&mut self, source: LocalId, dest: LocalId) -> R<()> {
         self.storage
             .transfer(ByteOwnerPlace::closed(source), ByteOwnerPlace::closed(dest))
@@ -510,6 +565,110 @@ impl<'a> SequenceByteTransactions<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pop_storage_preflights_nominal_tail_extent_role_and_work() {
+        let source = include_str!("../tests/fixtures/native_sequence_sample.rb")
+            .replace("#[verified]", "struct Twin { tick:u64, reading:i16, active:bool, code:u8 }\n#[verified]")
+            .replace("let mut samples:Vec<Sample>", "let twin:Twin=new Twin{tick:7,reading:-1,active:false,code:99};\nlet mut samples:Vec<Sample>");
+        let module = ir::lower_module(&rable_syntax::parse(&source).unwrap()).unwrap();
+        let proof = crate::verify_sequence_module(&module).unwrap();
+        let plan = crate::prepare_native_sequence_layout(&proof).unwrap();
+        let shape = module
+            .shapes
+            .iter()
+            .position(|ty| matches!(ty,rable_mir::Ty::Record{name,..} if name=="Sample"))
+            .unwrap();
+        let twin = module
+            .shapes
+            .iter()
+            .position(|ty| matches!(ty,rable_mir::Ty::Record{name,..} if name=="Twin"))
+            .unwrap();
+        assert_eq!(
+            plan.layout(shape).unwrap().stride(),
+            plan.layout(twin).unwrap().stride()
+        );
+        let loc = |mutable| {
+            module.functions[0]
+                .locals
+                .iter()
+                .position(|decl| decl.kind == LocalKind::Owner(shape) && decl.mutable == mutable)
+                .unwrap()
+        };
+        let place = ByteOwnerPlace::closed(loc(true));
+        let immutable = ByteOwnerPlace::closed(loc(false));
+        let mut storage = ByteOwnerStorage::new(&plan);
+        assert_eq!(
+            storage.pop_packed(place, shape),
+            Err(SequenceByteError::NotLive)
+        );
+        storage.create(place).unwrap();
+        storage.create(immutable).unwrap();
+        let before = storage.snapshots();
+        assert_eq!(
+            storage.pop_packed(immutable, shape),
+            Err(SequenceByteError::WrongRole)
+        );
+        assert_eq!(
+            storage.pop_packed(place, twin),
+            Err(SequenceByteError::WrongType)
+        );
+        assert_eq!(storage.pop_packed(place, shape), Ok(None));
+        assert_eq!(storage.snapshots(), before);
+        storage
+            .reserve_to(place, 2, Some(ReserveResponse::Available))
+            .unwrap();
+        let empty = storage.snapshots();
+        assert_eq!(storage.pop_packed(place, shape), Ok(None));
+        assert_eq!(storage.snapshots(), empty);
+        let first = [255, 255, 255, 255, 255, 255, 255, 255, 0, 128, 1, 42];
+        let last = [7, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 99];
+        storage.push_packed(place, shape, &first).unwrap();
+        storage.push_packed(place, shape, &last).unwrap();
+        let full = storage.snapshots();
+        // Inject malformed internal data only in this private unit test.
+        storage.owners.get_mut(&place).unwrap().initialized[22] = 2;
+        let malformed = storage.snapshots();
+        assert_eq!(
+            storage.pop_packed(place, shape),
+            Err(SequenceByteError::Invariant)
+        );
+        assert_eq!(storage.snapshots(), malformed);
+        storage.owners.get_mut(&place).unwrap().initialized[22] = 0;
+        assert_eq!(storage.snapshots(), full);
+        assert_eq!(
+            storage.owners.get_mut(&place).unwrap().initialized.pop(),
+            Some(99)
+        );
+        let short = storage.snapshots();
+        assert_eq!(
+            storage.pop_packed(place, shape),
+            Err(SequenceByteError::Invariant)
+        );
+        assert_eq!(storage.snapshots(), short);
+        storage.owners.get_mut(&place).unwrap().initialized.push(99);
+        assert_eq!(storage.snapshots(), full);
+        storage.owners.get_mut(&place).unwrap().byte_capacity = 12;
+        let bad_cap = storage.snapshots();
+        assert_eq!(
+            storage.pop_packed(place, shape),
+            Err(SequenceByteError::Invariant)
+        );
+        assert_eq!(storage.snapshots(), bad_cap);
+        storage.owners.get_mut(&place).unwrap().byte_capacity = 24;
+        storage.remaining = 0;
+        assert_eq!(
+            storage.pop_packed(place, shape),
+            Err(SequenceByteError::Limit)
+        );
+        assert_eq!(storage.snapshots(), full);
+        storage.remaining = 100;
+        assert_eq!(storage.pop_packed(place, shape), Ok(Some(last.to_vec())));
+        assert_eq!(storage.snapshot(place).unwrap().initialized, first);
+        assert_eq!(storage.snapshot(place).unwrap().identity, 0);
+        assert_eq!(storage.snapshot(place).unwrap().byte_capacity, 24);
+        assert!(storage.well_formed());
+    }
 
     #[test]
     fn replacement_storage_rejects_malformed_operands_before_even_none() {

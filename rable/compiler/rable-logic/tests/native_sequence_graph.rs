@@ -1,9 +1,10 @@
 use rable_logic::{
-    ByteReplaceEvent, ByteReplaceExit, ByteReplaceReport, ByteReplaceStep, ByteSequenceCompletion,
-    ByteSequenceEvent, ByteSequenceReport, PackedSequenceCopy, SequenceByteError,
-    SequenceByteSnapshot, SequenceSite, evaluate_byte_replace_graph, evaluate_byte_sequence_graph,
-    lower_byte_sequence_graph, prepare_byte_replace_graph, prepare_composed_byte_graph,
-    prepare_native_sequence_layout, verify_sequence_module,
+    ByteMutationEvent, ByteMutationExit, ByteReplaceEvent, ByteReplaceExit, ByteReplaceReport,
+    ByteReplaceStep, ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceReport,
+    PackedSequenceCopy, SequenceByteError, SequenceByteSnapshot, SequenceSite,
+    evaluate_byte_pop_graph, evaluate_byte_replace_graph, evaluate_byte_sequence_graph,
+    lower_byte_sequence_graph, prepare_byte_pop_graph, prepare_byte_replace_graph,
+    prepare_composed_byte_graph, prepare_native_sequence_layout, verify_sequence_module,
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{self as ir, SequenceModule, Value};
@@ -102,6 +103,12 @@ fn reference_steps(module: &SequenceModule, reference: &ModuleReport) -> Vec<Byt
                     owner: *owner,
                     index: *index,
                     value: packed(value),
+                    dest: *dest,
+                    old: old.as_ref().map(packed),
+                }
+            } else if let ModuleEvent::Operation(Event::TryPop { owner, dest, old }) = &step.event {
+                ByteMutationEvent::TryPop {
+                    owner: *owner,
                     dest: *dest,
                     old: old.as_ref().map(packed),
                 }
@@ -551,6 +558,225 @@ fn replacement_profile_still_rejects_pop() {
     let module = lower(&source);
     let proof = verify_sequence_module(&module).unwrap();
     assert!(prepare_byte_replace_graph(&proof).is_err());
+    assert!(prepare_native_sequence_layout(&proof).is_err());
+    assert!(prepare_composed_byte_graph(&proof).is_err());
+}
+
+const POP_SCALAR: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20||result==42}
+{
+    let mut v:Vec<u8>=vec_empty::<u8>();
+    match vec_try_pop(&mut v) {
+        Option::<u8>::Some(unexpected)=>{vec_drop(v);return 99;},
+        Option::<u8>::None=>{},
+    }
+    let ready:bool=vec_try_reserve(&mut v,2);
+    if ready {} else {vec_drop(v);return 20;}
+    match vec_try_pop(&mut v) {
+        Option::<u8>::Some(unexpected)=>{vec_drop(v);return 99;},
+        Option::<u8>::None=>{},
+    }
+    let first:bool=vec_try_push(&mut v,0);
+    if first {} else {vec_drop(v);return 99;}
+    let second:bool=vec_try_push(&mut v,42);
+    if second {} else {vec_drop(v);return 99;}
+    let mut saved:u8=0;
+    match vec_try_pop(&mut v) {
+        Option::<u8>::Some(previous)=>{saved=previous;},
+        Option::<u8>::None=>{vec_drop(v);return 99;},
+    }
+    match vec_try_pop(&mut v) {
+        Option::<u8>::Some(previous)=>{},
+        Option::<u8>::None=>{vec_drop(v);return 99;},
+    }
+    match vec_try_pop(&mut v) {
+        Option::<u8>::Some(unexpected)=>{vec_drop(v);return 99;},
+        Option::<u8>::None=>{},
+    }
+    let reused:bool=vec_try_push(&mut v,saved);
+    if reused {} else {vec_drop(v);return 99;}
+    let mut moved:Vec<u8>=v;
+    match vec_try_pop(&mut moved) {
+        Option::<u8>::Some(previous)=>{vec_drop(moved);return previous;},
+        Option::<u8>::None=>{vec_drop(moved);return 99;},
+    }
+}
+"#;
+const POP_RECORD: &str = r#"
+struct Sample { tick:u64, reading:i16, active:bool, code:u8 }
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20||result==21||result==42}
+{
+    let mut samples:Vec<Sample>=vec_empty::<Sample>();
+    let ready:bool=vec_try_reserve(&mut samples,2);
+    if ready {} else {vec_drop(samples);return 20;}
+    let first:Sample=new Sample{tick:18446744073709551615,reading:-32768,active:true,code:42};
+    let second:Sample=new Sample{tick:0,reading:32767,active:false,code:21};
+    let a:bool=vec_try_push(&mut samples,first);
+    if a {} else {vec_drop(samples);return 99;}
+    let b:bool=vec_try_push(&mut samples,second);
+    if b {} else {vec_drop(samples);return 99;}
+    let mut peer:Vec<u16>=vec_empty::<u16>();
+    let peer_ready:bool=vec_try_reserve(&mut peer,1);
+    if peer_ready {
+        let peer_added:bool=vec_try_push(&mut peer,65535);
+        if peer_added {} else {vec_drop(peer);vec_drop(samples);return 99;}
+    } else {vec_drop(peer);vec_drop(samples);return 21;}
+    match vec_try_pop(&mut samples) {
+        Option::<Sample>::Some(previous)=>{
+            let mut moved:Vec<Sample>=samples;
+            let reused:bool=vec_try_push(&mut moved,previous);
+            if reused {} else {vec_drop(peer);vec_drop(moved);return 99;}
+            match vec_try_pop(&mut moved) {
+                Option::<Sample>::Some(repeated)=>{},
+                Option::<Sample>::None=>{vec_drop(peer);vec_drop(moved);return 99;},
+            }
+            match vec_try_pop(&mut moved) {
+                Option::<Sample>::Some(initial)=>{
+                    match vec_try_pop(&mut moved) {
+                        Option::<Sample>::Some(unexpected)=>{vec_drop(peer);vec_drop(moved);return 99;},
+                        Option::<Sample>::None=>{},
+                    }
+                    vec_drop(peer);vec_drop(moved);return initial.code;
+                },
+                Option::<Sample>::None=>{vec_drop(peer);vec_drop(moved);return 99;},
+            }
+        },
+        Option::<Sample>::None=>{vec_drop(peer);vec_drop(samples);return 99;},
+    }
+}
+"#;
+
+#[test]
+fn isolated_pop_graph_exact_scalar_and_nominal_histories() {
+    for (source, growth) in [(POP_SCALAR, 1), (POP_RECORD, 2)] {
+        let module = lower(source);
+        let proof = verify_sequence_module(&module).unwrap();
+        assert!(prepare_native_sequence_layout(&proof).is_err());
+        assert!(prepare_composed_byte_graph(&proof).is_err());
+        assert!(prepare_byte_replace_graph(&proof).is_err());
+        let plan = prepare_byte_pop_graph(&proof).unwrap();
+        assert!(std::ptr::eq(plan.verified_module(), &proof));
+        assert_eq!(plan.max_growth_responses(), growth);
+        for (lowered, source) in plan.blocks().iter().zip(&module.functions[0].blocks) {
+            assert_eq!(lowered.instructions.len(), source.ops.len());
+            match (&lowered.exit, &source.exit) {
+                (
+                    ByteMutationExit::TryPop {
+                        owner,
+                        dest,
+                        some_block,
+                        none_block,
+                    },
+                    ir::Exit::TryPop {
+                        owner: o,
+                        dest: d,
+                        some_block: s,
+                        none_block: n,
+                    },
+                ) => assert_eq!((*owner, *dest, *some_block, *none_block), (*o, *d, *s, *n)),
+                (ByteMutationExit::Ordinary(_), ir::Exit::TryPop { .. }) => {
+                    panic!("lost conditional pop")
+                }
+                (ByteMutationExit::Ordinary(_), _) => {}
+                _ => panic!("unexpected conditional mutation"),
+            }
+        }
+        for mask in 0..8 {
+            let schedule = std::array::from_fn::<_, 3, _>(|i| {
+                if mask & (1 << i) == 0 {
+                    R::Denied
+                } else {
+                    R::Available
+                }
+            });
+            let actual = evaluate_byte_pop_graph(&plan, &schedule);
+            compare_replace(&module, &schedule, &actual);
+            assert!(actual.live.is_empty());
+        }
+        for schedule in [&[][..], &[R::Available][..], &[R::Denied][..]] {
+            compare_replace(&module, schedule, &evaluate_byte_pop_graph(&plan, schedule));
+        }
+        let full = evaluate_byte_pop_graph(&plan, &[R::Available, R::Available]);
+        assert_eq!(full.completion, ByteSequenceCompletion::Returned(42));
+        assert_eq!(full.responses_consumed, growth);
+        let pops: Vec<_> = full
+            .steps
+            .iter()
+            .filter_map(|step| match &step.event {
+                ByteMutationEvent::TryPop { owner, old, .. } => Some((
+                    old.as_ref().map(|old| old.bytes.clone()),
+                    step.live.iter().find(|s| s.local == *owner).unwrap(),
+                    &step.live,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(pops.iter().all(|(_, owner, _)| owner.identity == 0));
+        if source == POP_SCALAR {
+            assert_eq!(
+                pops.iter()
+                    .map(|(old, _, _)| old.clone())
+                    .collect::<Vec<_>>(),
+                [
+                    None,
+                    None,
+                    Some(vec![42]),
+                    Some(vec![0]),
+                    None,
+                    Some(vec![42])
+                ]
+            );
+            assert_eq!(
+                pops.iter()
+                    .map(|(_, owner, _)| (owner.byte_capacity, owner.initialized.clone()))
+                    .collect::<Vec<_>>(),
+                [
+                    (0, vec![]),
+                    (2, vec![]),
+                    (2, vec![0]),
+                    (2, vec![]),
+                    (2, vec![]),
+                    (2, vec![])
+                ]
+            );
+            assert_eq!(pops[3].2, pops[4].2);
+            assert_ne!(pops[4].1.local, pops[5].1.local);
+        } else {
+            let first = vec![255, 255, 255, 255, 255, 255, 255, 255, 0, 128, 1, 42];
+            let second = vec![0, 0, 0, 0, 0, 0, 0, 0, 255, 127, 0, 21];
+            assert_eq!(
+                pops.iter()
+                    .map(|(old, _, _)| old.clone())
+                    .collect::<Vec<_>>(),
+                [
+                    Some(second.clone()),
+                    Some(second),
+                    Some(first.clone()),
+                    None
+                ]
+            );
+            assert_eq!(
+                pops.iter()
+                    .map(|(_, owner, _)| (owner.byte_capacity, owner.initialized.clone()))
+                    .collect::<Vec<_>>(),
+                [(24, first.clone()), (24, first), (24, vec![]), (24, vec![])]
+            );
+            assert_ne!(pops[0].1.local, pops[1].1.local);
+            assert_eq!(pops[2].2, pops[3].2);
+            let peer = pops[0].2.iter().find(|s| s.identity == 1).unwrap();
+            assert_eq!(peer.initialized, [255, 255]);
+            assert_eq!(peer.byte_capacity, 2);
+            assert!(pops.iter().all(|(_, _, live)| live.contains(peer)));
+        }
+    }
+}
+
+#[test]
+fn pop_profile_does_not_admit_replace_or_widen_legacy() {
+    let module = lower(REPLACE_SCALAR);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(prepare_byte_pop_graph(&proof).is_err());
+    assert!(prepare_byte_replace_graph(&proof).is_ok());
     assert!(prepare_native_sequence_layout(&proof).is_err());
     assert!(prepare_composed_byte_graph(&proof).is_err());
 }
