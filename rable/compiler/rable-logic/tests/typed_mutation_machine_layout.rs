@@ -88,6 +88,9 @@ fn catalog(plan: &PreparedTypedMutationMachineLayout<'_>) {
                 },
                 plan.layout(shape).unwrap().stride() as u32,
             ),
+            ir::LocalKind::Shared(_) | ir::LocalKind::Exclusive(_) => {
+                panic!("loan role cannot enter this machine layout")
+            }
         };
         assert_eq!(slot.role(), role);
         assert_eq!(slot.width(), width);
