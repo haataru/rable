@@ -57,3 +57,35 @@ cannot be used merely because its slots could physically hold these bits.
 HashSet remains a pure typed semantic facade: duplicate insertion changes no
 revision or stored slot, so silently treating duplicate as raw MapPut would
 not be a valid lowering.
+
+## Finite typed return proof
+
+The private verify_typed(source) API constructs a VerifiedTypedHeapMap only
+from lower_typed_source. It independently checks the entire source-bound
+catalog (including operations beyond a missing allocator answer). The
+elementary proof table transition engine is reused internally, not the
+legacy source verifier. A separate immutable witness map binds each minted
+owner identity to its exact map type for its full live and retired lifetime.
+Every step checks all initialized slots under that identity's kind, including
+stale vacant lanes, and exact typed results; status is distinct and absent
+payload zero is canonical for the recorded value kind. A move cannot retag
+the same word into a different scalar kind. The proof records both before
+and after observations, complete typed return or missing allocation boundary,
+consumed/unused responses and the exact boundary state.
+
+All 2^K full and shorter finite choices are enumerated, including unused
+responses caused by a no-op reserve. Every completed history must satisfy the
+exact typed return disjunction; a false contract reports a typed
+counterexample. Only after the independent elementary proof succeeds, each
+history is replayed by the independent typed Store and raw 24-byte footprint
+bridge. Exact before/after state, immutable witnesses, result ID/type/status/
+payload, completion/missing site/owner/target, consumed/unused responses and
+the typed returned value must match. The sealed proof retains both histories
+and reference evaluations for the next private machine gate.
+
+This is exhaustive finite model verification of the admitted source profile,
+not a new general solver, native lowering, physical execution, or public
+build permission. A negative signed full-width result or u64::MAX is a
+mathematical scalar, not a Linux process exit code. The eventual native gate
+must independently bind the same original graph and image to decoded machine
+observation, with explicit return/exit representation limits.
