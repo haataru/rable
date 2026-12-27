@@ -1221,6 +1221,9 @@ ensures{proof_cap(result)==proof_cap(old(t)) && proof_prefix(result)==proof_pref
 #[path = "composed_text_differential.rs"]
 mod differential;
 
+#[path = "composed_text_compare.rs"]
+mod compare;
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "composed_text_fixture_native.rs"]
 mod native;

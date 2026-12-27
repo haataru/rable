@@ -56,53 +56,65 @@ fn identity(n: u64) -> Result<u64> {
 }
 // Exact independent encoding of the fixture's four scalar types, never the
 // prepared graph's byte layout or the proof's event rows.
-fn bytes(v: &Value) -> Vec<u8> {
-    match v {
+fn bytes(v: &Value) -> Result<Vec<u8>> {
+    Ok(match v {
         Value::U8(v) => vec![*v],
         Value::U16(v) => v.to_le_bytes().to_vec(),
         Value::U64(v) => v.to_le_bytes().to_vec(),
         Value::Bool(v) => vec![u8::from(*v)],
-        _ => panic!("fixture scalar"),
-    }
+        _ => return Err("unsupported text scalar".into()),
+    })
 }
-fn copy(v: &TypedValue) -> PackedSequenceCopy {
-    PackedSequenceCopy {
+fn copy(v: &TypedValue) -> Result<PackedSequenceCopy> {
+    Ok(PackedSequenceCopy {
         shape: v.shape,
-        bytes: bytes(&v.value),
-    }
+        bytes: bytes(&v.value)?,
+    })
 }
-fn snapshot(m: &ir::SequenceModule, s: &Snapshot) -> TypedByteOwnerSnapshot {
-    let width = match m.shapes[s.shape] {
-        Ty::U8 => 1,
-        Ty::U16 => 2,
-        _ => panic!("fixture owner shape"),
+fn snapshot(m: &ir::SequenceModule, s: &Snapshot) -> Result<TypedByteOwnerSnapshot> {
+    let width = match m.shapes.get(s.shape) {
+        Some(Ty::U8) => 1,
+        Some(Ty::U16) => 2,
+        _ => return Err("unsupported text owner shape".into()),
     };
-    TypedByteOwnerSnapshot {
+    Ok(TypedByteOwnerSnapshot {
         local: s.local,
         identity: s.id.generation(),
         shape: s.shape,
         flavor: s.flavor,
-        byte_capacity: s.capacity * width,
-        initialized: s.initialized.iter().flat_map(bytes).collect(),
-    }
+        byte_capacity: s
+            .capacity
+            .checked_mul(width)
+            .ok_or("text capacity overflow")?,
+        initialized: s
+            .initialized
+            .iter()
+            .map(bytes)
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect(),
+    })
 }
-pub(super) fn live(m: &ir::SequenceModule, s: &[ModuleSnapshot]) -> Vec<ComposedByteOwner> {
+pub(super) fn live(m: &ir::SequenceModule, s: &[ModuleSnapshot]) -> Result<Vec<ComposedByteOwner>> {
     let mut a = s
         .iter()
-        .map(|s| ComposedByteOwner {
-            function: s.function,
-            activation: s.activation,
-            owner: snapshot(m, &s.owner),
+        .map(|s| {
+            Ok(ComposedByteOwner {
+                function: s.function,
+                activation: s.activation,
+                owner: snapshot(m, &s.owner)?,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     a.sort_by_key(|s| (s.activation, s.function, s.owner.local));
-    a
+    Ok(a)
 }
-fn args(m: &ir::SequenceModule, a: &[ModuleArgument]) -> Vec<TypedByteOwnerSnapshot> {
+fn args(m: &ir::SequenceModule, a: &[ModuleArgument]) -> Result<Vec<TypedByteOwnerSnapshot>> {
     a.iter()
         .map(|a| match a {
             ModuleArgument::Take(s) => snapshot(m, s),
-            _ => panic!("only owner arguments"),
+            _ => Err("unsupported text argument".into()),
         })
         .collect()
 }
@@ -116,11 +128,11 @@ pub(super) fn site(s: ModuleSite) -> SequenceModuleSite {
         },
     }
 }
-pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
-    match e {
+pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> Result<E> {
+    Ok(match e {
         ModuleEvent::Enter { caller, arguments } => E::Enter {
             caller: caller.map(site),
-            arguments: args(m, arguments),
+            arguments: args(m, arguments)?,
         },
         ModuleEvent::Call {
             callee,
@@ -130,7 +142,7 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
         } => E::Call {
             callee: *callee,
             callee_activation: *callee_activation,
-            arguments: args(m, arguments),
+            arguments: args(m, arguments)?,
             dest: *dest,
         },
         ModuleEvent::Return {
@@ -139,14 +151,14 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
             value,
             relation_holds,
         } => {
-            assert!(*relation_holds);
+            need!(*relation_holds);
             E::Return {
                 caller: caller.map(site),
-                arguments: args(m, arguments),
+                arguments: args(m, arguments)?,
                 value: match value {
-                    ModuleResult::Copy(v) => ComposedByteReturn::Copy(copy(v)),
-                    ModuleResult::Owner(o) => ComposedByteReturn::Owner(snapshot(m, o)),
-                    _ => panic!("unsupported unit"),
+                    ModuleResult::Copy(v) => ComposedByteReturn::Copy(copy(v)?),
+                    ModuleResult::Owner(o) => ComposedByteReturn::Owner(snapshot(m, o)?),
+                    _ => return Err("unsupported text unit return".into()),
                 },
             }
         }
@@ -157,12 +169,12 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
         } => E::Resume {
             callee_activation: *callee_activation,
             dest: *dest,
-            owner: snapshot(m, s),
+            owner: snapshot(m, s)?,
         },
         ModuleEvent::Operation(e) => match e {
             Event::Copy { dest, value } => E::Operation(B::Copy {
                 dest: *dest,
-                value: copy(value),
+                value: copy(value)?,
             }),
             Event::Empty { owner } => E::Operation(B::Empty { owner: *owner }),
             Event::Reserve {
@@ -182,7 +194,7 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                 success,
             } => E::Operation(B::Push {
                 owner: *owner,
-                value: copy(value),
+                value: copy(value)?,
                 success: *success,
             }),
             Event::At {
@@ -194,7 +206,7 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                 owner: *owner,
                 index: *index,
                 dest: *dest,
-                value: copy(value),
+                value: copy(value)?,
             }),
             Event::Len {
                 owner,
@@ -214,7 +226,7 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                 owner: *owner,
                 index: *index,
                 dest: *dest,
-                value: copy(value),
+                value: copy(value)?,
             },
             Event::TextLen {
                 owner,
@@ -233,9 +245,9 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                 kind,
             } => E::TextConversion {
                 source: *source,
-                before: snapshot(m, before),
+                before: snapshot(m, before)?,
                 dest: *dest,
-                after: snapshot(m, after),
+                after: snapshot(m, after)?,
                 kind: match kind {
                     TextConversionKind::IntoBytes => K::IntoBytes,
                     TextConversionKind::Utf8Ok => K::Utf8Ok,
@@ -248,7 +260,7 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                 identity: id.generation(),
             }),
             Event::Drop { retired } => {
-                let s = snapshot(m, retired);
+                let s = snapshot(m, retired)?;
                 if s.flavor == OwnerFlavor::Utf8Text {
                     E::TextDrop { retired: s }
                 } else {
@@ -263,10 +275,10 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> E {
                     })
                 }
             }
-            other => panic!("unsupported fixture operation {other:?}"),
+            other => return Err(format!("unsupported text operation {other:?}")),
         },
-        other => panic!("unsupported fixture event {other:?}"),
-    }
+        other => return Err(format!("unsupported text event {other:?}")),
+    })
 }
 pub(super) fn lower(s: &str) -> ir::SequenceModule {
     ir::lower_module(&rable_syntax::parse(s).unwrap()).unwrap()
@@ -571,20 +583,26 @@ fn copy_write(
     step: &ComposedByteStep,
     event: &B,
 ) -> Result<Option<(usize, PackedSequenceCopy)>> {
-    let f = &module.functions[step.site.function];
+    let f = module
+        .functions
+        .get(step.site.function)
+        .ok_or("text source function absent")?;
     let scalar = |dest: usize, value: Value| -> Result<(usize, PackedSequenceCopy)> {
         let Some(LocalKind::Value(shape)) = f.locals.get(dest).map(|d| d.kind) else {
             return Err("expected Copy role absent".into());
         };
-        Ok((dest, copy(&TypedValue { shape, value })))
+        Ok((dest, copy(&TypedValue { shape, value })?))
     };
     Ok(match event {
         B::Copy { dest, value } | B::Project { dest, value, .. } | B::At { dest, value, .. } => {
             Some((*dest, value.clone()))
         }
         B::Reserve { success, .. } | B::Push { success, .. } => {
-            let dest = match &f.blocks[step.site.site.block].ops
-                [step.site.site.op.ok_or("local op site absent")?]
+            let dest = match f
+                .blocks
+                .get(step.site.site.block)
+                .and_then(|block| block.ops.get(step.site.site.op?))
+                .ok_or("local op site absent")?
             {
                 ir::Op::ReserveTo { success, .. } | ir::Op::Push { success, .. } => *success,
                 _ => return Err("expected success local op absent".into()),
@@ -979,13 +997,13 @@ fn compare_one(
         .iter()
         .map(|s| ComposedByteStep {
             site: site(s.site),
-            event: event(module, &s.event),
-            live: live(module, &s.live),
+            event: event(module, &s.event).unwrap(),
+            live: live(module, &s.live).unwrap(),
         })
         .collect::<Vec<_>>();
     let byte = evaluate_composed_text_graph(plan.graph(), &logical);
     assert_eq!(expected, byte.steps, "source vs byte history {schedule:?}");
-    assert_eq!(byte.live, live(module, &source.live));
+    assert_eq!(byte.live, live(module, &source.live).unwrap());
     assert_eq!(byte.responses_consumed, source.reserves_consumed);
     assert_eq!(
         byte.unused_responses,
@@ -1221,6 +1239,12 @@ fn all(source: &str, expected_status: u8, expected_prefixes: &[(&[u8], bool)], e
     check_descriptor(&plan, &fixture.descriptor).unwrap();
     let k = plan.max_growth_responses();
     assert_eq!(k, expected_k);
+    let matched =
+        super::compare::compare_all(&plan, &fixture.descriptor, |s| fixture.observe(s)).unwrap();
+    assert_eq!(
+        (matched.normal, matched.count, matched.growth),
+        (expected_status, 1usize << k, k)
+    );
     let mut complete = Vec::new();
     for schedule in schedules(k) {
         let result =
@@ -1392,6 +1416,44 @@ fn decoded_text_literal_boundary_matrix_all_schedules() {
     }
     let full = [0x61; 64];
     all(&single(&full, 64), 42, &[(&full, true)], 1);
+}
+
+#[test]
+fn reusable_text_gate_rejects_descriptor_decoder_and_false_exhaustion_without_launch() {
+    let module = lower(&single(&[0xc2, 0x80], 2));
+    let proof = verify_sequence_module(&module).unwrap();
+    let graph = prepare_composed_text_graph(&proof).unwrap();
+    let plan = prepare_composed_text_machine_layout(&graph).unwrap();
+    let fixture = prepare_fixture(&plan).unwrap();
+    let mut bad = fixture.descriptor.clone();
+    bad.shapes[0].width += 1;
+    let mut called = false;
+    assert!(
+        super::compare::compare_all(&plan, &bad, |_| {
+            called = true;
+            Err("unexpected callback".into())
+        })
+        .is_err()
+    );
+    assert!(!called);
+    assert!(
+        super::compare::compare_all(&plan, &fixture.descriptor, |s| {
+            let mut actual = fixture.observe(s)?;
+            actual.elf.exit ^= 1;
+            Ok(actual)
+        })
+        .is_err()
+    );
+    assert!(
+        super::compare::compare_all(&plan, &fixture.descriptor, |s| {
+            if s.is_empty() {
+                Err("unknown error instead of exact missing response".into())
+            } else {
+                fixture.observe(s)
+            }
+        })
+        .is_err()
+    );
 }
 #[test]
 fn decoded_text_recover_retry_peer_and_helper_all_three_growth_histories() {
