@@ -7,7 +7,8 @@
 pub struct HashMapModel { keys:[u64;4], values:[u64;4], occupied:[u64;4], cap:u64 }
 pub struct HashLookup { found:bool, position:u64, value:u64 }
 // status: 0 inserted, 1 replaced (previous meaningful), 2 full.
-pub struct HashPut { state:HashMapModel, status:u8, position:u64, previous:u64 }
+pub struct HashPut { state:HashMapModel, status:u8, position:u64, previous:u64, home:u64, quotient:u64 }
+struct HashHome { index:u64, quotient:u64 }
 pub struct HashRemove { state:HashMapModel, removed:bool, position:u64, previous:u64 }
 // status: 0 grown, 1 invalid non-increasing/outside bound, 2 allocation denied.
 pub struct HashGrow { state:HashMapModel, status:u8 }
@@ -47,6 +48,19 @@ fn find(m:HashMapModel,key:u64)->u64
         i=i+1;
     }
     return i;
+}
+
+// A quotient/remainder witness expresses the exact modulo relationship in
+// contracts without unsupported `%` or `/` syntax inside specifications.
+#[verified] #[total]
+fn home(key:u64,cap:u64)->HashHome
+    requires { 1<=cap && cap<=4 }
+    ensures { result.index<cap && ((cap==1 && result.quotient+result.index==key) || (cap==2 && result.quotient*2+result.index==key) || (cap==3 && result.quotient*3+result.index==key) || (cap==4 && result.quotient*4+result.index==key)) }
+{
+    if cap==1 {return new HashHome{index:0,quotient:key};}
+    if cap==2 {return new HashHome{index:key%2,quotient:key/2};}
+    if cap==3 {return new HashHome{index:key%3,quotient:key/3};}
+    return new HashHome{index:key%4,quotient:key/4};
 }
 
 // Search the exact cyclic priority order [start,cap), [0,start).
@@ -125,9 +139,11 @@ pub fn hash_put(m:HashMapModel,key:u64,value:u64)->HashPut
     ensures { result.status==2 || (result.state.occupied[result.position]==1 && result.state.keys[result.position]==key && result.state.values[result.position]==value) }
     ensures { forall k:u64 in 0..4 { (result.status==0 && k==result.position) || (result.state.keys[k]==m.keys[k] && result.state.occupied[k]==m.occupied[k]) } }
     ensures { forall k:u64 in 0..4 { (result.status!=2 && k==result.position) || result.state.values[k]==m.values[k] } }
-    ensures { result.status!=0 || (m.cap>0 && (result.position>=key%m.cap || (forall k:u64 in 0..4 { k<key%m.cap || k>=m.cap || m.occupied[k]==1 }))) }
-    ensures { result.status!=0 || (m.cap>0 && (result.position<key%m.cap || (forall k:u64 in 0..4 { k<key%m.cap || k>=result.position || m.occupied[k]==1 }))) }
-    ensures { result.status!=0 || (m.cap>0 && (result.position>=key%m.cap || (forall k:u64 in 0..4 { k>=result.position || m.occupied[k]==1 }))) }
+    ensures { result.status!=0 || (result.home<m.cap && ((m.cap==1 && result.quotient+result.home==key) || (m.cap==2 && result.quotient*2+result.home==key) || (m.cap==3 && result.quotient*3+result.home==key) || (m.cap==4 && result.quotient*4+result.home==key))) }
+    ensures { result.status==0 || (result.home==0 && result.quotient==0) }
+    ensures { result.status!=0 || (m.cap>0 && (result.position>=result.home || (forall k:u64 in 0..4 { k<result.home || k>=m.cap || m.occupied[k]==1 }))) }
+    ensures { result.status!=0 || (m.cap>0 && (result.position<result.home || (forall k:u64 in 0..4 { k<result.home || k>=result.position || m.occupied[k]==1 }))) }
+    ensures { result.status!=0 || (m.cap>0 && (result.position>=result.home || (forall k:u64 in 0..4 { k>=result.position || m.occupied[k]==1 }))) }
     ensures { result.status==0 || result.state.occupied[0]+result.state.occupied[1]+result.state.occupied[2]+result.state.occupied[3] == m.occupied[0]+m.occupied[1]+m.occupied[2]+m.occupied[3] }
     ensures { result.status!=0 || result.state.occupied[0]+result.state.occupied[1]+result.state.occupied[2]+result.state.occupied[3] == m.occupied[0]+m.occupied[1]+m.occupied[2]+m.occupied[3]+1 }
 {
@@ -136,15 +152,16 @@ pub fn hash_put(m:HashMapModel,key:u64,value:u64)->HashPut
     if i<m.cap {
         let previous:u64=m.values[i];
         next.values[i]=value;
-        return new HashPut{state:next,status:1,position:i,previous:previous};
+        return new HashPut{state:next,status:1,position:i,previous:previous,home:0,quotient:0};
     }
-    if m.cap==0 {return new HashPut{state:next,status:2,position:0,previous:0};}
-    let pos=vacancy(m,key%m.cap);
-    if pos==m.cap {return new HashPut{state:next,status:2,position:pos,previous:0};}
+    if m.cap==0 {return new HashPut{state:next,status:2,position:0,previous:0,home:0,quotient:0};}
+    let h=home(key,m.cap);
+    let pos=vacancy(m,h.index);
+    if pos==m.cap {return new HashPut{state:next,status:2,position:pos,previous:0,home:0,quotient:0};}
     next.occupied[pos]=1;
     next.keys[pos]=key;
     next.values[pos]=value;
-    return new HashPut{state:next,status:0,position:pos,previous:0};
+    return new HashPut{state:next,status:0,position:pos,previous:0,home:h.index,quotient:h.quotient};
 }
 
 #[verified] #[total]
@@ -175,6 +192,33 @@ pub fn hash_remove(m:HashMapModel,key:u64)->HashRemove
     return new HashRemove{state:next,removed:true,position:i,previous:previous};
 }
 
+// Narrow compositional fresh-placement theorem for rehash. Unlike the public
+// put result, no replacement/full branch or inactive quotient is relevant.
+struct FreshHashSlot { state:HashMapModel, position:u64 }
+#[verified] #[total]
+fn insert_for_growth(m:HashMapModel,key:u64,value:u64)->FreshHashSlot
+    requires { m.cap<=4 && m.cap>0 }
+    requires { forall k:u64 in 0..4 { m.occupied[k]<=1 && (k<m.cap || m.occupied[k]==0) } }
+    requires { forall i:u64 in 0..4 { forall j:u64 in 0..4 { i>=j || m.occupied[i]==0 || m.occupied[j]==0 || m.keys[i]!=m.keys[j] } } }
+    requires { forall k:u64 in 0..4 { m.occupied[k]==0 || m.keys[k]!=key } }
+    requires { exists k:u64 in 0..4 { k<m.cap && m.occupied[k]==0 } }
+    ensures { result.state.cap==m.cap && result.position<m.cap && m.occupied[result.position]==0 }
+    ensures { result.state.occupied[result.position]==1 && result.state.keys[result.position]==key && result.state.values[result.position]==value }
+    ensures { forall k:u64 in 0..4 { k==result.position || (result.state.occupied[k]==m.occupied[k] && result.state.keys[k]==m.keys[k] && result.state.values[k]==m.values[k]) } }
+    ensures { forall k:u64 in 0..4 { result.state.occupied[k]<=1 && (k<result.state.cap || result.state.occupied[k]==0) } }
+    ensures { forall i:u64 in 0..4 { forall j:u64 in 0..4 { i>=j || result.state.occupied[i]==0 || result.state.occupied[j]==0 || result.state.keys[i]!=result.state.keys[j] } } }
+    ensures { result.state.occupied[0]+result.state.occupied[1]+result.state.occupied[2]+result.state.occupied[3]==m.occupied[0]+m.occupied[1]+m.occupied[2]+m.occupied[3]+1 }
+{
+    let h=home(key,m.cap);
+    let pos=vacancy(m,h.index);
+    assert(pos<m.cap);
+    let mut next=m;
+    next.occupied[pos]=1;
+    next.keys[pos]=key;
+    next.values[pos]=value;
+    return new FreshHashSlot{state:next,position:pos};
+}
+
 // Allocation availability is an explicit input to the mathematical model.
 // No host allocation happens. Rebuild off to the side and commit only after
 // every old occupied slot has been inserted in its new hash/probe table.
@@ -203,23 +247,19 @@ pub fn hash_grow(m:HashMapModel,requested:u64,available:bool)->HashGrow
     if requested<=m.cap || requested>4 {return new HashGrow{state:m,status:1};}
     if !available {return new HashGrow{state:m,status:2};}
     let mut next=hash_empty(requested);
-    let mut i:u64=0;
-    while i<m.cap
-        invariant { i<=m.cap && m.cap<requested && requested<=4 && next.cap==requested }
-        invariant { forall k:u64 in 0..4 { next.occupied[k]<=1 && (k<next.cap || next.occupied[k]==0) } }
-        invariant { forall a:u64 in 0..4 { forall b:u64 in 0..4 { a>=b || next.occupied[a]==0 || next.occupied[b]==0 || next.keys[a]!=next.keys[b] } } }
-        invariant { next.occupied[0]+next.occupied[1]+next.occupied[2]+next.occupied[3] <= i }
-        invariant { forall k:u64 in 0..4 { k>=i || m.occupied[k]==0 || (exists j:u64 in 0..4 { next.occupied[j]==1 && next.keys[j]==m.keys[k] && next.values[j]==m.values[k] }) } }
-        invariant { forall j:u64 in 0..4 { next.occupied[j]==0 || (exists k:u64 in 0..4 { k<i && m.occupied[k]==1 && m.keys[k]==next.keys[j] && m.values[k]==next.values[j] }) } }
-        decreases { m.cap-i }
-    {
-        if m.occupied[i]==1 {
-            let inserted=hash_put(next,m.keys[i],m.values[i]);
-            // Valid growth has one still-free slot and no duplicate key.
-            assert(inserted.status==0);
-            next=inserted.state;
-        }
-        i=i+1;
+    // Strict growth inside four slots means the fourth old slot is vacant.
+    assert(m.occupied[3]==0);
+    if m.occupied[0]==1 {
+        let inserted=insert_for_growth(next,m.keys[0],m.values[0]);
+        next=inserted.state;
+    }
+    if m.occupied[1]==1 {
+        let inserted=insert_for_growth(next,m.keys[1],m.values[1]);
+        next=inserted.state;
+    }
+    if m.occupied[2]==1 {
+        let inserted=insert_for_growth(next,m.keys[2],m.values[2]);
+        next=inserted.state;
     }
     return new HashGrow{state:next,status:0};
 }

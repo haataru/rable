@@ -93,6 +93,16 @@ impl Table {
                 Value::U8(status),
                 Value::U64(pos as u64),
                 Value::U64(previous),
+                Value::U64(if status == 0 {
+                    key % self.cap as u64
+                } else {
+                    0
+                }),
+                Value::U64(if status == 0 {
+                    key / self.cap as u64
+                } else {
+                    0
+                }),
             ],
         )
     }
@@ -296,7 +306,14 @@ fn false_obligation()->u8 ensures{result==0}{
         result
             .findings
             .iter()
-            .any(|f| f.verdict == Verdict::Refuted),
+            .filter(|f| f.function != "false_obligation")
+            .all(|f| f.verdict == Verdict::Proved)
+    );
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|f| f.function == "false_obligation" && f.verdict == Verdict::Refuted),
         "{:?}",
         result.findings
     );

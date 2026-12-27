@@ -6,8 +6,8 @@ replacement and capacity-limited insertion; it is not a dynamic hash map.
 This separate candidate [`HashMapModel`](../library/hash_map_model.rb) starts
 with exact `u64` keys and `u64` Copy values, four initialized inline backing
 slots and a logical capacity from zero to four. It has no heap allocator,
-clock, actual I/O, native admission or host callbacks. The source contracts
-and pure MIR oracle must pass before claiming this model verified.
+clock, actual I/O, native admission or host callbacks. The source contracts and 540-history pure MIR oracle pass in the isolated
+model candidate; this is not native or heap evidence.
 
 ## Model contract
 
@@ -17,7 +17,9 @@ and pure MIR oracle must pass before claiming this model verified.
   values, never sentinels. An absent result has a separate Boolean or tag.
 - `hash_get` scans the full logical table. `hash_put` replaces an existing
   key even in a full table; if new, it begins at `key % cap` and searches
-  the exact cyclic first-free order, without modulo by zero. No free slot
+  the exact cyclic first-free order, without modulo by zero. The inserted
+  result carries an exact quotient/remainder witness (no division/remainder
+  in specification syntax). No free slot
   returns status 2 and preserves all fields. Replacement returns the exact
   previous value and changes only the selected value; new insertion changes
   only the selected slot. `hash_remove` clears occupancy, returns the old
@@ -29,7 +31,10 @@ and pure MIR oracle must pass before claiming this model verified.
   explicit modeled allocation response. On either invalid capacity or
   denied allocation, all old fields are retained. For an available valid
   growth, rebuild on a separate empty table using the new modulus; insert
-  each old occupied entry in old slot order. The proof obligations are that
+  each old occupied entry in old slot order. Strict growth within four slots
+  means old slot 3 is vacant; the verified source makes the remaining three
+  possible fresh insertions explicit rather than using nested quantified
+  loop invariants. The proved obligations are that
   every insertion has fresh capacity and no duplicate, the result has unique
   initialized entries, and there is exact bidirectional key/value relation
   with the previous map. No entry may disappear, duplicate or change value.
@@ -40,6 +45,7 @@ and pure MIR oracle must pass before claiming this model verified.
   no guarantee when the caller supplies a different snapshot next time.
 
 The independent Rust `BTreeMap` oracle in `compiler/rable-logic/tests/hash_map_model.rs`
+checks 540 histories (all five initial capacities, repeated/maximal keys),
 checks the logical map separately from cyclic physical placement, repeats
 colliding/maximal keys, observes all initialized fields, checks old values,
 checks denial and invalid requests leave stale fields intact, and compares
