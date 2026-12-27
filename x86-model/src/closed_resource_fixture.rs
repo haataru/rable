@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "closed_typed_sample.rs"]
 mod typed;
 pub use typed::*;
+#[path = "closed_composed_typed.rs"]
+mod composed;
+pub use composed::*;
 #[path = "closed_resource_graph.rs"]
 mod graph;
 pub use graph::*;
@@ -386,6 +389,7 @@ pub(super) struct Watch {
     next_id: u64,
     returned: Option<u64>,
     typed: Option<typed::Trace>,
+    composed: Option<composed::Trace>,
     root: u16,
     generic: bool,
 }
@@ -510,6 +514,7 @@ impl Watch {
             next_id: 1,
             returned: None,
             typed: None,
+            composed: None,
             root: fixed_id(ResourceFixtureFunction::Main),
             generic: false,
         })
@@ -780,7 +785,7 @@ impl Watch {
             state: self.snapshot(),
         })?;
         let mut tracker = RoleWrites::new(activation, slot, role_len);
-        if self.typed.is_some() {
+        if self.typed.is_some() || self.composed.is_some() {
             tracker.recent = Some(vec![0; role_len]);
         }
         cpu.resource_frames.push(tracker);
@@ -806,6 +811,11 @@ impl Watch {
             retire: None,
             owner_result,
         });
+        if let Some(mut trace) = self.composed.take() {
+            let result = trace.enter_frame(self);
+            self.composed = Some(trace);
+            result?;
+        }
         Ok(())
     }
     fn before_frame(&self, cpu: &Cpu<'_>, i: &Instruction, f: &Active) -> Result<(), String> {
@@ -1027,6 +1037,11 @@ impl Watch {
                     }
                     self.returned = Some(raw);
                 }
+                if let Some(mut trace) = self.composed.take() {
+                    let result = trace.return_frame(self, &f, &tracker, raw);
+                    self.composed = Some(trace);
+                    result?;
+                }
             } else {
                 f.closing += 1;
                 f.next_ip = i.next_ip();
@@ -1069,6 +1084,11 @@ impl Watch {
             .is_some_and(|s| f.cells[usize::from(s)].word != Some(0))
         {
             return err("resource owner result destination is not vacant");
+        }
+        if let Some(mut trace) = self.composed.take() {
+            let result = trace.enter_helper(self, cpu, i, target, &site, &args);
+            self.composed = Some(trace);
+            result?;
         }
         self.enter_frame(cpu, i, target, args, site.owner_result)
     }
@@ -1140,6 +1160,11 @@ impl Watch {
         if let Some(mut typed) = self.typed.take() {
             let result = typed.enter_primitive(self, i, role, op);
             self.typed = Some(typed);
+            result?;
+        }
+        if let Some(mut trace) = self.composed.take() {
+            let result = trace.enter_primitive(self, i, role, op);
+            self.composed = Some(trace);
             result?;
         }
         self.runtime = Some(Runtime {
@@ -1383,6 +1408,11 @@ impl Watch {
                 self.handles.values().map(Handle::snapshot).collect(),
             )?;
         }
+        if let Some(mut trace) = self.composed.take() {
+            let checked = trace.finish_primitive(self, p.op, id, p.arg, result, p.before.clone());
+            self.composed = Some(trace);
+            checked?;
+        }
         self.record(ResourceGraphEvent::Primitive {
             operation: p.op,
             owner: id,
@@ -1393,6 +1423,9 @@ impl Watch {
         })
     }
     pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if let Some(trace) = &self.composed {
+            trace.check_suspended(self, cpu)?;
+        }
         if i.mnemonic() == M::Syscall {
             return self.syscall_before(cpu);
         }
@@ -1426,6 +1459,9 @@ impl Watch {
             return Ok(());
         }
         if self.runtime.is_some() {
+            if let Some(trace) = &self.composed {
+                trace.check_suspended(self, cpu)?;
+            }
             return Ok(());
         }
         if self.stack.last().is_some_and(|f| {
@@ -1438,6 +1474,11 @@ impl Watch {
         if let Some(mut typed) = self.typed.take() {
             let result = typed.observe_marker(self, cpu, i);
             self.typed = Some(typed);
+            result?;
+        }
+        if let Some(mut trace) = self.composed.take() {
+            let result = trace.observe_marker(self, cpu, i);
+            self.composed = Some(trace);
             result?;
         }
         if let Some((&function, _)) = self.functions.iter().find(|(_, r)| r.0 == cpu.ip) {

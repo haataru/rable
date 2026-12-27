@@ -29,6 +29,12 @@ pub use rable_x86_model::{
     model_repeated_stream_fixture_elf, model_repeated_stream_fixture_elf_checked,
 };
 pub use rable_x86_model::{
+    ComposedTypedAbi, ComposedTypedBoundary, ComposedTypedCallSite, ComposedTypedCopyBinding,
+    ComposedTypedEvent, ComposedTypedFixtureFrame, ComposedTypedFixturePlan,
+    ComposedTypedMarkerSite, ComposedTypedObservation, ComposedTypedOwnerBinding,
+    ComposedTypedPhase, ComposedTypedPrimitiveObservation, model_closed_composed_typed_elf,
+};
+pub use rable_x86_model::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
     FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,
     FileReadObservation, FileReadPolicy, FileValidatorPolicy, FileValidatorRead,
