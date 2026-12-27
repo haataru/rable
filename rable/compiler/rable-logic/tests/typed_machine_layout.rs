@@ -44,6 +44,9 @@ fn sample_machine_metadata_is_exact_fixed_frame_and_checked_sites() {
                     mutable: local.mutable,
                 }
             }
+            LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
+                panic!("fixed Sample profile must never admit a loan role")
+            }
         };
         assert_eq!(slot.role(), expected);
         assert_eq!(slot.reserved_width(), (slot.width() + 7) & !7);
