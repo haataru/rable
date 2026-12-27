@@ -351,6 +351,7 @@ fn tier256_reference_cannot_be_relabelled_at_decoder_gate() {
     // Deliberately fabricated wrong-tier record, not machine evidence. The
     // mismatch is checked before accepting any partial operation records.
     let wrong = HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+        mode: rable_semantics::HeapMapMode::Map,
         tier: T::Slots64,
         site: 1,
         offset: 0,

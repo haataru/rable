@@ -274,6 +274,7 @@ fn wrong_tier_and_non_power_of_two_never_become_oom() {
     // or a wide decoder result as the old tier. No trace authentication is
     // claimed for this deliberately fabricated mismatch record.
     let actual = HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+        mode: rable_semantics::HeapMapMode::Map,
         tier: T::Slots64,
         site: 1,
         offset: 0,
@@ -285,6 +286,16 @@ fn wrong_tier_and_non_power_of_two_never_become_oom() {
         tables: vec![],
         mappings: vec![],
     });
+    let mut set_mode = actual.clone();
+    let HeapMapModelRun::MissingResponse(ref mut set) = set_mode else {
+        unreachable!()
+    };
+    set.mode = rable_semantics::HeapMapMode::Set;
+    set.tier = T::Slots8;
+    assert_eq!(
+        compare_machine(&narrow, &set_mode).unwrap_err().mismatch,
+        Mismatch::Tier
+    );
     assert_eq!(
         compare_machine(&wide, &actual).unwrap_err().mismatch,
         Mismatch::Tier

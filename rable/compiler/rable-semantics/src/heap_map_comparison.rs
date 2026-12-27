@@ -443,46 +443,56 @@ fn wire_mapping(m: &rable_x86_model::HeapMapMapping) -> ObservedMapping {
         bytes: m.bytes.clone(),
     }
 }
-fn wire_steps(operations: &[rable_x86_model::HeapMapOperationObservation]) -> Vec<ObservedStep> {
+fn wire_steps(
+    operations: &[rable_x86_model::HeapMapOperationObservation],
+) -> Result<Vec<ObservedStep>, ComparisonError> {
     use rable_x86_model::{HeapMapEvent as E, HeapMapOperation as O};
     operations
         .iter()
-        .map(|o| ObservedStep {
-            site: o.site,
-            kind: match o.kind {
-                O::Create => Kind::Create,
-                O::Reserve => Kind::Reserve,
-                O::Put => Kind::Put,
-                O::Get => Kind::Get,
-                O::Remove => Kind::Remove,
-                O::Drop => Kind::Drop,
-                O::Move => Kind::Move,
-            },
-            args: o.args,
-            result: o.result,
-            before: o.before.iter().map(wire_mapping).collect(),
-            after: o.after.iter().map(wire_mapping).collect(),
-            owners_before: o.owners_before.clone(),
-            owners_after: o.owners_after.clone(),
-            table_before: o.table_before.iter().map(wire_table).collect(),
-            table_after: o.table_after.iter().map(wire_table).collect(),
-            events: o
-                .events
-                .iter()
-                .map(|e| match *e {
-                    E::Allocate { bytes, base } => ObservedEvent::Allocate { bytes, base },
-                    E::Release { base, bytes } => ObservedEvent::Release { base, bytes },
-                    E::Access {
-                        address,
-                        byte,
-                        write,
-                    } => ObservedEvent::Access {
-                        address,
-                        byte,
-                        write,
-                    },
-                })
-                .collect(),
+        .map(|o| {
+            Ok(ObservedStep {
+                site: o.site,
+                kind: match o.kind {
+                    O::Create => Kind::Create,
+                    O::Reserve => Kind::Reserve,
+                    O::Put => Kind::Put,
+                    O::SetInsert => {
+                        return Err(ComparisonError {
+                            site: o.site as usize,
+                            mismatch: Mismatch::Kind,
+                        });
+                    }
+                    O::Get => Kind::Get,
+                    O::Remove => Kind::Remove,
+                    O::Drop => Kind::Drop,
+                    O::Move => Kind::Move,
+                },
+                args: o.args,
+                result: o.result,
+                before: o.before.iter().map(wire_mapping).collect(),
+                after: o.after.iter().map(wire_mapping).collect(),
+                owners_before: o.owners_before.clone(),
+                owners_after: o.owners_after.clone(),
+                table_before: o.table_before.iter().map(wire_table).collect(),
+                table_after: o.table_after.iter().map(wire_table).collect(),
+                events: o
+                    .events
+                    .iter()
+                    .map(|e| match *e {
+                        E::Allocate { bytes, base } => ObservedEvent::Allocate { bytes, base },
+                        E::Release { base, bytes } => ObservedEvent::Release { base, bytes },
+                        E::Access {
+                            address,
+                            byte,
+                            write,
+                        } => ObservedEvent::Access {
+                            address,
+                            byte,
+                            write,
+                        },
+                    })
+                    .collect(),
+            })
         })
         .collect()
 }
@@ -504,12 +514,12 @@ pub fn compare_machine_tier(
     expected: &Evaluation,
     run: &rable_x86_model::HeapMapModelRun,
 ) -> Result<(), ComparisonError> {
-    use rable_x86_model::HeapMapModelRun as Run;
-    let actual_tier = match run {
-        Run::Complete(actual) => actual.tier,
-        Run::MissingResponse(actual) => actual.tier,
+    use rable_x86_model::{HeapMapMode, HeapMapModelRun as Run};
+    let (actual_tier, mode) = match run {
+        Run::Complete(actual) => (actual.tier, actual.mode),
+        Run::MissingResponse(actual) => (actual.tier, actual.mode),
     };
-    if expected.tier() != tier || actual_tier != tier {
+    if expected.tier() != tier || actual_tier != tier || mode != HeapMapMode::Map {
         return Err(ComparisonError {
             site: 0,
             mismatch: Mismatch::Tier,
@@ -518,13 +528,13 @@ pub fn compare_machine_tier(
     match run {
         Run::Complete(actual) => compare_finished(
             expected,
-            &wire_steps(&actual.operations),
+            &wire_steps(&actual.operations)?,
             actual.allocations_consumed,
             actual.unused_allocations,
         ),
         Run::MissingResponse(actual) => compare_missing(
             expected,
-            &wire_steps(&actual.operations),
+            &wire_steps(&actual.operations)?,
             &ObservedMissing {
                 site: actual.site,
                 args: actual.args,
