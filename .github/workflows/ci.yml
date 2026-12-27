@@ -253,10 +253,13 @@ jobs:
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_gate_rejects_changed_original_without_launch
             typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::private_scoped_pair_machine_matches_all_histories_without_host_execution
             typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_gate_rejects_changed_original_without_launch
+            typed_sequence_kernel::composed_typed_fixture::mutation::private_composed_mutation_exact_compiled_histories_without_launch
+            typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_physical_model_gate_without_launch
           )
           native_tests=(
             typed_sequence_kernel::composed_typed_fixture::scoped_loan_fixture::native::private_scoped_native_fixed_source_after_same_original_model_gate
             typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_fixed_source_after_same_original_model_gate
+            typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_normal_after_exact_model_gate
             typed_mutation_fixture::cases::native::private_mixed_mutation_normal_after_exact_model_gate
           )
           for test in "${model_tests[@]}"; do
@@ -315,6 +318,9 @@ jobs:
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::private_scoped_pair_machine_matches_all_histories_without_host_execution
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_gate_rejects_changed_original_without_launch
           --skip typed_sequence_kernel::composed_typed_fixture::scoped_pair_fixture::native::private_pair_native_fixed_source_after_same_original_model_gate
+          --skip typed_sequence_kernel::composed_typed_fixture::mutation::private_composed_mutation_exact_compiled_histories_without_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_physical_model_gate_without_launch
+          --skip typed_sequence_kernel::composed_typed_fixture::mutation::native::private_composed_mutation_normal_after_exact_model_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
