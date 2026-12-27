@@ -9,9 +9,9 @@ use rable_logic::{
 };
 use rable_mir::owned_sequence::{OwnerFlavor, OwnerType};
 use rable_semantics::{
-    ComposedTypedCallSite, TextTypedAbi, TextTypedConversion, TextTypedConversionSite,
-    TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
-    TextTypedOwner, TextTypedPhase, TextTypedUtf8CallSite,
+    ComposedTypedCallSite, TextAppendCallSite, TextAppendLinkedSite, TextTypedAbi,
+    TextTypedConversion, TextTypedConversionSite, TextTypedFixtureFrame, TextTypedFixturePlan,
+    TextTypedFlavor, TextTypedMarkerSite, TextTypedOwner, TextTypedPhase, TextTypedUtf8CallSite,
 };
 #[cfg(test)]
 use rable_semantics::{
@@ -19,6 +19,60 @@ use rable_semantics::{
 };
 
 const FUEL: u64 = 5_000_000;
+
+// Ordinary callers retain their old sealed layout. Only private test code can
+// supply the separate append layout; the public route cannot obtain it.
+trait MachineView<'g> {
+    fn graph(&self) -> &rable_logic::PreparedComposedTextGraph<'g>;
+    fn frames(&self) -> &[TextMachineFrame];
+    fn entry(&self) -> u16;
+    fn capacity_limit(&self) -> u64;
+    fn max_growth_responses(&self) -> usize;
+    fn event_bound(&self) -> usize;
+    fn max_depth(&self) -> usize;
+    fn max_activations(&self) -> usize;
+    fn append_site(&self, _at: TextMachineSite) -> Option<&rable_logic::TextAppendMachineSite> {
+        None
+    }
+}
+macro_rules! common_view {
+    () => {
+        fn graph(&self) -> &rable_logic::PreparedComposedTextGraph<'g> {
+            self.graph()
+        }
+        fn frames(&self) -> &[TextMachineFrame] {
+            self.frames()
+        }
+        fn entry(&self) -> u16 {
+            self.entry()
+        }
+        fn capacity_limit(&self) -> u64 {
+            self.capacity_limit()
+        }
+        fn max_growth_responses(&self) -> usize {
+            self.max_growth_responses()
+        }
+        fn event_bound(&self) -> usize {
+            self.event_bound()
+        }
+        fn max_depth(&self) -> usize {
+            self.max_depth()
+        }
+        fn max_activations(&self) -> usize {
+            self.max_activations()
+        }
+    };
+}
+impl<'g> MachineView<'g> for PreparedComposedTextMachineLayout<'g> {
+    common_view!();
+}
+#[cfg(test)]
+impl<'g> MachineView<'g> for rable_logic::PreparedComposedTextAppendLayout<'g> {
+    common_view!();
+    fn append_site(&self, at: TextMachineSite) -> Option<&rable_logic::TextAppendMachineSite> {
+        self.append().site(at)
+    }
+}
 
 fn symbol(function: u16, entry: u16) -> String {
     if function == entry {
@@ -149,7 +203,7 @@ fn marker(
 
 // Only the checked reachable closure can contribute symbols. Source-level
 // bodies remain authenticated by the sealed graph even when unreachable.
-fn closure(plan: &PreparedComposedTextMachineLayout<'_>) -> Result<BTreeSet<usize>, String> {
+fn closure(plan: &dyn MachineView<'_>) -> Result<BTreeSet<usize>, String> {
     let mut pending = vec![usize::from(plan.entry())];
     let mut live = BTreeSet::new();
     while let Some(function) = pending.pop() {
@@ -197,10 +251,7 @@ fn closure(plan: &PreparedComposedTextMachineLayout<'_>) -> Result<BTreeSet<usiz
     }
     Ok(live)
 }
-fn required(
-    plan: &PreparedComposedTextMachineLayout<'_>,
-    live: &BTreeSet<usize>,
-) -> Result<BTreeSet<P>, String> {
+fn required(plan: &dyn MachineView<'_>, live: &BTreeSet<usize>) -> Result<BTreeSet<P>, String> {
     let mut set = BTreeSet::new();
     use ByteSequenceInstruction as I;
     for &f in live {
@@ -217,7 +268,9 @@ fn required(
                             set.extend([P::Len, P::Read]);
                         }
                         ComposedByteInstruction::TextAppend { .. } => {
-                            return Err("composed String append has no native admission".into());
+                            plan.append_site(source_site(frame, block, Some(op))?)
+                                .ok_or("composed String append has no native admission")?;
+                            set.insert(P::Len);
                         }
                         ComposedByteInstruction::TextDrop { .. } => {
                             set.insert(P::Release);
@@ -273,11 +326,11 @@ fn required(
 fn lower_text<'p, 'g>(
     module: &mut ObjectModule,
     ctx: &mut cranelift_codegen::Context,
-    plan: &'p PreparedComposedTextMachineLayout<'g>,
+    plan: &'p dyn MachineView<'g>,
     frame: &'p TextMachineFrame,
     functions: &BTreeMap<usize, FuncId>,
     runtime_ids: &'p [Option<FuncId>; 7],
-    utf8_id: Option<FuncId>,
+    additional_ids: (Option<FuncId>, Option<FuncId>),
 ) -> Result<Vec<Tag>, String> {
     let body = &plan.graph().frames()[usize::from(frame.function())];
     let runtime = runtime_ids.map(|id| {
@@ -287,7 +340,13 @@ fn lower_text<'p, 'g>(
             reference
         })
     });
+    let (utf8_id, append_id) = additional_ids;
     let utf8 = utf8_id.map(|id| {
+        let reference = module.declare_func_in_func(id, &mut ctx.func);
+        ctx.func.dfg.ext_funcs[reference].colocated = true;
+        (id, reference)
+    });
+    let append = append_id.map(|id| {
         let reference = module.declare_func_in_func(id, &mut ctx.func);
         ctx.func.dfg.ext_funcs[reference].colocated = true;
         (id, reference)
@@ -442,8 +501,97 @@ fn lower_text<'p, 'g>(
                     lower.len(*owner, *dest)?;
                     marker(&mut lower, frame, at, TextMachinePhase::Local)?;
                 }
-                ComposedByteInstruction::TextAppend { .. } => {
-                    return Err("composed String append has no native admission".into());
+                ComposedByteInstruction::TextAppend { dst, src, success } => {
+                    let meta = plan.append_site(at).ok_or("append site not sealed")?;
+                    let (id, reference) = append.ok_or("append runtime not imported")?;
+                    if meta.destination.local != narrow(*dst)?
+                        || meta.source.local != narrow(*src)?
+                        || meta.success.local != narrow(*success)?
+                        || meta.max_initialized_bytes != CAP
+                        || meta.success_reply != 0
+                        || meta.allocation_denial_reply != -7
+                        || typed_owner(frame, *dst, OwnerFlavor::Utf8Text)?
+                            != typed_owner(frame, *src, OwnerFlavor::Utf8Text)?
+                    {
+                        return Err("append exact source roles differ".into());
+                    }
+                    // The sealed TextAppend site, not a raw Vector mutation,
+                    // authorizes this exact mutable descriptor role.
+                    if !matches!(
+                        frame.slots().get(*dst).map(|s| s.role()),
+                        Some(TextMachineRole::Owner { mutable: true, .. })
+                    ) {
+                        return Err("append destination must be mutable".into());
+                    }
+                    let a = lower.handle(*dst, false)?;
+                    let b = lower.handle(*src, false)?;
+                    let distinct = lower.b.ins().icmp(IntCC::NotEqual, a, b);
+                    lower.require(distinct);
+                    let na = lower.primitive(P::Len, *dst, None, &[a])?;
+                    let nb = lower.primitive(P::Len, *src, None, &[b])?;
+                    lower.upper(na, CAP);
+                    lower.upper(nb, CAP);
+                    let needed = lower.b.ins().iadd(na, nb);
+                    let fits =
+                        lower
+                            .b
+                            .ins()
+                            .icmp_imm(IntCC::UnsignedLessThanOrEqual, needed, CAP as i64);
+                    let call = lower.b.create_block();
+                    let refuse = lower.b.create_block();
+                    let join = lower.b.create_block();
+                    lower.b.append_block_param(join, I64);
+                    lower.b.ins().brif(fits, call, &[], refuse, &[]);
+                    lower.b.switch_to_block(refuse);
+                    let no = lower.constant(0);
+                    lower.b.ins().jump(join, &[no]);
+                    lower.b.switch_to_block(call);
+                    let zero = lower.constant(0);
+                    lower.source_loc(Tag::AppendCall {
+                        id,
+                        site: TextAppendLinkedSite {
+                            offset: 0,
+                            role: TextAppendCallSite {
+                                function: at.function,
+                                block: at.block,
+                                op: at.op.ok_or("append op absent")?,
+                                dst_local: meta.destination.local,
+                                src_local: meta.source.local,
+                                success_local: meta.success.local,
+                                dst_slot: narrow(meta.destination.offset as usize / 8)?,
+                                src_slot: narrow(meta.source.offset as usize / 8)?,
+                                success_slot: narrow(meta.success.offset as usize / 8)?,
+                                byte_shape: meta.byte_shape,
+                            },
+                        },
+                    })?;
+                    let inst = lower.b.ins().call(reference, &[a, b, zero, nb]);
+                    lower.b.set_srcloc(ir::SourceLoc::default());
+                    let [reply] = lower.b.inst_results(inst) else {
+                        return Err("append result arity".into());
+                    };
+                    let reply = *reply;
+                    let yes = lower.equals(reply, 0);
+                    let denied = lower.equals(reply, -7);
+                    let valid = lower.b.ins().bor(yes, denied);
+                    lower.require(valid);
+                    let yes = lower.b.ins().uextend(I64, yes);
+                    lower.b.ins().jump(join, &[yes]);
+                    lower.b.switch_to_block(join);
+                    let result = lower.b.block_params(join)[0];
+                    let shape = lower.copy_shape(*success)?;
+                    if !lower.shape_is(shape, Ty::Bool)
+                        || meta.success.width != 1
+                        || frame.slots()[*success].reserved_width() != 8
+                    {
+                        return Err("append Bool slot shape differs".into());
+                    }
+                    lower.upper(result, 1);
+                    lower
+                        .b
+                        .ins()
+                        .stack_store(result, lower.slot, meta.success.offset as i32);
+                    marker(&mut lower, frame, at, TextMachinePhase::Local)?;
                 }
                 ComposedByteInstruction::TextAt { owner, dest, .. } => {
                     typed_owner(frame, *owner, OwnerFlavor::Utf8Text)?;
@@ -647,9 +795,10 @@ fn lower_text<'p, 'g>(
 struct CapturedFrame {
     frame: TextTypedFixtureFrame,
     bytes: Vec<u8>,
+    append_calls: Vec<TextAppendLinkedSite>,
 }
 fn capture_text(
-    plan: &PreparedComposedTextMachineLayout<'_>,
+    plan: &dyn MachineView<'_>,
     frame: &TextMachineFrame,
     before: &ir::Function,
     code: &CompiledCode,
@@ -724,7 +873,10 @@ fn capture_text(
             {
                 let id = match tag {
                     Some(
-                        Tag::Call { id, .. } | Tag::Helper { id, .. } | Tag::Utf8Call { id, .. },
+                        Tag::Call { id, .. }
+                        | Tag::Helper { id, .. }
+                        | Tag::Utf8Call { id, .. }
+                        | Tag::AppendCall { id, .. },
                     ) => id,
                     _ => return Err("text call lacks exact source tag".into()),
                 };
@@ -765,6 +917,7 @@ fn capture_text(
     let mut primitives = Vec::new();
     let mut calls = Vec::new();
     let mut utf8_calls = Vec::new();
+    let mut append_calls = Vec::new();
     let mut relocs = code.buffer.relocs().iter().collect::<Vec<_>>();
     relocs.sort_unstable_by_key(|r| r.offset);
     for reloc in relocs {
@@ -805,6 +958,12 @@ fn capture_text(
                 let mut site = *site;
                 site.offset = start;
                 utf8_calls.push(site);
+                id
+            }
+            Some(Tag::AppendCall { id, site }) => {
+                let mut site = *site;
+                site.offset = start;
+                append_calls.push(site);
                 id
             }
             _ => return Err("text relocation wrong source tag".into()),
@@ -848,6 +1007,7 @@ fn capture_text(
         .map(|s| (s.offset, s.offset + 5))
         .chain(calls.iter().map(|s| (s.offset, s.offset + 5)))
         .chain(utf8_calls.iter().map(|s| (s.offset, s.offset + 5)))
+        .chain(append_calls.iter().map(|s| (s.offset, s.offset + 5)))
         .chain(markers.iter().map(|m| (m.start, m.end)))
         .collect::<Vec<_>>();
     ranges.sort_unstable();
@@ -895,6 +1055,7 @@ fn capture_text(
             abi: abi(frame)?,
         },
         bytes: bytes.to_vec(),
+        append_calls,
     })
 }
 impl CapturedFrame {
@@ -932,6 +1093,7 @@ impl CapturedFrame {
                 .map(|p| p.offset)
                 .chain(self.frame.calls.iter().map(|c| c.offset))
                 .chain(self.frame.utf8_calls.iter().map(|c| c.offset))
+                .chain(self.append_calls.iter().map(|c| c.offset))
             {
                 let start = offset as usize + 1;
                 let end = start + 4;
@@ -954,6 +1116,9 @@ impl CapturedFrame {
 fn object(
     plan: &PreparedComposedTextMachineLayout<'_>,
 ) -> Result<(Vec<u8>, Vec<CapturedFrame>), String> {
+    object_with_layout(plan)
+}
+fn object_with_layout(plan: &dyn MachineView<'_>) -> Result<(Vec<u8>, Vec<CapturedFrame>), String> {
     let live = closure(plan)?;
     let imports = required(plan, &live)?;
     let needs_utf8 = live.iter().any(|f| {
@@ -1018,6 +1183,36 @@ fn object(
     let utf8_id = module
         .declare_function(utf8_name, Linkage::Import, &utf8_sig)
         .map_err(|e| e.to_string())?;
+    let needs_append = live.iter().any(|f| {
+        plan.graph().frames()[*f]
+            .blocks
+            .iter()
+            .enumerate()
+            .any(|(b, block)| {
+                block.instructions.iter().enumerate().any(|(i, _)| {
+                    source_site(&plan.frames()[*f], b, Some(i))
+                        .ok()
+                        .and_then(|at| plan.append_site(at))
+                        .is_some()
+                })
+            })
+    });
+    let append_id = if needs_append {
+        let (name, arity) = buffer_link::APPEND_FUNCTION;
+        if arity != 4 {
+            return Err("append runtime arity".into());
+        }
+        let mut sig = ir::Signature::new(isa::CallConv::SystemV);
+        sig.params = vec![ir::AbiParam::new(I64); arity];
+        sig.returns.push(ir::AbiParam::new(I64));
+        Some(
+            module
+                .declare_function(name, Linkage::Import, &sig)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let mut captured = Vec::new();
     for &function in &live {
         let id = functions[&function];
@@ -1034,7 +1229,7 @@ fn object(
             frame,
             &functions,
             &runtime_ids,
-            Some(utf8_id),
+            (Some(utf8_id), append_id),
         )?;
         let before = ctx.func.clone();
         ctx.verify(module.isa()).map_err(|e| e.to_string())?;
@@ -1058,6 +1253,7 @@ fn object(
             .filter(|(p, _)| imports.contains(p))
             .map(|(_, i)| buffer_link::FUNCTIONS[i].0)
             .chain(std::iter::once(utf8_name))
+            .chain(needs_append.then_some(buffer_link::APPEND_FUNCTION.0))
             .collect(),
         &["rable_main"].into(),
     )?;
@@ -1071,7 +1267,7 @@ fn object(
 // publication or process authority and is reused for a separately linked
 // exact fixed native regression only after independent model validation.
 fn descriptor_from_capture(
-    plan: &PreparedComposedTextMachineLayout<'_>,
+    plan: &dyn MachineView<'_>,
     captured: Vec<CapturedFrame>,
 ) -> Result<TextTypedFixturePlan, String> {
     let mut shapes = Vec::new();
@@ -1255,3 +1451,467 @@ mod native;
 #[path = "composed_text_build.rs"]
 mod build;
 pub use build::{TextArtifactReport, build_text_elf};
+
+#[cfg(test)]
+const APPEND_GROWTH_SOURCE: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==21 || result==22 || result==42} {
+ let mut a:Vec<u8>=vec_empty::<u8>();
+ let mut b:Vec<u8>=vec_empty::<u8>();
+ let peer:Vec<u16>=vec_empty::<u16>();
+ let first:bool=vec_try_reserve(&mut a,2);
+ if first{}else{vec_drop(a);vec_drop(b);vec_drop(peer);return 20;}
+ let second:bool=vec_try_reserve(&mut b,3);
+ if second{}else{vec_drop(a);vec_drop(b);vec_drop(peer);return 21;}
+ let a0:bool=vec_try_push(&mut a,194);let a1:bool=vec_try_push(&mut a,128);
+ let b0:bool=vec_try_push(&mut b,226);let b1:bool=vec_try_push(&mut b,130);let b2:bool=vec_try_push(&mut b,172);
+ match string_try_from_utf8(a) {
+ Result::<String,Vec<u8>>::Ok(t)=>{
+   let mut dst:String=t;
+   match string_try_from_utf8(b) {
+   Result::<String,Vec<u8>>::Ok(src)=>{
+     let appended:bool=string_try_append(&mut dst,&src);
+     if appended {let n:u64=string_byte_len(&dst);let last:u8=string_byte_at(&dst,4);let source_last:u8=string_byte_at(&src,2);string_drop(dst);string_drop(src);vec_drop(peer);return 42;}
+     else {let n:u64=string_byte_len(&dst);let last:u8=string_byte_at(&dst,1);let source_last:u8=string_byte_at(&src,2);string_drop(dst);string_drop(src);vec_drop(peer);return 22;}
+   },
+   Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);string_drop(dst);vec_drop(peer);return 99;},
+   }
+ },
+ Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);vec_drop(b);vec_drop(peer);return 99;},
+ }
+}
+"#;
+
+#[test]
+fn private_append_multibyte_model_exact_full_short_histories() {
+    evaluate_private_append_histories(ExpectedPrivateAppend::Growth);
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExpectedPrivateAppend {
+    Growth,
+    NoGrowth,
+    Refusal,
+}
+
+#[cfg(test)]
+impl ExpectedPrivateAppend {
+    fn source(self) -> &'static str {
+        match self {
+            Self::Growth => APPEND_GROWTH_SOURCE,
+            Self::NoGrowth => include_str!("../tests/fixtures/private_text_append_no_growth.rb"),
+            Self::Refusal => include_str!("../tests/fixtures/private_text_append_cap_refusal.rb"),
+        }
+    }
+    fn normal(self) -> u8 {
+        if self == Self::Refusal { 44 } else { 42 }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AppendImageMode {
+    ModelOnly,
+    Physical,
+}
+#[cfg(test)]
+impl AppendImageMode {
+    fn permissions(self) -> u32 {
+        match self {
+            Self::ModelOnly => 0o400,
+            Self::Physical => 0o500,
+        }
+    }
+}
+#[cfg(test)]
+struct AppendImage<'p, 'g> {
+    kind: ExpectedPrivateAppend,
+    plan: &'p rable_logic::PreparedComposedTextAppendLayout<'g>,
+    mode: AppendImageMode,
+    desc: rable_semantics::TextTypedAppendFixturePlan,
+    sealed_desc: rable_semantics::TextTypedAppendFixturePlan,
+    bytes: Vec<u8>,
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    original: fs::File,
+}
+#[cfg(test)]
+impl<'p, 'g> AppendImage<'p, 'g> {
+    fn new(
+        kind: ExpectedPrivateAppend,
+        plan: &'p rable_logic::PreparedComposedTextAppendLayout<'g>,
+        mode: AppendImageMode,
+    ) -> Result<Self, String> {
+        use rable_logic::{
+            prepare_composed_byte_graph, prepare_composed_text_machine_layout,
+            prepare_native_sequence_layout,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let verified = plan.graph().verified_module();
+        let module = differential::lower(kind.source());
+        compare::check_scope(&module)?;
+        if verified.module() != &module
+            || plan.capacity_limit() != CAP
+            || plan.max_growth_responses() != 3
+            || prepare_composed_text_machine_layout(plan.graph()).is_ok()
+            || prepare_native_sequence_layout(verified).is_ok()
+            || prepare_composed_byte_graph(verified).is_ok()
+        {
+            return Err("append exact source/profile differs".into());
+        }
+        let (obj, captured) = object_with_layout(plan)?;
+        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let path = directory.path().join(match mode {
+            AppendImageMode::ModelOnly => "append-model-only",
+            AppendImageMode::Physical => "append-fixed-original",
+        });
+        if !matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+            return Err("append destination already exists".into());
+        }
+        let runtime = buffer_link::compile_buffer_runtime(true, true)?;
+        link_parts(&obj, Some(&runtime), None, &path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode.permissions()))
+            .map_err(|e| e.to_string())?;
+        let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let bytes = read_image(&path)?;
+        for c in &captured {
+            c.bind(&bytes, plan.entry(), true)?;
+        }
+        let append_sites = captured
+            .iter()
+            .flat_map(|f| f.append_calls.iter().copied())
+            .collect::<Vec<_>>();
+        let [linked] = append_sites.as_slice() else {
+            return Err("expected exactly one captured append site".into());
+        };
+        let all_sites = plan.append().sites().collect::<Vec<_>>();
+        let [meta] = all_sites.as_slice() else {
+            return Err("expected exactly one sealed append site".into());
+        };
+        if (
+            linked.role.function,
+            linked.role.block,
+            Some(linked.role.op),
+            linked.role.dst_local,
+            linked.role.src_local,
+            linked.role.success_local,
+            linked.role.dst_slot,
+            linked.role.src_slot,
+            linked.role.success_slot,
+            linked.role.byte_shape,
+        ) != (
+            meta.site.function,
+            meta.site.block,
+            meta.site.op,
+            meta.destination.local,
+            meta.source.local,
+            meta.success.local,
+            narrow(meta.destination.offset as usize / 8)?,
+            narrow(meta.source.offset as usize / 8)?,
+            narrow(meta.success.offset as usize / 8)?,
+            meta.byte_shape,
+        ) {
+            return Err("append exact linked role differs".into());
+        }
+        let desc = rable_semantics::TextTypedAppendFixturePlan {
+            text: descriptor_from_capture(plan, captured)?,
+            append_sites,
+        };
+        differential::check_descriptor(plan, &desc.text)?;
+        let original = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let result = Self {
+            kind,
+            plan,
+            mode,
+            sealed_desc: desc.clone(),
+            desc,
+            bytes,
+            directory,
+            path,
+            original,
+        };
+        result.check()?;
+        Ok(result)
+    }
+    fn check(&self) -> Result<(), String> {
+        use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+        let dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
+        let retained = self.original.metadata().map_err(|e| e.to_string())?;
+        if !dir.is_dir()
+            || dir.permissions().mode() & 0o7777 != 0o700
+            || !meta.is_file()
+            || meta.dev() != retained.dev()
+            || meta.ino() != retained.ino()
+            || meta.nlink() != 1
+            || retained.nlink() != 1
+            || !retained.is_file()
+            || retained.len() != self.bytes.len() as u64
+            || meta.len() != retained.len()
+            || retained.permissions().mode() & 0o7777 != self.mode.permissions()
+            || meta.permissions().mode() & 0o7777 != self.mode.permissions()
+        {
+            return Err("append original identity or mode differs".into());
+        }
+        // Check bytes from the held original descriptor, not just its pathname.
+        // The size was already compared to the bounded captured image.
+        let mut held = vec![0; self.bytes.len()];
+        self.original
+            .read_exact_at(&mut held, 0)
+            .map_err(|e| e.to_string())?;
+        let after = self.original.metadata().map_err(|e| e.to_string())?;
+        if held != self.bytes
+            || after.len() != retained.len()
+            || after.dev() != retained.dev()
+            || after.ino() != retained.ino()
+            || after.nlink() != retained.nlink()
+            || after.permissions().mode() != retained.permissions().mode()
+            || (
+                after.ctime(),
+                after.ctime_nsec(),
+                after.mtime(),
+                after.mtime_nsec(),
+            ) != (
+                retained.ctime(),
+                retained.ctime_nsec(),
+                retained.mtime(),
+                retained.mtime_nsec(),
+            )
+        {
+            return Err("append held original bytes or metadata changed".into());
+        }
+        if self.desc != self.sealed_desc {
+            return Err("append linked descriptors differ".into());
+        }
+        differential::check_descriptor(self.plan, &self.desc.text)?;
+        check_image(&self.path, &self.directory, &self.bytes)
+    }
+    fn observe(
+        &self,
+        s: &[ResourceFixtureAllocation],
+    ) -> Result<rable_semantics::TextTypedAppendDecodedObservation, String> {
+        if s.len() > 3 {
+            return Err("append observation outside response bound".into());
+        }
+        self.check()?;
+        let actual =
+            rable_semantics::model_closed_text_append_elf(&self.bytes, FUEL, &self.desc, s);
+        self.check()?;
+        actual
+    }
+}
+#[cfg(test)]
+fn evaluate_private_append_histories(kind: ExpectedPrivateAppend) {
+    use rable_logic::{
+        prepare_composed_text_append_layout, prepare_composed_text_graph, verify_sequence_module,
+    };
+    let module = differential::lower(kind.source());
+    let proof = verify_sequence_module(&module).unwrap();
+    let graph = prepare_composed_text_graph(&proof).unwrap();
+    let plan = prepare_composed_text_append_layout(&graph).unwrap();
+    let retained = AppendImage::new(kind, &plan, AppendImageMode::ModelOnly).unwrap();
+    compare_append_evidence(&retained);
+}
+#[cfg(test)]
+fn compare_append_evidence(fixture: &AppendImage<'_, '_>) {
+    use compare::History;
+    use rable_logic::{ByteSequenceEvent, ComposedByteEvent};
+    use rable_semantics::ResourceFixtureAllocation as A;
+    let layout = fixture.plan;
+    let route = fixture.kind;
+    let normal = route.normal();
+    let module = layout.graph().verified_module().module();
+    let proof = layout.graph().verified_module();
+    let descriptor = &fixture.desc;
+    fixture.check().unwrap();
+    let mut complete = Vec::new();
+    let mut covered = Vec::new();
+    let (mut short_complete, mut short_exhausted) = (0, 0);
+    for n in (0..=3).rev() {
+        for s in differential::schedules(n) {
+            let actual = fixture.observe(&s);
+            let expected = match s.as_slice() {
+                [A::Denied, ..] => Some(20),
+                [A::Available, A::Denied, ..] => Some(21),
+                [A::Available, A::Available, A::Denied] => Some(22),
+                [A::Available, A::Available, A::Available] => Some(normal),
+                _ => None,
+            };
+            match compare::history(layout, &s).unwrap() {
+                History::Complete(fact) => {
+                    let observed = actual.unwrap_or_else(|e| panic!("append schedule {s:?}: {e}"));
+                    assert_eq!(Some(fact.status), expected);
+                    assert_eq!(
+                        fact.consumed,
+                        match fact.status {
+                            20 => 1,
+                            21 => 2,
+                            _ => 3,
+                        }
+                    );
+                    assert_eq!(
+                        (
+                            observed.text.elf.exit,
+                            observed.text.elf.exit_arg,
+                            observed.text.allocations_consumed,
+                            observed.text.unused_allocations
+                        ),
+                        (
+                            fact.status,
+                            u64::from(fact.status),
+                            fact.consumed,
+                            s.len() - fact.consumed
+                        )
+                    );
+                    differential::compare_decoded_with_append(
+                        module,
+                        &fact.steps,
+                        &descriptor.text,
+                        &observed.text,
+                        Some(&observed.appends),
+                    )
+                    .unwrap();
+                    if fact.status == normal
+                        || (route == ExpectedPrivateAppend::Growth && fact.status == 22)
+                    {
+                        use rable_semantics::{
+                            TextAppendAllocation as Allocation, TextAppendRoute as Route,
+                        };
+                        let [a] = observed.appends.as_slice() else {
+                            panic!("expected exactly one real append observation");
+                        };
+                        match route {
+                            ExpectedPrivateAppend::Growth => {
+                                assert!(
+                                    matches!(&a.route, Route::Runtime { allocation: Some(Allocation::Available),.. } if fact.status==normal)
+                                        || matches!(&a.route,Route::Runtime {allocation:Some(Allocation::Denied),..} if fact.status==22)
+                                );
+                            }
+                            ExpectedPrivateAppend::NoGrowth => {
+                                assert!(matches!(
+                                    &a.route,
+                                    Route::Runtime {
+                                        allocation: None,
+                                        reply: 0,
+                                        ..
+                                    }
+                                ));
+                            }
+                            ExpectedPrivateAppend::Refusal => {
+                                assert!(matches!(&a.route, Route::BoundRefusal));
+                            }
+                        }
+                        let before = a.before.iter().find(|h| h.id == a.destination.id).unwrap();
+                        let source = a.before.iter().find(|h| h.id == a.source.id).unwrap();
+                        let after = a.after.iter().find(|h| h.id == a.destination.id).unwrap();
+                        let (old, capacity, suffix) = match route {
+                            ExpectedPrivateAppend::Growth => {
+                                (vec![194, 128], 2, vec![226, 130, 172])
+                            }
+                            ExpectedPrivateAppend::NoGrowth => {
+                                (vec![194, 128], 8, vec![226, 130, 172])
+                            }
+                            ExpectedPrivateAppend::Refusal => (vec![97; 64], 64, vec![98]),
+                        };
+                        assert_eq!(before.bytes, old);
+                        assert_eq!(before.capacity, capacity);
+                        assert_eq!(source.bytes, suffix);
+                        assert_eq!(source.capacity, suffix.len() as u64);
+                        let mut final_bytes = old;
+                        if route != ExpectedPrivateAppend::Refusal && fact.status == normal {
+                            final_bytes.extend(suffix);
+                            assert_eq!(a.success, 1);
+                        } else {
+                            assert_eq!(a.success, 0);
+                        }
+                        assert_eq!(after.capacity, capacity.max(final_bytes.len() as u64));
+                        assert_eq!(after.bytes, final_bytes);
+                        let peer = a
+                            .before
+                            .iter()
+                            .find(|h| h.id != a.destination.id && h.id != a.source.id)
+                            .expect("independent peer absent");
+                        assert!(a.after.contains(peer));
+                        assert_eq!(
+                            peer.bytes,
+                            if route == ExpectedPrivateAppend::Growth {
+                                vec![]
+                            } else {
+                                vec![0x34, 0x12]
+                            }
+                        );
+                        assert!(
+                            a.before
+                                .iter()
+                                .any(|h| h.id == a.source.id && a.after.contains(h))
+                        );
+                    } else {
+                        assert!(observed.appends.is_empty());
+                    }
+                    if n == 3 {
+                        if !covered.contains(&fact.proof) {
+                            covered.push(fact.proof.clone());
+                        }
+                        complete.push((s, fact));
+                    } else {
+                        let mut extensions =
+                            complete.iter().filter(|(full, _)| full.starts_with(&s));
+                        assert_eq!(extensions.clone().count(), 1usize << (3 - n));
+                        assert!(extensions.all(|(_, f)| *f == fact));
+                        short_complete += 1;
+                    }
+                }
+                History::Exhausted { site, steps } => {
+                    assert!(n < 3 && expected.is_none());
+                    let e = actual.unwrap_err();
+                    assert!(
+                        differential::exhausted(&e),
+                        "unexpected exhaustion {s:?}: {e}"
+                    );
+                    let mut extensions = complete.iter().filter(|(full, _)| full.starts_with(&s));
+                    assert_eq!(extensions.clone().count(), 1usize << (3 - n));
+                    assert!(extensions.all(|(_, f)| {
+                        f.steps.starts_with(&steps)
+                            && f.steps.get(steps.len()).is_some_and(|next| {
+                                next.site == site
+                                    && matches!(
+                                        next.event,
+                                        ComposedByteEvent::Operation(ByteSequenceEvent::Reserve {
+                                            response: Some(_),
+                                            ..
+                                        }) | ComposedByteEvent::TextAppend {
+                                            response: Some(_),
+                                            ..
+                                        }
+                                    )
+                            })
+                    }));
+                    short_exhausted += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(complete.len(), 8);
+    assert_eq!(short_complete, 4);
+    assert_eq!(short_exhausted, 3);
+    assert!(proof.observations().iter().all(|p| covered.contains(p)));
+    assert!(covered.iter().all(|p| proof.observations().contains(p)));
+}
+
+#[cfg(test)]
+#[test]
+fn private_append_without_growth_preserves_populated_peer() {
+    evaluate_private_append_histories(ExpectedPrivateAppend::NoGrowth);
+}
+
+#[cfg(test)]
+#[test]
+fn private_append_capacity_refusal_preserves_populated_peer() {
+    evaluate_private_append_histories(ExpectedPrivateAppend::Refusal);
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[path = "composed_text_append_fixture_native.rs"]
+mod append_native;

@@ -2,6 +2,11 @@
 //! closed resource model. Fixed read-only validation and exact role retagging.
 //! No additional machine instructions, effects, host execution or admission.
 use super::{typed::GenericTypedState, *};
+#[path = "closed_text_append_hook.rs"]
+mod append;
+pub use append::{
+    TextAppendLinkedSite, TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum TextTypedPhase {
@@ -551,6 +556,7 @@ pub(super) struct Trace {
     event_bound: usize,
     max_depth: usize,
     max_activations: usize,
+    append: Option<append::AppendMode>,
 }
 fn recent<'a>(cpu: &'a Cpu<'_>, activation: u64) -> Result<&'a [u8], String> {
     cpu.resource_frames
@@ -580,11 +586,81 @@ fn exact_writes(recent: &[u8], slots: &[u16]) -> bool {
 }
 
 impl Trace {
+    pub(super) fn validate_append_entries(
+        &self,
+        image: &Image<'_>,
+        watch: &Watch,
+    ) -> Result<(), String> {
+        self.append
+            .as_ref()
+            .map_or(Ok(()), |mode| mode.validate_entries(image, watch))
+    }
+    pub(super) fn append_pending(&self) -> bool {
+        self.append
+            .as_ref()
+            .is_some_and(append::AppendMode::pending)
+    }
+    pub(super) fn append_consumed(&self) -> usize {
+        self.append.as_ref().map_or(0, |mode| mode.consumed)
+    }
+    pub(super) fn before_append_call(
+        &self,
+        watch: &Watch,
+        cpu: &Cpu<'_>,
+        i: &Instruction,
+        f: &Active,
+    ) -> Result<bool, String> {
+        self.append
+            .as_ref()
+            .map_or(Ok(false), |mode| mode.before_call(self, watch, cpu, i, f))
+    }
+    pub(super) fn enter_append_if_target(
+        &mut self,
+        watch: &Watch,
+        cpu: &mut Cpu<'_>,
+        i: &Instruction,
+    ) -> Result<bool, String> {
+        let Some(mut mode) = self.append.take() else {
+            return Ok(false);
+        };
+        let result = mode.enter_if_target(self, watch, cpu, i);
+        self.append = Some(mode);
+        result
+    }
+    pub(super) fn before_append_instruction(
+        &self,
+        watch: &Watch,
+        cpu: &Cpu<'_>,
+        i: &Instruction,
+    ) -> Result<(), String> {
+        self.append
+            .as_ref()
+            .ok_or("append mode absent")?
+            .before_instruction(self, watch, cpu, i)
+    }
+    pub(super) fn after_append_instruction(
+        &mut self,
+        watch: &mut Watch,
+        cpu: &mut Cpu<'_>,
+        i: &Instruction,
+    ) -> Result<(), String> {
+        let mut mode = self.append.take().ok_or("append mode absent")?;
+        let result = mode.after_instruction(self, watch, cpu, i);
+        self.append = Some(mode);
+        result
+    }
     fn budget(&self, watch: &Watch) -> Result<(), String> {
         if self
             .events
             .len()
             .checked_add(watch.events.len())
+            .and_then(|n| {
+                n.checked_add(
+                    self.append
+                        .as_ref()
+                        .map_or(0, |mode| mode.observations.len()),
+                )
+            })
             .is_none_or(|n| n > self.event_bound)
         {
             return err("text typed actual trace bound exceeded");
@@ -1429,6 +1505,11 @@ impl Trace {
         if known_word(cpu, f.slot + 8 * u64::from(desc.marker_slot))? != u64::from(marker.value) {
             return err("text typed actual marker value differs");
         }
+        if let Some(mut mode) = self.append.take() {
+            let result = mode.marker(self, watch, cpu, marker);
+            self.append = Some(mode);
+            result?;
+        }
         let retag = self.apply_retag(watch, cpu, marker)?;
         let desc = &self.frames[&f.function];
         let state = self
@@ -1650,6 +1731,13 @@ impl Trace {
     }
     fn finish(&self, watch: &Watch) -> Result<(), String> {
         self.budget(watch)?;
+        if self
+            .append
+            .as_ref()
+            .is_some_and(|mode| !mode.ready_for_finish())
+        {
+            return err("text append trace lacks complete marker");
+        }
         if !self.activations.is_empty()||self.primitive.is_some()||self.state.active_len()!=0||!self.flavors.is_empty()||self.utf8.is_some()
             ||self.events.last().is_none_or(|e|!matches!(e,TextTypedEvent::Boundary(b) if b.function==self.root&&b.activation==0&&b.site.phase==TextTypedPhase::Return&&b.live.is_empty())){
             return err("text typed trace lacks complete root return/cleanup");
@@ -1668,6 +1756,33 @@ pub fn model_closed_text_typed_elf(
     plan: &TextTypedFixturePlan,
     allocations: &[ResourceFixtureAllocation],
 ) -> Result<TextTypedObservation, String> {
+    model_text(bytes, fuel, plan, allocations, None).map(|(text, _)| text)
+}
+
+/// Separate opt-in decoded fixture mode. No emitter or host execution.
+#[doc(hidden)]
+pub fn model_closed_text_append_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &TextTypedAppendFixturePlan,
+    allocations: &[ResourceFixtureAllocation],
+) -> Result<TextTypedAppendDecodedObservation, String> {
+    let (text, appends) = model_text(
+        bytes,
+        fuel,
+        &plan.text,
+        allocations,
+        Some(&plan.append_sites),
+    )?;
+    Ok(TextTypedAppendDecodedObservation { text, appends })
+}
+fn model_text(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &TextTypedFixturePlan,
+    allocations: &[ResourceFixtureAllocation],
+    append_sites: Option<&[TextAppendLinkedSite]>,
+) -> Result<(TextTypedObservation, Vec<crate::TextAppendObservation>), String> {
     if bytes.len() > 16 * 1024 * 1024
         || fuel > 5_000_000
         || plan.frames.is_empty()
@@ -1726,7 +1841,10 @@ pub fn model_closed_text_typed_elf(
             .and_then(|n| n.checked_add(frame.conversions.len()))
             .ok_or("text typed static metadata overflow")?;
     }
-    if stored > MAX_EVENTS {
+    if stored
+        .checked_add(append_sites.map_or(0, <[TextAppendLinkedSite]>::len))
+        .is_none_or(|n| n > MAX_EVENTS)
+    {
         return err("text typed static metadata bound exceeded");
     }
     let resource = frames
@@ -1763,6 +1881,19 @@ pub fn model_closed_text_typed_elf(
             return err("text UTF8 call site escaped linked function");
         }
     }
+    let append = append_sites
+        .map(|sites| {
+            append::AppendMode::new(
+                bytes,
+                sites,
+                plan,
+                &frames,
+                &functions,
+                &primitives,
+                utf8_symbol,
+            )
+        })
+        .transpose()?;
     let trace = Trace {
         frames,
         state,
@@ -1776,6 +1907,7 @@ pub fn model_closed_text_typed_elf(
         event_bound: plan.event_bound,
         max_depth: plan.max_depth,
         max_activations: plan.max_activations,
+        append,
     };
     let mut watch = Watch {
         frames: resource_frames,
@@ -1815,21 +1947,25 @@ pub fn model_closed_text_typed_elf(
     {
         return err("text typed actual resource graph did not finish");
     }
+    let consumed = watch.allocation_events();
     let trace = watch.text.take().ok_or("text typed trace absent")?;
     trace.finish(&watch)?;
-    let consumed = watch.allocation_events();
     let unused = allocations
         .len()
         .checked_sub(consumed)
         .ok_or("text typed allocation observation exceeds policy")?;
-    Ok(TextTypedObservation {
-        elf,
-        events: trace.events,
-        resource_events: watch.events,
-        allocations_consumed: consumed,
-        unused_allocations: unused,
-        retired: watch.retired,
-    })
+    let observations = trace.append.map_or_else(Vec::new, |mode| mode.observations);
+    Ok((
+        TextTypedObservation {
+            elf,
+            events: trace.events,
+            resource_events: watch.events,
+            allocations_consumed: consumed,
+            unused_allocations: unused,
+            retired: watch.retired,
+        },
+        observations,
+    ))
 }
 #[cfg(test)]
 mod tests {

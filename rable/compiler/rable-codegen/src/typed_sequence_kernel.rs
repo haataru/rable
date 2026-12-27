@@ -115,7 +115,7 @@ impl FramePlan<'_, '_> {
             Self::ComposedMutation { frame, .. } => frame.slots().get(local),
             Self::Scoped { .. } => unreachable!(),
             Self::Text { .. } => unreachable!(),
-                    Self::Pair { .. } => unreachable!(),
+            Self::Pair { .. } => unreachable!(),
         }
         .ok_or("missing typed slot")?;
         Ok((s.role(), s.offset(), s.width()))
@@ -271,6 +271,10 @@ enum Tag {
     },
     #[cfg(test)]
     MutationMarker(rable_semantics::TypedMutationMarkerSite),
+    AppendCall {
+        id: FuncId,
+        site: rable_semantics::TextAppendLinkedSite,
+    },
 }
 
 struct Lower<'a, 'p, 'g> {

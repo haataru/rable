@@ -5,9 +5,14 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod closed_text_append_observation;
 mod file_fold;
 mod file_fold_report_ledger;
 mod file_fold_scratch;
+pub use closed_text_append_observation::{
+    TextAppendAccess, TextAppendAllocation, TextAppendCallSite, TextAppendObservation,
+    TextAppendOwner, TextAppendRoute, check_text_append_observation,
+};
 mod file_io;
 mod file_prefix_composite;
 pub use file_fold::{
@@ -45,15 +50,16 @@ pub use closed_resource_fixture::{
     ResourceFixturePrimitive, ResourceFixtureRole, ResourceFixtureSite, ResourceFixtureSnapshot,
     ResourceFixtureTarget, ResourceFixtureValue, ResourceGraphEvent, ResourceGraphFrame,
     ResourceGraphObservation, ResourceGraphResult, ResourceGraphReturnOrigin, ResourceGraphSite,
-    ResourceGraphTarget, ResourceGraphValue, TypedGraphFixtureFrame, TypedGraphFixtureObservation,
-    TypedGraphShape, TypedMutationBoundary, TypedMutationCallGuard, TypedMutationCallSite,
-    TypedMutationExitKind, TypedMutationExitOperation, TypedMutationExitSite,
-    TypedMutationFixtureFrame, TypedMutationMarkerOutcome, TypedMutationMarkerSite,
-    TypedMutationObservation, TypedMutationPrimitive, TypedMutationPrimitiveObservation,
-    TypedMutationProfile, TypedMutationSite, TypedSampleBoundary, TypedSampleCallSite,
-    TypedSampleCopy, TypedSampleCopyObservation, TypedSampleFixtureFrame,
-    TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner, TypedSampleOwnerBinding,
-    TypedSamplePrimitiveObservation, model_closed_composed_mutation_elf,
+    ResourceGraphTarget, ResourceGraphValue, TextAppendLinkedSite,
+    TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan, TypedGraphFixtureFrame,
+    TypedGraphFixtureObservation, TypedGraphShape, TypedMutationBoundary, TypedMutationCallGuard,
+    TypedMutationCallSite, TypedMutationExitKind, TypedMutationExitOperation,
+    TypedMutationExitSite, TypedMutationFixtureFrame, TypedMutationMarkerOutcome,
+    TypedMutationMarkerSite, TypedMutationObservation, TypedMutationPrimitive,
+    TypedMutationPrimitiveObservation, TypedMutationProfile, TypedMutationSite,
+    TypedSampleBoundary, TypedSampleCallSite, TypedSampleCopy, TypedSampleCopyObservation,
+    TypedSampleFixtureFrame, TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner,
+    TypedSampleOwnerBinding, TypedSamplePrimitiveObservation, model_closed_composed_mutation_elf,
     model_closed_composed_typed_elf, model_closed_resource_fixture_elf,
     model_closed_resource_graph_elf, model_closed_scoped_pair_elf, model_closed_typed_graph_elf,
     model_closed_typed_mutation_elf, model_closed_typed_sample_fixture_elf,
@@ -67,7 +73,7 @@ pub use closed_resource_fixture::{
     TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
     TextTypedObservation, TextTypedOwner, TextTypedOwnerBinding, TextTypedPhase,
     TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
-    model_closed_text_typed_elf,
+    model_closed_text_append_elf, model_closed_text_typed_elf,
 };
 mod byte_stdio;
 mod closed_stream_fixture;

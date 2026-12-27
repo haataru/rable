@@ -82,9 +82,11 @@ pub use composed_typed_machine_layout::{
 };
 mod composed_text_machine_layout;
 pub use composed_text_machine_layout::{
-    PreparedComposedTextMachineLayout, TextMachineAbi, TextMachineCall, TextMachineConversion,
-    TextMachineFrame, TextMachineLayoutError, TextMachineMarker, TextMachinePhase, TextMachineRole,
-    TextMachineSite, TextMachineSlot, TextMachineValidation, prepare_composed_text_machine_layout,
+    PreparedComposedTextAppendLayout, PreparedComposedTextMachineLayout, TextMachineAbi,
+    TextMachineCall, TextMachineConversion, TextMachineFrame, TextMachineLayoutError,
+    TextMachineMarker, TextMachinePhase, TextMachineRole, TextMachineSite, TextMachineSlot,
+    TextMachineValidation, prepare_composed_text_append_layout,
+    prepare_composed_text_machine_layout,
 };
 mod engine;
 pub use composed_byte_sequence::{
@@ -140,6 +142,11 @@ pub use native_sequence_layout::{
     prepare_native_sequence_layout,
 };
 mod composed_text_append;
+mod composed_text_append_machine;
+pub use composed_text_append_machine::{
+    PreparedComposedTextAppendSites, TextAppendMachineCoverage, TextAppendMachineSite,
+    TextAppendRole, prepare_composed_text_append_sites,
+};
 mod native_sequence_transactions;
 pub use composed_text_append::{ComposedTextAppend, TextAppendOutcome, model_composed_text_append};
 pub use native_sequence_transactions::{

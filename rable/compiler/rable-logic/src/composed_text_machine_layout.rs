@@ -230,8 +230,8 @@ pub struct PreparedComposedTextMachineLayout<'a> {
     max_depth: usize,
     max_activations: usize,
 }
-impl PreparedComposedTextMachineLayout<'_> {
-    pub fn graph(&self) -> &PreparedComposedTextGraph<'_> {
+impl<'a> PreparedComposedTextMachineLayout<'a> {
+    pub fn graph(&self) -> &'a PreparedComposedTextGraph<'a> {
         self.graph
     }
     pub fn frames(&self) -> &[TextMachineFrame] {
@@ -430,6 +430,7 @@ fn prepare_frame(
     abis: &[TextMachineAbi],
     function: usize,
     next: &mut usize,
+    append: Option<&crate::PreparedComposedTextAppendSites<'_>>,
 ) -> Result<TextMachineFrame> {
     let id = narrow(function)?;
     let source = &graph.verified_module().module().functions[function];
@@ -519,7 +520,24 @@ fn prepare_frame(
                     marker(&mut frame, at, TextMachinePhase::Local, next)?;
                     1 + 2 * (1 + stride as usize)
                 }
-                ComposedByteInstruction::TextAppend { .. } => return Err(E::BadSite(at)),
+                ComposedByteInstruction::TextAppend { dst, src, success } => {
+                    let meta = append.and_then(|m| m.site(at)).ok_or(E::BadSite(at))?;
+                    for (local, role) in [
+                        (*dst, meta.destination),
+                        (*src, meta.source),
+                        (*success, meta.success),
+                    ] {
+                        let slot = frame.slots.get(local).ok_or(E::BadSite(at))?;
+                        if role.local != narrow(local)?
+                            || role.offset != slot.offset()
+                            || role.width != slot.width()
+                        {
+                            return Err(E::BadSite(at));
+                        }
+                    }
+                    marker(&mut frame, at, TextMachinePhase::Local, next)?;
+                    8
+                }
                 ComposedByteInstruction::TextMove { source, dest } => {
                     width(graph, &frame, *source, OwnerFlavor::Utf8Text, at)?;
                     if frame.owner(*source) != frame.owner(*dest) || source == dest {
@@ -968,6 +986,28 @@ fn local_event_matches(
                             .is_some_and(|b| value.bytes == [*b])
                 })
         }
+        (
+            ComposedByteInstruction::TextAppend { dst, src, .. },
+            ComposedByteEvent::TextAppend {
+                dst: d,
+                src: s,
+                before,
+                source,
+                after,
+                ..
+            },
+        ) => {
+            if dst != d
+                || src != s
+                || previous.get(&key(step.site, *dst)) != Some(before)
+                || previous.get(&key(step.site, *src)) != Some(source)
+            {
+                return false;
+            }
+            let mut expected = previous.clone();
+            expected.insert(key(step.site, *dst), after.clone());
+            expected == *actual
+        }
         (ComposedByteInstruction::TextDrop { owner }, ComposedByteEvent::TextDrop { retired }) => {
             let mut expected = previous.clone();
             expected
@@ -1332,8 +1372,19 @@ fn validate_history(
             | ComposedByteEvent::ScopedResume { .. }
             | ComposedByteEvent::LoanStart { .. }
             | ComposedByteEvent::LoanEnd { .. }
-            | ComposedByteEvent::Mutation(_)
-            | ComposedByteEvent::TextAppend { .. } => return Err(bad()),
+            | ComposedByteEvent::Mutation(_) => return Err(bad()),
+            ComposedByteEvent::TextAppend { response, .. } => {
+                if anticipated.is_some() {
+                    return Err(bad());
+                }
+                if let Some(r) = response {
+                    if responses.get(consumed) != Some(r) {
+                        return Err(bad());
+                    }
+                    consumed += 1;
+                }
+                TextMachinePhase::Local
+            }
         };
         let a = stack.last().ok_or_else(bad)?;
         if a.function != step.site.function
@@ -1408,6 +1459,55 @@ pub fn prepare_composed_text_machine_layout<'a>(
             }
         }
     }
+    prepare_layout(graph, None)
+}
+
+/// Separate sealed append metadata; never exposes the ordinary Text plan.
+#[derive(Debug)]
+pub struct PreparedComposedTextAppendLayout<'a> {
+    common: PreparedComposedTextMachineLayout<'a>,
+    append: crate::PreparedComposedTextAppendSites<'a>,
+}
+impl<'a> PreparedComposedTextAppendLayout<'a> {
+    pub fn graph(&self) -> &'a PreparedComposedTextGraph<'a> {
+        self.common.graph
+    }
+    pub fn frames(&self) -> &[TextMachineFrame] {
+        self.common.frames()
+    }
+    pub fn entry(&self) -> u16 {
+        self.common.entry()
+    }
+    pub fn capacity_limit(&self) -> u64 {
+        self.common.capacity_limit()
+    }
+    pub fn max_growth_responses(&self) -> usize {
+        self.common.max_growth_responses()
+    }
+    pub fn event_bound(&self) -> usize {
+        self.common.event_bound()
+    }
+    pub fn max_depth(&self) -> usize {
+        self.common.max_depth()
+    }
+    pub fn max_activations(&self) -> usize {
+        self.common.max_activations()
+    }
+    pub fn append(&self) -> &crate::PreparedComposedTextAppendSites<'a> {
+        &self.append
+    }
+}
+pub fn prepare_composed_text_append_layout<'a>(
+    graph: &'a PreparedComposedTextGraph<'a>,
+) -> Result<PreparedComposedTextAppendLayout<'a>> {
+    let append = crate::prepare_composed_text_append_sites(graph)?;
+    let common = prepare_layout(graph, Some(&append))?;
+    Ok(PreparedComposedTextAppendLayout { common, append })
+}
+fn prepare_layout<'a>(
+    graph: &'a PreparedComposedTextGraph<'a>,
+    append: Option<&crate::PreparedComposedTextAppendSites<'_>>,
+) -> Result<PreparedComposedTextMachineLayout<'a>> {
     if graph.max_growth_responses() > MAX_GROWTH || graph.trace_bound() > MAX_EVENTS {
         return Err(E::Bounds);
     }
@@ -1419,7 +1519,7 @@ pub fn prepare_composed_text_machine_layout<'a>(
         .collect::<Result<Vec<_>>>()?;
     let mut next = 0;
     let frames = (0..module.functions.len())
-        .map(|f| prepare_frame(graph, &abis, f, &mut next))
+        .map(|f| prepare_frame(graph, &abis, f, &mut next, append))
         .collect::<Result<Vec<_>>>()?;
     let explicit_stack_bound = frames
         .iter()

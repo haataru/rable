@@ -92,9 +92,14 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
                 arguments: proof_args(arguments)?,
                 dest: *dest,
             }),
-            ModuleEvent::Operation(Event::Reserve {
-                response: Some(r), ..
-            }) => events.push(SequenceModuleEvent::Growth {
+            ModuleEvent::Operation(
+                Event::Reserve {
+                    response: Some(r), ..
+                }
+                | Event::TextAppend {
+                    response: Some(r), ..
+                },
+            ) => events.push(SequenceModuleEvent::Growth {
                 site: at,
                 outcome: match r {
                     R::Available => SequenceGrowthOutcome::Available,
@@ -164,7 +169,7 @@ pub(super) struct Complete {
     pub(super) steps: Vec<ComposedByteStep>,
     pub(super) proof: SequenceModuleObservation,
 }
-enum History {
+pub(super) enum History {
     Complete(Complete),
     Exhausted {
         site: SequenceModuleSite,
@@ -181,7 +186,7 @@ pub(super) fn reference_history(
         History::Exhausted { .. } => None,
     })
 }
-fn history(plan: &PreparedComposedTextMachineLayout<'_>, s: &[A]) -> Result<History> {
+pub(super) fn history(plan: &dyn super::MachineView<'_>, s: &[A]) -> Result<History> {
     if s.len() > plan.max_growth_responses() || plan.max_growth_responses() > 3 {
         return Err("text reference history outside bound".into());
     }
@@ -259,7 +264,15 @@ fn history(plan: &PreparedComposedTextMachineLayout<'_>, s: &[A]) -> Result<Hist
                     op,
                 })
             });
-            if target.is_none_or(|n| n == 0) {
+            if target.is_none_or(|n| n == 0)
+                && plan
+                    .append_site(TextMachineSite {
+                        function: f,
+                        block: b,
+                        op,
+                    })
+                    .is_none()
+            {
                 return Err("text exhaustion is not a sealed positive reserve site".into());
             }
             Ok(History::Exhausted {

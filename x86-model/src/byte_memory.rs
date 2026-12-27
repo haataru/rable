@@ -1,5 +1,6 @@
 //! Deterministic writable memory for the opt-in byte-buffer ELF profile.
 //! This is an abstract process memory: it never invokes a host syscall.
+use std::cell::RefCell;
 pub(super) const MAX_MAPPING: u64 = 1024 * 1024;
 const MAX_LIVE: usize = 17; // sixteen owners plus a replacement during grow
 const MAX_STATIC: u64 = 64 * 1024;
@@ -34,6 +35,14 @@ struct ResourceSchedule {
     decisions: Vec<ResourceFixtureAllocation>,
     used: usize,
 }
+/// Actual modeled heap access, collected only during an armed append call.
+/// Static state, stack, and observation snapshot reads do not enter this log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct AppendHeapAccess {
+    pub(super) address: u64,
+    pub(super) byte: u8,
+    pub(super) write: bool,
+}
 
 pub(super) struct Memory {
     static_regions: Vec<Region>,
@@ -43,6 +52,7 @@ pub(super) struct Memory {
     next: u64,
     allow_at_most: u64,
     resource: Option<ResourceSchedule>,
+    append_access: RefCell<Option<Vec<AppendHeapAccess>>>,
 }
 
 fn zeros(len: usize) -> Result<Vec<u8>, String> {
@@ -67,6 +77,7 @@ impl Memory {
             next: ARENA_START,
             allow_at_most,
             resource: None,
+            append_access: RefCell::new(None),
         })
     }
 
@@ -146,9 +157,19 @@ impl Memory {
     }
 
     pub(super) fn read(&self, addr: u64, out: &mut [u8]) -> bool {
-        for region in self.static_regions.iter().chain(&self.maps) {
+        for region in &self.static_regions {
             if let Some(off) = region.offset(addr, out.len()) {
                 out.copy_from_slice(&region.bytes[off..off + out.len()]);
+                return true;
+            }
+        }
+        for region in &self.maps {
+            if let Some(off) = region.offset(addr, out.len()) {
+                let bytes = &region.bytes[off..off + out.len()];
+                if !Self::append_log(&self.append_access, addr, bytes, false) {
+                    return false;
+                }
+                out.copy_from_slice(bytes);
                 return true;
             }
         }
@@ -164,6 +185,9 @@ impl Memory {
         }
         for region in &mut self.maps {
             if let Some(off) = region.offset(addr, src.len()) {
+                if !Self::append_log(&self.append_access, addr, src, true) {
+                    return false;
+                }
                 region.bytes[off..off + src.len()].copy_from_slice(src);
                 if self.resource.is_some() {
                     for i in off..off + src.len() {
@@ -174,6 +198,41 @@ impl Memory {
             }
         }
         false
+    }
+    fn append_log(
+        log: &RefCell<Option<Vec<AppendHeapAccess>>>,
+        addr: u64,
+        bytes: &[u8],
+        write: bool,
+    ) -> bool {
+        let mut log = log.borrow_mut();
+        let Some(access) = log.as_mut() else {
+            return true;
+        };
+        // The allowed runtime uses volatile single-byte heap operations.
+        // At most an old 64-byte prefix relocation plus 64-byte suffix copy.
+        if bytes.len() != 1 || access.len() >= 256 {
+            return false;
+        }
+        access.push(AppendHeapAccess {
+            address: addr,
+            byte: bytes[0],
+            write,
+        });
+        true
+    }
+    pub(super) fn begin_append_access(&mut self) -> Result<(), String> {
+        if self.resource.is_none() || self.append_access.get_mut().is_some() {
+            return Err("append access log requires inactive resource fixture".into());
+        }
+        *self.append_access.get_mut() = Some(Vec::new());
+        Ok(())
+    }
+    pub(super) fn finish_append_access(&mut self) -> Result<Vec<AppendHeapAccess>, String> {
+        self.append_access
+            .get_mut()
+            .take()
+            .ok_or("append access log was not armed".into())
     }
 
     /// Observe the prefix up to a single byte destination in a live mapping.
@@ -407,5 +466,52 @@ mod tests {
             assert_eq!(m.map(args(1)).unwrap(), ENOMEM);
         }
         assert!(m.map(args(1)).unwrap_err().contains("inconclusive"));
+    }
+    #[test]
+    fn append_heap_log_is_opt_in_ordered_and_does_not_observe_snapshot_reads() {
+        use ResourceFixtureAllocation::Available;
+        let mut m = Memory::new_resource_fixture(&[Available, Available]).unwrap();
+        let src = m.map(args(2)).unwrap();
+        let dst = m.map(args(2)).unwrap();
+        assert!(m.write(src, &[7, 9])); // ordinary legacy memory is unaffected
+        assert!(m.finish_append_access().is_err());
+        m.begin_append_access().unwrap();
+        assert!(m.begin_append_access().is_err());
+        let mut byte = [0];
+        assert!(m.read(src, &mut byte));
+        assert!(m.write(dst, &byte));
+        assert!(m.read(src + 1, &mut byte));
+        assert!(m.write(dst + 1, &byte));
+        assert_eq!(m.resource_snapshot(dst, 2, 2).unwrap().0, [7, 9]);
+        assert_eq!(
+            m.finish_append_access().unwrap(),
+            [
+                AppendHeapAccess {
+                    address: src,
+                    byte: 7,
+                    write: false
+                },
+                AppendHeapAccess {
+                    address: dst,
+                    byte: 7,
+                    write: true
+                },
+                AppendHeapAccess {
+                    address: src + 1,
+                    byte: 9,
+                    write: false
+                },
+                AppendHeapAccess {
+                    address: dst + 1,
+                    byte: 9,
+                    write: true
+                }
+            ]
+        );
+        m.begin_append_access().unwrap();
+        assert!(!m.read(src, &mut [0; 2]));
+        assert!(!m.write(dst, &[1, 2]));
+        assert!(m.finish_append_access().unwrap().is_empty());
+        assert_eq!(m.resource_snapshot(dst, 2, 2).unwrap().0, [7, 9]);
     }
 }

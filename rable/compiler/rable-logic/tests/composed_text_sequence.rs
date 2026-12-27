@@ -474,6 +474,37 @@ fn composed_append_matches_reference_and_proof_all_histories_but_native_denied()
     let graph = prepare_composed_text_graph(&proof).unwrap();
     assert_eq!(graph.max_growth_responses(), 3);
     assert!(rable_logic::prepare_composed_text_machine_layout(&graph).is_err());
+    let append_sites = rable_logic::prepare_composed_text_append_sites(&graph).unwrap();
+    assert_eq!(
+        append_sites.coverage(),
+        rable_logic::TextAppendMachineCoverage {
+            full: 8,
+            short_complete: 4,
+            short_incomplete: 3
+        }
+    );
+    let entries = append_sites.sites().collect::<Vec<_>>();
+    let [append] = entries.as_slice() else {
+        panic!("expected exactly one stored append site");
+    };
+    assert_ne!(append.destination.local, append.source.local);
+    assert_ne!(append.destination.offset, append.source.offset);
+    assert_eq!(
+        (
+            append.destination.width,
+            append.source.width,
+            append.success.width
+        ),
+        (8, 8, 1)
+    );
+    assert_eq!(
+        (
+            append.max_initialized_bytes,
+            append.success_reply,
+            append.allocation_denial_reply
+        ),
+        (64, 0, -7)
+    );
     for len in 0..=3 {
         for mask in 0..(1usize << len) {
             let schedule = (0..len)

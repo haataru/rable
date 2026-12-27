@@ -91,11 +91,13 @@ pub use rable_x86_model::{
     FileFoldStep, model_closed_file_fold_elf, model_closed_file_fold_report_elf,
 };
 pub use rable_x86_model::{
-    TextTypedAbi, TextTypedBoundary, TextTypedConversion, TextTypedConversionSite, TextTypedEvent,
+    TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,
+    TextAppendRoute, TextTypedAbi, TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan,
+    TextTypedBoundary, TextTypedConversion, TextTypedConversionSite, TextTypedEvent,
     TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
     TextTypedObservation, TextTypedOwner, TextTypedOwnerBinding, TextTypedPhase,
     TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
-    model_closed_text_typed_elf,
+    model_closed_text_append_elf, model_closed_text_typed_elf,
 };
 pub use transport::{ScalarObservation, execute_scalar_entry};
 
