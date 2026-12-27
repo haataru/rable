@@ -1,8 +1,9 @@
 use rable_logic::{
-    ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceReport, ByteSequenceStep,
-    PackedSequenceCopy, SequenceByteError, SequenceByteSnapshot, SequenceSite,
-    evaluate_byte_sequence_graph, lower_byte_sequence_graph, prepare_native_sequence_layout,
-    verify_sequence_module,
+    ByteReplaceEvent, ByteReplaceExit, ByteReplaceReport, ByteReplaceStep, ByteSequenceCompletion,
+    ByteSequenceEvent, ByteSequenceReport, PackedSequenceCopy, SequenceByteError,
+    SequenceByteSnapshot, SequenceSite, evaluate_byte_replace_graph, evaluate_byte_sequence_graph,
+    lower_byte_sequence_graph, prepare_byte_replace_graph, prepare_composed_byte_graph,
+    prepare_native_sequence_layout, verify_sequence_module,
 };
 use rable_mir::Ty;
 use rable_mir::owned_sequence::{self as ir, SequenceModule, Value};
@@ -81,7 +82,7 @@ fn snapshot(module: &SequenceModule, owner: &Snapshot) -> SequenceByteSnapshot {
         initialized: owner.initialized.iter().flat_map(bytes).collect(),
     }
 }
-fn reference_steps(module: &SequenceModule, reference: &ModuleReport) -> Vec<ByteSequenceStep> {
+fn reference_steps(module: &SequenceModule, reference: &ModuleReport) -> Vec<ByteReplaceStep> {
     reference
         .steps
         .iter()
@@ -89,88 +90,105 @@ fn reference_steps(module: &SequenceModule, reference: &ModuleReport) -> Vec<Byt
             assert_eq!(step.site.function, module.entry);
             assert_eq!(step.site.activation, 0);
             use ByteSequenceEvent as P;
-            let event = match &step.event {
-                ModuleEvent::Enter { caller, arguments } => {
-                    assert!(caller.is_none() && arguments.is_empty());
-                    return None;
+            let event = if let ModuleEvent::Operation(Event::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                old,
+            }) = &step.event
+            {
+                ByteReplaceEvent::TryReplace {
+                    owner: *owner,
+                    index: *index,
+                    value: packed(value),
+                    dest: *dest,
+                    old: old.as_ref().map(packed),
                 }
-                ModuleEvent::Return {
-                    caller,
-                    arguments,
-                    value: ModuleResult::Copy(value),
-                    relation_holds,
-                } => {
-                    assert!(caller.is_none() && arguments.is_empty() && *relation_holds);
-                    P::Return(packed(value))
-                }
-                ModuleEvent::Operation(event) => match event {
-                    Event::Copy { dest, value } => P::Copy {
-                        dest: *dest,
-                        value: packed(value),
+            } else {
+                ByteReplaceEvent::Ordinary(match &step.event {
+                    ModuleEvent::Enter { caller, arguments } => {
+                        assert!(caller.is_none() && arguments.is_empty());
+                        return None;
+                    }
+                    ModuleEvent::Return {
+                        caller,
+                        arguments,
+                        value: ModuleResult::Copy(value),
+                        relation_holds,
+                    } => {
+                        assert!(caller.is_none() && arguments.is_empty() && *relation_holds);
+                        P::Return(packed(value))
+                    }
+                    ModuleEvent::Operation(event) => match event {
+                        Event::Copy { dest, value } => P::Copy {
+                            dest: *dest,
+                            value: packed(value),
+                        },
+                        Event::Project {
+                            source,
+                            field,
+                            dest,
+                            value,
+                        } => P::Project {
+                            source: *source,
+                            field: *field,
+                            dest: *dest,
+                            value: packed(value),
+                        },
+                        Event::Empty { owner } => P::Empty { owner: *owner },
+                        Event::Reserve {
+                            owner,
+                            target,
+                            response,
+                            success,
+                        } => P::Reserve {
+                            owner: *owner,
+                            target: *target,
+                            response: *response,
+                            success: *success,
+                        },
+                        Event::Push {
+                            owner,
+                            value,
+                            success,
+                        } => P::Push {
+                            owner: *owner,
+                            value: packed(value),
+                            success: *success,
+                        },
+                        Event::At {
+                            owner,
+                            index,
+                            dest,
+                            value,
+                        } => P::At {
+                            owner: *owner,
+                            index: *index,
+                            dest: *dest,
+                            value: packed(value),
+                        },
+                        Event::Len {
+                            owner,
+                            dest,
+                            length,
+                        } => P::Len {
+                            owner: *owner,
+                            dest: *dest,
+                            length: *length,
+                        },
+                        Event::Move { source, dest, id } => P::Move {
+                            source: *source,
+                            dest: *dest,
+                            identity: id.generation(),
+                        },
+                        Event::Drop { retired } => P::Drop {
+                            retired: snapshot(module, retired),
+                        },
+                        other => panic!("unsupported source event {other:?}"),
                     },
-                    Event::Project {
-                        source,
-                        field,
-                        dest,
-                        value,
-                    } => P::Project {
-                        source: *source,
-                        field: *field,
-                        dest: *dest,
-                        value: packed(value),
-                    },
-                    Event::Empty { owner } => P::Empty { owner: *owner },
-                    Event::Reserve {
-                        owner,
-                        target,
-                        response,
-                        success,
-                    } => P::Reserve {
-                        owner: *owner,
-                        target: *target,
-                        response: *response,
-                        success: *success,
-                    },
-                    Event::Push {
-                        owner,
-                        value,
-                        success,
-                    } => P::Push {
-                        owner: *owner,
-                        value: packed(value),
-                        success: *success,
-                    },
-                    Event::At {
-                        owner,
-                        index,
-                        dest,
-                        value,
-                    } => P::At {
-                        owner: *owner,
-                        index: *index,
-                        dest: *dest,
-                        value: packed(value),
-                    },
-                    Event::Len {
-                        owner,
-                        dest,
-                        length,
-                    } => P::Len {
-                        owner: *owner,
-                        dest: *dest,
-                        length: *length,
-                    },
-                    Event::Move { source, dest, id } => P::Move {
-                        source: *source,
-                        dest: *dest,
-                        identity: id.generation(),
-                    },
-                    Event::Drop { retired } => P::Drop {
-                        retired: snapshot(module, retired),
-                    },
-                    other => panic!("unsupported source event {other:?}"),
-                },
-                other => panic!("unsupported module event {other:?}"),
+                    other => panic!("unsupported module event {other:?}"),
+                })
             };
             let mut live: Vec<_> = step
                 .live
@@ -178,7 +196,7 @@ fn reference_steps(module: &SequenceModule, reference: &ModuleReport) -> Vec<Byt
                 .map(|s| snapshot(module, &s.owner))
                 .collect();
             live.sort_by_key(|s| s.local);
-            Some(ByteSequenceStep {
+            Some(ByteReplaceStep {
                 site: SequenceSite {
                     block: step.site.block,
                     op: step.site.op,
@@ -191,6 +209,24 @@ fn reference_steps(module: &SequenceModule, reference: &ModuleReport) -> Vec<Byt
 }
 
 fn compare(module: &SequenceModule, response: &[R], actual: &ByteSequenceReport) {
+    let report = ByteReplaceReport {
+        completion: actual.completion,
+        steps: actual
+            .steps
+            .iter()
+            .map(|step| ByteReplaceStep {
+                site: step.site,
+                event: ByteReplaceEvent::Ordinary(step.event.clone()),
+                live: step.live.clone(),
+            })
+            .collect(),
+        live: actual.live.clone(),
+        responses_consumed: actual.responses_consumed,
+        unused_responses: actual.unused_responses,
+    };
+    compare_replace(module, response, &report);
+}
+fn compare_replace(module: &SequenceModule, response: &[R], actual: &ByteReplaceReport) {
     let reference = run_module(module, response, ir::MAX_WORK as u64).unwrap();
     match (&reference.completion, actual.completion) {
         (
@@ -316,4 +352,205 @@ fn scalar_copy_len_branch_and_read_have_exact_source_sites() {
             &evaluate_byte_sequence_graph(&graph, schedule),
         );
     }
+}
+
+const REPLACE_SCALAR: &str = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20||result==42}
+{
+    let mut v:Vec<u8>=vec_empty::<u8>();
+    match vec_try_replace(&mut v,18446744073709551615,7) {
+        Option::<u8>::Some(unexpected)=>{vec_drop(v);return 99;},
+        Option::<u8>::None=>{},
+    }
+    let ready:bool=vec_try_reserve(&mut v,2);
+    if ready {} else {vec_drop(v);return 20;}
+    match vec_try_replace(&mut v,0,9) {
+        Option::<u8>::Some(unexpected)=>{vec_drop(v);return 99;},
+        Option::<u8>::None=>{},
+    }
+    let first:bool=vec_try_push(&mut v,1);
+    if first {} else {vec_drop(v);return 99;}
+    let next:bool=vec_try_push(&mut v,42);
+    if next {} else {vec_drop(v);return 99;}
+    let mut saved:u8=0;
+    match vec_try_replace(&mut v,1,7) {
+        Option::<u8>::Some(old)=>{saved=old;},
+        Option::<u8>::None=>{vec_drop(v);return 99;},
+    }
+    match vec_try_replace(&mut v,2,saved) {
+        Option::<u8>::Some(unexpected)=>{vec_drop(v);return 99;},
+        Option::<u8>::None=>{},
+    }
+    match vec_try_replace(&mut v,0,1) {
+        Option::<u8>::Some(old)=>{},
+        Option::<u8>::None=>{vec_drop(v);return 99;},
+    }
+    vec_drop(v);return saved;
+}
+"#;
+const REPLACE_RECORD: &str = r#"
+struct Sample { tick:u64, reading:i16, active:bool, code:u8 }
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20||result==21||result==42}
+{
+    let mut samples:Vec<Sample>=vec_empty::<Sample>();
+    let ready:bool=vec_try_reserve(&mut samples,2);
+    if ready {} else {vec_drop(samples);return 20;}
+    let first:Sample=new Sample{tick:18446744073709551615,reading:-32768,active:true,code:42};
+    let second:Sample=new Sample{tick:0,reading:32767,active:false,code:21};
+    let changed:Sample=new Sample{tick:7,reading:-1,active:false,code:99};
+    let a:bool=vec_try_push(&mut samples,first);
+    if a {} else {vec_drop(samples);return 99;}
+    let b:bool=vec_try_push(&mut samples,second);
+    if b {} else {vec_drop(samples);return 99;}
+    let mut peer:Vec<u16>=vec_empty::<u16>();
+    let peer_ready:bool=vec_try_reserve(&mut peer,1);
+    if peer_ready {
+        let peer_added:bool=vec_try_push(&mut peer,65535);
+        if peer_added {} else {vec_drop(peer);vec_drop(samples);return 99;}
+    } else {vec_drop(peer);vec_drop(samples);return 21;}
+    match vec_try_replace(&mut samples,0,changed) {
+        Option::<Sample>::Some(old)=>{
+            match vec_try_replace(&mut samples,18446744073709551615,old) {
+                Option::<Sample>::Some(unexpected)=>{vec_drop(peer);vec_drop(samples);return 99;},
+                Option::<Sample>::None=>{},
+            }
+            let after:Sample=vec_at(&samples,0);
+            let untouched:Sample=vec_at(&samples,1);
+            let length:u64=vec_len(&samples);
+            if after.active {vec_drop(peer);vec_drop(samples);return 99;} else {}
+            vec_drop(peer);vec_drop(samples);
+            return old.code;
+        },
+        Option::<Sample>::None=>{vec_drop(peer);vec_drop(samples);return 99;},
+    }
+}
+"#;
+
+#[test]
+fn isolated_replace_graph_exact_scalar_and_nominal_histories() {
+    for (source, growth) in [(REPLACE_SCALAR, 1), (REPLACE_RECORD, 2)] {
+        let module = lower(source);
+        let proof = verify_sequence_module(&module).unwrap();
+        assert!(prepare_native_sequence_layout(&proof).is_err());
+        assert!(prepare_composed_byte_graph(&proof).is_err());
+        let plan = prepare_byte_replace_graph(&proof).unwrap();
+        assert!(std::ptr::eq(plan.verified_module(), &proof));
+        assert_eq!(plan.max_growth_responses(), growth);
+        for (lowered, source) in plan.blocks().iter().zip(&module.functions[0].blocks) {
+            assert_eq!(lowered.instructions.len(), source.ops.len());
+            match (&lowered.exit, &source.exit) {
+                (
+                    ByteReplaceExit::TryReplace {
+                        owner,
+                        dest,
+                        some_block,
+                        none_block,
+                        ..
+                    },
+                    ir::Exit::TryReplace {
+                        owner: o,
+                        dest: d,
+                        some_block: s,
+                        none_block: n,
+                        ..
+                    },
+                ) => {
+                    assert_eq!((*owner, *dest, *some_block, *none_block), (*o, *d, *s, *n));
+                }
+                (ByteReplaceExit::Ordinary(_), ir::Exit::TryReplace { .. }) => {
+                    panic!("lost conditional mutation")
+                }
+                (ByteReplaceExit::Ordinary(_), _) => {}
+                _ => panic!("unexpected conditional mutation"),
+            }
+        }
+        for mask in 0..8 {
+            let schedule = std::array::from_fn::<_, 3, _>(|i| {
+                if mask & (1 << i) == 0 {
+                    R::Denied
+                } else {
+                    R::Available
+                }
+            });
+            let actual = evaluate_byte_replace_graph(&plan, &schedule);
+            compare_replace(&module, &schedule, &actual);
+            assert!(actual.live.is_empty());
+        }
+        for schedule in [&[][..], &[R::Available][..], &[R::Denied][..]] {
+            compare_replace(
+                &module,
+                schedule,
+                &evaluate_byte_replace_graph(&plan, schedule),
+            );
+        }
+        let full = evaluate_byte_replace_graph(&plan, &[R::Available, R::Available]);
+        assert_eq!(full.completion, ByteSequenceCompletion::Returned(42));
+        let changes: Vec<_> = full
+            .steps
+            .iter()
+            .filter_map(|step| match &step.event {
+                ByteReplaceEvent::TryReplace { index, old, .. } => Some((
+                    *index,
+                    old.as_ref().map(|old| old.bytes.clone()),
+                    &step.live,
+                )),
+                _ => None,
+            })
+            .collect();
+        if source == REPLACE_SCALAR {
+            assert_eq!(
+                changes
+                    .iter()
+                    .map(|(i, old, _)| (*i, old.clone()))
+                    .collect::<Vec<_>>(),
+                [
+                    (u64::MAX, None),
+                    (0, None),
+                    (1, Some(vec![42])),
+                    (2, None),
+                    (0, Some(vec![1]))
+                ]
+            );
+            assert_eq!(changes[0].2[0].byte_capacity, 0);
+            assert_eq!(changes[1].2[0].byte_capacity, 2);
+            assert_eq!(changes[2].2[0].initialized, [1, 7]);
+            assert_eq!(changes[2].2, changes[3].2);
+            assert_eq!(changes[3].2, changes[4].2);
+        } else {
+            assert_eq!(changes.len(), 2);
+            assert_eq!(changes[0].0, 0);
+            assert_eq!(
+                changes[0].1.as_deref(),
+                Some(&[255, 255, 255, 255, 255, 255, 255, 255, 0, 128, 1, 42][..])
+            );
+            assert_eq!(changes[1].0, u64::MAX);
+            assert!(changes[1].1.is_none());
+            assert_eq!(changes[0].2, changes[1].2);
+            let owner = &changes[0].2[0];
+            let peer = &changes[0].2[1];
+            assert_eq!(owner.byte_capacity, 24);
+            assert_eq!(
+                owner.initialized,
+                [
+                    7, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 99, 0, 0, 0, 0, 0, 0, 0, 0, 255, 127, 0,
+                    21
+                ]
+            );
+            assert_eq!(peer.initialized, [255, 255]);
+            assert_ne!(owner.identity, peer.identity);
+        }
+    }
+}
+
+#[test]
+fn replacement_profile_still_rejects_pop() {
+    let source = REPLACE_SCALAR.replace(
+        "vec_try_replace(&mut v,18446744073709551615,7)",
+        "vec_try_pop(&mut v)",
+    );
+    let module = lower(&source);
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(prepare_byte_replace_graph(&proof).is_err());
+    assert!(prepare_native_sequence_layout(&proof).is_err());
+    assert!(prepare_composed_byte_graph(&proof).is_err());
 }
