@@ -25,8 +25,8 @@ pub mod resource_plan_reference;
 pub mod resource_reference;
 pub mod stream_loop_reference;
 pub mod text_append_reference;
-pub mod typed_map_reference;
 mod transport;
+pub mod typed_map_reference;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
 pub use rable_x86_model::{
     BulkResponseKind, BulkStdin, BulkStreamPolicy, ClosedStreamFixtureFrame,
