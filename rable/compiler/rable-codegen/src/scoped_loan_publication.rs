@@ -547,13 +547,22 @@ vec_drop(a);vec_drop(b);return 149;}
             .replace("vec_empty::<i16>()", "vec_empty::<u8>()")
             .replace("inspect(&a,&b)", "inspect(&a,&a)");
         let mixed=PAIR_SHARED.replace("#[verified] fn main", "#[verified] fn one(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}\n#[verified] fn main").replace("inspect(&a,&b);","inspect(&a,&b);one(&a);");
-        // Both valid proof graphs are deliberately outside the machine route.
-        for (i, s) in [shared_same, mixed].into_iter().enumerate() {
-            let proof = verify_sequence_module(&module(&s)).unwrap();
-            let output = dir.path().join(format!("rejected-{i}"));
-            assert!(build_scoped_loan_elf(&proof, &output).is_err());
-            assert!(!output.exists());
-        }
+        // The frontend already denies even shared/shared aliasing; a valid
+        // mixed-arity proof graph is denied by the profile classifier.
+        let diagnostics = lower_module(&rable_syntax::parse(&shared_same).unwrap()).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains("resource actuals must be distinct"))
+        );
+        let proof = verify_sequence_module(&module(&mixed)).unwrap();
+        let output = dir.path().join("rejected-mixed");
+        assert!(
+            build_scoped_loan_elf(&proof, &output)
+                .unwrap_err()
+                .contains("homogeneous graph")
+        );
+        assert!(!output.exists());
         // Invalid overlapping exclusive lender or holder forwarding must fail at
         // some semantic admission boundary; neither may produce an output.
         let exclusive_alias = PAIR_EXCLUSIVE
