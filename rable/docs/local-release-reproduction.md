@@ -247,6 +247,24 @@ PY
            compiler/rable-cli/src/sequence_module_cli.rs; then
         smoke_flags+=(--utf8-owner-proof)
     fi
+    # Model-only publication checks: compile, inspect and refuse; do not
+    # launch the newly generated ELF. Older candidates remain unchanged.
+    if [[ "$help" == *--text-profile* ]] &&
+       grep -Fq 'bounded closed text profile' compiler/rable-cli/src/sequence_module_cli.rs; then
+        smoke_flags+=(--text-profile)
+    fi
+    if [[ "$help" == *--mixed-typed-sequence-profile* ]] &&
+       grep -Fq 'typed-sequence profile, mixed;' compiler/rable-cli/src/sequence_module_cli.rs; then
+        smoke_flags+=(--mixed-typed-sequence-profile)
+    fi
+    if [[ "$help" == *--scoped-loan-profile* ]] &&
+       grep -Fq 'scoped-loan profile;' compiler/rable-cli/src/sequence_module_cli.rs; then
+        smoke_flags+=(--scoped-loan-profile)
+    fi
+    if [[ "$help" == *--file-fold-profile* ]] &&
+       grep -Fq 'file-fold profile;' compiler/rable-cli/src/file_fold_cli.rs; then
+        smoke_flags+=(--file-fold-profile)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \
@@ -292,6 +310,11 @@ The independent `--composed-typed-sequence-profile` and
 for 100 with all eight opt-ins. The loan switch does not build or execute an ELF.
 Once the immutable candidate also exposes the explicit UTF-8 owner proof
 profile, `--utf8-owner-proof` adds two more proof-only checks, for 102.
+The four model-only public profile extensions add four checks each (118
+with all thirteen): compile and inspect, refuse existing output, refute a
+false contract, refuse a dangling output link. They do not execute their
+generated applications. The ordinary package producer still does not run
+any packaged executable; the opt-in smoke is a separately invoked acceptance.
 The script flag alone does not establish support in an older compiler.
 These are expected counts, not results for an untested archive. Report actual
 checks and feature scope; each exposed profile must pass its acceptance and

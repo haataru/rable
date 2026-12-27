@@ -977,6 +977,144 @@ def smoke_file_prefix_profile(work, report, check):
 
 
 
+
+def smoke_model_build_profile(work, report, check, profile, repository_path,
+                              old, false, summary, marker, fixed_file=False):
+    """Compile and inspect only; never start this profile's generated ELF."""
+    directory = work / f"model-{profile}"
+    directory.mkdir()
+    fixture = directory / "fixture.rb"
+    shutil.copy2(ROOT / repository_path, fixture)
+    source_sha = digest(fixture)
+    name = f"model-{profile}/fixture.rb"
+    report["fixtures"][name] = {
+        "repository_path": repository_path, "sha256": source_sha,
+    }
+    # This profile must not access the runtime file during compilation.
+    # A missing destination makes even following the path impossible.
+    input_path = directory / "input.txt"
+    absent_target = directory / "missing-runtime-input"
+    if fixed_file:
+        input_path.symlink_to(absent_target.name)
+
+    def run(source, output, status, timeout=90):
+        return check(["../rable", "build", source, "--profile", profile,
+                      "-o", output], status, timeout=timeout, cwd=directory)
+
+    def unchanged_input(record):
+        require(record, digest(fixture) == source_sha,
+                "model-only build changed the source fixture")
+        if fixed_file:
+            require(record, input_path.is_symlink()
+                    and os.readlink(input_path) == absent_target.name
+                    and not os.path.lexists(absent_target),
+                    "model-only file fold changed the unavailable runtime input")
+
+    elf = directory / "program"
+    built = run(fixture.name, elf.name, 0, timeout=180)
+    stdout = built.get("stdout", "")
+    require(built, re.search(summary, stdout, re.MULTILINE) is not None
+            and marker in stdout and "controlled ordinary native exit" not in stdout
+            and not built.get("stderr", ""),
+            "missing exact model-only build summary or wrong execution scope")
+    # Header metadata and bytes, not a Linux or emulator process observation.
+    identity = None
+    if built["passed"] and elf.is_file() and not elf.is_symlink():
+        meta = elf.lstat()
+        target = elf_target(elf)
+        require(built, target["type"] == "ET_EXEC" and meta.st_nlink == 1
+                and (meta.st_mode & 0o7777) == 0o500,
+                "expected fresh static-profile executable artifact")
+        identity = (meta.st_dev, meta.st_ino, meta.st_size, digest(elf))
+        report.setdefault("generated_model_artifacts", {})[profile] = {
+            "sha256": identity[3], "bytes": identity[2], "elf": target,
+            "execution": "not executed by this smoke; compiler model validation reported",
+        }
+    else:
+        require(built, False, "model-only build did not produce the expected ELF")
+    unchanged_input(built)
+
+    # Guard the actual published bytes; no-clobber must not reroute.
+    duplicate = run(fixture.name, elf.name, 1)
+    actual = None
+    if elf.is_file() and not elf.is_symlink():
+        meta = elf.lstat()
+        actual = (meta.st_dev, meta.st_ino, meta.st_size, digest(elf))
+    require(duplicate, identity is not None and actual == identity
+            and "already exists" in duplicate.get("stderr", "")
+            and not duplicate.get("stdout", ""),
+            "existing model artifact was not rejected unchanged")
+    unchanged_input(duplicate)
+
+    bad = directory / "false-contract.rb"
+    original = fixture.read_bytes()
+    if original.count(old) != 1:
+        raise ValueError(f"{profile}: false contract fixture no longer identifies one clause")
+    bad.write_bytes(original.replace(old, false))
+    report["fixtures"][f"model-{profile}/false-contract.rb"] = {
+        "derived_from": name, "sha256": digest(bad),
+    }
+    rejected = directory / "rejected"
+    negative = run(bad.name, rejected.name, 1)
+    require(negative, "refuted" in negative.get("stderr", "").lower()
+            and not negative.get("stdout", "") and not os.path.lexists(rejected)
+            and not os.path.lexists(bad.with_suffix("")),
+            "false model contract was not refuted without producing an artifact")
+    unchanged_input(negative)
+
+    dangling = directory / "dangling"
+    unused = directory / "unused-output"
+    dangling.symlink_to(unused.name)
+    collision = run(fixture.name, dangling.name, 1)
+    require(collision, "already exists" in collision.get("stderr", "")
+            and not collision.get("stdout", "") and dangling.is_symlink()
+            and os.readlink(dangling) == unused.name and not os.path.lexists(unused),
+            "dangling model output was not rejected unchanged")
+    unchanged_input(collision)
+
+
+def smoke_new_model_profiles(options, work, report, check):
+    if options.text_profile:
+        smoke_model_build_profile(
+            work, report, check, "text",
+            "rable/examples/closed-typed-sequence/text-status.rb",
+            b"result==20 || result==42 || result==43", b"result==43",
+            r"^built program: bounded closed text profile; 2 complete modeled allocation histories \(maximum 1 positive growth responses\), 0 short completed and 1 short exhausted histories; modeled ordinary exit 42$",
+            "Exact finite decoded-image validation; the emitted artifact was not executed during compilation.",
+        )
+    if options.mixed_typed_sequence_profile:
+        smoke_model_build_profile(
+            work, report, check, "typed-sequence",
+            "rable/examples/closed-typed-sequence/mixed-status.rb",
+            b"result==17 || result==41", b"result==99",
+            r"^built program: typed-sequence profile, mixed; 2 full modeled allocation histories \(maximum 1 positive growth responses\), 0 shorter complete and 1 shorter incomplete histories; modeled normal exit 41$",
+            "No generated process was executed during compilation.",
+        )
+    if options.scoped_loan_profile:
+        smoke_model_build_profile(
+            work, report, check, "scoped-loan",
+            "rable/examples/closed-typed-sequence/scoped-loan-status.rb",
+            b"result==173", b"result==172",
+            r"^built program: scoped-loan profile; 2 complete and 1 shorter modeled allocation histories \(maximum 1 positive growth responses\); modeled ordinary exit 173$",
+            "Bounded scoped-loan model validation only; this build did not execute the generated ELF.",
+        )
+    if options.file_fold_profile:
+        # Independent literal expected checksum statuses for the fixed corpus:
+        # one patterned stream with selected lengths, two uniform full files,
+        # and the distinct existing transport statuses.
+        data = bytes((i * 173 + 255) % 256 for i in range(4096))
+        exits = sorted({sum(data[:n]) % 128 for n in (0, 1, 15, 16, 17, 257, 4095, 4096)}
+                       | {0, (ord("A") * 4096) % 128, 130, 131, 132, 133, 135})
+        smoke_model_build_profile(
+            work, report, check, "file-fold", "rable/examples/bounded-file-fold/main.rb",
+            b"ensures{result<=127}", b"ensures{result==128}",
+            r"^built program: file-fold profile; fixed input\.txt, capacity 4096 bytes; 48 complete modeled representative cases \(18 application, 30 transport\), 2 negative checks; modeled exits "
+            + re.escape(str(exits)) + r"$",
+            "No generated process or runtime input access during compilation.",
+            fixed_file=True,
+        )
+
+
 def run_smoke(options, report):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("smoke requires an x86-64 Linux host (including WSL2)")
@@ -1000,8 +1138,11 @@ def run_smoke(options, report):
             shutil.copy2(source, fixture)
             report["fixtures"][source.name] = {"repository_path": path, "sha256": digest(fixture)}
 
-        def check(argv, exit_code, timeout=30):
-            record = observe(work, argv, exit_code, timeout)
+        def check(argv, exit_code, timeout=30, cwd=None):
+            directory = work if cwd is None else cwd
+            record = observe(directory, argv, exit_code, timeout)
+            if cwd is not None:
+                record["working_directory"] = cwd.relative_to(work).as_posix()
             report["checks"].append(record)
             return record
 
@@ -1051,6 +1192,7 @@ def run_smoke(options, report):
             smoke_whole_owner_loan_proof(work, report, check)
         if options.utf8_owner_proof:
             smoke_utf8_owner_proof(work, report, check)
+        smoke_new_model_profiles(options, work, report, check)
 
 
 def main():
@@ -1081,6 +1223,14 @@ def main():
                         help="also smoke proof-only shared/exclusive typed sequence calls")
     parser.add_argument("--utf8-owner-proof", action="store_true",
                         help="also smoke proof-only scoped UTF-8 owner conversion and helper return")
+    parser.add_argument("--text-profile", action="store_true",
+                        help="also compile and inspect the bounded model-only Text profile")
+    parser.add_argument("--mixed-typed-sequence-profile", action="store_true",
+                        help="also compile and inspect the model-only one-frame mixed mutation profile")
+    parser.add_argument("--scoped-loan-profile", action="store_true",
+                        help="also compile and inspect the bounded model-only scoped-loan profile")
+    parser.add_argument("--file-fold-profile", action="store_true",
+                        help="also compile and inspect the sampled model-only fixed file-fold profile")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1109,7 +1259,11 @@ def main():
                        + (9 if options.file_prefix_profile else 0)
                        + (13 if options.composed_typed_sequence_profile else 0)
                        + (2 if options.whole_owner_loan_proof else 0)
-                       + (2 if options.utf8_owner_proof else 0))
+                       + (2 if options.utf8_owner_proof else 0)
+                       + (4 if options.text_profile else 0)
+                       + (4 if options.mixed_typed_sequence_profile else 0)
+                       + (4 if options.scoped_loan_profile else 0)
+                       + (4 if options.file_fold_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))

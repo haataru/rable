@@ -325,6 +325,30 @@ with identical capacity and initialized bytes. No String executable is
 built or run. Registration alone is not evidence of successful unpacked
 acceptance on any candidate.
 
+For a candidate exposing the four newer public model-only build routes, the
+independent additive switches are:
+
+| Opt-in | Fixed profile and source | Checks |
+| --- | --- | ---: |
+| `--text-profile` | `build --profile text`, `text-status.rb` | 4 |
+| `--mixed-typed-sequence-profile` | one-frame `build --profile typed-sequence` with both Pop and Replace, `mixed-status.rb` | 4 |
+| `--scoped-loan-profile` | `build --profile scoped-loan`, direct exclusive loan to a Unit helper, `scoped-loan-status.rb` | 4 |
+| `--file-fold-profile` | `build --profile file-fold`, ordinary verified fixed-file checksum roots at 4096 bytes | 4 |
+
+Each copies its fixed source to a private smoke working directory, invokes
+only the supplied compiler for the new checks, and requires the profile's
+model-only summary, exact modeled corpus counts/outcomes, ELF64 x86-64 ET_EXEC
+metadata, single-link mode 0500 artifact and unchanged source. Existing
+output and dangling output links must be refused without clobbering;
+a well-typed false contract must be refuted without producing an artifact.
+The file-fold smoke leaves the fixed runtime input as a dangling link and
+requires it to remain untouched, while checking the independently calculated
+modeled checksum/status set. The smoke never starts these four generated
+executables; separate fixed native tests and actual candidate acceptance
+remain required to claim physical execution. The model-only extensions add
+16 checks (118 with all thirteen opt-ins), without changing the prior 102.
+Package assembly itself remains offline and never invokes the packaged tools.
+
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the
 recorded ISA, class and byte order; binary hashes identify the supplied
