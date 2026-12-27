@@ -225,7 +225,8 @@ fn private_set_fixed_source_exact_proof_and_reference_histories_without_launch()
 use crate::typed_sequence_kernel::heap_map_fixture::{LinkedHeapSet, link_heap_set};
 use rable_semantics::{
     HeapMapEvent, HeapMapMode, HeapMapModelRun, HeapMapTier as ModelTier, HeapSetKeyKind,
-    ResourceFixtureAllocation as A, heap_set_comparison::compare_set_machine,
+    ResourceFixtureAllocation as A,
+    heap_set_comparison::{compare_set_catalog, compare_set_machine},
     model_closed_heap_map_elf_tier_checked, model_closed_heap_set_elf_checked,
 };
 const FUEL: u64 = 1_000_000;
@@ -240,7 +241,9 @@ fn check_binding(proof: &VerifiedHeapSet, artifact: &LinkedHeapSet) -> Result<()
     if proof.graph() != artifact.graph() {
         return Err("set retained graph/source identity differs".into());
     }
-    artifact.check()
+    artifact.check()?;
+    compare_set_catalog(proof.graph(), artifact.plan())
+        .map_err(|e| format!("set source/plan: {e:?}"))
 }
 fn observe(
     artifact: &LinkedHeapSet,

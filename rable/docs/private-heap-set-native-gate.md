@@ -1,6 +1,6 @@
 # Private Set emitter/gate integration plan
 
-This fixed-source shell starts from `VerifiedHeapSet`, not Map Graph or
+This private source candidate starts from `VerifiedHeapSet`, not Map Graph or
 MapPut. Two fixed sources cover i16 collisions/wrap and bool peer, u8
 remove/refill and u64 peer; 3 positive reserve sites per source, all 15
 full/short histories each. Literal normal returns are u64 status 1 and
@@ -8,14 +8,14 @@ Bool true (machine exit 1), with all full response returns independently
 computed from the first allocation. Missing sites are [2,3,12] and
 [2,3,10]. Duplicate status is 1 with no lane writes/revision change;
 full status is 2. Source SetContains/SetRemove expose only Bool, not a
-previous value. These tests are model source fixtures, not executable
+previous value. These tests are model-only compiled fixtures, not public
 admission or physical evidence.
 
 ## Shared layout, separate operations and authority
 
 The existing `heap_map_fixture` frame/CLIF capture/layout/retained image
 machinery is reused via a private read-only layout adapter over the sealed
-SetGraph. Refactor the emitted operation abstraction to an internal
+SetGraph. The emitted operation abstraction retains a separate
 layout opcode (`Map` or `Set`) or equivalent explicit instruction descriptor;
 never translate SetInsert into MapPut, never attach a raw Graph, never
 create a classifier/public authority from a Set proof. Retain the old
