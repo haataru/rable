@@ -243,6 +243,23 @@ pub(super) fn event(m: &ir::SequenceModule, e: &ModuleEvent) -> Result<E> {
                 dest: *dest,
                 length: *length,
             },
+            Event::TextAppend {
+                dst,
+                src,
+                before,
+                source,
+                after,
+                response,
+                success,
+            } => E::TextAppend {
+                dst: *dst,
+                src: *src,
+                before: snapshot(m, before)?,
+                source: snapshot(m, source)?,
+                after: snapshot(m, after)?,
+                response: *response,
+                success: *success,
+            },
             Event::TextConversion {
                 source,
                 before,
@@ -626,6 +643,16 @@ pub(super) fn compare_decoded(
     descriptor: &TextTypedFixturePlan,
     actual: &TextTypedObservation,
 ) -> Result<()> {
+    compare_decoded_with_append(module, source, descriptor, actual, None)
+}
+pub(super) fn compare_decoded_with_append(
+    module: &ir::SequenceModule,
+    source: &[ComposedByteStep],
+    descriptor: &TextTypedFixturePlan,
+    actual: &TextTypedObservation,
+    append: Option<&[rable_semantics::TextAppendObservation]>,
+) -> Result<()> {
+    let mut append = append.map(|a| a.iter());
     let mut decoded = actual.events.iter();
     let mut resource = vec![];
     let mut previous_live = Vec::new();
@@ -713,8 +740,127 @@ pub(super) fn compare_decoded(
                 destination = Some(key);
                 TextTypedPhase::Local
             }
-            E::TextAppend { .. } => {
-                return Err("composed String append has no native admission".into());
+            E::TextAppend {
+                dst,
+                src,
+                before,
+                source,
+                after,
+                response,
+                success,
+            } => {
+                use rable_semantics::{
+                    TextAppendAllocation as Allocation, TextAppendRoute as Route,
+                };
+                let a = append
+                    .as_mut()
+                    .and_then(Iterator::next)
+                    .ok_or("append decoded observation absent")?;
+                let mut group = Group {
+                    step,
+                    frame,
+                    owners: owner_bindings(module, &previous_live)?,
+                    live: memory(&previous_live)?,
+                    ordinal: 0,
+                    decoded: &mut decoded,
+                    resource: &mut resource,
+                };
+                let db = group.owner(*dst)?;
+                let sb = group.owner(*src)?;
+                group.same(
+                    P::Len,
+                    *dst,
+                    db.id,
+                    None,
+                    None,
+                    before.initialized.len() as i64,
+                )?;
+                group.same(
+                    P::Len,
+                    *src,
+                    sb.id,
+                    None,
+                    None,
+                    source.initialized.len() as i64,
+                )?;
+                same!(
+                    (a.site.function, a.site.block, Some(a.site.op)),
+                    (
+                        function,
+                        narrow(step.site.site.block)?,
+                        step.site.site.op.map(narrow).transpose()?
+                    )
+                );
+                same!(
+                    (a.destination.activation, a.source.activation),
+                    (activation, activation)
+                );
+                same!((a.destination.id, a.source.id), (db.id, sb.id));
+                same!(
+                    (a.site.dst_local, a.site.src_local),
+                    (narrow(*dst)?, narrow(*src)?)
+                );
+                same!(
+                    (a.destination.shape, a.source.shape),
+                    (narrow(before.shape)?, narrow(source.shape)?)
+                );
+                same!(a.before, memory(&previous_live)?);
+                same!(a.after, memory(&step.live)?);
+                same!(a.success, u8::from(*success));
+                same!(
+                    a.after
+                        .iter()
+                        .find(|h| h.id == db.id)
+                        .map(|h| (&h.bytes, h.capacity)),
+                    Some((&after.initialized, after.byte_capacity))
+                );
+                let needed = before.initialized.len() + source.initialized.len();
+                match (&a.route, needed <= 64) {
+                    (Route::BoundRefusal, false) => {
+                        need!(response.is_none() && !*success);
+                    }
+                    (
+                        Route::Runtime {
+                            allocation, reply, ..
+                        },
+                        true,
+                    ) => {
+                        same!(
+                            *allocation,
+                            response.map(|r| match r {
+                                R::Available => Allocation::Available,
+                                R::Denied => Allocation::Denied,
+                            })
+                        );
+                        same!(*reply, if *success { 0 } else { -7 });
+                    }
+                    _ => return Err("text append route differs from source bound".into()),
+                }
+                let f = &module.functions[step.site.function];
+                let Some(ir::Op::TextAppend {
+                    success: dst_bool, ..
+                }) = step
+                    .site
+                    .site
+                    .op
+                    .and_then(|i| f.blocks[step.site.site.block].ops.get(i))
+                else {
+                    return Err("source append result role absent".into());
+                };
+                same!(a.site.success_local, narrow(*dst_bool)?);
+                let Some(LocalKind::Value(shape)) = f.locals.get(*dst_bool).map(|l| l.kind) else {
+                    return Err("append result Copy role absent".into());
+                };
+                let key = (activation, function, narrow(*dst_bool)?);
+                copies.insert(
+                    key,
+                    copy(&TypedValue {
+                        shape,
+                        value: Value::Bool(*success),
+                    })?,
+                );
+                destination = Some(key);
+                TextTypedPhase::Local
             }
             E::TextAt {
                 owner,
@@ -961,6 +1107,7 @@ pub(super) fn compare_decoded(
         previous_live = step.live.clone();
     }
     need!(decoded.next().is_none());
+    need!(append.as_mut().is_none_or(|a| a.next().is_none()));
     need!(copies.is_empty() && previous_live.is_empty());
     same!(actual.resource_events, resource);
     same!(actual.retired, retired);
@@ -1054,7 +1201,7 @@ fn compare_one(
     }
 }
 pub(super) fn check_descriptor(
-    plan: &PreparedComposedTextMachineLayout<'_>,
+    plan: &dyn super::MachineView<'_>,
     d: &TextTypedFixturePlan,
 ) -> Result<()> {
     use rable_logic::{

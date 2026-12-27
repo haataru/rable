@@ -170,6 +170,10 @@ enum Tag {
         id: FuncId,
         site: rable_semantics::TextTypedUtf8CallSite,
     },
+    AppendCall {
+        id: FuncId,
+        site: rable_semantics::TextAppendLinkedSite,
+    },
 }
 
 struct Lower<'a, 'p, 'g> {
