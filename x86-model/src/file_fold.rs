@@ -574,7 +574,7 @@ impl Watch {
         if let Some(p) = self.pending
             && self.main(i.ip())
         {
-            return err(format!("fold caller resumed with pending {:?}", p.role));
+            return err(&format!("fold caller resumed with pending {:?}", p.role));
         }
         if i.mnemonic() != M::Syscall {
             return Ok(());
