@@ -57,6 +57,27 @@ compile_error!("heap-map runtime must be isolated from other optional buffer ABI
 ))]
 compile_error!("heap-map wide tier requires one explicit exclusive map configuration");
 
+// Borrowed iteration is a separate narrow runtime experiment. It retains
+// the existing map layout but adds its own sealed cursor control sidecar.
+#[cfg(any(
+    all(rable_buffer_heap_map_iterator, not(rable_buffer_heap_map)),
+    all(
+        rable_buffer_heap_map_iterator,
+        any(
+            rable_buffer_heap_set,
+            rable_buffer_heap_map_slots16,
+            rable_buffer_heap_map_slots64,
+            rable_buffer_heap_map_slots256,
+            rable_buffer_heap_map_slots4096
+        )
+    )
+))]
+compile_error!("heap-map iterator runtime requires an exclusive narrow Map configuration");
+
+#[cfg(rable_buffer_heap_map_iterator)]
+#[unsafe(export_name = "rable_map_iter_mode")]
+pub static MAP_ITER_RUNTIME_MODE: u64 = 1;
+
 #[cfg(rable_buffer_heap_map_slots16)]
 #[unsafe(export_name = "rable_map_tier")]
 pub static MAP_RUNTIME_TIER: u64 = 16;
@@ -198,6 +219,7 @@ unsafe fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 impl State {
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[cfg_attr(rable_buffer_heap_map, inline(always))]
     fn find(&mut self, handle: u64) -> Option<&mut Buffer> {
         if handle == 0 {
@@ -1621,14 +1643,17 @@ mod heap_map {
 
     // All entries require the same exclusive runtime serialization as the
     // existing buffer primitive family. Pair returns are SysV RAX/RDX.
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_create() -> i64 {
         unsafe { with_state(|s| s.new_buffer(0)) }
     }
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_try_reserve(token: u64, target: u64) -> u64 {
         unsafe { with_state(|s| s.find(token).map_or(INVALID, |b| reserve(b, target))) }
     }
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_put(token: u64, key: u64, value: u64) -> Reply {
         unsafe {
@@ -1638,6 +1663,7 @@ mod heap_map {
             })
         }
     }
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_get(token: u64, key: u64) -> Reply {
         unsafe {
@@ -1647,6 +1673,7 @@ mod heap_map {
             })
         }
     }
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_remove(token: u64, key: u64) -> Reply {
         unsafe {
@@ -1656,6 +1683,7 @@ mod heap_map {
             })
         }
     }
+    #[cfg(not(rable_buffer_heap_map_iterator))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn rable_map_drop(token: u64) -> i64 {
         unsafe {
@@ -1667,6 +1695,329 @@ mod heap_map {
                     b.release()
                 })
             })
+        }
+    }
+
+    // The iterator-only control sidecar deliberately does not alter Buffer
+    // or State. Descriptor revisions follow the exact live owner identity;
+    // a released descriptor must be neutral before it can be reused.
+    #[cfg(rable_buffer_heap_map_iterator)]
+    mod iterator {
+        use super::*;
+
+        #[repr(C)]
+        struct Cursor {
+            token: u64,
+            owner: u64,
+            base: *mut u8,
+            capacity_bytes: u64,
+            revision: u64,
+            position: u64,
+        }
+        impl Cursor {
+            const EMPTY: Self = Self {
+                token: 0,
+                owner: 0,
+                base: ptr::null_mut(),
+                capacity_bytes: 0,
+                revision: 0,
+                position: 0,
+            };
+            #[inline(always)]
+            fn idle(&self) -> bool {
+                self.token == 0
+                    && self.owner == 0
+                    && self.base.is_null()
+                    && self.capacity_bytes == 0
+                    && self.revision == 0
+                    && self.position == 0
+            }
+            #[inline(always)]
+            fn clear(&mut self) {
+                // SAFETY: single-threaded exclusive cursor control; scalar
+                // stores make every retirement field observable.
+                unsafe {
+                    ptr::addr_of_mut!(self.token).write_volatile(0);
+                    ptr::addr_of_mut!(self.owner).write_volatile(0);
+                    ptr::addr_of_mut!(self.base).write_volatile(ptr::null_mut());
+                    ptr::addr_of_mut!(self.capacity_bytes).write_volatile(0);
+                    ptr::addr_of_mut!(self.revision).write_volatile(0);
+                    ptr::addr_of_mut!(self.position).write_volatile(0);
+                }
+            }
+        }
+        #[repr(C)]
+        struct IterState {
+            revisions: [u64; LIVE_MAX],
+            next_cursor: u64,
+            active: Cursor,
+        }
+        #[unsafe(export_name = "rable_map_iter_state")]
+        static mut ITER_STATE: IterState = IterState {
+            revisions: [0; LIVE_MAX],
+            next_cursor: 1,
+            active: Cursor::EMPTY,
+        };
+        const _: () = {
+            assert!(core::mem::size_of::<Cursor>() == 48);
+            assert!(core::mem::align_of::<Cursor>() == 8);
+            assert!(core::mem::offset_of!(Cursor, token) == 0);
+            assert!(core::mem::offset_of!(Cursor, owner) == 8);
+            assert!(core::mem::offset_of!(Cursor, base) == 16);
+            assert!(core::mem::offset_of!(Cursor, capacity_bytes) == 24);
+            assert!(core::mem::offset_of!(Cursor, revision) == 32);
+            assert!(core::mem::offset_of!(Cursor, position) == 40);
+            assert!(core::mem::size_of::<IterState>() == 184);
+            assert!(core::mem::align_of::<IterState>() == 8);
+            assert!(core::mem::offset_of!(IterState, revisions) == 0);
+            assert!(core::mem::offset_of!(IterState, next_cursor) == 128);
+            assert!(core::mem::offset_of!(IterState, active) == 136);
+        };
+
+        #[inline(always)]
+        unsafe fn controls<R>(f: impl FnOnce(&mut State, &mut IterState) -> R) -> R {
+            // SAFETY: this ABI is isolated, single-threaded, not reentrant.
+            // The two static states are separate and only accessed here.
+            unsafe { with_state(|s| f(s, &mut *(&raw mut ITER_STATE))) }
+        }
+        #[inline(always)]
+        fn owner_index(s: &State, owner: u64) -> Option<usize> {
+            if owner == 0 {
+                return None;
+            }
+            s.buffers.iter().position(|b| b.handle == owner)
+        }
+        #[inline(always)]
+        fn free_owner<'a>(
+            s: &'a mut State,
+            it: &'a mut IterState,
+            owner: u64,
+        ) -> Option<(&'a mut Buffer, &'a mut u64)> {
+            if !controls_valid(s, it) || (it.active.token != 0 && it.active.owner == owner) {
+                return None;
+            }
+            let i = owner_index(s, owner)?;
+            Some((s.buffers.get_mut(i)?, it.revisions.get_mut(i)?))
+        }
+        #[inline(always)]
+        fn bump(rev: &mut u64) {
+            // The caller checked the revision before performing a mutation.
+            unsafe { ptr::addr_of_mut!(*rev).write_volatile(rev.wrapping_add(1)) };
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_create() -> i64 {
+            unsafe {
+                controls(|s, it| {
+                    if !controls_valid(s, it) {
+                        return LIMIT;
+                    }
+                    let Some(i) = s.buffers.iter().position(|b| b.handle == 0) else {
+                        return LIMIT;
+                    };
+                    // A vacant descriptor has no revision or active cursor.
+                    if it.revisions.get(i) != Some(&0) {
+                        return LIMIT;
+                    }
+                    s.new_buffer(0)
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_try_reserve(owner: u64, target: u64) -> u64 {
+            unsafe {
+                controls(|s, it| {
+                    let Some((b, rev)) = free_owner(s, it, owner) else {
+                        return INVALID;
+                    };
+                    if *rev == u64::MAX {
+                        return INVALID;
+                    }
+                    let status = reserve(b, target);
+                    if status == GROWN {
+                        bump(rev);
+                    }
+                    status
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_put(owner: u64, key: u64, value: u64) -> Reply {
+            unsafe {
+                controls(|s, it| {
+                    let Some((b, rev)) = free_owner(s, it, owner) else {
+                        return Reply::new(INVALID, 0);
+                    };
+                    if *rev == u64::MAX {
+                        return Reply::new(INVALID, 0);
+                    }
+                    let reply = put(b, key, value);
+                    if matches!(reply.status, 0 | 1) {
+                        bump(rev);
+                    }
+                    reply
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_get(owner: u64, key: u64) -> Reply {
+            unsafe {
+                controls(|s, it| {
+                    let Some((b, _)) = free_owner(s, it, owner) else {
+                        return Reply::new(INVALID, 0);
+                    };
+                    get_or_remove(b, key, false)
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_remove(owner: u64, key: u64) -> Reply {
+            unsafe {
+                controls(|s, it| {
+                    let Some((b, rev)) = free_owner(s, it, owner) else {
+                        return Reply::new(INVALID, 0);
+                    };
+                    if *rev == u64::MAX {
+                        return Reply::new(INVALID, 0);
+                    }
+                    let reply = get_or_remove(b, key, true);
+                    if reply.status == 1 {
+                        bump(rev);
+                    }
+                    reply
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_drop(owner: u64) -> i64 {
+            unsafe {
+                controls(|s, it| {
+                    let Some((b, rev)) = free_owner(s, it, owner) else {
+                        return BAD_HANDLE;
+                    };
+                    if table_slots(b).is_none() {
+                        return LIMIT;
+                    }
+                    let status = b.release();
+                    if status == 0 {
+                        ptr::addr_of_mut!(*rev).write_volatile(0);
+                    }
+                    status
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_iter_begin(owner: u64) -> u64 {
+            unsafe {
+                controls(|s, it| {
+                    if !it.active.idle() || it.next_cursor == 0 || it.next_cursor > i64::MAX as u64
+                    {
+                        return INVALID;
+                    }
+                    let Some(i) = owner_index(s, owner) else {
+                        return INVALID;
+                    };
+                    let Some(b) = s.buffers.get(i) else {
+                        return INVALID;
+                    };
+                    if table_slots(b).is_none() {
+                        return INVALID;
+                    }
+                    let Some(&revision) = it.revisions.get(i) else {
+                        return INVALID;
+                    };
+                    let token = it.next_cursor;
+                    let cursor = &mut it.active;
+                    ptr::addr_of_mut!(cursor.owner).write_volatile(owner);
+                    ptr::addr_of_mut!(cursor.base).write_volatile(b.data);
+                    ptr::addr_of_mut!(cursor.capacity_bytes).write_volatile(b.capacity);
+                    ptr::addr_of_mut!(cursor.revision).write_volatile(revision);
+                    ptr::addr_of_mut!(cursor.position).write_volatile(0);
+                    ptr::addr_of_mut!(cursor.token).write_volatile(token);
+                    ptr::addr_of_mut!(it.next_cursor).write_volatile(token.wrapping_add(1));
+                    token
+                })
+            }
+        }
+        #[inline(always)]
+        fn cursor_slots(s: &State, it: &IterState, cursor: u64) -> Option<u64> {
+            let c = &it.active;
+            if cursor == 0 || c.token != cursor || c.owner == 0 {
+                return None;
+            }
+            let i = owner_index(s, c.owner)?;
+            let b = s.buffers.get(i)?;
+            let n = table_slots(b)?;
+            if b.data != c.base
+                || b.capacity != c.capacity_bytes
+                || it.revisions.get(i).copied()? != c.revision
+                || c.position > n
+            {
+                return None;
+            }
+            Some(n)
+        }
+        #[inline(always)]
+        fn controls_valid(s: &State, it: &IterState) -> bool {
+            if it.active.token == 0 {
+                it.active.idle()
+            } else {
+                cursor_slots(s, it, it.active.token).is_some()
+            }
+        }
+        // The closed emitter supplies the exact reserved 16-byte result
+        // window in its own verified frame (not a source-level pointer).
+        // The independent decoder must bind this actual argument and both
+        // scalar stores to that declared window. Null, unaligned, overflowing
+        // and stale cursor calls reject before any output or table access.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_iter_next(cursor: u64, out: *mut u64) -> u64 {
+            let address = out as usize;
+            if out.is_null() || address & 7 != 0 || address.checked_add(16).is_none() {
+                return INVALID;
+            }
+            unsafe {
+                controls(|s, it| {
+                    let Some(n) = cursor_slots(s, it, cursor) else {
+                        return INVALID;
+                    };
+                    let c = &mut it.active;
+                    for i in c.position..n {
+                        match read_lane(c.base, i, TAG) {
+                            0 => {}
+                            1 => {
+                                let key = read_lane(c.base, i, KEY);
+                                let value = read_lane(c.base, i, VALUE);
+                                ptr::addr_of_mut!(c.position).write_volatile(i + 1);
+                                out.write_volatile(key);
+                                out.add(1).write_volatile(value);
+                                return 1;
+                            }
+                            _ => return INVALID,
+                        }
+                    }
+                    // EOF is stable. An exhausted cursor never scans slots
+                    // again; every Next still initializes both canonical cells.
+                    if c.position != n {
+                        ptr::addr_of_mut!(c.position).write_volatile(n);
+                    }
+                    out.write_volatile(0);
+                    out.add(1).write_volatile(0);
+                    0
+                })
+            }
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn rable_map_iter_end(cursor: u64) -> u64 {
+            unsafe {
+                controls(|s, it| {
+                    if cursor_slots(s, it, cursor).is_none() {
+                        return INVALID;
+                    }
+                    it.active.clear();
+                    0
+                })
+            }
         }
     }
 }
