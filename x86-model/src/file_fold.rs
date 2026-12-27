@@ -2,12 +2,14 @@
 //! original file environment's threshold policy, not an arbitrary allocator.
 //! No host launch, pathname selection or new syscall/instruction admission.
 use super::closed_stream_fixture::fixed_fixture_symbols;
-use super::file_fold_scratch::{Phase, Scratch, Window};
+use super::file_fold_report_ledger::{FileFoldReportFrame, Ledger};
+use super::file_fold_scratch::{Direction, Phase, Scratch, Window};
 use super::{
     CallWatch, Cpu, ElfFileValidatorObservation, FileClosePolicy, FileOpenOutcome,
     FileValidatorPolicy, FileValidatorReadRole, FileValidatorResponseKind, Instruction, K, M, R,
     StreamFixtureScalar, byte_memory, err, file_io, model_observed,
 };
+use super::{ReportWriteObservation, ReportWriteReply, byte_stdio};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileFoldFrame {
@@ -71,6 +73,8 @@ enum Callee {
     Init,
     Step,
     Finish,
+    Formatter,
+    Write,
 }
 #[derive(Clone, Copy)]
 struct Pending {
@@ -127,6 +131,35 @@ impl Symbols {
         })
     }
 }
+struct ReportMode {
+    frame: FileFoldReportFrame,
+    formatter: Range,
+    writer: Range,
+    offset: usize,
+    size: usize,
+    ledger: Option<Ledger>,
+}
+impl ReportMode {
+    fn ledger(&self) -> Result<&Ledger, String> {
+        self.ledger
+            .as_ref()
+            .ok_or("report ledger not initialized".into())
+    }
+    fn ledger_mut(&mut self) -> Result<&mut Ledger, String> {
+        self.ledger
+            .as_mut()
+            .ok_or("report ledger not initialized".into())
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileFoldReportObservation {
+    /// Original source status stays in fold.value; file.elf.exit is the
+    /// combined process status (write failure has a distinct exit code).
+    pub fold: FileFoldObservation,
+    pub words: Option<[u64; 3]>,
+    pub writes: Vec<ReportWriteObservation>,
+    pub unused_writes: usize,
+}
 pub(super) struct Watch {
     sym: Symbols,
     d: FileFoldFrame,
@@ -147,6 +180,7 @@ pub(super) struct Watch {
     value: Option<u8>,
     progress: usize,
     pending_step: Option<FileFoldStep>,
+    report: Option<ReportMode>,
 }
 impl Watch {
     fn new(sym: Symbols, d: FileFoldFrame, n: u64, threshold: u64) -> Result<Self, String> {
@@ -193,7 +227,53 @@ impl Watch {
             value: None,
             progress: 0,
             pending_step: None,
+            report: None,
         })
+    }
+    fn with_report(
+        bytes: &[u8],
+        frame: &FileFoldReportFrame,
+        n: u64,
+        threshold: u64,
+    ) -> Result<Self, String> {
+        let sym = Symbols::new(bytes, n > 0)?;
+        let (offset, size) = frame.validate(n as usize, sym.main.1 - sym.main.0)?;
+        // Distinct exact ordinary formatter root and existing one-byte runtime.
+        let [formatter, writer] = fixed_fixture_symbols(
+            bytes,
+            [
+                (b"rable_format_fn_0\0" as &[u8], 2),
+                (b"rable_io_write_byte\0", 0x12),
+            ],
+        )?;
+        let mut ranges = vec![
+            sym.main,
+            sym.init,
+            sym.step,
+            sym.finish,
+            sym.new,
+            sym.release,
+            formatter,
+            writer,
+        ];
+        ranges.extend(sym.read);
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|p| p[0].1 > p[1].0) {
+            return err("file fold report symbols overlap");
+        }
+        let mut watch = Self::new(sym, frame.fold.clone(), n, threshold)?;
+        if offset != watch.scratch.slot_len() {
+            return err("report scratch and old fold slot disagree");
+        }
+        watch.report = Some(ReportMode {
+            frame: frame.clone(),
+            formatter,
+            writer,
+            offset,
+            size,
+            ledger: None,
+        });
+        Ok(watch)
     }
     pub(super) fn entry(&self) -> u64 {
         self.sym.init.0
@@ -383,6 +463,43 @@ impl Watch {
                     .probe
                     .set(Some((owner.base, owner.base + k as u64, byte, false)));
             }
+            Callee::Formatter => {
+                if self.scratch.phase != Phase::Done
+                    || self.final_state.is_none()
+                    || self.value.is_none()
+                    || self.owners.iter().any(Option::is_some)
+                {
+                    return err("formatter called before successful fold and cleanup");
+                }
+                let mode = self
+                    .report
+                    .as_ref()
+                    .ok_or("formatter outside report profile")?;
+                self.check_site(i, Some(mode.frame.formatter_site), mode.formatter.0)?;
+                let words = Self::args(cpu, 1 + self.d.state_types.len())?;
+                let rel =
+                    u32::try_from(i.ip() - self.sym.main.0).map_err(|_| "formatter call offset")?;
+                let mode = self.report.as_mut().unwrap();
+                // Borrow the captured descriptor independently of mutable ledger.
+                let frame = mode.frame.clone();
+                mode.ledger_mut()?.formatter_enter(&frame, rel, &words)?;
+            }
+            Callee::Write => {
+                if self.scratch.phase != Phase::Done || self.owners.iter().any(Option::is_some) {
+                    return err("writer before successful fold and cleanup");
+                }
+                let mode = self
+                    .report
+                    .as_ref()
+                    .ok_or("writer outside report profile")?;
+                self.check_site(i, Some(mode.frame.write_site), mode.writer.0)?;
+                let rel =
+                    u32::try_from(i.ip() - self.sym.main.0).map_err(|_| "writer call offset")?;
+                let mode = self.report.as_mut().unwrap();
+                let frame = mode.frame.clone();
+                mode.ledger_mut()?
+                    .write_enter(&frame, rel, cpu.reg(R::RDI)?)?;
+            }
             Callee::Init | Callee::Step | Callee::Finish => {
                 if self.ready(cpu, true)? != self.scratch.snapshot || self.scratch.checked.is_some()
                 {
@@ -565,7 +682,26 @@ impl Watch {
                 }
                 self.value = Some(result as u8);
                 self.scratch.phase = Phase::Done;
+                if let Some(mode) = self.report.as_mut() {
+                    let state = self
+                        .final_state
+                        .as_ref()
+                        .ok_or("report missing final state")?;
+                    mode.ledger_mut()?.completed_fold(state, result as u8)?;
+                }
             }
+            Callee::Formatter => self
+                .report
+                .as_mut()
+                .ok_or("missing formatter report mode")?
+                .ledger_mut()?
+                .formatter_return(result)?,
+            Callee::Write => self
+                .report
+                .as_mut()
+                .ok_or("missing writer report mode")?
+                .ledger_mut()?
+                .write_return(result)?,
         }
         self.pending = None;
         Ok(())
@@ -586,6 +722,32 @@ impl Watch {
             } else {
                 err("early file fold exit")
             };
+        }
+        if number == 1 {
+            let mode = self
+                .report
+                .as_ref()
+                .ok_or("stdout outside file-fold report profile")?;
+            if self.pending.map(|p| p.role) != Some(Callee::Write)
+                || !(mode.writer.0..mode.writer.1).contains(&i.ip())
+                || self.scratch.phase != Phase::Done
+                || self.owners.iter().any(Option::is_some)
+                || self.ret.is_some()
+            {
+                return err("stdout outside checked file-fold writer activation");
+            }
+            let addr = cpu.reg(R::RSI)?;
+            if cpu.reg(R::RSP)?.checked_sub(1) != Some(addr) {
+                return err("file fold writer stack scratch differs");
+            }
+            cpu.file_fold_window
+                .as_ref()
+                .ok_or("missing file-fold window")?
+                .syscall_scratch(addr, 1)?;
+            let byte = u8::try_from(cpu.mem(addr, 1)?).map_err(|_| "invalid writer byte")?;
+            mode.ledger()?
+                .validate_syscall(cpu.reg(R::RDI)?, cpu.reg(R::RDX)?, byte)?;
+            return Ok(());
         }
         if self.root.is_none() || self.ret.is_some() || self.scratch.phase != Phase::Acquisition {
             return err("file fold effect outside acquisition");
@@ -677,6 +839,31 @@ impl Watch {
         if let Some(w) = &cpu.file_fold_window {
             let main = self.main(i.ip());
             for a in w.take() {
+                if let Some(mode) = self.report.as_mut() {
+                    if a.offset >= mode.offset {
+                        let addr = w
+                            .base
+                            .checked_add(a.offset as u64)
+                            .ok_or("report slot address overflow")?;
+                        mode.ledger_mut()?.access(
+                            main,
+                            addr,
+                            &a.bytes[..a.width],
+                            a.direction == Direction::Write,
+                        )?;
+                        continue;
+                    }
+                    if a.offset
+                        .checked_add(a.width)
+                        .is_none_or(|x| x > mode.offset)
+                    {
+                        return err("access crosses fold/report boundary");
+                    }
+                    if mode.ledger()?.can_load_final_state() {
+                        self.scratch.report_state_load(a, main)?;
+                        continue;
+                    }
+                }
                 self.scratch.consume(a, main)?;
             }
         }
@@ -697,6 +884,36 @@ impl Watch {
                         return err("fold unmap failed");
                     }
                     self.unmapped = true;
+                }
+                Some(Callee::Write) => {
+                    let mode = self
+                        .report
+                        .as_mut()
+                        .ok_or("writer syscall without report mode")?;
+                    let events = &cpu
+                        .stream
+                        .as_ref()
+                        .and_then(|env| env.report.as_ref())
+                        .ok_or("missing report writes")?
+                        .events;
+                    if events.len() != mode.ledger()?.writes().len() + 1 {
+                        return err("file fold write completed observation count differs");
+                    }
+                    let event = *events.last().ok_or("missing completed write")?;
+                    let expected = match event.reply {
+                        ReportWriteReply::Success => 1,
+                        ReportWriteReply::ZeroProgress => 0,
+                        ReportWriteReply::Error => (-9i64) as u64,
+                    };
+                    if cpu.reg(R::RAX)? != expected {
+                        return err("file fold write response differs");
+                    }
+                    mode.ledger_mut()?.syscall_completed(
+                        cpu.reg(R::RDI)?,
+                        cpu.reg(R::RDX)?,
+                        event.byte,
+                        event.reply,
+                    )?;
                 }
                 _ => {}
             }
@@ -719,7 +936,18 @@ impl Watch {
                 .checked_sub(8 + u64::from(self.d.frame_size))
                 .and_then(|x| x.checked_add(u64::from(self.d.slot_offset)))
                 .ok_or("fold frame extent")?;
-            cpu.file_fold_window = Some(Window::new(base, self.scratch.slot_len())?);
+            cpu.file_fold_window = Some(if let Some(mode) = self.report.as_mut() {
+                if mode.ledger.is_some() {
+                    return err("duplicate file fold report window");
+                }
+                let ptr = base
+                    .checked_add(mode.offset as u64)
+                    .ok_or("private report slot address")?;
+                mode.ledger = Some(Ledger::new(self.d.state_types.clone(), ptr)?);
+                Window::new_report(base, mode.size)?
+            } else {
+                Window::new(base, self.scratch.slot_len())?
+            });
             self.root = Some((i.next_ip(), sp));
             return Ok(());
         }
@@ -751,6 +979,14 @@ impl Watch {
             Some(Callee::Finish)
         } else if self.sym.read.is_some_and(|r| r.0 == cpu.ip) {
             Some(Callee::Read)
+        } else if self
+            .report
+            .as_ref()
+            .is_some_and(|r| r.formatter.0 == cpu.ip)
+        {
+            Some(Callee::Formatter)
+        } else if self.report.as_ref().is_some_and(|r| r.writer.0 == cpu.ip) {
+            Some(Callee::Write)
         } else if cpu.ip == self.sym.new.0 {
             Some(Callee::New(
                 role(self.n, self.reserves).ok_or("extra fold reserve")?,
@@ -813,6 +1049,18 @@ impl Watch {
                 return err("untracked entry into file fold callback");
             }
         }
+        if let Some(mode) = &self.report {
+            for (range, role) in [
+                (mode.formatter, Callee::Formatter),
+                (mode.writer, Callee::Write),
+            ] {
+                if (range.0..range.1).contains(&cpu.ip)
+                    && self.pending.map(|p| p.role) != Some(role)
+                {
+                    return err("untracked entry into file fold formatter/writer");
+                }
+            }
+        }
         Ok(())
     }
     pub(super) fn finish(&self, cpu: &Cpu<'_>, exit: u64) -> Result<(), String> {
@@ -862,11 +1110,24 @@ impl Watch {
             {
                 return err("fold transport failure invoked application or returned wrong status");
             }
-        } else if self.value.map(u64::from) != Some(exit)
+        } else if (self.report.is_none() && self.value.map(u64::from) != Some(exit))
             || self.scratch.phase != Phase::Done
             || self.final_state.is_none()
         {
             return err("fold missing application result");
+        }
+        if let Some(mode) = &self.report {
+            let ledger = mode.ledger()?;
+            ledger.finish(exit, expected.map(|v| v as u8))?;
+            let stream = cpu.stream.as_ref().ok_or("missing report stream")?;
+            if !stream.reads.is_empty()
+                || stream
+                    .report
+                    .as_ref()
+                    .is_none_or(|w| w.events.as_slice() != ledger.writes())
+            {
+                return err("file fold writer syscall trace differs");
+            }
         }
         Ok(())
     }
@@ -913,4 +1174,292 @@ pub fn model_closed_file_fold_elf(
         final_state: watch.final_state,
         value: watch.value,
     })
+}
+
+/// Separate opt-in fixed file+report observation. It uses the unchanged file
+/// validator policy and existing one-byte ReportWrites environment; no host
+/// file, stdout, executable or arbitrary path is involved.
+#[doc(hidden)]
+pub fn model_closed_file_fold_report_elf(
+    bytes: &[u8],
+    fuel: u64,
+    policy: FileValidatorPolicy<'_>,
+    frame: &FileFoldReportFrame,
+    writes: &[ReportWriteReply],
+) -> Result<FileFoldReportObservation, String> {
+    if bytes.len() > 16 * 1024 * 1024
+        || fuel > 5_000_000
+        || policy.max_bytes > 4096
+        || policy.allow_mmap_at_most > 4096
+        || writes.len() > 32
+    {
+        return err("file fold report model budget exceeded (inconclusive)");
+    }
+    let mut watch = Watch::with_report(bytes, frame, policy.max_bytes, policy.allow_mmap_at_most)?;
+    let (elf, _, stream, _, file) = model_observed(
+        bytes,
+        fuel,
+        Some(byte_memory::Memory::new(policy.allow_mmap_at_most)?),
+        None,
+        Some(byte_stdio::StreamEnvironment::new_file_fold_report(writes)?),
+        None,
+        Some(file_io::Environment::new_validator(policy)?),
+        Some(CallWatch::FileFold(&mut watch)),
+    )?;
+    let mode = watch.report.take().ok_or("lost report mode")?;
+    let ledger = mode.ledger.ok_or("lost report ledger")?;
+    let events = stream
+        .and_then(|s| s.report)
+        .ok_or("lost report writes")?
+        .events;
+    if events.as_slice() != ledger.writes() {
+        return err("combined model returned differing write trace");
+    }
+    let unused_writes = writes
+        .len()
+        .checked_sub(events.len())
+        .ok_or("file fold write schedule underflow")?;
+    Ok(FileFoldReportObservation {
+        fold: FileFoldObservation {
+            file: file
+                .ok_or("lost report file observation")?
+                .finish_validator(elf)?,
+            snapshot: watch.scratch.snapshot,
+            initial: watch.initial,
+            steps: watch.steps,
+            final_state: watch.final_state,
+            value: watch.value,
+        },
+        words: ledger.words(),
+        writes: events,
+        unused_writes,
+    })
+}
+
+#[cfg(test)]
+mod report_cpu_tests {
+    use super::*;
+    use crate::{Decoder, DecoderOptions, Flags, Image, Reg, STACK_TOP};
+    use std::collections::BTreeMap;
+    const MAIN: u64 = 0x2000;
+    const FORMAT: u64 = 0x3000;
+    const WRITER: u64 = 0x4000;
+    const ROOT_SP: u64 = STACK_TOP - 8;
+    const RBP: u64 = ROOT_SP - 8;
+    const SP: u64 = RBP - 256;
+    const SLOT: u64 = SP + 64;
+    const REPORT: u64 = SLOT + 16;
+    const FMT_SITE: u32 = 0x40;
+    const WRITE_SITE: u32 = 0x80;
+    fn synthetic<'a>(replies: &'a [ReportWriteReply], success: bool) -> (Cpu<'a>, Watch) {
+        let d = FileFoldFrame {
+            frame_size: 256,
+            slot_offset: 64,
+            state_types: vec![StreamFixtureScalar::U64],
+            read_site: None,
+            init_site: 0x10,
+            step_site: None,
+            finish_site: 0x20,
+        };
+        let frame = FileFoldReportFrame {
+            fold: d.clone(),
+            formatter_site: FMT_SITE,
+            write_site: WRITE_SITE,
+        };
+        let symbols = Symbols {
+            main: (MAIN, MAIN + 0x100),
+            init: (0x5000, 0x5100),
+            step: (0x6000, 0x6100),
+            finish: (0x7000, 0x7100),
+            new: (0x8000, 0x8100),
+            release: (0x9000, 0x9100),
+            read: None,
+        };
+        let (offset, size) = frame.validate(0, 0x100).unwrap();
+        let mut watch = Watch::new(symbols, d, 0, 4096).unwrap();
+        let mut ledger = Ledger::new(vec![StreamFixtureScalar::U64], REPORT).unwrap();
+        if success {
+            // Deliberately seed only the post-fold boundary for isolated
+            // CPU hook regression. This is not a modeled acquisition or
+            // source/formatter program; those need the actual emitted ELF.
+            ledger.completed_fold(&[17], 42).unwrap();
+            watch.scratch.phase = Phase::Done;
+            watch.final_state = Some(vec![17]);
+            watch.value = Some(42);
+        }
+        watch.root = Some((0x1005, ROOT_SP));
+        watch.report = Some(ReportMode {
+            frame,
+            formatter: (FORMAT, FORMAT + 0x100),
+            writer: (WRITER, WRITER + 0x100),
+            offset,
+            size,
+            ledger: Some(ledger),
+        });
+        let mut cpu = Cpu {
+            image: Image {
+                entry: 0x1000,
+                byte_profile: false,
+                code: vec![],
+                readonly: vec![],
+            },
+            r: [Reg::default(); 16],
+            stack: BTreeMap::new(),
+            file_fold_window: Some(Window::new_report(SLOT, size).unwrap()),
+            fixture_result: None,
+            repeated_state_slot: None,
+            resource_frames: vec![],
+            memory: Some(byte_memory::Memory::new(4096).unwrap()),
+            stdio: None,
+            stream: Some(byte_stdio::StreamEnvironment::new_file_fold_report(replies).unwrap()),
+            bulk: None,
+            file: None,
+            xmm: [None; 16],
+            flags: Flags::default(),
+            ip: MAIN + u64::from(FMT_SITE),
+        };
+        cpu.setreg(R::RSP, SP).unwrap();
+        cpu.setreg(R::RBP, RBP).unwrap();
+        (cpu, watch)
+    }
+    fn step(cpu: &mut Cpu<'_>, watch: &mut Watch, code: &[u8]) -> Result<(), String> {
+        let i = Decoder::with_ip(64, code, cpu.ip, DecoderOptions::NONE).decode();
+        watch.before(cpu, &i)?;
+        if let Some(window) = &cpu.file_fold_window {
+            window.begin()
+        }
+        if cpu.step(&i)?.is_some() {
+            return err("unexpected synthetic process exit");
+        }
+        watch.accesses(cpu, &i)?;
+        watch.entered(cpu, &i)
+    }
+    fn call(cpu: &mut Cpu<'_>, watch: &mut Watch, dest: u64) -> Result<(), String> {
+        let displacement = (dest as i64 - (cpu.ip + 5) as i64) as i32;
+        let mut bytes = [0xe8, 0, 0, 0, 0];
+        bytes[1..].copy_from_slice(&displacement.to_le_bytes());
+        step(cpu, watch, &bytes)
+    }
+    fn formatted(cpu: &mut Cpu<'_>, watch: &mut Watch, used: u64) -> Result<(), String> {
+        cpu.setreg(R::RDI, REPORT)?;
+        cpu.setreg(R::RSI, 17)?;
+        call(cpu, watch, FORMAT)?;
+        for (i, w) in [
+            u64::from_le_bytes(*b"abcdefgh"),
+            u64::from_le_bytes(*b"ijklmnop"),
+            used,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cpu.setreg(R::RAX, w)?;
+            if i == 0 {
+                step(cpu, watch, &[0x48, 0x89, 0x07])?
+            } else {
+                step(cpu, watch, &[0x48, 0x89, 0x47, (8 * i) as u8])?
+            }
+        }
+        step(cpu, watch, &[0x31, 0xc0])?;
+        step(cpu, watch, &[0xc3])?;
+        for i in 0..3 {
+            if i == 0 {
+                step(cpu, watch, &[0x48, 0x8b, 0x07])?
+            } else {
+                step(cpu, watch, &[0x48, 0x8b, 0x47, (8 * i) as u8])?
+            }
+        }
+        Ok(())
+    }
+    fn write(
+        cpu: &mut Cpu<'_>,
+        watch: &mut Watch,
+        b: u8,
+        reply: ReportWriteReply,
+    ) -> Result<(), String> {
+        cpu.ip = MAIN + u64::from(WRITE_SITE);
+        cpu.setreg(R::RDI, u64::from(b))?;
+        call(cpu, watch, WRITER)?;
+        step(cpu, watch, &[0x40, 0x88, 0x7c, 0x24, 0xff])?;
+        cpu.setreg(R::RAX, 1)?;
+        cpu.setreg(R::RDI, 1)?;
+        cpu.setreg(R::RSI, cpu.reg(R::RSP)? - 1)?;
+        cpu.setreg(R::RDX, 1)?;
+        step(cpu, watch, &[0x0f, 0x05])?;
+        match reply {
+            ReportWriteReply::Success => step(cpu, watch, &[0x31, 0xc0])?,
+            _ => step(cpu, watch, &[0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff])?,
+        };
+        step(cpu, watch, &[0xc3])
+    }
+    #[test]
+    fn decoded_report_hooks_preserve_one_byte_transcript_and_exact_failure_positions() {
+        for failure in [ReportWriteReply::ZeroProgress, ReportWriteReply::Error] {
+            for k in 0..=16 {
+                let mut replies = vec![ReportWriteReply::Success; k];
+                if k < 16 {
+                    replies.push(failure);
+                }
+                replies.push(ReportWriteReply::Error); // intentionally unused
+                let (mut cpu, mut watch) = synthetic(&replies, true);
+                formatted(&mut cpu, &mut watch, 16).unwrap();
+                for (i, b) in b"abcdefghijklmnop"[..k].iter().enumerate() {
+                    write(&mut cpu, &mut watch, *b, replies[i]).unwrap()
+                }
+                if k < 16 {
+                    write(&mut cpu, &mut watch, b"abcdefghijklmnop"[k], failure).unwrap()
+                }
+                let ledger = watch.report.as_ref().unwrap().ledger().unwrap();
+                let exit = if k == 16 { 42 } else { 136 };
+                ledger.finish(exit, None).unwrap();
+                let events = &cpu.stream.as_ref().unwrap().report.as_ref().unwrap().events;
+                assert_eq!(events.as_slice(), ledger.writes());
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|w| w.reply == ReportWriteReply::Success)
+                        .count(),
+                    k
+                );
+                assert_eq!(watch.value, Some(42));
+            }
+        }
+        let (mut cpu, mut watch) = synthetic(&[], true);
+        formatted(&mut cpu, &mut watch, 0).unwrap();
+        watch
+            .report
+            .as_ref()
+            .unwrap()
+            .ledger()
+            .unwrap()
+            .finish(42, None)
+            .unwrap();
+        assert!(
+            cpu.stream
+                .as_ref()
+                .unwrap()
+                .report
+                .as_ref()
+                .unwrap()
+                .events
+                .is_empty()
+        );
+    }
+    #[test]
+    fn decoded_report_hooks_reject_before_success_and_wrong_writer_byte() {
+        let (mut cpu, mut watch) = synthetic(&[], false);
+        assert!(formatted(&mut cpu, &mut watch, 1).is_err());
+        let (mut cpu, mut watch) = synthetic(&[ReportWriteReply::Success], true);
+        formatted(&mut cpu, &mut watch, 1).unwrap();
+        assert!(write(&mut cpu, &mut watch, b'x', ReportWriteReply::Success).is_err());
+        assert!(
+            cpu.stream
+                .as_ref()
+                .unwrap()
+                .report
+                .as_ref()
+                .unwrap()
+                .events
+                .is_empty()
+        );
+    }
 }

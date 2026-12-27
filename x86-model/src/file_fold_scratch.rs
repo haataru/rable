@@ -28,7 +28,13 @@ pub(super) struct Window {
 }
 impl Window {
     pub fn new(base: u64, size: usize) -> Result<Self, String> {
-        if size == 0 || size > 4224 || !base.is_multiple_of(8) {
+        Self::checked(base, size, 4224)
+    }
+    pub(super) fn new_report(base: u64, size: usize) -> Result<Self, String> {
+        Self::checked(base, size, 4248)
+    }
+    fn checked(base: u64, size: usize, maximum: usize) -> Result<Self, String> {
+        if size == 0 || size > maximum || !base.is_multiple_of(8) {
             return err("invalid file fold scratch");
         }
         Cpu::stack_range(base, 1)?;
@@ -243,6 +249,29 @@ impl Scratch {
             (false, Phase::Between, Direction::Read, true)
                 if self.wrote[r.clone()].iter().all(|v| *v) && self.fields[r] == *bytes => {}
             _ => return err("file fold state slot access out of phase or value differs"),
+        }
+        Ok(())
+    }
+    // Distinct report-only read after the old scalar finish. No old profile
+    // calls this method; no snapshot/proposal reads or stores are admitted.
+    pub(super) fn report_state_load(&self, a: Access, main: bool) -> Result<(), String> {
+        let offset = a
+            .offset
+            .checked_sub(self.committed_offset())
+            .ok_or("report loaded outside committed state")?;
+        let end = offset
+            .checked_add(a.width)
+            .ok_or("report state load overflow")?;
+        if self.phase != Phase::Done
+            || !main
+            || a.direction != Direction::Read
+            || a.width == 0
+            || a.width > 8
+            || end > self.w
+            || !self.wrote[offset..end].iter().all(|v| *v)
+            || self.fields[offset..end] != a.bytes[..a.width]
+        {
+            return err("report read must be actual exact committed state");
         }
         Ok(())
     }

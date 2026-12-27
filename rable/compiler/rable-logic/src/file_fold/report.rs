@@ -2,6 +2,10 @@
 //! verified formatter are composed on the exact immutable final State. This
 //! yields mathematical output observations only, never native/host admission.
 use super::*;
+mod private_abi;
+pub use private_abi::{
+    FileFoldReportScratch, MAX_REPORT_SLOT_BYTES, PrivateFileFoldReportAbi, WRITE_FAILURE_STATUS,
+};
 use rable_mir::pure_file_fold::PureFileFoldReport;
 use rable_semantics::bounded_file_report_reference::{self as output, ReportWords, WriteReply};
 

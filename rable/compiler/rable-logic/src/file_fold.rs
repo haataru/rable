@@ -26,7 +26,9 @@ pub use private_abi::{
 };
 pub use report::{
     FileFoldOutputObservation, FileFoldOutputReferenceError, FileFoldReportEvaluationError,
-    FileFoldReportProofError, VerifiedFileFoldReport, verify_fixed_file_fold_report,
+    FileFoldReportProofError, FileFoldReportScratch, MAX_REPORT_SLOT_BYTES,
+    PrivateFileFoldReportAbi, VerifiedFileFoldReport, WRITE_FAILURE_STATUS,
+    verify_fixed_file_fold_report,
 };
 
 const ACQUISITION_FUEL: u64 = 100_000;
