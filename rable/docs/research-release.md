@@ -146,6 +146,9 @@ user-facing results and reproducibility evidence for one exact revision.
    `--heap-map-profile` opt-in adds 16 compile/inspection/refusal checks for
    four fixed model-only programs across tiers 8, 16 and 64 (134 with all
    fourteen opt-ins); none of those four generated ELFs is executed.
+   The independent `--heap-map-256-profile` opt-in adds four more
+   compile/metadata/refusal checks for one fixed 256-slot source (138
+   with all fifteen opt-ins), also without executing the generated ELF.
    Registration is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.

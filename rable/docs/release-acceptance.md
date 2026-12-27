@@ -362,6 +362,20 @@ is executed by this smoke; separately controlled native fixtures are
 distinct evidence. Registration of this switch does not establish that a
 packaged candidate has passed it.
 
+For a candidate exposing the public 256-slot tier, the separate
+`--heap-map-256-profile` switch adds four checks (138 with all fifteen
+opt-ins). Its fixed source reserves 128 slots, inserts the two colliding
+keys, replaces/removes one, then reserves 256 and transfers ownership.
+The literal compiler report selects tier256 with four full modeled
+allocation histories (modeled returns 0,0,113,113 in D/A order), zero
+shorter complete and three shorter incomplete histories, and modeled
+ordinary exit113. The same ELF metadata, source/hash, no-clobber,
+false-contract and dangling-output refusal checks apply; this generated
+ELF is not executed by the smoke. This candidate's compiler report also
+lists all supported capacities through 256 for the four earlier
+heap-map fixtures; their selected tiers, counts and outcomes do not
+change.
+
 Package assembly itself remains offline and never invokes the packaged tools.
 
 The SHA, version and target triple are packager assertions, not extracted
