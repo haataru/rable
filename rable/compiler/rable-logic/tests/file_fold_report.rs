@@ -260,3 +260,61 @@ fn verified_empty_report_preserves_source_status_and_unused_write_schedule() {
     assert_eq!(got.proposed.unwrap().hi, u64::MAX);
     assert_eq!(got.unused, &writes);
 }
+
+#[test]
+fn private_file_fold_report_abi_keeps_exact_formatter_closure_and_disjoint_slots() {
+    use rable_logic::file_fold::{MAX_REPORT_SLOT_BYTES, WRITE_FAILURE_STATUS};
+    let source = plan(SOURCE);
+    for limit in [0u64, 17, 4096] {
+        let proof = verify_fixed_file_fold_report(&source, limit).unwrap();
+        let abi = proof.private_abi().unwrap();
+        let s = abi.scratch();
+        let n = 2;
+        assert_eq!(s.fold.state_words, n);
+        assert_eq!(s.fold.snapshot_bytes, limit as u32);
+        assert_eq!(s.report_offset, s.fold.slot_bytes);
+        assert_eq!(s.report_bytes, 24);
+        assert_eq!(s.slot_bytes, s.report_offset + 24);
+        assert!(s.slot_bytes <= MAX_REPORT_SLOT_BYTES);
+        assert_eq!(abi.formatter_argument_words(), 1 + n);
+        assert_eq!(abi.formatter_result_words(), 3);
+        assert_eq!(abi.max_report_bytes(), 16);
+        assert_eq!(abi.max_write_calls(), 16);
+        assert_eq!(abi.write_failure_status(), WRITE_FAILURE_STATUS);
+        assert_eq!(
+            abi.formatter_program().functions[abi.formatter_index()],
+            *abi.formatter()
+        );
+        assert_eq!(
+            abi.formatter_program().functions[abi.original_formatter_index()].name,
+            "fold_report"
+        );
+        assert!(abi.reachable_formatter_function(abi.formatter().name.as_str()));
+        assert!(abi.reachable_formatter_function("fold_report"));
+        assert!(!abi.reachable_formatter_function("fold_step"));
+        assert!(!abi.fold().reachable_function("fold_report"));
+        assert!(!abi.formatter_check_proved("fold_step", 0));
+        assert!(!abi.formatter_block_unreachable("fold_step", 0));
+    }
+    let wide = SOURCE
+        .replace(
+            "struct State {count:u64, check:u64}",
+            "struct State {count:u64, check:u64, a:i8,b:i16,c:i32,d:i64,e:u32,f:bool}",
+        )
+        .replace(
+            "count:0,check:0}",
+            "count:0,check:0,a:-1,b:-2,c:-3,d:-4,e:5,f:true}",
+        )
+        .replace(
+            "count:count,check:check}",
+            "count:count,check:check,a:s.a,b:s.b,c:s.c,d:s.d,e:s.e,f:s.f}",
+        );
+    let source = plan(&wide);
+    let proof = verify_fixed_file_fold_report(&source, 4096).unwrap();
+    let abi = proof.private_abi().unwrap();
+    assert_eq!(abi.scratch().fold.state_words, 8);
+    assert_eq!(abi.scratch().report_offset, 4224);
+    assert_eq!(abi.scratch().slot_bytes, MAX_REPORT_SLOT_BYTES);
+    assert_eq!(abi.scratch().slot_bytes, 4248);
+    assert_eq!(abi.formatter_argument_words(), 9);
+}

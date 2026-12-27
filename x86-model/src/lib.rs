@@ -6,6 +6,8 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K,
 use std::collections::BTreeMap;
 mod bulk_stdio;
 mod file_fold;
+#[cfg(test)]
+mod file_fold_report_ledger;
 mod file_fold_scratch;
 mod file_io;
 mod file_prefix_composite;
