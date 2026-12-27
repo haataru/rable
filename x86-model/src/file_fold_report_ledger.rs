@@ -1,20 +1,20 @@
 //! Private report-specific frame/phase ledger prepared for an opt-in
-//! FileFold report decoder. No CPU route is connected yet. Tests feed
-//! synthetic boundary events and must not be interpreted as machine evidence.
+//! FileFold report decoder. Boundary events are checked by the opt-in
+//! CPU observer; separate tests exercise the ledger in isolation.
 use super::{FileFoldFrame, ReportWriteObservation, ReportWriteReply, StreamFixtureScalar, err};
 const REPORT_BYTES: usize = 24;
 const MAX_SLOT: usize = 4248;
 const WRITE_FAILURE: u8 = 136;
 const NEGATIVE_ONE: u64 = u64::MAX;
 
-#[derive(Clone, Debug)]
-struct Descriptor {
-    fold: FileFoldFrame,
-    formatter_site: u32,
-    write_site: u32,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileFoldReportFrame {
+    pub fold: FileFoldFrame,
+    pub formatter_site: u32,
+    pub write_site: u32,
 }
-impl Descriptor {
-    fn validate(&self, n: usize, caller_bytes: u64) -> Result<(usize, usize), String> {
+impl FileFoldReportFrame {
+    pub(super) fn validate(&self, n: usize, caller_bytes: u64) -> Result<(usize, usize), String> {
         let w = self.fold.state_types.len();
         if n > 4096
             || !(1..=8).contains(&w)
@@ -62,7 +62,7 @@ enum Phase {
     WriteFailed,
 }
 #[derive(Debug)]
-struct Ledger {
+pub(super) struct Ledger {
     phase: Phase,
     types: Vec<StreamFixtureScalar>,
     state: Vec<u64>,
@@ -78,7 +78,7 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn new(types: Vec<StreamFixtureScalar>, slot: u64) -> Result<Self, String> {
+    pub(super) fn new(types: Vec<StreamFixtureScalar>, slot: u64) -> Result<Self, String> {
         if !(1..=8).contains(&types.len())
             || slot == 0
             || !slot.is_multiple_of(8)
@@ -104,7 +104,7 @@ impl Ledger {
     /// Only call this hook after the actual earlier FileFold Watch observed
     /// successful EOF/close, complete cleanup, all chunks and scalar finish.
     /// Final state and status must come from that watcher, not a descriptor.
-    fn completed_fold(&mut self, state: &[u64], status: u8) -> Result<(), String> {
+    pub(super) fn completed_fold(&mut self, state: &[u64], status: u8) -> Result<(), String> {
         if self.phase != Phase::BeforeFoldSuccess
             || status > 127
             || state.len() != self.types.len()
@@ -123,9 +123,9 @@ impl Ledger {
     }
     /// Actual direct CALL args: hidden report slot followed by the exact
     /// declaration-order state words (including SysV stack words).
-    fn formatter_enter(
+    pub(super) fn formatter_enter(
         &mut self,
-        site: &Descriptor,
+        site: &FileFoldReportFrame,
         relative_call: u32,
         args: &[u64],
     ) -> Result<(), String> {
@@ -143,7 +143,7 @@ impl Ledger {
     /// Actual decoded memory stores/loads in the isolated report region.
     /// This deliberately rejects duplicate same-value stores and any
     /// pre-format write or formatter self-read of result storage.
-    fn access(
+    pub(super) fn access(
         &mut self,
         main: bool,
         address: u64,
@@ -177,7 +177,7 @@ impl Ledger {
             _ => err("file-fold report slot access outside verified phase"),
         }
     }
-    fn formatter_return(&mut self, sentinel: u64) -> Result<(), String> {
+    pub(super) fn formatter_return(&mut self, sentinel: u64) -> Result<(), String> {
         if self.phase != Phase::Formatting || sentinel != 0 || !self.fresh.iter().all(|&b| b) {
             return err("formatter failed to return all fresh result words");
         }
@@ -195,11 +195,31 @@ impl Ledger {
         };
         Ok(())
     }
+    pub(super) fn can_load_final_state(&self) -> bool {
+        self.phase == Phase::ReadyToFormat
+    }
+    pub(super) fn words(&self) -> Option<[u64; 3]> {
+        self.words
+    }
+    pub(super) fn writes(&self) -> &[ReportWriteObservation] {
+        &self.writes
+    }
+    pub(super) fn validate_syscall(&self, fd: u64, requested: u64, byte: u8) -> Result<(), String> {
+        if self.phase != Phase::CallingWriter
+            || fd != 1
+            || requested != 1
+            || self.pending != Some(byte)
+            || self.response.is_some()
+        {
+            return err("unexpected file-fold report stdout syscall");
+        }
+        Ok(())
+    }
     /// Exactly one actual byte writer call per active byte. The syscall
     /// itself must observe the same byte before the runtime can return.
-    fn write_enter(
+    pub(super) fn write_enter(
         &mut self,
-        site: &Descriptor,
+        site: &FileFoldReportFrame,
         relative_call: u32,
         arg: u64,
     ) -> Result<(), String> {
@@ -223,7 +243,7 @@ impl Ledger {
     /// Future CPU adapter delegates the actual checked SYS_write to the
     /// existing ReportWrites environment; this hook records only its
     /// completed one-byte response and checks against the pending argument.
-    fn syscall_completed(
+    pub(super) fn syscall_completed(
         &mut self,
         fd: u64,
         requested: u64,
@@ -241,7 +261,7 @@ impl Ledger {
         self.response = Some(reply);
         Ok(())
     }
-    fn write_return(&mut self, ret: u64) -> Result<(), String> {
+    pub(super) fn write_return(&mut self, ret: u64) -> Result<(), String> {
         if self.phase != Phase::CallingWriter {
             return err("report writer return outside actual call");
         }
@@ -270,7 +290,7 @@ impl Ledger {
         };
         Ok(())
     }
-    fn finish(&self, exit: u64, transport: Option<u8>) -> Result<(), String> {
+    pub(super) fn finish(&self, exit: u64, transport: Option<u8>) -> Result<(), String> {
         let expected = match transport {
             Some(code @ 130..=135)
                 if self.phase == Phase::BeforeFoldSuccess
@@ -302,8 +322,8 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn descriptor(n: usize) -> Descriptor {
-        Descriptor {
+    fn descriptor(n: usize) -> FileFoldReportFrame {
+        FileFoldReportFrame {
             fold: FileFoldFrame {
                 frame_size: 8192,
                 slot_offset: 0,
@@ -331,7 +351,7 @@ mod tests {
         assert!(bad.validate(4096, 100).is_err());
         assert!(d.validate(4097, 100).is_err());
     }
-    fn formatted(used: u64) -> (Descriptor, Ledger) {
+    fn formatted(used: u64) -> (FileFoldReportFrame, Ledger) {
         let d = descriptor(17);
         let mut l = Ledger::new(d.fold.state_types.clone(), 0x8000).unwrap();
         let state = [1; 8];

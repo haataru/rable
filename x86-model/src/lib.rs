@@ -6,12 +6,15 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K,
 use std::collections::BTreeMap;
 mod bulk_stdio;
 mod file_fold;
-#[cfg(test)]
 mod file_fold_report_ledger;
 mod file_fold_scratch;
 mod file_io;
 mod file_prefix_composite;
-pub use file_fold::{FileFoldFrame, FileFoldObservation, FileFoldStep, model_closed_file_fold_elf};
+pub use file_fold::{
+    FileFoldFrame, FileFoldObservation, FileFoldReportObservation, FileFoldStep,
+    model_closed_file_fold_elf, model_closed_file_fold_report_elf,
+};
+pub use file_fold_report_ledger::FileFoldReportFrame;
 pub use file_io::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, ElfFileValidatorObservation,
     FileClosePolicy, FileOpenObservation, FileOpenOutcome, FileOpenPolicy, FilePolicy,

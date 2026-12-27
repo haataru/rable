@@ -241,6 +241,30 @@ impl<'a> StreamEnvironment<'a> {
         });
         Ok(env)
     }
+    /// Only the combined fixed-file report observer can request this
+    /// environment. The file watcher authorizes acquisition mappings;
+    /// no stdin byte profile or mapping after acquisition is admitted.
+    pub(super) fn new_file_fold_report(replies: &'a [ReportWriteReply]) -> Result<Self, String> {
+        if replies.len() > 32 {
+            return Err("file fold report write schedule exceeds bound".into());
+        }
+        Ok(Self {
+            policy: StreamPolicy {
+                reads: &[],
+                max_reads: 0,
+                allow_mmap_at_most: 4096,
+            },
+            allow_mapping: true,
+            progress: None,
+            reads: Vec::new(),
+            report: Some(ReportWrites {
+                replies,
+                max_writes: 16,
+                progress: None,
+                events: Vec::new(),
+            }),
+        })
+    }
     // Separate private repeated fixture policy; the existing public stream
     // and single-report constructors retain their original bounds.
     pub(super) fn new_repeated_report(reads: &'a [Stdin], replies: &'a [ReportWriteReply]) -> Self {

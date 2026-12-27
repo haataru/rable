@@ -276,3 +276,7 @@ fn fold_finish(s:State)->u8
 #[cfg(test)]
 #[path = "file_fold_model_cases.rs"]
 mod model_cases;
+
+#[cfg(test)]
+#[path = "file_fold_report_compare.rs"]
+mod report_compare;

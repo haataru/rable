@@ -57,11 +57,14 @@ the observation, not overwritten by that process exit. Missing responses,
 malformed descriptor, invalid returned extent, wrong call/return, invalid
 slot access, unexpected syscall or exhausted fuel must fail closed.
 
-The current staged code has only proof-bound ABI geometry and a synthetic
-private report boundary ledger (callers feed test events). This is not
-actual decoded-machine execution, no native/host launch or public CLI
-admission is implied. Next steps are connect a sealed opt-in CPU observer,
-build proof-bound actual caller and formatter objects, validate exact image
-against the mathematical reference for all one-byte failure positions and
-representative acquisition histories, and keep physical checks separate.
-
+The current staged code has proof-bound ABI geometry and the distinct
+opt-in CPU observation route, including the actual decoded formatter
+slot/call and one-byte writer boundary hooks. Isolated synthetic CPU tests
+seed only the successful earlier fold boundary and decode sample call,
+store/load/return and syscall instructions; they do not prove execution of
+an emitted source program. The independent source comparison consumes
+only actual observer output in its eventual use. No new caller/formatter
+emitter, native/host launch or public CLI admission is implied. Next steps
+are build and bind the actual formatter and caller objects, then validate
+one exact compiled ELF against the source reference across all first
+write-failure positions and acquisition histories before physical checks.

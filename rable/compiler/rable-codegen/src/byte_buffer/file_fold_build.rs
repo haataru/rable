@@ -232,7 +232,7 @@ fn descriptors(p: FileValidatorPolicy<'_>, actual: &[DescriptorEvent]) -> bool {
     }
     acquired == expected && live.is_empty()
 }
-fn compare(
+pub(super) fn compare_fold_trace(
     p: FileValidatorPolicy<'_>,
     reference: &FileFoldReport,
     actual: &FileFoldObservation,
@@ -379,7 +379,15 @@ fn compare(
         }
         _ => return Err("file fold source/reference incomplete or rejected".into()),
     };
-    if f.elf.exit_arg != u64::from(exit) || f.elf.exit != exit {
+    Ok((application, exit))
+}
+fn compare(
+    p: FileValidatorPolicy<'_>,
+    reference: &FileFoldReport,
+    actual: &FileFoldObservation,
+) -> Result<(bool, u8), String> {
+    let (application, exit) = compare_fold_trace(p, reference, actual)?;
+    if actual.file.elf.exit_arg != u64::from(exit) || actual.file.elf.exit != exit {
         return Err("file fold exit differs".into());
     }
     Ok((application, exit))
