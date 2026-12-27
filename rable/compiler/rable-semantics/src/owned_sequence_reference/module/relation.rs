@@ -49,10 +49,10 @@ fn old_owner<'a>(
     f: &ir::SequenceFunction,
     arguments: &'a [ModuleArgument],
     local: LocalId,
-    shape: ir::ShapeId,
+    owner_type: ir::OwnerType,
 ) -> MProgress<&'a Snapshot> {
     match captured(f, arguments, local)? {
-        ModuleArgument::Take(old) if old.shape == shape => Ok(old),
+        ModuleArgument::Take(old) if old.owner_type() == owner_type => Ok(old),
         _ => Err(ModuleCompletion::Fault(Fault::WrongType)),
     }
 }
@@ -92,7 +92,9 @@ fn owner_state(
     let shape = actual.shape;
     let capacity = match &state.capacity {
         ir::CapacityTerm::Literal(n) => *n,
-        ir::CapacityTerm::OldCapacity(local) => old_owner(f, arguments, *local, shape)?.capacity,
+        ir::CapacityTerm::OldCapacity(local) => {
+            old_owner(f, arguments, *local, actual.owner_type())?.capacity
+        }
     };
     let prefix = &actual.initialized;
     model.charge(prefix_cost(prefix)?)?;
@@ -107,12 +109,12 @@ fn owner_state(
             (terms.len(), equal)
         }
         ir::PrefixTerm::OldPrefix(local) => {
-            let old = &old_owner(f, arguments, *local, shape)?.initialized;
+            let old = &old_owner(f, arguments, *local, actual.owner_type())?.initialized;
             model.charge(prefix_cost(old)?)?;
             (old.len(), old == prefix)
         }
         ir::PrefixTerm::Append { owner_param, value } => {
-            let old = &old_owner(f, arguments, *owner_param, shape)?.initialized;
+            let old = &old_owner(f, arguments, *owner_param, actual.owner_type())?.initialized;
             let expected = copy_term(f, arguments, value, shape)?;
             // Compare against a mathematical append, without creating
             // an extra owner or materializing an out-of-capacity prefix.
@@ -158,7 +160,7 @@ pub(super) fn relation_holds(
             let same_origin = match &relation.origin {
                 ir::OwnerOrigin::Fresh => actual.id.0 >= context.frontier,
                 ir::OwnerOrigin::TransferParam(param) => {
-                    actual.id == old_owner(f, &context.arguments, *param, actual.shape)?.id
+                    actual.id == old_owner(f, &context.arguments, *param, actual.owner_type())?.id
                 }
             };
             let mut state_holds = false;

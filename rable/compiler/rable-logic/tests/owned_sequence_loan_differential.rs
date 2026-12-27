@@ -148,6 +148,7 @@ fn snapshot(s: &Snapshot) -> SequenceOwnerSnapshot {
     SequenceOwnerSnapshot {
         identity: s.id.generation(),
         shape: s.shape,
+        flavor: s.flavor,
         capacity: s.capacity,
         prefix: s.initialized.clone(),
     }
@@ -219,6 +220,9 @@ fn project(report: &ModuleReport) -> Option<SequenceModuleObservation> {
                     after: snapshot(after),
                 })
             }
+            ModuleEvent::Operation(
+                Event::TextConversion { .. } | Event::TextLen { .. } | Event::TextAt { .. },
+            ) => panic!("vector-only fixture received text"),
             ModuleEvent::Operation(Event::Reserve {
                 response: Some(r), ..
             }) => events.push(SequenceModuleEvent::Growth {

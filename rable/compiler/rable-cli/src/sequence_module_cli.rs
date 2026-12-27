@@ -9,7 +9,9 @@ use rable_logic::{
     verify_sequence_module,
 };
 use rable_mir::Ty;
-use rable_mir::owned_sequence::{FunctionResult, LocalKind, SequenceModule, ShapeId, Value};
+use rable_mir::owned_sequence::{
+    FunctionResult, LocalKind, OwnerFlavor, SequenceModule, ShapeId, Value,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -116,9 +118,15 @@ const DESCRIPTION: &str = "Every modeled ordinary path from closed main meets th
 const COPY_PROFILE: &str = "closed-copy-call-sequence-proof-only";
 const OWNER_PROFILE: &str = "closed-owner-transfer-sequence-proof-only";
 const LOAN_PROFILE: &str = "closed-whole-owner-loan-sequence-proof-only";
+const TEXT_PROFILE: &str = "closed-utf8-owner-sequence-proof-only";
 
 fn module_profile(module: &SequenceModule) -> &'static str {
     if module.functions.iter().any(|function| {
+        matches!(function.result, FunctionResult::Owner(owner) if owner.flavor == OwnerFlavor::Utf8Text)
+            || function.locals.iter().any(|local| local.kind.owner_type().is_some_and(|owner| owner.flavor == OwnerFlavor::Utf8Text))
+    }) {
+        TEXT_PROFILE
+    } else if module.functions.iter().any(|function| {
         function
             .locals
             .iter()
@@ -218,8 +226,12 @@ fn display_owner(module: &SequenceModule, owner: &SequenceOwnerSnapshot) -> Stri
         .map(|value| display_value(ty, value))
         .collect::<Vec<_>>()
         .join(", ");
+    let kind = match owner.flavor {
+        OwnerFlavor::Vector => "owner",
+        OwnerFlavor::Utf8Text => "UTF-8 text owner",
+    };
     format!(
-        "logical owner #{} (capacity {}, length {}, initialized prefix [{}])",
+        "logical {kind} #{} (capacity {}, length {}, initialized prefix [{}])",
         owner.identity,
         owner.capacity,
         owner.prefix.len(),
@@ -497,6 +509,11 @@ fn shape_json(out: &mut String, module: &SequenceModule, shape: ShapeId) {
 fn owner_json(out: &mut String, module: &SequenceModule, owner: &SequenceOwnerSnapshot) {
     let _ = write!(out, "{{\"identity\":{},", owner.identity);
     shape_json(out, module, owner.shape);
+    // Existing vector-only JSON omits flavor for compatibility. Text can
+    // never be inferred from its U8 storage shape alone.
+    if owner.flavor == OwnerFlavor::Utf8Text {
+        out.push_str(",\"flavor\":\"utf8-text\"");
+    }
     let _ = write!(
         out,
         ",\"capacity\":{},\"initialized_length\":{},\"initialized_prefix\":",
@@ -594,6 +611,15 @@ fn owner_event_counts(proof: &VerifiedSequenceModule) -> (usize, usize) {
         })
 }
 
+fn text_event_count(proof: &VerifiedSequenceModule) -> usize {
+    proof
+        .observations()
+        .iter()
+        .flat_map(|row| &row.events)
+        .filter(|event| matches!(event, SequenceModuleEvent::TextConversion { .. }))
+        .count()
+}
+
 fn json_report(path: &Path, result: &Verification) -> String {
     let verified = result.is_ok();
     let status = match result {
@@ -644,6 +670,15 @@ fn json_report(path: &Path, result: &Verification) -> String {
             out.push(']');
         }
         Err(_) => out.push_str(",\"normal_paths\":null,\"observed_return_count\":null,\"proof_work\":null,\"declaration_count\":null,\"reachable_function_count\":null,\"unreached_function_count\":null,\"modeled_owner_call_events\":null,\"modeled_owner_return_events\":null,\"peak_owners\":null,\"peak_cells\":null,\"peak_locals\":null,\"call_depth\":null,\"unreached_functions\":null"),
+    }
+    if profile == TEXT_PROFILE {
+        out.push_str(",\"modeled_text_conversion_events\":");
+        match result {
+            Ok(proof) => {
+                let _ = write!(out, "{}", text_event_count(proof));
+            }
+            Err(_) => out.push_str("null"),
+        }
     }
     let source_failure = match result {
         Err(Failure::Source(error)) => Some(error),
@@ -730,6 +765,12 @@ pub(super) fn verify(path: &Path, json: bool) -> Result<u8, String> {
                     "{owner_calls} modeled owner-bearing call events and {owner_returns} owner-valued return events across complete main paths."
                 );
             }
+            if module_profile(proof.module()) == TEXT_PROFILE {
+                println!(
+                    "{} modeled UTF-8 or into-bytes conversion events across complete main paths.",
+                    text_event_count(&proof)
+                );
+            }
             let unreachable = unreachable_names(&proof, &reached);
             if !unreachable.is_empty() {
                 println!("Static checks only: {}", unreachable.join(", "));
@@ -790,7 +831,7 @@ mod tests {
     use rable_mir::Ty;
     use rable_mir::owned_sequence::{
         Block, CallArg, CallDest, CapacityTerm, Effect, Exit, LocalDecl, Op, Operand, OwnerOrigin,
-        OwnerRelation, OwnerState, PrefixTerm, ReturnRelation, SequenceFunction,
+        OwnerRelation, OwnerState, OwnerType, PrefixTerm, ReturnRelation, SequenceFunction,
     };
 
     #[test]
@@ -832,15 +873,74 @@ mod tests {
         assert!(report.contains("\"admitted\":false"));
     }
 
+    #[test]
+    fn utf8_owner_profile_reports_flavor_without_executable_admission() {
+        let source = r#"
+            #[verified] fn keep(text:String)->String effects [Alloc]
+            ensures{proof_same_owner(result,old(text))}
+            ensures{proof_cap(result)==proof_cap(old(text)) && proof_prefix(result)==proof_prefix(old(text))}
+            {return text;}
+            #[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==42 || result==99}
+            {
+              let mut bytes:Vec<u8>=vec_empty::<u8>();
+              let ready:bool=vec_try_reserve(&mut bytes,1);
+              if ready {} else {vec_drop(bytes);return 20;}
+              let added:bool=vec_try_push(&mut bytes,65);
+              if added {} else {vec_drop(bytes);return 99;}
+              match string_try_from_utf8(bytes) {
+                Result::<String,Vec<u8>>::Ok(text)=>{
+                  let returned:String=keep(text);
+                  let n:u64=string_byte_len(&returned);
+                  let raw:Vec<u8>=string_into_bytes(returned);
+                  vec_drop(raw);return 42;
+                },
+                Result::<String,Vec<u8>>::Err(raw)=>{vec_drop(raw);return 99;},
+              }
+            }
+        "#;
+        let lower = |text| {
+            rable_mir::owned_sequence::lower_module(&rable_syntax::parse(text).unwrap()).unwrap()
+        };
+        let module = lower(source);
+        let proof = verify_sequence_module(&module).unwrap();
+        assert_eq!(text_event_count(&proof), 2);
+        let report = json_report(Path::new("text.rb"), &Ok(proof));
+        assert!(report.contains(TEXT_PROFILE));
+        assert!(report.contains("\"proof_verified\":true"));
+        assert!(report.contains("\"admitted\":false"));
+        assert!(report.contains("\"execution_supported\":false"));
+        assert!(report.contains("\"modeled_text_conversion_events\":2"));
+        let wrong = source.replace(
+            "proof_cap(result)==proof_cap(old(text))",
+            "proof_cap(result)==0",
+        );
+        assert_ne!(source, wrong);
+        let module = lower(&wrong);
+        let error = verify_sequence_module(&module).unwrap_err();
+        let report = json_report(
+            Path::new("text.rb"),
+            &Err(Failure::Proof(Box::new(ProofFailure::new(
+                error,
+                &module,
+                &[],
+            )))),
+        );
+        assert!(report.contains(TEXT_PROFILE));
+        assert!(report.contains("\"proof_verified\":false"));
+        assert!(report.contains("\"flavor\":\"utf8-text\""));
+        assert!(report.contains("\"admitted\":false"));
+        assert!(report.contains("\"modeled_text_conversion_events\":null"));
+    }
+
     // Exercise the real typed proof result before the owner source grammar
     // is enabled. No artificial source admission or fabricated diagnostic.
     fn transfer(wrong: bool) -> SequenceModule {
         let own = LocalDecl {
-            kind: LocalKind::Owner(0),
+            kind: LocalKind::Owner(OwnerType::vector(0)),
             mutable: true,
         };
         let immutable = LocalDecl {
-            kind: LocalKind::Owner(0),
+            kind: LocalKind::Owner(OwnerType::vector(0)),
             mutable: false,
         };
         let literal = |value| Operand::Literal {
@@ -915,7 +1015,7 @@ mod tests {
                         ops: vec![],
                         exit: Exit::ReturnOwner(0),
                     }],
-                    result: FunctionResult::Owner(0),
+                    result: FunctionResult::Owner(OwnerType::vector(0)),
                     effects: vec![Effect::Alloc],
                     returns: ReturnRelation::Owner(OwnerRelation {
                         origin: OwnerOrigin::TransferParam(0),

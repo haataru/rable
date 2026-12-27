@@ -3,7 +3,7 @@ use rable_mir::{LocalId, Ty};
 
 fn owner(shape: ShapeId, mutable: bool) -> LocalDecl {
     LocalDecl {
-        kind: LocalKind::Owner(shape),
+        kind: LocalKind::Owner(OwnerType::vector(shape)),
         mutable,
     }
 }
@@ -66,7 +66,7 @@ fn base() -> SequenceModule {
                 locals: vec![owner(0, false)],
                 entry: 0,
                 blocks: vec![block(vec![], Exit::ReturnOwner(0))],
-                result: FunctionResult::Owner(0),
+                result: FunctionResult::Owner(OwnerType::vector(0)),
                 effects: vec![Effect::Alloc],
                 returns: transfer(0),
             },

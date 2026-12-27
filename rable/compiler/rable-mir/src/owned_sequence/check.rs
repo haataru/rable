@@ -60,7 +60,7 @@ impl<'a> Frame<'a> {
             _ => Err(Issue::WrongType),
         }
     }
-    fn owner_shape(&self, id: LocalId, write: bool) -> R<ShapeId> {
+    fn owner_type(&self, id: LocalId, write: bool) -> R<OwnerType> {
         let local = self.local(id)?;
         match local.kind {
             LocalKind::Owner(s) => {
@@ -70,15 +70,28 @@ impl<'a> Frame<'a> {
             _ => Err(Issue::WrongType),
         }
     }
-    /// Borrowed storage supports a smaller primitive subset than owning
-    /// roles. Keep owner_shape strictly owner-only for all transfers.
+    fn vector_shape(&self, id: LocalId, write: bool) -> R<ShapeId> {
+        let owner = self.owner_type(id, write)?;
+        require(owner.flavor == OwnerFlavor::Vector, Issue::UnsupportedText)?;
+        Ok(owner.shape)
+    }
+    fn text_shape(&self, id: LocalId) -> R<ShapeId> {
+        let owner = self.owner_type(id, false)?;
+        require(
+            owner.flavor == OwnerFlavor::Utf8Text && self.ty(owner.shape)? == &Ty::U8,
+            Issue::WrongType,
+        )?;
+        Ok(owner.shape)
+    }
+    /// Vector primitives may use a loan with the exact vector permission.
+    /// Text is never admitted through this raw-storage path.
     fn storage_shape(&self, id: LocalId, write: bool) -> R<ShapeId> {
         let local = self.local(id)?;
         match local.kind {
             LocalKind::Shared(shape) if !write => Ok(shape),
             LocalKind::Shared(_) => Err(Issue::UnsupportedLoan),
             LocalKind::Exclusive(shape) => Ok(shape),
-            _ => self.owner_shape(id, write),
+            _ => self.vector_shape(id, write),
         }
     }
     fn operand_shape(&self, o: &Operand, metadata: &mut usize) -> R<ShapeId> {
@@ -129,7 +142,7 @@ impl<'a> Frame<'a> {
                 Some(*dest)
             }
             Op::Empty { owner } => {
-                self.owner_shape(*owner, false)?;
+                self.vector_shape(*owner, false)?;
                 Some(*owner)
             }
             Op::ReserveTo {
@@ -167,16 +180,37 @@ impl<'a> Frame<'a> {
                 self.scalar_dest(*dest, &Ty::U64)?;
                 Some(*dest)
             }
+            Op::TextLen { owner, dest } => {
+                self.text_shape(*owner)?;
+                self.scalar_dest(*dest, &Ty::U64)?;
+                Some(*dest)
+            }
+            Op::TextAt { owner, index, dest } => {
+                require(
+                    self.text_shape(*owner)? == self.copy_shape(*dest)?,
+                    Issue::WrongType,
+                )?;
+                self.operand_type(index, &Ty::U64, metadata)?;
+                Some(*dest)
+            }
+            Op::IntoBytes { source, dest } => {
+                require(source != dest, Issue::Alias)?;
+                require(
+                    self.text_shape(*source)? == self.vector_shape(*dest, false)?,
+                    Issue::WrongType,
+                )?;
+                Some(*dest)
+            }
             Op::Move { source, dest } => {
                 require(source != dest, Issue::Alias)?;
                 require(
-                    self.owner_shape(*source, false)? == self.owner_shape(*dest, false)?,
+                    self.owner_type(*source, false)? == self.owner_type(*dest, false)?,
                     Issue::WrongType,
                 )?;
                 Some(*dest)
             }
             Op::Drop { owner } => {
-                self.owner_shape(*owner, false)?;
+                self.owner_type(*owner, false)?;
                 None
             }
             Op::Call { callee, args, dest } => {
@@ -199,8 +233,7 @@ impl<'a> Frame<'a> {
                         CallArg::Take(id) => {
                             require(resources.insert(*id), Issue::Alias)?;
                             require(
-                                self.owner_shape(*id, false)?
-                                    == formal.owner_shape(*param, false)?,
+                                self.owner_type(*id, false)? == formal.owner_type(*param, false)?,
                                 Issue::WrongType,
                             )?;
                         }
@@ -213,7 +246,7 @@ impl<'a> Frame<'a> {
                             };
                             // Owner-only lookup rejects forwarding/reborrowing
                             // a formal. Exclusive actuals must be mutable.
-                            let shape = self.owner_shape(*id, mode == LoanMode::Exclusive)?;
+                            let shape = self.vector_shape(*id, mode == LoanMode::Exclusive)?;
                             require(
                                 formal.local(*param)?.kind.loan() == Some((mode, shape)),
                                 Issue::WrongType,
@@ -226,10 +259,7 @@ impl<'a> Frame<'a> {
                     CallDest::Copy(id) => (FunctionResult::Copy(self.copy_shape(id)?), Some(id)),
                     CallDest::Owner(id) => {
                         require(!resources.contains(&id), Issue::Alias)?;
-                        (
-                            FunctionResult::Owner(self.owner_shape(id, false)?),
-                            Some(id),
-                        )
+                        (FunctionResult::Owner(self.owner_type(id, false)?), Some(id))
                     }
                 };
                 require(actual == target.result, Issue::InvalidReturn)?;
@@ -239,7 +269,7 @@ impl<'a> Frame<'a> {
         Ok(written)
     }
     fn conditional_dest(&self, owner: LocalId, dest: LocalId) -> R<ShapeId> {
-        let element = self.owner_shape(owner, true)?;
+        let element = self.vector_shape(owner, true)?;
         require(
             self.copy_shape(dest)? == element && !self.local(dest)?.mutable,
             Issue::WrongType,
@@ -285,6 +315,31 @@ impl<'a> Frame<'a> {
                 require(some_block != none_block, Issue::InvalidSuccessor)?;
                 Ok(Some(*dest))
             }
+            Exit::TryFromUtf8 {
+                source,
+                ok_dest,
+                err_dest,
+                ok_block,
+                err_block,
+            } => {
+                require(
+                    source != ok_dest && source != err_dest && ok_dest != err_dest,
+                    Issue::Alias,
+                )?;
+                let shape = self.vector_shape(*source, false)?;
+                require(self.ty(shape)? == &Ty::U8, Issue::WrongType)?;
+                require(
+                    self.text_shape(*ok_dest)? == shape
+                        && self.vector_shape(*err_dest, false)? == shape,
+                    Issue::WrongType,
+                )?;
+                require(
+                    !self.local(*ok_dest)?.mutable && !self.local(*err_dest)?.mutable,
+                    Issue::WrongType,
+                )?;
+                require(ok_block != err_block, Issue::InvalidSuccessor)?;
+                Ok(Some(*ok_dest))
+            }
             Exit::Return(value) => {
                 let result = value
                     .as_ref()
@@ -299,7 +354,7 @@ impl<'a> Frame<'a> {
             Exit::ReturnOwner(id) => {
                 require(self.origin.is_some(), Issue::UnsupportedOwnerTransfer)?;
                 require(
-                    FunctionResult::Owner(self.owner_shape(*id, false)?) == self.result,
+                    FunctionResult::Owner(self.owner_type(*id, false)?) == self.result,
                     Issue::InvalidReturn,
                 )?;
                 Ok(None)
@@ -326,6 +381,11 @@ fn successors(exit: &Exit) -> [Option<BlockId>; 2] {
             none_block,
             ..
         } => [Some(some_block), Some(none_block)],
+        Exit::TryFromUtf8 {
+            ok_block,
+            err_block,
+            ..
+        } => [Some(ok_block), Some(err_block)],
         Exit::Return(_) | Exit::ReturnOwner(_) => [None, None],
     }
 }
@@ -341,7 +401,12 @@ fn preflight(
     let setup = |issue| diag(None, None, issue);
     require(p.entry < p.blocks.len(), Issue::InvalidEntry).map_err(setup)?;
     for (id, local) in p.locals.iter().enumerate() {
-        p.ty(local.kind.shape()).map_err(setup)?;
+        let ty = p.ty(local.kind.shape()).map_err(setup)?;
+        if let Some(owner) = local.kind.owner_type()
+            && owner.flavor == OwnerFlavor::Utf8Text
+        {
+            require(module.is_some() && ty == &Ty::U8, Issue::UnsupportedText).map_err(setup)?;
+        }
         if local.kind.loan().is_some() {
             require(
                 module.is_some() && p.params.contains(&id) && !local.mutable,
@@ -350,8 +415,19 @@ fn preflight(
             .map_err(setup)?;
         }
     }
-    if let FunctionResult::Copy(id) | FunctionResult::Owner(id) = p.result {
-        p.ty(id).map_err(setup)?;
+    match p.result {
+        FunctionResult::Copy(id) => {
+            p.ty(id).map_err(setup)?;
+        }
+        FunctionResult::Owner(owner) => {
+            let ty = p.ty(owner.shape).map_err(setup)?;
+            require(
+                owner.flavor == OwnerFlavor::Vector || (module.is_some() && ty == &Ty::U8),
+                Issue::UnsupportedText,
+            )
+            .map_err(setup)?;
+        }
+        FunctionResult::Unit => {}
     }
     let n = p.blocks.len();
     let mut defs = BTreeSet::new();
@@ -385,6 +461,10 @@ fn preflight(
             // A conditional payload has one unique static producer, even
             // if the Some edge never executes on an admitted path.
             require(defs.insert(dest), Issue::DuplicateInitialization).map_err(at)?;
+        }
+        if let Exit::TryFromUtf8 { err_dest, .. } = b.exit {
+            // Both result roles have exactly one producer even on a dead edge.
+            require(defs.insert(err_dest), Issue::DuplicateInitialization).map_err(at)?;
         }
         for next in successors(&b.exit).into_iter().flatten() {
             if next >= n {
@@ -487,16 +567,16 @@ impl Flow {
                 self.read(value)?;
                 self.values.insert(*success);
             }
-            Op::At { owner, index, dest } => {
+            Op::At { owner, index, dest } | Op::TextAt { owner, index, dest } => {
                 self.storage(*owner, false)?;
                 self.read(index)?;
                 self.values.insert(*dest);
             }
-            Op::Len { owner, dest } => {
+            Op::Len { owner, dest } | Op::TextLen { owner, dest } => {
                 self.storage(*owner, false)?;
                 self.values.insert(*dest);
             }
-            Op::Move { source, dest } => {
+            Op::Move { source, dest } | Op::IntoBytes { source, dest } => {
                 let moved = self.take(*source)?;
                 self.put(*dest, moved)?;
             }
@@ -600,8 +680,8 @@ impl Flow {
             .keys()
             .chain(self.loans.keys())
             .try_fold(extra.1, |sum, id| {
-                let shape = p.storage_shape(*id, false)?;
-                let s = shapes.get(shape).ok_or(Issue::InvalidShape)?;
+                let kind = p.local(*id)?.kind.storage_type().ok_or(Issue::WrongType)?;
+                let s = shapes.get(kind.shape).ok_or(Issue::InvalidShape)?;
                 let cost = s.cost.checked_mul(s.cap as usize).ok_or(Issue::Limit)?;
                 sum.checked_add(cost).ok_or(Issue::Limit)
             })?;
@@ -742,6 +822,9 @@ fn check_flow(
                 .map_err(at)?;
         }
         let at = |issue| diag(Some(block), None, issue);
+        // The text conversion never mints a second owner. Both possible
+        // edges transfer one actual origin to their exclusive result slot.
+        let mut conversion = None;
         let payload = match &b.exit {
             Exit::Goto(_) => None,
             Exit::Branch { condition, .. } => {
@@ -772,6 +855,22 @@ fn check_flow(
                 require(!flow.values.contains(dest), Issue::DuplicateInitialization).map_err(at)?;
                 Some((*some_block, *dest))
             }
+            Exit::TryFromUtf8 {
+                source,
+                ok_dest,
+                err_dest,
+                ok_block,
+                err_block,
+            } => {
+                require(
+                    !flow.owners.contains_key(ok_dest) && !flow.owners.contains_key(err_dest),
+                    Issue::DuplicateInitialization,
+                )
+                .map_err(at)?;
+                let origin = flow.take(*source).map_err(at)?;
+                conversion = Some((origin, *ok_block, *ok_dest, *err_block, *err_dest));
+                None
+            }
             Exit::Return(value) => {
                 if let Some(o) = value {
                     flow.read(o).map_err(at)?;
@@ -801,6 +900,19 @@ fn check_flow(
                 && some_block == next
             {
                 outgoing.values.insert(dest);
+            }
+            if let Some((origin, ok_block, ok_dest, err_block, err_dest)) = conversion {
+                let dest = if next == ok_block {
+                    ok_dest
+                } else if next == err_block {
+                    err_dest
+                } else {
+                    return Err(at(Issue::InvalidSuccessor));
+                };
+                outgoing.put(dest, origin).map_err(at)?;
+                outgoing
+                    .measure(p, shapes, &mut peak, &mut cells, (0, 0))
+                    .map_err(at)?;
             }
             match &mut incoming[next] {
                 Some(prev) => prev.merge(outgoing).map_err(at)?,
@@ -842,9 +954,9 @@ fn check_copy_term(term: &CopyTerm, p: &Frame<'_>, result: ShapeId, metadata: &m
     }
 }
 
-fn check_owner_param(p: &Frame<'_>, param: LocalId, result: ShapeId) -> R<()> {
+fn check_owner_param(p: &Frame<'_>, param: LocalId, result: OwnerType) -> R<()> {
     require(
-        p.params.contains(&param) && p.owner_shape(param, false)? == result,
+        p.params.contains(&param) && p.owner_type(param, false)? == result,
         Issue::InvalidRelation,
     )
 }
@@ -852,14 +964,14 @@ fn check_owner_param(p: &Frame<'_>, param: LocalId, result: ShapeId) -> R<()> {
 fn check_owner_relation(
     relation: &OwnerRelation,
     p: &Frame<'_>,
-    result: ShapeId,
+    result: OwnerType,
     shapes: &[ElementShape],
     metadata: &mut usize,
 ) -> R<()> {
     if let OwnerOrigin::TransferParam(param) = relation.origin {
         check_owner_param(p, param, result)?;
     }
-    let limit = shapes.get(result).ok_or(Issue::InvalidShape)?.cap;
+    let limit = shapes.get(result.shape).ok_or(Issue::InvalidShape)?.cap;
     require(
         !relation.states.is_empty() && relation.states.len() <= MAX_RETURNS,
         Issue::InvalidRelation,
@@ -880,13 +992,13 @@ fn check_owner_relation(
             PrefixTerm::Literal(values) => {
                 require(values.len() as u64 <= cap, Issue::InvalidRelation)?;
                 for value in values {
-                    check_copy_term(value, p, result, metadata)?;
+                    check_copy_term(value, p, result.shape, metadata)?;
                 }
             }
             PrefixTerm::OldPrefix(param) => check_owner_param(p, *param, result)?,
             PrefixTerm::Append { owner_param, value } => {
                 check_owner_param(p, *owner_param, result)?;
-                check_copy_term(value, p, result, metadata)?;
+                check_copy_term(value, p, result.shape, metadata)?;
             }
         }
     }
@@ -961,7 +1073,10 @@ fn call_edges(module: &SequenceModule, f: &SequenceFunction) -> R<BTreeSet<Funct
         }
         alloc |= matches!(
             block.exit,
-            Exit::TryPop { .. } | Exit::TryReplace { .. } | Exit::ReturnOwner(_)
+            Exit::TryPop { .. }
+                | Exit::TryReplace { .. }
+                | Exit::TryFromUtf8 { .. }
+                | Exit::ReturnOwner(_)
         );
     }
     let expected: &[Effect] = if alloc { &[Effect::Alloc] } else { &[] };
@@ -1130,6 +1245,14 @@ pub fn check_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceMod
 pub fn check_copy_module(module: &SequenceModule) -> ModuleChecked<CheckedSequenceModule> {
     let checked = check_module(module)?;
     for (id, f) in module.functions.iter().enumerate() {
+        if f.locals.iter().any(|local| {
+            local
+                .kind
+                .owner_type()
+                .is_some_and(|o| o.flavor == OwnerFlavor::Utf8Text)
+        }) {
+            return Err(module_issue(Some(id), Issue::UnsupportedText));
+        }
         if f.locals.iter().any(|local| local.kind.loan().is_some())
             || f.blocks.iter().flat_map(|b| &b.ops).any(|op| matches!(op,
                 Op::Call { args, .. } if args.iter().any(|arg| matches!(arg, CallArg::Share(_) | CallArg::Mut(_)))))

@@ -157,6 +157,7 @@ fn pack(module: &ir::SequenceModule, v: &TypedValue) -> Result<PackedSequenceCop
     })
 }
 fn snapshot(module: &ir::SequenceModule, o: &Snapshot) -> Result<SequenceByteSnapshot> {
+    need!(o.flavor == ir::OwnerFlavor::Vector);
     let width = stride(module, o.shape)?;
     let capacity = o
         .capacity
@@ -320,18 +321,20 @@ fn event(module: &ir::SequenceModule, event: &ModuleEvent) -> Result<C> {
         _ => return Err("unexpected source frame event".into()),
     })
 }
-fn proof_owner(s: &Snapshot) -> SequenceOwnerSnapshot {
-    SequenceOwnerSnapshot {
+fn proof_owner(s: &Snapshot) -> Result<SequenceOwnerSnapshot> {
+    need!(s.flavor == ir::OwnerFlavor::Vector);
+    Ok(SequenceOwnerSnapshot {
         identity: s.id.generation(),
         shape: s.shape,
+        flavor: ir::OwnerFlavor::Vector,
         capacity: s.capacity,
         prefix: s.initialized.clone(),
-    }
+    })
 }
 fn proof_args(a: &[ModuleArgument]) -> Result<Vec<SequenceModuleArgument>> {
     a.iter()
         .map(|a| match a {
-            ModuleArgument::Take(s) => Ok(SequenceModuleArgument::Take(proof_owner(s))),
+            ModuleArgument::Take(s) => Ok(SequenceModuleArgument::Take(proof_owner(s)?)),
             _ => Err("unexpected proof arg".into()),
         })
         .collect()
@@ -342,6 +345,11 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
     };
     let mut events = vec![];
     for step in &source.steps {
+        need!(
+            step.live
+                .iter()
+                .all(|s| s.owner.flavor == ir::OwnerFlavor::Vector)
+        );
         let at = site(step.site);
         match &step.event {
             ModuleEvent::Call {
@@ -377,7 +385,7 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
                     caller: caller.map(site),
                     arguments: proof_args(arguments)?,
                     return_value: match value {
-                        ModuleResult::Owner(s) => SequenceModuleResult::Owner(proof_owner(s)),
+                        ModuleResult::Owner(s) => SequenceModuleResult::Owner(proof_owner(s)?),
                         ModuleResult::Copy(v) => SequenceModuleResult::Copy {
                             shape: v.shape,
                             value: v.value.clone(),
@@ -388,6 +396,21 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
             }
             ModuleEvent::LoanStart { .. } | ModuleEvent::LoanEnd { .. } => {
                 return Err("unexpected loan history in composed owner-transfer fixture".into());
+            }
+            ModuleEvent::Operation(
+                Event::TextLen { .. } | Event::TextAt { .. } | Event::TextConversion { .. },
+            ) => return Err("unexpected text operation in composed vector proof history".into()),
+            ModuleEvent::Operation(Event::Drop { retired }) => {
+                let _ = proof_owner(retired)?;
+            }
+            ModuleEvent::Enter { arguments, .. } => {
+                let _ = proof_args(arguments)?;
+            }
+            ModuleEvent::Resume {
+                value: ModuleResult::Owner(owner),
+                ..
+            } => {
+                let _ = proof_owner(owner)?;
             }
             _ => (),
         }
@@ -498,7 +521,8 @@ fn descriptor_inner(
                 LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
                     return Err("unexpected loan role in composed owner-transfer descriptor".into());
                 }
-                LocalKind::Owner(shape) => {
+                LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => {
+                    let shape = owner.shape;
                     owners.push(TypedSampleOwner {
                         local,
                         slot: word,
@@ -506,6 +530,9 @@ fn descriptor_inner(
                         stride: narrow(stride(module, shape)?)?,
                     });
                     word += 1;
+                }
+                LocalKind::Owner(_) => {
+                    return Err("unexpected text role in composed vector descriptor".into());
                 }
                 LocalKind::Value(shape) => {
                     let width = narrow(stride(module, shape)?)?;
@@ -1258,6 +1285,49 @@ pub(super) fn compare_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vector_projection_rejects_text_snapshot_and_text_event() {
+        let source = include_str!("../../rable-logic/tests/fixtures/typed_sample_take_return.rb");
+        let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let report = run_module(&module, &[R::Available; 3], ir::MAX_WORK as u64).unwrap();
+        assert!(proof_history(&report).is_ok());
+
+        let mut bad = report.clone();
+        let snapshot = bad
+            .steps
+            .iter_mut()
+            .flat_map(|step| &mut step.live)
+            .next()
+            .unwrap();
+        snapshot.owner.flavor = ir::OwnerFlavor::Utf8Text;
+        assert!(proof_history(&bad).is_err());
+
+        let mut bad = report.clone();
+        let retired = bad
+            .steps
+            .iter_mut()
+            .find_map(|step| match &mut step.event {
+                ModuleEvent::Operation(Event::Drop { retired }) => Some(retired),
+                _ => None,
+            })
+            .unwrap();
+        retired.flavor = ir::OwnerFlavor::Utf8Text;
+        assert!(proof_history(&bad).is_err());
+
+        let mut bad = report;
+        let step = bad
+            .steps
+            .iter_mut()
+            .find(|step| matches!(step.event, ModuleEvent::Operation(_)))
+            .unwrap();
+        step.event = ModuleEvent::Operation(Event::TextLen {
+            owner: 0,
+            dest: 0,
+            length: 0,
+        });
+        assert!(proof_history(&bad).is_err());
+    }
+
     #[test]
     fn exact_exhaustion_diagnostic_does_not_accept_fuel_or_unrelated_errors() {
         const E: &str = "resource fixture allocation schedule exhausted (inconclusive)";

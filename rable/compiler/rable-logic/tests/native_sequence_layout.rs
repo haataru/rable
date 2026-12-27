@@ -317,3 +317,92 @@ fn proof_only_operations_and_entries_are_not_prepared() {
         Error::UnsupportedEntry
     );
 }
+
+#[test]
+fn verified_utf8_text_and_dead_text_roles_remain_outside_raw_vector_layout() {
+    let source = r#"
+#[verified] fn main()->u8 effects [Alloc] ensures{result==20 || result==65}
+{
+ let mut bytes:Vec<u8>=vec_empty::<u8>();
+ let ready:bool=vec_try_reserve(&mut bytes,1);
+ if ready {} else {vec_drop(bytes);return 20;}
+ let added:bool=vec_try_push(&mut bytes,65);
+ if added {} else {vec_drop(bytes);return 99;}
+ match string_try_from_utf8(bytes) {
+   Result::<String, Vec<u8>>::Ok(text)=>{
+     let n:u64=string_byte_len(&text);
+     let b:u8=string_byte_at(&text,0);
+     let restored:Vec<u8>=string_into_bytes(text);
+     vec_drop(restored);return b;
+   },
+   Result::<String, Vec<u8>>::Err(raw)=>{vec_drop(raw);return 99;},
+ }
+}
+"#;
+    let proof = prove(source);
+    assert_eq!(
+        prepare_native_sequence_layout(&proof).unwrap_err(),
+        Error::UnsupportedModule
+    );
+    assert_eq!(
+        rable_logic::prepare_byte_pop_graph(&proof).unwrap_err(),
+        rable_logic::ByteMutationPreparationError::Layout(Error::UnsupportedModule)
+    );
+    assert_eq!(
+        rable_logic::prepare_byte_replace_graph(&proof).unwrap_err(),
+        rable_logic::ByteMutationPreparationError::Layout(Error::UnsupportedModule)
+    );
+
+    let mut module = lower(SAMPLE);
+    let byte = module.shapes.iter().position(|ty| *ty == Ty::U8).unwrap();
+    let size = module.shapes.iter().position(|ty| *ty == Ty::U64).unwrap();
+    let main = &mut module.functions[0];
+    let dormant = main.locals.len();
+    main.locals.push(ir::LocalDecl {
+        kind: ir::LocalKind::Owner(ir::OwnerType::text(byte)),
+        mutable: false,
+    });
+    // Even a never-initialized, otherwise unused text role is excluded.
+    let proof = verify_sequence_module(&module).unwrap();
+    assert_eq!(
+        prepare_native_sequence_layout(&proof).unwrap_err(),
+        Error::UnsupportedModule
+    );
+    assert_eq!(
+        rable_logic::prepare_byte_pop_graph(&proof).unwrap_err(),
+        rable_logic::ByteMutationPreparationError::Layout(Error::UnsupportedModule)
+    );
+    assert_eq!(
+        rable_logic::prepare_byte_replace_graph(&proof).unwrap_err(),
+        rable_logic::ByteMutationPreparationError::Layout(Error::UnsupportedModule)
+    );
+    let main = &mut module.functions[0];
+    let dest = main.locals.len();
+    main.locals.push(ir::LocalDecl {
+        kind: ir::LocalKind::Value(size),
+        mutable: false,
+    });
+    main.blocks.push(ir::Block {
+        ops: vec![ir::Op::TextLen {
+            owner: dormant,
+            dest,
+        }],
+        exit: ir::Exit::Return(Some(ir::Operand::Literal {
+            shape: byte,
+            value: Value::U8(42),
+        })),
+    });
+    let proof = verify_sequence_module(&module).unwrap();
+    assert_eq!(
+        prepare_native_sequence_layout(&proof).unwrap_err(),
+        Error::UnsupportedModule
+    );
+    assert_eq!(
+        rable_logic::prepare_byte_pop_graph(&proof).unwrap_err(),
+        rable_logic::ByteMutationPreparationError::Layout(Error::UnsupportedModule)
+    );
+    assert_eq!(
+        rable_logic::prepare_byte_replace_graph(&proof).unwrap_err(),
+        rable_logic::ByteMutationPreparationError::Layout(Error::UnsupportedModule)
+    );
+}

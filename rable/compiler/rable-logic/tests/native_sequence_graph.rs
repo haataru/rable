@@ -69,6 +69,11 @@ fn packed(value: &TypedValue) -> PackedSequenceCopy {
     }
 }
 fn snapshot(module: &SequenceModule, owner: &Snapshot) -> SequenceByteSnapshot {
+    assert_eq!(
+        owner.flavor,
+        ir::OwnerFlavor::Vector,
+        "only raw vector snapshots may enter this byte profile"
+    );
     let stride = match &module.shapes[owner.shape] {
         Ty::Record { name, .. } if name == "Sample" => 12,
         Ty::U16 => 2,

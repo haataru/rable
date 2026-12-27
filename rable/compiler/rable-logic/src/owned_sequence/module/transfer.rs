@@ -8,7 +8,8 @@ use super::{
 use rable_mir::LocalId;
 use rable_mir::owned_sequence::{
     CallArg, CallDest, CapacityTerm, CopyTerm, FunctionId, FunctionResult, LoanMode, LocalKind,
-    OwnerOrigin, PrefixTerm, ReturnAlternative, ReturnRelation, SequenceFunction, ShapeId, Value,
+    OwnerFlavor, OwnerOrigin, OwnerType, PrefixTerm, ReturnAlternative, ReturnRelation,
+    SequenceFunction, ShapeId, Value,
 };
 use std::collections::BTreeSet;
 
@@ -18,8 +19,18 @@ type Result<T> = super::super::Result<T>;
 pub struct SequenceOwnerSnapshot {
     pub identity: u64,
     pub shape: ShapeId,
+    pub flavor: OwnerFlavor,
     pub capacity: u64,
     pub prefix: Vec<Value>,
+}
+
+impl SequenceOwnerSnapshot {
+    pub fn owner_type(&self) -> OwnerType {
+        OwnerType {
+            shape: self.shape,
+            flavor: self.flavor,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,7 +102,7 @@ fn invalid(site: SequenceSite) -> OwnedSequenceProofError {
     OwnedSequenceProofError::InvalidState(site)
 }
 
-fn snapshot(
+pub(super) fn snapshot(
     ctx: &mut Context<'_>,
     id: Identity,
     buffer: &Buffer,
@@ -102,9 +113,13 @@ fn snapshot(
         ctx.validate_value(buffer.shape, v, site)?;
         value_work(v, &mut ctx.work)?;
     }
+    if buffer.flavor == OwnerFlavor::Utf8Text && !ctx.valid_text_prefix(buffer, site)? {
+        return Err(invalid(site));
+    }
     Ok(SequenceOwnerSnapshot {
         identity: id,
         shape: buffer.shape,
+        flavor: buffer.flavor,
         capacity: buffer.capacity,
         prefix: buffer.prefix.clone(),
     })
@@ -166,7 +181,7 @@ pub(super) fn take_arguments(
             }
         }
         (CallDest::Owner(local), FunctionResult::Owner(shape)) => {
-            if ctx.owner_shape(local, false, site)? != shape || state.slots[local].is_some() {
+            if ctx.owner_type(local, false, site)? != shape || state.slots[local].is_some() {
                 return Err(invalid(site));
             }
         }
@@ -193,9 +208,9 @@ pub(super) fn take_arguments(
                 });
                 prepared.push(Prepared::Copy(v));
             }
-            (LocalKind::Owner(shape), CallArg::Take(local)) => {
+            (LocalKind::Owner(owner), CallArg::Take(local)) => {
                 let id = ctx.owner(state, *local, false, site)?;
-                if !seen.insert(id) || state.live[&id].shape != shape {
+                if !seen.insert(id) || state.live[&id].owner_type() != owner {
                     return Err(invalid(site));
                 }
                 captures.push(SequenceModuleArgument::Take(snapshot(
@@ -221,7 +236,7 @@ pub(super) fn take_arguments(
                 // Owner-only lookup: no reborrow, forward, alias or
                 // borrowing an already suspended or moved-from role.
                 let id = ctx.owner(state, *local, mode == LoanMode::Exclusive, site)?;
-                if !seen.insert(id) || state.live[&id].shape != shape {
+                if !seen.insert(id) || state.live[&id].owner_type() != OwnerType::vector(shape) {
                     return Err(invalid(site));
                 }
                 let before = snapshot(ctx, id, &state.live[&id], site)?;
@@ -303,7 +318,7 @@ pub(super) fn check_entry_packet(
             LocalKind::Owner(shape),
             Packet::Owner { id, buffer },
             SequenceModuleArgument::Take(s),
-        ) if shape == buffer.shape && shape == s.shape => {
+        ) if shape == buffer.owner_type() && shape == s.owner_type() => {
             *id == s.identity
                 && buffer.capacity == s.capacity
                 && equal_prefix(&buffer.prefix, &s.prefix, &mut ctx.work)?
@@ -314,8 +329,8 @@ pub(super) fn check_entry_packet(
             SequenceModuleArgument::Share(s) | SequenceModuleArgument::Mut(s),
         ) if kind.loan() == Some((binding.mode, binding.shape))
             && binding.holder.local == param
-            && binding.shape == buffer.shape
-            && binding.shape == s.shape
+            && OwnerType::vector(binding.shape) == buffer.owner_type()
+            && OwnerType::vector(binding.shape) == s.owner_type()
             && binding.identity == s.identity
             && matches!(
                 (binding.mode, captured),
@@ -340,7 +355,7 @@ pub(super) fn bind_value(
     match packet {
         Packet::Copy(v) => ctx.write(state, dest, v, site),
         Packet::Owner { id, buffer } => {
-            if ctx.owner_shape(dest, false, site)? != buffer.shape
+            if ctx.owner_type(dest, false, site)? != buffer.owner_type()
                 || state.slots[dest].is_some()
                 || id >= state.next_id
                 || state.live.contains_key(&id)
@@ -357,7 +372,7 @@ pub(super) fn bind_value(
                 .get(dest)
                 .is_none_or(|d| d.mutable || d.kind.loan() != Some((binding.mode, binding.shape)))
                 || binding.holder.local != dest
-                || binding.shape != buffer.shape
+                || OwnerType::vector(binding.shape) != buffer.owner_type()
                 || !state.slots.get(dest).is_some_and(Option::is_none)
                 || binding.identity >= state.next_id
                 || state.live.contains_key(&binding.identity)
@@ -406,7 +421,9 @@ pub(super) fn loan_capture<'a>(
         | (LoanMode::Exclusive, SequenceModuleArgument::Mut(s)) => s,
         _ => return Err(invalid(site)),
     };
-    if snapshot.identity != binding.identity || snapshot.shape != binding.shape {
+    if snapshot.identity != binding.identity
+        || snapshot.owner_type() != OwnerType::vector(binding.shape)
+    {
         return Err(invalid(site));
     }
     Ok(snapshot)
@@ -416,12 +433,12 @@ fn owner_arg<'a>(
     function: &SequenceFunction,
     args: &'a [SequenceModuleArgument],
     parameter: LocalId,
-    shape: ShapeId,
+    owner_type: OwnerType,
     site: SequenceSite,
     work: &mut usize,
 ) -> Result<&'a SequenceOwnerSnapshot> {
     match captured(function, args, parameter, site, work)? {
-        SequenceModuleArgument::Take(s) if s.shape == shape => Ok(s),
+        SequenceModuleArgument::Take(s) if s.owner_type() == owner_type => Ok(s),
         _ => Err(invalid(site)),
     }
 }
@@ -501,11 +518,25 @@ fn prefix_holds(
             Ok(true)
         }
         PrefixTerm::OldPrefix(param) => {
-            let old = owner_arg(function, args, *param, shape, site, &mut ctx.work)?;
+            let old = owner_arg(
+                function,
+                args,
+                *param,
+                actual.owner_type(),
+                site,
+                &mut ctx.work,
+            )?;
             equal_prefix(&actual.prefix, &old.prefix, &mut ctx.work)
         }
         PrefixTerm::Append { owner_param, value } => {
-            let old = owner_arg(function, args, *owner_param, shape, site, &mut ctx.work)?;
+            let old = owner_arg(
+                function,
+                args,
+                *owner_param,
+                actual.owner_type(),
+                site,
+                &mut ctx.work,
+            )?;
             let Some((last, prefix)) = actual.prefix.split_last() else {
                 return Ok(false);
             };
@@ -558,7 +589,7 @@ pub(super) fn observe_return(
         (FunctionResult::Owner(shape), ReturnInput::Owner(local)) if owned == 1 => {
             let id = ctx.owner(state, *local, false, site)?;
             let buffer = &state.live[&id];
-            if buffer.shape != shape {
+            if buffer.owner_type() != shape {
                 return Err(invalid(site));
             }
             Ok(SequenceModuleResult::Owner(snapshot(
@@ -607,7 +638,7 @@ pub(super) fn relation_holds(
             ReturnRelation::Owner(relation),
             FunctionResult::Owner(shape),
             SequenceModuleResult::Owner(actual),
-        ) if shape == actual.shape => {
+        ) if shape == actual.owner_type() => {
             let origin = match relation.origin {
                 OwnerOrigin::Fresh => actual.identity >= frontier,
                 OwnerOrigin::TransferParam(param) => {
@@ -659,7 +690,13 @@ pub(super) fn complete_return(
         }
         (ReturnInput::Owner(local), SequenceModuleResult::Owner(s)) => {
             let id = ctx.owner(state, local, false, site)?;
-            if id != s.identity {
+            let actual = &state.live[&id];
+            if id != s.identity
+                || actual.owner_type() != s.owner_type()
+                || actual.capacity != s.capacity
+                || (actual.flavor == OwnerFlavor::Utf8Text
+                    && !equal_prefix(&actual.prefix, &s.prefix, &mut ctx.work)?)
+            {
                 return Err(invalid(site));
             }
             let buffer = state.live.remove(&id).ok_or_else(|| invalid(site))?;
@@ -747,7 +784,7 @@ pub(super) fn complete_loan_returns(
                     )?
             }
         };
-        if !preserves || after.shape != binding.shape {
+        if !preserves || after.owner_type() != OwnerType::vector(binding.shape) {
             return Err(invalid(site));
         }
         captured_returns.push((binding, after));
@@ -781,6 +818,9 @@ fn preflight_returned_buffer(
     }
     for value in &buffer.prefix {
         ctx.validate_value(buffer.shape, value, site)?;
+    }
+    if buffer.flavor == OwnerFlavor::Utf8Text && !ctx.valid_text_prefix(buffer, site)? {
+        return Err(invalid(site));
     }
     let cost = ctx
         .checked
@@ -846,7 +886,8 @@ pub(super) fn restore_loans_and_result(
             || b.holder.activation != holder.activation
             || !lenders.insert(local)
             || !ids.insert(b.identity)
-            || ctx.owner_shape(local, b.mode == LoanMode::Exclusive, site)? != b.shape
+            || ctx.owner_type(local, b.mode == LoanMode::Exclusive, site)?
+                != OwnerType::vector(b.shape)
             || state.slots.get(local).and_then(Option::as_ref)
                 != Some(&Slot::SuspendedLoan {
                     id: b.identity,
@@ -855,9 +896,9 @@ pub(super) fn restore_loans_and_result(
                 })
             || state.live.contains_key(&b.identity)
             || b.identity >= state.next_id
-            || loan.buffer.shape != b.shape
+            || loan.buffer.owner_type() != OwnerType::vector(b.shape)
             || loan.after.identity != b.identity
-            || loan.after.shape != b.shape
+            || loan.after.owner_type() != OwnerType::vector(b.shape)
             || loan.buffer.capacity != loan.after.capacity
             || !equal_prefix(&loan.buffer.prefix, &loan.after.prefix, &mut ctx.work)?
         {
@@ -887,7 +928,7 @@ pub(super) fn restore_loans_and_result(
                 || ids.contains(id)
                 || state.live.contains_key(id)
                 || *id >= state.next_id
-                || ctx.owner_shape(local, false, site)? != buffer.shape
+                || ctx.owner_type(local, false, site)? != buffer.owner_type()
                 || !state.slots.get(local).is_some_and(Option::is_none)
             {
                 return Err(invalid(site));

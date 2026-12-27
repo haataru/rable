@@ -26,12 +26,12 @@ fn example() -> SequenceProgram {
     SequenceProgram {
         shapes: vec![Ty::U64, Ty::Bool, sample(), Ty::Array(Box::new(Ty::U8), 0)],
         locals: vec![
-            local(LocalKind::Owner(2), true),
+            local(LocalKind::Owner(OwnerType::vector(2)), true),
             local(LocalKind::Value(2), false),
             local(LocalKind::Value(1), true),
             local(LocalKind::Value(2), false),
             local(LocalKind::Value(0), false),
-            local(LocalKind::Owner(2), false),
+            local(LocalKind::Owner(OwnerType::vector(2)), false),
         ],
         entry: 0,
         result: Some(2),
@@ -260,7 +260,7 @@ fn nominal_table_and_wrong_copy_owner_roles_reject_even_dead() {
         name: "Other".into(),
         fields: vec![("tick".into(), Ty::U64), ("reading".into(), Ty::I32)],
     });
-    p.locals[5].kind = LocalKind::Owner(4);
+    p.locals[5].kind = LocalKind::Owner(OwnerType::vector(4));
     assert_eq!(check(&p).unwrap_err().issue, Issue::WrongType);
     let mut p = example();
     p.blocks[0].ops[1] = Op::Copy {
@@ -320,7 +320,7 @@ fn mixed_shape_peak_uses_logical_element_cost_and_no_extra_owner() {
             Ty::Array(Box::new(Ty::Bool), 0),
         ],
         locals: (0..4)
-            .map(|id| local(LocalKind::Owner(id), false))
+            .map(|id| local(LocalKind::Owner(OwnerType::vector(id)), false))
             .collect(),
         entry: 0,
         result: None,
@@ -334,7 +334,8 @@ fn mixed_shape_peak_uses_logical_element_cost_and_no_extra_owner() {
     };
     let c = check(&p).unwrap();
     assert_eq!((c.peak_owners, c.peak_cells), (4, 255));
-    p.locals.push(local(LocalKind::Owner(0), false));
+    p.locals
+        .push(local(LocalKind::Owner(OwnerType::vector(0)), false));
     p.blocks[0].ops.insert(4, Op::Empty { owner: 4 });
     p.blocks[0].ops.push(Op::Drop { owner: 4 });
     assert_eq!(check(&p).unwrap_err().issue, Issue::ResourcePeak);

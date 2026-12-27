@@ -122,7 +122,7 @@ fn project_rejects_wrong_role_field_and_nominal_shape() {
     assert_eq!(issue(&p), Issue::WrongType);
     let mut p = base();
     p.locals[0] = LocalDecl {
-        kind: LocalKind::Owner(0),
+        kind: LocalKind::Owner(OwnerType::vector(0)),
         mutable: true,
     };
     p.blocks[0].ops[0] = Op::Empty { owner: 0 };
@@ -139,7 +139,7 @@ fn project_rejects_wrong_role_field_and_nominal_shape() {
 fn only_some_payload_may_be_projected_and_dead_metadata_checked() {
     let mut p = base();
     p.locals.push(LocalDecl {
-        kind: LocalKind::Owner(0),
+        kind: LocalKind::Owner(OwnerType::vector(0)),
         mutable: true,
     });
     p.blocks = vec![
@@ -204,7 +204,7 @@ fn only_some_payload_may_be_projected_and_dead_metadata_checked() {
 fn module_project_is_effect_free() {
     let mut root = base();
     root.locals.push(LocalDecl {
-        kind: LocalKind::Owner(0),
+        kind: LocalKind::Owner(OwnerType::vector(0)),
         mutable: true,
     });
     let functions = vec![

@@ -213,10 +213,14 @@ fn abi(graph: &PreparedComposedByteGraph<'_>, function: usize) -> Result<Compose
         }
         return Err(bad);
     }
-    let (FunctionResult::Owner(shape), ReturnRelation::Owner(relation)) = (f.result, &f.returns)
+    let (FunctionResult::Owner(owner), ReturnRelation::Owner(relation)) = (f.result, &f.returns)
     else {
         return Err(bad);
     };
+    if owner.flavor != ir::OwnerFlavor::Vector {
+        return Err(bad);
+    }
+    let shape = owner.shape;
     match (f.params.as_slice(), relation.origin) {
         ([], OwnerOrigin::Fresh) => Ok(ComposedMachineAbi::FreshOwner {
             shape: narrow(shape)?,
@@ -224,7 +228,7 @@ fn abi(graph: &PreparedComposedByteGraph<'_>, function: usize) -> Result<Compose
         ([param], OwnerOrigin::TransferParam(origin))
             if *param == origin
                 && f.locals.get(*param).is_some_and(|local| {
-                    local.kind == LocalKind::Owner(shape) && !local.mutable
+                    local.kind == LocalKind::Owner(ir::OwnerType::vector(shape)) && !local.mutable
                 }) =>
         {
             Ok(ComposedMachineAbi::TakeReturnOwner {
@@ -356,13 +360,14 @@ fn prepare_frame(
                 },
                 graph.layout(shape).ok_or(E::BadFrame(id))?.stride(),
             ),
-            LocalKind::Owner(shape) => (
+            LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => (
                 TypedMachineRole::Owner {
-                    shape,
+                    shape: owner.shape,
                     mutable: decl.mutable,
                 },
                 8,
             ),
+            LocalKind::Owner(_) => return Err(E::BadFrame(id)),
         };
         if !(1..=MAX_BYTES).contains(&width) {
             return Err(E::BadFrame(id));

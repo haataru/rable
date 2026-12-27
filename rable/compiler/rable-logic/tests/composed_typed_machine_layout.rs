@@ -49,13 +49,16 @@ fn inspect(
                 LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
                     panic!("composed owner transfer fixture must never admit a loan role")
                 }
-                LocalKind::Owner(shape) => (
+                LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => (
                     TypedMachineRole::Owner {
-                        shape,
+                        shape: owner.shape,
                         mutable: local.mutable,
                     },
                     8,
                 ),
+                LocalKind::Owner(_) => {
+                    panic!("composed owner transfer fixture must never admit Text")
+                }
                 LocalKind::Value(shape) => (
                     TypedMachineRole::Copy {
                         shape,
@@ -80,9 +83,11 @@ fn inspect(
             let ReturnRelation::Owner(rel) = &f.returns else {
                 panic!("fixture helper isn't owner-returning")
             };
-            let ir::FunctionResult::Owner(shape) = f.result else {
+            let ir::FunctionResult::Owner(owner) = f.result else {
                 panic!("fixture helper result")
             };
+            assert_eq!(owner.flavor, ir::OwnerFlavor::Vector);
+            let shape = owner.shape;
             let expected = match rel.origin {
                 OwnerOrigin::Fresh => ComposedMachineAbi::FreshOwner {
                     shape: shape as u16,

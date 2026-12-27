@@ -74,9 +74,9 @@ fn catalog(plan: &PreparedTypedMutationMachineLayout<'_>) {
         assert_eq!(slot.offset(), offset);
         assert!(slot.offset().is_multiple_of(8));
         let (role, width) = match source.kind {
-            ir::LocalKind::Owner(shape) => (
+            ir::LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => (
                 TypedMachineRole::Owner {
-                    shape,
+                    shape: owner.shape,
                     mutable: source.mutable,
                 },
                 8,
@@ -88,6 +88,9 @@ fn catalog(plan: &PreparedTypedMutationMachineLayout<'_>) {
                 },
                 plan.layout(shape).unwrap().stride() as u32,
             ),
+            ir::LocalKind::Owner(_) | ir::LocalKind::Shared(_) | ir::LocalKind::Exclusive(_) => {
+                panic!("mutation fixture must never admit Text or loans")
+            }
         };
         assert_eq!(slot.role(), role);
         assert_eq!(slot.width(), width);

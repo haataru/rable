@@ -12,7 +12,7 @@ use rable_semantics::resource_reference::ReserveResponse as R;
 
 fn own(shape: usize) -> LocalDecl {
     LocalDecl {
-        kind: LocalKind::Owner(shape),
+        kind: LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(shape)),
         mutable: true,
     }
 }

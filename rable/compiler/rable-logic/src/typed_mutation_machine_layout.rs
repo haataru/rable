@@ -136,6 +136,7 @@ pub enum TypedMutationLayoutError {
     Bounds,
     UnsupportedShape(ShapeId),
     UnsupportedLoan,
+    UnsupportedText,
     BadSite(SequenceSite),
     InvalidSchedule,
     InvalidHistory(u8),
@@ -690,9 +691,9 @@ fn prepare(graph: Graph<'_>) -> Result<PreparedTypedMutationMachineLayout<'_>> {
     let mut frame_bytes = 0u32;
     for local in &main.locals {
         let (role, width) = match local.kind {
-            LocalKind::Owner(shape) => (
+            LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => (
                 TypedMachineRole::Owner {
-                    shape,
+                    shape: owner.shape,
                     mutable: local.mutable,
                 },
                 8,
@@ -708,6 +709,7 @@ fn prepare(graph: Graph<'_>) -> Result<PreparedTypedMutationMachineLayout<'_>> {
                     .stride() as u32,
             ),
             LocalKind::Shared(_) | LocalKind::Exclusive(_) => return Err(E::UnsupportedLoan),
+            LocalKind::Owner(_) => return Err(E::UnsupportedText),
         };
         let slot = TypedMachineSlot::at(role, frame_bytes, width).ok_or(E::Bounds)?;
         frame_bytes = frame_bytes

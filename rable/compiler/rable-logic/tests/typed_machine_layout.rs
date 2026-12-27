@@ -37,10 +37,11 @@ fn sample_machine_metadata_is_exact_fixed_frame_and_checked_sites() {
                     mutable: local.mutable,
                 }
             }
-            LocalKind::Owner(shape) => {
+            LocalKind::Owner(owner) => {
+                assert_eq!(owner.flavor, ir::OwnerFlavor::Vector);
                 assert_eq!(slot.width(), 8);
                 TypedMachineRole::Owner {
-                    shape,
+                    shape: owner.shape,
                     mutable: local.mutable,
                 }
             }

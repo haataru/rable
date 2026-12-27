@@ -11,8 +11,8 @@ use crate::{
     native_sequence_transactions::{ByteOwnerLayouts, ByteOwnerPlace, ByteOwnerStorage},
 };
 use rable_mir::owned_sequence::{
-    self as ir, CallArg, CallDest, Exit, FunctionId, FunctionResult, LocalKind, Op, OwnerOrigin,
-    ReturnRelation, ShapeId, Value,
+    self as ir, CallArg, CallDest, Exit, FunctionId, FunctionResult, LocalKind, Op, OwnerFlavor,
+    OwnerOrigin, OwnerType, ReturnRelation, ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId, Ty};
 use rable_semantics::resource_reference::ReserveResponse as R;
@@ -127,10 +127,7 @@ fn site(function: FunctionId, block: BlockId, op: Option<usize>) -> SequenceModu
     }
 }
 fn owner_shape(f: &ir::SequenceFunction, local: LocalId) -> Option<ShapeId> {
-    match f.locals.get(local)?.kind {
-        LocalKind::Owner(shape) => Some(shape),
-        _ => None,
-    }
+    crate::native_sequence_layout::vector_owner_shape(f.locals.get(local)?.kind)
 }
 fn literal_u64(layouts: &Layouts<'_>, value: &ByteSequenceOperand) -> Option<u64> {
     let ByteSequenceOperand::Literal(value) = value else {
@@ -204,9 +201,13 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
             return Err(E::Entry);
         }
     } else {
-        let FunctionResult::Owner(shape) = f.result else {
+        let FunctionResult::Owner(owner) = f.result else {
             return Err(E::UnsupportedFrame(function));
         };
+        if owner.flavor != OwnerFlavor::Vector {
+            return Err(E::UnsupportedFrame(function));
+        }
+        let shape = owner.shape;
         let ReturnRelation::Owner(relation) = &f.returns else {
             return Err(E::UnsupportedFrame(function));
         };
@@ -225,8 +226,8 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
     let mut frame_bytes = 0usize;
     for local in &f.locals {
         let width = match local.kind {
-            LocalKind::Owner(_) => 8,
-            LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
+            LocalKind::Owner(owner) if owner.flavor == OwnerFlavor::Vector => 8,
+            LocalKind::Owner(_) | LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
                 return Err(E::UnsupportedFrame(function));
             }
             LocalKind::Value(shape) => {
@@ -258,9 +259,9 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         .ok_or(E::UnsupportedSite(at))?;
                     if *callee == module.entry
                         || target.result
-                            != FunctionResult::Owner(
+                            != FunctionResult::Owner(OwnerType::vector(
                                 owner_shape(f, *dest).ok_or(E::UnsupportedSite(at))?,
-                            )
+                            ))
                     {
                         return Err(E::UnsupportedSite(at));
                     }
@@ -281,7 +282,9 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         dest: *dest,
                     }
                 }
-                Op::Call { .. } => return Err(E::UnsupportedSite(at)),
+                Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
+                    return Err(E::UnsupportedSite(at));
+                }
                 _ => {
                     let local = lower_byte_local_instruction(layouts, &f.locals, op)
                         .map_err(|e| E::Lowering(at, e))?;
@@ -330,6 +333,7 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                 lower_byte_operand(layouts, value).map_err(|e| E::Lowering(at, e))?,
             ),
             Exit::ReturnOwner(local) if !main => ComposedByteExit::ReturnOwner(*local),
+            Exit::TryFromUtf8 { .. } => return Err(E::UnsupportedSite(at)),
             _ => return Err(E::UnsupportedSite(at)),
         };
         blocks.push(ComposedByteBlock { instructions, exit });
@@ -576,6 +580,7 @@ fn owner_proof(
     Ok(SequenceOwnerSnapshot {
         identity: owner.identity,
         shape: owner.shape,
+        flavor: OwnerFlavor::Vector,
         capacity: owner.byte_capacity / stride,
         prefix,
     })

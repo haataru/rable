@@ -67,8 +67,14 @@ fn program(ty: Ty, values: &[Value], capacity: u64) -> SequenceProgram {
     let bool = intern(&mut shapes, Ty::Bool);
     let size = |n| literal(u64, Value::U64(n));
     let mut locals = vec![
-        local(LocalKind::Owner(0), true),
-        local(LocalKind::Owner(u8), true),
+        local(
+            LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(0)),
+            true,
+        ),
+        local(
+            LocalKind::Owner(rable_mir::owned_sequence::OwnerType::vector(u8)),
+            true,
+        ),
         local(LocalKind::Value(bool), true),
         local(LocalKind::Value(0), true),
     ];

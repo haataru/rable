@@ -60,6 +60,7 @@ fn copy(v: &TypedValue) -> PackedSequenceCopy {
     }
 }
 fn snapshot(s: &Snapshot) -> SequenceByteSnapshot {
+    assert_eq!(s.flavor, ir::OwnerFlavor::Vector);
     SequenceByteSnapshot {
         local: s.local,
         identity: s.id.generation(),
@@ -403,4 +404,49 @@ fn scoped_loan_proof_does_not_admit_either_native_byte_profile() {
         Err(ComposedBytePreparationError::UnsupportedFrame(_)
             | ComposedBytePreparationError::UnsupportedSite(_))
     ));
+}
+
+#[test]
+fn text_conversion_and_dormant_text_roles_remain_outside_composed_raw_vectors() {
+    let source = r#"
+#[verified] fn keep(text:String)->String effects [Alloc]
+ensures{proof_same_owner(result,old(text))}
+ensures{proof_cap(result)==proof_cap(old(text)) && proof_prefix(result)==proof_prefix(old(text))}
+{return text;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==42}
+{
+ let bytes:Vec<u8>=vec_empty::<u8>();
+ match string_try_from_utf8(bytes) {
+  Result::<String, Vec<u8>>::Ok(text)=>{let returned:String=keep(text);let restored:Vec<u8>=string_into_bytes(returned);vec_drop(restored);return 42;},
+  Result::<String, Vec<u8>>::Err(raw)=>{vec_drop(raw);return 99;},
+ }
+}
+"#;
+    let proof = verify_sequence_module(&lower(source)).unwrap();
+    assert!(matches!(
+        prepare_composed_byte_graph(&proof),
+        Err(ComposedBytePreparationError::UnsupportedFrame(_)
+            | ComposedBytePreparationError::UnsupportedSite(_))
+    ));
+    // All stored functions are checked, not just executed roles. A text slot
+    // that never becomes initialized cannot impersonate raw Vec<u8>.
+    let mut module = lower(TAKE);
+    let byte = module
+        .shapes
+        .iter()
+        .position(|ty| *ty == rable_mir::Ty::U8)
+        .unwrap();
+    let helper = module
+        .functions
+        .iter()
+        .position(|f| f.name != "main")
+        .unwrap();
+    module.functions[helper].locals.push(ir::LocalDecl {
+        kind: ir::LocalKind::Owner(ir::OwnerType::text(byte)),
+        mutable: false,
+    });
+    let proof = verify_sequence_module(&module).unwrap();
+    assert!(
+        matches!(prepare_composed_byte_graph(&proof),Err(ComposedBytePreparationError::UnsupportedFrame(f)) if f==helper)
+    );
 }

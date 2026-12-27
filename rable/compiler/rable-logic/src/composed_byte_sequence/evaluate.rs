@@ -455,10 +455,9 @@ impl Machine<'_, '_, '_> {
         if !self.vacant(dest_place) {
             return Err(Error::Occupied);
         }
-        let LocalKind::Owner(shape) = self.declaration(dest)?.kind else {
-            return Err(Error::WrongRole);
-        };
-        if f.result != FunctionResult::Owner(shape) {
+        let shape = crate::native_sequence_layout::vector_owner_shape(self.declaration(dest)?.kind)
+            .ok_or(Error::WrongRole)?;
+        if f.result != FunctionResult::Owner(OwnerType::vector(shape)) {
             return Err(Error::WrongType);
         }
         let activation = self.next_activation;
@@ -516,7 +515,7 @@ impl Machine<'_, '_, '_> {
         let frontier = current.frontier;
         let from = self.place(local)?;
         let returned = self.storage.snapshot(from)?;
-        if f.result != FunctionResult::Owner(returned.shape)
+        if f.result != FunctionResult::Owner(OwnerType::vector(returned.shape))
             || self
                 .storage
                 .snapshots()

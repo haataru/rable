@@ -4,7 +4,7 @@
 use super::*;
 
 struct Walker<'a> {
-    result: seq::ShapeId,
+    result: seq::OwnerType,
     params: &'a BTreeMap<&'a str, (LocalId, seq::LocalKind)>,
     shapes: &'a [Ty],
     nominals: &'a Nominals,
@@ -60,7 +60,7 @@ impl Walker<'_> {
         need(
             kind == seq::LocalKind::Owner(self.result),
             old.span,
-            "old owner parameter must have exact result element type",
+            "old owner parameter must have exact result owner type",
         )?;
         Ok(id)
     }
@@ -103,14 +103,14 @@ impl Walker<'_> {
             && let Some(&(id, kind)) = self.params.get(name.as_str())
         {
             need(
-                kind == seq::LocalKind::Value(self.result),
+                kind == seq::LocalKind::Value(self.result.shape),
                 e.span,
                 "owner prefix parameter must be an immutable copy of exact element type",
             )?;
             Ok(seq::CopyTerm::Param(id))
         } else {
             Ok(seq::CopyTerm::Literal(checked_literal(
-                &self.shapes[self.result],
+                &self.shapes[self.result.shape],
                 e,
                 self.nominals,
                 self.work,
@@ -243,7 +243,7 @@ impl Walker<'_> {
 
 pub(super) fn parse(
     f: &ast::Function,
-    result: seq::ShapeId,
+    result: seq::OwnerType,
     params: &BTreeMap<&str, (LocalId, seq::LocalKind)>,
     shapes: &[Ty],
     nominals: &Nominals,
@@ -255,7 +255,7 @@ pub(super) fn parse(
             "owner result requires exactly two ensures clauses",
         ));
     };
-    let cap = seq::shape(&shapes[result])
+    let cap = seq::shape(&shapes[result.shape])
         .map_err(|issue| error(f.span, format!("owner contract element shape: {issue:?}")))?
         .cap;
     let mut walker = Walker {

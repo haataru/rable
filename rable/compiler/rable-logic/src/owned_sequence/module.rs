@@ -7,7 +7,7 @@ use super::{
 };
 use rable_mir::owned_sequence::{
     self as ir, CallArg, CallDest, CheckedSequenceModule, Exit, FunctionId, LoanMode,
-    ModuleDiagnostic, Op, SequenceModule, ShapeId, Value,
+    ModuleDiagnostic, Op, OwnerFlavor, OwnerType, SequenceModule, ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +40,13 @@ pub struct LoanBinding {
     pub identity: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextConversionKind {
+    IntoBytes,
+    Utf8Ok,
+    Utf8Err,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SequenceModuleEvent {
     Growth {
@@ -64,6 +71,15 @@ pub enum SequenceModuleEvent {
         site: SequenceModuleSite,
         binding: LoanBinding,
         after: SequenceOwnerSnapshot,
+    },
+    /// The actual move/retag of a single descriptor at an exact source site.
+    TextConversion {
+        site: SequenceModuleSite,
+        source: LocalId,
+        before: SequenceOwnerSnapshot,
+        dest: LocalId,
+        after: SequenceOwnerSnapshot,
+        kind: TextConversionKind,
     },
     Return {
         site: SequenceModuleSite,
@@ -180,6 +196,19 @@ struct Path {
     next_owner: Identity,
     next_activation: usize,
     events: Vec<SequenceModuleEvent>,
+}
+
+#[derive(Clone, Copy)]
+enum TextConversion {
+    IntoBytes {
+        source: LocalId,
+        dest: LocalId,
+    },
+    FromUtf8 {
+        source: LocalId,
+        ok_dest: LocalId,
+        err_dest: LocalId,
+    },
 }
 
 struct Replay<'a> {
@@ -436,10 +465,10 @@ impl Replay<'_> {
                             activation: parent.activation,
                             local,
                         })
-                    || owner.kind != ir::LocalKind::Owner(shape)
+                    || owner.kind != ir::LocalKind::Owner(OwnerType::vector(shape))
                     || (mode == LoanMode::Exclusive && !owner.mutable)
                     || old.identity != b.identity
-                    || old.shape != shape
+                    || old.owner_type() != OwnerType::vector(shape)
                     || !holders.insert(formal)
                     || !lenders.insert(local)
                     || !ids.insert(b.identity)
@@ -452,7 +481,7 @@ impl Replay<'_> {
                         .state
                         .live
                         .get(&b.identity)
-                        .is_none_or(|buffer| buffer.shape != shape)
+                        .is_none_or(|buffer| buffer.owner_type() != OwnerType::vector(shape))
                     || parent.state.live.contains_key(&b.identity)
                     || parent.state.slots.get(local).and_then(Option::as_ref)
                         != Some(&Slot::SuspendedLoan {
@@ -526,6 +555,10 @@ impl Replay<'_> {
             SequenceModuleEvent::LoanEnd { after, .. } => {
                 budget(transfer::snapshot_work(after, &mut self.work))?
             }
+            SequenceModuleEvent::TextConversion { before, after, .. } => {
+                budget(transfer::snapshot_work(before, &mut self.work))?;
+                budget(transfer::snapshot_work(after, &mut self.work))?;
+            }
             SequenceModuleEvent::Growth { .. } => {}
         }
         Ok(())
@@ -592,6 +625,83 @@ impl Replay<'_> {
             outcome: expected,
         });
         Ok(())
+    }
+
+    fn text_conversion(
+        &mut self,
+        path: &mut Path,
+        frame: &mut Frame,
+        site: SequenceModuleSite,
+        conversion: TextConversion,
+    ) -> Result<Option<bool>> {
+        let event = self.context(site, |ctx| {
+            let source = match conversion {
+                TextConversion::IntoBytes { source, .. }
+                | TextConversion::FromUtf8 { source, .. } => source,
+            };
+            let frontier = frame.state.next_id;
+            let growth = frame.state.growth.len();
+            let id = ctx.owner(&frame.state, source, false, site.site)?;
+            let before = transfer::snapshot(ctx, id, &frame.state.live[&id], site.site)?;
+            let (dest, kind, outcome) = match conversion {
+                TextConversion::IntoBytes { source, dest } => {
+                    if ctx
+                        .apply(&mut frame.state, &Op::IntoBytes { source, dest }, site.site)?
+                        .is_some()
+                    {
+                        return Err(OwnedSequenceProofError::InvalidState(site.site));
+                    }
+                    (dest, TextConversionKind::IntoBytes, None)
+                }
+                TextConversion::FromUtf8 {
+                    source,
+                    ok_dest,
+                    err_dest,
+                } => {
+                    let ok =
+                        ctx.try_from_utf8(&mut frame.state, source, ok_dest, err_dest, site.site)?;
+                    if ok {
+                        (ok_dest, TextConversionKind::Utf8Ok, Some(true))
+                    } else {
+                        (err_dest, TextConversionKind::Utf8Err, Some(false))
+                    }
+                }
+            };
+            let actual = ctx.owner(&frame.state, dest, false, site.site)?;
+            let after = transfer::snapshot(ctx, actual, &frame.state.live[&actual], site.site)?;
+            let types = match kind {
+                TextConversionKind::IntoBytes => (OwnerFlavor::Utf8Text, OwnerFlavor::Vector),
+                TextConversionKind::Utf8Ok => (OwnerFlavor::Vector, OwnerFlavor::Utf8Text),
+                TextConversionKind::Utf8Err => (OwnerFlavor::Vector, OwnerFlavor::Vector),
+            };
+            if before.identity != after.identity
+                || before.shape != after.shape
+                || before.capacity != after.capacity
+                || (before.flavor, after.flavor) != types
+                || before.prefix != after.prefix
+                || frame.state.slots[source] != Some(Slot::Spent)
+                || frame.state.next_id != frontier
+                || frame.state.growth.len() != growth
+            {
+                return Err(OwnedSequenceProofError::InvalidState(site.site));
+            }
+            // Prefix comparison is bounded U8 evidence; charge its complete size.
+            charge(&mut ctx.work, before.prefix.len() + after.prefix.len() + 1)?;
+            Ok((
+                SequenceModuleEvent::TextConversion {
+                    site,
+                    source,
+                    before,
+                    dest,
+                    after,
+                    kind,
+                },
+                outcome,
+            ))
+        })?;
+        self.charge(1)?;
+        path.events.push(event.0);
+        Ok(event.1)
     }
 
     fn call(
@@ -866,6 +976,20 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                     replay.call(&mut path, frame, site, *callee, args, *dest)?;
                     continue;
                 }
+                if let Op::IntoBytes { source, dest } = op {
+                    replay.text_conversion(
+                        &mut path,
+                        &mut frame,
+                        site,
+                        TextConversion::IntoBytes {
+                            source: *source,
+                            dest: *dest,
+                        },
+                    )?;
+                    frame.op += 1;
+                    path.frames.push(frame);
+                    continue;
+                }
                 let denied =
                     replay.context(site, |ctx| ctx.apply(&mut frame.state, op, site.site))?;
                 path.next_owner = frame.state.next_id;
@@ -931,6 +1055,27 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                         ctx.try_replace(&mut frame.state, *owner, index, value, *dest, site.site)
                     })?;
                     frame.advance(if some { *some_block } else { *none_block });
+                }
+                Exit::TryFromUtf8 {
+                    source,
+                    ok_dest,
+                    err_dest,
+                    ok_block,
+                    err_block,
+                } => {
+                    let ok = replay
+                        .text_conversion(
+                            &mut path,
+                            &mut frame,
+                            site,
+                            TextConversion::FromUtf8 {
+                                source: *source,
+                                ok_dest: *ok_dest,
+                                err_dest: *err_dest,
+                            },
+                        )?
+                        .ok_or(SequenceModuleProofError::InvalidState(site))?;
+                    frame.advance(if ok { *ok_block } else { *err_block });
                 }
                 Exit::ReturnOwner(owner) => {
                     if replay
@@ -1001,7 +1146,7 @@ mod tests {
     #[test]
     fn caller_frames_remain_exact_and_repeated_activation_owners_are_fresh() {
         let own = LocalDecl {
-            kind: LocalKind::Owner(0),
+            kind: LocalKind::Owner(OwnerType::vector(0)),
             mutable: true,
         };
         let empty = Op::Empty { owner: 0 };

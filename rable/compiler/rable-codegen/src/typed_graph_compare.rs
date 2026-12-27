@@ -154,6 +154,15 @@ fn pack(module: &ir::SequenceModule, value: &TypedValue) -> R<PackedSequenceCopy
     })
 }
 fn snapshot(module: &ir::SequenceModule, owner: &Snapshot) -> R<SequenceByteSnapshot> {
+    require_eq!(owner.flavor, ir::OwnerFlavor::Vector);
+    require_eq!(
+        module
+            .functions
+            .get(module.entry)
+            .and_then(|f| f.locals.get(owner.local))
+            .map(|l| l.kind),
+        Some(LocalKind::Owner(ir::OwnerType::vector(owner.shape)))
+    );
     let shape = ty(module, owner.shape)?;
     let width = stride(module, owner.shape)?;
     let byte_capacity = owner
@@ -292,6 +301,14 @@ fn bindings(
 ) -> R<Vec<TypedSampleOwnerBinding>> {
     live.iter()
         .map(|s| {
+            require_eq!(
+                module
+                    .functions
+                    .get(module.entry)
+                    .and_then(|f| f.locals.get(s.local))
+                    .map(|l| l.kind),
+                Some(LocalKind::Owner(ir::OwnerType::vector(s.shape)))
+            );
             Ok(TypedSampleOwnerBinding {
                 local: narrow(s.local)?,
                 shape: narrow(s.shape)?,
@@ -322,7 +339,25 @@ fn check_descriptor(
     let module = plan.graph().prepared().verified_module().module();
     let mut owners = Vec::new();
     let mut copies = Vec::new();
+    require_eq!(module.functions.len(), 1);
+    let source = &module.functions[module.entry].locals;
+    require_eq!(plan.slots().len(), source.len());
     for (local, slot) in plan.slots().iter().enumerate() {
+        let decl = source.get(local).ok_or("missing exact typed owner role")?;
+        let role = match decl.kind {
+            LocalKind::Value(shape) => TypedMachineRole::Copy {
+                shape,
+                mutable: decl.mutable,
+            },
+            LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => {
+                TypedMachineRole::Owner {
+                    shape: owner.shape,
+                    mutable: decl.mutable,
+                }
+            }
+            _ => return Err("non-vector or borrowed local in old typed graph".into()),
+        };
+        require_eq!(slot.role(), role);
         let local = narrow(local)?;
         let word = narrow((slot.offset() / 8) as usize)?;
         match slot.role() {
@@ -731,6 +766,11 @@ pub(super) fn compare_decoded(
 fn proof_observation(source: &ModuleReport) -> R<SequenceModuleObservation> {
     let mut events = Vec::new();
     for step in &source.steps {
+        require!(
+            step.live
+                .iter()
+                .all(|owner| owner.owner.flavor == ir::OwnerFlavor::Vector)
+        );
         let site = SequenceModuleSite {
             function: step.site.function,
             activation: step.site.activation,
@@ -767,7 +807,22 @@ fn proof_observation(source: &ModuleReport) -> R<SequenceModuleObservation> {
                     },
                 });
             }
-            ModuleEvent::Enter { .. } | ModuleEvent::Operation(_) => (),
+            ModuleEvent::Enter {
+                caller: None,
+                arguments,
+            } if arguments.is_empty() => (),
+            ModuleEvent::Operation(
+                Event::Copy { .. }
+                | Event::Project { .. }
+                | Event::Empty { .. }
+                | Event::Reserve { response: None, .. }
+                | Event::Push { .. }
+                | Event::At { .. }
+                | Event::Len { .. }
+                | Event::Move { .. },
+            ) => (),
+            ModuleEvent::Operation(Event::Drop { retired })
+                if retired.flavor == ir::OwnerFlavor::Vector => {}
             _ => return Err("non-closed proof reference history".into()),
         }
     }

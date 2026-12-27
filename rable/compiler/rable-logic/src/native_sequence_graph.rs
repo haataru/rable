@@ -130,6 +130,13 @@ pub(crate) fn lower_byte_local_instruction(
     locals: &[ir::LocalDecl],
     op: &Op,
 ) -> R<ByteSequenceInstruction> {
+    let owner_role = |local: LocalId, write: bool| -> R<ShapeId> {
+        let local = locals.get(local).ok_or(Error::WrongRole)?;
+        if write && !local.mutable {
+            return Err(Error::WrongRole);
+        }
+        crate::native_sequence_layout::vector_owner_shape(local.kind).ok_or(Error::WrongRole)
+    };
     Ok(match *op {
         Op::Copy { dest, ref value } => ByteSequenceInstruction::Copy {
             dest,
@@ -170,38 +177,63 @@ pub(crate) fn lower_byte_local_instruction(
                 end: end as usize,
             }
         }
-        Op::Empty { owner } => ByteSequenceInstruction::Empty { owner },
+        Op::Empty { owner } => {
+            owner_role(owner, false)?;
+            ByteSequenceInstruction::Empty { owner }
+        }
         Op::ReserveTo {
             owner,
             ref target,
             success,
-        } => ByteSequenceInstruction::Reserve {
-            owner,
-            target: lower_byte_operand(prepared, target)?,
-            success,
-        },
+        } => {
+            owner_role(owner, true)?;
+            ByteSequenceInstruction::Reserve {
+                owner,
+                target: lower_byte_operand(prepared, target)?,
+                success,
+            }
+        }
         Op::Push {
             owner,
             ref value,
             success,
-        } => ByteSequenceInstruction::Push {
-            owner,
-            value: lower_byte_operand(prepared, value)?,
-            success,
-        },
+        } => {
+            owner_role(owner, true)?;
+            ByteSequenceInstruction::Push {
+                owner,
+                value: lower_byte_operand(prepared, value)?,
+                success,
+            }
+        }
         Op::At {
             owner,
             ref index,
             dest,
-        } => ByteSequenceInstruction::At {
-            owner,
-            index: lower_byte_operand(prepared, index)?,
-            dest,
-        },
-        Op::Len { owner, dest } => ByteSequenceInstruction::Len { owner, dest },
-        Op::Move { source, dest } => ByteSequenceInstruction::Move { source, dest },
-        Op::Drop { owner } => ByteSequenceInstruction::Drop { owner },
-        Op::Call { .. } => return Err(Error::WrongRole),
+        } => {
+            owner_role(owner, false)?;
+            ByteSequenceInstruction::At {
+                owner,
+                index: lower_byte_operand(prepared, index)?,
+                dest,
+            }
+        }
+        Op::Len { owner, dest } => {
+            owner_role(owner, false)?;
+            ByteSequenceInstruction::Len { owner, dest }
+        }
+        Op::Move { source, dest } => {
+            if owner_role(source, false)? != owner_role(dest, false)? {
+                return Err(Error::WrongType);
+            }
+            ByteSequenceInstruction::Move { source, dest }
+        }
+        Op::Drop { owner } => {
+            owner_role(owner, false)?;
+            ByteSequenceInstruction::Drop { owner }
+        }
+        Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
+            return Err(Error::WrongRole);
+        }
     })
 }
 
@@ -209,6 +241,12 @@ pub fn lower_byte_sequence_graph<'a>(
     prepared: &'a PreparedNativeSequence<'a>,
 ) -> R<PreparedByteSequenceGraph<'a>> {
     let main = &prepared.verified_module().module().functions[0];
+    if main.locals.iter().any(|local| {
+        !matches!(local.kind, LocalKind::Value(_))
+            && crate::native_sequence_layout::vector_owner_shape(local.kind).is_none()
+    }) {
+        return Err(Error::WrongRole);
+    }
     let mut blocks = Vec::with_capacity(main.blocks.len());
     for block in &main.blocks {
         let mut instructions = Vec::with_capacity(block.ops.len());
@@ -241,7 +279,8 @@ fn lower_ordinary_exit(prepared: &PreparedNativeSequence<'_>, exit: &Exit) -> R<
         Exit::Return(None)
         | Exit::ReturnOwner(_)
         | Exit::TryPop { .. }
-        | Exit::TryReplace { .. } => return Err(Error::WrongRole),
+        | Exit::TryReplace { .. }
+        | Exit::TryFromUtf8 { .. } => return Err(Error::WrongRole),
     })
 }
 
@@ -383,7 +422,10 @@ fn prepare_mutation_graph(
             LocalKind::Shared(_) | LocalKind::Exclusive(_) => {
                 return Err(E::Layout(NativeSequenceLayoutError::UnsupportedModule));
             }
-            LocalKind::Owner(_) => 8,
+            LocalKind::Owner(owner) if owner.flavor == ir::OwnerFlavor::Vector => 8,
+            LocalKind::Owner(_) => {
+                return Err(E::Layout(NativeSequenceLayoutError::UnsupportedModule));
+            }
             LocalKind::Value(shape) => prepared.layout(shape).ok_or(E::Bounds)?.stride() as usize,
         };
         frame = frame
@@ -420,10 +462,10 @@ fn prepare_mutation_graph(
                 _ => None,
             };
             if let Some((owner, operand, read)) = range {
-                let Some(ir::LocalDecl {
-                    kind: LocalKind::Owner(shape),
-                    ..
-                }) = main.locals.get(owner)
+                let Some(shape) = main
+                    .locals
+                    .get(owner)
+                    .and_then(|decl| crate::native_sequence_layout::vector_owner_shape(decl.kind))
                 else {
                     return Err(E::Lowering {
                         site,
@@ -432,7 +474,7 @@ fn prepare_mutation_graph(
                 };
                 let extent = literal(operand)
                     .and_then(|n| n.checked_add(u64::from(read)))
-                    .and_then(|n| prepared.layout(*shape)?.byte_count(n));
+                    .and_then(|n| prepared.layout(shape)?.byte_count(n));
                 if !extent.is_some_and(|extent| extent <= CAP) {
                     return Err(E::Lowering {
                         site,
@@ -920,7 +962,7 @@ impl Machine<'_> {
         let index = self.number(index)?;
         let value = self.operand(value)?;
         let decl = self.declaration(owner)?;
-        if decl.kind != LocalKind::Owner(value.shape) || !decl.mutable {
+        if decl.kind != LocalKind::Owner(ir::OwnerType::vector(value.shape)) || !decl.mutable {
             return Err(Error::WrongRole);
         }
         if self.copy_shape(dest)? != value.shape {
@@ -1005,7 +1047,7 @@ impl Machine<'_> {
         }
         let (owner, dest) = (*owner, *dest);
         let decl = self.declaration(owner)?;
-        let LocalKind::Owner(shape) = decl.kind else {
+        let Some(shape) = crate::native_sequence_layout::vector_owner_shape(decl.kind) else {
             return Err(Error::WrongRole);
         };
         if !decl.mutable || self.declaration(dest)?.mutable {
@@ -1295,5 +1337,89 @@ fn evaluate_model(graph: MachineGraph<'_>, responses: &[ReserveResponse]) -> Mod
         live: machine.storage.snapshots(),
         responses_consumed: machine.consumed,
         unused_responses: responses.len() - machine.consumed,
+    }
+}
+
+#[cfg(test)]
+mod text_denial_tests {
+    use super::*;
+    #[test]
+    fn byte_local_lowering_rejects_text_operations_and_forged_equal_width_role() {
+        let source = include_str!("../tests/fixtures/native_sequence_sample.rb");
+        let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
+        let proof = crate::verify_sequence_module(&module).unwrap();
+        let prepared = crate::prepare_native_sequence_layout(&proof).unwrap();
+        let mut locals = module.functions[0].locals.clone();
+        let byte = module.shapes.iter().position(|ty| *ty == Ty::U8).unwrap();
+        let size = module.shapes.iter().position(|ty| *ty == Ty::U64).unwrap();
+        let owner = locals.len();
+        locals.push(ir::LocalDecl {
+            kind: LocalKind::Owner(ir::OwnerType::text(byte)),
+            mutable: true,
+        });
+        let dest = locals.len();
+        locals.push(ir::LocalDecl {
+            kind: LocalKind::Value(size),
+            mutable: false,
+        });
+        let index = Operand::Literal {
+            shape: size,
+            value: ir::Value::U64(0),
+        };
+        for op in [
+            Op::TextLen { owner, dest },
+            Op::TextAt {
+                owner,
+                index: index.clone(),
+                dest,
+            },
+            Op::IntoBytes {
+                source: owner,
+                dest,
+            },
+            Op::Empty { owner },
+            Op::Len { owner, dest },
+            Op::At { owner, index, dest },
+            Op::Drop { owner },
+        ] {
+            assert_eq!(
+                lower_byte_local_instruction(&prepared, &locals, &op),
+                Err(Error::WrongRole)
+            );
+        }
+        // A text conversion is never an ordinary or mutation-profile exit.
+        assert_eq!(
+            lower_ordinary_exit(
+                &prepared,
+                &Exit::TryFromUtf8 {
+                    source: owner,
+                    ok_dest: dest,
+                    err_dest: owner,
+                    ok_block: 0,
+                    err_block: 0,
+                }
+            ),
+            Err(Error::WrongRole)
+        );
+        let owner = module.functions[0]
+            .locals
+            .iter()
+            .position(|local| {
+                crate::native_sequence_layout::vector_owner_shape(local.kind).is_some()
+            })
+            .unwrap();
+        let dest = module.functions[0]
+            .locals
+            .iter()
+            .position(|local| local.kind == LocalKind::Value(size))
+            .unwrap();
+        assert_eq!(
+            lower_byte_local_instruction(
+                &prepared,
+                &module.functions[0].locals,
+                &Op::Len { owner, dest }
+            ),
+            Ok(ByteSequenceInstruction::Len { owner, dest })
+        );
     }
 }

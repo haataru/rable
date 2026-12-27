@@ -273,13 +273,15 @@ impl ModuleModel<'_> {
             for (i, slot) in slots.iter().enumerate() {
                 let decl = frame.locals[i];
                 let owner = match slot {
-                    Slot::Owner(owner) if decl.kind == ir::LocalKind::Owner(owner.shape) => owner,
+                    Slot::Owner(owner) if decl.kind == ir::LocalKind::Owner(owner.owner_type()) => {
+                        owner
+                    }
                     Slot::Loan { binding, owner }
                         if !decl.mutable
                             && decl.kind.loan() == Some((binding.mode, binding.shape))
                             && binding.holder == context.place(i)
                             && binding.identity == owner.id
-                            && binding.shape == owner.shape
+                            && owner.owner_type() == ir::OwnerType::vector(binding.shape)
                             && context.loans.contains(binding)
                             && context.caller.is_some_and(|site| {
                                 site.function == binding.lender.function
@@ -295,7 +297,8 @@ impl ModuleModel<'_> {
                     }
                     Slot::Lent(binding)
                         if context.activation != self.context.activation
-                            && decl.kind == ir::LocalKind::Owner(binding.shape)
+                            && decl.kind
+                                == ir::LocalKind::Owner(ir::OwnerType::vector(binding.shape))
                             && binding.lender == context.place(i)
                             && (binding.mode == ir::LoanMode::Shared || decl.mutable) =>
                     {
@@ -313,6 +316,7 @@ impl ModuleModel<'_> {
                     || owner.capacity > layout.cap
                     || owner.id.0 >= self.inner.next_id
                     || ids.contains(&owner.id)
+                    || !self.inner.valid_owner_flavor(owner)?
                 {
                     return Err(ModuleCompletion::Fault(Fault::Invariant));
                 }
@@ -390,7 +394,7 @@ impl ModuleModel<'_> {
                 ModuleArgument::Take(entry) => {
                     let owner = self.inner.owner(formal)?;
                     if owner.id != entry.id
-                        || owner.shape != entry.shape
+                        || owner.owner_type() != entry.owner_type()
                         || owner.capacity != entry.capacity
                         || owner.initialized != entry.initialized
                     {
@@ -411,8 +415,9 @@ impl ModuleModel<'_> {
                         || binding.lender.local != entry.local
                         || binding.identity != entry.id
                         || binding.shape != entry.shape
+                        || entry.flavor != ir::OwnerFlavor::Vector
                         || owner.id != entry.id
-                        || owner.shape != entry.shape
+                        || owner.owner_type() != entry.owner_type()
                         || owner.capacity != entry.capacity
                         || owner.initialized != entry.initialized
                         || !self.context.loans.contains(binding)
@@ -455,7 +460,7 @@ impl ModuleModel<'_> {
             }
             ir::CallDest::Owner(d) => {
                 self.inner.vacant(d)?;
-                ir::FunctionResult::Owner(self.inner.owner_shape(d)?)
+                ir::FunctionResult::Owner(self.inner.owner_type(d)?)
             }
         };
         if expected != f.result || f.params.len() != args.len() {
@@ -491,9 +496,9 @@ impl ModuleModel<'_> {
                     }
                     arguments.push(ModuleArgument::Copy(value));
                 }
-                (ir::CallArg::Take(source), ir::LocalKind::Owner(shape)) => {
+                (ir::CallArg::Take(source), ir::LocalKind::Owner(ty)) => {
                     let owner = self.inner.owner(*source)?;
-                    if owner.shape != shape
+                    if owner.owner_type() != ty
                         || transfers
                             .iter()
                             .any(|&(local, _, id, _)| local == *source || id == owner.id)
@@ -514,6 +519,7 @@ impl ModuleModel<'_> {
                     };
                     let owner = self.inner.owner(*source)?; // owner-only: no reborrow/forwarding
                     if kind.loan() != Some((mode, owner.shape))
+                        || owner.flavor != ir::OwnerFlavor::Vector
                         || (mode == ir::LoanMode::Exclusive
                             && !self.inner.local_decl(*source)?.mutable)
                         || transfers
@@ -674,11 +680,11 @@ impl ModuleModel<'_> {
 
     fn owner_result(&mut self, local: LocalId) -> MProgress<ModuleResult> {
         let f = &self.module.functions[self.context.function];
-        let ir::FunctionResult::Owner(shape) = f.result else {
+        let ir::FunctionResult::Owner(ty) = f.result else {
             return Err(ModuleCompletion::Fault(Fault::WrongType));
         };
         let owner = self.inner.owner(local)?;
-        if owner.shape != shape {
+        if owner.owner_type() != ty {
             return Err(ModuleCompletion::Fault(Fault::WrongType));
         }
         if self
@@ -734,8 +740,9 @@ impl ModuleModel<'_> {
             if *held != binding
                 || !self.context.loans.contains(&binding)
                 || owner.id != binding.identity
-                || owner.shape != binding.shape
-                || lender.kind != ir::LocalKind::Owner(binding.shape)
+                || owner.owner_type() != ir::OwnerType::vector(binding.shape)
+                || before.flavor != ir::OwnerFlavor::Vector
+                || lender.kind != ir::LocalKind::Owner(ir::OwnerType::vector(binding.shape))
                 || (mode == ir::LoanMode::Exclusive && !lender.mutable)
                 || !matches!(caller.slots.get(before.local),Some(Slot::Lent(saved)) if *saved==binding)
             {
@@ -772,7 +779,7 @@ impl ModuleModel<'_> {
         let expected = match &result {
             ModuleResult::Unit => ir::FunctionResult::Unit,
             ModuleResult::Copy(value) => ir::FunctionResult::Copy(value.shape),
-            ModuleResult::Owner(owner) => ir::FunctionResult::Owner(owner.shape),
+            ModuleResult::Owner(owner) => ir::FunctionResult::Owner(owner.owner_type()),
         };
         if f.result != expected {
             return Err(ModuleCompletion::Fault(Fault::WrongType));
@@ -858,14 +865,14 @@ impl ModuleModel<'_> {
             | (ir::CallDest::Copy(_), ModuleResult::Copy(_)) => None,
             (ir::CallDest::Owner(dest), ModuleResult::Owner(returned)) => {
                 if caller.graph.locals.get(dest).map(|local| local.kind)
-                    != Some(ir::LocalKind::Owner(returned.shape))
+                    != Some(ir::LocalKind::Owner(returned.owner_type()))
                     || !matches!(caller.slots.get(dest), Some(Slot::Vacant))
                 {
                     return Err(ModuleCompletion::Fault(Fault::WrongRole));
                 }
                 let actual = self.inner.owner(returned.local)?;
                 if actual.id != returned.id
-                    || actual.shape != returned.shape
+                    || actual.owner_type() != returned.owner_type()
                     || actual.capacity != returned.capacity
                     || actual.initialized != returned.initialized
                 {
