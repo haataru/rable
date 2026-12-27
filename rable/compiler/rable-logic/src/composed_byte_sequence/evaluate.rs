@@ -576,8 +576,8 @@ impl Machine<'_, '_, '_> {
             return Err(Error::Invariant);
         }
         let live = self.live();
-        if let ComposedByteEvent::LoanEnd { binding, after } = &event {
-            if !self.graph.layouts.allows_loans()
+        if let ComposedByteEvent::LoanEnd { binding, after } = &event
+            && (!self.graph.layouts.allows_loans()
                 || (binding.lender.function, binding.lender.activation)
                     != (active.function, active.activation)
                 || live.iter().any(|o| {
@@ -594,10 +594,9 @@ impl Machine<'_, '_, '_> {
                         && o.owner == *after
                 })
                 || after.identity != binding.identity
-                || after.local != binding.lender.local
-            {
-                return Err(Error::Invariant);
-            }
+                || after.local != binding.lender.local)
+        {
+            return Err(Error::Invariant);
         }
         let mut work = 1usize;
         for item in &live {
@@ -900,16 +899,10 @@ impl Machine<'_, '_, '_> {
             (CallDest::Unit, FunctionResult::Unit) => (),
             (CallDest::Copy(id), FunctionResult::Copy(shape))
                 if self.copy_shape(id)? == shape
-                    && (self.declaration(id)?.mutable || self.current()?.copies[id].is_none()) =>
-            {
-                ()
-            }
+                    && (self.declaration(id)?.mutable || self.current()?.copies[id].is_none()) => {}
             (CallDest::Owner(id), FunctionResult::Owner(role))
                 if self.declaration(id)?.kind.owner_type() == Some(role)
-                    && self.vacant(self.place(id)?) =>
-            {
-                ()
-            }
+                    && self.vacant(self.place(id)?) => {}
             _ => return Err(Error::WrongRole),
         }
         let activation = self.next_activation;

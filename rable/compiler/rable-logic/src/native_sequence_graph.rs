@@ -137,13 +137,13 @@ pub(crate) fn lower_byte_local_instruction(
         crate::native_sequence_layout::vector_owner_shape(local.kind).ok_or(Error::WrongRole)
     };
     let access_role = |id: LocalId, write: bool| -> R<ShapeId> {
-        if prepared.allows_loans() {
-            if let Some((mode, shape)) = locals.get(id).ok_or(Error::WrongRole)?.kind.loan() {
-                if write && mode != ir::LoanMode::Exclusive {
-                    return Err(Error::WrongRole);
-                }
-                return Ok(shape);
+        if prepared.allows_loans()
+            && let Some((mode, shape)) = locals.get(id).ok_or(Error::WrongRole)?.kind.loan()
+        {
+            if write && mode != ir::LoanMode::Exclusive {
+                return Err(Error::WrongRole);
             }
+            return Ok(shape);
         }
         owner_role(id, write)
     };

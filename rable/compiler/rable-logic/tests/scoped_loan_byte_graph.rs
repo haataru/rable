@@ -347,7 +347,6 @@ fn event(module: &ir::SequenceModule, event: &ModuleEvent) -> ComposedByteEvent 
             }
             _ => panic!("unsupported literal fixture operation {op:?}"),
         }),
-        _ => panic!("unsupported literal fixture event {event:?}"),
     }
 }
 

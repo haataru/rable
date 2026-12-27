@@ -460,17 +460,11 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                         (CallDest::Copy(id), FunctionResult::Copy(shape))
                             if f.locals
                                 .get(id)
-                                .is_some_and(|d| d.kind == LocalKind::Value(shape)) =>
-                        {
-                            ()
-                        }
+                                .is_some_and(|d| d.kind == LocalKind::Value(shape)) => {}
                         (CallDest::Owner(id), FunctionResult::Owner(owner))
                             if !owners.contains(&id)
                                 && owner.flavor == OwnerFlavor::Vector
-                                && owner_type(f, id) == Some(owner) =>
-                        {
-                            ()
-                        }
+                                && owner_type(f, id) == Some(owner) => {}
                         _ => return Err(E::UnsupportedSite(at)),
                     }
                     ComposedByteInstruction::ScopedCall {
