@@ -131,7 +131,10 @@ user-facing results and reproducibility evidence for one exact revision.
    provides 38 checks with `--typed-byte-stdio --line-report --stream-report`;
    `--resource-profile` and `--typed-sequence-profile` add 13 and 25 checks
    respectively (76 together). The `--file-prefix-profile` extension adds nine
-   checks (85 with all six optional profiles). Their registration
+   checks (85 with all six original optional profiles). The additional
+   `--composed-typed-sequence-profile` and `--whole-owner-loan-proof` switches
+   add 13 and two checks (100 with all eight); the loan extension is
+   verification-only. Their registration
    is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.

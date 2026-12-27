@@ -302,6 +302,19 @@ filesystem confinement or a security audit. The executable opens only the
 fixed relative `input.txt` at runtime; the profile requires a trusted working
 directory. No archive layout changes or packaged source discovery are needed.
 
+For candidates exposing composed owner calls, add `--composed-typed-sequence-profile`
+for 13 more checks. The fixed `take-return.rb` and `fresh-owner.rb` examples
+verify the closed-main owner-transfer relation, build through the same explicit
+typed-sequence profile, and report four full modeled histories and ordinary
+exits 173 and 181. Each unchanged published ELF is observed once again with
+unused input in the temporary workspace. A false source contract and a proved
+but outside-native helper reserve are denied; existing and dangling outputs
+remain unchanged. The separate `--whole-owner-loan-proof` adds two checks:
+the documented shared/exclusive source and a refuted return contract both
+report proof-only JSON, never building or running a loan executable.
+All eight opt-ins therefore specify 100 checks; registration alone is not
+evidence of successful unpacked acceptance on any candidate.
+
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the
 recorded ISA, class and byte order; binary hashes identify the supplied

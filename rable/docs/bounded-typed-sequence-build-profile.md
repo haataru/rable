@@ -55,8 +55,8 @@ No independent security audit or adversarial sandbox guarantee follows.
 
 ## Candidate packaged smoke
 
-The existing smoke below covers only the original one-frame route; it is not
-packaged acceptance of composed owner calls. The optional
+The original one-frame smoke remains separate from the composed owner-call
+extension described below. The optional
 `--typed-sequence-profile` switch to
 [research-release-smoke.py](../tests/integration/research-release-smoke.py)
 copies three fixed sources from the candidate into the independent temporary
@@ -87,7 +87,19 @@ cases must produce no artifact.
 
 This adds 25 checks without changing the existing 38 I/O/baseline checks or
 13 optional resource-profile checks. Selecting all optional profiles gives
-76 checks. The typed-sequence option is a source-only acceptance candidate
+76 checks before the file-prefix and new composed/loan extensions.
+
+The separate `--composed-typed-sequence-profile` checks the two fixed
+`take-return.rb` and `fresh-owner.rb` examples (four modeled histories,
+two growth responses, normal exits 173 and 181), their exact proof-only
+owner-transfer reports, and one independent reuse of each unchanged ELF.
+It preserves both regular and dangling no-clobber checks and rejects a
+refuted main contract and a proved helper whose capacity exceeds the native
+64-byte bound. This opt-in adds 13 checks without replacing the original 25.
+The independent `--whole-owner-loan-proof` adds two verification-only checks
+for the documented scoped shared/exclusive example and its false contract;
+no loan executable is produced. All eight optional switches in the complete
+smoke give 100 expected checks. The two extensions are source candidates
 until the exact packaged binaries are exercised. Record actual observed
 results and exact candidate SHA after that rehearsal; this document makes
 no claim of an official release or package publication.

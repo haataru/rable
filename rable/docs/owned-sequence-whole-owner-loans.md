@@ -43,6 +43,8 @@ ensures{result==0 || result==1 || result==2}
 }
 ```
 
+The same source is available as
+[`whole-owner-loan.rb`](../examples/closed-typed-sequence/whole-owner-loan.rb).
 Save the source as `loan.rb`, then use the proof-only command:
 
 ```sh
