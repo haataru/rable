@@ -879,6 +879,11 @@ impl Watch {
         }
         if i.mnemonic() == M::Call {
             if let Some(trace) = &self.text
+                && trace.before_append_call(self, cpu, i, f)?
+            {
+                return Ok(());
+            }
+            if let Some(trace) = &self.text
                 && trace.before_utf8_call(self, cpu, i, f)?
             {
                 return Ok(());
@@ -1224,6 +1229,7 @@ impl Watch {
                 )
             })
             .count()
+            + self.text.as_ref().map_or(0, text::Trace::append_consumed)
     }
     fn syscall_before(&self, cpu: &Cpu<'_>) -> Result<(), String> {
         let number = cpu.reg(R::RAX)?;
@@ -1460,6 +1466,11 @@ impl Watch {
     }
     pub(super) fn before(&self, cpu: &Cpu<'_>, i: &Instruction) -> Result<(), String> {
         if let Some(trace) = &self.text
+            && trace.append_pending()
+        {
+            return trace.before_append_instruction(self, cpu, i);
+        }
+        if let Some(trace) = &self.text
             && trace.utf8_pending()
         {
             return trace.before_utf8_instruction(self, cpu, i);
@@ -1483,6 +1494,17 @@ impl Watch {
         Ok(())
     }
     pub(super) fn entered(&mut self, cpu: &mut Cpu<'_>, i: &Instruction) -> Result<(), String> {
+        if self.text.as_ref().is_some_and(text::Trace::append_pending) {
+            let mut trace = self.text.take().ok_or("text trace absent")?;
+            let result = trace.after_append_instruction(self, cpu, i);
+            let finished = !trace.append_pending();
+            self.text = Some(trace);
+            result?;
+            if finished {
+                self.refresh(cpu)?;
+            }
+            return Ok(());
+        }
         if self.text.as_ref().is_some_and(text::Trace::utf8_pending) {
             let mut trace = self.text.take().ok_or("text trace absent")?;
             let checked = trace.after_utf8_instruction(self, cpu, i);
@@ -1562,7 +1584,15 @@ impl Watch {
             let site = self.site(i)?;
             self.enter_runtime(cpu, i, op, site)?;
         } else if let Some(mut trace) = self.text.take() {
-            let result = trace.enter_utf8_if_target(self, cpu, i);
+            let result = trace
+                .enter_append_if_target(self, cpu, i)
+                .and_then(|entered| {
+                    if entered {
+                        Ok(())
+                    } else {
+                        trace.enter_utf8_if_target(self, cpu, i)
+                    }
+                });
             self.text = Some(trace);
             result?;
         }

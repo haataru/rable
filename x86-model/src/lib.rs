@@ -38,7 +38,8 @@ pub use closed_resource_fixture::{
     ResourceFixtureObservation, ResourceFixturePrimitive, ResourceFixtureRole, ResourceFixtureSite,
     ResourceFixtureSnapshot, ResourceFixtureTarget, ResourceFixtureValue, ResourceGraphEvent,
     ResourceGraphFrame, ResourceGraphObservation, ResourceGraphResult, ResourceGraphReturnOrigin,
-    ResourceGraphSite, ResourceGraphTarget, ResourceGraphValue, TypedGraphFixtureFrame,
+    ResourceGraphSite, ResourceGraphTarget, ResourceGraphValue, TextAppendLinkedSite,
+    TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan, TypedGraphFixtureFrame,
     TypedGraphFixtureObservation, TypedGraphShape, TypedSampleBoundary, TypedSampleCallSite,
     TypedSampleCopy, TypedSampleCopyObservation, TypedSampleFixtureFrame,
     TypedSampleFixtureObservation, TypedSampleMarker, TypedSampleOwner, TypedSampleOwnerBinding,
@@ -51,7 +52,7 @@ pub use closed_resource_fixture::{
     TextTypedFixtureFrame, TextTypedFixturePlan, TextTypedFlavor, TextTypedMarkerSite,
     TextTypedObservation, TextTypedOwner, TextTypedOwnerBinding, TextTypedPhase,
     TextTypedPrimitiveObservation, TextTypedUtf8CallSite, TextTypedUtf8Observation,
-    model_closed_text_typed_elf,
+    model_closed_text_append_elf, model_closed_text_typed_elf,
 };
 mod byte_stdio;
 mod closed_stream_fixture;
