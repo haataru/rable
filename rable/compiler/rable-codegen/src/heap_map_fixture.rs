@@ -272,14 +272,45 @@ struct Captured {
 fn target(f: &ir::Function, reference: ir::FuncRef) -> Result<u32, String> {
     target_id(f, &f.dfg.ext_funcs[reference].name)
 }
-fn capture(
-    graph: &impl EmissionGraph,
+// Layout-only capture exposes no proof or publication authority. Both site
+// catalogs must supply exact Move/call and marker roles before compiling.
+trait CaptureSite {
+    fn is_move(&self) -> bool;
+    fn offset(&self) -> u32;
+    fn set_offset(&mut self, offset: u32);
+    fn marker(&self) -> &HeapMapMarker;
+    fn marker_mut(&mut self) -> &mut HeapMapMarker;
+}
+impl CaptureSite for HeapMapSite {
+    fn is_move(&self) -> bool {
+        self.operation == M::Move
+    }
+    fn offset(&self) -> u32 {
+        self.offset
+    }
+    fn set_offset(&mut self, offset: u32) {
+        self.offset = offset;
+    }
+    fn marker(&self) -> &HeapMapMarker {
+        &self.marker
+    }
+    fn marker_mut(&mut self) -> &mut HeapMapMarker {
+        &mut self.marker
+    }
+}
+struct CapturedLayout {
+    frame_size: u32,
+    slot_offset: u32,
+    slot_words: u16,
+    bytes: Vec<u8>,
+}
+fn capture_layout(
     before: &ir::Function,
     code: &CompiledCode,
     tags: &[Tag],
     marker: u16,
-    mut sites: Vec<HeapMapSite>,
-) -> Result<Captured, String> {
+    sites: &mut [impl CaptureSite],
+) -> Result<CapturedLayout, String> {
     let slot_words = marker.checked_add(1).ok_or("map marker slot overflow")?;
     let extent = u32::from(slot_words) * 8;
     let mut sized = before.sized_stack_slots.iter();
@@ -396,10 +427,10 @@ fn capture(
         let site = sites
             .get_mut(*site)
             .ok_or("map finalized call site absent")?;
-        if site.operation == M::Move {
+        if site.is_move() {
             return Err("map move acquired runtime call".into());
         }
-        site.offset = start;
+        site.set_offset(start);
         admitted_ranges.push((start, end));
     }
     for (i, t) in tags.iter().enumerate() {
@@ -419,13 +450,13 @@ fn capture(
             .get_mut(index)
             .ok_or("map finalized source site absent")?;
         if marker {
-            site.marker.start = range.start;
-            site.marker.end = range.end;
+            site.marker_mut().start = range.start;
+            site.marker_mut().end = range.end;
         } else {
-            if site.operation != M::Move {
+            if !site.is_move() {
                 return Err("map move store wrong site".into());
             }
-            site.offset = range.start;
+            site.set_offset(range.start);
         }
         admitted_ranges.push((range.start, range.end));
     }
@@ -438,67 +469,93 @@ fn capture(
     }
     if sites
         .iter()
-        .any(|s| s.offset >= s.marker.start || s.marker.start >= s.marker.end)
+        .any(|s| s.offset() >= s.marker().start || s.marker().start >= s.marker().end)
     {
         return Err("map call/marker chronology differs".into());
     }
+    Ok(CapturedLayout {
+        frame_size: code.frame_size,
+        slot_offset,
+        slot_words,
+        bytes: bytes.to_vec(),
+    })
+}
+fn capture(
+    graph: &impl EmissionGraph,
+    before: &ir::Function,
+    code: &CompiledCode,
+    tags: &[Tag],
+    marker: u16,
+    mut sites: Vec<HeapMapSite>,
+) -> Result<Captured, String> {
+    let layout = capture_layout(before, code, tags, marker, &mut sites)?;
     Ok(Captured {
         plan: HeapMapPlan {
-            frame_size: code.frame_size,
-            slot_offset,
-            slot_words,
+            frame_size: layout.frame_size,
+            slot_offset: layout.slot_offset,
+            slot_words: layout.slot_words,
             owner_slots: (0..graph.owner_count())
                 .map(narrow)
                 .collect::<Result<Vec<_>, _>>()?,
             marker_slot: marker,
             sites,
         },
-        bytes: bytes.to_vec(),
+        bytes: layout.bytes,
     })
+}
+
+fn bind_captured_main(
+    bytes: &[u8],
+    sites: &[impl CaptureSite],
+    image: &[u8],
+    linked: bool,
+) -> Result<(), String> {
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|e| e.to_string())?;
+    let mut matches = file.symbols().filter(|s| s.name() == Ok("rable_main"));
+    let f = matches.next().ok_or("missing exact heap map main")?;
+    if matches.next().is_some()
+        || !f.is_definition()
+        || !f.is_global()
+        || f.kind() != SymbolKind::Text
+    {
+        return Err("heap map main symbol differs".into());
+    }
+    let section = file
+        .section_by_index(f.section_index().ok_or("missing heap map main section")?)
+        .map_err(|e| e.to_string())?;
+    let actual = section
+        .data_range(f.address(), f.size())
+        .map_err(|e| e.to_string())?
+        .ok_or("heap map main outside section")?;
+    let mut expected = bytes.to_vec();
+    if linked {
+        for s in sites {
+            if s.is_move() {
+                continue;
+            }
+            let start = s.offset() as usize + 1;
+            expected
+                .get_mut(start..start + 4)
+                .ok_or("map captured call outside bytes")?
+                .copy_from_slice(
+                    actual
+                        .get(start..start + 4)
+                        .ok_or("map linked call outside bytes")?,
+                );
+        }
+    }
+    if actual != expected {
+        return Err("heap map linked main differs from compiled image".into());
+    }
+    Ok(())
 }
 impl Captured {
     fn bind(&self, image: &[u8], linked: bool) -> Result<(), String> {
-        let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
-            .map_err(|e| e.to_string())?;
-        let mut matches = file.symbols().filter(|s| s.name() == Ok("rable_main"));
-        let f = matches.next().ok_or("missing exact heap map main")?;
-        if matches.next().is_some()
-            || !f.is_definition()
-            || !f.is_global()
-            || f.kind() != SymbolKind::Text
-        {
-            return Err("heap map main symbol differs".into());
-        }
-        let section = file
-            .section_by_index(f.section_index().ok_or("missing heap map main section")?)
-            .map_err(|e| e.to_string())?;
-        let actual = section
-            .data_range(f.address(), f.size())
-            .map_err(|e| e.to_string())?
-            .ok_or("heap map main outside section")?;
-        let mut expected = self.bytes.clone();
-        if linked {
-            for s in &self.plan.sites {
-                if s.operation == M::Move {
-                    continue;
-                }
-                let start = s.offset as usize + 1;
-                expected
-                    .get_mut(start..start + 4)
-                    .ok_or("map captured call outside bytes")?
-                    .copy_from_slice(
-                        actual
-                            .get(start..start + 4)
-                            .ok_or("map linked call outside bytes")?,
-                    );
-            }
-        }
-        if actual != expected {
-            return Err("heap map linked main differs from compiled image".into());
-        }
-        Ok(())
+        bind_captured_main(&self.bytes, &self.plan.sites, image, linked)
     }
 }
+
 fn object(graph: &impl EmissionGraph) -> Result<(Vec<u8>, Captured), String> {
     let (marker, sites) = describe(graph)?;
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
@@ -734,57 +791,75 @@ impl LinkedHeapMap {
         self.check_mode(0o400)
     }
     fn check_mode(&self, mode: u32) -> Result<(), String> {
-        let dir = fs::symlink_metadata(self.directory.path()).map_err(|e| e.to_string())?;
-        let cur = fs::symlink_metadata(&self.path).map_err(|e| e.to_string())?;
-        let held = self.original.metadata().map_err(|e| e.to_string())?;
-        if !dir.is_dir()
-            || dir.permissions().mode() & 0o7777 != 0o700
-            || !cur.is_file()
-            || !held.is_file()
-            || (cur.dev(), cur.ino()) != (held.dev(), held.ino())
-            || cur.nlink() != 1
-            || held.nlink() != 1
-            || cur.permissions().mode() & 0o7777 != mode
-            || held.permissions().mode() & 0o7777 != mode
-            || held.len() != self.bytes.len() as u64
-            || cur.len() != held.len()
-        {
-            return Err("heap map retained image identity/mode differs".into());
-        }
-        let mut bytes = vec![0; self.bytes.len()];
-        self.original
-            .read_exact_at(&mut bytes, 0)
-            .map_err(|e| e.to_string())?;
-        let after = self.original.metadata().map_err(|e| e.to_string())?;
-        if bytes != self.bytes
-            || (
-                after.dev(),
-                after.ino(),
-                after.len(),
-                after.nlink(),
-                after.permissions().mode(),
-                after.ctime(),
-                after.ctime_nsec(),
-                after.mtime(),
-                after.mtime_nsec(),
-            ) != (
-                held.dev(),
-                held.ino(),
-                held.len(),
-                held.nlink(),
-                held.permissions().mode(),
-                held.ctime(),
-                held.ctime_nsec(),
-                held.mtime(),
-                held.mtime_nsec(),
-            )
-        {
-            return Err("heap map held image bytes or metadata differ".into());
-        }
+        check_retained(
+            &self.directory,
+            &self.path,
+            &self.original,
+            &self.bytes,
+            mode,
+        )?;
         check_linked_tier(&self.bytes, self.tier)?;
         check_image(&self.path, &self.directory, &self.bytes)
     }
 }
+// Identity and byte check only, no mode promotion, public authority, or path getter.
+fn check_retained(
+    directory: &tempfile::TempDir,
+    path: &Path,
+    original: &fs::File,
+    expected: &[u8],
+    mode: u32,
+) -> Result<(), String> {
+    let dir = fs::symlink_metadata(directory.path()).map_err(|e| e.to_string())?;
+    let cur = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let held = original.metadata().map_err(|e| e.to_string())?;
+    if !dir.is_dir()
+        || dir.permissions().mode() & 0o7777 != 0o700
+        || !cur.is_file()
+        || !held.is_file()
+        || (cur.dev(), cur.ino()) != (held.dev(), held.ino())
+        || cur.nlink() != 1
+        || held.nlink() != 1
+        || cur.permissions().mode() & 0o7777 != mode
+        || held.permissions().mode() & 0o7777 != mode
+        || held.len() != expected.len() as u64
+        || cur.len() != held.len()
+    {
+        return Err("heap map retained image identity/mode differs".into());
+    }
+    let mut bytes = vec![0; expected.len()];
+    original
+        .read_exact_at(&mut bytes, 0)
+        .map_err(|e| e.to_string())?;
+    let after = original.metadata().map_err(|e| e.to_string())?;
+    if bytes != expected
+        || (
+            after.dev(),
+            after.ino(),
+            after.len(),
+            after.nlink(),
+            after.permissions().mode(),
+            after.ctime(),
+            after.ctime_nsec(),
+            after.mtime(),
+            after.mtime_nsec(),
+        ) != (
+            held.dev(),
+            held.ino(),
+            held.len(),
+            held.nlink(),
+            held.permissions().mode(),
+            held.ctime(),
+            held.ctime_nsec(),
+            held.mtime(),
+            held.mtime_nsec(),
+        )
+    {
+        return Err("heap map held image bytes or metadata differ".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) fn link_heap_map(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
@@ -1246,3 +1321,7 @@ fn private_slots4096_linker_rejects_selected_mode_and_cross_tier_identity_withou
 #[cfg(test)]
 #[path = "heap_map_physical.rs"]
 mod physical;
+
+#[cfg(test)]
+#[path = "heap_map_iterator_fixture.rs"]
+mod iterator;
