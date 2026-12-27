@@ -41,10 +41,10 @@ requires { used <= BOUND }
 ensures { result <= 3 }
 {
  if used == 0 {return 0;}
- let first:u64=lo & 255;
+ let first:u64=lo % 256;
  if first >= 48 && first <= 57 {
    if used >= 9 {
-     let ninth:u64=hi & 255;
+     let ninth:u64=hi % 256;
      if ninth >= 48 && ninth <= 57 {return 3;}
    }
    return 2;
@@ -60,9 +60,9 @@ fn analyze(lo:u64, hi:u64, used:u64) -> u8
 requires { used <= BOUND }
 ensures { result <= 7 }
 {
- let last:u64=(hi >> 56) & 255;
- let ninth:u64=hi & 255;
- let first:u64=lo & 255;
+ let last:u64=hi / 72057594037927936;
+ let ninth:u64=hi % 256;
+ let first:u64=lo % 256;
  if used == 16 && last == 10 {return 7;}
  if used >= 9 && ninth == 10 {return 6;}
  if used >= 1 && first == 10 {return 5;}
