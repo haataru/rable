@@ -374,7 +374,7 @@ const REPLACE_SCALAR: &str = r#"
     if next {} else {vec_drop(v);return 99;}
     let mut saved:u8=0;
     match vec_try_replace(&mut v,1,7) {
-        Option::<u8>::Some(old)=>{saved=old;},
+        Option::<u8>::Some(previous)=>{saved=previous;},
         Option::<u8>::None=>{vec_drop(v);return 99;},
     }
     match vec_try_replace(&mut v,2,saved) {
@@ -382,7 +382,7 @@ const REPLACE_SCALAR: &str = r#"
         Option::<u8>::None=>{},
     }
     match vec_try_replace(&mut v,0,1) {
-        Option::<u8>::Some(old)=>{},
+        Option::<u8>::Some(previous)=>{},
         Option::<u8>::None=>{vec_drop(v);return 99;},
     }
     vec_drop(v);return saved;
@@ -409,8 +409,8 @@ struct Sample { tick:u64, reading:i16, active:bool, code:u8 }
         if peer_added {} else {vec_drop(peer);vec_drop(samples);return 99;}
     } else {vec_drop(peer);vec_drop(samples);return 21;}
     match vec_try_replace(&mut samples,0,changed) {
-        Option::<Sample>::Some(old)=>{
-            match vec_try_replace(&mut samples,18446744073709551615,old) {
+        Option::<Sample>::Some(previous)=>{
+            match vec_try_replace(&mut samples,18446744073709551615,previous) {
                 Option::<Sample>::Some(unexpected)=>{vec_drop(peer);vec_drop(samples);return 99;},
                 Option::<Sample>::None=>{},
             }
@@ -419,7 +419,7 @@ struct Sample { tick:u64, reading:i16, active:bool, code:u8 }
             let length:u64=vec_len(&samples);
             if after.active {vec_drop(peer);vec_drop(samples);return 99;} else {}
             vec_drop(peer);vec_drop(samples);
-            return old.code;
+            return previous.code;
         },
         Option::<Sample>::None=>{vec_drop(peer);vec_drop(samples);return 99;},
     }
