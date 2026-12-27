@@ -690,7 +690,7 @@ impl PreparedFixture<'_> {
         if !meta.is_file()
             || meta.dev() != self.device
             || meta.ino() != self.inode
-            || meta.permissions().mode() & 0o111 != 0
+            || meta.permissions().mode() & 0o7777 != 0o400
             || fs::canonicalize(&self.path).map_err(|e| e.to_string())? != self.path
             || self.path.parent()
                 != Some(
