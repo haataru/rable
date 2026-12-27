@@ -990,6 +990,9 @@ fn compare_decoded(
             | C::TextDrop { .. } => {
                 return Err("text event outside composed native vector profile".into());
             }
+            C::Mutation(_) => {
+                return Err("mutation event outside composed native vector profile".into());
+            }
         };
         let Some(ComposedTypedEvent::Boundary(actual)) = decoded.next() else {
             return Err("missing exact source marker boundary".into());

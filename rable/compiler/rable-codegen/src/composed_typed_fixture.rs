@@ -436,7 +436,7 @@ fn lower_composed<'p, 'g>(
                 lower.clear(*local)?;
                 lower.b.ins().return_(&[token]);
             }
-            ComposedByteExit::TryFromUtf8 { .. } => {
+            ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::Mutation(_) => {
                 return Err("text conversion outside composed native vector profile".into());
             }
         }
