@@ -3,7 +3,9 @@
 //! model of physical allocations. The ordinary typed reference is separate.
 use crate::{NativeSequenceLayout, PreparedNativeSequence};
 use rable_mir::LocalId;
-use rable_mir::owned_sequence::{self as ir, LocalKind, OwnerFlavor, OwnerType, ShapeId, Value};
+use rable_mir::owned_sequence::{
+    self as ir, LoanMode, LocalKind, OwnerFlavor, OwnerType, ShapeId, Value,
+};
 use rable_semantics::resource_reference::ReserveResponse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,6 +99,9 @@ pub(crate) trait ByteOwnerLayouts {
     fn allows_text(&self) -> bool {
         false
     }
+    fn allows_loans(&self) -> bool {
+        false
+    }
 }
 
 impl ByteOwnerLayouts for PreparedNativeSequence<'_> {
@@ -108,6 +113,13 @@ impl ByteOwnerLayouts for PreparedNativeSequence<'_> {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ByteLoanBinding {
+    pub(crate) lender: ByteOwnerPlace,
+    pub(crate) holder: ByteOwnerPlace,
+    pub(crate) mode: LoanMode,
+    pub(crate) before: TypedByteOwnerSnapshot,
+}
 /// The same mathematical byte transactions may be indexed by multiple
 /// activation-local roles internally. One monotonically minted identity
 /// namespace and live-owner budget cover the whole store. Snapshots cannot
@@ -119,6 +131,7 @@ pub(crate) struct ByteOwnerStorage<'a, L: ByteOwnerLayouts + ?Sized> {
     /// Typed extension only: a previously initialized owner role is not a
     /// fresh destination even after its actual descriptor has moved/dropped.
     produced: BTreeSet<ByteOwnerPlace>,
+    loans: BTreeMap<ByteOwnerPlace, ByteLoanBinding>,
     next: u64,
     remaining: usize,
 }
@@ -129,6 +142,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             plan,
             owners: BTreeMap::new(),
             produced: BTreeSet::new(),
+            loans: BTreeMap::new(),
             next: 0,
             remaining: ir::MAX_WORK,
         }
@@ -153,6 +167,9 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         self.owner(place, false).cloned()
     }
 
+    pub(crate) fn loan_bindings(&self) -> impl Iterator<Item = &ByteLoanBinding> {
+        self.loans.values()
+    }
     fn role(&self, local: ByteOwnerPlace, write: bool) -> R<OwnerType> {
         let declaration = self
             .plan
@@ -190,10 +207,33 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     }
 
     fn owner(&self, local: ByteOwnerPlace, write: bool) -> R<&TypedByteOwnerSnapshot> {
-        let role = self.role(local, write)?;
+        let role = if let Some(binding) = self.loans.get(&local) {
+            if !self.plan.allows_loans()
+                || (write && binding.mode != LoanMode::Exclusive)
+                || self.owners.contains_key(&binding.lender)
+                || self
+                    .plan
+                    .module()
+                    .functions
+                    .get(local.function)
+                    .and_then(|f| f.locals.get(local.local))
+                    .is_none_or(|d| {
+                        d.kind.loan() != Some((binding.mode, binding.before.shape)) || d.mutable
+                    })
+            {
+                return Err(SequenceByteError::WrongRole);
+            }
+            OwnerType::vector(binding.before.shape)
+        } else {
+            self.role(local, write)?
+        };
         let owner = self.owners.get(&local).ok_or(SequenceByteError::NotLive)?;
         if owner.owner_type() != role
             || owner.local != local.local
+            || self
+                .loans
+                .get(&local)
+                .is_some_and(|b| b.before.identity != owner.identity)
             || (owner.flavor == OwnerFlavor::Utf8Text && !self.valid_text(owner)?)
         {
             return Err(SequenceByteError::Invariant);
@@ -234,10 +274,12 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     }
     pub(crate) fn fresh(&self, local: ByteOwnerPlace) -> bool {
         !self.owners.contains_key(&local)
-            && (!self.plan.allows_text() || !self.produced.contains(&local))
+            && !self.loans.values().any(|b| b.lender == local)
+            && (!(self.plan.allows_text() || self.plan.allows_loans())
+                || !self.produced.contains(&local))
     }
     fn mark_produced(&mut self, local: ByteOwnerPlace) {
-        if self.plan.allows_text() {
+        if self.plan.allows_text() || self.plan.allows_loans() {
             self.produced.insert(local);
         }
     }
@@ -510,6 +552,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         Ok(())
     }
     pub(crate) fn transfer(&mut self, source: ByteOwnerPlace, dest: ByteOwnerPlace) -> R<()> {
+        self.role(source, false)?;
         let source_owner = self.owner(source, false)?.owner_type();
         if source_owner != self.role(dest, false)? {
             return Err(SequenceByteError::WrongType);
@@ -529,6 +572,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     }
 
     pub(crate) fn retire(&mut self, local: ByteOwnerPlace) -> R<TypedByteOwnerSnapshot> {
+        self.role(local, false)?;
         self.owner(local, false)?;
         self.charge(1)?;
         self.owners
@@ -536,18 +580,218 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             .ok_or(SequenceByteError::Invariant)
     }
 
+    /// Scoped profile only. Validate every actual/destination before moving
+    /// any descriptor. Loans are holder-indexed and reserve the lender role;
+    /// the before value is observation data and cannot mint a new cell.
+    pub(crate) fn begin_packet(
+        &mut self,
+        moves: &[(ByteOwnerPlace, ByteOwnerPlace, Option<LoanMode>)],
+    ) -> R<Vec<ByteLoanBinding>> {
+        if !self.plan.allows_loans() {
+            return Err(SequenceByteError::OutsideProfile);
+        }
+        let mut sources = BTreeSet::new();
+        let mut destinations = BTreeSet::new();
+        let mut new_loans = Vec::new();
+        let mut cost = 1usize;
+        for &(from, to, mode) in moves {
+            let shape = self.role(from, mode == Some(LoanMode::Exclusive))?;
+            let actual = self.owner(from, false)?;
+            if shape.flavor != OwnerFlavor::Vector
+                || actual.owner_type() != shape
+                || from.activation >= to.activation
+                || !sources.insert(from)
+                || !destinations.insert(to)
+                || !self.fresh(to)
+            {
+                return Err(SequenceByteError::WrongRole);
+            }
+            let decl = self
+                .plan
+                .module()
+                .functions
+                .get(to.function)
+                .and_then(|f| f.locals.get(to.local))
+                .ok_or(SequenceByteError::WrongRole)?;
+            if decl.mutable {
+                return Err(SequenceByteError::WrongRole);
+            }
+            if let Some(mode) = mode {
+                if decl.kind.loan() != Some((mode, shape.shape)) {
+                    return Err(SequenceByteError::WrongType);
+                }
+                new_loans.push(ByteLoanBinding {
+                    lender: from,
+                    holder: to,
+                    mode,
+                    before: actual.clone(),
+                });
+            } else if decl.kind.owner_type() != Some(shape) {
+                return Err(SequenceByteError::WrongType);
+            }
+            cost = cost
+                .checked_add(actual.initialized.len() + 1)
+                .ok_or(SequenceByteError::Limit)?;
+        }
+        if !sources.is_disjoint(&destinations) {
+            return Err(SequenceByteError::WrongRole);
+        }
+        self.charge(cost)?;
+        for &(from, to, _) in moves {
+            let mut cell = self
+                .owners
+                .remove(&from)
+                .ok_or(SequenceByteError::Invariant)?;
+            cell.local = to.local;
+            self.owners.insert(to, cell);
+            self.mark_produced(to);
+        }
+        for binding in &new_loans {
+            self.loans.insert(binding.holder, binding.clone());
+        }
+        Ok(new_loans)
+    }
+    fn loan_relation(binding: &ByteLoanBinding, current: &TypedByteOwnerSnapshot) -> bool {
+        let old = &binding.before;
+        current.identity == old.identity
+            && current.owner_type() == old.owner_type()
+            && match binding.mode {
+                LoanMode::Shared => {
+                    current.byte_capacity == old.byte_capacity
+                        && current.initialized == old.initialized
+                }
+                LoanMode::Exclusive => {
+                    current.byte_capacity >= old.byte_capacity
+                        && current.initialized.starts_with(&old.initialized)
+                }
+            }
+    }
+    /// Close all actual loan cells jointly and (if present) transfer the
+    /// independently owned return packet. Every source/dest is validated and
+    /// work charged before the first move. Reserved lender is the only
+    /// exception to fresh destination; it must match this exact live ledger.
+    pub(crate) fn end_packet(
+        &mut self,
+        activation: usize,
+        bindings: &[ByteLoanBinding],
+        returned: Option<(ByteOwnerPlace, ByteOwnerPlace)>,
+    ) -> R<Vec<TypedByteOwnerSnapshot>> {
+        if !self.plan.allows_loans() {
+            return Err(SequenceByteError::OutsideProfile);
+        }
+        let mut sources = BTreeSet::new();
+        let mut destinations = BTreeSet::new();
+        let mut after = Vec::new();
+        let mut cost = 1usize;
+        for binding in bindings {
+            if binding.holder.activation != activation
+                || self.loans.get(&binding.holder) != Some(binding)
+                || self.owners.contains_key(&binding.lender)
+                || !sources.insert(binding.holder)
+                || !destinations.insert(binding.lender)
+                || self.role(binding.lender, binding.mode == LoanMode::Exclusive)?
+                    != binding.before.owner_type()
+            {
+                return Err(SequenceByteError::WrongRole);
+            }
+            let owner = self.owner(binding.holder, false)?;
+            if !Self::loan_relation(binding, owner) {
+                return Err(SequenceByteError::Invariant);
+            }
+            cost = cost
+                .checked_add(owner.initialized.len() + 1)
+                .ok_or(SequenceByteError::Limit)?;
+            let mut observed = owner.clone();
+            observed.local = binding.lender.local;
+            after.push(observed);
+        }
+        if let Some((from, to)) = returned {
+            let role = self.role(from, false)?;
+            let cell = self.owner(from, false)?;
+            if from.activation != activation
+                || to.activation >= activation
+                || role != self.role(to, false)?
+                || role != cell.owner_type()
+                || !self.fresh(to)
+                || !sources.insert(from)
+                || !destinations.insert(to)
+            {
+                return Err(SequenceByteError::WrongRole);
+            }
+            cost = cost
+                .checked_add(cell.initialized.len() + 1)
+                .ok_or(SequenceByteError::Limit)?;
+        }
+        if !sources.is_disjoint(&destinations)
+            || self
+                .owners
+                .keys()
+                .filter(|p| p.activation == activation)
+                .any(|p| !sources.contains(p))
+            || self
+                .loans
+                .keys()
+                .filter(|p| p.activation == activation)
+                .count()
+                != bindings.len()
+        {
+            return Err(SequenceByteError::Invariant);
+        }
+        self.charge(cost)?;
+        for binding in bindings {
+            let mut cell = self
+                .owners
+                .remove(&binding.holder)
+                .ok_or(SequenceByteError::Invariant)?;
+            cell.local = binding.lender.local;
+            self.owners.insert(binding.lender, cell);
+            self.loans.remove(&binding.holder);
+        }
+        if let Some((from, to)) = returned {
+            let mut cell = self
+                .owners
+                .remove(&from)
+                .ok_or(SequenceByteError::Invariant)?;
+            cell.local = to.local;
+            self.owners.insert(to, cell);
+            self.mark_produced(to);
+        }
+        Ok(after)
+    }
+
     /// Independent structural check on the whole active frame. Does not
     /// prove or evaluate arbitrary source operations.
     pub(crate) fn well_formed(&self) -> bool {
         let mut seen = std::collections::BTreeSet::new();
         self.owners.len() <= ir::MAX_LIVE_OWNERS
+            && (self.loans.is_empty() || self.plan.allows_loans())
+            && self.loans.iter().all(|(p, b)| {
+                *p == b.holder
+                    && !self.owners.contains_key(&b.lender)
+                    && self
+                        .plan
+                        .module()
+                        .functions
+                        .get(p.function)
+                        .and_then(|f| f.locals.get(p.local))
+                        .is_some_and(|d| {
+                            d.kind.loan() == Some((b.mode, b.before.shape)) && !d.mutable
+                        })
+                    && self.role(b.lender, b.mode == LoanMode::Exclusive)
+                        == Ok(b.before.owner_type())
+                    && self
+                        .owners
+                        .get(p)
+                        .is_some_and(|o| Self::loan_relation(b, o))
+            })
             && self.owners.iter().all(|(&local, owner)| {
                 let Some(layout) = self.plan.layout(owner.shape) else {
                     return false;
                 };
                 owner.local == local.local
-                    && self.role(local, false) == Ok(owner.owner_type())
-                    && (!self.plan.allows_text() || self.produced.contains(&local))
+                    && self.owner(local, false).is_ok()
+                    && (!(self.plan.allows_text() || self.plan.allows_loans())
+                        || self.produced.contains(&local))
                     && (owner.flavor == OwnerFlavor::Vector || self.valid_text(owner) == Ok(true))
                     && owner.identity < self.next
                     && seen.insert(owner.identity)
