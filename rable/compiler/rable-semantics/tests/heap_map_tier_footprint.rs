@@ -195,10 +195,7 @@ fn tier64_worst_collision_rehash_and_independent_peer_every_schedule() {
                 );
                 assert_eq!(map.initialized[63], member(127, 2));
                 for (i, slot) in map.initialized[..30].iter().enumerate() {
-                    assert_eq!(
-                        *slot,
-                        member((i as u64 + 2) * 64 + 63, i as u64 + 3)
-                    );
+                    assert_eq!(*slot, member((i as u64 + 2) * 64 + 63, i as u64 + 3));
                 }
                 assert_eq!(map.initialized[30], member(63, 1));
                 assert!(
