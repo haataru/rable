@@ -1200,6 +1200,45 @@ def smoke_typed_heap_map_profile(work, report, check):
         )
 
 
+def smoke_heap_set_profile(work, report, check):
+    """Compile fixed public Set sources; never invoke their generated ELFs."""
+    marker = (
+        "Exact finite source/reference/decoded image validation; the generated ELF "
+        "was not executed during compilation. Duplicate insertion is read-only. "
+        "Not arbitrary heap, generic HashSet, or OS/allocator refinement."
+    )
+    fixture_root = "rable/compiler/rable-codegen/tests/fixtures/"
+    # Independent literal oracle. u8 status: if reserve4 succeeds,
+    # insertion of 255 then duplicate returns status1 and reserve2 is
+    # a no-op, leaving any second response unused. If reserve4 is denied,
+    # both insertions report full status2; reserve2 needs a response but
+    # cannot change the prior duplicate result. DD/DA/AD/AA=2/2/1/1,
+    # short [A] completes1; [] and [D] are incomplete.
+    # bool presence: reserve2 grant allows inserting and removing false
+    # (removed true), denial leaves empty (removed false). D/A=0/1;
+    # empty prefix is incomplete. Move/drop happens in both complete cases.
+    fixtures = [
+        ("status", "public_heap_set_status.rb", 2, 1, 2, [1, 2],
+         b"result==cast::<u64>(1) || result==cast::<u64>(2)", b"result==cast::<u64>(1)"),
+        ("presence", "public_heap_set_presence.rb", 1, 0, 1, [0, 1],
+         b"result==true || result==false", b"result==false"),
+    ]
+    for case, path, growth, complete, incomplete, exits, old, false in fixtures:
+        summary = (
+            "built program: bounded heap-set profile; bool/u8/i16/u64 Copy keys, "
+            "capacities 0/2/4/8; "
+            f"selected tier 8 slots; {1 << growth} full modeled allocation histories "
+            f"(maximum {growth} positive reserve sites), {complete} shorter complete "
+            f"and {incomplete} shorter incomplete histories; modeled ordinary exit 1; "
+            f"modeled exits {exits}\n{marker}"
+        )
+        smoke_model_build_profile(
+            work, report, check, "heap-set", fixture_root + path,
+            old, false, r"\A" + re.escape(summary) + r"\n?\Z", marker,
+            case_name=f"heap-set-{case}",
+        )
+
+
 def smoke_new_model_profiles(options, work, report, check):
     if options.text_profile:
         smoke_model_build_profile(
@@ -1329,6 +1368,8 @@ def run_smoke(options, report):
             smoke_typed_heap_map_profile(work, report, check)
         if options.heap_map_4096_profile:
             smoke_sparse_heap_map_4096_profile(work, report, check)
+        if options.heap_set_profile:
+            smoke_heap_set_profile(work, report, check)
 
 
 def main():
@@ -1375,6 +1416,8 @@ def main():
                         help="also compile and inspect two fixed public typed Slots8 heap-map programs")
     parser.add_argument("--heap-map-4096-profile", action="store_true",
                         help="also compile and inspect one fixed public sparse 4096-slot heap-map program")
+    parser.add_argument("--heap-set-profile", action="store_true",
+                        help="also compile and inspect two fixed public typed Slots8 HashSet programs")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -1411,7 +1454,8 @@ def main():
                        + (16 if options.heap_map_profile else 0)
                        + (4 if options.heap_map_256_profile else 0)
                        + (8 if options.typed_heap_map_profile else 0)
-                       + (4 if options.heap_map_4096_profile else 0))
+                       + (4 if options.heap_map_4096_profile else 0)
+                       + (8 if options.heap_set_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))

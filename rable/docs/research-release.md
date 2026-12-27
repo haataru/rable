@@ -159,6 +159,11 @@ user-facing results and reproducibility evidence for one exact revision.
    reserve512→4096 source. Its exact report selects the 4096 tier with
    16-operation/two-positive-reserve limits; its ELF is never executed
    by this smoke.
+   The independent `--heap-set-profile` opt-in adds eight compile/inspect/
+   refusal checks (158 with all eighteen opt-ins) for fixed public
+   u8 status and bool presence Set sources. Both normal modeled exits
+   are 1, with exact finite histories and a read-only duplicate rule.
+   Neither generated Set ELF is launched by this smoke.
    Registration is not evidence that a specific candidate's packaged tools have passed;
    retain the actual smoke report and separate reproducibility evidence.
    Publish only the reviewed revision after approval.

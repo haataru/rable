@@ -409,6 +409,22 @@ output refusals are required. No generated map ELF is launched by this
 smoke. This is sparse capacity support, not unrestricted 4096-element
 membership or a general heap/I/O profile.
 
+For a candidate exposing the public heap-set profile, `--heap-set-profile`
+adds eight compiler-only checks (158 with all eighteen opt-ins). The
+u8-key fixture reserves four slots, inserts the same key twice, attempts
+reserve2 and returns duplicate status. Complete DD,DA,AD,AA results are
+2,2,1,1; shorter [A] completes with status1, [] and [D] are incomplete.
+The bool-key fixture reserves two slots, inserts/removes false, moves and
+drops the owner and returns removed presence; complete D/A results are
+0,1, and its sole shorter prefix is incomplete. Both modeled normal
+statuses are 1. The exact two-line report must select heap-set, bool/u8/
+i16/u64 Copy keys, capacities 0/2/4/8, Slots8, its exact full/short counts
+and exit set, and state that duplicate insertion is read-only. The same
+source bytes/hash, mode-0500 singly linked x86-64 ET_EXEC hash and identity,
+refuted contract, no-clobber and dangling-output refusal checks apply.
+Neither generated Set ELF is executed by this smoke; fixed physical
+observations and candidate acceptance remain distinct.
+
 Package assembly itself remains offline and never invokes the packaged tools.
 
 The SHA, version and target triple are packager assertions, not extracted

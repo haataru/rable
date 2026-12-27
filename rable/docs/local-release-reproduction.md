@@ -284,6 +284,13 @@ PY
        [[ -f compiler/rable-codegen/tests/fixtures/public_heap_map_4096.rb ]]; then
         smoke_flags+=(--heap-map-4096-profile)
     fi
+    if [[ "$help" == *--heap-set-profile* ]] &&
+       [[ -f compiler/rable-cli/src/heap_set_cli.rs &&
+          -f compiler/rable-codegen/tests/fixtures/public_heap_set_status.rb &&
+          -f compiler/rable-codegen/tests/fixtures/public_heap_set_presence.rb ]] &&
+       grep -Fq 'bounded heap-set profile; bool/u8/i16/u64 Copy keys, capacities 0/2/4/8' compiler/rable-cli/src/heap_set_cli.rs; then
+        smoke_flags+=(--heap-set-profile)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \
@@ -338,7 +345,10 @@ source adds four (138 with fifteen). The typed Slots8 opt-in adds eight
 compile/metadata/refusal checks for bool/i16 and i16/u8 fixed sources
 (146 with typed maps and the fifteen earlier opt-ins). The independent
 sparse4096 fixed source adds four (142 without typed maps, 150 with
-all seventeen). None of these map ELFs is executed. The ordinary
+all seventeen). The independent typed Slots8 Set switch adds eight
+compile/metadata/refusal checks for u8 status and bool presence sources
+(158 with all eighteen opt-ins). None of these map or set ELFs is executed.
+The ordinary
 package producer still does not run any packaged executable; the opt-in
 smoke is a separately invoked acceptance.
 The script flag alone does not establish support in an older compiler.
