@@ -451,3 +451,29 @@ fn raw_observer_records_require_identity_bytes_and_exact_accesses() {
         Mismatch::StepCount
     );
 }
+
+#[test]
+fn static_graph_preflight_covers_unreached_tail_and_zero_reserves() {
+    let mut ops = vec![Op::Empty { owner: 0 }];
+    ops.extend(std::iter::repeat_n(
+        Op::Reserve {
+            owner: 0,
+            target: 0,
+        },
+        8,
+    ));
+    ops.push(Op::Drop { owner: 0 });
+    let result = evaluate(&ops, &[]).unwrap();
+    assert_eq!(result.completion, Completion::Finished);
+    assert_eq!(result.allocations_consumed, 0);
+    let invalid = [
+        Op::Empty { owner: 0 },
+        Op::Reserve {
+            owner: 0,
+            target: 2,
+        },
+        Op::Drop { owner: 0 },
+        Op::Get { owner: 0, key: 4 },
+    ];
+    assert_eq!(evaluate(&invalid, &[]), Err(Error::UnknownPlace));
+}

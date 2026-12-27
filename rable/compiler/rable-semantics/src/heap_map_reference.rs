@@ -398,10 +398,10 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
                         pair(0, 0)
                     }
                     Put::Full { .. } if found.is_none() => {
-                        if let Some(backing) = old.backing {
-                            if vacancy(&mut events, backing, &old.initialized, key).is_some() {
-                                return Err(Error::Invariant);
-                            }
+                        if let Some(backing) = old.backing
+                            && vacancy(&mut events, backing, &old.initialized, key).is_some()
+                        {
+                            return Err(Error::Invariant);
                         }
                         pair(2, 0)
                     }
@@ -420,17 +420,15 @@ pub fn evaluate(ops: &[Operation], responses: &[ReserveResponse]) -> Result<Eval
                 if found.map(|slot| old.initialized[slot].value) != result {
                     return Err(Error::Invariant);
                 }
-                if deleting {
-                    if let Some(slot) = found {
-                        lane(
-                            &mut events,
-                            old.backing.ok_or(Error::Invariant)?,
-                            slot,
-                            0,
-                            0,
-                            true,
-                        );
-                    }
+                if deleting && let Some(slot) = found {
+                    lane(
+                        &mut events,
+                        old.backing.ok_or(Error::Invariant)?,
+                        slot,
+                        0,
+                        0,
+                        true,
+                    );
                 }
                 result.map_or(pair(0, 0), |value| pair(1, value))
             }
