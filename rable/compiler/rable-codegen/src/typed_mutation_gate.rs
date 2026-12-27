@@ -388,6 +388,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn public_example_model_preflight_checks_full_and_short_schedules_without_launch() {
+        let cases = [
+            (
+                include_str!("../../../examples/closed-typed-sequence/pop-status.rb"),
+                Profile::Pop,
+                93,
+            ),
+            (
+                include_str!("../../../examples/closed-typed-sequence/replace-sample.rb"),
+                Profile::Replace,
+                137,
+            ),
+        ];
+        for (src, profile, expected) in cases {
+            let checked = proof(src);
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(typed_mutation_profile(&checked).unwrap(), Some(profile));
+            with_plan(&checked, |plan| {
+                let candidate = Candidate::new(plan, dir.path())?;
+                let matched = ModelMatched::check(&candidate)?;
+                assert_eq!(
+                    (
+                        matched.full,
+                        matched.shorter_complete,
+                        matched.shorter_incomplete,
+                        matched.expected
+                    ),
+                    (2, 0, 1, expected)
+                );
+                let denied = compare_case(plan, &candidate.frame, &[A::Denied], |schedule| {
+                    candidate.observe(schedule)
+                })
+                .map_err(|why| why.to_string())?;
+                assert_eq!((denied.status, denied.consumed), (17, 1));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn production_mutation_model_gate_matches_both_profiles_without_launch() {
         for (src, profile, expected) in [(POP, Profile::Pop, 73), (REPLACE, Profile::Replace, 42)] {
             let checked = proof(src);
