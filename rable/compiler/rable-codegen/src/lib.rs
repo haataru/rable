@@ -1239,6 +1239,8 @@ mod closed_resource_fixture;
 pub use closed_resource_fixture::{ClosedResourceArtifactReport, build_closed_resource_elf};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod composed_typed_compare;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_graph_compare;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod typed_sequence;
