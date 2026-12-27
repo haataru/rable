@@ -8,6 +8,7 @@ pub mod bulk_stream_reference;
 pub mod byte_buffer_cfg;
 pub mod byte_vec;
 pub mod declared_read_path_reference;
+pub mod dynamic_map_reference;
 mod file_cfg;
 pub mod file_prefix_reference;
 pub mod file_reference;

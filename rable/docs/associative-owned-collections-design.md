@@ -69,6 +69,59 @@ machine-code correspondence, not allocator-backed storage, arbitrary key
 widths, a new ownership build profile, or physical allocation evidence.
 The heap-backed milestones below therefore remain open.
 
+## Dynamic logical owner reference (separate source candidate)
+
+[`dynamic_map_reference`](../compiler/rable-semantics/src/dynamic_map_reference.rs)
+is an independent semantic model for dynamic-capacity Copy `u64` key/value
+maps, not a Rable source API. It uses the existing `ReserveResponse` and
+`LoanMode` vocabulary without widening the sealed byte-owner machine
+profiles. The model's backing is a mathematical `Vec<Entry>`: every slot
+has an initialized Boolean occupancy tag, key and value lanes, and only
+occupied entries contribute to membership. The proposed packed entry
+extent of 17 bytes is checked for overflow but not a native layout promise.
+The model supports different requested capacities up to a configurable
+4096-slot horizon and a separate total-live-plus-temporary limit. The limit
+means inconclusive/outside profile, not real OOM. Host Rust allocation only
+stores the bounded simulation data; the target allocation answer is supplied
+explicitly as a value.
+
+The `Store` transition commits only a checked mathematical candidate. It
+keeps separate monotonically minted owner, allocation and loan identities.
+The live and retired/ended identity sets partition each minted namespace;
+there is no constructor from a copied snapshot. Move preserves exact owner
+and backing, and drop retires owner and its backing once. Rehash preserves
+owner identity and exact old logical members, initializes the complete new
+table, places occupied entries by the new cyclic hash modulo, and commits a
+fresh backing while retiring the old once. Capacity overflow, no-op,
+missing modeled response, model horizon and explicit allocation denial are
+separate. No-op/overflow consume no response, denial consumes one and
+leaves every owner, slot, peer, loan and identity frontier unchanged;
+errors commit no domain state. The aggregate budget charges both the old
+and proposed new table before rehash. Insertion never implicitly allocates;
+a full result returns the unconsumed key/value. Removal clears only the
+occupancy bit (stale initialized payload is not membership).
+
+A direct lender is suspended during an active loan in this conservative
+model. Shared holders read the exact frozen table and may coexist, exclusive
+holders can mutate and resize with unchanged owner identity, and forwarding,
+move/drop of a lender or holder, and shared writes reject. A shared cursor
+records the precise loan identity, owner identity and revision; every
+successful step advances to the next occupied slot and an ended/reused
+holder cannot resurrect an old cursor. This is a scoped whole-owner model,
+not general source lifetimes, mutable/owning iteration or non-Copy drop.
+
+The separate `dynamic_map_owner` Rust test suite compares the entire physical
+slot vector and logical `BTreeMap` with an independent cyclic-offset oracle
+across 32 complete allocation-choice vectors, initial capacities 0/1/3/7,
+growth to 11/37/257, collision/replacement/removal and missing responses.
+It checks exact denial/overflow/limit behavior, temporary peak accounting,
+peer preservation, scoped alias errors, cursor re-use, transfer/retirement
+and identity exhaustion. These are source-only tests until the guarded run
+passes. No generated process or target allocator is exercised. A formal Lean
+placement-trace theorem can separately prove arbitrary predicate counts for
+accepted rehashes; neither that theorem nor these tests establish native
+refinement or authorize a public `HashMap` build.
+
 ## Owned `HashMap<K,V>` / `HashSet<T>` milestones
 
 1. Reuse typed owner layout and allocation semantics rather than add a
