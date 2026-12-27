@@ -1,6 +1,9 @@
 //! Private test-only lowering of the verified canonical fixed-path file
 //! validator. The ordinary acyclic one-byte file route is unchanged. Only
 //! controlled scratch-file regression; no executable admission or caller path.
+use super::file_acquisition_lower::{
+    AcquisitionLayout, PATH, live_file, open_checked, read_checked, reserve_exact,
+};
 use super::*;
 use cranelift_object::object::{
     Object, ObjectSection, ObjectSymbol, RelocationTarget, read::elf::ElfFile64,
@@ -11,7 +14,6 @@ use rable_semantics::{
     ElfFileValidatorObservation, FileValidatorPolicy, model_closed_file_validator_elf,
 };
 
-const PATH: &[u8] = b"input.txt";
 const FUEL: u64 = 5_000_000;
 const MAX_IMAGE: u64 = 16 * 1024 * 1024;
 const IMPORTS: [usize; 10] = [
@@ -32,238 +34,9 @@ fn check(proof: &VerifiedFileValidator) -> Result<&FileValidatorPlan, String> {
     Ok(plan)
 }
 
-fn integer(lower: &mut Lower<'_, '_>, value: u64) -> Value {
-    lower.b.ins().iconst(I64, value as i64)
-}
-
-fn require_equal(lower: &mut Lower<'_, '_>, a: Value, b: Value) {
-    let equal = lower.b.ins().icmp(IntCC::Equal, a, b);
-    lower.require(equal);
-}
-
-// All three reservations in this canonical graph start from the explicit
-// empty owner. No resize/reallocation operation is introduced here. Zero
-// capacity keeps the existing source-level empty sentinel, and the only
-// ordinary negative result for these bounded positive allocations is -7.
-fn reserve_exact(
-    lower: &mut Lower<'_, '_>,
-    owner: usize,
-    capacity: Operand,
-    success: usize,
-) -> Result<(), String> {
-    let Operand::U64(capacity) = capacity else {
-        return Err("nonliteral reservation in exact file-validator graph".into());
-    };
-    if capacity > MAX_VALIDATOR_BYTES {
-        return Err("file validator reservation outside bound".into());
-    }
-    let old = lower.get(owner);
-    let empty = lower.eq(old, 0);
-    lower.require(empty);
-    if capacity == 0 {
-        lower.constant(success, 1);
-    } else {
-        let cap = integer(lower, capacity);
-        let token = lower.call(NEW, &[cap]);
-        let ok = lower.b.ins().icmp_imm(IntCC::SignedGreaterThan, token, 0);
-        let denied = lower.eq(token, -7);
-        let ordinary = lower.b.ins().bor(ok, denied);
-        lower.require(ordinary);
-        lower.either(
-            ok,
-            |s| {
-                s.put(owner, token);
-                let zero = integer(s, 0);
-                exact_buffer(s, owner, capacity, zero);
-                s.constant(success, 1);
-            },
-            |s| s.constant(success, 0),
-        );
-    }
-    Ok(())
-}
-
-// Check the actual runtime's exact initialized extent and capacity against
-// the typed role. A zero-capacity source owner has no native storage token.
-fn exact_buffer(lower: &mut Lower<'_, '_>, owner: usize, capacity: u64, length: Value) {
-    let token = lower.get(owner);
-    if capacity == 0 {
-        let empty = lower.eq(token, 0);
-        lower.require(empty);
-        let no_bytes = lower.eq(length, 0);
-        lower.require(no_bytes);
-    } else {
-        let live = lower.b.ins().icmp_imm(IntCC::SignedGreaterThan, token, 0);
-        lower.require(live);
-        let cap = lower.call(CAP, &[token]);
-        let expected = integer(lower, capacity);
-        require_equal(lower, cap, expected);
-        let len = lower.call(LEN, &[token]);
-        require_equal(lower, len, length);
-    }
-}
-
-fn live_file(lower: &mut Lower<'_, '_>, token: Value) {
-    let tagged = lower.b.ins().icmp_imm(IntCC::SignedLessThan, token, 0);
-    let serial = lower.b.ins().icmp_imm(IntCC::NotEqual, token, i64::MIN);
-    let live = lower.b.ins().band(tagged, serial);
-    lower.require(live);
-}
-
-// The old FileReadInto lowering intentionally admits a unit request only.
-// The new bounded loop has its own exact read rule. Runtime read_into
-// already appends the transferred positive count to the initialized prefix;
-// no synthetic push, raw pointer, extra read or implicit growth is needed.
-fn read_checked(
-    lower: &mut Lower<'_, '_>,
-    plan: &FileValidatorPlan,
-    block: usize,
-    op: &Op,
-) -> Result<(), String> {
-    let Op::FileReadInto {
-        file,
-        owner,
-        requested,
-        actual,
-        status,
-    } = *op
-    else {
-        return Err("not a file-validator read operation".into());
-    };
-    let ids = &plan.ids;
-    let main = block == plan.cutpoint.read;
-    if file != ids.file
-        || actual != ids.actual
-        || (main
-            && (owner != ids.main
-                || requested != Operand::Local(ids.requested)
-                || status != ids.status))
-        || (!main
-            && (block != plan.cutpoint.probe
-                || owner != ids.probe
-                || requested != Operand::U64(1)
-                || status != ids.probe_status))
-    {
-        return Err("file-validator read role binding differs".into());
-    }
-
-    let total = lower.get(ids.total);
-    let limit = integer(lower, plan.limit);
-    let total_ok = lower
-        .b
-        .ins()
-        .icmp(IntCC::UnsignedLessThanOrEqual, total, limit);
-    lower.require(total_ok);
-    let file = lower.get(file);
-    live_file(lower, file);
-    let zero = integer(lower, 0);
-    let main_token = lower.get(ids.main);
-    let probe_token = lower.get(ids.probe);
-    let distinct = lower.b.ins().icmp(IntCC::NotEqual, main_token, probe_token);
-    lower.require(distinct);
-    exact_buffer(lower, ids.main, plan.limit, total);
-    exact_buffer(lower, ids.probe, 1, zero);
-
-    let req = lower.value(requested);
-    let positive = lower.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, req, 0);
-    lower.require(positive);
-    let (cap, before) = if main {
-        let below = lower.b.ins().icmp(IntCC::UnsignedLessThan, total, limit);
-        lower.require(below);
-        let remaining = lower.b.ins().isub(limit, total);
-        require_equal(lower, req, remaining);
-        (plan.limit, total)
-    } else {
-        require_equal(lower, total, limit);
-        let one = integer(lower, 1);
-        require_equal(lower, req, one);
-        (1, zero)
-    };
-
-    let token = lower.get(owner);
-    let result = lower.call(FILE_READ, &[file, token, req]);
-    let positive = lower.b.ins().icmp_imm(IntCC::SignedGreaterThan, result, 0);
-    let within = lower
-        .b
-        .ins()
-        .icmp(IntCC::UnsignedLessThanOrEqual, result, req);
-    let data = lower.b.ins().band(positive, within);
-    let eof = lower.eq(result, 0);
-    let error = lower.eq(result, -10);
-    let ordinary_terminal = lower.b.ins().bor(eof, error);
-    let known = lower.b.ins().bor(data, ordinary_terminal);
-    // Stale/bad token, invalid buffer, full, unknown status, or a count
-    // beyond the exact request are not ordinary EOF or host read errors.
-    lower.require(known);
-    let n = lower.b.ins().select(data, result, zero);
-    let eof_status = integer(lower, 1);
-    let error_status = integer(lower, 2);
-    let other_status = lower.b.ins().select(eof, eof_status, error_status);
-    let status_value = lower.b.ins().select(data, zero, other_status);
-
-    let next = lower.b.ins().iadd(before, n);
-    let no_wrap = lower
-        .b
-        .ins()
-        .icmp(IntCC::UnsignedGreaterThanOrEqual, next, before);
-    lower.require(no_wrap);
-    let in_cap = lower
-        .b
-        .ins()
-        .icmp_imm(IntCC::UnsignedLessThanOrEqual, next, cap as i64);
-    lower.require(in_cap);
-    exact_buffer(lower, owner, cap, next);
-    if main {
-        exact_buffer(lower, ids.probe, 1, zero);
-    } else {
-        exact_buffer(lower, ids.main, plan.limit, total);
-    }
-    lower.put(actual, n);
-    lower.put(status, status_value);
-    Ok(())
-}
-
-fn open_checked(
-    lower: &mut Lower<'_, '_>,
-    plan: &FileValidatorPlan,
-    path: usize,
-    file: usize,
-    error: usize,
-    ok_block: ir::Block,
-    err_block: ir::Block,
-) -> Result<(), String> {
-    if path != plan.ids.path || file != plan.ids.file || error != plan.ids.error {
-        return Err("file-validator open role binding differs".into());
-    }
-    let len = integer(lower, PATH.len() as u64);
-    exact_buffer(lower, path, PATH.len() as u64, len);
-    let token = lower.get(path);
-    let result = lower.call(FILE_OPEN, &[token]);
-    // The fixed existing runtime uses an opaque high-bit file handle,
-    // with nonzero serial. Ordinary failures are host error or bad path;
-    // slot exhaustion/protocol errors must not become ordinary denial.
-    let tagged = lower.b.ins().icmp_imm(IntCC::SignedLessThan, result, 0);
-    let serial = lower.b.ins().icmp_imm(IntCC::NotEqual, result, i64::MIN);
-    let success = lower.b.ins().band(tagged, serial);
-    let host = lower.eq(result, 1);
-    let bad_path = lower.eq(result, 3);
-    let denied = lower.b.ins().bor(host, bad_path);
-    let known = lower.b.ins().bor(success, denied);
-    lower.require(known);
-    let opened = lower.b.create_block();
-    let failed = lower.b.create_block();
-    lower.b.ins().brif(success, opened, &[], failed, &[]);
-    lower.b.switch_to_block(opened);
-    lower.put(file, result);
-    lower.b.ins().jump(ok_block, &[]);
-    lower.b.switch_to_block(failed);
-    lower.put(error, result);
-    lower.b.ins().jump(err_block, &[]);
-    Ok(())
-}
-
 fn object(proof: &VerifiedFileValidator) -> Result<Vec<u8>, String> {
     let plan = check(proof)?;
+    let layout = AcquisitionLayout::validator(plan);
     let isa = isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|e| e.to_string())?
         .finish(settings::Flags::new(settings::builder()))
@@ -324,7 +97,7 @@ fn object(proof: &VerifiedFileValidator) -> Result<Vec<u8>, String> {
                     success,
                 }) => reserve_exact(&mut lower, *owner, *capacity, *success)?,
                 FileValidatorOp::Base(op @ Op::FileReadInto { .. }) => {
-                    read_checked(&mut lower, plan, id, op)?;
+                    read_checked(&mut lower, &layout, id, op)?;
                 }
                 FileValidatorOp::Base(op @ Op::FileClose { file, .. }) => {
                     let token = lower.get(*file);
@@ -395,7 +168,7 @@ fn object(proof: &VerifiedFileValidator) -> Result<Vec<u8>, String> {
                 err_block,
             } => open_checked(
                 &mut lower,
-                plan,
+                &layout,
                 path,
                 file,
                 error,

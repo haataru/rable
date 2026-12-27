@@ -11,6 +11,10 @@ mod bulk_stream_lower;
 mod stream_lower;
 
 #[cfg(test)]
+mod file_acquisition_lower;
+#[cfg(test)]
+mod file_prefix_composite_fixture;
+#[cfg(test)]
 mod file_validator_fixture;
 
 fn edges(exit: &Exit) -> impl Iterator<Item = usize> {

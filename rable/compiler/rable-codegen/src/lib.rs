@@ -1144,6 +1144,36 @@ fn link_parts_with_helper(
     if pure_byte_helper.is_some() && (runtime.is_some() || io_runtime.is_none()) {
         return Err("pure byte helper linkage requires only the fixed stdio runtime".into());
     }
+    link_parts_inner(object, runtime, io_runtime, pure_byte_helper, output)
+}
+
+// Separate private composite fixture linkage. Its caller and pure scalar
+// companion are independently bound to one exact composed proof, and its
+// runtime is the existing fixed read-only file/buffer object. Do not relax
+// the stdio helper guard or expose a general mixed-runtime entry point.
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+fn link_file_prefix_parts(
+    object: &[u8],
+    file_runtime: &[u8],
+    prefix_helper: &[u8],
+    output: &Path,
+) -> Result<(), String> {
+    link_parts_inner(
+        object,
+        Some(file_runtime),
+        None,
+        Some(prefix_helper),
+        output,
+    )
+}
+
+fn link_parts_inner(
+    object: &[u8],
+    runtime: Option<&[u8]>,
+    io_runtime: Option<&[u8]>,
+    pure_byte_helper: Option<&[u8]>,
+    output: &Path,
+) -> Result<(), String> {
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
