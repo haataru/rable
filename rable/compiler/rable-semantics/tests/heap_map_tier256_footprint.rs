@@ -123,11 +123,8 @@ fn tier256_exact_maximal_source_rehash_event_count_and_short_histories() {
                     })
                 );
                 assert_eq!(table.initialized[255], member(511, 2));
-                for i in 0..58 {
-                    assert_eq!(
-                        table.initialized[i],
-                        member((i as u64 + 2) * 256 + 255, i as u64 + 3)
-                    );
+                for (i, &entry) in table.initialized[..58].iter().enumerate() {
+                    assert_eq!(entry, member((i as u64 + 2) * 256 + 255, i as u64 + 3));
                 }
                 assert_eq!(table.initialized[58], member(255, 1));
                 assert_eq!(table.len, 60);
