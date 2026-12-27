@@ -59,9 +59,10 @@ python3 - "$tmp/journal.elf" "$tmp/journal.bin" <<'PY'
 from pathlib import Path
 import struct
 import sys
-elf, flat = (Path(p).read_bytes() for p in sys.argv[1:])
-assert len(elf) <= 16 * 1024 * 1024
-assert 32 <= len(flat) <= 4 * 1024 * 1024
+elf_path, flat_path = (Path(p) for p in sys.argv[1:])
+assert elf_path.stat().st_size <= 16 * 1024 * 1024
+assert 32 <= flat_path.stat().st_size <= 4 * 1024 * 1024
+elf, flat = elf_path.read_bytes(), flat_path.read_bytes()
 assert elf[:7] == b"\x7fELF\x02\x01\x01"
 etype, machine, _ = struct.unpack_from("<HHI", elf, 16)
 entry, phoff = struct.unpack_from("<QQ", elf, 24)
@@ -84,6 +85,10 @@ for i in range(phnum):
 assert [l[0] for l in loads] == [5, 6]
 assert loads[0][1] == start
 assert loads[0][1] + loads[0][3] <= loads[1][1]
+# objcopy must not add hidden nonzero bytes between the load segments.
+rx_end = loads[0][1] + loads[0][2] - start
+rw_start = loads[1][1] - start
+assert not any(flat[rx_end:rw_start])
 assert loads[1][1] + loads[1][2] == end
 assert loads[1][1] + loads[1][3] == zeroend
 assert loads[0][1] <= entry < loads[0][1] + loads[0][2]
