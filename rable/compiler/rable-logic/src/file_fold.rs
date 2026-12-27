@@ -19,9 +19,14 @@ use rable_semantics::{
 };
 
 mod private_abi;
+mod report;
 pub use private_abi::{
     FileFoldBounds, FileFoldRootIndices, FileFoldScratch, MAX_FOLD_EXPLICIT_SLOT_BYTES,
     PrivateFileFoldAbi,
+};
+pub use report::{
+    FileFoldOutputObservation, FileFoldOutputReferenceError, FileFoldReportEvaluationError,
+    FileFoldReportProofError, VerifiedFileFoldReport, verify_fixed_file_fold_report,
 };
 
 const ACQUISITION_FUEL: u64 = 100_000;
