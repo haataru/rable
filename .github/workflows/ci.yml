@@ -311,6 +311,38 @@ jobs:
             grep -Fx "$test: test" <<< "$listed"
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
+      - name: Check private heap-map model before controlled fixed Linux fixtures
+        run: |
+          set -euo pipefail
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --lib -- --ignored --list)
+          model_tests=(
+            buffer_link::private_heap_map_runtime_exact_isolated_object_without_launch
+            heap_map_gate::fixed_heap_map_all_proof_and_independent_reference_histories_agree
+            heap_map_gate::fixed_heap_map_rejects_bad_contract_capacity_and_ownership_before_emission
+            heap_map_gate::fixed_full_probe_has_literal_slot_order_and_previous_value
+            heap_map_gate::private_heap_map_exact_same_image_proof_reference_and_decoded_histories
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_physical_all_three_preflight_without_launch
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch
+          )
+          native_tests=(
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_peer_move_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_zero_and_noop_native_after_exact_gate
+          )
+          for test in "${model_tests[@]}"; do
+            [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
+            [[ $(grep -Fxc "$test: test" <<< "$ignored" || true) == 0 ]]
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
+          done
+          # Fixed source and retained original image, exact full/short model
+          # gate before each of three approved ordinary Linux runs; no fourth
+          # fixture, denial sweep or public/user-selected executable here.
+          for test in "${native_tests[@]}"; do
+            [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
+            [[ $(grep -Fxc "$test: test" <<< "$ignored") == 1 ]]
+            cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact --ignored
+          done
       - name: Test codegen default suite except separately required proof corpus tests
         run: >-
           cargo +1.100.1 test --locked -p rable-codegen --
@@ -385,6 +417,16 @@ jobs:
           --skip closed_resource_fixture::graph::build::tests::public_resource_model_marker_rejects_changed_held_image_and_no_clobber
           --skip closed_resource_fixture::graph::cases::native::private_resource_graph_native_marker_rejects_wrong_case_or_changed_image
           --skip closed_resource_fixture::graph::cases::native::private_resource_graphs_run_only_after_both_complete_model_gates
+          --skip buffer_link::private_heap_map_runtime_exact_isolated_object_without_launch
+          --skip heap_map_gate::fixed_heap_map_all_proof_and_independent_reference_histories_agree
+          --skip heap_map_gate::fixed_heap_map_rejects_bad_contract_capacity_and_ownership_before_emission
+          --skip heap_map_gate::fixed_full_probe_has_literal_slot_order_and_previous_value
+          --skip heap_map_gate::private_heap_map_exact_same_image_proof_reference_and_decoded_histories
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_physical_all_three_preflight_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_physical_rejects_replaced_changed_wrong_mode_without_launch
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_collision_rehash_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_peer_move_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_map_zero_and_noop_native_after_exact_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04
