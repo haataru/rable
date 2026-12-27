@@ -111,7 +111,7 @@ fn consume(depth: usize, remaining: &mut usize) -> Result<(), String> {
 // Classify each complete requires clause. No mixed clause is split or
 // weakened into an assumption. Inspect all expression shapes so a state-only
 // unsupported operation cannot silently disappear from the closure invariant.
-fn mentions(
+pub(crate) fn mentions(
     e: &Expr,
     state: &str,
     input: &[ast::Param],
@@ -190,7 +190,7 @@ fn mentions(
 // The invariant is deliberately bounded, direct field predicates rather
 // than arbitrary computation. Canonical constant identifiers are safe to
 // preserve across scopes; ordinary lowering resolves and typechecks them.
-fn substitute(
+pub(crate) fn substitute(
     e: &Expr,
     state: &str,
     replacement: &Expr,
