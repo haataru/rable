@@ -5,6 +5,13 @@ mod file_validator;
 pub use file_validator::{
     FileBindingStage, FileValidatorProofError, VerifiedFileValidator, verify_file_validator,
 };
+mod file_prefix;
+pub mod file_prefix_composite;
+pub mod file_prefix_composite_reference;
+pub mod file_prefix_rule;
+pub use file_prefix::{
+    FilePrefixBindingStage, FilePrefixProofError, VerifiedFilePrefix, verify_file_prefix,
+};
 pub mod file_validator_rule;
 pub use bulk_stream_loop::{
     BulkStreamProofError, VerifiedBulkStreamLoop, verify_bounded_bulk_stream,
@@ -39,6 +46,7 @@ pub use line_report_status::{
 mod pure_byte_io;
 mod pure_line_io;
 mod pure_line_output;
+pub mod pure_prefix_continuation;
 mod pure_stream_reference;
 mod pure_stream_transition;
 pub use line_abi::{LineAbiError, LineAbiObservation, LineAbiProof, prepare_line_abi};

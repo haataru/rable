@@ -1,0 +1,29 @@
+// Append to acquire-prefix-draft.rb.txt as one complete parsed standalone
+// source. Composite shape only; the two partitions and actual entry still
+// require independent symbolic proof. No public/native build.
+#[verified] #[total]
+fn analyze(lo:u64, hi:u64, used:u64) -> u8
+    requires { used <= 16 }
+    ensures { result <= 3 }
+{
+    if used == 0 { return 0; }
+    if lo == hi { return 1; }
+    if lo < hi { return 2; }
+    return 3;
+}
+
+#[verified]
+fn main() -> u8 effects [Alloc, Io]
+    ensures { proof_file_composite_outcome(result) }
+    ensures { proof_file_all_resources_closed() }
+{
+    let acquired: Result<FilePrefix,u8> = acquire_prefix();
+    match acquired {
+        Result::<FilePrefix,u8>::Ok(prefix) => {
+            return analyze(prefix.lo, prefix.hi, prefix.used);
+        },
+        Result::<FilePrefix,u8>::Err(code) => {
+            return 128 + code;
+        },
+    }
+}
