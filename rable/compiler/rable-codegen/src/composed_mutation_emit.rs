@@ -1,5 +1,5 @@
-//! Closed composed mutation emission. Model images have no executable authority;
-//! the separate fixed native regression retains a new original.
+//! Closed composed mutation emission. Only model-matched originals may be
+//! published; the separate test-only fixed physical regression retains a new original.
 use super::*;
 use crate::typed_mutation_fixture::{
     compile_mutation_runtime, model_guard, model_outcome, model_primitive, model_site,
@@ -14,11 +14,13 @@ use rable_semantics::{
     TypedMutationMarkerSite, model_closed_composed_mutation_elf,
 };
 
+#[cfg(test)]
 #[path = "composed_mutation_native.rs"]
 mod native;
 
 #[path = "composed_mutation_publication.rs"]
 mod publication;
+pub use publication::{build_composed_mixed_mutation_elf, composed_mixed_mutation_profile};
 
 pub(super) const EXTRAS: [&str; 2] = ["rable_buffer_write", "rable_buffer_truncate_tail"];
 type Extras = [Option<(FuncId, ir::FuncRef)>; 2];
@@ -287,18 +289,21 @@ pub(super) fn lower_exit(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RetainedMode {
     Model,
+    #[cfg(test)]
     FixedPhysical,
 }
 impl RetainedMode {
     fn mode(self) -> u32 {
         match self {
             Self::Model => 0o400,
+            #[cfg(test)]
             Self::FixedPhysical => 0o500,
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Model => "model-only-composed-mutation",
+            #[cfg(test)]
             Self::FixedPhysical => "private-composed-mutation-regression",
         }
     }
@@ -315,11 +320,13 @@ struct Retained<'p, 'g> {
     inode: u64,
 }
 impl<'p, 'g> Retained<'p, 'g> {
+    #[cfg(test)]
     fn new(plan: &'p PreparedComposedMutationMachineLayout<'g>) -> Result<Self, String> {
         Self::link_original(plan, RetainedMode::Model)
     }
     // Construction always links into a new private directory. No conversion
     // of an existing model-only original to a physical image.
+    #[cfg(test)]
     fn link_original(
         plan: &'p PreparedComposedMutationMachineLayout<'g>,
         mode: RetainedMode,
@@ -413,6 +420,7 @@ impl<'p, 'g> Retained<'p, 'g> {
         result
     }
 }
+#[cfg(test)]
 const SOURCE: &str = include_str!("../../rable-logic/tests/fixtures/composed_mixed_mutation.rb");
 #[test]
 fn private_composed_mutation_exact_compiled_histories_without_launch() {

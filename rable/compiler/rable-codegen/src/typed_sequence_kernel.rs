@@ -26,6 +26,9 @@ use rable_semantics::{
 
 #[path = "composed_typed_fixture.rs"]
 mod composed_typed_fixture;
+pub use composed_typed_fixture::{
+    build_composed_mixed_mutation_elf, composed_mixed_mutation_profile,
+};
 
 pub(super) fn build_composed_typed_sequence_elf(
     verified: &rable_logic::VerifiedSequenceModule,
@@ -39,7 +42,6 @@ pub(super) fn build_composed_typed_sequence_elf(
 // sealed composed metadata for the exact same lowering.
 enum FramePlan<'p, 'g> {
     Single(&'p PreparedTypedMachineLayout<'g>),
-    #[cfg(test)]
     ComposedMutation {
         graph: &'p rable_logic::PreparedComposedMutationGraph<'g>,
         frame: &'p rable_logic::ComposedMachineFrame,
@@ -54,7 +56,6 @@ impl FramePlan<'_, '_> {
         match self {
             Self::Single(plan) => plan.slots(),
             Self::Composed { frame, .. } => frame.slots(),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => frame.slots(),
         }
     }
@@ -62,7 +63,6 @@ impl FramePlan<'_, '_> {
         match self {
             Self::Single(plan) => plan.graph().prepared().layout(shape),
             Self::Composed { graph, .. } => graph.layout(shape),
-            #[cfg(test)]
             Self::ComposedMutation { graph, .. } => graph.layout(shape),
         }
     }
@@ -70,7 +70,6 @@ impl FramePlan<'_, '_> {
         match self {
             Self::Single(plan) => plan.frame_bytes(),
             Self::Composed { frame, .. } => frame.marker_offset(),
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => frame.marker_offset(),
         }
     }
@@ -84,7 +83,6 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => {
                 frame.reserve_byte_target(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -104,7 +102,6 @@ impl FramePlan<'_, '_> {
                     op: Some(narrow(op).ok()?),
                 })
             }
-            #[cfg(test)]
             Self::ComposedMutation { frame, .. } => {
                 frame.read_byte_range(rable_logic::ComposedMachineSite {
                     function: frame.function(),
@@ -151,12 +148,10 @@ enum Tag {
         site: rable_semantics::ComposedTypedCallSite,
     },
     ComposedMarker(rable_semantics::ComposedTypedMarkerSite),
-    #[cfg(test)]
     MutationCall {
         id: FuncId,
         site: rable_semantics::TypedMutationCallSite,
     },
-    #[cfg(test)]
     MutationMarker(rable_semantics::TypedMutationMarkerSite),
 }
 

@@ -588,3 +588,99 @@ fn typed_mutation_rejects_mixed_dormant_sites_excess_capacity_and_false_contract
     assert!(!output.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const COMPOSED_MIXED: &str =
+    include_str!("../../../examples/closed-typed-sequence/composed-mixed.rb");
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_profile_builds_composed_mixed_without_running_generated_elf() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (source_text, status)) in [
+        (COMPOSED_MIXED.to_owned(), 41),
+        (
+            COMPOSED_MIXED
+                .replace("Sample", "Reading")
+                .replace("Peer", "Witness")
+                .replace("41", "37")
+                .replace("173", "174"),
+            37,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = dir.path().join(format!("composed-{i}.rb"));
+        let output = dir.path().join(format!("composed-{i}"));
+        fs::write(&source, &source_text).unwrap();
+        assert_proof_only(&source);
+        let built = build(&source, &output);
+        assert!(built.status.success(), "{}", text(&built));
+        assert!(built.stderr.is_empty(), "{}", text(&built));
+        let report = String::from_utf8(built.stdout).unwrap();
+        let summary = format!(
+            "built {}: typed-sequence profile, composed-mixed; 8 full modeled allocation histories (maximum 3 positive growth responses), 4 shorter complete and 3 shorter incomplete histories; modeled normal exit {status}",
+            output.display()
+        );
+        assert_eq!(report.lines().next(), Some(summary.as_str()), "{report}");
+        assert!(report.contains("No generated process was executed during compilation."));
+        assert!(!report.contains("controlled ordinary native exit"));
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF\x02\x01"));
+        assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62);
+        assert_eq!(
+            fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        rejected(build(&source, &output));
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(&source).unwrap(), source_text);
+        let dangling = dir.path().join(format!("dangling-{i}"));
+        std::os::unix::fs::symlink("missing", &dangling).unwrap();
+        rejected(build(&source, &dangling));
+        assert!(fs::symlink_metadata(&dangling).unwrap().is_symlink());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn typed_composed_mutation_rejects_one_kind_dynamic_and_false_contract_without_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.rb");
+    let output = dir.path().join("program");
+    let one_kind=COMPOSED_MIXED.replace("\r\n","\n").replace("match vec_try_pop(&mut returned){\n        Option::<Sample>::Some(item)=>{let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;},\n        Option::<Sample>::None=>{vec_drop(returned);vec_drop(peers);return 99;},\n    }","let item:Sample=vec_at(&returned,0);let code:u8=item.code;vec_drop(returned);vec_drop(peers);return code;");
+    let variable = COMPOSED_MIXED.replace(
+        "match vec_try_replace(&mut buffer,0,next)",
+        "let idx:u64=0;match vec_try_replace(&mut buffer,idx,next)",
+    );
+    for (src, diagnostic) in [
+        (one_kind, "one-kind composed mutation is unsupported"),
+        (variable, "composed mutation graph"),
+    ] {
+        fs::write(&source, src).unwrap();
+        assert_proof_only(&source);
+        let result = build(&source, &output);
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(diagnostic),
+            "{}",
+            text(&result)
+        );
+        rejected(result);
+        assert!(!output.exists());
+    }
+    fs::write(
+        &source,
+        COMPOSED_MIXED.replace("result==17 || result==19 || result==41", "result==99"),
+    )
+    .unwrap();
+    assert!(
+        !run("verify-sequence-module", &source, &["--json"])
+            .status
+            .success()
+    );
+    rejected(build(&source, &output));
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}

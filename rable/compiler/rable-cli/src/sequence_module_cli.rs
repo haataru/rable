@@ -806,7 +806,26 @@ pub(super) fn build(path: &Path, output: &Path) -> Result<u8, String> {
             failure.describe()
         ),
     })?;
-    // Multiple stored functions always select the existing composed route.
+    // Multi-function mutation is selected only from the authenticated stored
+    // exits. No mutation retains the ordinary composed route; one-kind
+    // composed mutation is rejected, and both kinds use model-only publication.
+    if proof.module().functions.len() > 1 && rable_codegen::composed_mixed_mutation_profile(&proof)?
+    {
+        let report = rable_codegen::build_composed_mixed_mutation_elf(&proof, output)?;
+        println!(
+            "built {}: typed-sequence profile, composed-mixed; {} full modeled allocation histories (maximum {} positive growth responses), {} shorter complete and {} shorter incomplete histories; modeled normal exit {}",
+            output.display(),
+            report.modeled_full_histories,
+            report.max_growth_responses,
+            report.modeled_short_complete,
+            report.modeled_short_incomplete,
+            report.modeled_normal_status
+        );
+        println!(
+            "No generated process was executed during compilation. Bounded composed Vector mutation model validation, not a physical heap trace."
+        );
+        return Ok(0);
+    }
     // For exactly one frame classify every stored exit, not the reached path.
     // A selected graph rejection is final; never retry the ordinary profile.
     if proof.module().functions.len() == 1

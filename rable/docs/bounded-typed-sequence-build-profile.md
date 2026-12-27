@@ -3,8 +3,9 @@
 This is a candidate for native closed Copy-element sequences. The ordinary
 `verify-sequence-module` command remains proof-only; a successful proof is
 not itself permission to emit an executable. The separately selected build
-route must pass its exact finite decoded model and controlled Linux process
-checks before no-clobber publication.
+route must pass its exact finite decoded model before no-clobber publication.
+Nonmutating and one-kind mutation routes also observe a controlled Linux
+process; one-frame and composed mixed mutation builds do not execute the generated ELF.
 
 ```sh
 rable verify-sequence-module examples/closed-typed-sequence/signed-scalar.rb --json
@@ -30,9 +31,9 @@ observation. No mixed graph is retried through another route.
 Both operations return the previous typed element as `Some` on success,
 or `None` if there is no such element. Replace preserves length and other
 elements. Pop shortens the initialized prefix without allocating.
-A multi-function module selects the separate composed owner-only route:
+A multi-function module without mutation selects the separate composed owner-only route:
 helpers may return a fresh owner or consume one owner and return that exact
-nominal owner identity. Distinct suspended caller owners retain their values.
+nominal owner identity. Distinct suspended caller owners retain their values. Multiple functions with both stored Pop and Replace kinds select the separate composed mixed model-only gate. A multi-function graph with only one mutation kind is rejected. This mixed gate checks exact original frame/primitive/owner identities, previous typed payloads, Copy write freshness, nonselected owners and all complete/short allocation histories before publishing the retained image. It does not execute the generated process during compilation.
 The selection is deterministic; a rejected graph never retries another
 profile. Each stored helper has the restricted owner ABI and a single exact
 returned owner local; compiled frame and scope limits remain fail-closed.
@@ -52,7 +53,13 @@ their one reservation is denied. Allocation denial and incomplete schedules
 are compared in the models, not induced in the ordinary host process. The
 combined `mixed-status.rb` fixture replaces 93 by 41 and pops 41, with 17
 for a denied modeled reservation. Its build report records the modeled
-normal exit, not a physical execution.
+normal exit, not a physical execution. The `composed-mixed.rb` source runs
+Replace inside an ownership-taking helper, returns that exact owner, then Pop
+in the caller with a suspended unrelated peer. It models eight complete, four
+shorter-complete and three incomplete allocation histories, with modeled
+normal status 41 and denial states 17/19. Compiling it uses the same explicit
+profile without a build-time generated process. The fixed native regression is
+separate from public admission.
 
 The two composed examples exercise ownership-preserving transfer through a
 helper and a fresh-owner factory while an unrelated caller owner remains
@@ -62,8 +69,9 @@ modeled response vectors and two maximum positive growth replies each.
 The composed route checks each complete finite allocation response vector,
 all shorter completed histories, and explicitly rejected incomplete prefixes
 against the exact source proof, independent reference, byte evaluator and
-actual decoded frame/role/heap observations before its controlled normal
-process check. `modeled_histories` counts the complete vectors (`2^K`), with
+actual decoded frame/role/heap observations before publication. Nonmutating
+composed builds additionally check a controlled ordinary process; composed
+mixed publication is model-only. `modeled_histories` counts the complete vectors (`2^K`), with
 `K` the sealed maximum positive growth count, not physical allocator choices.
 
 This does not establish a general native `Vec<T>`, arbitrary nested or

@@ -1,7 +1,6 @@
 //! Exact source/reference/byte/decoder correspondence for composed mutations.
 //! This path has no process or publication authority.
 use super::*;
-#[cfg(test)]
 use rable_semantics::ComposedMutationObservation;
 use rable_semantics::{
     ComposedMutationFixtureFrame, TypedMutationCallGuard as G, TypedMutationExitKind,
@@ -260,7 +259,6 @@ pub(super) fn compare_group(
         None => Ok(None),
     }
 }
-#[cfg(test)]
 fn check_descriptor_mixed(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,
@@ -355,7 +353,6 @@ fn check_descriptor_mixed(
 // Bind shorter complete and incomplete histories to *every* continuation
 // of the same response prefix. Machine decoder reports only an exact
 // exhaustion error, never a partial trace.
-#[cfg(test)]
 fn shorter_prefix(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     logical: &[R],
@@ -426,7 +423,6 @@ fn shorter_prefix(
     Ok(())
 }
 
-#[cfg(test)]
 pub(crate) fn compare_mixed_all(
     plan: &rable_logic::PreparedComposedMutationMachineLayout<'_>,
     desc: &ComposedMutationFixturePlan,

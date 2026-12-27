@@ -1,11 +1,7 @@
-//! Candidate production composed-mutation model-only publication.
-//! Kept under the parent test-only emitter until separately validated.
-//! Planned dispatch: inspect every stored exit before choosing this
-//! route. One-frame classification remains unchanged; a multi-frame
-//! graph lacking mutation retains the existing composed route, a graph
-//! with only one mutation kind is rejected (no fallback), and both kinds
-//! select this sealed graph. No host child can follow this model gate.
-//! After validation integrate the CLI and help/docs/CI in a distinct step.
+//! Closed model-only mixed composed mutation publication. Classify every
+//! stored exit before selecting this route. One-frame behavior is unchanged;
+//! ordinary multi-frame graphs retain their old path and one-kind multi-frame
+//! mutation is unsupported. No generated process can follow this model gate.
 use super::*;
 use crate::{MixedMutationArtifactReport, composed_typed_compare::compare_mixed_all};
 use rable_mir::owned_sequence::Exit;
@@ -37,6 +33,20 @@ fn classify(proof: &rable_logic::VerifiedSequenceModule) -> Result<Route, String
         _ => Route::UnsupportedOneKind,
     })
 }
+/// Classify a multi-function typed sequence without preparing a competing
+/// profile. True selects the model-only composed mixed mutation gate; false
+/// selects the existing nonmutating composed route. Unsupported mutation
+/// graphs fail closed, never retry another profile.
+pub fn composed_mixed_mutation_profile(
+    verified: &rable_logic::VerifiedSequenceModule,
+) -> Result<bool, String> {
+    match classify(verified)?{
+        Route::Ordinary=>Ok(false),
+        Route::Mixed=>Ok(true),
+        Route::UnsupportedOneKind=>Err("multi-function typed mutation requires both stored operation kinds; one-kind composed mutation is unsupported".into()),
+    }
+}
+
 struct ModelMatched<'a, 'p, 'g> {
     candidate: &'a Retained<'p, 'g>,
     report: MixedMutationArtifactReport,
@@ -144,12 +154,15 @@ fn candidate<'p, 'g>(
     let dir = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     Retained::link_original_in(plan, RetainedMode::Model, dir)
 }
-fn build(
+/// Emit the bounded verified composed mixed mutation graph, comparing all
+/// complete and shorter allocation histories on one retained original.
+/// This build does not execute the generated ELF.
+pub fn build_composed_mixed_mutation_elf(
     proof: &rable_logic::VerifiedSequenceModule,
     output: &Path,
 ) -> Result<MixedMutationArtifactReport, String> {
     let output = crate::typed_sequence::destination(output)?;
-    if classify(proof)? != Route::Mixed {
+    if !composed_mixed_mutation_profile(proof)? {
         return Err("composed mutation route requires both stored operation kinds".into());
     }
     let graph = rable_logic::prepare_composed_mutation_graph(proof)
@@ -164,6 +177,7 @@ fn build(
     )?;
     ModelMatched::check(&candidate)?.publish(&output)
 }
+#[cfg(test)]
 fn proof(source: &str) -> rable_logic::VerifiedSequenceModule {
     let module =
         rable_mir::owned_sequence::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
@@ -190,7 +204,7 @@ fn candidate_composed_mutation_model_only_publication_without_launch() {
         let checked = proof(&source);
         assert_eq!(classify(&checked).unwrap(), Route::Mixed);
         let target = dir.path().join(format!("program-{i}"));
-        let report = build(&checked, &target).unwrap();
+        let report = build_composed_mixed_mutation_elf(&checked, &target).unwrap();
         assert_eq!(
             report,
             MixedMutationArtifactReport {
@@ -207,11 +221,11 @@ fn candidate_composed_mutation_model_only_publication_without_launch() {
             fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o7777,
             0o500
         );
-        assert!(build(&checked, &target).is_err());
+        assert!(build_composed_mixed_mutation_elf(&checked, &target).is_err());
         assert_eq!(fs::read(&target).unwrap(), bytes);
         let dangling = dir.path().join(format!("dangling-{i}"));
         std::os::unix::fs::symlink("missing", &dangling).unwrap();
-        assert!(build(&checked, &dangling).is_err());
+        assert!(build_composed_mixed_mutation_elf(&checked, &dangling).is_err());
         assert!(fs::symlink_metadata(&dangling).unwrap().is_symlink());
     }
 }
@@ -236,7 +250,7 @@ fn candidate_composed_mutation_rejects_unsupported_and_late_occupants_no_launch(
     assert_eq!(classify(&dynamic).unwrap(), Route::Mixed);
     for (i, checked) in [&ordinary, &one, &dynamic].into_iter().enumerate() {
         let output = dir.path().join(format!("rejected-{i}"));
-        assert!(build(checked, &output).is_err());
+        assert!(build_composed_mixed_mutation_elf(checked, &output).is_err());
         assert!(!output.exists());
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
