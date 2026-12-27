@@ -105,6 +105,16 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
             .collect()
     }
 
+    /// Mathematical creation frontier, used to distinguish a newly minted
+    /// callee result from a passed owner. No setter or snapshot import.
+    pub(crate) fn identity_frontier(&self) -> u64 {
+        self.next
+    }
+
+    pub(crate) fn snapshot(&self, place: ByteOwnerPlace) -> R<SequenceByteSnapshot> {
+        self.owner(place, false).cloned()
+    }
+
     fn role(&self, local: ByteOwnerPlace, write: bool) -> R<ShapeId> {
         let declaration = self
             .plan

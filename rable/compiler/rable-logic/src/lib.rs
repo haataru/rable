@@ -62,7 +62,14 @@ pub use pure_stream_transition::{
     verify_pure_stream_transition,
 };
 mod calls;
+mod composed_byte_sequence;
 mod engine;
+pub use composed_byte_sequence::{
+    ComposedByteBlock, ComposedByteCompletion, ComposedByteEvent, ComposedByteExit,
+    ComposedByteFrame, ComposedByteInstruction, ComposedByteOwner, ComposedBytePreparationError,
+    ComposedByteReport, ComposedByteReturn, ComposedByteStep, PreparedComposedByteGraph,
+    evaluate_composed_byte_graph, prepare_composed_byte_graph,
+};
 mod native_sequence_graph;
 pub use native_sequence_graph::{
     ByteSequenceBlock, ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceExit,
