@@ -24,7 +24,7 @@ pub enum HeapMapTier {
     Slots8,
     Slots16,
     Slots64,
-    /// Largest supported finite source/proof tier.
+    /// Largest currently publicly selected finite source/proof tier.
     Slots256,
     /// Explicit private sparse source/proof tier with a tighter work horizon.
     Slots4096,
@@ -264,7 +264,7 @@ fn return_contract(expr: &Expr, values: &mut BTreeSet<u64>) -> Result<(), Projec
 
 #[derive(Default)]
 struct Lower {
-    tier: HeapMapTier,
+    envelope: ProjectionEnvelope,
     names: BTreeSet<String>,
     live: BTreeMap<String, OwnerId>,
     results: BTreeMap<String, (ResultId, ResultKind)>,
@@ -272,6 +272,98 @@ struct Lower {
     owners: usize,
     kinds: Vec<ResultKind>,
     positive_reserve_sites: usize,
+}
+
+// Only a structural parsing horizon, never proof or emission authority.
+// In particular the sparse selection draft may hold 64 stored operations
+// before selecting the tier but cannot produce a 64-operation Slots4096 Graph.
+#[derive(Clone, Copy)]
+struct ProjectionEnvelope {
+    capacity_horizon: HeapMapTier,
+    operations: usize,
+    positive_reserve_sites: usize,
+}
+impl ProjectionEnvelope {
+    const fn exact(tier: HeapMapTier) -> Self {
+        Self {
+            capacity_horizon: tier,
+            operations: tier.max_operations(),
+            positive_reserve_sites: tier.max_positive_reserve_sites(),
+        }
+    }
+    const fn minimum(capacity_horizon: HeapMapTier) -> Self {
+        Self {
+            capacity_horizon,
+            operations: MAX_OPERATIONS,
+            positive_reserve_sites: MAX_POSITIVE_RESERVE_SITES,
+        }
+    }
+}
+impl Default for ProjectionEnvelope {
+    fn default() -> Self {
+        Self::exact(HeapMapTier::Slots8)
+    }
+}
+
+// No public fields or conversion from this non-authoritative projection.
+// Only seal() can construct the source-bound Graph after checking exact tier
+// limits over every stored operation, independently of the parse envelope.
+struct LegacyDraft {
+    source: String,
+    sites: Vec<Site>,
+    owner_count: usize,
+    result_kinds: Vec<ResultKind>,
+    return_value: ReturnValue,
+    allowed_returns: Vec<u64>,
+    positive_reserve_sites: usize,
+}
+impl LegacyDraft {
+    fn minimum_tier(&self) -> Result<HeapMapTier, ProjectionError> {
+        let max = self
+            .sites
+            .iter()
+            .filter_map(|site| match site.operation {
+                Operation::Reserve { target, .. } => Some(target),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        Ok(match max {
+            0 | 2 | 4 | 8 => HeapMapTier::Slots8,
+            16 => HeapMapTier::Slots16,
+            32 | 64 => HeapMapTier::Slots64,
+            128 | 256 => HeapMapTier::Slots256,
+            512 | 1024 | 2048 | 4096 => HeapMapTier::Slots4096,
+            _ => return reject(Span::default(), "unsupported capacity tier"),
+        })
+    }
+    fn seal(self, tier: HeapMapTier) -> Result<Graph, ProjectionError> {
+        let mut positive = 0;
+        for site in &self.sites {
+            if let Operation::Reserve { target, .. } = site.operation {
+                if !tier.allows_capacity(target) || target.checked_mul(SLOT_BYTES).is_none() {
+                    return reject(site.span, "capacity outside selected tier");
+                }
+                positive += usize::from(target > 0);
+            }
+        }
+        if self.sites.len() > tier.max_operations()
+            || positive > tier.max_positive_reserve_sites()
+            || positive != self.positive_reserve_sites
+        {
+            return Err(ProjectionError::Bounds);
+        }
+        Ok(Graph {
+            tier,
+            source: self.source,
+            sites: self.sites,
+            owner_count: self.owner_count,
+            result_kinds: self.result_kinds,
+            return_value: self.return_value,
+            allowed_returns: self.allowed_returns,
+            positive_reserve_sites: positive,
+        })
+    }
 }
 
 impl Lower {
@@ -322,7 +414,7 @@ impl Lower {
     }
 
     fn add_site(&mut self, span: Span, operation: Operation) -> Result<(), ProjectionError> {
-        if self.sites.len() >= self.tier.max_operations() {
+        if self.sites.len() >= self.envelope.operations {
             return Err(ProjectionError::Bounds);
         }
         self.sites.push(Site { span, operation });
@@ -360,12 +452,14 @@ impl Lower {
         let operation = match (kind, call.as_str(), args.as_slice()) {
             (ResultKind::Reserve, "map_try_reserve", [owner, target]) => {
                 let target = integer(target)?;
-                if !self.tier.allows_capacity(target) || target.checked_mul(SLOT_BYTES).is_none() {
+                if !self.envelope.capacity_horizon.allows_capacity(target)
+                    || target.checked_mul(SLOT_BYTES).is_none()
+                {
                     return reject(value.span, "unsupported target capacity");
                 }
                 if target > 0 {
                     self.positive_reserve_sites += 1;
-                    if self.positive_reserve_sites > self.tier.max_positive_reserve_sites() {
+                    if self.positive_reserve_sites > self.envelope.positive_reserve_sites {
                         return Err(ProjectionError::Bounds);
                     }
                 }
@@ -432,43 +526,64 @@ pub fn lower_source(source: &str) -> Result<Graph, ProjectionError> {
 /// Even a no-op reserve or a reserve beyond a missing-response prefix is
 /// included. Non-capacity literals and comments cannot affect selection.
 pub fn lower_source_minimum_tier(source: &str) -> Result<Graph, ProjectionError> {
-    // Only the accepted public Slots256 horizon is considered here.
-    // The explicit private Slots4096 tier never affects this route.
-    let mut graph = lower_source_with_tier(source, HeapMapTier::Slots256)?;
-    let max = graph
-        .sites
-        .iter()
-        .filter_map(|site| match site.operation {
-            Operation::Reserve { target, .. } => Some(target),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    let tier = match max {
-        0 | 2 | 4 | 8 => HeapMapTier::Slots8,
-        16 => HeapMapTier::Slots16,
-        32 | 64 => HeapMapTier::Slots64,
-        128 | 256 => HeapMapTier::Slots256,
-        _ => return reject(Span::default(), "unsupported capacity tier"),
-    };
-    // Recheck the selected tier over the exact stored graph; no
-    // reconstruction, second parse, source change or retry is possible.
-    if graph.sites.iter().any(|site| {
-        matches!(
-            site.operation,
-            Operation::Reserve { target, .. } if !tier.allows_capacity(target)
-        )
-    }) {
-        return reject(Span::default(), "capacity outside selected tier");
+    let main = parse_legacy_main(source)?;
+    lower_legacy_minimum_main(source, main, HeapMapTier::Slots256)
+}
+
+/// Projection-only candidate for future sparse minimum selection. Not used
+/// by the public legacy proof or emitter. The wider *parse* horizon does not
+/// widen any Graph: exact chosen-tier site/response limits are checked at
+/// sealing, after structurally validating the complete stored source.
+pub fn lower_source_minimum_sparse_tier(source: &str) -> Result<Graph, ProjectionError> {
+    let main = parse_legacy_main(source)?;
+    lower_legacy_minimum_main(source, main, HeapMapTier::Slots4096)
+}
+
+fn lower_legacy_minimum_main(
+    source: &str,
+    main: rable_syntax::Function,
+    capacity_horizon: HeapMapTier,
+) -> Result<Graph, ProjectionError> {
+    let draft = lower_legacy_draft(source, ProjectionEnvelope::minimum(capacity_horizon), main)?;
+    let tier = draft.minimum_tier()?;
+    if tier.max_slots() > capacity_horizon.max_slots() {
+        return reject(
+            Span::default(),
+            "minimum tier outside parse capacity horizon",
+        );
     }
-    graph.tier = tier;
-    Ok(graph)
+    draft.seal(tier)
 }
 
 /// Select an exact private capacity tier; no inference or fallback to a
 /// larger tier. The exact source text and syntax/owner boundaries remain
 /// binding. A larger table may have a strictly tighter work/site horizon.
 pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, ProjectionError> {
+    let main = parse_legacy_main(source)?;
+    lower_legacy_main(source, tier, main)
+}
+
+fn lower_legacy_main(
+    source: &str,
+    tier: HeapMapTier,
+    main: rable_syntax::Function,
+) -> Result<Graph, ProjectionError> {
+    lower_legacy_draft(source, ProjectionEnvelope::exact(tier), main)?.seal(tier)
+}
+
+fn parse_legacy_main(source: &str) -> Result<rable_syntax::Function, ProjectionError> {
+    parse_closed_main(
+        source,
+        |ty| *ty == Type::U64,
+        "expected verified no-argument u64 main with exact Alloc effect and one finite contract",
+    )
+}
+
+fn parse_closed_main(
+    source: &str,
+    allowed_ret: impl FnOnce(&Type) -> bool,
+    main_error: &'static str,
+) -> Result<rable_syntax::Function, ProjectionError> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ProjectionError::Bounds);
     }
@@ -490,26 +605,40 @@ pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, 
             "expected standalone one-function map source",
         );
     }
-    let main = &raw.functions[0];
+    let main = raw
+        .functions
+        .into_iter()
+        .next()
+        .expect("exactly one function");
     if main.name != "main"
         || !main.verified
         || !main.params.is_empty()
         || main.is_generic()
-        || main.ret != Type::U64
+        || !allowed_ret(&main.ret)
         || main.effects != [Effect::Alloc]
         || !main.requires.is_empty()
         || main.ensures.len() != 1
         || main.decreases.is_some()
     {
-        return reject(
-            main.span,
-            "expected verified no-argument u64 main with exact Alloc effect and one finite contract",
-        );
+        return reject(main.span, main_error);
+    }
+    Ok(main)
+}
+
+fn lower_legacy_draft(
+    source: &str,
+    envelope: ProjectionEnvelope,
+    main: rable_syntax::Function,
+) -> Result<LegacyDraft, ProjectionError> {
+    // Future single-parse typed classification may admit other scalar return
+    // types at parse time. This legacy projection always requires u64.
+    if main.ret != Type::U64 {
+        return reject(main.span, "expected exact u64 legacy map return type");
     }
     let mut allowed = BTreeSet::new();
     return_contract(&main.ensures[0], &mut allowed)?;
     let mut lower = Lower {
-        tier,
+        envelope,
         ..Lower::default()
     };
     let mut ret = None;
@@ -560,8 +689,7 @@ pub fn lower_source_with_tier(source: &str, tier: HeapMapTier) -> Result<Graph, 
     if lower.owners == 0 {
         return reject(main.span, "expected at least one map owner");
     }
-    Ok(Graph {
-        tier,
+    Ok(LegacyDraft {
         source: source.to_owned(),
         sites: lower.sites,
         owner_count: lower.owners,
