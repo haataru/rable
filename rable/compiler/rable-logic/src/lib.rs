@@ -5,6 +5,7 @@ mod file_validator;
 pub use file_validator::{
     FileBindingStage, FileValidatorProofError, VerifiedFileValidator, verify_file_validator,
 };
+pub mod file_fold;
 mod file_prefix;
 pub mod file_prefix_composite;
 pub mod file_prefix_composite_reference;
