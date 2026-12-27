@@ -632,6 +632,136 @@ def smoke_typed_sequence_profile(work, report, check):
             "dangling typed sequence output was not rejected unchanged")
 
 
+def observe_file_prefix_elf(work, elf, original_digest, content, expected):
+    record = {"argv": [str(elf)], "input_hex": None if content is None else content.hex(),
+              "expected_exit": expected, "runtime_path": "", "passed": False}
+    try:
+        require(record, digest(elf) == original_digest, "ELF changed before invocation")
+        if record.get("mismatches"):
+            return record
+        # A fresh trusted directory contains only our ordinary fixture (or no
+        # input.txt at all). Resolve the held test ELF outside that directory;
+        # never run it in the caller's working directory or choose a user path.
+        with tempfile.TemporaryDirectory(prefix="file-prefix-", dir=work) as directory:
+            scratch = Path(directory)
+            path = scratch / "input.txt"
+            if content is not None:
+                path.write_bytes(content)
+                before = path.stat()
+            stdin = scratch / "stdin-sentinel"
+            sentinel = b"unused release file-prefix stdin"
+            stdin.write_bytes(sentinel)
+            with stdin.open("rb") as inp:
+                process = subprocess.run(record["argv"], cwd=scratch, stdin=inp,
+                                         capture_output=True, timeout=5, check=False,
+                                         env={"PATH": "", "LC_ALL": "C"})
+                consumed = inp.tell()
+            if content is None:
+                unchanged = not os.path.lexists(path)
+            else:
+                unchanged = (path.is_file() and not path.is_symlink()
+                             and (path.stat().st_dev, path.stat().st_ino) == (before.st_dev, before.st_ino)
+                             and path.read_bytes() == content)
+            record.update(exit=process.returncode, stdout_hex=process.stdout.hex(),
+                          stderr_hex=process.stderr.hex(), consumed_stdin=consumed,
+                          fixture_unchanged=unchanged, elf_sha256=digest(elf), passed=True)
+            require(record, process.returncode == expected, "unexpected process exit")
+            require(record, not process.stdout and not process.stderr, "unexpected process output")
+            require(record, consumed == 0 and stdin.read_bytes() == sentinel,
+                    "unexpected stdin consumption or modification")
+            require(record, unchanged, "scratch input file changed or was created")
+            require(record, record["elf_sha256"] == original_digest,
+                    "ELF changed after invocation")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        record.update(error=str(error), passed=False)
+    return record
+
+
+def smoke_file_prefix_profile(work, report, check):
+    path = "rable/examples/closed-file-prefix/main.rb"
+    fixture = work / "file-prefix.rb"
+    shutil.copy2(ROOT / path, fixture)
+    report["fixtures"][fixture.name] = {"repository_path": path, "sha256": digest(fixture)}
+    source = fixture.read_bytes()
+    old = b"ensures { result <= 3 }"
+    if source.count(old) != 1:
+        raise ValueError("file prefix negative fixture no longer identifies one helper contract")
+    negative = work / "false-file-prefix-contract.rb"
+    negative.write_bytes(source.replace(old, b"ensures { result == 0 }"))
+    report["fixtures"][negative.name] = {"derived_from": fixture.name, "sha256": digest(negative)}
+
+    # The overbound compile-directory sentinel is deliberately different
+    # from the controlled runtime fixture set. Check it is left unchanged.
+    compile_input = work / "input.txt"
+    sentinel = b"this is not a build fixture"
+    with compile_input.open("xb") as stream:
+        stream.write(sentinel)
+    before = compile_input.stat()
+    elf = work / "file-prefix"
+    command = ["./rable", "build", fixture.name, "--profile", "file-prefix", "-o", elf.name]
+    build = check(command, 0, timeout=180)
+    summary = build.get("stdout", "")
+    match = re.search(
+        r"file-prefix profile; fixed input\.txt, capacity 16 bytes; "
+        r"(\d+) complete modeled representative cases \((\d+) application, (\d+) transport\), "
+        r"7 negative checks; modeled exits \[[\d, ]+\]; "
+        r"6 controlled ordinary native exits \[131, 0, 1, 2, 3, 132\]", summary)
+    require(build, match is not None, "expected bounded source-derived file prefix gate report")
+    if match is not None:
+        completed, application, transport = map(int, match.groups())
+        require(build, application > 0 and transport > 0 and completed == application + transport
+                and completed <= 96, "expected complete bounded representative partition")
+    require(build, "finite representative validation, not exhaustive bytes or a physical resource trace." in summary
+            and "Runtime opens fixed relative input.txt in a trusted working directory. Not a sandbox." in summary
+            and not build.get("stderr", ""), "expected exact profile scope")
+    build["compile_input_unchanged"] = (
+        compile_input.is_file() and not compile_input.is_symlink()
+        and (compile_input.stat().st_dev, compile_input.stat().st_ino) == (before.st_dev, before.st_ino)
+        and compile_input.read_bytes() == sentinel)
+    require(build, build["compile_input_unchanged"], "compile-directory input was changed")
+    require(build, elf.is_file() and not elf.is_symlink() and (elf.stat().st_mode & 0o111) != 0,
+            "expected a regular executable file prefix ELF")
+    if build["passed"]:
+        sha = digest(elf)
+        metadata = elf_target(elf)
+        report["generated_file_prefix_elf"] = {"sha256": sha, "bytes": elf.stat().st_size, "elf": metadata}
+        require(build, metadata["type"] == "ET_EXEC", "expected the non-PIE file prefix executable")
+    # Independent literal application exits: empty, one byte, and a full
+    # prefix whose high packed word exceeds its low packed word; explicit
+    # transport statuses for missing and overlong input. One ELF, no rebuild.
+    cases = [(None, 131), (b"", 0), (b"7", 3), (b"0123456789abcdef", 2),
+             (b"0123456789abcdefg", 132)]
+    if build["passed"]:
+        for content, expected in cases:
+            report["checks"].append(observe_file_prefix_elf(work, elf, sha, content, expected))
+        duplicate = check(command, 1)
+        duplicate["elf_sha256"] = digest(elf) if elf.is_file() and not elf.is_symlink() else None
+        require(duplicate, "output already exists" in duplicate.get("stderr", "")
+                and not duplicate.get("stdout", "") and duplicate["elf_sha256"] == sha,
+                "existing file prefix ELF was not rejected unchanged")
+    else:
+        for content, _ in cases:
+            report["checks"].append({"argv": [str(elf)], "input_hex": None if content is None else content.hex(),
+                                     "passed": False, "skipped": "file prefix build did not validate"})
+        report["checks"].append({"argv": command, "passed": False,
+                                 "skipped": "file prefix build did not validate"})
+
+    rejected = work / "rejected-file-prefix-proof"
+    failure = check(["./rable", "build", negative.name, "--profile", "file-prefix", "-o", rejected.name], 1)
+    require(failure, "ordinary proof did not complete" in failure.get("stderr", "")
+            and "Refuted" in failure.get("stderr", "") and not failure.get("stdout", "")
+            and not os.path.lexists(rejected), "refuted file prefix proof must not publish or fall back")
+    dangling = work / "dangling-file-prefix"
+    target = "unused-file-prefix-destination"
+    dangling.symlink_to(target)
+    failure = check(["./rable", "build", fixture.name, "--profile", "file-prefix", "-o", dangling.name], 1)
+    require(failure, "output already exists" in failure.get("stderr", "")
+            and not failure.get("stdout", "") and dangling.is_symlink()
+            and os.readlink(dangling) == target and not os.path.lexists(work / target),
+            "dangling file prefix output was not rejected unchanged")
+
+
+
 def run_smoke(options, report):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("smoke requires an x86-64 Linux host (including WSL2)")
@@ -698,6 +828,8 @@ def run_smoke(options, report):
             smoke_resource_profile(work, report, check)
         if options.typed_sequence_profile:
             smoke_typed_sequence_profile(work, report, check)
+        if options.file_prefix_profile:
+            smoke_file_prefix_profile(work, report, check)
 
 
 def main():
@@ -720,6 +852,8 @@ def main():
                         help="also smoke the explicit bounded closed resource build profile")
     parser.add_argument("--typed-sequence-profile", action="store_true",
                         help="also smoke the explicit bounded closed typed sequence build profile")
+    parser.add_argument("--file-prefix-profile", action="store_true",
+                        help="also smoke the explicit bounded fixed file prefix build profile")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", options.candidate_sha):
         parser.error("--candidate-sha must contain exactly 40 hexadecimal digits")
@@ -744,7 +878,8 @@ def main():
         report["error"] = str(error)
     expected_checks = (7 + (7 if options.typed_byte_stdio else 0) + (11 if options.line_report else 0)
                        + (13 if options.stream_report else 0) + (13 if options.resource_profile else 0)
-                       + (25 if options.typed_sequence_profile else 0))
+                       + (25 if options.typed_sequence_profile else 0)
+                       + (9 if options.file_prefix_profile else 0))
     report["passed"] = ("error" not in report and len(report["checks"]) == expected_checks
                         and all(check["passed"] for check in report["checks"]))
     print(json.dumps(report, indent=2, sort_keys=True))

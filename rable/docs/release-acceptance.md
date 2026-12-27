@@ -282,6 +282,26 @@ general host-progress or backend refinement theorem. Python drives the smoke
 only; the resulting Linux program needs neither Python nor C application
 glue. This is a rehearsal of unpacked release tools, not an official release.
 
+For candidates exposing `build --profile file-prefix`, append
+`--file-prefix-profile`. This adds nine checks independently of the five
+previous opt-ins (85 in total when all six are enabled). Copy the standalone
+`examples/closed-file-prefix/main.rb` source into the external smoke workspace
+and perform one checked native build. Check the source-derived representative
+partition, seven negative controls and the six internal controlled ordinary
+exits. The compile-directory `input.txt` is a distinct overlong sentinel and
+must remain unchanged. The five further native observations reuse exactly one
+published ELF in separate trusted scratch directories: missing input (131),
+empty (0), one byte (3), a full 16-byte prefix (2), and a 17-byte overlong
+file (132). Each records the literal expected exit, exact unchanged scratch
+file or preserved absence, empty stdout/stderr, untouched stdin and unchanged
+ELF digest. A duplicate output and dangling output link are rejected unchanged;
+a false ordinary helper contract must be refuted without producing an ELF.
+These are finite file-prefix profile observations in controlled directories,
+not exhaustive input bytes, physical resource traces, arbitrary file paths,
+filesystem confinement or a security audit. The executable opens only the
+fixed relative `input.txt` at runtime; the profile requires a trusted working
+directory. No archive layout changes or packaged source discovery are needed.
+
 The SHA, version and target triple are packager assertions, not extracted
 from executable version metadata. The ELF header checks only establish the
 recorded ISA, class and byte order; binary hashes identify the supplied

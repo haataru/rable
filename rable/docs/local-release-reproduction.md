@@ -230,6 +230,9 @@ PY
     if [[ "$help" == *--typed-sequence-profile* ]]; then
         smoke_flags+=(--typed-sequence-profile)
     fi
+    if [[ "$help" == *--file-prefix-profile* ]]; then
+        smoke_flags+=(--file-prefix-profile)
+    fi
     if ! python3 "$smoke" --candidate-sha "$candidate" \
         --rable-version "$rable_version" --tessera-version "$tessera_version" \
         --rable "$package/bin/rable" --tessera "$package/bin/tessera" \
@@ -268,7 +271,8 @@ The baseline, typed-byte and bounded-line smoke checks total 25 for a
 candidate containing those opt-ins. The additional `--stream-report`
 extension increases this total to 38 when included. The optional
 `--resource-profile` and `--typed-sequence-profile` extensions add 13 and
-25 respectively, for 76 checks on a candidate exposing all current profiles.
+25 respectively, for 76 checks. The optional `--file-prefix-profile` adds nine
+checks, for 85 on a candidate exposing all six optional profiles.
 These are expected counts, not results for an untested archive. Report actual
 checks and feature scope; each exposed profile must pass its acceptance and
 package smoke on the exact candidate before publication.
