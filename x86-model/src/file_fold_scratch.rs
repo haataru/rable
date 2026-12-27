@@ -24,6 +24,7 @@ pub(super) struct Window {
     // stack never manufactures a read event.
     ops: RefCell<Option<Vec<Access>>>,
     pub probe: Cell<Option<(u64, u64, u8, bool)>>,
+    pub protected: Cell<Option<(u64, u64)>>,
 }
 impl Window {
     pub fn new(base: u64, size: usize) -> Result<Self, String> {
@@ -41,6 +42,7 @@ impl Window {
             size,
             ops: RefCell::new(None),
             probe: Cell::new(None),
+            protected: Cell::new(None),
         })
     }
     pub fn begin(&self) {
@@ -66,13 +68,19 @@ impl Window {
             return Ok(());
         }
         if let Some((base, target, byte, seen)) = self.probe.get()
-            && addr >= super::byte_memory::ARENA_START
-            && addr < super::byte_memory::ARENA_END
+            && (super::byte_memory::ARENA_START..super::byte_memory::ARENA_END).contains(&addr)
         {
             if addr != target || target < base || data != [byte] || seen || write {
                 return err("file fold READ touched wrong mapped byte");
             }
             self.probe.set(Some((base, target, byte, true)));
+        } else if let Some((base, len)) = self.protected.get()
+            && addr < base + len
+            && addr
+                .checked_add(data.len() as u64)
+                .is_none_or(|end| end > base)
+        {
+            return err("fold main backing accessed outside checked snapshot read");
         }
         Ok(())
     }
@@ -366,6 +374,11 @@ mod tests {
         assert_eq!(ops[0].offset, 1);
         assert_eq!(ops[0].bytes[0], 7);
         let map = super::super::byte_memory::ARENA_START;
+        w.protected.set(Some((map, 17)));
+        w.begin();
+        assert!(w.mapped(map + 2, &[71], false).is_err());
+        assert!(w.mapped(map + 1, &[0; 16], true).is_err());
+        assert!(w.mapped(map + 17, &[0], false).is_ok());
         w.probe.set(Some((map, map + 2, 71, false)));
         w.begin();
         assert!(w.mapped(map + 1, &[71], false).is_err());
