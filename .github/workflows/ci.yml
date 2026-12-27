@@ -483,6 +483,8 @@ jobs:
             typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_u8_i16_payload_native_after_exact_gate
             typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_rehash4096_native_after_exact_gate
             typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_peer4096_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_i16_bool_collision_native_after_exact_gate
+            typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_u8_u64_refill_native_after_exact_gate
           )
           for test in "${model_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
@@ -490,9 +492,9 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --lib -- "$test" --exact
           done
           # Fixed source and retained original image, exact full/short model
-          # gate before each of the twelve fixed ordinary Linux runs (three narrow,
-          # three wide, two sparse Slots256, two typed Slots8 and two sparse
-          # Slots4096). Dense Slots256 and the maximum ordinary Slots4096
+          # gate before each of the fourteen fixed ordinary Linux runs (three narrow,
+          # three wide, two sparse Slots256, two typed Slots8, two sparse
+          # Slots4096 and two typed Set Slots8). Dense Slots256 and the maximum ordinary Slots4096
           # workload remain model-only; no denial sweep or public/user-selected executable.
           for test in "${native_tests[@]}"; do
             [[ $(grep -Fxc "$test: test" <<< "$listed") == 1 ]]
@@ -641,6 +643,8 @@ jobs:
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_typed_heap_map_u8_i16_payload_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_rehash4096_native_after_exact_gate
           --skip typed_sequence_kernel::heap_map_fixture::physical::private_slots4096_heap_map_peer4096_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_i16_bool_collision_native_after_exact_gate
+          --skip typed_sequence_kernel::heap_map_fixture::physical::private_heap_set_u8_u64_refill_native_after_exact_gate
 
   compiler_codegen_proof_corpus:
     runs-on: ubuntu-24.04

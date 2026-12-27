@@ -1,4 +1,4 @@
-# Private Set emitter/gate integration plan
+# Private Set emitter/gate integration
 
 This private source candidate starts from `VerifiedHeapSet`, not Map Graph or
 MapPut. Two fixed sources cover i16 collisions/wrap and bool peer, u8
@@ -8,8 +8,10 @@ Bool true (machine exit 1), with all full response returns independently
 computed from the first allocation. Missing sites are [2,3,12] and
 [2,3,10]. Duplicate status is 1 with no lane writes/revision change;
 full status is 2. Source SetContains/SetRemove expose only Bool, not a
-previous value. These tests are model-only compiled fixtures, not public
-admission or physical evidence.
+previous value. Every complete and shorter allocation history is checked in the independent
+model. Both fixed source fixtures additionally have a controlled ordinary Linux
+observation of exit 1 after the original retained image passed the full gate.
+These observations do not cover actual allocation denial, general Set source admission, or public compilation; the latter is separately gated below.
 
 ## Shared layout, separate operations and authority
 
@@ -18,7 +20,7 @@ machinery is reused via a private read-only layout adapter over the sealed
 SetGraph. The emitted operation abstraction retains a separate
 layout opcode (`Map` or `Set`) or equivalent explicit instruction descriptor;
 never translate SetInsert into MapPut, never attach a raw Graph, never
-create a classifier/public authority from a Set proof. Retain the old
+derive public authority from an arbitrary Set proof. Retain the old
 Map/Typed emission paths byte identical and use existing role geometry:
 owner slots first; two words per result; only the first word is exposed as
 a source status/Bool. The second word initializes to zero and remains
@@ -29,7 +31,7 @@ belong to source-specific typed result catalog. Native return is limited
 first to canonically encoded Bool or u64 byte-domain contract/result; a
 wider mathematical result is rejected before link.
 
-Runtime agent's isolated `compile_heap_set_runtime()` (cfg(test)) has
+The isolated `compile_heap_set_runtime()` has
 `rable_map_create`, `rable_map_try_reserve`, `rable_set_insert(token,key)`
 with reply RAX=status/RDX=0, `rable_map_get`, `rable_map_remove` first word
 Bool and RDX=0, `rable_map_drop`. No map_put. Immutable read-only symbol
@@ -46,15 +48,16 @@ observed wire roles, initialized neutral/stale lanes, mappings, identity,
 full/short schedules and precise missing reserve. Reject other mode/tier,
 changed source/plan/bytes, missing history, unsupported return before
 link, and forged duplicate write. Keep one original non-executable 0400
-image + held descriptor; no path/publication getter. Reobserve exact same
-bytes before/after each proof history, no relink, no process. No native
-host authority exists in the emitter or gate. Only a separate explicitly
-approved future fixed physical gate could launch one exact original after
-all of these checks; not part of this source stage.
+image + held descriptor; no exposed raw Map publication route. Reobserve exact same
+bytes before/after each proof history, no relink, no process. No native host authority exists in the emitter or model gate. A separate
+private physical test gate accepts only these two exact fixed source kinds,
+rechecks the original retained image and all histories, and launches once
+under controlled bounds. These ignored tests are individually required in
+CI after their model-only checks; this private path grants no public launch or publication authority.
 
-## Explicit public candidate
+## Explicit public profile
 
-The public candidate introduces a separate `build --profile heap-set` route.
+The public compiler uses a separate `build --profile heap-set` route.
 SelectedSetInputs is minted from exact set source via `verify_set`; only the
 pointer-bound SetSelected link admission can set `selected_for_set_public`.
 Raw selected_for_public remains false. ModelMatchedSet checks every exact
