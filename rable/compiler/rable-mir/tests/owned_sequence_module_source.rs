@@ -145,7 +145,7 @@ fn unit_and_zero_width_copy_helper() {
 fn exact_signatures_effects_and_contracts() {
     rejects(
         &UNIT.replace("fn echo(v:", "fn echo(mut v:"),
-        "immutable copy or owner bindings",
+        "distinct immutable copy, owner or scoped loan bindings",
     );
     rejects(
         &UNIT.replace("fn echo(v:[u8;0])", "fn echo(v:Vec<u8>)"),
