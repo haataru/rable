@@ -112,7 +112,6 @@ fn validate_object_kind(
     Ok(())
 }
 
-#[cfg(test)]
 pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;

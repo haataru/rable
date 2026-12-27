@@ -1264,8 +1264,10 @@ pub use typed_mutation_fixture::{
     MixedMutationArtifactReport, TypedMutationArtifactReport, build_mixed_mutation_elf,
     build_typed_mutation_elf, typed_mutation_profile,
 };
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod heap_map_gate;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use heap_map_gate::{HeapMapArtifactReport, build_heap_map_elf};
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod typed_sample_fixture;
 

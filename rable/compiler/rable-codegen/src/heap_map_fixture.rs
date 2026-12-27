@@ -1,5 +1,5 @@
-//! Private one-frame heap HashMap emitter. No public source route, output
-//! path, generated process, general lifetime or arbitrary element support.
+//! Sealed one-frame heap HashMap emitter, no direct publication authority.
+//! No generated process, general lifetime or arbitrary element support.
 //! Every machine call and marker is captured from the compiler-produced CLIF,
 //! finalized relocation/range, and exact linked function bytes. The independent
 //! source/reference and decoder gate owns any interpretation of the evidence.
@@ -571,6 +571,7 @@ fn object(graph: &Graph) -> Result<(Vec<u8>, Captured), String> {
 
 // Private model evidence only; even crate-local users receive no image path.
 pub(crate) struct LinkedHeapMap {
+    source: String,
     bytes: Vec<u8>,
     plan: HeapMapPlan,
     directory: tempfile::TempDir,
@@ -578,6 +579,39 @@ pub(crate) struct LinkedHeapMap {
     original: fs::File,
 }
 impl LinkedHeapMap {
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+    #[cfg(test)]
+    pub(crate) fn private_path(&self) -> &Path {
+        &self.path
+    }
+    /// Only the independently checked gate can construct this token. Bind
+    /// that token to this exact artifact, not just another identical plan.
+    pub(crate) fn publish_matched(
+        &self,
+        matched: &crate::heap_map_gate::ModelMatched<'_>,
+        output: &Path,
+    ) -> Result<(), String> {
+        if !std::ptr::eq(self, matched.artifact()) {
+            return Err("heap map publication token belongs to another image".into());
+        }
+        let output = crate::typed_sequence::destination(output)?;
+        if self.path.parent().and_then(Path::parent) != output.parent() {
+            return Err("heap map publication requires exact destination parent".into());
+        }
+        self.check()?;
+        self.original
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .map_err(|e| e.to_string())?;
+        self.check_mode(0o500)?;
+        // Atomic, same-filesystem no-clobber publication of the *observed*
+        // original. A late destination occupant or dangling link wins; no
+        // fallback copies or overwrites it.
+        fs::hard_link(&self.path, &output)
+            .map_err(|e| format!("cannot publish {}: {e}", output.display()))?;
+        Ok(())
+    }
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -638,13 +672,21 @@ impl LinkedHeapMap {
         check_image(&self.path, &self.directory, &self.bytes)
     }
 }
+#[cfg(test)]
 pub(crate) fn link_heap_map(
     proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
+) -> Result<LinkedHeapMap, String> {
+    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+    link_heap_map_in(proof, directory)
+}
+
+pub(crate) fn link_heap_map_in(
+    proof: &rable_logic::heap_map_proof::VerifiedHeapMap,
+    directory: tempfile::TempDir,
 ) -> Result<LinkedHeapMap, String> {
     let graph = proof.graph();
     let (object, capture) = object(graph)?;
     let runtime = buffer_link::compile_heap_map_runtime()?;
-    let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     let path = directory.path().join("model-only-heap-map");
@@ -658,6 +700,7 @@ pub(crate) fn link_heap_map(
     let bytes = read_image(&path)?;
     capture.bind(&bytes, true)?;
     let result = LinkedHeapMap {
+        source: graph.source().to_owned(),
         bytes,
         plan: capture.plan,
         directory,
@@ -668,5 +711,6 @@ pub(crate) fn link_heap_map(
     Ok(result)
 }
 
+#[cfg(test)]
 #[path = "heap_map_physical.rs"]
 mod physical;

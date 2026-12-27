@@ -1062,3 +1062,27 @@ the loop stop reason, not the source u8 status; source status 255 remains
 valid data. The build performs finite model/native correspondence checks
 before atomic no-clobber publication, and does not admit arbitrary effects.
 See [shape, stop codes, examples and validation limits](bounded-stream-transition-cli.md#bounded-stream-report-executable).
+
+## Bounded heap-map build (explicit model-only profile)
+
+```sh
+rable build compiler/rable-codegen/tests/fixtures/public_heap_map_collision.rb --profile heap-map -o out-map
+```
+
+The standalone verified main has no parameters, returns u64 with an explicit
+finite exit-domain contract, and declares only Alloc. This first native
+associative owner admits exactly `HashMap<u64,u64>` with literal operations,
+direct call-scoped owner borrows and explicit move/drop. Capacities exactly
+0/2/4/8, at most two live owners, at most three positive reserve sites and
+64 operations. See [the precise staged source model](heap-map-private-profile.md)
+for intrinsic results and supported source shape.
+
+The compiler binds the original source bytes and proof to a single retained
+ELF, compares independent typed source, table/ownership byte and decoded
+machine observations for every full and shorter allocation history. It
+rejects malformed, unsupported or inconclusive graphs without fallback and
+never executes generated code during compilation. The retained image is
+published without clobbering an existing output, including dangling links.
+The report gives full and shorter complete/incomplete counts, modeled normal
+exit and modeled exit codes. This is not arbitrary generic HashMap, borrowed
+iteration, proof of Linux behavior or a general allocator interface.

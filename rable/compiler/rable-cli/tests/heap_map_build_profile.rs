@@ -1,0 +1,111 @@
+//! Compile-only checks; never execute the generated ELF.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Output},
+};
+
+const COLLISION: &str =
+    include_str!("../../rable-codegen/tests/fixtures/public_heap_map_collision.rb");
+const RETRY: &str = include_str!("../../rable-codegen/tests/fixtures/public_heap_map_retry.rb");
+
+fn cli(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rable"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn build(dir: &Path) -> Output {
+    cli(
+        dir,
+        &["build", "main.rb", "--profile", "heap-map", "-o", "out"],
+    )
+}
+
+#[test]
+fn heap_map_cli_builds_two_custom_sources_without_execution() {
+    for (source, status, histories) in [
+        (COLLISION, 37, "2 full modeled allocation histories"),
+        (RETRY, 11, "4 full modeled allocation histories"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("main.rb"), source).unwrap();
+        let result = build(dir.path());
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report = String::from_utf8_lossy(&result.stdout);
+        assert!(report.contains("bounded heap-map profile"));
+        assert!(report.contains(histories));
+        assert!(report.contains(&format!("modeled ordinary exit {status}")));
+        assert!(report.contains("the generated ELF was not executed"));
+        let target = dir.path().join("out");
+        let bytes = fs::read(&target).unwrap();
+        assert!(bytes.starts_with(b"\x7fELF"));
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o500
+        );
+        assert!(!build(dir.path()).status.success());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn heap_map_cli_refuses_unsupported_source_no_fallback_and_no_clobber() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.rb");
+    let out = dir.path().join("out");
+    for source in [
+        COLLISION.replace("result==0 || result==37", "result==0"),
+        COLLISION.replace("HashMap<u64,u64>", "HashMap<u64,u8>"),
+        COLLISION.replace("map_drop(moved);", ""),
+        COLLISION.replace("map_get(&moved,8)", "map_get(&readings,8)"),
+        COLLISION.replace(
+            "map_try_reserve(&mut readings,4)",
+            "map_try_reserve(&mut readings,5)",
+        ),
+        COLLISION.replace("effects [Alloc]", "effects [Alloc, Io]"),
+        format!("mod hidden;\n{COLLISION}"),
+    ] {
+        fs::write(&main, source).unwrap();
+        assert!(!build(dir.path()).status.success());
+        assert!(!out.exists());
+    }
+    fs::write(&main, COLLISION).unwrap();
+    for args in [
+        vec!["build", "main.rb", "--profile", "heap-map"],
+        vec![
+            "build",
+            "main.rb",
+            "--profile",
+            "heap-map",
+            "-o",
+            "out",
+            "--profile",
+            "resource",
+        ],
+        vec!["build", "main.rb", "-o", "out"],
+        vec![
+            "build",
+            "main.rb",
+            "--profile",
+            "typed-sequence",
+            "-o",
+            "out",
+        ],
+        vec!["build", "main.rb", "--profile", "heap-map", "-o", "main.rb"],
+    ] {
+        assert!(!cli(dir.path(), &args).status.success());
+        assert!(!out.exists());
+        assert_eq!(fs::read_to_string(&main).unwrap(), COLLISION);
+    }
+    std::os::unix::fs::symlink("missing", &out).unwrap();
+    assert!(!build(dir.path()).status.success());
+    assert!(fs::symlink_metadata(&out).unwrap().is_symlink());
+}

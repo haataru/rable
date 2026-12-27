@@ -212,6 +212,15 @@ fn read_standalone_snapshot(
     }])
 }
 
+/// Exact standalone source bytes only. The heap-map graph verifies the raw
+/// parse itself and retains this owned source; no module discovery or
+/// effectful file reading beyond this explicitly selected .rb source.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn load_heap_map_source(path: &Path) -> Result<String, FrontEndFailure> {
+    let [source] = read_standalone_snapshot(path, "heap-map", true)?;
+    Ok(source.source)
+}
+
 /// The file-prefix profile preserves its existing standalone source rules.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) fn load_file_prefix(

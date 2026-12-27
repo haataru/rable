@@ -6,6 +6,7 @@ mod constant_stdout;
 mod file_buffer_cli;
 mod file_fold_cli;
 mod file_prefix_cli;
+mod heap_map_cli;
 mod help;
 mod linear_file;
 mod mir_file;
@@ -62,6 +63,7 @@ enum BuildProfile {
     TypedSequence,
     Text,
     ScopedLoan,
+    HeapMap,
     FilePrefix,
     FileFold,
     FileReport,
@@ -119,6 +121,7 @@ enum Action {
     BuildTypedSequence(PathBuf),
     BuildText(PathBuf),
     BuildScopedLoan(PathBuf),
+    BuildHeapMap(PathBuf),
     BuildFilePrefix(PathBuf),
     BuildFileFold(PathBuf),
     BuildFileReport(PathBuf),
@@ -485,6 +488,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     BuildProfile::Text
                 } else if name == "scoped-loan" {
                     BuildProfile::ScopedLoan
+                } else if name == "heap-map" {
+                    BuildProfile::HeapMap
                 } else if name == "file-prefix" {
                     BuildProfile::FilePrefix
                 } else if name == "file-fold" {
@@ -493,7 +498,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
                     BuildProfile::FileReport
                 } else {
                     return Err(
-                        "unknown build profile; supported explicit profiles: resource, typed-sequence, text, file-prefix, file-fold, file-report, scoped-loan"
+                        "unknown build profile; supported explicit profiles: resource, typed-sequence, text, file-prefix, file-fold, file-report, scoped-loan, heap-map"
                             .into(),
                     );
                 });
@@ -520,6 +525,9 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<CommandLine, S
             Some(BuildProfile::ScopedLoan) => Action::BuildScopedLoan(
                 output.ok_or("build --profile scoped-loan requires -o OUTPUT")?,
             ),
+            Some(BuildProfile::HeapMap) => {
+                Action::BuildHeapMap(output.ok_or("build --profile heap-map requires -o OUTPUT")?)
+            }
             Some(BuildProfile::FilePrefix) => Action::BuildFilePrefix(
                 output.ok_or("build --profile file-prefix requires -o OUTPUT")?,
             ),
@@ -857,6 +865,7 @@ fn dispatch(i: Invocation) -> Result<u8, String> {
         Action::BuildTypedSequence(output) => sequence_module_cli::build(path, &output),
         Action::BuildText(output) => sequence_module_cli::build_text(path, &output),
         Action::BuildScopedLoan(output) => sequence_module_cli::build_scoped_loan(path, &output),
+        Action::BuildHeapMap(output) => heap_map_cli::build(path, &output),
         Action::BuildFilePrefix(output) => file_prefix_cli::build(path, &output),
         Action::BuildFileFold(output) => file_fold_cli::build(path, &output),
         Action::BuildFileReport(output) => file_fold_cli::build_report(path, &output),

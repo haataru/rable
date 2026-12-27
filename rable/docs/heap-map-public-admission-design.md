@@ -1,8 +1,9 @@
 # Planned model-only public heap-map admission
 
-Status: inactive design/source-only refactor. The private emitter stays
-test-only and the CLI must not recognize or advertise a heap-map route until
-exact integrated model and separately approved fixed native gates both pass.
+Status: explicit public candidate source implementation, still requiring
+integrated model acceptance and separately approved fixed native gates
+before publication to main. The new build path performs model-only
+publication; fixed native launch authority remains test-only.
 No general HashMap or host allocator correctness claim.
 
 ## Proposed route
@@ -29,7 +30,7 @@ exactly by byte equality to the sealed graph. Reject output equal to input or
 any existing file/symlink, including dangling links. Reject implicit output,
 duplicate profile selection and unsupported platform before emission.
 
-## Sealed stages (no public action yet)
+## Sealed stages
 
 1. `prepare_source(source)` in the same gate module is the common pure seam.
    Verify the exact source once and derive K from that graph. Require all
@@ -122,5 +123,5 @@ Proposed exact no-launch regression tests:
 The following files will need review at activation only:
 `rable-codegen/src/heap_map_gate.rs`, `heap_map_fixture.rs`,
 `buffer_link.rs`, existing codegen exports and the CLI's explicit build action,
-snapshot reader and help. All remain test-only/inactive in this design
-checkpoint except the reusable pure preparation within the private test gate.
+snapshot reader and help. The public candidate enables only the model-only path; fixed native harness,
+literal fixture assertions and their test authority remain test-only.
