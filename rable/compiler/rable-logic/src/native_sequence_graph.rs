@@ -1,8 +1,9 @@
 //! Closed, proof-bound structural byte plan and independent mathematical
 //! execution. No native instructions, host calls, or executable admission.
 use crate::{
-    PreparedNativeSequence, SequenceByteError as Error, SequenceByteSnapshot,
-    SequenceByteTransactions, SequenceSite,
+    NativeSequenceLayout, NativeSequenceLayoutError, PreparedNativeSequence,
+    SequenceByteError as Error, SequenceByteSnapshot, SequenceByteTransactions, SequenceSite,
+    VerifiedSequenceModule,
 };
 use rable_mir::owned_sequence::{self as ir, Exit, LocalKind, Op, Operand, ShapeId};
 use rable_mir::{BlockId, LocalId, Ty};
@@ -214,25 +215,7 @@ pub fn lower_byte_sequence_graph<'a>(
         for op in &block.ops {
             instructions.push(lower_byte_local_instruction(prepared, &main.locals, op)?);
         }
-        let exit = match &block.exit {
-            Exit::Goto(next) => ByteSequenceExit::Goto(*next),
-            Exit::Branch {
-                condition,
-                then_block,
-                else_block,
-            } => ByteSequenceExit::Branch {
-                condition: lower_byte_operand(prepared, condition)?,
-                then_block: *then_block,
-                else_block: *else_block,
-            },
-            Exit::Return(Some(value)) => {
-                ByteSequenceExit::Return(lower_byte_operand(prepared, value)?)
-            }
-            Exit::Return(None)
-            | Exit::ReturnOwner(_)
-            | Exit::TryPop { .. }
-            | Exit::TryReplace { .. } => return Err(Error::WrongRole),
-        };
+        let exit = lower_ordinary_exit(prepared, &block.exit)?;
         blocks.push(ByteSequenceBlock { instructions, exit });
     }
     Ok(PreparedByteSequenceGraph {
@@ -240,6 +223,237 @@ pub fn lower_byte_sequence_graph<'a>(
         blocks,
         entry: main.entry,
     })
+}
+
+fn lower_ordinary_exit(prepared: &PreparedNativeSequence<'_>, exit: &Exit) -> R<ByteSequenceExit> {
+    Ok(match exit {
+        Exit::Goto(next) => ByteSequenceExit::Goto(*next),
+        Exit::Branch {
+            condition,
+            then_block,
+            else_block,
+        } => ByteSequenceExit::Branch {
+            condition: lower_byte_operand(prepared, condition)?,
+            then_block: *then_block,
+            else_block: *else_block,
+        },
+        Exit::Return(Some(value)) => ByteSequenceExit::Return(lower_byte_operand(prepared, value)?),
+        Exit::Return(None)
+        | Exit::ReturnOwner(_)
+        | Exit::TryPop { .. }
+        | Exit::TryReplace { .. } => return Err(Error::WrongRole),
+    })
+}
+
+/// Separate, model-only replacement terminator. It is not a legacy return
+/// marker: a future decoder must bind an explicit replacement exit site and
+/// observe the complete Some/None transaction before selecting the branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ByteReplaceExit {
+    Ordinary(ByteSequenceExit),
+    TryReplace {
+        owner: LocalId,
+        index: ByteSequenceOperand,
+        value: ByteSequenceOperand,
+        dest: LocalId,
+        some_block: BlockId,
+        none_block: BlockId,
+    },
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ByteReplaceBlock {
+    pub instructions: Vec<ByteSequenceInstruction>,
+    pub exit: ByteReplaceExit,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ByteReplacePreparationError {
+    Layout(NativeSequenceLayoutError),
+    Lowering { site: SequenceSite, error: Error },
+    Bounds,
+    IncompleteHistory(u8),
+}
+
+/// Immutable exact, one-frame replacement byte plan. Deliberately no native
+/// preparation/legacy graph accessor or conversion; existing native and
+/// composed consumers still reject all conditional mutation exits.
+#[derive(Debug)]
+pub struct PreparedByteReplaceGraph<'a> {
+    prepared: PreparedNativeSequence<'a>,
+    blocks: Vec<ByteReplaceBlock>,
+    entry: BlockId,
+    max_growth_responses: usize,
+}
+impl PreparedByteReplaceGraph<'_> {
+    pub fn verified_module(&self) -> &VerifiedSequenceModule {
+        self.prepared.verified_module()
+    }
+    pub fn layout(&self, shape: ShapeId) -> Option<&NativeSequenceLayout<'_>> {
+        self.prepared.layout(shape)
+    }
+    pub fn blocks(&self) -> &[ByteReplaceBlock] {
+        &self.blocks
+    }
+    pub fn entry(&self) -> BlockId {
+        self.entry
+    }
+    pub fn max_growth_responses(&self) -> usize {
+        self.max_growth_responses
+    }
+}
+
+/// Check the same closed, flat nominal Copy layout with bounded mathematical
+/// replacement. All stored sites, including dead sites, are checked. Only
+/// constant reserve/ordinary read/replacement index operands are supported;
+/// for replacement, the index is never scaled before checking membership in
+/// the initialized prefix (including u64::MAX). All eight three-response
+/// allocation schedules must complete; no recorded proof result is used to
+/// fabricate a byte observation. No runtime, ABI, or native admission.
+pub fn prepare_byte_replace_graph(
+    verified: &VerifiedSequenceModule,
+) -> Result<PreparedByteReplaceGraph<'_>, ByteReplacePreparationError> {
+    use ByteReplacePreparationError as E;
+    const CAP: u64 = 64;
+    const FRAME: usize = 4096;
+    const GROWTH: usize = 3;
+    let prepared = crate::native_sequence_layout::prepare_one_frame_layout(verified, true)
+        .map_err(E::Layout)?;
+    let module = verified.module();
+    let main = &module.functions[0];
+    if main.effects != [ir::Effect::Alloc] {
+        return Err(E::Bounds);
+    }
+    for shape in 0..module.shapes.len() {
+        if !prepared
+            .layout(shape)
+            .is_some_and(|layout| (1..=CAP).contains(&layout.stride()))
+        {
+            return Err(E::Bounds);
+        }
+    }
+    let mut frame = 0usize;
+    for local in &main.locals {
+        let width = match local.kind {
+            LocalKind::Owner(_) => 8,
+            LocalKind::Value(shape) => prepared.layout(shape).ok_or(E::Bounds)?.stride() as usize,
+        };
+        frame = frame
+            .checked_add(width.checked_add(7).ok_or(E::Bounds)? & !7)
+            .ok_or(E::Bounds)?;
+    }
+    if frame == 0 || frame > FRAME {
+        return Err(E::Bounds);
+    }
+    let literal = |operand: &ByteSequenceOperand| -> Option<u64> {
+        let ByteSequenceOperand::Literal(value) = operand else {
+            return None;
+        };
+        if prepared.layout(value.shape)?.ty() != &Ty::U64 {
+            return None;
+        }
+        Some(u64::from_le_bytes(value.bytes.as_slice().try_into().ok()?))
+    };
+    let mut blocks = Vec::with_capacity(main.blocks.len());
+    for (block, body) in main.blocks.iter().enumerate() {
+        let mut instructions = Vec::with_capacity(body.ops.len());
+        for (op, instruction) in body.ops.iter().enumerate() {
+            let site = SequenceSite {
+                block,
+                op: Some(op),
+            };
+            let lowered = lower_byte_local_instruction(&prepared, &main.locals, instruction)
+                .map_err(|error| E::Lowering { site, error })?;
+            let range = match &lowered {
+                ByteSequenceInstruction::Reserve { owner, target, .. } => {
+                    Some((*owner, target, false))
+                }
+                ByteSequenceInstruction::At { owner, index, .. } => Some((*owner, index, true)),
+                _ => None,
+            };
+            if let Some((owner, operand, read)) = range {
+                let Some(ir::LocalDecl {
+                    kind: LocalKind::Owner(shape),
+                    ..
+                }) = main.locals.get(owner)
+                else {
+                    return Err(E::Lowering {
+                        site,
+                        error: Error::WrongRole,
+                    });
+                };
+                let extent = literal(operand)
+                    .and_then(|n| n.checked_add(u64::from(read)))
+                    .and_then(|n| prepared.layout(*shape)?.byte_count(n));
+                if !extent.is_some_and(|extent| extent <= CAP) {
+                    return Err(E::Lowering {
+                        site,
+                        error: Error::OutsideProfile,
+                    });
+                }
+            }
+            instructions.push(lowered);
+        }
+        let site = SequenceSite { block, op: None };
+        let lower = |operand| {
+            lower_byte_operand(&prepared, operand).map_err(|error| E::Lowering { site, error })
+        };
+        let exit = match &body.exit {
+            Exit::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                some_block,
+                none_block,
+            } => {
+                let index = lower(index)?;
+                if literal(&index).is_none() {
+                    return Err(E::Lowering {
+                        site,
+                        error: Error::OutsideProfile,
+                    });
+                }
+                ByteReplaceExit::TryReplace {
+                    owner: *owner,
+                    index,
+                    value: lower(value)?,
+                    dest: *dest,
+                    some_block: *some_block,
+                    none_block: *none_block,
+                }
+            }
+            ordinary => ByteReplaceExit::Ordinary(
+                lower_ordinary_exit(&prepared, ordinary)
+                    .map_err(|error| E::Lowering { site, error })?,
+            ),
+        };
+        blocks.push(ByteReplaceBlock { instructions, exit });
+    }
+    let mut graph = PreparedByteReplaceGraph {
+        prepared,
+        blocks,
+        entry: main.entry,
+        max_growth_responses: 0,
+    };
+    for mask in 0u8..8 {
+        let responses = std::array::from_fn::<_, GROWTH, _>(|i| {
+            if mask & (1 << i) == 0 {
+                ReserveResponse::Denied
+            } else {
+                ReserveResponse::Available
+            }
+        });
+        let report = evaluate_byte_replace_graph(&graph, &responses);
+        if !matches!(report.completion, ByteSequenceCompletion::Returned(_))
+            || !report.live.is_empty()
+            || report.responses_consumed > GROWTH
+            || report.responses_consumed + report.unused_responses != GROWTH
+        {
+            return Err(E::IncompleteHistory(mask));
+        }
+        graph.max_growth_responses = graph.max_growth_responses.max(report.responses_consumed);
+    }
+    Ok(graph)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -297,6 +511,26 @@ pub struct ByteSequenceStep {
     pub live: Vec<SequenceByteSnapshot>,
 }
 
+/// Replacement-specific observation, intentionally not accepted by legacy
+/// native graph comparators. No native return marker is reused for this event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ByteReplaceEvent {
+    Ordinary(ByteSequenceEvent),
+    TryReplace {
+        owner: LocalId,
+        index: u64,
+        value: PackedSequenceCopy,
+        dest: LocalId,
+        old: Option<PackedSequenceCopy>,
+    },
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ByteReplaceStep {
+    pub site: SequenceSite,
+    pub event: ByteReplaceEvent,
+    pub live: Vec<SequenceByteSnapshot>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ByteSequenceCompletion {
     Returned(u8),
@@ -317,14 +551,74 @@ pub struct ByteSequenceReport {
     pub unused_responses: usize,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct ByteReplaceReport {
+    pub completion: ByteSequenceCompletion,
+    pub steps: Vec<ByteReplaceStep>,
+    pub live: Vec<SequenceByteSnapshot>,
+    pub responses_consumed: usize,
+    pub unused_responses: usize,
+}
+
+#[derive(Clone, Copy)]
+enum MachineGraph<'a> {
+    Ordinary(&'a PreparedByteSequenceGraph<'a>),
+    Replace(&'a PreparedByteReplaceGraph<'a>),
+}
+enum ModelExit<'a> {
+    Ordinary(&'a ByteSequenceExit),
+    Replacement(&'a ByteReplaceExit),
+}
+impl<'a> MachineGraph<'a> {
+    fn prepared(self) -> &'a PreparedNativeSequence<'a> {
+        match self {
+            Self::Ordinary(g) => g.prepared,
+            Self::Replace(g) => &g.prepared,
+        }
+    }
+    fn entry(self) -> BlockId {
+        match self {
+            Self::Ordinary(g) => g.entry,
+            Self::Replace(g) => g.entry,
+        }
+    }
+    fn block(self, id: BlockId) -> Option<(&'a [ByteSequenceInstruction], ModelExit<'a>)> {
+        match self {
+            Self::Ordinary(g) => g
+                .blocks
+                .get(id)
+                .map(|b| (b.instructions.as_slice(), ModelExit::Ordinary(&b.exit))),
+            Self::Replace(g) => g.blocks.get(id).map(|b| {
+                (
+                    b.instructions.as_slice(),
+                    match &b.exit {
+                        ByteReplaceExit::Ordinary(exit) => ModelExit::Ordinary(exit),
+                        exit @ ByteReplaceExit::TryReplace { .. } => ModelExit::Replacement(exit),
+                    },
+                )
+            }),
+        }
+    }
+}
+enum ModelTrace {
+    Ordinary(Vec<ByteSequenceStep>),
+    Replace(Vec<ByteReplaceStep>),
+}
+struct ModelEvaluation {
+    completion: ByteSequenceCompletion,
+    steps: ModelTrace,
+    live: Vec<SequenceByteSnapshot>,
+    responses_consumed: usize,
+    unused_responses: usize,
+}
 struct Machine<'a> {
-    graph: &'a PreparedByteSequenceGraph<'a>,
+    graph: MachineGraph<'a>,
     storage: SequenceByteTransactions<'a>,
     copies: Vec<Option<PackedSequenceCopy>>,
     responses: &'a [ReserveResponse],
     consumed: usize,
     remaining: usize,
-    steps: Vec<ByteSequenceStep>,
+    steps: ModelTrace,
 }
 
 impl Machine<'_> {
@@ -333,7 +627,7 @@ impl Machine<'_> {
         Ok(())
     }
     fn declaration(&self, local: LocalId) -> R<ir::LocalDecl> {
-        self.graph.prepared.verified_module().module().functions[0]
+        self.graph.prepared().verified_module().module().functions[0]
             .locals
             .get(local)
             .copied()
@@ -366,7 +660,7 @@ impl Machine<'_> {
             return Err(Error::Occupied);
         }
         self.graph
-            .prepared
+            .prepared()
             .layout(value.shape)
             .ok_or(Error::WrongType)?
             .decode_copy_bytes(&value.bytes)
@@ -379,7 +673,7 @@ impl Machine<'_> {
         let shape = self.copy_shape(local)?;
         if self
             .graph
-            .prepared
+            .prepared()
             .layout(shape)
             .ok_or(Error::WrongType)?
             .ty()
@@ -393,7 +687,7 @@ impl Machine<'_> {
         let value = self.operand(operand)?;
         if self
             .graph
-            .prepared
+            .prepared()
             .layout(value.shape)
             .ok_or(Error::WrongType)?
             .ty()
@@ -409,7 +703,7 @@ impl Machine<'_> {
         let value = self.operand(operand)?;
         if self
             .graph
-            .prepared
+            .prepared()
             .layout(value.shape)
             .ok_or(Error::WrongType)?
             .ty()
@@ -539,6 +833,95 @@ impl Machine<'_> {
             },
         })
     }
+    fn replace(&mut self, site: SequenceSite, exit: &ByteReplaceExit) -> R<BlockId> {
+        let ByteReplaceExit::TryReplace {
+            owner,
+            index,
+            value,
+            dest,
+            some_block,
+            none_block,
+        } = exit
+        else {
+            return Err(Error::Invariant);
+        };
+        if !matches!(&self.steps, ModelTrace::Replace(_)) {
+            return Err(Error::Invariant);
+        }
+        let (owner, dest) = (*owner, *dest);
+        let index = self.number(index)?;
+        let value = self.operand(value)?;
+        let decl = self.declaration(owner)?;
+        if decl.kind != LocalKind::Owner(value.shape) || !decl.mutable {
+            return Err(Error::WrongRole);
+        }
+        if self.copy_shape(dest)? != value.shape {
+            return Err(Error::WrongType);
+        }
+        if self.copies.get(dest).ok_or(Error::WrongRole)?.is_some() {
+            return Err(Error::Occupied);
+        }
+        let layout = self
+            .graph
+            .prepared()
+            .layout(value.shape)
+            .ok_or(Error::WrongType)?;
+        layout
+            .decode_copy_bytes(&value.bytes)
+            .ok_or(Error::WrongType)?;
+        if !self.storage.well_formed() {
+            return Err(Error::Invariant);
+        }
+        let some = index < self.storage.len(owner)?;
+        // Preflight the destination, exact trace work, and representation
+        // before any mutation. Replacement preserves every live extent, so
+        // the observation's byte cost is known before the transaction.
+        let live_bytes = self
+            .storage
+            .snapshots()
+            .iter()
+            .map(|s| s.initialized.len() + 1)
+            .sum::<usize>();
+        let old_bytes = if some { value.bytes.len() } else { 0 };
+        self.charge(live_bytes + value.bytes.len() + old_bytes + 1)?;
+        if some {
+            self.charge(old_bytes)?;
+        }
+        let old = self
+            .storage
+            .replace_packed(owner, index, value.shape, &value.bytes)?
+            .map(|bytes| PackedSequenceCopy {
+                shape: value.shape,
+                bytes,
+            });
+        if old.is_some() != some {
+            return Err(Error::Invariant);
+        }
+        // No fallible copy write remains: Some's vacant exact-shape slot
+        // and complete canonical old encoding were validated before mutation.
+        if let Some(old) = &old {
+            self.copies[dest] = Some(old.clone());
+        }
+        if !self.storage.well_formed() {
+            return Err(Error::Invariant);
+        }
+        let ModelTrace::Replace(steps) = &mut self.steps else {
+            return Err(Error::Invariant);
+        };
+        steps.push(ByteReplaceStep {
+            site,
+            event: ByteReplaceEvent::TryReplace {
+                owner,
+                index,
+                value,
+                dest,
+                old,
+            },
+            live: self.storage.snapshots(),
+        });
+        Ok(if some { *some_block } else { *none_block })
+    }
+
     fn observe(&mut self, site: SequenceSite, event: ByteSequenceEvent) -> R<()> {
         if !self.storage.well_formed() {
             return Err(Error::Invariant);
@@ -555,24 +938,31 @@ impl Machine<'_> {
             _ => 1,
         };
         self.charge(bytes + event_bytes + 1)?;
-        self.steps.push(ByteSequenceStep { site, event, live });
+        match &mut self.steps {
+            ModelTrace::Ordinary(steps) => steps.push(ByteSequenceStep { site, event, live }),
+            ModelTrace::Replace(steps) => steps.push(ByteReplaceStep {
+                site,
+                event: ByteReplaceEvent::Ordinary(event),
+                live,
+            }),
+        }
         Ok(())
     }
 
     fn run(&mut self) -> ByteSequenceCompletion {
         let graph = self.graph;
-        let mut block = graph.entry;
+        let mut block = graph.entry();
         loop {
             let site = SequenceSite { block, op: None };
             let stopped = |site, error| ByteSequenceCompletion::Stopped { site, error };
             if let Err(error) = self.charge(1) {
                 return stopped(site, error);
             }
-            let Some(current) = graph.blocks.get(block) else {
+            let Some((instructions, exit)) = graph.block(block) else {
                 return stopped(site, Error::Invariant);
             };
             // Graph storage is immutable and independent of copy/owner state.
-            for (op, instruction) in current.instructions.iter().enumerate() {
+            for (op, instruction) in instructions.iter().enumerate() {
                 let site = SequenceSite {
                     block,
                     op: Some(op),
@@ -584,7 +974,17 @@ impl Machine<'_> {
                     return stopped(site, error);
                 }
             }
-            match &current.exit {
+            let exit = match exit {
+                ModelExit::Ordinary(exit) => exit,
+                ModelExit::Replacement(exit) => match self.replace(site, exit) {
+                    Ok(next) => {
+                        block = next;
+                        continue;
+                    }
+                    Err(error) => return stopped(site, error),
+                },
+            };
+            match exit {
                 ByteSequenceExit::Goto(next) => block = *next,
                 ByteSequenceExit::Branch {
                     condition,
@@ -603,7 +1003,7 @@ impl Machine<'_> {
                         let value = self.operand(operand)?;
                         if self
                             .graph
-                            .prepared
+                            .prepared()
                             .layout(value.shape)
                             .ok_or(Error::WrongType)?
                             .ty()
@@ -635,24 +1035,80 @@ pub fn evaluate_byte_sequence_graph(
     graph: &PreparedByteSequenceGraph<'_>,
     responses: &[ReserveResponse],
 ) -> ByteSequenceReport {
+    let report = evaluate_model(MachineGraph::Ordinary(graph), responses);
+    let (completion, steps) = match report.steps {
+        ModelTrace::Ordinary(steps) => (report.completion, steps),
+        ModelTrace::Replace(_) => (
+            ByteSequenceCompletion::Stopped {
+                site: SequenceSite {
+                    block: graph.entry,
+                    op: None,
+                },
+                error: Error::Invariant,
+            },
+            Vec::new(),
+        ),
+    };
+    ByteSequenceReport {
+        completion,
+        steps,
+        live: report.live,
+        responses_consumed: report.responses_consumed,
+        unused_responses: report.unused_responses,
+    }
+}
+
+/// Execute the isolated mathematical replacement plan, never the source
+/// interpreter or a host runtime. Short schedules remain incomplete.
+pub fn evaluate_byte_replace_graph(
+    graph: &PreparedByteReplaceGraph<'_>,
+    responses: &[ReserveResponse],
+) -> ByteReplaceReport {
+    let report = evaluate_model(MachineGraph::Replace(graph), responses);
+    let (completion, steps) = match report.steps {
+        ModelTrace::Replace(steps) => (report.completion, steps),
+        ModelTrace::Ordinary(_) => (
+            ByteSequenceCompletion::Stopped {
+                site: SequenceSite {
+                    block: graph.entry,
+                    op: None,
+                },
+                error: Error::Invariant,
+            },
+            Vec::new(),
+        ),
+    };
+    ByteReplaceReport {
+        completion,
+        steps,
+        live: report.live,
+        responses_consumed: report.responses_consumed,
+        unused_responses: report.unused_responses,
+    }
+}
+
+fn evaluate_model(graph: MachineGraph<'_>, responses: &[ReserveResponse]) -> ModelEvaluation {
     let mut machine = Machine {
         graph,
-        storage: SequenceByteTransactions::new(graph.prepared),
+        storage: SequenceByteTransactions::new(graph.prepared()),
         copies: vec![
             None;
-            graph.prepared.verified_module().module().functions[0]
+            graph.prepared().verified_module().module().functions[0]
                 .locals
                 .len()
         ],
         responses,
         consumed: 0,
         remaining: MAX_TRACE_BYTE_WORK,
-        steps: vec![],
+        steps: match graph {
+            MachineGraph::Ordinary(_) => ModelTrace::Ordinary(Vec::new()),
+            MachineGraph::Replace(_) => ModelTrace::Replace(Vec::new()),
+        },
     };
     let completion = if responses.len() > ir::MAX_OPS {
         ByteSequenceCompletion::Stopped {
             site: SequenceSite {
-                block: graph.entry,
+                block: graph.entry(),
                 op: None,
             },
             error: Error::Limit,
@@ -660,7 +1116,7 @@ pub fn evaluate_byte_sequence_graph(
     } else {
         machine.run()
     };
-    ByteSequenceReport {
+    ModelEvaluation {
         completion,
         steps: machine.steps,
         live: machine.storage.snapshots(),

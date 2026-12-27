@@ -80,10 +80,12 @@ pub use composed_byte_sequence::{
 };
 mod native_sequence_graph;
 pub use native_sequence_graph::{
-    ByteSequenceBlock, ByteSequenceCompletion, ByteSequenceEvent, ByteSequenceExit,
-    ByteSequenceInstruction, ByteSequenceOperand, ByteSequenceReport, ByteSequenceStep,
-    PackedSequenceCopy, PreparedByteSequenceGraph, evaluate_byte_sequence_graph,
-    lower_byte_sequence_graph,
+    ByteReplaceBlock, ByteReplaceEvent, ByteReplaceExit, ByteReplacePreparationError,
+    ByteReplaceReport, ByteReplaceStep, ByteSequenceBlock, ByteSequenceCompletion,
+    ByteSequenceEvent, ByteSequenceExit, ByteSequenceInstruction, ByteSequenceOperand,
+    ByteSequenceReport, ByteSequenceStep, PackedSequenceCopy, PreparedByteReplaceGraph,
+    PreparedByteSequenceGraph, evaluate_byte_replace_graph, evaluate_byte_sequence_graph,
+    lower_byte_sequence_graph, prepare_byte_replace_graph,
 };
 mod native_sequence_layout;
 pub use native_sequence_layout::{

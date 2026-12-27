@@ -257,6 +257,16 @@ impl PreparedNativeSequence<'_> {
 pub fn prepare_native_sequence_layout(
     verified: &VerifiedSequenceModule,
 ) -> Result<PreparedNativeSequence<'_>, NativeSequenceLayoutError> {
+    prepare_one_frame_layout(verified, false)
+}
+
+/// Private representation preparation for the isolated replacement model.
+/// The result must not escape that model as executable admission evidence.
+/// The existing public entry always passes `false`.
+pub(crate) fn prepare_one_frame_layout(
+    verified: &VerifiedSequenceModule,
+    replacement_model: bool,
+) -> Result<PreparedNativeSequence<'_>, NativeSequenceLayoutError> {
     use NativeSequenceLayoutError::*;
     let module = verified.module();
     let checked = ir::check_module(module).map_err(|_| InvalidProofBinding)?;
@@ -307,6 +317,7 @@ pub fn prepare_native_sequence_layout(
         }
         match &body.exit {
             Exit::Goto(_) | Exit::Branch { .. } | Exit::Return(Some(_)) => (),
+            Exit::TryReplace { .. } if replacement_model => (),
             Exit::Return(None)
             | Exit::ReturnOwner(_)
             | Exit::TryPop { .. }
