@@ -595,7 +595,8 @@ impl LinkedHeapMap {
         matched: &crate::heap_map_gate::ModelMatched<'_>,
         output: &Path,
     ) -> Result<(), String> {
-        if !self.selected_for_public
+        if self.tier == HeapMapTier::Slots256
+            || !self.selected_for_public
             || self.tier != matched.tier()
             || !std::ptr::eq(self, matched.artifact())
         {
@@ -715,6 +716,7 @@ pub(crate) fn link_heap_map_selected_in(
     match proof.graph().tier() {
         HeapMapTier::Slots8 => link_heap_map_in(proof, directory),
         HeapMapTier::Slots16 | HeapMapTier::Slots64 => link_exact_heap_map(proof, directory, true),
+        HeapMapTier::Slots256 => Err("Slots256 is private-only; no selected/public emitter".into()),
     }
 }
 
@@ -737,11 +739,24 @@ fn link_exact_heap_map(
     use buffer_link::HeapMapRuntimeTier as Runtime;
     let graph = proof.graph();
     let tier = graph.tier();
+    if tier == HeapMapTier::Slots256 && (selected_for_public || !cfg!(test)) {
+        return Err("Slots256 is private-only; no public compilation".into());
+    }
     let (object, capture) = object(graph)?;
     let runtime = match tier {
         HeapMapTier::Slots8 => buffer_link::compile_heap_map_runtime()?,
         HeapMapTier::Slots16 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots16)?,
         HeapMapTier::Slots64 => buffer_link::compile_heap_map_runtime_tier(Runtime::Slots64)?,
+        HeapMapTier::Slots256 => {
+            #[cfg(test)]
+            {
+                buffer_link::compile_heap_map_runtime_tier(Runtime::Slots256)?
+            }
+            #[cfg(not(test))]
+            {
+                return Err("Slots256 is test-only".into());
+            }
+        }
     };
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -834,6 +849,7 @@ fn private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_la
     for (tier, cap, other) in [
         (HeapMapTier::Slots16, 16, HeapMapTier::Slots64),
         (HeapMapTier::Slots64, 64, HeapMapTier::Slots16),
+        (HeapMapTier::Slots256, 256, HeapMapTier::Slots64),
     ] {
         let source = SOURCE.replace("CAP", &cap.to_string());
         assert!(verify(&source).is_err());
@@ -851,6 +867,45 @@ fn private_wide_heap_map_requires_exact_sealed_tier_and_readonly_link_without_la
         );
         assert_eq!(image.plan().sites.len(), proof.graph().sites().len());
     }
+}
+#[cfg(test)]
+#[test]
+fn private_slots256_linker_rejects_selected_mode_and_cross_tier_identity_without_launch() {
+    use rable_logic::heap_map_proof::verify_with_tier;
+    const SOURCE: &str = r#"
+#[verified] fn main()->u64 effects [Alloc] ensures{result==0 || result==93}{
+ let mut m:HashMap<u64,u64> = map_empty();
+ let first:MapReserveResult=map_try_reserve(&mut m,128);
+ let placed:MapPutResult=map_put(&mut m,255,93);
+ let growth:MapReserveResult=map_try_reserve(&mut m,256);
+ let found:MapLookupResult=map_get(&m,255);
+ map_drop(m);
+ return found.value;
+}
+"#;
+    let proof = verify_with_tier(SOURCE, HeapMapTier::Slots256).unwrap();
+    // Even the common lower-level selected/public entry refuses it before
+    // object emission, not just the ordinary narrow wrapper.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().to_path_buf();
+    assert!(link_exact_heap_map(&proof, directory, true).is_err());
+    assert!(!path.exists());
+    assert!(link_heap_map(&proof).is_err());
+    let image = link_heap_map_wide(&proof).unwrap();
+    image.check().unwrap();
+    assert!(!image.selected_for_public);
+    assert_eq!(image.tier(), HeapMapTier::Slots256);
+    for other in [
+        HeapMapTier::Slots8,
+        HeapMapTier::Slots16,
+        HeapMapTier::Slots64,
+    ] {
+        assert!(check_linked_tier(image.bytes(), other).is_err());
+    }
+    assert_eq!(
+        fs::metadata(&image.path).unwrap().permissions().mode() & 0o7777,
+        0o400
+    );
 }
 #[cfg(test)]
 #[path = "heap_map_physical.rs"]
