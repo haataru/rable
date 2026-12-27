@@ -760,10 +760,7 @@ fn compare(graph: &SetGraph, h: &SetHistory, r: &reference::Evaluation, index: u
             && target == actual_target
             && site == h.steps.len()
             && h.consumed == h.responses.len()
-            && h.unused == 0 =>
-        {
-            ()
-        }
+            && h.unused == 0 => {}
         _ => return Err(mismatch(None)),
     }
     Ok(())
