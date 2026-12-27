@@ -26,13 +26,31 @@ compile_error!("requires Linux x86-64 LP64");
 ))]
 compile_error!("typed-tail runtime must be isolated from other optional buffer ABI profiles");
 
+// Heap-map is a separate compiler-owned experiment, never a mixed buffer ABI.
+#[cfg(all(
+    rable_buffer_heap_map,
+    any(
+        rable_buffer_bulk,
+        rable_buffer_utf8,
+        rable_buffer_stream,
+        rable_buffer_file,
+        rable_buffer_path_valid,
+        rable_buffer_typed_tail
+    )
+))]
+compile_error!("heap-map runtime must be isolated from other optional buffer ABI profiles");
+
 use core::{arch::asm, ptr};
 
 const LIMIT: i64 = -1;
 const BAD_HANDLE: i64 = -2;
+#[cfg(not(rable_buffer_heap_map))]
 const SHRINK: i64 = -3;
+#[cfg(not(rable_buffer_heap_map))]
 const FULL: i64 = -4;
+#[cfg(not(rable_buffer_heap_map))]
 const UNINITIALIZED: i64 = -5;
+#[cfg(not(rable_buffer_heap_map))]
 const BYTE_RANGE: i64 = -6;
 const ALLOCATION: i64 = -7;
 const RELEASE: i64 = -8;
@@ -40,6 +58,7 @@ const RELEASE: i64 = -8;
 const CAPACITY_MAX: u64 = 1024 * 1024;
 const LIVE_MAX: usize = 16;
 
+#[cfg_attr(rable_buffer_heap_map, repr(C))]
 struct Buffer {
     handle: u64,
     data: *mut u8,
@@ -56,18 +75,34 @@ impl Buffer {
     };
 }
 
+#[cfg_attr(rable_buffer_heap_map, repr(C))]
 struct State {
     buffers: [Buffer; LIVE_MAX],
     next_handle: u64,
 }
 
+#[cfg_attr(rable_buffer_heap_map, unsafe(export_name = "rable_map_state"))]
 static mut STATE: State = State {
     buffers: [const { Buffer::EMPTY }; LIVE_MAX],
     next_handle: 1,
 };
 
+#[cfg(rable_buffer_heap_map)]
+const _: () = {
+    assert!(core::mem::size_of::<Buffer>() == 32);
+    assert!(core::mem::align_of::<Buffer>() == 8);
+    assert!(core::mem::offset_of!(Buffer, handle) == 0);
+    assert!(core::mem::offset_of!(Buffer, data) == 8);
+    assert!(core::mem::offset_of!(Buffer, capacity) == 16);
+    assert!(core::mem::offset_of!(Buffer, len) == 24);
+    assert!(core::mem::size_of::<State>() == 520);
+    assert!(core::mem::offset_of!(State, buffers) == 0);
+    assert!(core::mem::offset_of!(State, next_handle) == 512);
+};
+
 // Linux x86-64: mmap(NULL, size, PROT_READ|PROT_WRITE,
 // MAP_PRIVATE|MAP_ANONYMOUS, -1, 0). The kernel chooses the address.
+#[cfg_attr(rable_buffer_heap_map, inline(always))]
 fn map_bytes(size: u64) -> i64 {
     let result: i64;
     // SAFETY: exactly the scalar Linux mmap syscall ABI. No user pointer.
@@ -90,6 +125,7 @@ fn map_bytes(size: u64) -> i64 {
 
 /// Release one entire runtime-owned mapping.
 /// The caller must exclusively own the mapping and its exact original size.
+#[cfg_attr(rable_buffer_heap_map, inline(always))]
 unsafe fn unmap_bytes(address: *mut u8, size: u64) -> i64 {
     let result: i64;
     // SAFETY: the caller establishes address ownership and size.
@@ -107,6 +143,7 @@ unsafe fn unmap_bytes(address: *mut u8, size: u64) -> i64 {
 }
 
 // The returned non-null pointer is a fresh writable mapping of at least size.
+#[cfg_attr(rable_buffer_heap_map, inline(always))]
 fn allocate(size: u64) -> *mut u8 {
     if size == 0 {
         return ptr::null_mut();
@@ -125,12 +162,14 @@ fn allocate(size: u64) -> *mut u8 {
 
 // SAFETY requirement: no concurrent or reentrant entry. Never return a
 // reference to a caller; all accesses to STATE pass through this function.
+#[cfg_attr(rable_buffer_heap_map, inline(always))]
 unsafe fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     // SAFETY: no other entry can access STATE during this call.
     f(unsafe { &mut *(&raw mut STATE) })
 }
 
 impl State {
+    #[cfg_attr(rable_buffer_heap_map, inline(always))]
     fn find(&mut self, handle: u64) -> Option<&mut Buffer> {
         if handle == 0 {
             return None;
@@ -138,6 +177,7 @@ impl State {
         self.buffers.iter_mut().find(|b| b.handle == handle)
     }
 
+    #[cfg_attr(rable_buffer_heap_map, inline(always))]
     fn new_buffer(&mut self, capacity: u64) -> i64 {
         if capacity > CAPACITY_MAX || self.next_handle > i64::MAX as u64 {
             return LIMIT;
@@ -149,19 +189,41 @@ impl State {
         if capacity != 0 && data.is_null() {
             return ALLOCATION;
         }
-        *slot = Buffer {
-            handle: self.next_handle,
-            data,
-            capacity,
-            len: 0,
-        };
+        #[cfg(not(rable_buffer_heap_map))]
+        {
+            *slot = Buffer {
+                handle: self.next_handle,
+                data,
+                capacity,
+                len: 0,
+            };
+        }
+        #[cfg(rable_buffer_heap_map)]
+        // SAFETY: this is the exact vacant descriptor in the exclusively
+        // held static State. Volatile scalar stores retain observer geometry.
+        unsafe {
+            ptr::addr_of_mut!(slot.handle).write_volatile(self.next_handle);
+            ptr::addr_of_mut!(slot.data).write_volatile(data);
+            ptr::addr_of_mut!(slot.capacity).write_volatile(capacity);
+            ptr::addr_of_mut!(slot.len).write_volatile(0);
+        }
         // Bounded above by i64::MAX before increment; no token reuse.
-        self.next_handle = self.next_handle.wrapping_add(1);
+        #[cfg(not(rable_buffer_heap_map))]
+        {
+            self.next_handle = self.next_handle.wrapping_add(1);
+        }
+        #[cfg(rable_buffer_heap_map)]
+        // SAFETY: the exclusively held counter never wraps on the admitted
+        // positive handle range. Retain its exact scalar descriptor write.
+        unsafe {
+            ptr::addr_of_mut!(self.next_handle).write_volatile(self.next_handle.wrapping_add(1));
+        }
         slot.handle as i64
     }
 }
 
 impl Buffer {
+    #[cfg(not(rable_buffer_heap_map))]
     fn grow(&mut self, capacity: u64) -> i64 {
         if capacity > CAPACITY_MAX {
             return LIMIT;
@@ -195,6 +257,7 @@ impl Buffer {
         0
     }
 
+    #[cfg(not(rable_buffer_heap_map))]
     fn push(&mut self, byte: u64) -> i64 {
         if byte > 255 {
             return BYTE_RANGE;
@@ -209,6 +272,7 @@ impl Buffer {
         0
     }
 
+    #[cfg(not(rable_buffer_heap_map))]
     fn read(&self, index: u64) -> i64 {
         if index >= self.len {
             return UNINITIALIZED;
@@ -217,6 +281,7 @@ impl Buffer {
         unsafe { self.data.add(index as usize).read() as i64 }
     }
 
+    #[cfg(not(rable_buffer_heap_map))]
     fn write(&mut self, index: u64, byte: u64) -> i64 {
         if byte > 255 {
             return BYTE_RANGE;
@@ -229,24 +294,38 @@ impl Buffer {
         0
     }
 
+    #[cfg_attr(rable_buffer_heap_map, inline(always))]
     fn release(&mut self) -> i64 {
         // SAFETY: only this buffer owns its private mapping.
         if self.capacity != 0 && unsafe { unmap_bytes(self.data, self.capacity) } != 0 {
             return RELEASE;
         }
-        *self = Self::EMPTY;
+        #[cfg(not(rable_buffer_heap_map))]
+        {
+            *self = Self::EMPTY;
+        }
+        #[cfg(rable_buffer_heap_map)]
+        // SAFETY: the exclusively owned mapping was already released.
+        unsafe {
+            ptr::addr_of_mut!(self.handle).write_volatile(0);
+            ptr::addr_of_mut!(self.data).write_volatile(ptr::null_mut());
+            ptr::addr_of_mut!(self.capacity).write_volatile(0);
+            ptr::addr_of_mut!(self.len).write_volatile(0);
+        }
         0
     }
 }
 
 /// # Safety
 /// Caller must serialize all runtime entries and preserve runtime mappings.
+#[cfg(not(rable_buffer_heap_map))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rable_buffer_new(capacity: u64) -> i64 {
     unsafe { with_state(|s| s.new_buffer(capacity)) }
 }
 
 // All token-taking entry points share exactly the same lookup and liveness test.
+#[cfg(not(rable_buffer_heap_map))]
 macro_rules! entry {
     ($name:ident($($arg:ident),*) => $body:expr) => {
         /// # Safety
@@ -258,12 +337,19 @@ macro_rules! entry {
     };
 }
 
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_grow(capacity) => |b| b.grow(capacity));
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_push(byte) => |b| b.push(byte));
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_read(index) => |b| b.read(index));
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_write(index, byte) => |b| b.write(index, byte));
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_len() => |b| b.len as i64);
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_cap() => |b| b.capacity as i64);
+#[cfg(not(rable_buffer_heap_map))]
 entry!(rable_buffer_release() => |b| b.release());
 
 // Experimental compiler-private typed tail transaction. The old eight
@@ -1075,6 +1161,7 @@ mod file_capability {
     }
 
     impl FileTable {
+        #[cfg_attr(rable_buffer_heap_map, inline(always))]
         fn find(&mut self, token: u64) -> Option<&mut FileSlot> {
             if token & FILE_BIT == 0 {
                 return None;
@@ -1210,5 +1297,288 @@ mod file_capability {
     pub unsafe extern "C" fn rable_file_close(file: u64) -> i64 {
         // SAFETY: caller provides the shared runtime entry invariants.
         unsafe { with_files(|files| files.close(file)) }
+    }
+}
+
+// Private allocator-backed u64/u64 map ABI. This mode uses the existing
+// mapping allocator and numeric Buffer handles; it does not allocate inline
+// table storage or authorize ordinary byte-buffer operations on map handles.
+#[cfg(rable_buffer_heap_map)]
+mod heap_map {
+    use super::*;
+    const STRIDE: u64 = 24;
+    const TAG: u64 = 0;
+    const KEY: u64 = 8;
+    const VALUE: u64 = 16;
+    const INVALID: u64 = LIMIT as u64;
+    const ALREADY: u64 = 0;
+    const GROWN: u64 = 1;
+    const DENIED: u64 = 2;
+
+    #[repr(C)]
+    pub struct Reply {
+        status: u64,
+        value: u64,
+    }
+    impl Reply {
+        #[inline(always)]
+        fn new(status: u64, value: u64) -> Self {
+            Self { status, value }
+        }
+    }
+
+    #[inline(always)]
+    fn valid_capacity(n: u64) -> bool {
+        matches!(n, 0 | 2 | 4 | 8)
+    }
+    #[inline(always)]
+    fn table_slots(b: &Buffer) -> Option<u64> {
+        // Only map entry points can reach this private mode's verified
+        // caller. The complete mapped extent is initialized; len is bytes,
+        // not occupancy count.
+        if b.capacity != b.len
+            || (b.capacity == 0) != b.data.is_null()
+            || (!b.data.is_null() && (b.data as usize) & 7 != 0)
+        {
+            return None;
+        }
+        match b.capacity {
+            0 => Some(0),
+            48 => Some(2),
+            96 => Some(4),
+            192 => Some(8),
+            _ => None,
+        }
+    }
+
+    // Safety: every call site establishes an allocator-backed region of
+    // n*24 bytes (n<=8), slot<n, lane in {0,8,16}, and initialized reads.
+    #[inline(always)]
+    unsafe fn read_lane(base: *mut u8, slot: u64, lane: u64) -> u64 {
+        unsafe {
+            base.add((slot * STRIDE + lane) as usize)
+                .cast::<u64>()
+                .read_volatile()
+        }
+    }
+    #[inline(always)]
+    unsafe fn write_lane(base: *mut u8, slot: u64, lane: u64, value: u64) {
+        unsafe {
+            base.add((slot * STRIDE + lane) as usize)
+                .cast::<u64>()
+                .write_volatile(value);
+        }
+    }
+
+    // Full existing-key scan, even after an empty slot or a matching key.
+    // A deleted slot may retain stale key/value bits but never contributes
+    // membership. Reject a duplicate/noncanonical tag in the private ABI.
+    #[inline(always)]
+    unsafe fn position(base: *mut u8, n: u64, key: u64) -> Result<Option<u64>, u64> {
+        let mut found = None;
+        for i in 0..n {
+            match unsafe { read_lane(base, i, TAG) } {
+                0 => {}
+                1 => {
+                    if unsafe { read_lane(base, i, KEY) } == key {
+                        if found.is_some() {
+                            return Err(INVALID);
+                        }
+                        found = Some(i);
+                    }
+                }
+                _ => return Err(INVALID),
+            }
+        }
+        Ok(found)
+    }
+
+    #[inline(always)]
+    unsafe fn vacancy(base: *mut u8, n: u64, key: u64) -> Result<Option<u64>, u64> {
+        if n == 0 {
+            return Ok(None);
+        }
+        // Exact key mod n in this power-of-two admitted subset.
+        let mask = n - 1;
+        let home = key & mask;
+        for i in 0..n {
+            let at = (home + i) & mask;
+            match unsafe { read_lane(base, at, TAG) } {
+                0 => return Ok(Some(at)),
+                1 => {}
+                _ => return Err(INVALID),
+            }
+        }
+        Ok(None)
+    }
+    #[inline(always)]
+    unsafe fn install(base: *mut u8, slot: u64, key: u64, value: u64) {
+        // Publish occupancy only after both payload lanes have been written.
+        unsafe {
+            write_lane(base, slot, KEY, key);
+            write_lane(base, slot, VALUE, value);
+            write_lane(base, slot, TAG, 1);
+        }
+    }
+
+    #[inline(always)]
+    fn reserve(b: &mut Buffer, target: u64) -> u64 {
+        let Some(old) = table_slots(b) else {
+            return INVALID;
+        };
+        if !valid_capacity(target) {
+            return INVALID;
+        }
+        if target <= old {
+            return ALREADY;
+        }
+        let size = target * STRIDE;
+        // Same existing allocator as byte buffers. Old mapping is live and
+        // unchanged until the new table has been initialized and rehashed.
+        let next = allocate(size);
+        if next.is_null() {
+            return DENIED;
+        }
+        for i in 0..target {
+            // SAFETY: next has target slots; initialize every lane before reads.
+            unsafe {
+                write_lane(next, i, TAG, 0);
+                write_lane(next, i, KEY, 0);
+                write_lane(next, i, VALUE, 0);
+            }
+        }
+        for i in 0..old {
+            // SAFETY: the old descriptor has old fully initialized slots.
+            match unsafe { read_lane(b.data, i, TAG) } {
+                0 => {}
+                1 => {
+                    let key = unsafe { read_lane(b.data, i, KEY) };
+                    let value = unsafe { read_lane(b.data, i, VALUE) };
+                    // The newly initialized table has strictly more slots.
+                    // On any inconsistent ABI path release only the new map.
+                    let Ok(Some(dst)) = (unsafe { vacancy(next, target, key) }) else {
+                        let _ = unsafe { unmap_bytes(next, size) };
+                        return INVALID;
+                    };
+                    unsafe {
+                        install(next, dst, key, value);
+                    }
+                }
+                _ => {
+                    let _ = unsafe { unmap_bytes(next, size) };
+                    return INVALID;
+                }
+            }
+        }
+        if b.capacity != 0 && unsafe { unmap_bytes(b.data, b.capacity) } != 0 {
+            let _ = unsafe { unmap_bytes(next, size) };
+            return RELEASE as u64;
+        }
+        // Stable owner token, exact new storage and initialized byte extent.
+        unsafe {
+            ptr::addr_of_mut!(b.data).write_volatile(next);
+            ptr::addr_of_mut!(b.capacity).write_volatile(size);
+            ptr::addr_of_mut!(b.len).write_volatile(size);
+        }
+        GROWN
+    }
+
+    #[inline(always)]
+    fn put(b: &mut Buffer, key: u64, value: u64) -> Reply {
+        let Some(n) = table_slots(b) else {
+            return Reply::new(INVALID, 0);
+        };
+        let Ok(found) = (unsafe { position(b.data, n, key) }) else {
+            return Reply::new(INVALID, 0);
+        };
+        if let Some(slot) = found {
+            let old = unsafe { read_lane(b.data, slot, VALUE) };
+            unsafe {
+                write_lane(b.data, slot, VALUE, value);
+            }
+            return Reply::new(1, old);
+        }
+        let Ok(free) = (unsafe { vacancy(b.data, n, key) }) else {
+            return Reply::new(INVALID, 0);
+        };
+        let Some(slot) = free else {
+            return Reply::new(2, 0);
+        };
+        unsafe {
+            install(b.data, slot, key, value);
+        }
+        Reply::new(0, 0)
+    }
+    #[inline(always)]
+    fn get_or_remove(b: &mut Buffer, key: u64, remove: bool) -> Reply {
+        let Some(n) = table_slots(b) else {
+            return Reply::new(INVALID, 0);
+        };
+        let Ok(found) = (unsafe { position(b.data, n, key) }) else {
+            return Reply::new(INVALID, 0);
+        };
+        let Some(slot) = found else {
+            return Reply::new(0, 0);
+        };
+        let value = unsafe { read_lane(b.data, slot, VALUE) };
+        if remove {
+            // Delete only occupancy; the now-inactive initialized lanes may
+            // remain stale. Lookup scans past holes and compares live keys.
+            unsafe {
+                write_lane(b.data, slot, TAG, 0);
+            }
+        }
+        Reply::new(1, value)
+    }
+
+    // All entries require the same exclusive runtime serialization as the
+    // existing buffer primitive family. Pair returns are SysV RAX/RDX.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_map_create() -> i64 {
+        unsafe { with_state(|s| s.new_buffer(0)) }
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_map_try_reserve(token: u64, target: u64) -> u64 {
+        unsafe { with_state(|s| s.find(token).map_or(INVALID, |b| reserve(b, target))) }
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_map_put(token: u64, key: u64, value: u64) -> Reply {
+        unsafe {
+            with_state(|s| {
+                s.find(token)
+                    .map_or(Reply::new(INVALID, 0), |b| put(b, key, value))
+            })
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_map_get(token: u64, key: u64) -> Reply {
+        unsafe {
+            with_state(|s| {
+                s.find(token)
+                    .map_or(Reply::new(INVALID, 0), |b| get_or_remove(b, key, false))
+            })
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_map_remove(token: u64, key: u64) -> Reply {
+        unsafe {
+            with_state(|s| {
+                s.find(token)
+                    .map_or(Reply::new(INVALID, 0), |b| get_or_remove(b, key, true))
+            })
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn rable_map_drop(token: u64) -> i64 {
+        unsafe {
+            with_state(|s| {
+                s.find(token).map_or(BAD_HANDLE, |b| {
+                    if table_slots(b).is_none() {
+                        return LIMIT;
+                    }
+                    b.release()
+                })
+            })
+        }
     }
 }

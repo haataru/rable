@@ -26,6 +26,14 @@ pub(super) fn validate_object(
     imports: &BTreeSet<&str>,
     exports: &BTreeSet<&str>,
 ) -> Result<(), String> {
+    validate_object_kind(bytes, imports, exports, false)
+}
+fn validate_object_kind(
+    bytes: &[u8],
+    imports: &BTreeSet<&str>,
+    exports: &BTreeSet<&str>,
+    map_state: bool,
+) -> Result<(), String> {
     let file = ElfFile64::<cranelift_object::object::Endianness>::parse(bytes)
         .map_err(|e| format!("invalid buffer ELF: {e}"))?;
     if file.kind() != ObjectKind::Relocatable
@@ -45,6 +53,7 @@ pub(super) fn validate_object(
 
     let mut actual_imports = BTreeSet::new();
     let mut actual_exports = BTreeSet::new();
+    let mut actual_map_state = false;
     for symbol in file.symbols() {
         let name = symbol.name().map_err(|e| e.to_string())?;
         if symbol.is_weak() {
@@ -58,6 +67,31 @@ pub(super) fn validate_object(
                 return Err(format!("unexpected or repeated buffer import: {name}"));
             }
         } else if symbol.is_global() {
+            if map_state && name == "rable_map_state" {
+                let section = symbol
+                    .section_index()
+                    .and_then(|i| file.section_by_index(i).ok())
+                    .ok_or("map state section absent")?;
+                let data = section
+                    .data_range(symbol.address(), symbol.size())
+                    .map_err(|e| e.to_string())?
+                    .ok_or("map state outside data")?;
+                if actual_map_state
+                    || !symbol.is_definition()
+                    || symbol.kind() != SymbolKind::Data
+                    || section.kind() != SectionKind::Data
+                    || section.align() < 8
+                    || !symbol.address().is_multiple_of(8)
+                    || symbol.size() != 520
+                    || data.len() != 520
+                    || data[..512].iter().any(|&b| b != 0)
+                    || data[512..] != 1u64.to_le_bytes()
+                {
+                    return Err("map static descriptor ABI differs".into());
+                }
+                actual_map_state = true;
+                continue;
+            }
             let code_section = symbol
                 .section_index()
                 .and_then(|index| file.section_by_index(index).ok())
@@ -72,12 +106,71 @@ pub(super) fn validate_object(
             }
         }
     }
-    if &actual_imports != imports || &actual_exports != exports {
+    if &actual_imports != imports || &actual_exports != exports || actual_map_state != map_state {
         return Err("buffer object symbol set differs from fixed ABI".into());
     }
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn compile_heap_map_runtime() -> Result<Vec<u8>, String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    fs::write(tmp.path().join("runtime.rs"), RUNTIME_SOURCE).map_err(|e| e.to_string())?;
+    run(Command::new("rustc").current_dir(tmp.path()).args([
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--crate-type",
+        "lib",
+        "--emit=obj",
+        "-C",
+        "opt-level=2",
+        "-C",
+        "panic=abort",
+        "-C",
+        "relocation-model=static",
+        "-D",
+        "warnings",
+        "--cfg",
+        "rable_buffer_heap_map",
+        "runtime.rs",
+        "-o",
+        "runtime.o",
+    ]))?;
+    let bytes = fs::read(tmp.path().join("runtime.o")).map_err(|e| e.to_string())?;
+    let exports = [
+        "rable_map_create",
+        "rable_map_try_reserve",
+        "rable_map_put",
+        "rable_map_get",
+        "rable_map_remove",
+        "rable_map_drop",
+    ]
+    .into();
+    validate_object_kind(&bytes, &BTreeSet::new(), &exports, true)?;
+    Ok(bytes)
+}
+#[test]
+fn private_heap_map_runtime_exact_isolated_object_without_launch() {
+    let bytes = compile_heap_map_runtime().unwrap();
+    // Ordinary buffer admission must not accept map data or function exports.
+    assert!(
+        validate_object(
+            &bytes,
+            &BTreeSet::new(),
+            &FUNCTIONS.map(|(name, _)| name).into()
+        )
+        .is_err()
+    );
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(&*bytes).unwrap();
+    let state = file
+        .symbols()
+        .find(|s| s.name() == Ok("rable_map_state"))
+        .unwrap();
+    assert_eq!(state.size(), 520);
+    assert_eq!(state.kind(), SymbolKind::Data);
+}
 #[cfg(test)]
 fn compile_runtime() -> Result<Vec<u8>, String> {
     compile_buffer_runtime(false, false)
