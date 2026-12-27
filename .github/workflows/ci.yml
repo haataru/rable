@@ -204,6 +204,9 @@ jobs:
             typed_sequence_kernel::composed_text_fixture::private_append_capacity_refusal_preserves_populated_peer
             typed_sequence_kernel::composed_text_fixture::append_native::private_append_all_exact_originals_pass_full_preflight_without_launch
             typed_sequence_kernel::composed_text_fixture::append_native::private_append_physical_rejects_replaced_changed_wrong_capture_and_mode_without_launch
+            typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_build_all_three_model_only_artifacts
+            typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_rejects_wrong_descriptor_replacement_late_output_without_launch
+            typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_scope_rejects_unsupported_owner_and_false_contract
           )
           native_tests=(
             typed_sequence_kernel::composed_text_fixture::native::private_text_valid_native_after_exact_model_gate
@@ -366,6 +369,9 @@ jobs:
           --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_multibyte_native_after_exact_model_gate
           --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_no_growth_native_after_exact_model_gate
           --skip typed_sequence_kernel::composed_text_fixture::append_native::private_append_bound_refusal_native_after_exact_model_gate
+          --skip typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_build_all_three_model_only_artifacts
+          --skip typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_rejects_wrong_descriptor_replacement_late_output_without_launch
+          --skip typed_sequence_kernel::composed_text_fixture::append_build::tests::public_append_scope_rejects_unsupported_owner_and_false_contract
           --skip byte_buffer::file_fold_fixture::report_build::tests::reusable_file_report_empty_output_and_no_clobber_without_child
           --skip typed_sequence_kernel::composed_typed_fixture::mutation::publication::candidate_composed_mutation_model_only_publication_without_launch
           --skip typed_sequence_kernel::composed_typed_fixture::mutation::publication::candidate_composed_mutation_rejects_unsupported_and_late_occupants_no_launch
