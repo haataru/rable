@@ -126,6 +126,28 @@ fn check(
     }
 }
 
+// Negative copies are exclusively in-memory model inputs. Replace the exact
+// captured caller's direct call with NOPs: a skipped formatter or skipped
+// writer must not be accepted as completed output.
+fn without_call(image: &[u8], site: u32) -> Vec<u8> {
+    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+    let obj = ElfFile64::<cranelift_object::object::Endianness>::parse(image).unwrap();
+    let main = obj
+        .symbols()
+        .find(|s| s.name() == Ok("rable_main"))
+        .unwrap();
+    assert!(u64::from(site) + 5 <= main.size());
+    let section = obj.section_by_index(main.section_index().unwrap()).unwrap();
+    let (offset, section_len) = section.file_range().unwrap();
+    let sub = main.address().checked_sub(section.address()).unwrap() + u64::from(site);
+    assert!(sub + 5 <= section_len);
+    let at = (offset + sub) as usize;
+    assert_eq!(image[at], 0xe8);
+    let mut skipped = image.to_vec();
+    skipped[at..at + 5].fill(0x90);
+    skipped
+}
+
 #[test]
 fn bounded_file_fold_private_emitted_report_same_image_all_write_positions() {
     let source = format!("{}\n{FORMATTER}", model_cases::SOURCE);
@@ -252,6 +274,13 @@ fn bounded_file_fold_private_emitted_report_same_image_all_write_positions() {
                 model_closed_file_fold_report_elf(&image, 5_000_000, policy, &changed, &full)
                     .is_err()
             );
+            for site in [frame.formatter_site, frame.write_site] {
+                let skipped = without_call(&image, site);
+                assert!(
+                    model_closed_file_fold_report_elf(&skipped, 5_000_000, policy, &frame, &full)
+                        .is_err()
+                );
+            }
         }
     }
 }
