@@ -5,6 +5,12 @@
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic as M, OpKind as K, Register as R};
 use std::collections::BTreeMap;
 mod bulk_stdio;
+mod closed_heap_map;
+pub use closed_heap_map::{
+    HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapModelRun,
+    HeapMapObservation, HeapMapOperation, HeapMapOperationObservation, HeapMapPlan, HeapMapSite,
+    HeapMapTableState, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
+};
 mod closed_text_append_observation;
 mod file_fold;
 mod file_fold_report_ledger;

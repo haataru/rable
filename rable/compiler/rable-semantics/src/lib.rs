@@ -94,6 +94,11 @@ pub use rable_x86_model::{
     FileFoldStep, model_closed_file_fold_elf, model_closed_file_fold_report_elf,
 };
 pub use rable_x86_model::{
+    HeapMapEvent, HeapMapMapping, HeapMapMarker, HeapMapMissingResponse, HeapMapModelRun,
+    HeapMapObservation, HeapMapOperation, HeapMapOperationObservation, HeapMapPlan, HeapMapSite,
+    HeapMapTableState, model_closed_heap_map_elf, model_closed_heap_map_elf_checked,
+};
+pub use rable_x86_model::{
     TextAppendAllocation, TextAppendCallSite, TextAppendLinkedSite, TextAppendObservation,
     TextAppendRoute, TextTypedAbi, TextTypedAppendDecodedObservation, TextTypedAppendFixturePlan,
     TextTypedBoundary, TextTypedConversion, TextTypedConversionSite, TextTypedEvent,

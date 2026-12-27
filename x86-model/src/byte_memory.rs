@@ -31,6 +31,16 @@ pub enum ResourceFixtureAllocation {
     Denied,
 }
 
+// Separate narrow heap-map model policy: the legacy 64-byte resource schedule
+// and its write bit masks are not widened. Exact aligned u64 heap accesses
+// are expanded into byte events without trusting a runtime ledger.
+struct HeapMapSchedule {
+    decisions: Vec<ResourceFixtureAllocation>,
+    used: usize,
+    events: RefCell<Option<Vec<super::closed_heap_map::HeapMapEvent>>>,
+    control: Option<(u64, usize)>,
+    control_writes: RefCell<Vec<u16>>,
+}
 struct ResourceSchedule {
     decisions: Vec<ResourceFixtureAllocation>,
     used: usize,
@@ -52,6 +62,7 @@ pub(super) struct Memory {
     next: u64,
     allow_at_most: u64,
     resource: Option<ResourceSchedule>,
+    heap_map: Option<HeapMapSchedule>,
     append_access: RefCell<Option<Vec<AppendHeapAccess>>>,
 }
 
@@ -77,6 +88,7 @@ impl Memory {
             next: ARENA_START,
             allow_at_most,
             resource: None,
+            heap_map: None,
             append_access: RefCell::new(None),
         })
     }
@@ -95,6 +107,167 @@ impl Memory {
         Ok(memory)
     }
 
+    pub(super) fn new_heap_map_fixture(
+        decisions: &[ResourceFixtureAllocation],
+    ) -> Result<Self, String> {
+        if decisions.len() > 3 {
+            return Err("heap map allocation schedule outside bound".into());
+        }
+        let mut m = Self::new(192)?;
+        m.heap_map = Some(HeapMapSchedule {
+            decisions: decisions.to_vec(),
+            used: 0,
+            events: RefCell::new(None),
+            control: None,
+            control_writes: RefCell::new(Vec::new()),
+        });
+        Ok(m)
+    }
+    pub(super) fn heap_map_consumed(&self) -> Result<usize, String> {
+        self.heap_map
+            .as_ref()
+            .map(|s| s.used)
+            .ok_or("missing heap map schedule".into())
+    }
+    pub(super) fn begin_heap_map_events(&mut self) -> Result<(), String> {
+        let s = self.heap_map.as_mut().ok_or("missing heap map schedule")?;
+        if s.events.get_mut().is_some() {
+            return Err("nested heap map operation".into());
+        }
+        *s.events.get_mut() = Some(Vec::new());
+        s.control_writes.get_mut().clear();
+        Ok(())
+    }
+    pub(super) fn finish_heap_map_events(
+        &mut self,
+    ) -> Result<Vec<super::closed_heap_map::HeapMapEvent>, String> {
+        self.heap_map
+            .as_mut()
+            .ok_or("missing heap map schedule")?
+            .events
+            .get_mut()
+            .take()
+            .ok_or("no heap map operation ledger".into())
+    }
+    pub(super) fn bind_heap_map_control(&mut self, base: u64, len: usize) -> Result<(), String> {
+        let s = self.heap_map.as_mut().ok_or("missing heap map schedule")?;
+        if s.control.is_some()
+            || !self
+                .static_regions
+                .iter()
+                .any(|r| r.offset(base, len).is_some())
+        {
+            return Err("heap map control not in writable static extent".into());
+        }
+        s.control = Some((base, len));
+        Ok(())
+    }
+    pub(super) fn heap_map_control(&self) -> Result<Vec<u8>, String> {
+        let (base, len) = self
+            .heap_map
+            .as_ref()
+            .and_then(|s| s.control)
+            .ok_or("missing heap map control")?;
+        self.static_regions
+            .iter()
+            .find_map(|r| r.offset(base, len).map(|o| r.bytes[o..o + len].to_vec()))
+            .ok_or("heap map control no longer mapped".into())
+    }
+    pub(super) fn take_heap_map_control_writes(&mut self) -> Result<Vec<u16>, String> {
+        Ok(std::mem::take(
+            self.heap_map
+                .as_mut()
+                .ok_or("missing heap map schedule")?
+                .control_writes
+                .get_mut(),
+        ))
+    }
+    fn heap_map_control_access(
+        policy: &Option<HeapMapSchedule>,
+        addr: u64,
+        len: usize,
+        write: bool,
+    ) -> bool {
+        let Some(s) = policy else {
+            return true;
+        };
+        let Some((base, extent)) = s.control else {
+            return false;
+        };
+        let Some(offset) = addr.checked_sub(base).and_then(|n| usize::try_from(n).ok()) else {
+            return false;
+        };
+        if s.events.borrow().is_none() || offset.checked_add(len).is_none_or(|end| end > extent) {
+            return false;
+        }
+        if write {
+            let mut rows = s.control_writes.borrow_mut();
+            if rows
+                .len()
+                .checked_add(len)
+                .is_none_or(|n| n > super::closed_heap_map::MAX_MAP_EVENTS)
+            {
+                return false;
+            }
+            rows.extend((offset..offset + len).map(|i| i as u16));
+        }
+        true
+    }
+    pub(super) fn heap_map_snapshot(
+        &self,
+    ) -> Result<Vec<super::closed_heap_map::HeapMapMapping>, String> {
+        self.heap_map_consumed()?;
+        Ok(self
+            .maps
+            .iter()
+            .map(|r| super::closed_heap_map::HeapMapMapping {
+                base: r.addr,
+                bytes: r.bytes.clone(),
+            })
+            .collect())
+    }
+    fn heap_map_access(
+        policy: &Option<HeapMapSchedule>,
+        addr: u64,
+        bytes: &[u8],
+        write: bool,
+    ) -> bool {
+        let Some(s) = policy else {
+            return true;
+        };
+        let mut borrowed = s.events.borrow_mut();
+        let Some(events) = borrowed.as_mut() else {
+            return false;
+        };
+        if bytes.len() != 8
+            || !addr.is_multiple_of(8)
+            || events.len() > super::closed_heap_map::MAX_MAP_EVENTS - 8
+        {
+            return false;
+        }
+        events.extend(bytes.iter().enumerate().map(|(i, &byte)| {
+            super::closed_heap_map::HeapMapEvent::Access {
+                address: addr + i as u64,
+                byte,
+                write,
+            }
+        }));
+        true
+    }
+    fn heap_map_event(&self, event: super::closed_heap_map::HeapMapEvent) -> Result<(), String> {
+        let Some(s) = &self.heap_map else {
+            return Ok(());
+        };
+        let mut borrowed = s.events.borrow_mut();
+        let events = borrowed
+            .as_mut()
+            .ok_or("heap map syscall outside operation")?;
+        if events.len() >= super::closed_heap_map::MAX_MAP_EVENTS {
+            return Err("heap map event bound exceeded".into());
+        }
+        events.push(event);
+        Ok(())
+    }
     pub(super) fn resource_consumed(&self) -> Result<usize, String> {
         self.resource
             .as_ref()
@@ -159,6 +332,9 @@ impl Memory {
     pub(super) fn read(&self, addr: u64, out: &mut [u8]) -> bool {
         for region in &self.static_regions {
             if let Some(off) = region.offset(addr, out.len()) {
+                if !Self::heap_map_control_access(&self.heap_map, addr, out.len(), false) {
+                    return false;
+                }
                 out.copy_from_slice(&region.bytes[off..off + out.len()]);
                 return true;
             }
@@ -166,7 +342,9 @@ impl Memory {
         for region in &self.maps {
             if let Some(off) = region.offset(addr, out.len()) {
                 let bytes = &region.bytes[off..off + out.len()];
-                if !Self::append_log(&self.append_access, addr, bytes, false) {
+                if !Self::heap_map_access(&self.heap_map, addr, bytes, false)
+                    || !Self::append_log(&self.append_access, addr, bytes, false)
+                {
                     return false;
                 }
                 out.copy_from_slice(bytes);
@@ -179,13 +357,18 @@ impl Memory {
     pub(super) fn write(&mut self, addr: u64, src: &[u8]) -> bool {
         for region in &mut self.static_regions {
             if let Some(off) = region.offset(addr, src.len()) {
+                if !Self::heap_map_control_access(&self.heap_map, addr, src.len(), true) {
+                    return false;
+                }
                 region.bytes[off..off + src.len()].copy_from_slice(src);
                 return true;
             }
         }
         for region in &mut self.maps {
             if let Some(off) = region.offset(addr, src.len()) {
-                if !Self::append_log(&self.append_access, addr, src, true) {
+                if !Self::heap_map_access(&self.heap_map, addr, src, true)
+                    || !Self::append_log(&self.append_access, addr, src, true)
+                {
                     return false;
                 }
                 region.bytes[off..off + src.len()].copy_from_slice(src);
@@ -337,6 +520,25 @@ impl Memory {
             if self.maps.len() >= 5 {
                 return Err("resource fixture live map bound exceeded".into());
             }
+        } else if let Some(schedule) = &mut self.heap_map {
+            if !matches!(len, 48 | 96 | 192) || schedule.events.get_mut().is_none() {
+                return Err("heap map allocation outside admitted operation or capacity".into());
+            }
+            let response = *schedule
+                .decisions
+                .get(schedule.used)
+                .ok_or("heap map allocation schedule exhausted (inconclusive)")?;
+            schedule.used += 1;
+            if response == ResourceFixtureAllocation::Denied {
+                self.heap_map_event(super::closed_heap_map::HeapMapEvent::Allocate {
+                    bytes: len,
+                    base: None,
+                })?;
+                return Ok(ENOMEM);
+            }
+            if self.maps.len() >= 3 {
+                return Err("heap map live mapping bound exceeded".into());
+            }
         } else if len > self.allow_at_most {
             return Ok(ENOMEM);
         }
@@ -351,6 +553,10 @@ impl Memory {
             bytes,
             resource_writes: 0,
         });
+        self.heap_map_event(super::closed_heap_map::HeapMapEvent::Allocate {
+            bytes: len,
+            base: Some(addr),
+        })?;
         Ok(addr)
     }
 
@@ -362,6 +568,10 @@ impl Memory {
             .iter()
             .position(|m| m.addr == addr && m.bytes.len() as u64 == len)
             .ok_or("unsupported mapping release")?;
+        self.heap_map_event(super::closed_heap_map::HeapMapEvent::Release {
+            base: addr,
+            bytes: len,
+        })?;
         self.maps.remove(index);
         Ok(0)
     }
@@ -409,6 +619,51 @@ mod tests {
         assert_eq!(old.map(args(2)).unwrap(), ENOMEM); // unchanged old policy
     }
 
+    #[test]
+    fn separate_heap_map_schedule_exact_lanes_and_no_outside_operation_access() {
+        use super::super::closed_heap_map::HeapMapEvent;
+        use ResourceFixtureAllocation::{Available, Denied};
+        let mut m = Memory::new_heap_map_fixture(&[Available, Denied]).unwrap();
+        assert!(m.map(args(48)).is_err());
+        m.begin_heap_map_events().unwrap();
+        assert!(m.map(args(64)).is_err());
+        let base = m.map(args(48)).unwrap();
+        assert!(m.write(base, &[0; 8]));
+        assert!(!m.write(base + 1, &[0; 8]));
+        assert!(!m.write(base, &[0]));
+        assert!(m.read(base, &mut [0; 8]));
+        assert_eq!(m.map(args(96)).unwrap(), ENOMEM);
+        assert!(m.map(args(192)).unwrap_err().contains("schedule exhausted"));
+        assert_eq!(m.heap_map_consumed().unwrap(), 2);
+        let events = m.finish_heap_map_events().unwrap();
+        assert_eq!(
+            events[0],
+            HeapMapEvent::Allocate {
+                bytes: 48,
+                base: Some(base)
+            }
+        );
+        assert_eq!(events.len(), 18);
+        assert!(events[1..9].iter().all(|e| matches!(
+            e,
+            HeapMapEvent::Access {
+                byte: 0,
+                write: true,
+                ..
+            }
+        )));
+        assert!(!m.write(base, &[0; 8]));
+        assert!(m.unmap(base, 48).is_err());
+        m.begin_heap_map_events().unwrap();
+        assert_eq!(m.unmap(base, 48), Ok(0));
+        assert_eq!(
+            m.finish_heap_map_events().unwrap(),
+            vec![HeapMapEvent::Release { base, bytes: 48 }]
+        );
+        assert!(m.heap_map_snapshot().unwrap().is_empty());
+        let mut legacy = Memory::new_resource_fixture(&[Available]).unwrap();
+        assert!(legacy.map(args(96)).is_err());
+    }
     #[test]
     fn static_contents_and_zero_tail_are_distinct_from_unmapped_space() {
         let mut m = Memory::new(MAX_MAPPING).unwrap();

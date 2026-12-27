@@ -1,0 +1,1478 @@
+//! Separate closed bounded heap-map machine observer. No host execution.
+//! Exact captured caller sites and actual memory effects are observations;
+//! independent source/slot-placement comparison remains a separate gate.
+use super::{
+    Cpu, ElfObservation, Image, Instruction, K, M, R, STACK_TOP,
+    byte_memory::{Memory, ResourceFixtureAllocation},
+    closed_resource_fixture::RoleWrites,
+    closed_stream_fixture::fixed_fixture_symbols,
+    err, word,
+};
+use std::collections::{BTreeMap, BTreeSet};
+pub(super) const MAX_MAP_EVENTS: usize = 16384;
+const MAX_OPS: usize = 64;
+const CONTROL_BYTES: usize = 520;
+const ENTRY_BYTES: u64 = 24;
+const SAVED: [R; 5] = [R::RBX, R::R12, R::R13, R::R14, R::R15];
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum HeapMapOperation {
+    Create,
+    Reserve,
+    Put,
+    Get,
+    Remove,
+    Drop,
+    Move,
+}
+impl HeapMapOperation {
+    fn index(self) -> Option<usize> {
+        match self {
+            Self::Create => Some(2),
+            Self::Reserve => Some(3),
+            Self::Put => Some(4),
+            Self::Get => Some(5),
+            Self::Remove => Some(6),
+            Self::Drop => Some(7),
+            Self::Move => None,
+        }
+    }
+    fn arity(self) -> usize {
+        match self {
+            Self::Create => 0,
+            Self::Reserve | Self::Get | Self::Remove => 2,
+            Self::Put => 3,
+            Self::Drop | Self::Move => 1,
+        }
+    }
+    fn pair(self) -> bool {
+        matches!(self, Self::Put | Self::Get | Self::Remove)
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeapMapMarker {
+    pub start: u32,
+    pub end: u32,
+    pub value: u16,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeapMapSite {
+    pub offset: u32,
+    pub operation: HeapMapOperation,
+    pub owner: u16,
+    pub dest: Option<u16>,
+    pub status: Option<u16>,
+    pub value: Option<u16>,
+    pub marker: HeapMapMarker,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapMapPlan {
+    pub frame_size: u32,
+    pub slot_offset: u32,
+    pub slot_words: u16,
+    pub owner_slots: Vec<u16>,
+    pub marker_slot: u16,
+    pub sites: Vec<HeapMapSite>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapMapMapping {
+    pub base: u64,
+    pub bytes: Vec<u8>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeapMapTableState {
+    pub token: u64,
+    pub base: u64,
+    pub capacity_bytes: u64,
+    pub initialized_bytes: u64,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HeapMapEvent {
+    Allocate { bytes: u64, base: Option<u64> },
+    Release { base: u64, bytes: u64 },
+    Access { address: u64, byte: u8, write: bool },
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapMapOperationObservation {
+    pub site: u32,
+    pub offset: u32,
+    pub kind: HeapMapOperation,
+    pub args: [u64; 4],
+    pub result: [u64; 2],
+    pub before: Vec<HeapMapMapping>,
+    pub after: Vec<HeapMapMapping>,
+    pub events: Vec<HeapMapEvent>,
+    pub owners_before: Vec<(u16, u64)>,
+    pub owners_after: Vec<(u16, u64)>,
+    pub table_before: Vec<HeapMapTableState>,
+    pub table_after: Vec<HeapMapTableState>,
+    pub descriptor_writes: Vec<u16>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapMapObservation {
+    pub elf: ElfObservation,
+    pub operations: Vec<HeapMapOperationObservation>,
+    pub allocations_consumed: usize,
+    pub unused_allocations: usize,
+}
+fn direct(i: &Instruction, target: u64) -> bool {
+    i.mnemonic() == M::Call
+        && i.op0_kind() == K::NearBranch64
+        && i.next_ip() == i.ip() + 5
+        && i.near_branch64() == target
+}
+fn regpair(i: &Instruction, m: M, a: R, b: R) -> bool {
+    i.mnemonic() == m
+        && i.op_count() == 2
+        && i.op0_kind() == K::Register
+        && i.op1_kind() == K::Register
+        && i.op0_register() == a
+        && i.op1_register() == b
+}
+fn regone(i: &Instruction, m: M, r: R) -> bool {
+    i.mnemonic() == m && i.op_count() == 1 && i.op0_kind() == K::Register && i.op0_register() == r
+}
+fn adjust(i: &Instruction, m: M, n: u64) -> bool {
+    i.mnemonic() == m
+        && i.op_count() == 2
+        && i.op0_kind() == K::Register
+        && i.op0_register() == R::RSP
+        && match i.op1_kind() {
+            K::Immediate8to64 => i.immediate8to64() as u64 == n,
+            K::Immediate32to64 => i.immediate32to64() as u64 == n,
+            _ => false,
+        }
+}
+fn range(x: u64, r: (u64, u64)) -> bool {
+    r.0 <= x && x < r.1
+}
+impl HeapMapPlan {
+    fn validate(&self, image: &Image<'_>, funcs: &[(u64, u64); 8]) -> Result<(), String> {
+        let main = funcs[1];
+        let len = main.1 - main.0;
+        if self.frame_size == 0
+            || self.frame_size > 4096
+            || !self.frame_size.is_multiple_of(16)
+            || !self.slot_offset.is_multiple_of(8)
+            || self.slot_words > 192
+            || self.marker_slot.checked_add(1) != Some(self.slot_words)
+            || u64::from(self.slot_offset) + 8 * u64::from(self.slot_words)
+                > u64::from(self.frame_size)
+            || self.owner_slots.is_empty()
+            || self.owner_slots.len() > 64
+            || self.sites.is_empty()
+            || self.sites.len() > MAX_OPS
+        {
+            return err("heap map frame or catalog extent differs");
+        }
+        let owners = self.owner_slots.iter().copied().collect::<BTreeSet<_>>();
+        if owners.len() != self.owner_slots.len() || owners.iter().any(|&s| s >= self.marker_slot) {
+            return err("heap map owner role extent differs");
+        }
+        let mut offsets = BTreeSet::new();
+        let mut tags = BTreeSet::new();
+        let mut ranges = vec![];
+        for s in &self.sites {
+            if !owners.contains(&s.owner)
+                || !offsets.insert(s.offset)
+                || s.marker.value == 0
+                || !tags.insert(s.marker.value)
+                || s.marker.start >= s.marker.end
+                || s.marker.end as u64 > len
+                || s.offset >= s.marker.start
+            {
+                return err("heap map site or marker differs");
+            }
+            let shape = match s.operation {
+                HeapMapOperation::Create | HeapMapOperation::Drop => {
+                    s.dest.is_none() && s.status.is_none() && s.value.is_none()
+                }
+                HeapMapOperation::Move => {
+                    s.dest.is_some_and(|d| d != s.owner && owners.contains(&d))
+                        && s.status.is_none()
+                        && s.value.is_none()
+                }
+                HeapMapOperation::Reserve => {
+                    s.dest.is_none() && s.status.is_some() && s.value.is_none()
+                }
+                _ => {
+                    s.dest.is_none()
+                        && s.status.is_some()
+                        && s.value.is_some()
+                        && s.status != s.value
+                }
+            };
+            if !shape
+                || [s.status, s.value]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v >= self.marker_slot || owners.contains(&v))
+            {
+                return err("heap map operation roles differ");
+            }
+            if let Some(idx) = s.operation.index() {
+                let at = main.0 + u64::from(s.offset);
+                let i = image.instr(at)?;
+                if !direct(&i, funcs[idx].0) || i.next_ip() > main.0 + u64::from(s.marker.start) {
+                    return err("heap map direct call capture differs");
+                }
+                ranges.push((s.offset, s.offset + 5));
+            } else {
+                image.instr(main.0 + u64::from(s.offset))?;
+                ranges.push((s.offset, s.offset + 1));
+            }
+            ranges.push((s.marker.start, s.marker.end));
+        }
+        if tags != (1..=self.sites.len() as u16).collect() {
+            return err("heap map logical site tags not contiguous");
+        }
+        ranges.sort();
+        if ranges.windows(2).any(|p| p[0].1 > p[1].0) {
+            return err("overlapping heap map site ranges");
+        }
+        Ok(())
+    }
+}
+// Binding of the fixed map-only static descriptor. It is not a caller-directed
+// memory address. Symbol must be a global STT_OBJECT, exact size, allocated
+// writable nonexecutable section. The image loader separately validates maps.
+fn state_address(bytes: &[u8]) -> Result<u64, String> {
+    let off = usize::try_from(word(bytes, 40, 8)?).map_err(|_| "heap map section offset")?;
+    let n = word(bytes, 60, 2)? as usize;
+    if word(bytes, 58, 2)? != 64 || n == 0 || n > 1024 {
+        return err("heap map section table");
+    }
+    let table = bytes
+        .get(off..off.checked_add(n * 64).ok_or("heap map section extent")?)
+        .ok_or("heap map section truncation")?;
+    let section = |i: usize| {
+        table
+            .get(
+                i.checked_mul(64).ok_or("heap map section index")?
+                    ..i.checked_add(1)
+                        .and_then(|v| v.checked_mul(64))
+                        .ok_or("heap map section index")?,
+            )
+            .ok_or("heap map section index")
+    };
+    let data = |h: &[u8]| -> Result<&[u8], String> {
+        let lo = usize::try_from(word(h, 24, 8)?).map_err(|_| "heap map section data")?;
+        let len = usize::try_from(word(h, 32, 8)?).map_err(|_| "heap map section length")?;
+        bytes
+            .get(lo..lo.checked_add(len).ok_or("heap map section extent")?)
+            .ok_or("heap map section data truncation".into())
+    };
+    let mut sym = None;
+    for h in table.as_chunks::<64>().0 {
+        if word(h, 4, 4)? == 2 && sym.replace(h).is_some() {
+            return err("ambiguous heap map symbol table");
+        }
+    }
+    let sym = sym.ok_or("missing heap map symbol table")?;
+    if word(sym, 56, 8)? != 24 {
+        return err("heap map symbol stride");
+    }
+    let strh = section(word(sym, 40, 4)? as usize)?;
+    if word(strh, 4, 4)? != 3 {
+        return err("heap map string table");
+    }
+    let strings = data(strh)?;
+    let symbols = data(sym)?;
+    if !symbols.len().is_multiple_of(24) || symbols.len() / 24 > 65536 {
+        return err("heap map symbol bound");
+    }
+    let mut found = None;
+    for s in symbols.as_chunks::<24>().0 {
+        let at = word(s, 0, 4)? as usize;
+        if at >= strings.len() {
+            return err("heap map symbol name invalid");
+        }
+        if !strings[at..].starts_with(b"rable_map_state\0") {
+            continue;
+        }
+        let h = section(word(s, 6, 2)? as usize)?;
+        let flags = word(h, 8, 8)?;
+        let base = word(s, 8, 8)?;
+        let size = word(s, 16, 8)?;
+        if s[4] != 0x11
+            || s[5] != 0
+            || flags & 7 != 3
+            || size != CONTROL_BYTES as u64
+            || base == 0
+            || !base.is_multiple_of(8)
+            || base < word(h, 16, 8)?
+            || base.checked_add(size).is_none_or(|end| {
+                word(h, 16, 8)
+                    .ok()
+                    .zip(word(h, 32, 8).ok())
+                    .and_then(|(a, b)| a.checked_add(b))
+                    .is_none_or(|h| end > h)
+            })
+            || found.replace(base).is_some()
+        {
+            return err("heap map state symbol differs");
+        }
+    }
+    found.ok_or("missing heap map state symbol".into())
+}
+#[derive(Clone)]
+struct Control {
+    frontier: u64,
+    rows: BTreeMap<u64, (usize, HeapMapTableState)>,
+}
+impl Control {
+    fn visible(&self) -> Vec<HeapMapTableState> {
+        self.rows.values().map(|(_, r)| *r).collect()
+    }
+    fn read(memory: &Memory, maps: &[HeapMapMapping]) -> Result<Self, String> {
+        let bytes = memory.heap_map_control()?;
+        if bytes.len() != CONTROL_BYTES {
+            return err("heap map control extent");
+        }
+        let frontier = word(&bytes, 512, 8)?;
+        if !(1..=65).contains(&frontier) {
+            return err("heap map token frontier outside bound");
+        }
+        let mut rows = BTreeMap::new();
+        let mut bases = BTreeSet::new();
+        for (i, b) in bytes[..512].as_chunks::<32>().0.iter().enumerate() {
+            let token = word(b, 0, 8)?;
+            let base = word(b, 8, 8)?;
+            let cap = word(b, 16, 8)?;
+            let len = word(b, 24, 8)?;
+            if token == 0 {
+                if base != 0 || cap != 0 || len != 0 {
+                    return err("retired map descriptor not clear");
+                }
+                continue;
+            }
+            if token >= frontier
+                || !matches!(cap, 0 | 48 | 96 | 192)
+                || len != cap
+                || ((base == 0) != (cap == 0))
+            {
+                return err("live map descriptor differs");
+            }
+            if cap > 0 {
+                let m = maps
+                    .iter()
+                    .find(|m| m.base == base && m.bytes.len() as u64 == cap)
+                    .ok_or("map descriptor not exact live mapping")?;
+                if !bases.insert(base) {
+                    return err("aliased heap map backing");
+                }
+                let mut keys = BTreeSet::new();
+                for slot in m.bytes.as_chunks::<24>().0 {
+                    match word(slot, 0, 8)? {
+                        0 => (),
+                        1 => {
+                            if !keys.insert(word(slot, 8, 8)?) {
+                                return err("duplicate occupied map key");
+                            }
+                        }
+                        _ => return err("noncanonical map occupancy"),
+                    }
+                }
+            }
+            if rows
+                .insert(
+                    token,
+                    (
+                        i,
+                        HeapMapTableState {
+                            token,
+                            base,
+                            capacity_bytes: cap,
+                            initialized_bytes: len,
+                        },
+                    ),
+                )
+                .is_some()
+            {
+                return err("duplicate live map token");
+            }
+        }
+        if rows.len() > 2 || bases.len() != maps.len() {
+            return err("unbound live heap mapping or owner limit");
+        }
+        Ok(Self { frontier, rows })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeapMapMissingResponse {
+    pub site: u32,
+    pub offset: u32,
+    pub args: [u64; 4],
+    pub operations: Vec<HeapMapOperationObservation>,
+    pub allocations_consumed: usize,
+    pub requested_bytes: u64,
+    pub owners: Vec<(u16, u64)>,
+    pub tables: Vec<HeapMapTableState>,
+    pub mappings: Vec<HeapMapMapping>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HeapMapModelRun {
+    Complete(HeapMapObservation),
+    MissingResponse(HeapMapMissingResponse),
+}
+struct Pending {
+    site: HeapMapSite,
+    args: [u64; 4],
+    result: Option<[u64; 2]>,
+    before: Vec<HeapMapMapping>,
+    control: Control,
+    before_words: Vec<u64>,
+    owners: Vec<(u16, u64)>,
+    events: Vec<HeapMapEvent>,
+    descriptor_writes: Vec<u16>,
+    after: Option<Vec<HeapMapMapping>>,
+    after_control: Option<Control>,
+    written: BTreeSet<u16>,
+    return_ip: u64,
+    entry_sp: u64,
+    saved: [u64; 5],
+    rbp: u64,
+}
+fn owner_words(plan: &HeapMapPlan, words: &[u64]) -> Result<Vec<(u16, u64)>, String> {
+    let mut owners = plan
+        .owner_slots
+        .iter()
+        .filter_map(|&s| {
+            let v = words[usize::from(s)];
+            (v != 0).then_some((s, v))
+        })
+        .collect::<Vec<_>>();
+    owners.sort_unstable();
+    if owners.len() > 2
+        || owners
+            .iter()
+            .map(|(_, v)| *v)
+            .collect::<BTreeSet<_>>()
+            .len()
+            != owners.len()
+    {
+        return err("heap map caller owner identity alias");
+    }
+    Ok(owners)
+}
+fn owner_binding(owners: &[(u16, u64)], control: &Control) -> Result<(), String> {
+    if owners.iter().map(|(_, t)| *t).collect::<BTreeSet<_>>()
+        != control.rows.keys().copied().collect()
+    {
+        return err("heap map caller/runtime owner coverage differs");
+    }
+    Ok(())
+}
+fn snapshot_words(cpu: &Cpu<'_>, base: u64, plan: &HeapMapPlan) -> Result<Vec<u64>, String> {
+    (0..plan.slot_words)
+        .map(|i| cpu.mem(base + 8 * u64::from(i), 8))
+        .collect()
+}
+fn mem<'b>(cpu: &'b Cpu<'_>) -> &'b Memory {
+    cpu.memory.as_ref().expect("heap map memory")
+}
+fn mem_mut<'b>(cpu: &'b mut Cpu<'_>) -> &'b mut Memory {
+    cpu.memory.as_mut().expect("heap map memory")
+}
+fn saved(cpu: &Cpu<'_>) -> Result<[u64; 5], String> {
+    let mut a = [0; 5];
+    for (v, r) in a.iter_mut().zip(SAVED) {
+        *v = cpu.reg(r)?;
+    }
+    Ok(a)
+}
+fn fresh_pending(
+    cpu: &Cpu<'_>,
+    slot: u64,
+    plan: &HeapMapPlan,
+    site: HeapMapSite,
+    i: &Instruction,
+) -> Result<Pending, String> {
+    let before = mem(cpu).heap_map_snapshot()?;
+    let control = Control::read(mem(cpu), &before)?;
+    let words = snapshot_words(cpu, slot, plan)?;
+    let owners = owner_words(plan, &words)?;
+    owner_binding(&owners, &control)?;
+    let token = words[usize::from(site.owner)];
+    let mut args = [0; 4];
+    if site.operation == HeapMapOperation::Move {
+        args[0] = token;
+    } else {
+        for (dst, r) in args
+            .iter_mut()
+            .zip([R::RDI, R::RSI, R::RDX, R::RCX])
+            .take(site.operation.arity())
+        {
+            *dst = cpu.reg(r)?;
+        }
+    }
+    if site.operation == HeapMapOperation::Create {
+        if token != 0 {
+            return err("create occupied owner role");
+        }
+    } else if token == 0 || args[0] != token {
+        return err("heap map actual argument token differs from caller role");
+    }
+    if site.operation == HeapMapOperation::Move
+        && words[usize::from(site.dest.ok_or("move destination absent")?)] != 0
+    {
+        return err("move destination occupied");
+    }
+    if site.operation == HeapMapOperation::Reserve && !matches!(args[1], 0 | 2 | 4 | 8) {
+        return err("heap map requested capacity outside profile");
+    }
+    let result = (site.operation == HeapMapOperation::Move).then_some([token, 0]);
+    Ok(Pending {
+        site,
+        args,
+        result,
+        before: before.clone(),
+        control: control.clone(),
+        before_words: words,
+        owners,
+        events: vec![],
+        descriptor_writes: vec![],
+        after: result.map(|_| before),
+        after_control: result.map(|_| control),
+        written: BTreeSet::new(),
+        return_ip: i.next_ip(),
+        entry_sp: cpu
+            .reg(R::RSP)?
+            .checked_sub(8)
+            .ok_or("heap map helper SP")?,
+        saved: saved(cpu)?,
+        rbp: cpu.reg(R::RBP)?,
+    })
+}
+fn selected_map(maps: &[HeapMapMapping], table: HeapMapTableState) -> Option<&HeapMapMapping> {
+    maps.iter().find(|m| m.base == table.base)
+}
+fn same_peers(
+    p: &Pending,
+    after: &Control,
+    maps: &[HeapMapMapping],
+    token: u64,
+) -> Result<(), String> {
+    for (&id, (idx, old)) in &p.control.rows {
+        if id == token {
+            continue;
+        }
+        if after.rows.get(&id) != Some(&(*idx, *old))
+            || selected_map(&p.before, *old) != selected_map(maps, *old)
+        {
+            return err("heap map independent peer changed");
+        }
+    }
+    Ok(())
+}
+fn verify_runtime(
+    p: &Pending,
+    after: &Control,
+    maps: &[HeapMapMapping],
+    result: [u64; 2],
+    events: &[HeapMapEvent],
+    writes: &[u16],
+) -> Result<(), String> {
+    use HeapMapOperation as O;
+    let operation = p.site.operation;
+    let id = if operation == O::Create {
+        result[0]
+    } else {
+        p.args[0]
+    };
+    let old = p.control.rows.get(&id).copied();
+    let new = after.rows.get(&id).copied();
+    same_peers(p, after, maps, id)?;
+    let old_base = old.map_or(0, |(_, v)| v.base);
+    let new_base = new.map_or(0, |(_, v)| v.base);
+    let allocs = events
+        .iter()
+        .filter_map(|e| match e {
+            HeapMapEvent::Allocate { bytes, base } => Some((*bytes, *base)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let frees = events
+        .iter()
+        .filter_map(|e| match e {
+            HeapMapEvent::Release { base, bytes } => Some((*base, *bytes)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let allowed_descriptor = match operation {
+        O::Create => new.map(|(i, _)| i),
+        O::Reserve | O::Drop => old.map(|(i, _)| i),
+        _ => None,
+    };
+    if writes.iter().any(|&w| {
+        !allowed_descriptor.is_some_and(|i| usize::from(w) / 32 == i)
+            && !(operation == O::Create && (512..520).contains(&w))
+    }) {
+        return err("heap map unrelated descriptor write");
+    }
+    // Any actual heap access must belong to the selected table's prior or
+    // freshly granted mapping. This rejects even same-value peer writes.
+    let mut live = p
+        .before
+        .iter()
+        .map(|m| (m.base, m.bytes.len() as u64))
+        .collect::<BTreeMap<_, _>>();
+    for e in events {
+        match e {
+            HeapMapEvent::Allocate {
+                bytes,
+                base: Some(base),
+            } => {
+                if live.insert(*base, *bytes).is_some() {
+                    return err("heap map reused live allocation");
+                }
+            }
+            HeapMapEvent::Allocate { base: None, .. } => (),
+            HeapMapEvent::Release { base, bytes } => {
+                if live.remove(base) != Some(*bytes) {
+                    return err("heap map release ledger differs");
+                }
+            }
+            HeapMapEvent::Access { address, write, .. } => {
+                let base = live
+                    .iter()
+                    .find_map(|(&base, &len)| {
+                        address
+                            .checked_sub(base)
+                            .filter(|&off| off < len)
+                            .map(|_| base)
+                    })
+                    .ok_or("heap map access not live")?;
+                if base != old_base && base != new_base {
+                    return err("heap map access to independent peer");
+                }
+                if *write && (operation == O::Get || operation == O::Reserve && base == old_base) {
+                    return err("heap map read-only or old rehash backing write");
+                }
+            }
+        }
+    }
+    if live
+        != maps
+            .iter()
+            .map(|m| (m.base, m.bytes.len() as u64))
+            .collect()
+    {
+        return err("heap map mapping ledger differs after operation");
+    }
+    if operation != O::Create && after.frontier != p.control.frontier {
+        return err("heap map token frontier changed outside create");
+    }
+    match operation {
+        O::Create => {
+            if old.is_some()
+                || new.is_none_or(|(_, t)| t.base != 0 || t.capacity_bytes != 0)
+                || id != p.control.frontier
+                || after.frontier != id + 1
+                || after.rows.len() != p.control.rows.len() + 1
+                || !events.is_empty()
+                || p.before != maps
+            {
+                return err("heap map creation identity/state differs");
+            }
+        }
+        O::Reserve => {
+            let (a, old) = old.ok_or("reserve missing owner")?;
+            let (b, new) = new.ok_or("reserve lost owner")?;
+            let requested = p.args[1] * ENTRY_BYTES;
+            if a != b || after.rows.len() != p.control.rows.len() {
+                return err("reserve changed descriptor role");
+            }
+            match result[0] {
+                0 if requested <= old.capacity_bytes => {
+                    if old != new
+                        || p.before != maps
+                        || !allocs.is_empty()
+                        || !frees.is_empty()
+                        || !writes.is_empty()
+                        || !events.is_empty()
+                    {
+                        return err("already sufficient reserve mutated state");
+                    }
+                }
+                2 if requested > old.capacity_bytes => {
+                    if old != new
+                        || p.before != maps
+                        || allocs != [(requested, None)]
+                        || !frees.is_empty()
+                        || !writes.is_empty()
+                        || events.len() != 1
+                    {
+                        return err("denied reserve rollback differs");
+                    }
+                }
+                1 if requested > old.capacity_bytes => {
+                    if new.base == 0
+                        || new.base == old.base
+                        || new.capacity_bytes != requested
+                        || allocs != [(requested, Some(new.base))]
+                        || frees
+                            != if old.base == 0 {
+                                vec![]
+                            } else {
+                                vec![(old.base, old.capacity_bytes)]
+                            }
+                    {
+                        return err("successful reserve allocation/retirement differs");
+                    }
+                    if old.base != 0
+                        && events
+                            .iter()
+                            .position(|e| matches!(e, HeapMapEvent::Release { .. }))
+                            .is_none_or(|i| {
+                                i == 0
+                                    || !matches!(
+                                        events[0],
+                                        HeapMapEvent::Allocate { base: Some(_), .. }
+                                    )
+                            })
+                    {
+                        return err("rehash retirement order differs");
+                    }
+                    let members =
+                        |m: Option<&HeapMapMapping>| -> Result<BTreeMap<u64, u64>, String> {
+                            let mut out = BTreeMap::new();
+                            if let Some(m) = m {
+                                for row in m.bytes.as_chunks::<24>().0 {
+                                    if word(row, 0, 8)? == 1 {
+                                        out.insert(word(row, 8, 8)?, word(row, 16, 8)?);
+                                    }
+                                }
+                            }
+                            Ok(out)
+                        };
+                    if members(selected_map(&p.before, old))? != members(selected_map(maps, new))? {
+                        return err("rehash logical membership differs");
+                    }
+                }
+                _ => return err("noncanonical map reserve result"),
+            }
+        }
+        O::Put | O::Get | O::Remove => {
+            if old.is_none()
+                || old != new
+                || after.rows.len() != p.control.rows.len()
+                || !allocs.is_empty()
+                || !frees.is_empty()
+                || !writes.is_empty()
+            {
+                return err("map element operation changed allocation or owner descriptor");
+            }
+            if (operation == O::Get
+                || operation == O::Remove && result[0] == 0
+                || operation == O::Put && result[0] == 2)
+                && p.before != maps
+            {
+                return err("map read/absent/full mutated backing");
+            }
+            if (operation == O::Put && result[0] > 2)
+                || (operation != O::Put && result[0] > 1)
+                || ((operation == O::Put && result[0] != 1
+                    || operation != O::Put && result[0] == 0)
+                    && result[1] != 0)
+            {
+                return err("noncanonical map element result");
+            }
+            if (operation == O::Remove && result[0] == 0 || operation == O::Put && result[0] == 2)
+                && events
+                    .iter()
+                    .any(|e| matches!(e, HeapMapEvent::Access { write: true, .. }))
+            {
+                return err("absent or full operation performed a write");
+            }
+        }
+        O::Drop => {
+            let (_, old) = old.ok_or("drop missing owner")?;
+            if result != [0, 0]
+                || new.is_some()
+                || after.rows.len() + 1 != p.control.rows.len()
+                || !allocs.is_empty()
+                || frees
+                    != if old.base == 0 {
+                        vec![]
+                    } else {
+                        vec![(old.base, old.capacity_bytes)]
+                    }
+                || events
+                    .iter()
+                    .any(|e| matches!(e, HeapMapEvent::Access { .. }))
+            {
+                return err("map drop retirement differs");
+            }
+        }
+        O::Move => return err("move has no runtime operation"),
+    }
+    Ok(())
+}
+
+fn expected_stores(p: &Pending, marker: u16) -> Result<BTreeMap<u16, u64>, String> {
+    let r = p
+        .result
+        .ok_or("heap map caller writes before actual result")?;
+    let mut expected = BTreeMap::new();
+    match p.site.operation {
+        HeapMapOperation::Create => {
+            expected.insert(p.site.owner, r[0]);
+        }
+        HeapMapOperation::Drop => {
+            expected.insert(p.site.owner, 0);
+        }
+        HeapMapOperation::Move => {
+            expected.insert(p.site.owner, 0);
+            expected.insert(p.site.dest.ok_or("move destination absent")?, r[0]);
+        }
+        _ => {
+            expected.insert(p.site.status.ok_or("result status absent")?, r[0]);
+            if let Some(v) = p.site.value {
+                expected.insert(v, r[1]);
+            }
+        }
+    }
+    expected.insert(marker, u64::from(p.site.marker.value));
+    Ok(expected)
+}
+fn finalize_marker(
+    p: Pending,
+    cpu: &Cpu<'_>,
+    slot: u64,
+    plan: &HeapMapPlan,
+) -> Result<HeapMapOperationObservation, String> {
+    let expected = expected_stores(&p, plan.marker_slot)?;
+    if p.written != expected.keys().copied().collect() {
+        return err("heap map incomplete exact caller store set");
+    }
+    let actual = snapshot_words(cpu, slot, plan)?;
+    for (i, &v) in actual.iter().enumerate() {
+        if v != expected
+            .get(&(i as u16))
+            .copied()
+            .unwrap_or(p.before_words[i])
+        {
+            return err("heap map caller role value changed outside exact store");
+        }
+    }
+    let owners_after = owner_words(plan, &actual)?;
+    let after = p.after.ok_or("heap map operation incomplete")?;
+    let control = p
+        .after_control
+        .ok_or("heap map descriptor observation absent")?;
+    owner_binding(&owners_after, &control)?;
+    Ok(HeapMapOperationObservation {
+        site: u32::from(p.site.marker.value) - 1,
+        offset: p.site.offset,
+        kind: p.site.operation,
+        args: p.args,
+        result: p.result.ok_or("heap map result absent")?,
+        before: p.before,
+        after,
+        events: p.events,
+        owners_before: p.owners,
+        owners_after,
+        table_before: p.control.visible(),
+        table_after: control.visible(),
+        descriptor_writes: p.descriptor_writes,
+    })
+}
+fn main_writes(
+    cpu: &mut Cpu<'_>,
+    p: &mut Pending,
+    i: &Instruction,
+    main: u64,
+    slot: u64,
+    plan: &HeapMapPlan,
+) -> Result<bool, String> {
+    let masks = cpu.resource_frames[0].heap_map_take_writes();
+    let writes = masks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| **m != 0)
+        .collect::<Vec<_>>();
+    if writes.is_empty() {
+        return Ok(false);
+    }
+    let [(index, mask)] = writes.as_slice() else {
+        return err("multiple heap map caller role words written by one instruction");
+    };
+    if **mask != 255 {
+        return err("partial heap map caller role store");
+    }
+    let index = *index as u16;
+    let expected = expected_stores(p, plan.marker_slot)?;
+    if p.site.operation == HeapMapOperation::Move
+        && index == p.site.dest.ok_or("move destination absent")?
+        && !p.written.contains(&p.site.owner)
+    {
+        return err("heap map move copied token before lender clear");
+    }
+    if !p.written.insert(index)
+        || expected.get(&index).copied() != Some(cpu.mem(slot + 8 * u64::from(index), 8)?)
+    {
+        return err("heap map unexpected or duplicate caller role store");
+    }
+    if index == plan.marker_slot {
+        let at = i.ip().checked_sub(main).ok_or("heap map marker PC")?;
+        if i.mnemonic() != M::Mov
+            || i.op0_kind() != K::Memory
+            || i.memory_size().size() != 8
+            || cpu.addr(i)? != slot + 8 * u64::from(index)
+            || at < u64::from(p.site.marker.start)
+            || i.next_ip() - main > u64::from(p.site.marker.end)
+            || p.written.len() != expected.len()
+        {
+            return err("heap map marker not exact captured final store");
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+fn step(cpu: &mut Cpu<'_>, i: &Instruction) -> Result<Option<u64>, String> {
+    cpu.step(i)
+        .map_err(|e| format!("{e} at {:#x} ({:?})", i.ip(), i.mnemonic()))
+}
+fn no_role_writes(cpu: &mut Cpu<'_>) -> Result<(), String> {
+    if cpu.resource_frames[0]
+        .heap_map_take_writes()
+        .iter()
+        .any(|&m| m != 0)
+    {
+        return err("heap map role write outside captured operation");
+    }
+    Ok(())
+}
+/// Exact complete or missing-response result. No input process is started.
+/// Missing response carries only already completed markers + the actually
+/// reached next Reserve request; no success or inferred partial result.
+pub fn model_closed_heap_map_elf_checked(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &HeapMapPlan,
+    choices: &[ResourceFixtureAllocation],
+) -> Result<HeapMapModelRun, String> {
+    if bytes.len() > 16 * 1024 * 1024 || fuel == 0 || fuel > 5_000_000 || choices.len() > 3 {
+        return err("heap map decoded work bound exceeded");
+    }
+    let mut memory = Memory::new_heap_map_fixture(choices)?;
+    let image = Image::new(bytes, Some(&mut memory))?;
+    let funcs = fixed_fixture_symbols(
+        bytes,
+        [
+            (b"_start\0", 0x12),
+            (b"rable_main\0", 0x12),
+            (b"rable_map_create\0", 0x12),
+            (b"rable_map_try_reserve\0", 0x12),
+            (b"rable_map_put\0", 0x12),
+            (b"rable_map_get\0", 0x12),
+            (b"rable_map_remove\0", 0x12),
+            (b"rable_map_drop\0", 0x12),
+        ],
+    )?;
+    let start = funcs[0];
+    let main = funcs[1];
+    if image.entry != start.0 {
+        return err("heap map fixed startup entry differs");
+    }
+    plan.validate(&image, &funcs)?;
+    memory.bind_heap_map_control(state_address(bytes)?, CONTROL_BYTES)?;
+    let initial = Control::read(&memory, &[])?;
+    if initial.frontier != 1 || !initial.rows.is_empty() {
+        return err("heap map initial static state differs");
+    }
+    let mut cpu = Cpu {
+        r: [Default::default(); 16],
+        stack: BTreeMap::new(),
+        file_fold_window: None,
+        fixture_result: None,
+        repeated_state_slot: None,
+        resource_frames: vec![],
+        memory: Some(memory),
+        stdio: None,
+        stream: None,
+        bulk: None,
+        file: None,
+        xmm: [None; 16],
+        flags: Default::default(),
+        ip: image.entry,
+        image,
+    };
+    cpu.setreg(R::RSP, STACK_TOP)?;
+    cpu.setreg(R::RBP, 0)?;
+    for r in SAVED {
+        cpu.setreg(r, 0)?;
+    }
+    let mut phase = 0u8; // fixed startup call, three prologue steps, body, epilogue, exit
+    let mut prologue = 0usize;
+    let mut closing = 0usize;
+    let mut slot = 0u64;
+    let mut base = 0u64;
+    let mut frame_rbp = 0u64;
+    let mut pending: Option<Pending> = None;
+    let mut operations = vec![];
+    let mut seen = BTreeSet::new();
+    let mut ready = false;
+    let mut return_ip = 0;
+    let mut observed_return = None;
+    for steps in 0..fuel {
+        let i = cpu.image.instr(cpu.ip)?;
+        match phase {
+            0 => {
+                if i.ip() != start.0 || !direct(&i, main.0) {
+                    return err("heap map startup call differs");
+                }
+                return_ip = i.next_ip();
+                step(&mut cpu, &i)?;
+                phase = 1;
+            }
+            1 => {
+                if !range(i.ip(), main)
+                    || !match prologue {
+                        0 => regone(&i, M::Push, R::RBP),
+                        1 => regpair(&i, M::Mov, R::RBP, R::RSP),
+                        2 => adjust(&i, M::Sub, u64::from(plan.frame_size)),
+                        _ => false,
+                    }
+                {
+                    return err("heap map main frame prologue differs");
+                }
+                step(&mut cpu, &i)?;
+                prologue += 1;
+                if prologue == 3 {
+                    frame_rbp = cpu.reg(R::RBP)?;
+                    base = cpu.reg(R::RSP)?;
+                    if frame_rbp.checked_sub(u64::from(plan.frame_size)) != Some(base) {
+                        return err("heap map frame extent differs");
+                    }
+                    slot = base + u64::from(plan.slot_offset);
+                    Cpu::stack_range(slot, 8)?;
+                    Cpu::stack_range(slot + 8 * u64::from(plan.slot_words - 1), 8)?;
+                    cpu.resource_frames
+                        .push(RoleWrites::heap_map_frame(slot, plan.slot_words as usize));
+                    phase = 2;
+                }
+            }
+            2 => {
+                if let Some(p) = pending.as_mut()
+                    && p.result.is_none()
+                {
+                    let target = funcs[p.site.operation.index().ok_or("move called runtime")?];
+                    if !range(i.ip(), target) || i.mnemonic() == M::Call {
+                        return err("heap map runtime escaped bounded operation function");
+                    }
+                    if i.mnemonic() == M::Syscall {
+                        let number = cpu.reg(R::RAX)?;
+                        if !matches!(
+                            (p.site.operation, number),
+                            (HeapMapOperation::Reserve, 9 | 11) | (HeapMapOperation::Drop, 11)
+                        ) {
+                            return err("unexpected heap map syscall");
+                        }
+                        if number == 9 && mem(&cpu).heap_map_consumed()? == choices.len() {
+                            let requested = p.args[1] * ENTRY_BYTES;
+                            let args = [
+                                cpu.reg(R::RDI)?,
+                                cpu.reg(R::RSI)?,
+                                cpu.reg(R::RDX)?,
+                                cpu.reg(R::R10)?,
+                                cpu.reg(R::R8)?,
+                                cpu.reg(R::R9)?,
+                            ];
+                            let old = p
+                                .control
+                                .rows
+                                .get(&p.args[0])
+                                .ok_or("missing reserve owner")?
+                                .1;
+                            if args != [0, requested, 3, 0x22, u64::MAX, 0]
+                                || requested <= old.capacity_bytes
+                                || mem(&cpu).heap_map_snapshot()? != p.before
+                                || Control::read(mem(&cpu), &p.before)?.rows != p.control.rows
+                                || Control::read(mem(&cpu), &p.before)?.frontier
+                                    != p.control.frontier
+                                || !mem_mut(&mut cpu).finish_heap_map_events()?.is_empty()
+                                || !mem_mut(&mut cpu).take_heap_map_control_writes()?.is_empty()
+                            {
+                                return err(
+                                    "heap map missing response after unexpected mutation or request",
+                                );
+                            }
+                            no_role_writes(&mut cpu)?;
+                            return Ok(HeapMapModelRun::MissingResponse(HeapMapMissingResponse {
+                                site: u32::from(p.site.marker.value) - 1,
+                                offset: p.site.offset,
+                                args: p.args,
+                                operations,
+                                allocations_consumed: choices.len(),
+                                requested_bytes: requested,
+                                owners: p.owners.clone(),
+                                tables: p.control.visible(),
+                                mappings: p.before.clone(),
+                            }));
+                        }
+                    }
+                    if i.mnemonic() == M::Ret {
+                        if i.op_count() != 0
+                            || cpu.reg(R::RSP)? != p.entry_sp
+                            || cpu.mem(p.entry_sp, 8)? != p.return_ip
+                            || cpu.reg(R::RBP)? != p.rbp
+                            || saved(&cpu)? != p.saved
+                        {
+                            return err("heap map helper return ABI differs");
+                        }
+                        let result = [
+                            cpu.reg(R::RAX)?,
+                            if p.site.operation.pair() {
+                                cpu.reg(R::RDX)?
+                            } else {
+                                0
+                            },
+                        ];
+                        step(&mut cpu, &i)?;
+                        no_role_writes(&mut cpu)?;
+                        if cpu.ip != p.return_ip || cpu.reg(R::RSP)? != base {
+                            return err("heap map actual return site differs");
+                        }
+                        let events = mem_mut(&mut cpu).finish_heap_map_events()?;
+                        let writes = mem_mut(&mut cpu).take_heap_map_control_writes()?;
+                        let after = mem(&cpu).heap_map_snapshot()?;
+                        let control = Control::read(mem(&cpu), &after)?;
+                        verify_runtime(p, &control, &after, result, &events, &writes)?;
+                        p.result = Some(result);
+                        p.events = events;
+                        p.descriptor_writes = writes;
+                        p.after = Some(after);
+                        p.after_control = Some(control);
+                    } else {
+                        if step(&mut cpu, &i)?.is_some() {
+                            return err("heap map runtime exited process");
+                        }
+                        no_role_writes(&mut cpu)?;
+                    }
+                    continue;
+                }
+                if !range(i.ip(), main) || cpu.reg(R::RSP)? != base || cpu.reg(R::RBP)? != frame_rbp
+                {
+                    return err("heap map caller escaped exact frame");
+                }
+                let offset =
+                    u32::try_from(i.ip() - main.0).map_err(|_| "heap map PC outside catalog")?;
+                let site = plan.sites.iter().find(|s| s.offset == offset).copied();
+                if let Some(site) = site {
+                    if pending.is_some() || !seen.insert(site.offset) {
+                        return err("nested or repeated heap map source site");
+                    }
+                    if !ready {
+                        if !cpu.resource_frames[0].heap_map_initialized()
+                            || snapshot_words(&cpu, slot, plan)?.iter().any(|&v| v != 0)
+                        {
+                            return err("heap map caller role initialization differs");
+                        }
+                        let _ = cpu.resource_frames[0].heap_map_take_writes();
+                        ready = true;
+                    }
+                    let p = fresh_pending(&cpu, slot, plan, site, &i)?;
+                    if let Some(idx) = site.operation.index() {
+                        if !direct(&i, funcs[idx].0) {
+                            return err("heap map actual call target differs");
+                        }
+                        mem_mut(&mut cpu).begin_heap_map_events()?;
+                        step(&mut cpu, &i)?;
+                        no_role_writes(&mut cpu)?;
+                        if cpu.ip != funcs[idx].0 || cpu.reg(R::RSP)? != p.entry_sp {
+                            return err("heap map actual helper entry differs");
+                        }
+                        pending = Some(p);
+                        continue;
+                    }
+                    pending = Some(p);
+                }
+                if i.mnemonic() == M::Call || i.mnemonic() == M::Syscall {
+                    return err("uncatalogued heap map caller effect");
+                }
+                if adjust(&i, M::Add, u64::from(plan.frame_size)) {
+                    if pending.is_some()
+                        || !ready
+                        || !owner_words(plan, &snapshot_words(&cpu, slot, plan)?)?.is_empty()
+                        || !mem(&cpu).heap_map_snapshot()?.is_empty()
+                        || !Control::read(mem(&cpu), &[])?.rows.is_empty()
+                    {
+                        return err("heap map caller returned with live or incomplete owners");
+                    }
+                    let result = cpu.reg(R::RAX)?;
+                    if result > 255 {
+                        return err("heap map process status outside u8");
+                    }
+                    observed_return = Some(result);
+                    no_role_writes(&mut cpu)?;
+                    step(&mut cpu, &i)?;
+                    cpu.resource_frames.clear();
+                    phase = 3;
+                    continue;
+                }
+                if i.mnemonic() == M::Ret {
+                    return err("heap map missing exact frame close");
+                }
+                if step(&mut cpu, &i)?.is_some() {
+                    return err("heap map caller exited process");
+                }
+                if let Some(p) = pending.as_mut() {
+                    if main_writes(&mut cpu, p, &i, main.0, slot, plan)? {
+                        operations.push(finalize_marker(
+                            pending.take().expect("marked operation"),
+                            &cpu,
+                            slot,
+                            plan,
+                        )?);
+                        if operations.len() > MAX_OPS {
+                            return err("heap map operation bound");
+                        }
+                    }
+                } else if ready {
+                    no_role_writes(&mut cpu)?;
+                }
+            }
+            3 => {
+                if !range(i.ip(), main)
+                    || !match closing {
+                        0 => regpair(&i, M::Mov, R::RSP, R::RBP),
+                        1 => regone(&i, M::Pop, R::RBP),
+                        2 => i.mnemonic() == M::Ret && i.op_count() == 0,
+                        _ => false,
+                    }
+                {
+                    return err("heap map frame epilogue differs");
+                }
+                if closing == 2
+                    && (cpu.reg(R::RSP)? != STACK_TOP - 8
+                        || cpu.mem(STACK_TOP - 8, 8)? != return_ip
+                        || cpu.reg(R::RBP)? != 0
+                        || saved(&cpu)? != [0; 5]
+                        || cpu.reg(R::RAX)? != observed_return.ok_or("heap map status absent")?)
+                {
+                    return err("heap map caller return ABI differs");
+                }
+                step(&mut cpu, &i)?;
+                closing += 1;
+                if closing == 3 {
+                    if cpu.ip != return_ip || cpu.reg(R::RSP)? != STACK_TOP {
+                        return err("heap map actual startup return differs");
+                    }
+                    phase = 4;
+                }
+            }
+            4 => {
+                if i.ip() != return_ip || !regpair(&i, M::Mov, R::RDI, R::RAX) {
+                    return err("heap map fixed startup exit transfer differs");
+                }
+                step(&mut cpu, &i)?;
+                phase = 5;
+            }
+            5 => {
+                if !range(i.ip(), start)
+                    || i.mnemonic() != M::Mov
+                    || i.op0_kind() != K::Register
+                    || i.op0_register() != R::EAX
+                    || i.op1_kind() != K::Immediate32
+                    || i.immediate32() != 60
+                {
+                    return err("heap map fixed startup exit syscall number differs");
+                }
+                step(&mut cpu, &i)?;
+                phase = 6;
+            }
+            6 => {
+                if !range(i.ip(), start)
+                    || i.mnemonic() != M::Syscall
+                    || cpu.reg(R::RAX)? != 60
+                    || cpu.reg(R::RDI)? != observed_return.ok_or("heap map return missing")?
+                {
+                    return err("heap map final syscall differs");
+                }
+                let exit = step(&mut cpu, &i)?.ok_or("heap map no final exit")?;
+                let consumed = mem(&cpu).heap_map_consumed()?;
+                return Ok(HeapMapModelRun::Complete(HeapMapObservation {
+                    elf: ElfObservation {
+                        exit: exit as u8,
+                        exit_arg: exit,
+                        instructions: steps + 1,
+                    },
+                    operations,
+                    allocations_consumed: consumed,
+                    unused_allocations: choices
+                        .len()
+                        .checked_sub(consumed)
+                        .ok_or("heap map response extent differs")?,
+                }));
+            }
+            _ => return err("invalid heap map model phase"),
+        }
+    }
+    err("heap map x86 instruction budget exhausted (inconclusive)")
+}
+pub fn model_closed_heap_map_elf(
+    bytes: &[u8],
+    fuel: u64,
+    plan: &HeapMapPlan,
+    choices: &[ResourceFixtureAllocation],
+) -> Result<HeapMapObservation, String> {
+    match model_closed_heap_map_elf_checked(bytes, fuel, plan, choices)? {
+        HeapMapModelRun::Complete(o) => Ok(o),
+        HeapMapModelRun::MissingResponse(_) => {
+            err("heap map allocation schedule exhausted (inconclusive)")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn row(token: u64, base: u64, cap: u64) -> HeapMapTableState {
+        HeapMapTableState {
+            token,
+            base,
+            capacity_bytes: cap,
+            initialized_bytes: cap,
+        }
+    }
+    fn control(rows: &[(usize, HeapMapTableState)]) -> Control {
+        Control {
+            frontier: 3,
+            rows: rows.iter().map(|(i, r)| (r.token, (*i, *r))).collect(),
+        }
+    }
+    fn pending(op: HeapMapOperation, before: Vec<HeapMapMapping>, c: Control) -> Pending {
+        Pending {
+            site: HeapMapSite {
+                offset: 1,
+                operation: op,
+                owner: 0,
+                dest: None,
+                status: Some(2),
+                value: None,
+                marker: HeapMapMarker {
+                    start: 8,
+                    end: 16,
+                    value: 1,
+                },
+            },
+            args: [1, 4, 0, 0],
+            result: None,
+            before,
+            control: c,
+            before_words: vec![],
+            owners: vec![],
+            events: vec![],
+            descriptor_writes: vec![],
+            after: None,
+            after_control: None,
+            written: BTreeSet::new(),
+            return_ip: 0,
+            entry_sp: 0,
+            saved: [0; 5],
+            rbp: 0,
+        }
+    }
+    #[test]
+    fn heap_map_denied_reserve_rejects_descriptor_or_peer_even_same_value_writes() {
+        let c = control(&[(0, row(1, 1000, 48)), (1, row(2, 2000, 48))]);
+        let maps = vec![
+            HeapMapMapping {
+                base: 1000,
+                bytes: vec![0; 48],
+            },
+            HeapMapMapping {
+                base: 2000,
+                bytes: vec![0; 48],
+            },
+        ];
+        let p = pending(HeapMapOperation::Reserve, maps.clone(), c.clone());
+        let denied = HeapMapEvent::Allocate {
+            bytes: 96,
+            base: None,
+        };
+        assert!(verify_runtime(&p, &c, &maps, [2, 0], std::slice::from_ref(&denied), &[]).is_ok());
+        assert!(
+            verify_runtime(&p, &c, &maps, [2, 0], std::slice::from_ref(&denied), &[0]).is_err()
+        );
+        assert!(
+            verify_runtime(
+                &p,
+                &c,
+                &maps,
+                [2, 0],
+                &[
+                    denied.clone(),
+                    HeapMapEvent::Access {
+                        address: 2000,
+                        byte: 0,
+                        write: true
+                    }
+                ],
+                &[]
+            )
+            .is_err()
+        );
+        let mut bad = maps.clone();
+        bad[1].bytes[8] = 1;
+        assert!(verify_runtime(&p, &c, &bad, [2, 0], &[denied], &[]).is_err());
+    }
+    #[test]
+    fn heap_map_rehash_rejects_old_writes_and_wrong_retirement() {
+        let c = control(&[(0, row(1, 1000, 48)), (1, row(2, 2000, 48))]);
+        let maps = vec![
+            HeapMapMapping {
+                base: 1000,
+                bytes: vec![0; 48],
+            },
+            HeapMapMapping {
+                base: 2000,
+                bytes: vec![0; 48],
+            },
+        ];
+        let p = pending(HeapMapOperation::Reserve, maps, c);
+        let after = control(&[(0, row(1, 3000, 96)), (1, row(2, 2000, 48))]);
+        let maps = vec![
+            HeapMapMapping {
+                base: 2000,
+                bytes: vec![0; 48],
+            },
+            HeapMapMapping {
+                base: 3000,
+                bytes: vec![0; 96],
+            },
+        ];
+        let a = HeapMapEvent::Allocate {
+            bytes: 96,
+            base: Some(3000),
+        };
+        let b = HeapMapEvent::Release {
+            base: 1000,
+            bytes: 48,
+        };
+        assert!(verify_runtime(&p, &after, &maps, [1, 0], &[a.clone(), b.clone()], &[8]).is_ok());
+        assert!(verify_runtime(&p, &after, &maps, [1, 0], &[b.clone(), a.clone()], &[8]).is_err());
+        assert!(
+            verify_runtime(
+                &p,
+                &after,
+                &maps,
+                [1, 0],
+                &[
+                    a.clone(),
+                    HeapMapEvent::Access {
+                        address: 1000,
+                        byte: 0,
+                        write: true
+                    },
+                    b.clone()
+                ],
+                &[8]
+            )
+            .is_err()
+        );
+        assert!(verify_runtime(&p, &after, &maps, [1, 0], &[a, b], &[32]).is_err());
+    }
+}
