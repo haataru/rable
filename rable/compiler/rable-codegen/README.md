@@ -439,7 +439,7 @@ There is no general native refinement theorem. See the
 `verify_fixed_file_fold` builds a fixed acquisition plan for a checked
 standalone ordinary source projection; `build_file_fold_elf` consumes only
 that verified composition, not arbitrary source, MIR, or a separately
-selected entry point. The CLI profile is not exposed here. Its supported
+selected entry point. The explicit CLI selects this backend via `rable build FILE.rb --profile file-fold -o OUTPUT` with a fixed maximum of 4096 bytes. Its supported
 source roots are `fold_init()->State`, `fold_step(State,u64,u64,u64)->State`,
 and `fold_finish(State)->u8`, with a nominal State of one to eight flat
 integer/bool Copy fields. Each ordinary function must be verified, total,
