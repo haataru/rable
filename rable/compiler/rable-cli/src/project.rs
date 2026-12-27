@@ -146,18 +146,23 @@ pub(crate) fn load_pure_line_io(
         .map_err(|e| FrontEndFailure::diagnostics("pure-line-stdio", &loader.sources.files, e))
 }
 
-/// The file-prefix profile parses exactly the selected source snapshot. It
-/// never discovers other modules or reads the runtime input.txt at build
-/// time. Reject module directives and visibility markers before passing the
-/// complete standalone declarations to the exact composite checker.
+/// Read only an explicitly selected source snapshot. The standalone file
+/// profiles neither discover module files nor inspect the runtime input.txt.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) fn load_file_prefix(
+fn read_standalone_snapshot(
     path: &Path,
-) -> Result<rable_mir::file_prefix_composite::CheckedFilePrefixComposite, FrontEndFailure> {
-    let error = |message: String| FrontEndFailure::message_at("file-prefix", path, message);
+    profile: &'static str,
+    require_rb: bool,
+) -> Result<[SourceFile; 1], FrontEndFailure> {
+    let error = |message: String| FrontEndFailure::message_at(profile, path, message);
     let name = path
         .file_name()
         .ok_or_else(|| error("expected a standalone source file path".into()))?;
+    if require_rb && path.extension().is_none_or(|s| s != "rb") {
+        return Err(error(
+            "file-fold requires a standalone .rb source, not a runtime input".into(),
+        ));
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -165,12 +170,23 @@ pub(crate) fn load_file_prefix(
     let root = parent
         .canonicalize()
         .map_err(|why| error(format!("source directory: {why}")))?;
+    if require_rb
+        && fs::symlink_metadata(root.join(name))
+            .map_err(|why| error(why.to_string()))?
+            .file_type()
+            .is_symlink()
+    {
+        return Err(error("file-fold source may not be a symlink".into()));
+    }
     let canonical = root
         .join(name)
         .canonicalize()
         .map_err(|why| error(why.to_string()))?;
     if !canonical.starts_with(&root) {
         return Err(error("standalone source escapes its directory".into()));
+    }
+    if require_rb && canonical.extension().is_none_or(|s| s != "rb") {
+        return Err(error("file-fold requires canonical .rb source".into()));
     }
     let metadata = fs::metadata(&canonical).map_err(|why| error(why.to_string()))?;
     if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES as u64 {
@@ -188,12 +204,21 @@ pub(crate) fn load_file_prefix(
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(error(format!("source exceeds {MAX_SOURCE_BYTES} bytes")));
     }
-    let snapshots = [SourceFile {
+    Ok([SourceFile {
         path: path.to_owned(),
         source: String::from_utf8(bytes)
             .map_err(|why| error(format!("source is not UTF-8: {why}")))?,
         offset: 0,
-    }];
+    }])
+}
+
+/// The file-prefix profile preserves its existing standalone source rules.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn load_file_prefix(
+    path: &Path,
+) -> Result<rable_mir::file_prefix_composite::CheckedFilePrefixComposite, FrontEndFailure> {
+    let error = |message: String| FrontEndFailure::message_at("file-prefix", path, message);
+    let snapshots = read_standalone_snapshot(path, "file-prefix", false)?;
     // parse_module parses only the in-memory file and retains directives;
     // unlike load_sources, it cannot follow a declared module path.
     let parsed = rable_syntax::parse_module(&snapshots[0].source)
@@ -203,6 +228,35 @@ pub(crate) fn load_file_prefix(
     }
     rable_mir::file_prefix_composite::check_file_prefix_composite_source(&parsed.program)
         .map_err(|why| FrontEndFailure::diagnostics("file-prefix", &snapshots, why))
+}
+/// Bounded file-fold has only ordinary pure source roots. Parse the one
+/// selected .rb snapshot without consulting any declared modules, reject
+/// pending method metadata before elaboration, and construct the sealed
+/// invariant projection. Acquisition is a distinct proof-owned fixed plan.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn load_file_fold(
+    path: &Path,
+) -> Result<rable_mir::pure_file_fold::PureFileFold, FrontEndFailure> {
+    let error = |message: String| FrontEndFailure::message_at("file-fold", path, message);
+    let snapshots = read_standalone_snapshot(path, "file-fold", true)?;
+    let raw = rable_syntax::parse_project_module(&snapshots[0].source)
+        .map_err(|why| FrontEndFailure::diagnostics("file-fold", &snapshots, why))?;
+    if !raw.modules().is_empty() || !raw.imports().is_empty() || raw.has_pending_methods() {
+        return Err(error(
+            "file-fold requires standalone ordinary source without modules, imports or methods"
+                .into(),
+        ));
+    }
+    let parsed = raw
+        .elaborate_local()
+        .map_err(|why| FrontEndFailure::diagnostics("file-fold", &snapshots, why))?;
+    if !parsed.public.is_empty() {
+        return Err(error(
+            "file-fold requires standalone source without visibility markers".into(),
+        ));
+    }
+    rable_mir::pure_file_fold::lower_standalone(&parsed.program)
+        .map_err(|why| FrontEndFailure::diagnostics("file-fold", &snapshots, why))
 }
 /// Standalone compositional byte-owner source. The ordinary verify/build
 /// paths do not fall back to this profile; loading alone produces no proof
