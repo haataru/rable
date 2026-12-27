@@ -395,7 +395,7 @@ fn capture(
     })
 }
 
-fn link_image(
+pub(super) fn link_image(
     proof: &VerifiedFileFold,
     output: &Path,
     mode: u32,
@@ -473,6 +473,7 @@ fn link_image(
     Ok((image, frame))
 }
 
+#[cfg(test)]
 pub(super) fn image(proof: &VerifiedFileFold) -> Result<(Vec<u8>, Frame), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let output = dir.path().join("model-only-file-fold");
@@ -481,7 +482,9 @@ pub(super) fn image(proof: &VerifiedFileFold) -> Result<(Vec<u8>, Frame), String
 
 /// The physical fixture gets one fresh retained original. There is no
 /// conversion of model-only bytes or caller-provided image into this type.
+#[cfg(test)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(test)]
 pub(super) struct Original<'p> {
     proof: &'p VerifiedFileFold,
     bytes: Vec<u8>,
@@ -490,6 +493,7 @@ pub(super) struct Original<'p> {
     path: std::path::PathBuf,
     id: (u64, u64),
 }
+#[cfg(test)]
 impl<'p> Original<'p> {
     pub(super) fn new(proof: &'p VerifiedFileFold) -> Result<Self, String> {
         let directory = tempfile::tempdir().map_err(|e| e.to_string())?;

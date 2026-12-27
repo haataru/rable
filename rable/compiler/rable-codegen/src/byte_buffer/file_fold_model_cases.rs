@@ -13,7 +13,7 @@ use rable_semantics::{
     },
     model_closed_file_fold_elf,
 };
-const SOURCE: &str = r#"
+pub(super) const SOURCE: &str = r#"
 struct State {count:u64, check:u64, tag:i8, small:i16, medium:i32, wide:i64, top:u32, flag:bool}
 #[verified] #[total]
 fn add_word(start:u64, word:u64, used:u64)->u64
