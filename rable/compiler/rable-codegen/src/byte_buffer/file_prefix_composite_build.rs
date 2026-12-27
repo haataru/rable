@@ -697,6 +697,107 @@ mod production_tests {
         assert!(NativeReady::new(&candidate).is_err());
     }
     #[test]
+    fn file_prefix_temperature_packet_source_proof_and_model_gate() {
+        let source = include_str!("../../../../examples/file-temperature-packet/main.rb");
+        let parsed = rable_syntax::parse(source).unwrap();
+        let checked = check_file_prefix_composite_source(&parsed).unwrap();
+        let proof = verify_file_prefix_composite(&checked).unwrap();
+        let continuation = proof.continuation();
+        eprintln!("ordinary proof findings: {}", continuation.findings().len());
+        let readings = [-32768_i16, -1, 0, 19, 20, 21, 79, 80, 81, 32767];
+        for first in readings {
+            for second in readings {
+                let expected = if first < 20 && second < 20 {
+                    1
+                } else if first > 80 && second > 80 {
+                    2
+                } else {
+                    0
+                };
+                let mut bytes = [0; 8];
+                bytes[..2].copy_from_slice(&first.to_le_bytes());
+                bytes[2..4].copy_from_slice(&second.to_le_bytes());
+                let lo = u64::from_le_bytes(bytes);
+                for (lo, hi) in [(lo, 0), (lo | 0xffff_ffff_0000_0000, u64::MAX)] {
+                    assert_eq!(
+                        continuation.interpret_words(lo, hi, 4).unwrap().value(),
+                        expected
+                    );
+                }
+            }
+        }
+        for used in (0..=16).filter(|used| *used != 4) {
+            assert_eq!(
+                continuation
+                    .interpret_words(u64::MAX, u64::MAX, used)
+                    .unwrap()
+                    .value(),
+                3
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let candidate = Candidate::new(&proof, dir.path()).unwrap();
+        // Construct the actual production model marker, deliberately do not
+        // call complete(), execute the candidate, or publish its bytes.
+        let ready = NativeReady::new(&candidate).unwrap();
+        assert_eq!(ready.accounting.negative, corpus::NEGATIVE_CASES);
+        assert_eq!(ready.accounting.covered.len(), 16);
+        assert_eq!(
+            ready
+                .cases
+                .iter()
+                .map(|case| case.expected)
+                .collect::<Vec<_>>(),
+            [131, 3, 3, 3, 3, 132]
+        );
+        // Independent packet-specific observations supplement, but never
+        // replace or enlarge the production gate corpus. In particular its
+        // deterministic representatives need not produce the above alarm.
+        let mut packet_cases = 0;
+        let compare_packet = |content: Option<&[u8]>, expected| {
+            let rows = corpus::for_scratch(16, content).unwrap();
+            for row in &rows {
+                let reads = row.reads();
+                let matched = compare::compare_complete(&proof, row.policy(&reads), |policy| {
+                    candidate.observe(policy, FUEL)
+                })
+                .unwrap();
+                assert_eq!(matched.exit, expected);
+            }
+            rows.len()
+        };
+        for first in readings {
+            for second in readings {
+                let [a, b] = first.to_le_bytes();
+                let [c, d] = second.to_le_bytes();
+                let expected = if first < 20 && second < 20 {
+                    1
+                } else if first > 80 && second > 80 {
+                    2
+                } else {
+                    0
+                };
+                packet_cases += compare_packet(Some(&[a, b, c, d]), expected);
+            }
+        }
+        packet_cases += compare_packet(None, 131);
+        for len in (0..=17).filter(|len| *len != 4) {
+            packet_cases += compare_packet(Some(&[0; 17][..len]), if len > 16 { 132 } else { 3 });
+        }
+        assert_eq!(packet_cases, 233);
+        eprintln!("independent source/decoded packet observations: {packet_cases}");
+        eprintln!(
+            "model gate: {} complete ({} application, {} transport), {} negative; {} decoded instructions; exits {:?}",
+            ready.accounting.complete,
+            ready.accounting.application,
+            ready.accounting.transport,
+            ready.accounting.negative,
+            ready.accounting.work,
+            ready.accounting.exits
+        );
+    }
+
+    #[test]
     fn file_prefix_production_model_gate_actual_source_zero_and_full_bounds() {
         // Construct the exact private markers and compare all models and
         // negative controls. Deliberately do not run or publish either image.

@@ -132,17 +132,17 @@ fn analyze(lo:u64, hi:u64, used:u64) -> u8
     ensures { result <= 3 }
     ensures { (result == 3) == (used != 4) }
     ensures { (result == 1) == (used == 4 &&
-        ((lo % 65536 < 20) || (lo % 65536 >= 32768)) &&
-        (((lo / 65536) % 65536 < 20) || ((lo / 65536) % 65536 >= 32768))) }
+        (((lo & 65535) < 20) || ((lo & 65535) >= 32768)) &&
+        ((((lo >> 16) & 65535) < 20) || (((lo >> 16) & 65535) >= 32768))) }
     ensures { (result == 2) == (used == 4 &&
-        lo % 65536 > 80 && lo % 65536 < 32768 &&
-        (lo / 65536) % 65536 > 80 && (lo / 65536) % 65536 < 32768) }
+        (lo & 65535) > 80 && (lo & 65535) < 32768 &&
+        ((lo >> 16) & 65535) > 80 && ((lo >> 16) & 65535) < 32768) }
 {
     // Reject malformed lengths before looking at any inactive bytes.
     if used != 4 { return 3; }
     // LE words from the low packed lane. Ignore the high lane and suffix.
-    let raw0:u64 = lo % 65536;
-    let raw1:u64 = (lo / 65536) % 65536;
+    let raw0:u64 = (lo & 65535);
+    let raw1:u64 = ((lo >> 16) & 65535);
     let mut first:i64 = cast::<i64>(raw0);
     let mut second:i64 = cast::<i64>(raw1);
     if raw0 >= 32768 { first = first - 65536; }
