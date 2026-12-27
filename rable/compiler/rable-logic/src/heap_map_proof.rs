@@ -203,6 +203,28 @@ impl State {
         self.owners.get_mut(&id).ok_or(ProofError::Invariant)
     }
 
+    /// Validate the requested mapping and peak footprint before any
+    /// allocator answer (including an absent answer) is considered.
+    fn reserve_wants_growth(&self, owner: usize, target: u64) -> R<bool> {
+        let old = self.owner(owner)?;
+        let target_bytes = target
+            .checked_mul(graph::SLOT_BYTES)
+            .ok_or(ProofError::Invariant)?;
+        if !self.tier.allows_capacity(target) || target_bytes > self.tier.max_mapping_bytes() {
+            return Err(ProofError::Invariant);
+        }
+        if target <= old.slots.len() as u64 {
+            return Ok(false);
+        }
+        let live_maps = self.owners.values().filter(|o| o.backing.is_some()).count() as u64;
+        let peak_maps = live_maps.checked_add(1).ok_or(ProofError::Invariant)?;
+        let peak_bytes = self.live_bytes()?.checked_add(target_bytes).ok_or(ProofError::Invariant)?;
+        if peak_maps > self.tier.peak_mappings() || peak_bytes > self.tier.peak_bytes() {
+            return Err(ProofError::Invariant);
+        }
+        Ok(true)
+    }
+
     fn operation(
         &mut self,
         op: Operation,
@@ -256,24 +278,9 @@ impl State {
                 dest,
             } => {
                 let old = self.owner(owner)?.clone();
-                let target_bytes = target
-                    .checked_mul(graph::SLOT_BYTES)
-                    .ok_or(ProofError::Invariant)?;
-                if !self.tier.allows_capacity(target)
-                    || target_bytes > self.tier.max_mapping_bytes()
-                {
-                    return Err(ProofError::Invariant);
-                }
-                if target <= old.slots.len() as u64 {
+                if !self.reserve_wants_growth(owner, target)? {
                     pair(dest, 0, 0)
                 } else {
-                    let peak_bytes = self
-                        .live_bytes()?
-                        .checked_add(target_bytes)
-                        .ok_or(ProofError::Invariant)?;
-                    if peak_bytes > self.tier.peak_bytes() {
-                        return Err(ProofError::Invariant);
-                    }
                     let response = responses.get(*consumed).ok_or(ProofError::Invariant)?;
                     *consumed += 1;
                     match response {
@@ -383,7 +390,7 @@ fn history(graph: &Graph, responses: Vec<ReserveResponse>) -> R<History> {
     for (site, op) in graph.sites().iter().enumerate() {
         // Prefix ending before a required allocator answer makes no change.
         if let Operation::Reserve { owner, target, .. } = op.operation
-            && target > state.owner(owner)?.slots.len() as u64
+            && state.reserve_wants_growth(owner, target)?
             && consumed == responses.len()
         {
             return Ok(History {
@@ -465,6 +472,11 @@ pub fn verify_minimum_tier(source: &str) -> R<VerifiedHeapMap> {
 }
 
 fn verify_graph(graph: Graph) -> R<VerifiedHeapMap> {
+    if graph.sites().len() > graph.tier().max_operations()
+        || graph.positive_reserve_sites() > graph.tier().max_positive_reserve_sites()
+    {
+        return Err(ProofError::Invariant);
+    }
     let mut histories = Vec::new();
     for len in 0..=graph.positive_reserve_sites() {
         for mask in 0..(1 << len) {
