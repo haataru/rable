@@ -231,6 +231,7 @@ fn lower_scoped<'p, 'g>(
                     return Err("owner call outside scoped ABI".into());
                 }
                 ComposedByteInstruction::TextLen { .. }
+                | ComposedByteInstruction::TextAppend { .. }
                 | ComposedByteInstruction::TextAt { .. }
                 | ComposedByteInstruction::IntoBytes { .. }
                 | ComposedByteInstruction::TextMove { .. }

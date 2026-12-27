@@ -32,6 +32,7 @@ fn reserved(name: &str) -> bool {
             | "string_try_from_utf8"
             | "string_into_bytes"
             | "string_byte_len"
+            | "string_try_append"
             | "string_byte_at"
             | "string_drop"
     )
@@ -576,16 +577,20 @@ impl<'a> SourceBuilder<'a> {
         Ok((b.id, shape.shape))
     }
     fn borrow_text(&self, e: &ast::Expr) -> R<LocalId> {
-        let E::Borrow {
-            mutable: false,
-            expr,
-        } = &e.kind
-        else {
+        self.borrow_text_mode(e, false)
+    }
+    fn borrow_text_mode(&self, e: &ast::Expr, write: bool) -> R<LocalId> {
+        let E::Borrow { mutable, expr } = &e.kind else {
             return Err(error(
                 e.span,
-                "text byte primitive requires direct shared String borrow",
+                "text primitive requires direct String borrow",
             ));
         };
+        need(
+            *mutable == write,
+            e.span,
+            "text borrow mutability does not match operation",
+        )?;
         let b = self.direct(expr)?;
         let Some(owner) = b.kind.owner_type() else {
             return Err(error(e.span, "expected direct String owner"));
@@ -594,6 +599,11 @@ impl<'a> SourceBuilder<'a> {
             owner.flavor == seq::OwnerFlavor::Utf8Text,
             e.span,
             "expected String, not raw Vec",
+        )?;
+        need(
+            !write || b.mutable,
+            e.span,
+            "String destination must be mutable",
         )?;
         Ok(b.id)
     }
@@ -828,6 +838,21 @@ impl<'a> SourceBuilder<'a> {
                         owner,
                         index: self.operand(index, u64_shape)?,
                         dest,
+                    }
+                }
+                ("string_try_append", [dst, src]) => {
+                    need(
+                        self.shapes[shape] == Ty::Bool,
+                        e.span,
+                        "string_try_append returns bool",
+                    )?;
+                    let dst = self.borrow_text_mode(dst, true)?;
+                    let src = self.borrow_text(src)?;
+                    need(dst != src, e.span, "string append owners must be distinct")?;
+                    seq::Op::TextAppend {
+                        dst,
+                        src,
+                        success: dest,
                     }
                 }
                 ("vec_len", [owner]) => {

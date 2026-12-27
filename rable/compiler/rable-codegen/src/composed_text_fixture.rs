@@ -216,6 +216,9 @@ fn required(
                         ComposedByteInstruction::TextAt { .. } => {
                             set.extend([P::Len, P::Read]);
                         }
+                        ComposedByteInstruction::TextAppend { .. } => {
+                            return Err("composed String append has no native admission".into());
+                        }
                         ComposedByteInstruction::TextDrop { .. } => {
                             set.insert(P::Release);
                         }
@@ -438,6 +441,9 @@ fn lower_text<'p, 'g>(
                     typed_owner(frame, *owner, OwnerFlavor::Utf8Text)?;
                     lower.len(*owner, *dest)?;
                     marker(&mut lower, frame, at, TextMachinePhase::Local)?;
+                }
+                ComposedByteInstruction::TextAppend { .. } => {
+                    return Err("composed String append has no native admission".into());
                 }
                 ComposedByteInstruction::TextAt { owner, dest, .. } => {
                     typed_owner(frame, *owner, OwnerFlavor::Utf8Text)?;

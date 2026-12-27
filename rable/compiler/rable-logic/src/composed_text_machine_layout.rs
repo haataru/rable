@@ -519,6 +519,7 @@ fn prepare_frame(
                     marker(&mut frame, at, TextMachinePhase::Local, next)?;
                     1 + 2 * (1 + stride as usize)
                 }
+                ComposedByteInstruction::TextAppend { .. } => return Err(E::BadSite(at)),
                 ComposedByteInstruction::TextMove { source, dest } => {
                     width(graph, &frame, *source, OwnerFlavor::Utf8Text, at)?;
                     if frame.owner(*source) != frame.owner(*dest) || source == dest {
@@ -1329,6 +1330,8 @@ fn validate_history(
             | ComposedByteEvent::ScopedResume { .. }
             | ComposedByteEvent::LoanStart { .. }
             | ComposedByteEvent::LoanEnd { .. }
+            | ComposedByteEvent::Mutation(_)
+            | ComposedByteEvent::TextAppend { .. } => return Err(bad()),
         };
         let a = stack.last().ok_or_else(bad)?;
         if a.function != step.site.function
@@ -1392,6 +1395,17 @@ fn validate_history(
 pub fn prepare_composed_text_machine_layout<'a>(
     graph: &'a PreparedComposedTextGraph<'a>,
 ) -> Result<PreparedComposedTextMachineLayout<'a>> {
+    // Reject even dormant stored append sites until their native ABI and
+    // independent decoded observation are implemented.
+    for (f, frame) in graph.frames().iter().enumerate() {
+        for (b, block) in frame.blocks.iter().enumerate() {
+            for (op, instruction) in block.instructions.iter().enumerate() {
+                if matches!(instruction, ComposedByteInstruction::TextAppend { .. }) {
+                    return Err(E::BadSite(site(f, b, Some(op))?));
+                }
+            }
+        }
+    }
     if graph.max_growth_responses() > MAX_GROWTH || graph.trace_bound() > MAX_EVENTS {
         return Err(E::Bounds);
     }

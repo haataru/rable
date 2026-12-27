@@ -21,6 +21,7 @@ pub mod resource_descriptors;
 pub mod resource_plan_reference;
 pub mod resource_reference;
 pub mod stream_loop_reference;
+pub mod text_append_reference;
 mod transport;
 pub use observation::{compare_linux_exit, compare_model_return, expected_linux_exit};
 pub use rable_x86_model::{

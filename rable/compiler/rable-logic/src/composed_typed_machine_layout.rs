@@ -438,6 +438,7 @@ fn prepare_frame(
                 }
                 ComposedByteInstruction::TextLen { .. }
                 | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::TextAppend { .. }
                 | ComposedByteInstruction::IntoBytes { .. }
                 | ComposedByteInstruction::TextMove { .. }
                 | ComposedByteInstruction::TextDrop { .. }
@@ -838,6 +839,7 @@ fn validate_history(
             }
             ComposedByteEvent::TextLen { .. }
             | ComposedByteEvent::TextAt { .. }
+            | ComposedByteEvent::TextAppend { .. }
             | ComposedByteEvent::TextConversion { .. }
             | ComposedByteEvent::TextDrop { .. }
             | ComposedByteEvent::ScopedEnter { .. }

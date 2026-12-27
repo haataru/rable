@@ -45,6 +45,11 @@ pub enum ComposedByteInstruction {
         index: ByteSequenceOperand,
         dest: LocalId,
     },
+    TextAppend {
+        dst: LocalId,
+        src: LocalId,
+        success: LocalId,
+    },
     IntoBytes {
         source: LocalId,
         dest: LocalId,
@@ -574,7 +579,20 @@ fn lower_frame(layouts: &Layouts<'_>, function: FunctionId) -> Prep<ComposedByte
                 Op::Drop { owner } if text_role(layouts, f, *owner) => {
                     ComposedByteInstruction::TextDrop { owner: *owner }
                 }
-                Op::Call { .. } | Op::TextLen { .. } | Op::TextAt { .. } | Op::IntoBytes { .. } => {
+                Op::TextAppend { dst, src, success }
+                    if text_role(layouts, f, *dst) && text_role(layouts, f, *src) && dst != src =>
+                {
+                    ComposedByteInstruction::TextAppend {
+                        dst: *dst,
+                        src: *src,
+                        success: *success,
+                    }
+                }
+                Op::Call { .. }
+                | Op::TextLen { .. }
+                | Op::TextAt { .. }
+                | Op::TextAppend { .. }
+                | Op::IntoBytes { .. } => {
                     return Err(E::UnsupportedSite(at));
                 }
                 _ => {
@@ -730,6 +748,7 @@ fn frame_bound(
                 ComposedByteInstruction::Local(_)
                 | ComposedByteInstruction::TextLen { .. }
                 | ComposedByteInstruction::TextAt { .. }
+                | ComposedByteInstruction::TextAppend { .. }
                 | ComposedByteInstruction::IntoBytes { .. }
                 | ComposedByteInstruction::TextMove { .. }
                 | ComposedByteInstruction::TextDrop { .. } => {
@@ -1010,6 +1029,15 @@ pub enum ComposedByteEvent {
         dest: LocalId,
         value: PackedSequenceCopy,
     },
+    TextAppend {
+        dst: LocalId,
+        src: LocalId,
+        before: TypedByteOwnerSnapshot,
+        source: TypedByteOwnerSnapshot,
+        after: TypedByteOwnerSnapshot,
+        response: Option<R>,
+        success: bool,
+    },
     TextConversion {
         source: LocalId,
         before: TypedByteOwnerSnapshot,
@@ -1201,7 +1229,11 @@ fn proof_history(
             ComposedByteEvent::Operation(ByteSequenceEvent::Reserve {
                 response: Some(response),
                 ..
-            }) => events.push(SequenceModuleEvent::Growth {
+            })
+            | ComposedByteEvent::TextAppend {
+                response: Some(response),
+                ..
+            } => events.push(SequenceModuleEvent::Growth {
                 site: step.site,
                 outcome: match response {
                     R::Available => SequenceGrowthOutcome::Available,

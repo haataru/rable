@@ -103,6 +103,15 @@ pub enum Event {
         dest: LocalId,
         value: TypedValue,
     },
+    TextAppend {
+        dst: LocalId,
+        src: LocalId,
+        before: Snapshot,
+        source: Snapshot,
+        after: Snapshot,
+        response: Option<ReserveResponse>,
+        success: bool,
+    },
     /// A consumed owning descriptor, never a new identity or growth reply.
     TextConversion {
         source: LocalId,
@@ -819,6 +828,87 @@ impl Model<'_> {
                     owner: *owner,
                     dest: *dest,
                     length,
+                })
+            }
+            O::TextAppend { dst, src, success } => {
+                use crate::text_append_reference::{
+                    TextAppendReferenceError, append_text_reference,
+                };
+                if dst == src || !self.local_decl(*dst)?.mutable {
+                    return fault(Fault::WrongRole);
+                }
+                let before = snapshot(*dst, self.text_owner(*dst)?);
+                let source = snapshot(*src, self.text_owner(*src)?);
+                if before.id == source.id || before.shape != source.shape {
+                    return fault(Fault::WrongRole);
+                }
+                let extract = |values: &[ir::Value]| -> Progress<Vec<u8>> {
+                    values
+                        .iter()
+                        .map(|value| match value {
+                            ir::Value::U8(n) => Ok(*n),
+                            _ => fault(Fault::WrongType),
+                        })
+                        .collect()
+                };
+                let a = extract(&before.initialized)?;
+                let b = extract(&source.initialized)?;
+                let limit = self.shape(before.shape)?.cap;
+                let needed = (a.len() as u64)
+                    .checked_add(b.len() as u64)
+                    .ok_or(Completion::Incomplete(Incomplete::Fuel))?;
+                self.charge(
+                    needed
+                        .checked_add(1)
+                        .ok_or(Completion::Incomplete(Incomplete::Fuel))?,
+                )?;
+                let response = if needed <= limit && needed > before.capacity {
+                    Some(
+                        self.responses
+                            .get(self.cursor)
+                            .copied()
+                            .ok_or(Completion::Incomplete(Incomplete::MissingReserveResponse))?,
+                    )
+                } else {
+                    None
+                };
+                let result = append_text_reference(
+                    &a,
+                    before.capacity,
+                    &b,
+                    source.capacity,
+                    limit,
+                    response,
+                )
+                .map_err(|why| match why {
+                    TextAppendReferenceError::MissingResponse => {
+                        Completion::Incomplete(Incomplete::MissingReserveResponse)
+                    }
+                    _ => Completion::Fault(Fault::Invariant),
+                })?;
+                if result.consumed {
+                    self.cursor += 1;
+                }
+                if result.accepted {
+                    let Some(Slot::Owner(owner)) = self.locals.get_mut(*dst) else {
+                        return fault(Fault::Invariant);
+                    };
+                    owner.capacity = result.capacity;
+                    owner.initialized = result.bytes.into_iter().map(ir::Value::U8).collect();
+                }
+                self.scalar(*success, ir::Value::Bool(result.accepted))?;
+                let after = snapshot(*dst, self.text_owner(*dst)?);
+                if source != snapshot(*src, self.text_owner(*src)?) {
+                    return fault(Fault::Invariant);
+                }
+                Ok(Event::TextAppend {
+                    dst: *dst,
+                    src: *src,
+                    before,
+                    source,
+                    after,
+                    response,
+                    success: result.accepted,
                 })
             }
             O::TextAt { owner, index, dest } => {

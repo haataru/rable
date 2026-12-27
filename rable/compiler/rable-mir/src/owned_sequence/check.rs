@@ -193,6 +193,16 @@ impl<'a> Frame<'a> {
                 self.operand_type(index, &Ty::U64, metadata)?;
                 Some(*dest)
             }
+            Op::TextAppend { dst, src, success } => {
+                require(dst != src, Issue::Alias)?;
+                self.owner_type(*dst, true)?;
+                require(
+                    self.text_shape(*dst)? == self.text_shape(*src)?,
+                    Issue::WrongType,
+                )?;
+                self.scalar_dest(*success, &Ty::Bool)?;
+                Some(*success)
+            }
             Op::IntoBytes { source, dest } => {
                 require(source != dest, Issue::Alias)?;
                 require(
@@ -575,6 +585,12 @@ impl Flow {
             Op::Len { owner, dest } | Op::TextLen { owner, dest } => {
                 self.storage(*owner, false)?;
                 self.values.insert(*dest);
+            }
+            Op::TextAppend { dst, src, success } => {
+                require(dst != src, Issue::Alias)?;
+                self.storage(*dst, true)?;
+                self.storage(*src, false)?;
+                self.values.insert(*success);
             }
             Op::Move { source, dest } | Op::IntoBytes { source, dest } => {
                 let moved = self.take(*source)?;

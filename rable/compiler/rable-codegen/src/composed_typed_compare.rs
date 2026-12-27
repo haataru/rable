@@ -331,7 +331,10 @@ fn event(module: &ir::SequenceModule, event: &ModuleEvent) -> Result<C> {
             Event::Drop { retired } => E::Drop {
                 retired: legacy_vector_snapshot(module, retired)?,
             },
-            Event::TextLen { .. } | Event::TextAt { .. } | Event::TextConversion { .. } => {
+            Event::TextLen { .. }
+            | Event::TextAt { .. }
+            | Event::TextAppend { .. }
+            | Event::TextConversion { .. } => {
                 return Err("unexpected text operation in composed native vector profile".into());
             }
             _ => return Err("unexpected local source op".into()),
@@ -419,7 +422,10 @@ fn proof_history(source: &ModuleReport) -> Result<SequenceModuleObservation> {
                 return Err("unexpected loan history in composed owner-transfer fixture".into());
             }
             ModuleEvent::Operation(
-                Event::TextLen { .. } | Event::TextAt { .. } | Event::TextConversion { .. },
+                Event::TextLen { .. }
+                | Event::TextAt { .. }
+                | Event::TextAppend { .. }
+                | Event::TextConversion { .. },
             ) => return Err("unexpected text operation in composed vector proof history".into()),
             ModuleEvent::Operation(Event::Drop { retired }) => {
                 let _ = proof_owner(retired)?;
@@ -1015,6 +1021,7 @@ fn compare_decoded(
             }
             C::TextLen { .. }
             | C::TextAt { .. }
+            | C::TextAppend { .. }
             | C::TextConversion { .. }
             | C::TextDrop { .. } => {
                 return Err("text event outside composed native vector profile".into());

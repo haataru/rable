@@ -209,6 +209,13 @@ pub enum Op {
         index: Operand,
         dest: LocalId,
     },
+    /// Append the full validated source prefix to a distinct mutable Text
+    /// owner, preserving the source. Growth is fallible and atomic.
+    TextAppend {
+        dst: LocalId,
+        src: LocalId,
+        success: LocalId,
+    },
     /// Move the same initialized owner from validated UTF-8 to raw bytes.
     IntoBytes {
         source: LocalId,
