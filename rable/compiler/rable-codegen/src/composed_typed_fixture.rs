@@ -19,7 +19,6 @@ use rable_semantics::ResourceFixtureAllocation;
 #[path = "scoped_loan_fixture.rs"]
 mod scoped_loan_fixture;
 pub use scoped_loan_fixture::{ScopedLoanArtifactReport, build_scoped_loan_elf};
-#[cfg(test)]
 #[path = "scoped_pair_fixture.rs"]
 mod scoped_pair_fixture;
 
@@ -574,7 +573,6 @@ fn capture_composed(
         code,
         tags,
     )?;
-    #[cfg(test)]
     if !geometry.pair_calls.is_empty() {
         return Err("pair call outside composed capture".into());
     }
@@ -623,12 +621,12 @@ fn capture_frame(
     tags: &[Tag],
 ) -> Result<CapturedFrame, String> {
     let geometry = capture_geometry(extent, marker_offset, slots, before, code, tags)?;
+    if !geometry.pair_calls.is_empty() {
+        return Err("pair call outside single-token capture".into());
+    }
     #[cfg(test)]
-    if !geometry.pair_calls.is_empty()
-        || !geometry.mutation_calls.is_empty()
-        || !geometry.mutation_markers.is_empty()
-    {
-        return Err("pair or mutation call outside single-token capture".into());
+    if !geometry.mutation_calls.is_empty() || !geometry.mutation_markers.is_empty() {
+        return Err("mutation call outside single-token capture".into());
     }
     Ok(capture_from_geometry(function, physical_abi, geometry))
 }
@@ -666,7 +664,6 @@ struct CapturedGeometry {
     markers: Vec<ComposedTypedMarkerSite>,
     primitives: Vec<TypedSampleCallSite>,
     calls: Vec<ComposedTypedCallSite>,
-    #[cfg(test)]
     pair_calls: Vec<rable_semantics::PairMachineCallSite>,
     #[cfg(test)]
     mutation_calls: Vec<rable_semantics::TypedMutationCallSite>,
@@ -750,7 +747,6 @@ fn capture_geometry(
             {
                 let id = match tag {
                     Some(Tag::Call { id, .. } | Tag::Helper { id, .. }) => id,
-                    #[cfg(test)]
                     Some(Tag::PairHelper { id, .. }) => id,
                     #[cfg(test)]
                     Some(Tag::MutationCall { id, .. }) => id,
@@ -795,7 +791,6 @@ fn capture_geometry(
     let mut finalized = BTreeSet::new();
     let mut primitives = Vec::new();
     let mut calls = Vec::new();
-    #[cfg(test)]
     let mut pair_calls = Vec::new();
     #[cfg(test)]
     let mut mutation_calls = Vec::new();
@@ -835,7 +830,6 @@ fn capture_geometry(
                 calls.push(site);
                 id
             }
-            #[cfg(test)]
             Some(Tag::PairHelper { id, site }) => {
                 let mut site = *site;
                 site.offset = start;
@@ -908,9 +902,9 @@ fn capture_geometry(
         .chain(calls.iter().map(|s| (s.offset, s.offset + 5)))
         .chain(markers.iter().map(|m| (m.start, m.end)))
         .collect::<Vec<_>>();
+    ranges.extend(pair_calls.iter().map(|p| (p.offset, p.offset + 5)));
     #[cfg(test)]
     {
-        ranges.extend(pair_calls.iter().map(|p| (p.offset, p.offset + 5)));
         ranges.extend(mutation_calls.iter().map(|s| (s.offset, s.offset + 5)));
         ranges.extend(mutation_markers.iter().map(|s| (s.start, s.end)));
     }
@@ -928,7 +922,6 @@ fn capture_geometry(
         markers,
         primitives,
         calls,
-        #[cfg(test)]
         pair_calls,
         bytes: bytes.to_vec(),
         #[cfg(test)]

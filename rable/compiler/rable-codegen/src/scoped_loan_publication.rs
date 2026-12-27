@@ -1,18 +1,19 @@
 //! Explicit scoped-loan profile. Only fully matched original bytes can be
 //! published. Unlike other native profiles this route does not run the
 //! generated application, even on the all-available schedule.
+use super::super::scoped_pair_fixture as pair;
 use super::*;
 use rable_logic::{
-    ComposedByteCompletion, SequenceByteError, VerifiedSequenceModule,
-    evaluate_scoped_loan_byte_graph, prepare_scoped_loan_byte_graph,
-    prepare_scoped_loan_machine_layout,
+    ComposedByteCompletion, PreparedScopedPairMachineLayout, SequenceByteError,
+    VerifiedSequenceModule, evaluate_scoped_loan_byte_graph, prepare_scoped_loan_byte_graph,
+    prepare_scoped_loan_machine_layout, prepare_scoped_pair_machine_layout,
 };
 use rable_semantics::{
-    ResourceFixtureAllocation as A,
+    PairMachinePlan, ResourceFixtureAllocation as A, model_closed_scoped_pair_elf,
     owned_sequence_reference::{Incomplete, ModuleCompletion, run_module},
     resource_reference::ReserveResponse as R,
 };
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 
 /// Complete and shorter modeled schedules, not Linux process observations.
 /// The generated ELF has not been executed by this build operation.
@@ -24,23 +25,68 @@ pub struct ScopedLoanArtifactReport {
     pub modeled_normal_status: u8,
 }
 
+#[derive(Clone, Copy)]
+enum LoanPlan<'p, 'g> {
+    Single(&'p PreparedScopedLoanMachineLayout<'g>),
+    Pair(&'p PreparedScopedPairMachineLayout<'g>),
+}
+impl<'p, 'g> LoanPlan<'p, 'g> {
+    fn graph(self) -> &'p rable_logic::PreparedScopedLoanByteGraph<'p> {
+        match self {
+            Self::Single(p) => p.graph(),
+            Self::Pair(p) => p.graph(),
+        }
+    }
+    fn max_growth_responses(self) -> usize {
+        self.graph().max_growth_responses()
+    }
+    fn capacity_limit(self) -> u64 {
+        match self {
+            Self::Single(p) => p.capacity_limit(),
+            Self::Pair(p) => p.capacity_limit(),
+        }
+    }
+    fn event_bound(self) -> usize {
+        match self {
+            Self::Single(p) => p.event_bound(),
+            Self::Pair(p) => p.event_bound(),
+        }
+    }
+}
+enum Captured {
+    Single(Vec<CapturedFrame>),
+    Pair(Vec<pair::CapturedPair>),
+}
+enum Descriptor {
+    Single(Box<ScopedDescriptor>),
+    Pair(Box<PairMachinePlan>),
+}
 struct Candidate<'p, 'g> {
-    plan: &'p PreparedScopedLoanMachineLayout<'g>,
-    descriptor: ScopedDescriptor,
+    plan: LoanPlan<'p, 'g>,
+    descriptor: Descriptor,
     dir: tempfile::TempDir,
     path: std::path::PathBuf,
     bytes: Vec<u8>,
     original: fs::File,
 }
 impl<'p, 'g> Candidate<'p, 'g> {
-    fn new(plan: &'p PreparedScopedLoanMachineLayout<'g>, parent: &Path) -> Result<Self, String> {
+    fn new(plan: LoanPlan<'p, 'g>, parent: &Path) -> Result<Self, String> {
         if plan.capacity_limit() != CAP
             || plan.max_growth_responses() > 3
             || plan.event_bound() > MAX_EVENTS
         {
             return Err("scoped-loan machine bounds differ".into());
         }
-        let (obj, captured) = object_scoped(plan)?;
+        let (obj, captured) = match plan {
+            LoanPlan::Single(p) => {
+                let (o, c) = object_scoped(p)?;
+                (o, Captured::Single(c))
+            }
+            LoanPlan::Pair(p) => {
+                let (o, c) = pair::object_pair(p)?;
+                (o, Captured::Pair(c))
+            }
+        };
         let dir = tempfile::tempdir_in(parent)
             .map_err(|e| format!("private scoped-loan directory: {e}"))?;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))
@@ -51,10 +97,21 @@ impl<'p, 'g> Candidate<'p, 'g> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).map_err(|e| e.to_string())?;
         let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
         let bytes = read_image(&path)?;
-        for c in &captured {
-            c.bind(&bytes, plan.entry(), true)?;
-        }
-        let descriptor = scoped_descriptor(plan, captured)?;
+        let descriptor = match (plan, captured) {
+            (LoanPlan::Single(p), Captured::Single(captured)) => {
+                for c in &captured {
+                    c.bind(&bytes, p.entry(), true)?;
+                }
+                Descriptor::Single(Box::new(scoped_descriptor(p, captured)?))
+            }
+            (LoanPlan::Pair(p), Captured::Pair(captured)) => {
+                for c in &captured {
+                    c.bind(&bytes, p.entry(), true)?;
+                }
+                Descriptor::Pair(Box::new(pair::descriptor(p, captured)?))
+            }
+            _ => return Err("scoped-loan capture variant differs".into()),
+        };
         let original = fs::File::open(&path).map_err(|e| e.to_string())?;
         let candidate = Self {
             plan,
@@ -74,19 +131,55 @@ impl<'p, 'g> Candidate<'p, 'g> {
             || meta.dev() != retained.dev()
             || meta.ino() != retained.ino()
             || meta.nlink() != 1
+            || retained.nlink() != 1
+            || retained.len() != self.bytes.len() as u64
+            || retained.permissions().mode() & 0o7777 != mode
             || meta.permissions().mode() & 0o7777 != mode
         {
             return Err("scoped-loan candidate identity or mode differs".into());
         }
+        let mut held = vec![0; self.bytes.len()];
+        self.original
+            .read_exact_at(&mut held, 0)
+            .map_err(|e| e.to_string())?;
+        if held != self.bytes {
+            return Err("retained scoped-loan bytes differ".into());
+        }
         check_image(&self.path, &self.dir, &self.bytes)
     }
-    fn observe(&self, schedule: &[A]) -> Result<ScopedMachineObservation, String> {
+    fn observe(
+        &self,
+        schedule: &[A],
+        byte: &rable_logic::ComposedByteReport,
+    ) -> Result<(), String> {
         self.check(0o400)?;
         if schedule.len() > self.plan.max_growth_responses() {
             return Err("scoped-loan schedule outside bound".into());
         }
-        let (p, h, e) = &self.descriptor;
-        let result = model_closed_scoped_typed_elf(&self.bytes, FUEL, p, h, e, schedule);
+        let result = match (self.plan, &self.descriptor) {
+            (LoanPlan::Single(plan), Descriptor::Single(d)) => {
+                let (p, h, e) = d.as_ref();
+                model_closed_scoped_typed_elf(&self.bytes, FUEL, p, h, e, schedule).and_then(
+                    |actual| match byte.completion {
+                        ComposedByteCompletion::Returned(status) => {
+                            compare_complete(plan, p, byte, &actual, status)
+                        }
+                        _ => Ok(()),
+                    },
+                )
+            }
+            (LoanPlan::Pair(plan), Descriptor::Pair(d)) => {
+                model_closed_scoped_pair_elf(&self.bytes, FUEL, d, schedule).and_then(|actual| {
+                    match byte.completion {
+                        ComposedByteCompletion::Returned(status) => {
+                            pair::compare_pair(plan, d, byte, &actual, status)
+                        }
+                        _ => Ok(()),
+                    }
+                })
+            }
+            _ => return Err("scoped-loan descriptor variant differs".into()),
+        };
         self.check(0o400)?;
         result
     }
@@ -113,11 +206,14 @@ impl<'p, 'g> Candidate<'p, 'g> {
             rable_mir::owned_sequence::MAX_WORK as u64,
         )
         .map_err(|e| format!("scoped-loan independent reference: {e:?}"))?;
-        compare_reference(self.plan, &byte, &reference)?;
+        match self.plan {
+            LoanPlan::Single(p) => compare_reference(p, &byte, &reference)?,
+            LoanPlan::Pair(_) => compare_reference_graph(graph, &byte, &reference)?,
+        }
         if schedule.len() < k {
             compare_shorter_prefix(graph, &logical, &byte, k)?;
         }
-        let actual = self.observe(schedule);
+        let actual = self.observe(schedule, &byte);
         match byte.completion {
             ComposedByteCompletion::Returned(status) => {
                 if byte.responses_consumed.checked_add(byte.unused_responses)
@@ -131,7 +227,7 @@ impl<'p, 'g> Candidate<'p, 'g> {
                 {
                     return Err("scoped-loan independent completion differs".into());
                 }
-                compare_complete(self.plan, &self.descriptor.0, &byte, &actual?, status)?;
+                actual?;
                 Ok(Some(status))
             }
             ComposedByteCompletion::Stopped {
@@ -324,7 +420,7 @@ impl<'a, 'p, 'g> Matched<'a, 'p, 'g> {
 
 /// Linux x86-64 bounded scoped-loan profile. Source proof may accept more
 /// general loans; this machine route rejects all other signatures/graphs,
-/// including forwarded holders, multi-argument helpers and non-Unit returns.
+/// including forwarded holders, mixed arities, aliasing and non-Unit returns.
 /// No fallback to previous profiles and no generated host process in build.
 pub fn build_scoped_loan_elf(
     verified: &VerifiedSequenceModule,
@@ -333,12 +429,38 @@ pub fn build_scoped_loan_elf(
     let output = crate::typed_sequence::destination(output)?;
     let graph = prepare_scoped_loan_byte_graph(verified)
         .map_err(|e| format!("scoped-loan byte graph: {e:?}"))?;
-    let plan = prepare_scoped_loan_machine_layout(&graph)
-        .map_err(|e| format!("scoped-loan machine preparation: {e:?}"))?;
+    // Classify all stored non-entry signatures before preparation. Mixed
+    // single/pair graphs or unsupported arities fail closed without fallback.
+    let mut arities = std::collections::BTreeSet::new();
+    for (i, f) in graph
+        .verified_module()
+        .module()
+        .functions
+        .iter()
+        .enumerate()
+    {
+        if i != graph.entry() {
+            arities.insert(f.params.len());
+        }
+    }
     let parent = output
         .parent()
         .ok_or("scoped-loan output requires parent")?;
-    let candidate = Candidate::new(&plan, parent)?;
+    if arities == [2usize].into_iter().collect() {
+        let plan = prepare_scoped_pair_machine_layout(&graph)
+            .map_err(|e| format!("scoped-loan pair machine preparation: {e:?}"))?;
+        let candidate = Candidate::new(LoanPlan::Pair(&plan), parent)?;
+        return Matched::check(&candidate)?.publish(&output);
+    }
+    if arities != [1usize].into_iter().collect() {
+        return Err(
+            "scoped-loan requires a homogeneous graph of direct one- or two-loan Unit helpers"
+                .into(),
+        );
+    }
+    let plan = prepare_scoped_loan_machine_layout(&graph)
+        .map_err(|e| format!("scoped-loan machine preparation: {e:?}"))?;
+    let candidate = Candidate::new(LoanPlan::Single(&plan), parent)?;
     Matched::check(&candidate)?.publish(&output)
 }
 
@@ -358,6 +480,106 @@ mod tests {
 #[verified] fn main()->u8 effects [Alloc] ensures{result==173}
 {let mut items:Vec<i16>=vec_empty::<i16>();append(&mut items);let n:u64=vec_len(&items);vec_drop(items);return 173;}
 "#;
+    const PAIR_SHARED: &str = r#"
+#[verified] fn inspect(a:&Vec<u8>,b:&Vec<i16>) effects [Alloc] ensures{true}
+{let n:u64=vec_len(a);let m:u64=vec_len(b);return;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==81}
+{let a:Vec<u8>=vec_empty::<u8>();let b:Vec<i16>=vec_empty::<i16>();inspect(&a,&b);vec_drop(a);vec_drop(b);return 81;}
+"#;
+    const REPEATED_REVERSE: &str = r#"
+#[verified] fn append(a:&mut Vec<i16>,b:&Vec<u8>) effects [Alloc] ensures{true}
+{let n:u64=vec_len(b);let room:bool=vec_try_reserve(a,1);if room{let pushed:bool=vec_try_push(a,-321);}else{}return;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==173}
+{let mut a:Vec<i16>=vec_empty::<i16>();let b:Vec<u8>=vec_empty::<u8>();append(&mut a,&b);
+let mut c:Vec<i16>=vec_empty::<i16>();let d:Vec<u8>=vec_empty::<u8>();append(&mut c,&d);
+vec_drop(a);vec_drop(b);vec_drop(c);vec_drop(d);return 173;}
+"#;
+    const PAIR_EXCLUSIVE: &str = r#"
+#[verified] fn append(a:&mut Vec<i16>,b:&mut Vec<u8>) effects [Alloc] ensures{true}
+{let room:bool=vec_try_reserve(a,1);if room{let pushed:bool=vec_try_push(a,-321);}else{}
+let room2:bool=vec_try_reserve(b,1);if room2{let pushed2:bool=vec_try_push(b,123);}else{}return;}
+#[verified] fn main()->u8 effects [Alloc] ensures{result==149}
+{let mut a:Vec<i16>=vec_empty::<i16>();let mut b:Vec<u8>=vec_empty::<u8>();append(&mut a,&mut b);
+vec_drop(a);vec_drop(b);return 149;}
+"#;
+    #[test]
+    fn public_scoped_pair_build_models_independent_sources_without_host_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (s, k, status)) in [
+            (PAIR_SHARED, 0, 81),
+            (REPEATED_REVERSE, 2, 173),
+            (PAIR_EXCLUSIVE, 2, 149),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let proof = verify_sequence_module(&module(s)).unwrap();
+            let output = dir.path().join(format!("pair-{i}"));
+            let report = build_scoped_loan_elf(&proof, &output).unwrap();
+            assert_eq!(report.max_growth_responses, k);
+            assert_eq!(report.modeled_histories, 1usize << k);
+            assert_eq!(report.shorter_histories, (1usize << k) - 1);
+            assert_eq!(report.modeled_normal_status, status);
+            let bytes = read_image(&output).unwrap();
+            assert_eq!(&bytes[..4], b"\x7fELF");
+            assert_eq!(
+                fs::symlink_metadata(&output).unwrap().permissions().mode() & 0o7777,
+                0o500
+            );
+            assert!(build_scoped_loan_elf(&proof, &output).is_err());
+            assert_eq!(read_image(&output).unwrap(), bytes);
+        }
+    }
+    #[test]
+    fn pair_preparation_refuses_aliases_forwarding_mixed_arities_and_late_occupants() {
+        let dir = tempfile::tempdir().unwrap();
+        let proof = verify_sequence_module(&module(PAIR_SHARED)).unwrap();
+        let graph = prepare_scoped_loan_byte_graph(&proof).unwrap();
+        let plan = prepare_scoped_pair_machine_layout(&graph).unwrap();
+        let candidate = Candidate::new(LoanPlan::Pair(&plan), dir.path()).unwrap();
+        let gate = Matched::check(&candidate).unwrap();
+        let taken = dir.path().join("taken");
+        fs::write(&taken, b"keep").unwrap();
+        assert!(gate.publish(&taken).is_err());
+        assert_eq!(fs::read(taken).unwrap(), b"keep");
+        let shared_same = PAIR_SHARED
+            .replace("Vec<i16>", "Vec<u8>")
+            .replace("vec_empty::<i16>()", "vec_empty::<u8>()")
+            .replace("inspect(&a,&b)", "inspect(&a,&a)");
+        let mixed=PAIR_SHARED.replace("#[verified] fn main", "#[verified] fn one(v:&Vec<u8>) effects [Alloc] ensures{true} {let n:u64=vec_len(v);return;}\n#[verified] fn main").replace("inspect(&a,&b);","inspect(&a,&b);one(&a);");
+        // The frontend already denies even shared/shared aliasing; a valid
+        // mixed-arity proof graph is denied by the profile classifier.
+        let diagnostics = lower_module(&rable_syntax::parse(&shared_same).unwrap()).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains("resource actuals must be distinct"))
+        );
+        let proof = verify_sequence_module(&module(&mixed)).unwrap();
+        let output = dir.path().join("rejected-mixed");
+        assert!(
+            build_scoped_loan_elf(&proof, &output)
+                .unwrap_err()
+                .contains("homogeneous graph")
+        );
+        assert!(!output.exists());
+        // Invalid overlapping exclusive lender or holder forwarding must fail at
+        // some semantic admission boundary; neither may produce an output.
+        let exclusive_alias = PAIR_EXCLUSIVE
+            .replace("Vec<u8>", "Vec<i16>")
+            .replace("vec_empty::<u8>()", "vec_empty::<i16>()")
+            .replace("append(&mut a,&mut b)", "append(&mut a,&mut a)");
+        let forwarding=PAIR_SHARED.replace("#[verified] fn inspect", "#[verified] fn next(a:&Vec<u8>,b:&Vec<i16>) effects [Alloc] ensures{true} {let n:u64=vec_len(a);let m:u64=vec_len(b);return;}\n#[verified] fn inspect").replace("let n:u64=vec_len(a);let m:u64=vec_len(b);return;}\n#[verified] fn main","next(a,b);return;}\n#[verified] fn main");
+        for (i, s) in [exclusive_alias, forwarding].into_iter().enumerate() {
+            let output = dir.path().join(format!("invalid-{i}"));
+            if let Ok(m) = lower_module(&rable_syntax::parse(&s).unwrap())
+                && let Ok(p) = verify_sequence_module(&m)
+            {
+                assert!(build_scoped_loan_elf(&p, &output).is_err());
+            }
+            assert!(!output.exists());
+        }
+    }
     fn module(s: &str) -> SequenceModule {
         lower_module(&rable_syntax::parse(s).unwrap()).unwrap()
     }
@@ -399,7 +621,7 @@ mod tests {
         let proof = verify_sequence_module(&source).unwrap();
         let graph = prepare_scoped_loan_byte_graph(&proof).unwrap();
         let plan = prepare_scoped_loan_machine_layout(&graph).unwrap();
-        let candidate = Candidate::new(&plan, dir.path()).unwrap();
+        let candidate = Candidate::new(LoanPlan::Single(&plan), dir.path()).unwrap();
         let matched = Matched::check(&candidate).unwrap();
         let output = dir.path().join("late-occupant");
         fs::write(&output, b"keep").unwrap();
