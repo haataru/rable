@@ -102,3 +102,85 @@ must be refuted. Tests use typed source/MIR and no generated executable.
 No network/host file access is needed for the model. This plan is not a claim
 that generic dynamic `HashMap<K,V>`, `HashSet<T>` or owning iterators already
 exist in Rable.
+
+
+## Set facade and generic key admission
+
+The independent `hash_set_model.rb` candidate delegates storage, lookup,
+collision placement, deletion and modeled growth to the same four-slot
+`HashMapModel`. Its representation requires every occupied value to be zero;
+this neutral payload is not a sentinel and never determines membership.
+`set_insert` returns 0 for an absent key inserted successfully, 1 for an
+existing key (including a full set), and 2 for an absent key with no free
+slot. The latter two preserve the exact previous representation. Removal
+returns a Boolean, does not remove another key with the same hash, preserves
+all absent-removal fields, and decrements cardinality exactly once on success.
+Growth keeps both membership directions and preserves the exact old state on
+invalid capacity or modeled denial. A snapshot cursor delegates to the map
+and yields only keys, each once when traversing the same snapshot. The set
+does not duplicate the map's probe, compaction, or rehash engine.
+The independent test resolves both actual modules, compares membership with
+Rust `BTreeSet`, checks every initialized slot (including stale fields),
+covers 0 and maximal u64 keys, collisions, full duplicate insertion and
+allocation-denial rollback, and refutes a false duplicate-insertion claim.
+This is pending source/MIR verification; nothing here allocates real storage
+or admits a generated native artifact.
+
+A future `HashMap<K,V>`/`HashSet<K>` must not accept an unchecked
+`Eq`/`Hash` declaration as a proof axiom. Begin with a closed set of
+supported Copy scalar and nominal record key shapes. Generate a pure,
+deterministic equality and hash for each *exact canonical type identity*.
+For scalar keys equality is exact value equality. For record keys the
+initial profile compares all ordered fields recursively using admitted
+scalar equality, not padding bytes, pointer identity, or a potentially
+colliding fingerprint. Hash is a pure total function of canonical fields;
+initially a deliberately simple bounded mapping is enough. Prove these
+laws for the concrete admitted shape before allowing it in associative
+storage:
+
+- Reflexivity: for every in-domain key x, eq(x,x).
+- Symmetry and transitivity: eq(x,y) iff eq(y,x), and eq(x,y) and
+  eq(y,z) imply eq(x,z). Nominally different shapes are never comparable.
+- Hash consistency: eq(x,y) implies hash(x)=hash(y). The converse is not
+  required; two distinct keys with identical hash are still distinct entries.
+- Memory and evaluation: decoding a canonical initialized key reconstructs
+  the precise nominal value; equality and hash are total, deterministic
+  and effect-free for all admitted inputs, not merely sampled. No mutation
+  of a live key while present; no external callbacks, random state,
+  allocator or pointer arithmetic in the initial hash profile.
+
+Existing static trait bounds can describe an API signature but do not yet
+establish these universally quantified laws for arbitrary user methods.
+If custom implementations are later admitted, bind their verified
+definitions, nominal instantiation and exact law witnesses to the
+associated collection graph; a missing/refuted/unknown obligation rejects
+admission. Do not remove the concrete shape gate until that composition
+is implemented. A model can test both a constant hash (every key collides)
+and a field-based deterministic hash, without assuming hash implies
+identity. A non-injective hash must not hide an equal key after deletion.
+
+The next concrete model step is slot-based storage with separate key shape
+and equal/hash witness, so lookup compares the verified equality operation
+rather than the home index. Establish that each occupied slot denotes
+one unique equivalence class, that put on an equal key is exact replacement
+of its value (retaining the canonical stored key), and that successful
+new insertion adds precisely one new class. Absent removal and full
+insertion preserve every initialized field. Rehash is a bijection of
+equivalence classes with exact retained values; the physical slot order
+may change. Then the generic set facade above becomes the value-free
+specialization of the same model without a second allocator or hashed
+storage engine. Initially retain full scan to make deletion semantics
+obvious; separately prove probe reachability/tombstone invariants before
+introducing a faster stop-at-empty lookup.
+
+Required acceptance cases include keys of each admitted scalar width and
+signed extrema; bools; nested supported Copy record fields and nominal
+shapes with equal encodings; constant-hash collision clusters and wraps;
+equal-key duplicate insertion/replacement; full/zero-capacity and absent
+removals; exact no-change on denied growth; stable value association after
+repeated growth; invalid equality reflexivity/symmetry/transitivity and
+hash-consistency contracts; unsupported effectful/key mutation rejected.
+The borrowed, mutable-value and consuming iterators described earlier
+remain distinct from the snapshot cursor. No arbitrary hash algorithm,
+unrestricted ownership, real memory or native claim is being added by
+this set facade.
