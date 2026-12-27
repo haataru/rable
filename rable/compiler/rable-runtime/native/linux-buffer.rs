@@ -46,7 +46,10 @@ compile_error!("heap-map runtime must be isolated from other optional buffer ABI
 #[cfg(any(
     all(rable_buffer_heap_map_slots16, not(rable_buffer_heap_map)),
     all(rable_buffer_heap_map_slots64, not(rable_buffer_heap_map)),
+    all(rable_buffer_heap_map_slots256, not(rable_buffer_heap_map)),
     all(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64),
+    all(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots256),
+    all(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots256),
 ))]
 compile_error!("heap-map wide tier requires one explicit exclusive map configuration");
 
@@ -56,6 +59,9 @@ pub static MAP_RUNTIME_TIER: u64 = 16;
 #[cfg(rable_buffer_heap_map_slots64)]
 #[unsafe(export_name = "rable_map_tier")]
 pub static MAP_RUNTIME_TIER: u64 = 64;
+#[cfg(rable_buffer_heap_map_slots256)]
+#[unsafe(export_name = "rable_map_tier")]
+pub static MAP_RUNTIME_TIER: u64 = 256;
 use core::{arch::asm, ptr};
 
 const LIMIT: i64 = -1;
@@ -1345,7 +1351,11 @@ mod heap_map {
 
     #[inline(always)]
     fn valid_capacity(n: u64) -> bool {
-        #[cfg(not(any(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64)))]
+        #[cfg(not(any(
+            rable_buffer_heap_map_slots16,
+            rable_buffer_heap_map_slots64,
+            rable_buffer_heap_map_slots256
+        )))]
         {
             matches!(n, 0 | 2 | 4 | 8)
         }
@@ -1356,6 +1366,10 @@ mod heap_map {
         #[cfg(rable_buffer_heap_map_slots64)]
         {
             matches!(n, 0 | 2 | 4 | 8 | 16 | 32 | 64)
+        }
+        #[cfg(rable_buffer_heap_map_slots256)]
+        {
+            matches!(n, 0 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256)
         }
     }
     #[inline(always)]
@@ -1374,18 +1388,26 @@ mod heap_map {
             48 => Some(2),
             96 => Some(4),
             192 => Some(8),
-            #[cfg(any(rable_buffer_heap_map_slots16, rable_buffer_heap_map_slots64))]
+            #[cfg(any(
+                rable_buffer_heap_map_slots16,
+                rable_buffer_heap_map_slots64,
+                rable_buffer_heap_map_slots256
+            ))]
             384 => Some(16),
-            #[cfg(rable_buffer_heap_map_slots64)]
+            #[cfg(any(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots256))]
             768 => Some(32),
-            #[cfg(rable_buffer_heap_map_slots64)]
+            #[cfg(any(rable_buffer_heap_map_slots64, rable_buffer_heap_map_slots256))]
             1536 => Some(64),
+            #[cfg(rable_buffer_heap_map_slots256)]
+            3072 => Some(128),
+            #[cfg(rable_buffer_heap_map_slots256)]
+            6144 => Some(256),
             _ => None,
         }
     }
 
     // Safety: every call site establishes an allocator-backed region of
-    // n*24 bytes (n<=64 in the explicit wide tier, <=8 by default), slot<n,
+    // n*24 bytes (n<=256 only in the explicit private tier, <=8 by default), slot<n,
     // lane in {0,8,16}, and initialized reads.
     #[inline(always)]
     unsafe fn read_lane(base: *mut u8, slot: u64, lane: u64) -> u64 {

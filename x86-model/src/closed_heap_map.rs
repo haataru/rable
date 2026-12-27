@@ -22,6 +22,7 @@ pub enum HeapMapTier {
     Slots8,
     Slots16,
     Slots64,
+    Slots256,
 }
 impl HeapMapTier {
     pub const fn max_slots(self) -> u64 {
@@ -29,6 +30,7 @@ impl HeapMapTier {
             Self::Slots8 => 8,
             Self::Slots16 => 16,
             Self::Slots64 => 64,
+            Self::Slots256 => 256,
         }
     }
     pub const fn allows_slots(self, slots: u64) -> bool {
@@ -40,6 +42,15 @@ impl HeapMapTier {
     pub(super) const fn allows_mapping_bytes(self, bytes: u64) -> bool {
         bytes.is_multiple_of(ENTRY_BYTES) && self.allows_slots(bytes / ENTRY_BYTES)
     }
+    /// Explicit private 256-slot tier needs a larger rehash ledger. Older
+    /// tiers retain their original per-operation bound. The independent
+    /// source/reference gate applies tighter operation-specific checks.
+    pub const fn max_operation_events(self) -> usize {
+        match self {
+            Self::Slots256 => 32_768,
+            _ => MAX_MAP_EVENTS,
+        }
+    }
     /// Wide aggregate byte/event bounds. The legacy narrow observer retains
     /// its existing per-operation bound without a new aggregate restriction.
     pub const fn max_total_events(self) -> Option<usize> {
@@ -47,6 +58,7 @@ impl HeapMapTier {
             Self::Slots8 => None,
             Self::Slots16 => Some(32_768),
             Self::Slots64 => Some(131_072),
+            Self::Slots256 => Some(327_680),
         }
     }
 }
@@ -1501,12 +1513,16 @@ mod tests {
             state_address(b, &image, tier)
         };
         use HeapMapTier::*;
-        for tier in [Slots16, Slots64] {
+        for tier in [Slots16, Slots64, Slots256] {
             let v = tier.max_slots();
             put(&mut bytes, 512, 8, v);
             let loaded = v.to_le_bytes();
             assert_eq!(inspect(&bytes, tier, &loaded, false), Ok(0x2000));
-            assert!(inspect(&bytes, Slots8, &loaded, false).is_err());
+            for other in [Slots8, Slots16, Slots64, Slots256] {
+                if tier != other {
+                    assert!(inspect(&bytes, other, &loaded, false).is_err());
+                }
+            }
             assert!(inspect(&bytes, tier, &0u64.to_le_bytes(), false).is_err());
             assert!(inspect(&bytes, tier, &loaded, true).is_err());
             put(&mut bytes, sh(4) + 8, 8, 3);
@@ -1516,6 +1532,7 @@ mod tests {
         put(&mut bytes, sh(2) + 32, 8, 48); // no marker
         assert_eq!(inspect(&bytes, Slots8, &[], false), Ok(0x2000));
         assert!(inspect(&bytes, Slots64, &[], false).is_err());
+        assert!(inspect(&bytes, Slots256, &[], false).is_err());
     }
 
     fn row(token: u64, base: u64, cap: u64) -> HeapMapTableState {
