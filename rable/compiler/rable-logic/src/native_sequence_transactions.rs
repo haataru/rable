@@ -473,6 +473,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
         shape: ShapeId,
         bytes: &[u8],
     ) -> R<Option<Vec<u8>>> {
+        self.role(local, true)?;
         let owner = self.vector(local, true)?;
         if owner.shape != shape {
             return Err(SequenceByteError::WrongType);
@@ -532,6 +533,7 @@ impl<'a, L: ByteOwnerLayouts + ?Sized> ByteOwnerStorage<'a, L> {
     /// backing identity/capacity is unchanged; spare storage is not exposed.
     /// No allocator response, hidden write, or partially published value.
     fn pop_packed(&mut self, local: ByteOwnerPlace, shape: ShapeId) -> R<Option<Vec<u8>>> {
+        self.role(local, true)?;
         let owner = self.vector(local, true)?;
         if owner.shape != shape {
             return Err(SequenceByteError::WrongType);

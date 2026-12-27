@@ -990,6 +990,14 @@ fn compare_decoded(
             | C::TextDrop { .. } => {
                 return Err("text event outside composed native vector profile".into());
             }
+            C::ScopedEnter { .. }
+            | C::ScopedCall { .. }
+            | C::ScopedReturn { .. }
+            | C::ScopedResume { .. }
+            | C::LoanStart { .. }
+            | C::LoanEnd { .. } => {
+                return Err("scoped event outside composed native vector profile".into());
+            }
         };
         let Some(ComposedTypedEvent::Boundary(actual)) = decoded.next() else {
             return Err("missing exact source marker boundary".into());
@@ -1039,6 +1047,9 @@ fn compare_decoded(
                         return Err("expected exact scalar u8 return".into());
                     };
                     ResourceGraphValue::Scalar(u64::from(*byte))
+                }
+                ComposedByteReturn::Unit => {
+                    return Err("unexpected composed native unit return".into());
                 }
             };
             resource.push(ResourceGraphEvent::Return {

@@ -440,7 +440,8 @@ fn prepare_frame(
                 | ComposedByteInstruction::TextAt { .. }
                 | ComposedByteInstruction::IntoBytes { .. }
                 | ComposedByteInstruction::TextMove { .. }
-                | ComposedByteInstruction::TextDrop { .. } => return Err(E::BadSite(at)),
+                | ComposedByteInstruction::TextDrop { .. }
+                | ComposedByteInstruction::ScopedCall { .. } => return Err(E::BadSite(at)),
             }
         }
         let at = site(function, block, None)?;
@@ -462,7 +463,9 @@ fn prepare_frame(
                 }
                 add_marker(&mut frame, at, ComposedMachinePhase::Return, next)?;
             }
-            ComposedByteExit::TryFromUtf8 { .. } => return Err(E::BadSite(at)),
+            ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::ReturnUnit => {
+                return Err(E::BadSite(at));
+            }
             ComposedByteExit::Goto(_) | ComposedByteExit::Branch { .. } => (),
         }
         if cost > MAX_EVENTS {
@@ -529,7 +532,7 @@ fn expanded_bound(
                 ..
             } => [Some(then_block), Some(else_block)],
             ComposedByteExit::ReturnScalar(_) | ComposedByteExit::ReturnOwner(_) => [None, None],
-            ComposedByteExit::TryFromUtf8 { .. } => {
+            ComposedByteExit::TryFromUtf8 { .. } | ComposedByteExit::ReturnUnit => {
                 return Err(E::BadSite(site(function, block, None)?));
             }
         };
@@ -836,7 +839,13 @@ fn validate_history(
             ComposedByteEvent::TextLen { .. }
             | ComposedByteEvent::TextAt { .. }
             | ComposedByteEvent::TextConversion { .. }
-            | ComposedByteEvent::TextDrop { .. } => return Err(bad()),
+            | ComposedByteEvent::TextDrop { .. }
+            | ComposedByteEvent::ScopedEnter { .. }
+            | ComposedByteEvent::ScopedCall { .. }
+            | ComposedByteEvent::ScopedReturn { .. }
+            | ComposedByteEvent::ScopedResume { .. }
+            | ComposedByteEvent::LoanStart { .. }
+            | ComposedByteEvent::LoanEnd { .. } => return Err(bad()),
         };
         let a = stack.last().ok_or_else(bad)?;
         if a.function != step.site.function

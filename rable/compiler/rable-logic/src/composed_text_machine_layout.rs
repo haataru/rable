@@ -569,6 +569,7 @@ fn prepare_frame(
                     marker(&mut frame, at, TextMachinePhase::Resume, next)?;
                     4
                 }
+                ComposedByteInstruction::ScopedCall { .. } => return Err(E::BadSite(at)),
             };
             cost = cost.checked_add(local).ok_or(E::Bounds)?;
         }
@@ -632,6 +633,7 @@ fn prepare_frame(
                 marker(&mut frame, at, TextMachinePhase::Return, next)?;
             }
             ComposedByteExit::Goto(_) | ComposedByteExit::Branch { .. } => {}
+            ComposedByteExit::ReturnUnit => return Err(E::BadSite(at)),
         }
         if cost > MAX_EVENTS {
             return Err(E::Bounds);
@@ -1321,6 +1323,12 @@ fn validate_history(
                 }
                 TextMachinePhase::Local
             }
+            ComposedByteEvent::ScopedEnter { .. }
+            | ComposedByteEvent::ScopedCall { .. }
+            | ComposedByteEvent::ScopedReturn { .. }
+            | ComposedByteEvent::ScopedResume { .. }
+            | ComposedByteEvent::LoanStart { .. }
+            | ComposedByteEvent::LoanEnd { .. } => return Err(bad()),
         };
         let a = stack.last().ok_or_else(bad)?;
         if a.function != step.site.function
@@ -1655,6 +1663,12 @@ ensures{proof_cap(result)==proof_cap(old(t)) && proof_prefix(result)==proof_pref
             .unwrap();
         step.site.site.op = None;
         assert!(validate_history(&plan, 0, &schedule, &report).is_err());
+        let mut scoped = evaluate_composed_text_graph(&graph, &schedule);
+        scoped.steps[0].event = ComposedByteEvent::ScopedEnter {
+            caller: None,
+            arguments: vec![],
+        };
+        assert!(validate_history(&plan, 0, &schedule, &scoped).is_err());
         let mut incomplete = evaluate_composed_text_graph(&graph, &[]);
         assert!(validate_history(&plan, 0, &[], &incomplete).is_err());
         incomplete.completion = ComposedByteCompletion::Returned(42);

@@ -374,6 +374,9 @@ fn lower_composed<'p, 'g>(
                 | ComposedByteInstruction::TextDrop { .. } => {
                     return Err("text instruction outside composed native vector profile".into());
                 }
+                ComposedByteInstruction::ScopedCall { .. } => {
+                    return Err("scoped call outside composed native vector profile".into());
+                }
             }
         }
         let at = source_site(frame, block, None)?;
@@ -438,6 +441,9 @@ fn lower_composed<'p, 'g>(
             }
             ComposedByteExit::TryFromUtf8 { .. } => {
                 return Err("text conversion outside composed native vector profile".into());
+            }
+            ComposedByteExit::ReturnUnit => {
+                return Err("unit return outside composed native vector profile".into());
             }
         }
     }
