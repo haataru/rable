@@ -5,6 +5,12 @@ mod advanced_artifact;
 mod asm;
 #[cfg(test)]
 mod backend;
+#[cfg(test)]
+pub(crate) mod byte_stdio_companion;
+#[cfg(test)]
+mod byte_stdio_lower;
+#[cfg(test)]
+mod byte_stdio_model;
 mod call_lower;
 #[cfg(test)]
 mod copy_abi;
@@ -28,6 +34,8 @@ mod dynamic_copy_fixed_smoke;
 mod elf;
 #[cfg(feature = "own-o0-experimental")]
 pub(super) mod experimental;
+#[cfg(test)]
+mod file_prefix_lower;
 #[cfg(test)]
 mod fixed_smoke;
 #[cfg(test)]

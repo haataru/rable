@@ -271,6 +271,18 @@ pub(super) fn nested_companion_import(global: usize) -> Result<usize, String> {
         _ => Err("O0 fixed nested unknown ordinary source-global root".into()),
     }
 }
+pub(super) const STDIO_READ_IMPORT: usize = 57;
+pub(super) const STDIO_WRITE_IMPORT: usize = 58;
+
+pub(super) fn byte_stdio_import(id: usize) -> Option<(&'static str, Signature)> {
+    let (name, params, result) = match id {
+        CHECKED_COMPANION_IMPORT => ("rable_entry_scalar", vec![Word::U8], Word::U8),
+        STDIO_READ_IMPORT => ("rable_io_read_byte", vec![], Word::ByteOrError),
+        STDIO_WRITE_IMPORT => ("rable_io_write_byte", vec![Word::U8], Word::StatusOrError),
+        _ => return None,
+    };
+    Some((name, Signature { params, result }))
+}
 
 /// The exact source declaration ID plus its bound machine extent. A producer
 /// must derive this from original verified MIR, not user-supplied names.
@@ -325,6 +337,11 @@ pub(super) enum Flavor {
     CheckedScalarClosure {
         wrapper_id: usize,
         source_id: usize,
+    },
+    /// Original byte-stdio entry, exactly one Read, checked Callback and Write.
+    /// Checked callback also returns full status in RAX, independently bound by caller.
+    ByteStdioMain {
+        entry_id: usize,
     },
     RuntimeMain {
         entry_id: usize,
@@ -812,6 +829,24 @@ fn bounds(input: RelocText<'_>) -> Result<(), String> {
                 return Err("O0 checked scalar wrapper/source relocation shape differs".into());
             }
         }
+        Flavor::ByteStdioMain { entry_id } => {
+            if entry_id != 0
+                || input.definitions.len() != 1
+                || exports.len() != 1
+                || exports[0].id != entry_id
+                || !exports[0].signature.params.is_empty()
+                || exports[0].signature.result != Word::U8
+                || imports.len() != 3
+                || input.calls.len() != 3
+            {
+                return Err("O0 fixed byte stdio caller/import shape differs".into());
+            }
+            for i in input.imports {
+                if byte_stdio_import(i.id).is_none_or(|(_, s)| s != i.signature) {
+                    return Err("O0 exact byte stdio import ABI differs".into());
+                }
+            }
+        }
         Flavor::RuntimeMain { entry_id } => {
             if entry_id >= 48
                 || input.definitions.len() != 1
@@ -997,6 +1032,14 @@ fn name(id: usize, global: bool, flavor: Flavor) -> String {
             || "rable_entry_scalar".into(),
             |n| format!("rable_entry_scalar_{n}"),
         );
+    }
+    if let Flavor::ByteStdioMain { entry_id } = flavor {
+        if id == entry_id {
+            return "rable_main".into();
+        }
+        if let Some((name, _)) = byte_stdio_import(id) {
+            return name.into();
+        }
     }
     if let Flavor::RuntimeMain { entry_id } = flavor {
         if id == entry_id {
