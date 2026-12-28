@@ -34,3 +34,35 @@ conversion is provided. Arbitrary nested owning aggregates, generic function
 bodies, escaping references, callbacks, dynamic IO and general total mixed
 cost remain unsupported. The resource-side work/peak/depth data exclude the
 ordinary helper bodies.
+
+## Finite semantic composition candidate
+
+The private typed proof seam applies the actual ordinary whole-program
+verifier to the canonical pure MIR. The existing typed proof branching engine
+then executes every admitted closed-entry resource path. At an ordinary edge,
+it reads its own initialized scalar slots, runs the exact verified ordinary
+MIR with bounded metered fuel, and binds only the Copy destination. The
+separate typed reference interpreter obtains operands from its own source
+state and evaluates the retained ordinary MIR independently; neither accepts
+an externally supplied callback or resource summary.
+
+Complete growth histories and each strict prefix are compared, including the
+proof-relevant resource events (owner calls and returns, loans, growth,
+conversion), exact ordinary call sites and scalar values, activation, result
+destination, consumed helper fuel, complete typed live descriptor snapshots
+at each ordinary boundary, and the next missing reserve owner, success slot,
+target and live backing identities. This compares the existing proof event
+projection, not all low-level reference operations or native byte layouts.
+The complete binary choice tree is bounded to eight replies and 511
+histories, with the original typed proof work budget and a separate aggregate
+reference fuel cap. Missing/excess replies, failed ordinary verification,
+contract violations, unsupported operations, and disagreement produce no
+sealed mixed token. Text append growth is specifically excluded until its
+missing-boundary relation is modeled; immediate UTF-8 conversion and String
+owner transfer remain in the candidate scope.
+
+This checkpoint is private logical/model source; it supplies no generated
+machine-code admission, generic arbitrary resource theorem, CLI route, or
+host execution. The ordinary verifier and typed resource proof are separately
+accounted for; agreement of the two typed executions is finite closed-entry
+translation evidence, not a universal proof of the compiler.

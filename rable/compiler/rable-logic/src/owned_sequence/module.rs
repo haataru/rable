@@ -1,15 +1,25 @@
 //! Exact finite proof of reachable calls in a closed sequence module.
 //! Every actual helper body is replayed; a contract is checked at its
 //! return, never assumed at a call. No universal helper summary follows.
+mod canonical;
 use super::{
     Context, Identity, MAX_PATHS, MAX_PROOF_WORK, MAX_STEPS, OwnedSequenceProofError,
     SequenceGrowthOutcome, SequenceSite, Slot, State, charge, value_work,
 };
+pub use canonical::{
+    CanonicalSequenceHistory, CanonicalTypedSequenceError, VerifiedCanonicalTypedSequence,
+    verify_canonical_typed_sequence,
+};
+use rable_mir::canonical_program::{CallKind, CallSite, sequence::CanonicalSequenceProgram};
 use rable_mir::owned_sequence::{
     self as ir, CallArg, CallDest, CheckedSequenceModule, Exit, FunctionId, LoanMode,
     ModuleDiagnostic, Op, OwnerFlavor, OwnerType, SequenceModule, ShapeId, Value,
 };
 use rable_mir::{BlockId, LocalId};
+use rable_semantics::owned_sequence_reference::{
+    CanonicalSequenceCall, CanonicalSequenceMissing, CanonicalSequenceOwner,
+    ModuleSite as ReferenceSite, TypedValue as ReferenceValue,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod transfer;
@@ -196,6 +206,8 @@ struct Path {
     next_owner: Identity,
     next_activation: usize,
     events: Vec<SequenceModuleEvent>,
+    ordinary: Vec<CanonicalSequenceCall>,
+    boundaries: Vec<CanonicalSequenceMissing>,
 }
 
 #[derive(Clone, Copy)]
@@ -211,9 +223,84 @@ enum TextConversion {
     },
 }
 
+#[derive(Clone, Copy)]
+enum ReplayInput<'a> {
+    Closed {
+        module: &'a SequenceModule,
+        bounds: &'a CheckedSequenceModule,
+    },
+    Canonical {
+        graph: &'a CanonicalSequenceProgram,
+        pure: &'a crate::VerifiedProgram,
+    },
+}
+impl<'a> ReplayInput<'a> {
+    fn body(self, id: usize) -> Option<&'a ir::SequenceFunction> {
+        match self {
+            Self::Closed { module, .. } => module.functions.get(id),
+            Self::Canonical { graph, .. } => graph.sequence_function(id),
+        }
+    }
+    fn shapes(self) -> &'a [rable_mir::Ty] {
+        match self {
+            Self::Closed { module, .. } => &module.shapes,
+            Self::Canonical { graph, .. } => graph.sequence_bodies().shapes(),
+        }
+    }
+    fn checked(self, id: usize) -> Option<&'a ir::CheckedSequence> {
+        match self {
+            Self::Closed { bounds, .. } => bounds.functions.get(id),
+            Self::Canonical { graph, .. } => graph.sequence_bounds().functions.get(id)?.as_ref(),
+        }
+    }
+    fn shape_bounds(self) -> &'a [ir::ElementShape] {
+        match self {
+            Self::Closed { bounds, .. } => &bounds.shapes,
+            Self::Canonical { graph, .. } => &graph.sequence_bounds().shapes,
+        }
+    }
+    fn limits(self) -> (usize, usize, usize, usize, usize) {
+        match self {
+            Self::Closed { bounds, .. } => (
+                bounds.peak_owners,
+                bounds.peak_cells,
+                bounds.peak_locals,
+                bounds.call_depth,
+                bounds.work,
+            ),
+            Self::Canonical { graph, .. } => {
+                let b = graph.sequence_bounds();
+                (
+                    b.peak_owners,
+                    b.peak_cells,
+                    b.peak_sequence_locals,
+                    b.sequence_call_depth,
+                    b.sequence_work,
+                )
+            }
+        }
+    }
+    fn entry(self) -> usize {
+        match self {
+            Self::Closed { module, .. } => module.entry,
+            Self::Canonical { graph, .. } => graph.entry_id(),
+        }
+    }
+    fn count(self) -> usize {
+        match self {
+            Self::Closed { module, .. } => module.functions.len(),
+            Self::Canonical { graph, .. } => graph.functions().len(),
+        }
+    }
+    fn canonical(self) -> Option<(&'a CanonicalSequenceProgram, &'a crate::VerifiedProgram)> {
+        match self {
+            Self::Closed { .. } => None,
+            Self::Canonical { graph, pure } => Some((graph, pure)),
+        }
+    }
+}
 struct Replay<'a> {
-    module: &'a SequenceModule,
-    bounds: &'a CheckedSequenceModule,
+    input: ReplayInput<'a>,
     work: usize,
     steps: usize,
     paths: usize,
@@ -247,11 +334,17 @@ impl Replay<'_> {
         site: SequenceModuleSite,
         f: impl FnOnce(&mut Context<'_>) -> super::Result<T>,
     ) -> Result<T> {
-        let function = &self.module.functions[site.function];
+        let function = self
+            .input
+            .body(site.function)
+            .ok_or(SequenceModuleProofError::InvalidState(site))?;
         let mut ctx = Context {
-            shapes: &self.module.shapes,
+            shapes: self.input.shapes(),
             locals: &function.locals,
-            checked: &self.bounds.functions[site.function],
+            checked: self
+                .input
+                .checked(site.function)
+                .ok_or(SequenceModuleProofError::InvalidState(site))?,
             work: self.work,
         };
         let result = f(&mut ctx);
@@ -268,7 +361,10 @@ impl Replay<'_> {
         captures: Vec<SequenceModuleArgument>,
         continuation: Option<Continuation>,
     ) -> Result<Frame> {
-        let f = &self.module.functions[function];
+        let f = self
+            .input
+            .body(function)
+            .ok_or(SequenceModuleProofError::NoNormalReturn)?;
         let site = SequenceModuleSite {
             function,
             activation,
@@ -331,7 +427,7 @@ impl Replay<'_> {
             .last()
             .ok_or(SequenceModuleProofError::NoNormalReturn)?;
         let site = top.site(None);
-        if path.frames.len() > self.bounds.call_depth {
+        if path.frames.len() > self.input.limits().3 {
             return Err(SequenceModuleProofError::InvalidState(site));
         }
         let mut live = BTreeSet::new();
@@ -368,7 +464,7 @@ impl Replay<'_> {
                 if id >= path.next_owner || !live.insert(id) {
                     return Err(SequenceModuleProofError::InvalidState(site));
                 }
-                let cost = self.bounds.shapes[buffer.shape].cost;
+                let cost = self.input.shape_bounds()[buffer.shape].cost;
                 cells = cells
                     .checked_add(
                         (buffer.capacity as usize)
@@ -378,9 +474,9 @@ impl Replay<'_> {
                     .ok_or(SequenceModuleProofError::ResourceLimit)?;
             }
         }
-        if locals > self.bounds.peak_locals
-            || live.len() > self.bounds.peak_owners
-            || cells > self.bounds.peak_cells
+        if locals > self.input.limits().2
+            || live.len() > self.input.limits().0
+            || cells > self.input.limits().1
         {
             return Err(SequenceModuleProofError::InvalidState(site));
         }
@@ -396,9 +492,9 @@ impl Replay<'_> {
     /// each underlying buffer is counted once by the global live check.
     fn check_stack_loans(&mut self, path: &Path, site: SequenceModuleSite) -> Result<()> {
         let invalid = || SequenceModuleProofError::InvalidState(site);
-        let module = self.module;
+        let module = self.input;
         for (index, frame) in path.frames.iter().enumerate() {
-            let f = module.functions.get(frame.function).ok_or_else(invalid)?;
+            let f = module.body(frame.function).ok_or_else(invalid)?;
             self.charge(frame.state.slots.len() + f.params.len() + frame.loans.len())?;
             if f.params.len() != frame.captures.len() {
                 return Err(invalid());
@@ -424,7 +520,7 @@ impl Replay<'_> {
                     .frames
                     .get(index.checked_sub(1).ok_or_else(invalid)?)
                     .ok_or_else(invalid)?;
-                let parent_decl = module.functions.get(parent.function).ok_or_else(invalid)?;
+                let parent_decl = module.body(parent.function).ok_or_else(invalid)?;
                 let op = c.caller.site.op.ok_or_else(invalid)?;
                 let Some(Op::Call { callee, args, dest }) = parent_decl
                     .blocks
@@ -580,6 +676,14 @@ impl Replay<'_> {
             self.charge_event(event)?;
         }
         self.charge(path.frames.len() + path.events.len() + 1)?;
+        for call in &path.ordinary {
+            self.charge(1 + call.arguments.len())?;
+            self.charge_live(&call.live)?;
+        }
+        for boundary in &path.boundaries {
+            self.charge(1)?;
+            self.charge_live(&boundary.live)?;
+        }
         budget(transfer::arguments_work(
             &available.captures,
             &mut self.work,
@@ -603,6 +707,8 @@ impl Replay<'_> {
             next_owner: path.next_owner,
             next_activation: path.next_activation,
             events: path.events.clone(),
+            ordinary: path.ordinary.clone(),
+            boundaries: path.boundaries.clone(),
         })
     }
 
@@ -704,6 +810,191 @@ impl Replay<'_> {
         Ok(event.1)
     }
 
+    fn charge_live(&mut self, live: &[CanonicalSequenceOwner]) -> Result<()> {
+        self.charge(live.len())?;
+        for owner in live {
+            for value in &owner.initialized {
+                budget(value_work(value, &mut self.work))?;
+            }
+        }
+        Ok(())
+    }
+    fn canonical_live(
+        &mut self,
+        path: &Path,
+        frame: &Frame,
+        site: SequenceModuleSite,
+    ) -> Result<Vec<CanonicalSequenceOwner>> {
+        let mut result = Vec::new();
+        for f in path.frames.iter().chain(std::iter::once(frame)) {
+            for (local, slot) in f.state.slots.iter().enumerate() {
+                self.charge(1)?;
+                let id = match slot {
+                    Some(Slot::Owner(id) | Slot::Borrowed { id, .. }) => *id,
+                    _ => continue,
+                };
+                let b = f
+                    .state
+                    .live
+                    .get(&id)
+                    .ok_or(SequenceModuleProofError::InvalidState(site))?;
+                for value in &b.prefix {
+                    budget(value_work(value, &mut self.work))?;
+                }
+                result.push(CanonicalSequenceOwner {
+                    function: f.function,
+                    activation: f.activation,
+                    local,
+                    identity: id,
+                    shape: b.shape,
+                    flavor: b.flavor,
+                    capacity: b.capacity,
+                    initialized: b.prefix.clone(),
+                });
+            }
+        }
+        Ok(result)
+    }
+    fn ordinary_call(
+        &mut self,
+        path: &mut Path,
+        frame: &mut Frame,
+        site: SequenceModuleSite,
+        callee: usize,
+        operands: &[CallArg],
+        dest: CallDest,
+    ) -> Result<()> {
+        let (graph, pure) = self
+            .input
+            .canonical()
+            .ok_or(SequenceModuleProofError::InvalidState(site))?;
+        let at = CallSite {
+            caller: site.function,
+            callee,
+            block: site.site.block,
+            operation: site
+                .site
+                .op
+                .ok_or(SequenceModuleProofError::InvalidState(site))?,
+            kind: CallKind::ResourceToPure,
+        };
+        let sig = graph
+            .sequence_bodies()
+            .pure_signature(callee)
+            .ok_or(SequenceModuleProofError::InvalidState(site))?;
+        let CallDest::Copy(destination) = dest else {
+            return Err(SequenceModuleProofError::InvalidState(site));
+        };
+        if !graph.calls().contains(&at) || operands.len() != sig.params().len() {
+            return Err(SequenceModuleProofError::InvalidState(site));
+        }
+        let arguments = self.context(site, |ctx| {
+            operands
+                .iter()
+                .zip(sig.params())
+                .map(|(arg, &shape)| {
+                    let CallArg::Copy(operand) = arg else {
+                        return Err(OwnedSequenceProofError::InvalidState(site.site));
+                    };
+                    let value = ctx.value(&frame.state, operand, site.site)?;
+                    if value.shape != shape {
+                        return Err(OwnedSequenceProofError::InvalidState(site.site));
+                    }
+                    Ok(ReferenceValue {
+                        shape,
+                        value: value.value,
+                    })
+                })
+                .collect::<super::Result<Vec<_>>>()
+        })?;
+        let (value, used_fuel) = canonical::evaluate(
+            graph,
+            pure,
+            at,
+            &arguments,
+            self.work.min(ir::MAX_WORK) as u64,
+        )
+        .ok_or(SequenceModuleProofError::InvalidState(site))?;
+        self.charge(
+            usize::try_from(used_fuel).map_err(|_| SequenceModuleProofError::ResourceLimit)?,
+        )?;
+        let live = self.canonical_live(path, frame, site)?;
+        self.context(site, |ctx| {
+            transfer::bind_value(
+                ctx,
+                &mut frame.state,
+                destination,
+                Packet::Copy(super::TypedValue {
+                    shape: value.shape,
+                    value: value.value.clone(),
+                }),
+                site.site,
+            )
+        })?;
+        self.charge(1 + arguments.len())?;
+        path.ordinary.push(CanonicalSequenceCall {
+            site: at,
+            activation: site.activation,
+            destination,
+            arguments,
+            result: value,
+            used_fuel,
+            resource_events: path.events.len(),
+            live,
+        });
+        Ok(())
+    }
+    fn reserve_boundary(
+        &mut self,
+        path: &Path,
+        frame: &Frame,
+        site: SequenceModuleSite,
+        op: &Op,
+    ) -> Result<Option<CanonicalSequenceMissing>> {
+        if self.input.canonical().is_none() {
+            return Ok(None);
+        }
+        let Op::ReserveTo {
+            owner,
+            target,
+            success,
+        } = op
+        else {
+            return Ok(None);
+        };
+        let (target, capacity) = self.context(site, |ctx| {
+            let target = ctx.u64(&frame.state, target, site.site)?;
+            let id = ctx.storage(&frame.state, *owner, true, site.site)?;
+            Ok((
+                target,
+                frame
+                    .state
+                    .live
+                    .get(&id)
+                    .ok_or(OwnedSequenceProofError::InvalidState(site.site))?
+                    .capacity,
+            ))
+        })?;
+        if target <= capacity {
+            return Ok(None);
+        }
+        let live = self.canonical_live(path, frame, site)?;
+        self.charge(1)?;
+        Ok(Some(CanonicalSequenceMissing {
+            site: ReferenceSite {
+                function: site.function,
+                activation: site.activation,
+                block: site.site.block,
+                op: site.site.op,
+            },
+            owner: *owner,
+            success: *success,
+            target,
+            resource_events: path.events.len(),
+            live,
+        }))
+    }
+
     fn call(
         &mut self,
         path: &mut Path,
@@ -713,8 +1004,10 @@ impl Replay<'_> {
         operands: &[CallArg],
         dest: CallDest,
     ) -> Result<()> {
-        let module = self.module;
-        let function = &module.functions[callee];
+        let module = self.input;
+        let function = module
+            .body(callee)
+            .ok_or(SequenceModuleProofError::InvalidState(site))?;
         let activation = path.next_activation;
         let boundary = CallBoundary {
             caller: site,
@@ -778,7 +1071,10 @@ impl Replay<'_> {
         site: SequenceModuleSite,
         input: ReturnInput<'_>,
     ) -> Result<Option<SequenceModuleObservation>> {
-        let function = &self.module.functions[frame.function];
+        let function = self
+            .input
+            .body(frame.function)
+            .ok_or(SequenceModuleProofError::InvalidState(site))?;
         let (actual, packet) = self.context(site, |ctx| {
             // Complete immutable entry snapshots survive moves, drops
             // and nested helper returns. They never enter live storage.
@@ -932,29 +1228,35 @@ impl Replay<'_> {
 
 /// Verify all complete ordinary paths of the closed entry. Incomplete
 /// work never yields a token; uncalled helpers have static checks only.
-pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenceModule> {
-    let checked = ir::check_module(module).map_err(SequenceModuleProofError::Structural)?;
+struct ReplayReport {
+    observed_returns: Vec<Option<Value>>,
+    observations: Vec<SequenceModuleObservation>,
+    histories: Vec<canonical::ProofRow>,
+    proof_work: usize,
+}
+fn replay_module(input: ReplayInput<'_>) -> Result<ReplayReport> {
     let mut replay = Replay {
-        module,
-        bounds: &checked,
+        input,
         work: MAX_PROOF_WORK,
         steps: 0,
         paths: 1,
-        has_loans: module
-            .functions
-            .iter()
+        has_loans: (0..input.count())
+            .filter_map(|id| input.body(id))
             .any(|f| f.locals.iter().any(|l| l.kind.loan().is_some())),
     };
     // Retain this exact checked module and metadata in the final token.
-    replay.charge(checked.work)?;
-    let entry = replay.new_frame(module.entry, 0, 0, vec![], vec![], None)?;
+    replay.charge(input.limits().4)?;
+    let entry = replay.new_frame(input.entry(), 0, 0, vec![], vec![], None)?;
     let mut pending = vec![Path {
         frames: vec![entry],
         next_owner: 0,
         next_activation: 1,
         events: vec![],
+        ordinary: vec![],
+        boundaries: vec![],
     }];
     let mut observations = Vec::new();
+    let mut histories = Vec::new();
     let mut observed_returns = Vec::new();
     while let Some(mut path) = pending.pop() {
         loop {
@@ -969,11 +1271,22 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                 .pop()
                 .ok_or(SequenceModuleProofError::NoNormalReturn)?;
             frame.state.next_id = path.next_owner;
-            let block = &module.functions[frame.function].blocks[frame.block];
+            let block = &input
+                .body(frame.function)
+                .ok_or(SequenceModuleProofError::InvalidState(frame.site(None)))?
+                .blocks[frame.block];
             if let Some(op) = block.ops.get(frame.op) {
                 let site = frame.site(Some(frame.op));
                 if let Op::Call { callee, args, dest } = op {
-                    replay.call(&mut path, frame, site, *callee, args, *dest)?;
+                    if input.canonical().is_some_and(|(graph, _)| {
+                        graph.sequence_bodies().pure_signature(*callee).is_some()
+                    }) {
+                        replay.ordinary_call(&mut path, &mut frame, site, *callee, args, *dest)?;
+                        frame.op += 1;
+                        path.frames.push(frame);
+                    } else {
+                        replay.call(&mut path, frame, site, *callee, args, *dest)?;
+                    }
                     continue;
                 }
                 if let Op::IntoBytes { source, dest } = op {
@@ -990,10 +1303,22 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                     path.frames.push(frame);
                     continue;
                 }
+                let boundary = replay.reserve_boundary(&path, &frame, site, op)?;
                 let denied =
                     replay.context(site, |ctx| ctx.apply(&mut frame.state, op, site.site))?;
                 path.next_owner = frame.state.next_id;
                 frame.op += 1;
+                if input.canonical().is_some() {
+                    if boundary.is_some() != denied.is_some() {
+                        return Err(SequenceModuleProofError::InvalidState(site));
+                    }
+                    if let Some(boundary) = boundary {
+                        if path.boundaries.len() >= canonical::MAX_CHOICES {
+                            return Err(SequenceModuleProofError::ResourceLimit);
+                        }
+                        path.boundaries.push(boundary);
+                    }
+                }
                 if let Some(denied) = denied {
                     let mut forked = replay.fork(&path, &frame, denied)?;
                     let mut denied_frame = forked
@@ -1113,7 +1438,15 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
                             }
                             observed_returns.push(observation.return_value.clone());
                         }
-                        observations.push(observation);
+                        if input.canonical().is_some() {
+                            histories.push(canonical::ProofRow {
+                                observation,
+                                ordinary: path.ordinary,
+                                boundaries: path.boundaries,
+                            });
+                        } else {
+                            observations.push(observation);
+                        }
                         break;
                     }
                     continue;
@@ -1122,18 +1455,33 @@ pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenc
             path.frames.push(frame);
         }
     }
-    if observations.is_empty() {
+    let rows = observations.len() + histories.len();
+    if rows == 0 {
         return Err(SequenceModuleProofError::NoNormalReturn);
     }
-    if observations.len() != replay.paths {
+    if rows != replay.paths {
         return Err(SequenceModuleProofError::ResourceLimit);
     }
-    Ok(VerifiedSequenceModule {
-        module: module.clone(),
-        bounds: checked.clone(),
+    Ok(ReplayReport {
         observed_returns,
         observations,
+        histories,
         proof_work: MAX_PROOF_WORK - replay.work,
+    })
+}
+
+pub fn verify_sequence_module(module: &SequenceModule) -> Result<VerifiedSequenceModule> {
+    let checked = ir::check_module(module).map_err(SequenceModuleProofError::Structural)?;
+    let report = replay_module(ReplayInput::Closed {
+        module,
+        bounds: &checked,
+    })?;
+    Ok(VerifiedSequenceModule {
+        module: module.clone(),
+        bounds: checked,
+        observed_returns: report.observed_returns,
+        observations: report.observations,
+        proof_work: report.proof_work,
     })
 }
 
@@ -1182,8 +1530,10 @@ mod tests {
         };
         let bounds = ir::check_module(&module).unwrap();
         let mut replay = Replay {
-            module: &module,
-            bounds: &bounds,
+            input: ReplayInput::Closed {
+                module: &module,
+                bounds: &bounds,
+            },
             work: MAX_PROOF_WORK,
             steps: 0,
             paths: 1,
@@ -1208,6 +1558,8 @@ mod tests {
             next_owner: 1,
             next_activation: 1,
             events: vec![],
+            ordinary: vec![],
+            boundaries: vec![],
         };
         for generation in 1..=2 {
             let caller = path.frames.pop().unwrap();
@@ -1275,8 +1627,10 @@ mod tests {
         let module = ir::lower_module(&rable_syntax::parse(source).unwrap()).unwrap();
         let bounds = ir::check_module(&module).unwrap();
         let mut replay = Replay {
-            module: &module,
-            bounds: &bounds,
+            input: ReplayInput::Closed {
+                module: &module,
+                bounds: &bounds,
+            },
             work: MAX_PROOF_WORK,
             steps: 0,
             paths: 1,
@@ -1290,6 +1644,8 @@ mod tests {
             next_owner: 0,
             next_activation: 1,
             events: vec![],
+            ordinary: vec![],
+            boundaries: vec![],
         };
         let entry = &module.functions[module.entry];
         for (index, op) in entry.blocks[0].ops[..3].iter().enumerate() {
