@@ -335,17 +335,7 @@ fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
 }
 
 fn reg(position: usize) -> Result<Register, String> {
-    [
-        Register::Rdi,
-        Register::Rsi,
-        Register::Rdx,
-        Register::Rcx,
-        Register::R8,
-        Register::R9,
-    ]
-    .get(position)
-    .copied()
-    .ok_or_else(|| error("unsupported argument register"))
+    Register::sysv_argument(position).map_err(asm_error)
 }
 fn scalar_slot(frame: &FunctionFrame, id: usize) -> Result<StackSlot, String> {
     if id < frame.local_words() {
