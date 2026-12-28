@@ -69,8 +69,7 @@ impl Assembler {
             || l.projection != projection
             || l.ordinal != ordinal
             || l.home != frame.local_word(formal, projection)?
-            || ordinal < 6
-            || ordinal >= MAX_WIRES
+            || !(6..MAX_WIRES).contains(&ordinal)
             || caller_rsp_offset != 8 * (ordinal - 6)
             || callee_rbp_offset != 16 + caller_rsp_offset
         {
@@ -144,8 +143,7 @@ impl Assembler {
         let outgoing = t
             .outgoing
             .ok_or_else(|| err("outgoing exact slot absent"))?;
-        if ordinal < 6
-            || ordinal >= MAX_WIRES
+        if !(6..MAX_WIRES).contains(&ordinal)
             || caller_rsp_offset != 8 * (ordinal - 6)
             || callee_rbp_offset != 16 + caller_rsp_offset
             || t.stage != caller.staging(ordinal)?

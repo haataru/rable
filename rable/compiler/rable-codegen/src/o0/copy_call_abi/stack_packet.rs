@@ -77,7 +77,7 @@ impl<'p> Ingress<'p> {
         }
         let register_ordinals = (0..sig.wire_words.min(REG_ARGS)).collect::<Vec<_>>();
         let stack_ordinals = (REG_ARGS..sig.wire_words).collect::<Vec<_>>();
-        if frame.layout().frame_bytes() % 16 != 0 {
+        if !frame.layout().frame_bytes().is_multiple_of(16) {
             return Err(err("stack ingress frame alignment"));
         }
         Ok(Self {
@@ -256,7 +256,7 @@ impl<'p> Packet<'p> {
         {
             return Err(err("stack packet missing original actual/formal word"));
         }
-        if caller.layout().frame_bytes() % 16 != 0 {
+        if !caller.layout().frame_bytes().is_multiple_of(16) {
             return Err(err("stack packet pre-CALL alignment"));
         }
         Ok(Self {
