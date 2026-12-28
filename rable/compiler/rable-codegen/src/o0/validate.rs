@@ -212,6 +212,27 @@ mod tests {
         envelope(wrong.bytes(), wrong.text_entry_offset()).unwrap();
         assert!(compare_image(&p, wrong.bytes(), wrong.text_entry_offset()).is_err());
         assert!(compare_image(&alternate, good.bytes(), good.text_entry_offset()).is_err());
+        // Independent mutation of one decoded MOV-immediate field in the
+        // retained literal fixture. Change the high byte only: 42 -> 298.
+        // The envelope and low-byte exit stay unchanged, but full MIR must
+        // reject. No emitter helper, relocation table or oracle bytes are used.
+        let mut mutated = good.bytes().to_vec();
+        let literal_positions = mutated[HEADER + START_BYTES..]
+            .windows(10)
+            .enumerate()
+            .filter_map(|(i, w)| {
+                (matches!(w[0], 0x48 | 0x49)
+                    && (0xb8..=0xbf).contains(&w[1])
+                    && w[2..] == 42u64.to_le_bytes())
+                .then_some(HEADER + START_BYTES + i + 2)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(literal_positions.len(), 1, "fixed literal immediate");
+        mutated[literal_positions[0] + 1] = 1;
+        envelope(&mutated, good.text_entry_offset()).unwrap();
+        let observed = model_linux_elf(&mutated, STEPS).expect("mutated code is still decodable");
+        assert_eq!((observed.exit_arg, observed.exit), (298, 42));
+        assert!(compare_image(&p, &mutated, good.text_entry_offset()).is_err());
         // Separate structural failures: malformed envelope, changed startup,
         // incorrect entry metadata, and truncated text never get acceptance.
         for (offset, xor) in [
