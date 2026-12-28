@@ -47,6 +47,7 @@ struct HeapMapSchedule {
     iter_writes: RefCell<Vec<u16>>,
 }
 struct ImplicitSchedule {
+    file_transfer: bool,
     decisions: Vec<ResourceFixtureAllocation>,
     used: usize,
     events: Option<Vec<super::implicit_byte_owner::StorageEvent>>,
@@ -121,10 +122,22 @@ impl Memory {
         }
         let mut memory = Self::new(64)?;
         memory.implicit = Some(ImplicitSchedule {
+            file_transfer: false,
             decisions: decisions.into(),
             used: 0,
             events: None,
         });
+        Ok(memory)
+    }
+    pub(super) fn new_implicit_file_owner(
+        decisions: &[ResourceFixtureAllocation],
+    ) -> Result<Self, String> {
+        let mut memory = Self::new_implicit_owner(decisions)?;
+        memory
+            .implicit
+            .as_mut()
+            .ok_or("implicit File memory policy absent")?
+            .file_transfer = true;
         Ok(memory)
     }
     pub(super) fn implicit_begin(&mut self) -> Result<(), String> {
@@ -759,6 +772,22 @@ impl Memory {
         }
         for region in &mut self.maps {
             if let Some(off) = region.offset(addr, count) {
+                // The old bulk/file modes have no independent File packet log.
+                // Only this distinct mode records actual transferred data here.
+                if self.implicit.as_ref().is_some_and(|s| s.file_transfer) {
+                    for (i, &byte) in bytes.iter().enumerate() {
+                        if !Self::implicit_note(
+                            &mut self.implicit,
+                            super::implicit_byte_owner::StorageEvent::Write {
+                                base: region.addr,
+                                offset: (off + i) as u64,
+                                byte,
+                            },
+                        ) {
+                            return Err("implicit File transfer event budget".into());
+                        }
+                    }
+                }
                 region.bytes[off..off + bytes.len()].copy_from_slice(bytes);
                 return Ok(());
             }

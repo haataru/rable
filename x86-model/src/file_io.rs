@@ -305,6 +305,61 @@ impl<'a> Environment<'a> {
         })
     }
 
+    /// Read-only state for the distinct implicit File source-effect watch.
+    /// No current legacy admission or file-system model transition changes.
+    pub(super) fn implicit_state(
+        &self,
+    ) -> Result<super::implicit_file_owner::DescriptorState, String> {
+        use super::implicit_file_owner::{DescriptorState, FilePhase};
+        if self.validator.is_some() {
+            return Err("implicit File observer cannot reuse validator mode".into());
+        }
+        let phase = match self.phase {
+            Phase::Initial => FilePhase::Initial,
+            Phase::Ready => FilePhase::Ready,
+            Phase::Denied => FilePhase::Denied,
+            Phase::Closed => FilePhase::Closed,
+            _ => FilePhase::InProgress,
+        };
+        Ok(DescriptorState {
+            phase,
+            live: self.live,
+            open: self.open.clone(),
+            read: self.read.clone(),
+            close: self.close,
+            events: self.descriptors.clone(),
+        })
+    }
+    pub(super) fn implicit_missing_open(
+        &self,
+        dir: u64,
+        path: &[u8],
+        flags: u64,
+        mode: u64,
+    ) -> Result<(), String> {
+        if self.validator.is_some()
+            || self.phase != Phase::Initial
+            || self.live.iter().any(|&v| v)
+            || dir != AT_FDCWD
+            || flags != (O_PATH | O_NOFOLLOW | O_CLOEXEC)
+            || mode != 0
+            || path.is_empty()
+            || path.contains(&0)
+            || path != self.policy.path
+        {
+            return Err("implicit missing open is not exact initial probe".into());
+        }
+        Ok(())
+    }
+    pub(super) fn implicit_readable(&self, fd: u64) -> Result<(), String> {
+        if self.validator.is_some()
+            || self.phase != Phase::Ready
+            || self.live != [false, false, true]
+        {
+            return Err("implicit File runtime outside ready readable phase".into());
+        }
+        self.require(fd, DescriptorRole::Readable)
+    }
     pub(super) fn pathname_limit(&self, dir: u64) -> Result<(usize, bool), String> {
         // true: private stack C string. false: file-backed read-only bytes.
         match (self.phase, dir) {
