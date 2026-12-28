@@ -481,8 +481,9 @@ mod tests {
         }
         let trap = a.new_label().unwrap();
         let metadata = guard_fold_entry(&mut a, plan, id, trap).unwrap();
+        a.mov_imm(G::Rax, 73).unwrap();
+        a.mov_reg(G::Rdx, G::Rax).unwrap();
         a.mov_imm(G::Rax, 0).unwrap();
-        a.mov_imm(G::Rdx, 73).unwrap();
         a.epilogue().unwrap();
         let offset = a.position();
         a.bind(trap).unwrap();
