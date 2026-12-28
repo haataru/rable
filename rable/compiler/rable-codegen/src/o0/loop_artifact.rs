@@ -1,12 +1,13 @@
 //! Private immutable ranked-loop O0 candidate, separate from the acyclic
 //! width and direct-call gates. No generated process or public admission.
 use super::{
-    Text, elf, payload,
+    Text, elf, loop_validate, payload,
     width::same_emission,
     width_emit::{LoopEmission, emit_loop_width},
 };
 use rable_logic::VerifiedProgram;
 use rable_mir::Program;
+use rable_semantics::ElfObservation;
 
 #[derive(Debug)]
 pub(super) struct LoopArtifact {
@@ -54,6 +55,25 @@ pub(super) fn build_loop_candidate(proof: &VerifiedProgram) -> Result<LoopArtifa
     Ok(candidate)
 }
 
+/// This sealed result retains the same immutable data candidate after an
+/// independent original-source and decoded edge chronology comparison.
+/// No observed loop count grants general execution authority.
+struct LoopValidated {
+    artifact: LoopArtifact,
+    observation: ElfObservation,
+}
+
+fn build_loop_validated(proof: &VerifiedProgram) -> Result<LoopValidated, String> {
+    let artifact = build_loop_candidate(proof)?;
+    let observation =
+        loop_validate::validate_emission(proof, artifact.bytes(), artifact.emission())?;
+    artifact.check_binding(proof)?;
+    Ok(LoopValidated {
+        artifact,
+        observation,
+    })
+}
+
 #[test]
 fn private_loop_artifact_exact_retained_binding_no_launch() {
     fn proof(source: &str) -> VerifiedProgram {
@@ -65,7 +85,12 @@ fn private_loop_artifact_exact_retained_binding_no_launch() {
         "#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}",
     );
     let plain = proof("#[verified] #[total] fn main()->u64 ensures{result==3}{return 3;}");
-    let accepted = build_loop_candidate(&original).unwrap();
+    let accepted = build_loop_validated(&original).unwrap();
+    assert_eq!(
+        (accepted.observation.exit_arg, accepted.observation.exit),
+        (3, 3)
+    );
+    let accepted = accepted.artifact;
     assert_eq!(accepted.emission().headers.len(), 1);
     assert!(!accepted.emission().headers[0].backedges.is_empty());
     assert!(accepted.check_binding(&original).is_ok());
