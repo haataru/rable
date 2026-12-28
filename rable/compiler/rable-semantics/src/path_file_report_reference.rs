@@ -25,12 +25,12 @@ impl OutputCapacity {
             Self::Image312 => 312,
         }
     }
-    fn request_end(self, offset:usize, len:usize)->usize {
+    fn request_end(self, offset: usize, len: usize) -> usize {
         match self {
             // Complete each eight-byte chunk, including retries of its
             // positively unaccepted suffix, before the next chunk.
-            Self::Image312 => ((offset/8+1)*8).min(len),
-            Self::Report16|Self::Buffer32 => len,
+            Self::Image312 => ((offset / 8 + 1) * 8).min(len),
+            Self::Report16 | Self::Buffer32 => len,
         }
     }
 }
@@ -447,7 +447,7 @@ pub fn observe_with_capacity<E>(
     let active = r.proposed.as_deref().expect("checked active output");
     loop {
         let offset = r.delivered.len();
-        let requested = &active[offset..capacity.request_end(offset,active.len())];
+        let requested = &active[offset..capacity.request_end(offset, active.len())];
         if requested.is_empty() {
             r.output_terminal = Some(OutputTerminal::Complete);
             break;

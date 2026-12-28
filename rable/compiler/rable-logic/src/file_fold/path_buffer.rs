@@ -67,10 +67,14 @@ impl VerifiedPathBuffer {
         &self.findings
     }
 
-    pub(super) fn check_binding(&self, source:&PathBuffer)->Result<(),PathReportError>{
-        if self.source != *source || self.ordinary.program()!=source.projection()
-            || self.findings.iter().any(|f| f.verdict!=Verdict::Proved) {
-            return Err(PathReportError::Binding("path buffer proof differs from exact source".into()));
+    pub(super) fn check_binding(&self, source: &PathBuffer) -> Result<(), PathReportError> {
+        if self.source != *source
+            || self.ordinary.program() != source.projection()
+            || self.findings.iter().any(|f| f.verdict != Verdict::Proved)
+        {
+            return Err(PathReportError::Binding(
+                "path buffer proof differs from exact source".into(),
+            ));
         }
         Ok(())
     }
@@ -94,13 +98,18 @@ impl VerifiedPathBuffer {
             schedule,
             |bytes| {
                 let result = evaluate_packed(self.source.projection(), entry, bytes)?;
-                let error=result.error;
-                if error!=0 {
-                    computation=Some(result);
+                let error = result.error;
+                if error != 0 {
+                    computation = Some(result);
                     return Err(PathBufferEvaluationError::Compiler(error));
                 }
-                let active=result.output_words.iter().flat_map(|w|w.to_le_bytes()).take(result.output_used as usize).collect::<Vec<_>>();
-                computation=Some(result);
+                let active = result
+                    .output_words
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .take(result.output_used as usize)
+                    .collect::<Vec<_>>();
+                computation = Some(result);
                 Ok((0, active))
             },
         )
@@ -112,50 +121,55 @@ impl VerifiedPathBuffer {
     }
 }
 
-pub(super) fn evaluate_packed(graph:&Program,entry:&Function,bytes:&[u8])->Result<PathBufferComputation,PathBufferEvaluationError>{
-if bytes.len()>PATH_BUFFER_MAX_INPUT {return Err(PathBufferEvaluationError::Shape);}
-let mut padded = [0; PATH_BUFFER_MAX_INPUT];
-padded[..bytes.len()].copy_from_slice(bytes);
-let input_words = std::array::from_fn(|i| {
-    u64::from_le_bytes(padded[8 * i..8 * i + 8].try_into().expect("exact lane"))
-});
-let input_used = bytes.len() as u64;
-let returned = invoke(
-    graph,
-    entry,
-    &[
-        Value::Array(input_words.iter().copied().map(Value::U64).collect()),
-        Value::U64(input_used),
-    ],
-)
-.map_err(PathBufferEvaluationError::Ordinary)?;
-let (Value::Record { name, fields }, Ty::Record { name: expected, .. }) =
-    (returned, &entry.ret)
-else {
-    return Err(PathBufferEvaluationError::Shape);
-};
-let [Value::Array(words), Value::U64(used), Value::U8(error)] = fields.as_slice()
-else {
-    return Err(PathBufferEvaluationError::Shape);
-};
-if &name != expected || words.len() != 16 {
-    return Err(PathBufferEvaluationError::Shape);
-}
-if *used > PATH_BUFFER_MAX_OUTPUT as u64 {
-    return Err(PathBufferEvaluationError::Extent(*used));
-}
-let mut output_words = [0u16; 16];
-for (dst, value) in output_words.iter_mut().zip(words) {
-    let Value::U16(word) = value else {
+pub(super) fn evaluate_packed(
+    graph: &Program,
+    entry: &Function,
+    bytes: &[u8],
+) -> Result<PathBufferComputation, PathBufferEvaluationError> {
+    if bytes.len() > PATH_BUFFER_MAX_INPUT {
+        return Err(PathBufferEvaluationError::Shape);
+    }
+    let mut padded = [0; PATH_BUFFER_MAX_INPUT];
+    padded[..bytes.len()].copy_from_slice(bytes);
+    let input_words = std::array::from_fn(|i| {
+        u64::from_le_bytes(padded[8 * i..8 * i + 8].try_into().expect("exact lane"))
+    });
+    let input_used = bytes.len() as u64;
+    let returned = invoke(
+        graph,
+        entry,
+        &[
+            Value::Array(input_words.iter().copied().map(Value::U64).collect()),
+            Value::U64(input_used),
+        ],
+    )
+    .map_err(PathBufferEvaluationError::Ordinary)?;
+    let (Value::Record { name, fields }, Ty::Record { name: expected, .. }) =
+        (returned, &entry.ret)
+    else {
         return Err(PathBufferEvaluationError::Shape);
     };
-    *dst = *word;
-}
-Ok(PathBufferComputation {
-    input_words,
-    input_used,
-    output_words,
-    output_used: *used,
-    error: *error,
-})
+    let [Value::Array(words), Value::U64(used), Value::U8(error)] = fields.as_slice() else {
+        return Err(PathBufferEvaluationError::Shape);
+    };
+    if &name != expected || words.len() != 16 {
+        return Err(PathBufferEvaluationError::Shape);
+    }
+    if *used > PATH_BUFFER_MAX_OUTPUT as u64 {
+        return Err(PathBufferEvaluationError::Extent(*used));
+    }
+    let mut output_words = [0u16; 16];
+    for (dst, value) in output_words.iter_mut().zip(words) {
+        let Value::U16(word) = value else {
+            return Err(PathBufferEvaluationError::Shape);
+        };
+        *dst = *word;
+    }
+    Ok(PathBufferComputation {
+        input_words,
+        input_used,
+        output_words,
+        output_used: *used,
+        error: *error,
+    })
 }
