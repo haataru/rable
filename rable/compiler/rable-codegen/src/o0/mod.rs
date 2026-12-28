@@ -15,6 +15,8 @@ mod typed_mutation_validate;
 mod typed_resource_abi;
 #[cfg(test)]
 mod typed_resource_lower;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod typed_text_actual_validate;
 #[cfg(test)]
 mod typed_text_loan_emit;
 #[cfg(test)]

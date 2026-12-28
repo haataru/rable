@@ -1917,3 +1917,48 @@ fn private_append_capacity_refusal_preserves_populated_peer() {
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "composed_text_append_fixture_native.rs"]
 mod append_native;
+
+#[cfg(test)]
+pub(crate) fn own_text_sources() -> [(String, u8, usize); 3] {
+    native::own_text_cases()
+}
+#[cfg(test)]
+pub(crate) fn own_append_sources() -> [(&'static str, u8); 3] {
+    [
+        ExpectedPrivateAppend::Growth,
+        ExpectedPrivateAppend::NoGrowth,
+        ExpectedPrivateAppend::Refusal,
+    ]
+    .map(|k| (k.source(), k.normal()))
+}
+#[cfg(test)]
+pub(crate) fn compare_own_text(
+    plan: &PreparedComposedTextMachineLayout<'_>,
+    desc: &TextTypedFixturePlan,
+    case: usize,
+    mut observe: impl FnMut(&[ResourceFixtureAllocation]) -> Result<TextTypedObservation, String>,
+) -> Result<(u8, usize), String> {
+    let facts = compare::compare_all(plan, desc, |s| {
+        let actual = observe(s)?;
+        native::own_text_literal(plan, desc, case, s, &actual)?;
+        Ok(actual)
+    })?;
+    Ok((
+        facts.normal,
+        facts.count + facts.short_complete + facts.short_exhausted,
+    ))
+}
+#[cfg(test)]
+pub(crate) fn compare_own_append(
+    plan: &rable_logic::PreparedComposedTextAppendLayout<'_>,
+    desc: &rable_semantics::TextTypedAppendFixturePlan,
+    observe: impl FnMut(
+        &[ResourceFixtureAllocation],
+    ) -> Result<rable_semantics::TextTypedAppendDecodedObservation, String>,
+) -> Result<(u8, usize), String> {
+    let facts = compare::compare_all_append(plan, desc, observe)?;
+    Ok((
+        facts.normal,
+        facts.count + facts.short_complete + facts.short_exhausted,
+    ))
+}
