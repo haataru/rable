@@ -13,6 +13,8 @@ mod typed_resource_lower;
 mod typed_vector_emit;
 #[cfg(test)]
 mod typed_vector_reloc;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod typed_vector_validate;
 mod validate;
 mod width_emit;
 mod width_lower;
