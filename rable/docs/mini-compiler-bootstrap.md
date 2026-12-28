@@ -22,9 +22,9 @@ Bindings are unique and visible only after their initializer and semicolon.
 The arithmetic domain of all variables/literals is u64 with modulo-2^64
 addition, subtraction and multiplication.
 
-The tokenizer in mini_lexer.rb returns token boundaries over runtime input.
+The tokenizer in mini_lexer.rb returns token boundaries over runtime input. Packed word decoding, exact per-byte chunk whitespace scanning, exact keyword classification, numeral/word dispatch, and source progress have separate checked contracts. The overall grammar and bytecode meaning are additionally checked by an independent oracle; the contracts do not assert a global source-language equivalence theorem.
 mini_compile.rb builds the nominal typed arena from mini_ast.rb and
-checks symbol declaration before LOAD. The second pass walks AST nodes in
+checks symbol declaration before LOAD. The first verified arena admits at most eight Copy nodes; exhaustion is error 4, not silently truncated source. The second pass walks AST nodes in
 append order, independently checks that each binary child ID matches the
 current postfix stack, checks every LOAD against earlier STORE, and emits
 two-byte instructions:

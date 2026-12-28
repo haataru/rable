@@ -354,3 +354,24 @@ fn runtime_source_compiler_matches_direct_grammar_and_independent_vm() {
     assert_eq!(observe(&p, &[0; 64], 65, 0), (6, vec![]));
     assert_eq!(observe(&p, &[], u64::MAX, 0), (6, vec![]));
 }
+
+#[test]
+fn runtime_packed_source_word_boundaries_and_whitespace_are_exact() {
+    let p = compiler();
+    let statement = b"return 42;";
+    for offset in 0..=64 - statement.len() {
+        let mut src = (0..offset)
+            .map(|i| [b' ', b'\t', b'\r', b'\n'][i % 4])
+            .collect::<Vec<_>>();
+        src.extend(statement);
+        compare(&p, &src);
+        src.resize(64, b' ');
+        compare(&p, &src);
+    }
+    for bad in [0, 11, 12, 127, 128, 255] {
+        let mut src = vec![b' '; 7];
+        src.push(bad);
+        src.extend(statement);
+        compare(&p, &src);
+    }
+}
