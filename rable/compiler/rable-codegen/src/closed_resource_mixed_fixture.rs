@@ -1401,3 +1401,6 @@ fn private_canonical_mixed_resource_rejects_changed_decoder_metadata_and_histori
     );
     artifact.check().unwrap();
 }
+
+#[path = "closed_resource_mixed_own_fixture.rs"]
+mod own;
