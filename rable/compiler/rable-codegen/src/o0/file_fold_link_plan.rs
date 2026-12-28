@@ -253,8 +253,8 @@ fn helper_definitions<'p>(e: &FoldEmission<'p>) -> R<Vec<Definition<'p>>> {
     for d in &defs {
         for b in &d.body.blocks {
             for stmt in &b.statements {
-                if let rable_mir::Statement::Call { function, .. } = stmt {
-                    if defs
+                if let rable_mir::Statement::Call { function, .. } = stmt
+                    && defs
                         .iter()
                         .filter(|target| {
                             target.identity.namespace == d.identity.namespace
@@ -262,11 +262,10 @@ fn helper_definitions<'p>(e: &FoldEmission<'p>) -> R<Vec<Definition<'p>>> {
                         })
                         .count()
                         != 1
-                    {
-                        return Err(err(
-                            "helper stored dependency absent or ambiguous in original closure",
-                        ));
-                    }
+                {
+                    return Err(err(
+                        "helper stored dependency absent or ambiguous in original closure",
+                    ));
                 }
             }
         }
