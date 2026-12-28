@@ -87,6 +87,20 @@ pub fn model_closed_path_pair_start(
     input: &[u8],
     output: &[u8],
 ) -> Result<PathPairStartObservation, String> {
+    capture_path_pair_start(bytes, fuel, argc, input, output, None)
+        .map(|(_, observation)| observation)
+}
+
+/// Private continuation uses the same actually decoded CPU at the handoff;
+/// the old capture-only wrapper supplies no writable model memory.
+pub(super) fn capture_path_pair_start<'a>(
+    bytes: &'a [u8],
+    fuel: u64,
+    argc: u64,
+    input: &[u8],
+    output: &[u8],
+    mut memory: Option<super::byte_memory::Memory>,
+) -> Result<(Cpu<'a>, PathPairStartObservation), String> {
     if bytes.len() > 1024 * 1024 || fuel > MAX_FUEL || input.len() > 4096 || output.len() > 4096 {
         return err("path pair startup model budget exceeded");
     }
@@ -98,7 +112,7 @@ pub fn model_closed_path_pair_start(
             (b"rable_path_pair_handoff\0", 0x12),
         ],
     )?;
-    let image = Image::new(bytes, None)?;
+    let image = Image::new(bytes, memory.as_mut())?;
     if image.entry != start.0 {
         return err("startup ELF entry differs from fixed symbol");
     }
@@ -129,7 +143,7 @@ pub fn model_closed_path_pair_start(
         fixture_result: None,
         repeated_state_slot: None,
         resource_frames: vec![],
-        memory: None,
+        memory,
         stdio: None,
         stream: None,
         bulk: None,
@@ -139,6 +153,13 @@ pub fn model_closed_path_pair_start(
         ip: start.0,
     };
     cpu.setreg(R::RSP, INITIAL_SP)?;
+    // As in the existing scalar model, initialize one representative
+    // preserved-register process state only for the opt-in continuation.
+    if cpu.memory.is_some() {
+        for reg in [R::RBP, R::RBX, R::R12, R::R13, R::R14, R::R15] {
+            cpu.setreg(reg, 0)?;
+        }
+    }
     let mut next_read = 0;
     let mut scan_return = None;
     let mut scanned = 0;
@@ -234,21 +255,24 @@ pub fn model_closed_path_pair_start(
                 {
                     return err("startup handoff did not enter exact decoded call");
                 }
-                return Ok(PathPairStartObservation {
-                    argc_ok: argc == 3,
-                    input: a,
-                    output: b,
-                    input_len: alen,
-                    output_len: blen,
-                    reference_classification: if argc == 3 {
-                        classification(input, output)
-                    } else {
-                        PathPairClassification::WrongArity
+                return Ok((
+                    cpu,
+                    PathPairStartObservation {
+                        argc_ok: argc == 3,
+                        input: a,
+                        output: b,
+                        input_len: alen,
+                        output_len: blen,
+                        reference_classification: if argc == 3 {
+                            classification(input, output)
+                        } else {
+                            PathPairClassification::WrongArity
+                        },
+                        instructions: steps + 1,
+                        input_examined: a_exam,
+                        output_examined: b_exam,
                     },
-                    instructions: steps + 1,
-                    input_examined: a_exam,
-                    output_examined: b_exam,
-                });
+                ));
             }
             if target != scan.0 || argc != 3 || scanned >= 2 {
                 return err("unexpected startup direct call");
