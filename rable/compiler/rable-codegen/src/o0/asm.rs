@@ -8,6 +8,8 @@ use std::fmt;
 
 #[path = "asm/widths.rs"]
 mod widths;
+#[path = "asm/resource.rs"]
+pub(super) mod resource;
 pub(super) use widths::{DivisionResult, IntegerWidth, ShiftDirection, Signedness};
 
 const MAX_STACK_SLOTS: usize = 256;
