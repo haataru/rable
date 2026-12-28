@@ -182,6 +182,7 @@ fn capture_sites(
     linked: &[u8],
     prepare: usize,
     word: usize,
+    ordinary_functions: Vec<u16>,
 ) -> Result<MiniCompilerPlan, String> {
     let original = ElfFile64::<cranelift_object::object::Endianness>::parse(object)
         .map_err(|why| why.to_string())?;
@@ -330,6 +331,7 @@ fn capture_sites(
         word_function: u16::try_from(word).map_err(|_| "mini word id")?,
         prepare_site: sites[0].ok_or("mini prepare call site absent")?,
         word_site: sites[1].ok_or("mini word call site absent")?,
+        ordinary_functions,
     })
 }
 
@@ -351,6 +353,13 @@ fn candidate(proof: &VerifiedProgram) -> Result<Candidate, String> {
         return Err("mini private model unexpectedly admitted by external entry".into());
     }
     let graph = graph_for_entry(p, &p.functions[driver], false)?;
+    let ordinary_functions = graph
+        .reachable
+        .iter()
+        .copied()
+        .filter(|&id| id != driver)
+        .map(|id| u16::try_from(id).map_err(|_| "mini ordinary function id overflow"))
+        .collect::<Result<Vec<_>, _>>()?;
     let object = object_for_graph(
         p,
         graph,
@@ -363,7 +372,7 @@ fn candidate(proof: &VerifiedProgram) -> Result<Candidate, String> {
     link(&object, &path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).map_err(|why| why.to_string())?;
     let bytes = fs::read(&path).map_err(|why| why.to_string())?;
-    let plan = capture_sites(&object, &bytes, prepare, word)?;
+    let plan = capture_sites(&object, &bytes, prepare, word, ordinary_functions)?;
     if fs::read(&path).map_err(|why| why.to_string())? != bytes {
         return Err("mini retained image changed during capture".into());
     }
@@ -413,7 +422,7 @@ fn input(data: &[u8], pad: u8) -> [u64; 8] {
 fn check(c: &Candidate, p: &Program, data: &[u8], used: u64, pad: u8) -> MiniCompilerObservation {
     let input = input(data, pad);
     let (prepared, words) = expected(p, input, used);
-    let actual = model_closed_mini_compiler_elf(&c.bytes, 5_000_000, c.plan, input, used)
+    let actual = model_closed_mini_compiler_elf(&c.bytes, 5_000_000, c.plan.clone(), input, used)
         .unwrap_or_else(|why| panic!("mini actual machine {data:?}: {why}"));
     assert_eq!(actual.prepared, prepared);
     assert_eq!(actual.words, words);
@@ -556,14 +565,22 @@ fn private_mini_compiler_prepares_once_and_emits_actual_words_in_decoded_machine
     assert!(negative.words.iter().all(|w| *w == [0, 0, 2, 0]));
     let overflow = check(&c, &p, b"", u64::MAX, 0);
     assert!(overflow.words.iter().all(|w| *w == [0, 0, 6, 0]));
-    let mut wrong = c.plan;
+    let mut wrong = c.plan.clone();
     wrong.word_site = wrong.prepare_site;
     assert!(
         model_closed_mini_compiler_elf(&c.bytes, 5_000_000, wrong, input(b"return 42;", 0), 10)
             .is_err()
     );
-    let mut wrong = c.plan;
+    let mut wrong = c.plan.clone();
     std::mem::swap(&mut wrong.prepare_function, &mut wrong.word_function);
+    assert!(
+        model_closed_mini_compiler_elf(&c.bytes, 5_000_000, wrong, input(b"return 42;", 0), 10)
+            .is_err()
+    );
+    let mut wrong = c.plan.clone();
+    wrong
+        .ordinary_functions
+        .retain(|&id| id != wrong.prepare_function);
     assert!(
         model_closed_mini_compiler_elf(&c.bytes, 5_000_000, wrong, input(b"return 42;", 0), 10)
             .is_err()

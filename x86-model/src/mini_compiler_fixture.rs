@@ -2,6 +2,7 @@
 //! transport, not real input/output. No new instructions or syscalls.
 use super::*;
 use closed_stream_fixture::{ResultSlot, bounded_fixture_symbols, stack_word};
+use std::collections::BTreeSet;
 const CALLS: usize = 39;
 const ARG_REGS: [R; 6] = [R::RDI, R::RSI, R::RDX, R::RCX, R::R8, R::R9];
 const SAVED: [R; 6] = [R::RBP, R::RBX, R::R12, R::R13, R::R14, R::R15];
@@ -74,6 +75,9 @@ pub(super) struct StackGuard {
     input_end: u64,
     prepared: Option<(u64, u64)>,
     helper: Option<HelperWindow>,
+    code_seen: BTreeSet<u64>,
+    literal_seen: BTreeSet<u64>,
+    literal_window: Option<(u64, usize)>,
 }
 fn inside(addr: u64, end: u64, lo: u64, hi: u64) -> bool {
     addr >= lo && end <= hi
@@ -99,7 +103,59 @@ impl StackGuard {
             input_end,
             prepared: None,
             helper: None,
+            code_seen: BTreeSet::new(),
+            literal_seen: BTreeSet::new(),
+            literal_window: None,
         })
+    }
+    // Compiler-produced inline constants may live in the immutable text
+    // extent. Admit only the current decoded RIP-relative memory operand,
+    // wholly inside the actual source-bound function and disjoint from
+    // every decoded instruction. A later branch into a literal rejects.
+    fn begin_step(
+        &mut self,
+        inst: (u64, u64),
+        function: (u64, u64),
+        literal: Option<(u64, usize)>,
+    ) -> Result<(), String> {
+        self.literal_window = None;
+        if inst.0 >= inst.1
+            || !inside(inst.0, inst.1, function.0, function.1)
+            || (inst.0..inst.1).any(|a| self.literal_seen.contains(&a))
+        {
+            return err("mini execution overlaps literal or function extent");
+        }
+        self.code_seen.extend(inst.0..inst.1);
+        if self.code_seen.len() > 262144 {
+            return err("mini executed-byte catalog bound");
+        }
+        if let Some((addr, width)) = literal {
+            let end = addr
+                .checked_add(width as u64)
+                .ok_or("mini literal extent")?;
+            if !matches!(width, 1 | 2 | 4 | 8)
+                || !inside(addr, end, function.0, function.1)
+                || (addr..end).any(|a| self.code_seen.contains(&a))
+            {
+                return err(&format!(
+                    "mini inline literal not separate within exact function: {addr:#x}/{width}"
+                ));
+            }
+            self.literal_seen.extend(addr..end);
+            if self.literal_seen.len() > 16384 {
+                return err("mini literal-byte catalog bound");
+            }
+            self.literal_window = Some((addr, width));
+        }
+        Ok(())
+    }
+    pub(super) fn literal_access(&self, addr: u64, width: usize) -> Result<(), String> {
+        if self.literal_window != Some((addr, width)) {
+            return err(&format!(
+                "mini executable data read not exact current literal: {addr:#x}/{width}"
+            ));
+        }
+        Ok(())
     }
     fn enter_helper(&mut self, caller_sp: u64, output: u64, n: usize) -> Result<(), String> {
         let args_end = caller_sp.checked_add(32).ok_or("mini argument extent")?;
@@ -137,10 +193,8 @@ impl StackGuard {
         if h.written != mask {
             return err("mini full actual output bytes not freshly initialized");
         }
-        if prepare {
-            if self.prepared.replace((h.output, h.output_end)).is_some() {
-                return err("mini repeated prepared window");
-            }
+        if prepare && self.prepared.replace((h.output, h.output_end)).is_some() {
+            return err("mini repeated prepared window");
         }
         Ok(())
     }
@@ -254,10 +308,8 @@ fn enter(
         saved: registers,
     })
 }
-fn catalog(
-    bytes: &[u8],
-    plan: &MiniCompilerPlan,
-) -> Result<(BTreeMap<u16, (u64, u64)>, (u64, u64)), String> {
+type MiniCatalog = (BTreeMap<u16, (u64, u64)>, (u64, u64));
+fn catalog(bytes: &[u8], plan: &MiniCompilerPlan) -> Result<MiniCatalog, String> {
     if plan.ordinary_functions.is_empty()
         || plan.ordinary_functions.len() > 255
         || plan.prepare_function == plan.word_function
@@ -401,7 +453,8 @@ pub fn model_closed_mini_compiler_elf(
             if cpu.ip != cpu.image.entry {
                 return err("mini startup escaped direct entry");
             }
-            cpu.step(&i)?;
+            cpu.step(&i)
+                .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?;
             continue;
         }
         if driver_returned {
@@ -412,7 +465,9 @@ pub fn model_closed_mini_compiler_elf(
             if i.ip() != expected {
                 return err("mini exact exit stub order differs");
             }
-            let exit = cpu.step(&i)?;
+            let exit = cpu
+                .step(&i)
+                .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?;
             stub_step += 1;
             if let Some(exit_arg) = exit {
                 let p = prepared.ok_or("mini missing prepare")?;
@@ -432,6 +487,40 @@ pub fn model_closed_mini_compiler_elf(
             }
             continue;
         }
+        let function = if let Some(active) = pending.as_ref() {
+            active
+                .frames
+                .last()
+                .ok_or("mini active ordinary frame missing")?
+                .range
+        } else {
+            driver
+        };
+        let literal = if i.is_ip_rel_memory_operand() && i.mnemonic() != M::Lea {
+            let addr = i.ip_rel_memory_address();
+            let width = i.memory_size().size();
+            let end = addr
+                .checked_add(width as u64)
+                .ok_or("mini literal operand extent")?;
+            cpu.image
+                .code
+                .iter()
+                .any(|segment| {
+                    overlaps(
+                        addr,
+                        end,
+                        segment.addr,
+                        segment.addr.saturating_add(segment.data.len() as u64),
+                    )
+                })
+                .then_some((addr, width))
+        } else {
+            None
+        };
+        cpu.mini_stack
+            .as_mut()
+            .ok_or("mini literal guard missing")?
+            .begin_step((i.ip(), i.next_ip()), function, literal)?;
         if let Some(active) = pending.as_mut() {
             let f = active
                 .frames
@@ -445,7 +534,12 @@ pub fn model_closed_mini_compiler_elf(
                 || (i.mnemonic() == M::Jmp && i.op0_kind() != K::NearBranch64)
                 || i.memory_size().size() > 8
             {
-                return err("mini helper escaped exact ordinary closure/stack");
+                return err(&format!(
+                    "mini helper escaped exact ordinary closure/stack at {:#x} {:?}, memory width {}",
+                    i.ip(),
+                    i.mnemonic(),
+                    i.memory_size().size()
+                ));
             }
             if i.mnemonic() == M::Call {
                 let (&id, &range) = locals
@@ -461,7 +555,11 @@ pub fn model_closed_mini_compiler_elf(
                 }
                 let registers = saved(&cpu)?;
                 let expected_sp = sp.checked_sub(8).ok_or("mini nested call SP underflow")?;
-                if cpu.step(&i)?.is_some() {
+                if cpu
+                    .step(&i)
+                    .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+                    .is_some()
+                {
                     return err("mini nested call exited");
                 }
                 active.frames.push(enter(
@@ -475,7 +573,10 @@ pub fn model_closed_mini_compiler_elf(
             } else if i.mnemonic() == M::Ret {
                 let f = active.frames.pop().ok_or("mini missing return frame")?;
                 verify_return(&cpu, &i, &f)?;
-                if cpu.step(&i)?.is_some()
+                if cpu
+                    .step(&i)
+                    .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+                    .is_some()
                     || cpu.ip != f.return_ip
                     || cpu.reg(R::RSP)? != f.entry_sp + 8
                     || saved(&cpu)? != f.saved
@@ -517,7 +618,11 @@ pub fn model_closed_mini_compiler_elf(
                     }
                     pending = None;
                 }
-            } else if cpu.step(&i)?.is_some() {
+            } else if cpu
+                .step(&i)
+                .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+                .is_some()
+            {
                 return err("mini helper exited process");
             }
             continue;
@@ -530,7 +635,12 @@ pub fn model_closed_mini_compiler_elf(
             || (i.mnemonic() == M::Jmp && i.op0_kind() != K::NearBranch64)
             || i.memory_size().size() > 8
         {
-            return err("mini driver escaped exact closed frame");
+            return err(&format!(
+                "mini driver escaped exact closed frame at {:#x} {:?}, memory width {}",
+                i.ip(),
+                i.mnemonic(),
+                i.memory_size().size()
+            ));
         }
         if i.mnemonic() == M::Call {
             let is_prepare = if i.ip() == prepare_site {
@@ -552,7 +662,11 @@ pub fn model_closed_mini_compiler_elf(
             let registers = saved(&cpu)?;
             let caller_sp = cpu.reg(R::RSP)?;
             let entry_sp = caller_sp.checked_sub(8).ok_or("mini helper SP underflow")?;
-            if cpu.step(&i)?.is_some() {
+            if cpu
+                .step(&i)
+                .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+                .is_some()
+            {
                 return err("mini helper call exited");
             }
             let incoming = args::<10>(&cpu)?;
@@ -620,7 +734,10 @@ pub fn model_closed_mini_compiler_elf(
             {
                 return err("mini driver full digest/return frame differs");
             }
-            if cpu.step(&i)?.is_some()
+            if cpu
+                .step(&i)
+                .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+                .is_some()
                 || cpu.ip != entry_return
                 || cpu.reg(R::RSP)? != initial_sp
                 || saved(&cpu)? != [0; 6]
@@ -630,7 +747,11 @@ pub fn model_closed_mini_compiler_elf(
             cpu.mini_stack = None;
             driver_returned = true;
             returned_digest = Some(expected);
-        } else if cpu.step(&i)?.is_some() {
+        } else if cpu
+            .step(&i)
+            .map_err(|why| format!("{why} at {:#x} ({:?})", i.ip(), i.mnemonic()))?
+            .is_some()
+        {
             return err("mini driver exited before exact digest return");
         }
     }
@@ -640,6 +761,28 @@ pub fn model_closed_mini_compiler_elf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_inline_literal_must_be_disjoint_and_current() {
+        let initial = STACK_TOP - 32;
+        let mut g = StackGuard::new(initial - 8, initial).unwrap();
+        let f = (0x1000, 0x1100);
+        g.begin_step((0x1000, 0x1007), f, Some((0x1080, 8)))
+            .unwrap();
+        assert!(g.literal_access(0x1080, 8).is_ok());
+        assert!(g.literal_access(0x1081, 1).is_err());
+        assert!(g.begin_step((0x1080, 0x1081), f, None).is_err());
+        g.begin_step((0x1007, 0x1008), f, None).unwrap();
+        assert!(g.literal_access(0x1080, 8).is_err());
+        assert!(
+            g.begin_step((0x1008, 0x1009), f, Some((0x1000, 8)))
+                .is_err()
+        );
+        assert!(
+            g.begin_step((0x1009, 0x100a), f, Some((0x10fc, 8)))
+                .is_err()
+        );
+    }
     #[test]
     fn exact_fresh_caller_window_and_read_only_retained_preparation() {
         let initial = STACK_TOP - 32;
