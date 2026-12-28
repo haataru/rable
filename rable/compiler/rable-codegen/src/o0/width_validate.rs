@@ -394,8 +394,8 @@ mod tests {
         let (e, elf) = candidate(&p);
         let plan = guard_witness(&p, &e).unwrap();
         let expected = validate_emission(&p, &elf, &e).unwrap();
-        // For this narrow value, logical and arithmetic shifts of the
-        // sign-extended register have the SAME final narrowed exit word.
+        // Logical and arithmetic shifts of this sign-extended word leave
+        // the SAME observable low byte while the full sign differs.
         let mut wrong_sign = elf.clone();
         let pos = wrong_sign[TEXT..]
             .windows(3)
@@ -403,10 +403,9 @@ mod tests {
             .unwrap()
             + TEXT;
         wrong_sign[pos + 2] = 0xe8;
-        assert_eq!(
-            model_linux_elf(&wrong_sign, FUEL).unwrap().exit_arg,
-            expected.exit_arg
-        );
+        let wrong_model = model_linux_elf(&wrong_sign, FUEL).unwrap();
+        assert_eq!(wrong_model.exit, expected.exit);
+        assert_ne!(wrong_model.exit_arg, expected.exit_arg);
         assert!(compare_image(&p, &wrong_sign, &plan).is_err());
         // Bypass a live full-width count check by modifying its destination.
         // A valid source count still yields the same answer, but the branch
