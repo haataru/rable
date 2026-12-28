@@ -3001,6 +3001,7 @@ fn invoke_traced(
                                     .ok_or_else(|| {
                                         Stop::Trap("O0 source destination absent".into())
                                     })?
+                                    .clone()
                                     .export(&callee.ret)?,
                             )?,
                         })?;
