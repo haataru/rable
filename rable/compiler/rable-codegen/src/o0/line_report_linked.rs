@@ -636,8 +636,7 @@ mod tests {
         // must never satisfy the linked model comparison.
         assert!(compare_linked_data(&p, &c, c.object()).is_err());
     }
-    #[test]
-    fn original_raw_echo_report_own_copy_companion_actual_linked_model_no_host() {
+    fn checked() -> Vec<u8> {
         let p = proof();
         let c = ReportCaller::build(&p).unwrap();
         let companion = Companion::build(&p).unwrap();
@@ -680,5 +679,14 @@ mod tests {
         assert!(validate_combined(&p, &c, &companion, &bad).is_err());
         assert!(validate_combined(&proof(), &c, &companion, &image).is_err());
         assert!(validate_combined(&p, &c, &companion, companion.object()).is_err());
+        image
+    }
+    #[test]
+    fn original_raw_echo_report_own_copy_companion_actual_linked_model_no_host() {
+        checked();
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    mod fixed_smoke {
+        include!("line_report_smoke.rs");
     }
 }
