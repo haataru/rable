@@ -48,8 +48,10 @@ fn observe(p: &rable_mir::Program, data: &[u8], reported: u64, pad: u8) -> (u8, 
     let mut source = [pad; 64];
     source[..data.len()].copy_from_slice(data);
     let words = source
-        .chunks_exact(8)
-        .map(|w| Value::U64(u64::from_le_bytes(w.try_into().unwrap())))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| Value::U64(u64::from_le_bytes(*w)))
         .collect();
     let result = execute(
         p,
@@ -259,7 +261,9 @@ impl<'a> Oracle<'a> {
 fn run_bytecode(code: &[u8]) -> u64 {
     let mut slots = [None; 4];
     let mut stack = Vec::<u64>::new();
-    for (i, pair) in code.chunks_exact(2).enumerate() {
+    let (pairs, remainder) = code.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for (i, pair) in pairs.iter().enumerate() {
         match pair {
             [1, arg] => stack.push(u64::from(*arg)),
             [2, arg] => stack.push(slots[usize::from(*arg)].unwrap()),
@@ -360,9 +364,7 @@ fn runtime_packed_source_word_boundaries_and_whitespace_are_exact() {
     let p = compiler();
     let statement = b"return 42;";
     for offset in 0..=64 - statement.len() {
-        let mut src = (0..offset)
-            .map(|i| [b' ', b'\t', b'\r', b'\n'][i % 4])
-            .collect::<Vec<_>>();
+        let mut src = (0..offset).map(|i| b" \t\r\n"[i % 4]).collect::<Vec<_>>();
         src.extend(statement);
         compare(&p, &src);
         src.resize(64, b' ');
