@@ -746,6 +746,22 @@ jobs:
             cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_feature -- "$case" --exact --test-threads=1
           done
 
+      - name: Require actual experimental selected object library without launch
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 clippy --locked -p rable-codegen --lib --test own_o0_experimental_object --no-default-features --features own-o0-experimental -- -D warnings
+          cases=(
+            'feature_selected_closed_objects_full_returns_and_exact_original_identity'
+            'feature_selected_checked_sample_full_status_value_and_late_stack_rejection'
+          )
+          listed=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_experimental_object -- --list)
+          ignored=$(cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_experimental_object -- --list --ignored)
+          for case in "${cases[@]}"; do
+            [[ $(grep -Fxc "$case: test" <<< "$listed") == 1 ]]
+            [[ $(grep -Fxc "$case: test" <<< "$ignored" || true) == 0 ]]
+            cargo +1.100.1 test --locked -p rable-codegen --no-default-features --features own-o0-experimental --test own_o0_experimental_object -- "$case" --exact --test-threads=1
+          done
+
   compiler_codegen_stream_corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
