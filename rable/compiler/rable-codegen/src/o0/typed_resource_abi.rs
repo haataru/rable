@@ -1,0 +1,1254 @@
+//! One private O0 frame/transport adapter over the existing separately
+//! sealed typed sequence machine models. No conversion between profiles,
+//! new verifier, observer, allocation runtime, native admission or host code.
+//! Typed heap elements and Copy frame cells are dense little-endian bytes,
+//! unlike the ordinary pure MIR full-word Copy ABI. Shape IDs are nominal.
+use super::asm::{FrameLayout, StackSlot};
+use rable_logic::{
+    ComposedByteFrame, ComposedMachineAbi, ComposedMachineFrame, ComposedMachinePhase,
+    NativeSequenceLayout, PreparedComposedMutationMachineLayout, PreparedComposedTextAppendLayout,
+    PreparedComposedTextMachineLayout, PreparedComposedTypedMachineLayout,
+    PreparedScopedLoanMachineLayout, PreparedScopedPairMachineLayout, ScopedLoanMachineAbi,
+    ScopedLoanMachineFrame, ScopedLoanMachinePhase, ScopedLoanMachineRole, ScopedPairMachineAbi,
+    ScopedPairMachineFrame, TextMachineAbi, TextMachineFrame, TextMachinePhase, TextMachineRole,
+    TypedMachineRole, VerifiedSequenceModule,
+};
+use rable_mir::{Ty, owned_sequence as ir};
+use rable_semantics::TypedGraphShape;
+use std::{collections::BTreeSet, ops::Range};
+
+const CAP: u64 = 64;
+const PRIVATE_WORDS: usize = 8; // fixed four ABI stages, two Take/loan snapshots, two scratch
+fn err(reason: &str) -> String {
+    format!("private typed resource O0 ABI: {reason}")
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TypedProfile<'a> {
+    Vector(&'a PreparedComposedTypedMachineLayout<'a>),
+    Mutation(&'a PreparedComposedMutationMachineLayout<'a>),
+    Text(&'a PreparedComposedTextMachineLayout<'a>),
+    TextAppend(&'a PreparedComposedTextAppendLayout<'a>),
+    Loan(&'a PreparedScopedLoanMachineLayout<'a>),
+    Pair(&'a PreparedScopedPairMachineLayout<'a>),
+}
+macro_rules! profile_access {
+    ($name:ident,$ty:ty,$method:ident) => {
+        fn $name(self) -> $ty {
+            match self {
+                Self::Vector(p) => p.$method(),
+                Self::Mutation(p) => p.$method(),
+                Self::Text(p) => p.$method(),
+                Self::TextAppend(p) => p.$method(),
+                Self::Loan(p) => p.$method(),
+                Self::Pair(p) => p.$method(),
+            }
+        }
+    };
+}
+impl<'a> TypedProfile<'a> {
+    profile_access!(entry, u16, entry);
+    profile_access!(max_growth, usize, max_growth_responses);
+    profile_access!(events, usize, event_bound);
+    profile_access!(depth, usize, max_depth);
+    profile_access!(activations, usize, max_activations);
+    fn verified(self) -> &'a VerifiedSequenceModule {
+        match self {
+            Self::Vector(p) => p.graph().verified_module(),
+            Self::Mutation(p) => p.graph().verified_module(),
+            Self::Text(p) => p.graph().verified_module(),
+            Self::TextAppend(p) => p.graph().verified_module(),
+            Self::Loan(p) => p.graph().verified_module(),
+            Self::Pair(p) => p.graph().verified_module(),
+        }
+    }
+    fn byte_frames(self) -> &'a [ComposedByteFrame] {
+        match self {
+            Self::Vector(p) => p.graph().frames(),
+            Self::Mutation(p) => p.graph().frames(),
+            Self::Text(p) => p.graph().frames(),
+            Self::TextAppend(p) => p.graph().frames(),
+            Self::Loan(p) => p.graph().frames(),
+            Self::Pair(p) => p.graph().frames(),
+        }
+    }
+    fn layout(self, id: usize) -> Option<&'a NativeSequenceLayout<'a>> {
+        match self {
+            Self::Vector(p) => p.graph().layout(id),
+            Self::Mutation(p) => p.graph().layout(id),
+            Self::Text(p) => p.graph().layout(id),
+            Self::TextAppend(p) => p.graph().layout(id),
+            Self::Loan(p) => p.graph().layout(id),
+            Self::Pair(p) => p.graph().layout(id),
+        }
+    }
+    fn evidence(self, id: usize) -> Option<FrameEvidence<'a>> {
+        Some(match self {
+            Self::Vector(p) => FrameEvidence::Vector(p.frames().get(id)?),
+            Self::Mutation(p) => FrameEvidence::Mutation(p.frames().get(id)?),
+            Self::Text(p) => FrameEvidence::Text(p.frames().get(id)?),
+            Self::TextAppend(p) => FrameEvidence::TextAppend(p.frames().get(id)?),
+            Self::Loan(p) => FrameEvidence::Loan(p.frames().get(id)?),
+            Self::Pair(p) => FrameEvidence::Pair(p.frames().get(id)?),
+        })
+    }
+    pub(super) fn primitive(self, operation: TypedPrimitive) -> Result<PrimitiveSpec, String> {
+        let allowed = match operation {
+            TypedPrimitive::Write | TypedPrimitive::TruncateTail => {
+                matches!(self, Self::Mutation(_))
+            }
+            TypedPrimitive::Utf8Valid => matches!(self, Self::Text(_) | Self::TextAppend(_)),
+            TypedPrimitive::Append => matches!(self, Self::TextAppend(_)),
+            _ => true,
+        };
+        if !allowed {
+            return Err(err("primitive outside selected original profile"));
+        }
+        Ok(PrimitiveSpec { operation })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TypedPrimitive {
+    New,
+    Cap,
+    Grow,
+    Push,
+    Read,
+    Write,
+    Len,
+    Release,
+    TruncateTail,
+    Utf8Valid,
+    Append,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PrimitiveResult {
+    Token(u64),
+    Extent(u64),
+    Byte(u8),
+    Bool(bool),
+    Success(bool),
+    Unit,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PrimitiveSpec {
+    pub(super) operation: TypedPrimitive,
+}
+impl PrimitiveSpec {
+    pub(super) fn signature(self) -> (&'static str, usize) {
+        use TypedPrimitive::*;
+        match self.operation {
+            New => crate::buffer_link::FUNCTIONS[0],
+            Grow => crate::buffer_link::FUNCTIONS[1],
+            Push => crate::buffer_link::FUNCTIONS[2],
+            Read => crate::buffer_link::FUNCTIONS[3],
+            Write => crate::buffer_link::FUNCTIONS[4],
+            Len => crate::buffer_link::FUNCTIONS[5],
+            Cap => crate::buffer_link::FUNCTIONS[6],
+            Release => crate::buffer_link::FUNCTIONS[7],
+            TruncateTail => ("rable_buffer_truncate_tail", 3),
+            Utf8Valid => crate::buffer_link::UTF8_FUNCTION,
+            Append => crate::buffer_link::APPEND_FUNCTION,
+        }
+    }
+    /// Representation checks only. The exact observer independently checks
+    /// token liveness, source packet, allocation histories and actual writes.
+    pub(super) fn args(self, words: &[u64]) -> Result<(), String> {
+        if words.len() != self.signature().1 {
+            return Err(err("runtime argument arity differs"));
+        }
+        use TypedPrimitive::*;
+        if self.operation == New {
+            if words != [0] {
+                return Err(err("New must use empty capacity"));
+            }
+            return Ok(());
+        }
+        token(words[0])?;
+        match self.operation {
+            Grow if !(1..=CAP).contains(&words[1]) => {
+                Err(err("growth byte target outside profile"))
+            }
+            Push if words[1] > 255 => Err(err("push byte noncanonical")),
+            Read if words[1] >= CAP => Err(err("read byte offset outside profile")),
+            Write if words[1] >= CAP || words[2] > 255 => {
+                Err(err("write byte operand outside profile"))
+            }
+            TruncateTail if words[1] > CAP || words[2] == 0 || words[2] > words[1] => {
+                Err(err("tail extent malformed"))
+            }
+            Append => {
+                token(words[1])?;
+                if words[0] == words[1] || words[2] != 0 || words[3] > CAP {
+                    return Err(err(
+                        "append packet must preserve distinct tokens and zero start",
+                    ));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    pub(super) fn result(self, raw: u64) -> Result<PrimitiveResult, String> {
+        use TypedPrimitive::*;
+        Ok(match self.operation {
+            New => PrimitiveResult::Token(token(raw)?),
+            Cap | Len if raw <= CAP => PrimitiveResult::Extent(raw),
+            Read if raw <= 255 => PrimitiveResult::Byte(raw as u8),
+            Grow | Append if raw == 0 => PrimitiveResult::Success(true),
+            Grow | Append if raw == (-7i64) as u64 => PrimitiveResult::Success(false),
+            Utf8Valid if raw <= 1 => PrimitiveResult::Bool(raw == 1),
+            // Whole-element Push prechecks capacity before ANY byte write.
+            // A per-byte -4 here is unexpected, not a recoverable false.
+            Push | Write | TruncateTail | Release if raw == 0 => PrimitiveResult::Unit,
+            _ => return Err(err("unexpected typed runtime result")),
+        })
+    }
+}
+fn token(raw: u64) -> Result<u64, String> {
+    if raw == 0 || raw > i64::MAX as u64 {
+        return Err(err("opaque token not positive signed runtime handle"));
+    }
+    Ok(raw)
+}
+
+#[derive(Debug)]
+pub(super) struct Shape<'a> {
+    pub(super) id: usize,
+    layout: &'a NativeSequenceLayout<'a>,
+    observer: TypedGraphShape,
+}
+impl<'a> Shape<'a> {
+    fn new(id: usize, layout: &'a NativeSequenceLayout<'a>, ty: &Ty) -> Result<Self, String> {
+        if layout.ty() != ty
+            || layout.alignment() != 1
+            || layout.stride() == 0
+            || layout.stride() > CAP
+        {
+            return Err(err("exact canonical nominal shape/stride differs"));
+        }
+        let mut next = 0u64;
+        let mut bool_lanes = Vec::new();
+        for leaf in layout.leaves() {
+            let width = if *leaf.ty() == Ty::Bool {
+                1
+            } else {
+                u64::from(
+                    leaf.ty()
+                        .integer_width()
+                        .ok_or_else(|| err("non-scalar dense leaf"))?
+                        / 8,
+                )
+            };
+            if leaf.offset() != next || leaf.width() != width {
+                return Err(err("dense little-endian leaf extent differs"));
+            }
+            if *leaf.ty() == Ty::Bool {
+                bool_lanes.push(next as u16);
+            }
+            next = next
+                .checked_add(width)
+                .ok_or_else(|| err("shape extent overflow"))?;
+        }
+        if next != layout.stride() {
+            return Err(err("dense shape width differs"));
+        }
+        Ok(Self {
+            id,
+            layout,
+            observer: TypedGraphShape {
+                shape: id as u16,
+                width: next as u16,
+                bool_lanes,
+            },
+        })
+    }
+    pub(super) fn layout(&self) -> &'a NativeSequenceLayout<'a> {
+        self.layout
+    }
+    pub(super) fn observer(&self) -> &TypedGraphShape {
+        &self.observer
+    }
+    pub(super) fn encode(&self, value: &ir::Value) -> Result<Vec<u8>, String> {
+        self.layout
+            .encode_copy_bytes(value)
+            .ok_or_else(|| err("typed Copy value not exact nominal shape"))
+    }
+    pub(super) fn decode(&self, bytes: &[u8]) -> Result<ir::Value, String> {
+        self.layout
+            .decode_copy_bytes(bytes)
+            .ok_or_else(|| err("typed Copy bytes not canonical complete value"))
+    }
+    pub(super) fn reserve_bytes(&self, elements: u64) -> Result<u64, String> {
+        self.layout
+            .byte_count(elements)
+            .filter(|&b| b <= CAP)
+            .ok_or_else(|| err("typed reserve extent outside exact byte profile"))
+    }
+    /// Valid at source operation boundaries, not at each individual byte
+    /// push within an already prechecked complete-element transaction.
+    pub(super) fn storage_counts(&self, len: u64, cap: u64) -> Result<(u64, u64), String> {
+        let stride = self.layout.stride();
+        if len > cap
+            || cap > CAP
+            || cap > self.layout.byte_capacity()
+            || !len.is_multiple_of(stride)
+            || !cap.is_multiple_of(stride)
+        {
+            return Err(err("typed byte len/cap not whole bounded elements"));
+        }
+        Ok((len / stride, cap / stride))
+    }
+    pub(super) fn push_fits(&self, len: u64, cap: u64) -> Result<bool, String> {
+        self.storage_counts(len, cap)?;
+        Ok(len + self.layout.stride() <= cap)
+    }
+    pub(super) fn read_range(&self, index: u64, len: u64, cap: u64) -> Result<Range<u64>, String> {
+        let (initialized, _) = self.storage_counts(len, cap)?;
+        self.layout
+            .initialized_element_range(index, initialized)
+            .ok_or_else(|| err("read outside initialized whole element"))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FrameEvidence<'a> {
+    Vector(&'a ComposedMachineFrame),
+    Mutation(&'a ComposedMachineFrame),
+    Text(&'a TextMachineFrame),
+    TextAppend(&'a TextMachineFrame),
+    Loan(&'a ScopedLoanMachineFrame),
+    Pair(&'a ScopedPairMachineFrame),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Relative {
+    source: ir::LocalDecl,
+    offset: u32,
+    width: u32,
+    reserved: u32,
+}
+fn vector_slot(slot: &rable_logic::TypedMachineSlot) -> Relative {
+    let source = match slot.role() {
+        TypedMachineRole::Copy { shape, mutable } => ir::LocalDecl {
+            kind: ir::LocalKind::Value(shape),
+            mutable,
+        },
+        TypedMachineRole::Owner { shape, mutable } => ir::LocalDecl {
+            kind: ir::LocalKind::Owner(ir::OwnerType::vector(shape)),
+            mutable,
+        },
+    };
+    Relative {
+        source,
+        offset: slot.offset(),
+        width: slot.width(),
+        reserved: slot.reserved_width(),
+    }
+}
+fn text_slot(slot: &rable_logic::TextMachineSlot) -> Relative {
+    let source = match slot.role() {
+        TextMachineRole::Copy { shape, mutable } => ir::LocalDecl {
+            kind: ir::LocalKind::Value(shape),
+            mutable,
+        },
+        TextMachineRole::Owner { owner, mutable } => ir::LocalDecl {
+            kind: ir::LocalKind::Owner(owner),
+            mutable,
+        },
+    };
+    Relative {
+        source,
+        offset: slot.offset(),
+        width: slot.width(),
+        reserved: slot.reserved_width(),
+    }
+}
+fn loan_slot(slot: &rable_logic::ScopedLoanMachineSlot) -> Relative {
+    let source = match slot.role() {
+        ScopedLoanMachineRole::Copy { shape, mutable } => ir::LocalDecl {
+            kind: ir::LocalKind::Value(shape),
+            mutable,
+        },
+        ScopedLoanMachineRole::Owner { shape, mutable } => ir::LocalDecl {
+            kind: ir::LocalKind::Owner(ir::OwnerType::vector(shape)),
+            mutable,
+        },
+        ScopedLoanMachineRole::Holder { shape, mode } => ir::LocalDecl {
+            kind: match mode {
+                ir::LoanMode::Shared => ir::LocalKind::Shared(shape),
+                ir::LoanMode::Exclusive => ir::LocalKind::Exclusive(shape),
+            },
+            mutable: false,
+        },
+    };
+    Relative {
+        source,
+        offset: slot.offset(),
+        width: slot.width(),
+        reserved: slot.reserved_width(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum Phase {
+    Enter,
+    Local,
+    Call,
+    Return,
+    Resume,
+    Utf8Validate,
+    Utf8Ok,
+    Utf8Err,
+    IntoBytes,
+    LoanStart,
+    LoanEnd,
+    MutationSome,
+    MutationNone,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) struct Marker {
+    pub(super) function: u16,
+    pub(super) block: u16,
+    pub(super) op: Option<u16>,
+    pub(super) phase: Phase,
+    pub(super) value: u16,
+}
+fn vector_phase(p: ComposedMachinePhase) -> Phase {
+    match p {
+        ComposedMachinePhase::Enter => Phase::Enter,
+        ComposedMachinePhase::Local => Phase::Local,
+        ComposedMachinePhase::Call => Phase::Call,
+        ComposedMachinePhase::Return => Phase::Return,
+        ComposedMachinePhase::Resume => Phase::Resume,
+    }
+}
+fn text_phase(p: TextMachinePhase) -> Phase {
+    match p {
+        TextMachinePhase::Enter => Phase::Enter,
+        TextMachinePhase::Local => Phase::Local,
+        TextMachinePhase::Call => Phase::Call,
+        TextMachinePhase::Return => Phase::Return,
+        TextMachinePhase::Resume => Phase::Resume,
+        TextMachinePhase::Utf8Validate => Phase::Utf8Validate,
+        TextMachinePhase::Utf8Ok => Phase::Utf8Ok,
+        TextMachinePhase::Utf8Err => Phase::Utf8Err,
+        TextMachinePhase::IntoBytes => Phase::IntoBytes,
+    }
+}
+fn loan_phase(p: ScopedLoanMachinePhase) -> Phase {
+    match p {
+        ScopedLoanMachinePhase::Enter => Phase::Enter,
+        ScopedLoanMachinePhase::Local => Phase::Local,
+        ScopedLoanMachinePhase::Call => Phase::Call,
+        ScopedLoanMachinePhase::LoanStart => Phase::LoanStart,
+        ScopedLoanMachinePhase::Return => Phase::Return,
+        ScopedLoanMachinePhase::LoanEnd => Phase::LoanEnd,
+        ScopedLoanMachinePhase::Resume => Phase::Resume,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct LoanFormal {
+    pub(super) local: usize,
+    pub(super) shape: usize,
+    pub(super) mode: ir::LoanMode,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum TypedAbi {
+    EntryU8,
+    Owner {
+        owner: ir::OwnerType,
+        take: Option<usize>,
+        returned: usize,
+    },
+    /// Source Unit but machine RAX restores exact token; pair uses RAX/RDX
+    /// in original formal order. Never use ordinary Unit zero convention.
+    LoanTokens(Vec<LoanFormal>),
+}
+
+impl<'a> FrameEvidence<'a> {
+    fn id(self) -> usize {
+        match self {
+            Self::Vector(f) | Self::Mutation(f) => f.function() as usize,
+            Self::Text(f) | Self::TextAppend(f) => f.function() as usize,
+            Self::Loan(f) => f.function() as usize,
+            Self::Pair(f) => f.function() as usize,
+        }
+    }
+    fn relative(self) -> Vec<Relative> {
+        match self {
+            Self::Vector(f) | Self::Mutation(f) => f.slots().iter().map(vector_slot).collect(),
+            Self::Text(f) | Self::TextAppend(f) => f.slots().iter().map(text_slot).collect(),
+            Self::Loan(f) => f.slots().iter().map(loan_slot).collect(),
+            Self::Pair(f) => f.slots().iter().map(loan_slot).collect(),
+        }
+    }
+    fn marker_offset(self) -> u32 {
+        match self {
+            Self::Vector(f) | Self::Mutation(f) => f.marker_offset(),
+            Self::Text(f) | Self::TextAppend(f) => f.marker_offset(),
+            Self::Loan(f) => f.marker_offset(),
+            Self::Pair(f) => f.marker_offset(),
+        }
+    }
+    fn emission_order(self, body: &'a ComposedByteFrame) -> &'a [usize] {
+        match self {
+            Self::Vector(f) | Self::Mutation(f) => f.emission_order(),
+            _ => &body.schedule,
+        }
+    }
+    fn abi(self) -> Result<TypedAbi, String> {
+        Ok(match self {
+            Self::Vector(f) | Self::Mutation(f) => match f.abi() {
+                ComposedMachineAbi::EntryU8 => TypedAbi::EntryU8,
+                ComposedMachineAbi::FreshOwner { shape } => TypedAbi::Owner {
+                    owner: ir::OwnerType::vector(shape as usize),
+                    take: None,
+                    returned: f
+                        .unique_return_owner_local()
+                        .ok_or_else(|| err("nonunique owner return role"))?
+                        as usize,
+                },
+                ComposedMachineAbi::TakeReturnOwner { shape, param } => TypedAbi::Owner {
+                    owner: ir::OwnerType::vector(shape as usize),
+                    take: Some(param as usize),
+                    returned: f
+                        .unique_return_owner_local()
+                        .ok_or_else(|| err("nonunique owner return role"))?
+                        as usize,
+                },
+            },
+            Self::Text(f) | Self::TextAppend(f) => match f.abi() {
+                TextMachineAbi::EntryU8 => TypedAbi::EntryU8,
+                TextMachineAbi::FreshOwner { owner } => TypedAbi::Owner {
+                    owner,
+                    take: None,
+                    returned: f
+                        .unique_return_owner_local()
+                        .ok_or_else(|| err("nonunique text return role"))?
+                        as usize,
+                },
+                TextMachineAbi::TakeReturnOwner { owner, param } => TypedAbi::Owner {
+                    owner,
+                    take: Some(param as usize),
+                    returned: f
+                        .unique_return_owner_local()
+                        .ok_or_else(|| err("nonunique text return role"))?
+                        as usize,
+                },
+            },
+            Self::Loan(f) => match f.abi() {
+                ScopedLoanMachineAbi::EntryU8 => TypedAbi::EntryU8,
+                ScopedLoanMachineAbi::LoanUnit { mode, shape, param } => {
+                    TypedAbi::LoanTokens(vec![LoanFormal {
+                        local: param as usize,
+                        shape: shape as usize,
+                        mode,
+                    }])
+                }
+            },
+            Self::Pair(f) => match f.abi() {
+                ScopedPairMachineAbi::EntryU8 => TypedAbi::EntryU8,
+                ScopedPairMachineAbi::UnitPair(formals) => TypedAbi::LoanTokens(
+                    formals
+                        .iter()
+                        .map(|p| LoanFormal {
+                            local: p.local as usize,
+                            shape: p.shape as usize,
+                            mode: p.mode,
+                        })
+                        .collect(),
+                ),
+            },
+        })
+    }
+    fn markers(self) -> Vec<Marker> {
+        match self {
+            Self::Vector(f) | Self::Mutation(f) => {
+                let mut out: Vec<_> = f
+                    .markers()
+                    .map(|m| Marker {
+                        function: m.site.function,
+                        block: m.site.block,
+                        op: m.site.op,
+                        phase: vector_phase(m.phase),
+                        value: m.value,
+                    })
+                    .collect();
+                if matches!(self, Self::Mutation(_)) {
+                    for m in f.mutations() {
+                        if let Some(value) = m.some_marker {
+                            out.push(Marker {
+                                function: m.site.function,
+                                block: m.site.block,
+                                op: m.site.op,
+                                phase: Phase::MutationSome,
+                                value,
+                            });
+                        }
+                        out.push(Marker {
+                            function: m.site.function,
+                            block: m.site.block,
+                            op: m.site.op,
+                            phase: Phase::MutationNone,
+                            value: m.none_marker,
+                        });
+                    }
+                }
+                out
+            }
+            Self::Text(f) | Self::TextAppend(f) => f
+                .markers()
+                .map(|m| Marker {
+                    function: m.site.function,
+                    block: m.site.block,
+                    op: m.site.op,
+                    phase: text_phase(m.phase),
+                    value: m.value,
+                })
+                .collect(),
+            Self::Loan(f) => f
+                .markers()
+                .map(|m| Marker {
+                    function: m.site.function,
+                    block: m.site.block,
+                    op: m.site.op,
+                    phase: loan_phase(m.phase),
+                    value: m.value,
+                })
+                .collect(),
+            Self::Pair(f) => f
+                .markers()
+                .map(|m| Marker {
+                    function: m.site.function,
+                    block: m.site.block,
+                    op: m.site.op,
+                    phase: loan_phase(m.phase),
+                    value: m.value,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ActiveByte {
+    pub(super) slot: StackSlot,
+    pub(super) within_word: u8,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Role {
+    pub(super) local: usize,
+    pub(super) source: ir::LocalDecl,
+    pub(super) offset: u32,
+    pub(super) width: u32,
+    pub(super) reserved: u32,
+    layout: FrameLayout,
+}
+impl Role {
+    pub(super) fn word(self, ordinal: usize) -> Result<StackSlot, String> {
+        if ordinal >= self.reserved as usize / 8 {
+            return Err(err("role word outside reserved extent"));
+        }
+        let logical = self.offset as usize / 8 + ordinal;
+        let physical = self
+            .layout
+            .slot_count()
+            .checked_sub(logical + 1)
+            .ok_or_else(|| err("role word outside physical frame"))?;
+        self.layout
+            .slot(physical)
+            .map_err(|why| format!("O0 typed role slot: {why:?}"))
+    }
+    pub(super) fn byte(self, index: usize) -> Result<ActiveByte, String> {
+        if !matches!(self.source.kind, ir::LocalKind::Value(_)) || index >= self.width as usize {
+            return Err(err("byte outside active role extent"));
+        }
+        Ok(ActiveByte {
+            slot: self.word(index / 8)?,
+            within_word: (index % 8) as u8,
+        })
+    }
+    pub(super) fn observer_word(self) -> u16 {
+        (self.offset / 8) as u16
+    }
+    pub(super) fn owner_type(self) -> Result<ir::OwnerType, String> {
+        self.source
+            .kind
+            .owner_type()
+            .ok_or_else(|| err("role not owning authority"))
+    }
+    /// Exact normal owner transfer, not a byte-width cast or Text retag.
+    /// Actual allocation/ownership coverage remains the existing observer's
+    /// job; this checks actual supplied machine role words.
+    pub(super) fn observe_move(
+        self,
+        dest: Role,
+        before: u64,
+        source_after: u64,
+        dest_before: u64,
+        dest_after: u64,
+    ) -> Result<(), String> {
+        if self.local == dest.local
+            || self.owner_type()? != dest.owner_type()?
+            || before != dest_after
+            || source_after != 0
+            || dest_before != 0
+        {
+            return Err(err(
+                "ordinary typed move changes nominal/flavor role or token",
+            ));
+        }
+        token(before)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ObservedRetag<'b> {
+    pub(super) bytes: &'b [u8],
+    pub(super) validation: Option<u64>,
+    pub(super) dest: usize,
+    pub(super) before: u64,
+    pub(super) source_after: u64,
+    pub(super) dest_before: u64,
+    pub(super) dest_after: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct TypedFrame<'a> {
+    evidence: FrameEvidence<'a>,
+    source: &'a ir::SequenceFunction,
+    body: &'a ComposedByteFrame,
+    id: usize,
+    layout: FrameLayout,
+    slot_offset: u32,
+    slot_words: u16,
+    marker_slot: StackSlot,
+    roles: Vec<Role>,
+    markers: Vec<Marker>,
+    abi: TypedAbi,
+}
+impl<'a> TypedFrame<'a> {
+    fn new(profile: TypedProfile<'a>, id: usize) -> Result<Self, String> {
+        let evidence = profile
+            .evidence(id)
+            .ok_or_else(|| err("exact machine frame absent"))?;
+        let source = profile
+            .verified()
+            .module()
+            .functions
+            .get(id)
+            .ok_or_else(|| err("exact source frame absent"))?;
+        let body = profile
+            .byte_frames()
+            .get(id)
+            .ok_or_else(|| err("exact byte frame absent"))?;
+        let relative = evidence.relative();
+        let marker = evidence.marker_offset();
+        if evidence.id() != id
+            || source.locals.len() != relative.len()
+            || source.entry != body.entry
+            || evidence.emission_order(body).first() != Some(&source.entry)
+            || !marker.is_multiple_of(8)
+        {
+            return Err(err("original frame/source schedule/role metadata differs"));
+        }
+        let slot_words = marker
+            .checked_add(8)
+            .filter(|n| *n <= 256 * 8)
+            .ok_or_else(|| err("existing observer role extent exceeded"))?
+            / 8;
+        let words = (slot_words as usize)
+            .checked_add(PRIVATE_WORDS)
+            .filter(|&n| n <= 256)
+            .ok_or_else(|| err("O0 private frame total word budget exceeded"))?;
+        let layout =
+            FrameLayout::new(words).map_err(|why| format!("O0 typed resource frame: {why:?}"))?;
+        if layout.slot_count() != words || layout.frame_bytes() as usize != words.div_ceil(2) * 16 {
+            return Err(err("assembler frame extent differs"));
+        }
+        let slot_offset = layout
+            .frame_bytes()
+            .checked_sub((words * 8) as u32)
+            .ok_or_else(|| err("observer slot base underflow"))?;
+        let mut next = 0u32;
+        let mut roles = Vec::new();
+        for (local, (rel, decl)) in relative.into_iter().zip(&source.locals).enumerate() {
+            if rel.source != *decl
+                || rel.offset != next
+                || rel.reserved != rel.width.div_ceil(8) * 8
+                || rel.width == 0
+            {
+                return Err(err("exact source role or padded geometry differs"));
+            }
+            let shape = profile
+                .layout(decl.kind.shape())
+                .ok_or_else(|| err("sealed nominal shape absent"))?;
+            let expected = match decl.kind {
+                ir::LocalKind::Value(_) => shape.stride(),
+                ir::LocalKind::Owner(owner) => {
+                    if owner.flavor == ir::OwnerFlavor::Utf8Text
+                        && (shape.ty() != &Ty::U8 || shape.stride() != 1)
+                    {
+                        return Err(err("text owner not exact U8 shape"));
+                    }
+                    8
+                }
+                ir::LocalKind::Shared(_) | ir::LocalKind::Exclusive(_) => 8,
+            };
+            if rel.width != expected as u32 {
+                return Err(err("role active byte width differs"));
+            }
+            let role = Role {
+                local,
+                source: *decl,
+                offset: rel.offset,
+                width: rel.width,
+                reserved: rel.reserved,
+                layout,
+            };
+            for i in 0..rel.reserved as usize / 8 {
+                let actual = role.word(i)?.displacement();
+                let expected = -(layout.frame_bytes() as i32)
+                    + slot_offset as i32
+                    + rel.offset as i32
+                    + (i * 8) as i32;
+                if actual != expected {
+                    return Err(err("observer active/padded word offset differs"));
+                }
+            }
+            next = next
+                .checked_add(rel.reserved)
+                .ok_or_else(|| err("role extent overflow"))?;
+            roles.push(role);
+        }
+        if next != marker {
+            return Err(err("marker not immediately after exact padded roles"));
+        }
+        let marker_slot = layout
+            .slot(PRIVATE_WORDS)
+            .map_err(|why| format!("O0 marker slot: {why:?}"))?;
+        if marker_slot.displacement()
+            != -(layout.frame_bytes() as i32) + slot_offset as i32 + marker as i32
+        {
+            return Err(err("observer marker word differs from assembler"));
+        }
+        let markers = evidence.markers();
+        if markers.is_empty()
+            || markers.iter().any(|m| {
+                m.function as usize != id || m.value == 0 || m.block as usize >= body.blocks.len()
+            })
+        {
+            return Err(err("invalid exact marker identity"));
+        }
+        let mut ids = BTreeSet::new();
+        if markers
+            .iter()
+            .any(|m| !ids.insert((m.block, m.op, m.phase)))
+        {
+            return Err(err("duplicate exact source marker phase"));
+        }
+        let abi = evidence.abi()?;
+        match &abi {
+            TypedAbi::EntryU8 => {
+                if id != profile.entry() as usize
+                    || !source.params.is_empty()
+                    || !matches!(source.result,ir::FunctionResult::Copy(s) if profile.layout(s).is_some_and(|l|l.ty()==&Ty::U8))
+                {
+                    return Err(err("entry ABI differs from original source"));
+                }
+            }
+            TypedAbi::Owner {
+                owner,
+                take,
+                returned,
+            } => {
+                let expected_origin =
+                    take.map_or(ir::OwnerOrigin::Fresh, ir::OwnerOrigin::TransferParam);
+                if source.result != ir::FunctionResult::Owner(*owner)
+                    || !matches!(&source.returns,ir::ReturnRelation::Owner(r) if r.origin==expected_origin)
+                    || source.params.as_slice() != take.as_slice()
+                    || roles.get(*returned).map(|r| r.source.kind)
+                        != Some(ir::LocalKind::Owner(*owner))
+                    || take.is_some_and(|local| {
+                        roles.get(local).map(|r| r.source.kind)
+                            != Some(ir::LocalKind::Owner(*owner))
+                    })
+                {
+                    return Err(err(
+                        "owner call/return ABI differs from original nominal origin",
+                    ));
+                }
+            }
+            TypedAbi::LoanTokens(formals) => {
+                if source.result != ir::FunctionResult::Unit
+                    || formals.is_empty()
+                    || formals.len() > 2
+                    || source
+                        .params
+                        .iter()
+                        .copied()
+                        .ne(formals.iter().map(|p| p.local))
+                {
+                    return Err(err("loan packet original formal order differs"));
+                }
+                for p in formals {
+                    if roles.get(p.local).and_then(|r| r.source.kind.loan())
+                        != Some((p.mode, p.shape))
+                    {
+                        return Err(err("exact holder shape/mode differs"));
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            evidence,
+            source,
+            body,
+            id,
+            layout,
+            slot_offset,
+            slot_words: slot_words as u16,
+            marker_slot,
+            roles,
+            markers,
+            abi,
+        })
+    }
+    pub(super) fn id(&self) -> usize {
+        self.id
+    }
+    pub(super) fn evidence(&self) -> FrameEvidence<'a> {
+        self.evidence
+    }
+    pub(super) fn source(&self) -> &'a ir::SequenceFunction {
+        self.source
+    }
+    pub(super) fn body(&self) -> &'a ComposedByteFrame {
+        self.body
+    }
+    pub(super) fn emission_order(&self) -> &'a [usize] {
+        self.evidence.emission_order(self.body)
+    }
+    pub(super) fn layout(&self) -> FrameLayout {
+        self.layout
+    }
+    pub(super) fn slot_offset(&self) -> u32 {
+        self.slot_offset
+    }
+    pub(super) fn slot_words(&self) -> u16 {
+        self.slot_words
+    }
+    pub(super) fn marker_slot(&self) -> StackSlot {
+        self.marker_slot
+    }
+    pub(super) fn marker_observer_word(&self) -> u16 {
+        self.slot_words - 1
+    }
+    pub(super) fn roles(&self) -> &[Role] {
+        &self.roles
+    }
+    pub(super) fn role(&self, id: usize) -> Result<Role, String> {
+        self.roles
+            .get(id)
+            .copied()
+            .ok_or_else(|| err("source role absent"))
+    }
+    pub(super) fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+    pub(super) fn abi(&self) -> &TypedAbi {
+        &self.abi
+    }
+    pub(super) fn stage(&self, position: usize) -> Result<StackSlot, String> {
+        if position >= 4 {
+            return Err(err(
+                "stage register ordinal exceeds original runtime maximum",
+            ));
+        }
+        self.layout
+            .slot(position)
+            .map_err(|why| format!("O0 typed stage: {why:?}"))
+    }
+    pub(super) fn incoming_snapshot(&self, position: usize) -> Result<StackSlot, String> {
+        if position >= 2 || position >= self.source.params.len() {
+            return Err(err("incoming owner/loan formal absent"));
+        }
+        self.layout
+            .slot(4 + position)
+            .map_err(|why| format!("O0 typed ingress snapshot: {why:?}"))
+    }
+    pub(super) fn scratch(&self, index: usize) -> Result<StackSlot, String> {
+        if index >= 2 {
+            return Err(err("scratch beyond separate typed temporary bank"));
+        }
+        self.layout
+            .slot(6 + index)
+            .map_err(|why| format!("O0 typed scratch: {why:?}"))
+    }
+    /// Actual observed ingress/return pair words; source Unit does not grant
+    /// a zero result convention for a private loan-token return. The caller
+    /// lender must be vacant while the holder is live and restored exactly.
+    pub(super) fn observe_loan_return(
+        &self,
+        received: &[u64],
+        ret: &[u64],
+        holder_after: &[u64],
+        lender_during: &[u64],
+        lender_after: &[u64],
+    ) -> Result<(), String> {
+        let TypedAbi::LoanTokens(formals) = &self.abi else {
+            return Err(err("not loan token ABI"));
+        };
+        let count = formals.len();
+        if [
+            received.len(),
+            ret.len(),
+            holder_after.len(),
+            lender_during.len(),
+            lender_after.len(),
+        ] != [count; 5]
+            || received != ret
+            || ret != lender_after
+            || holder_after.iter().chain(lender_during).any(|&v| v != 0)
+        {
+            return Err(err("loan holder/lender token restoration differs"));
+        }
+        let mut seen = BTreeSet::new();
+        for &raw in received {
+            if !seen.insert(token(raw)?) {
+                return Err(err("pair loan tokens alias"));
+            }
+        }
+        Ok(())
+    }
+    /// This helper validates observed serialized prefix/flavor/role words for
+    /// an exact existing conversion site. It does NOT prove that a UTF-8
+    /// helper ran; the unchanged Text observer must bind the actual call.
+    pub(super) fn observe_text_conversion(
+        &self,
+        at: rable_logic::TextMachineSite,
+        observed: ObservedRetag<'_>,
+    ) -> Result<(), String> {
+        let ObservedRetag {
+            bytes,
+            validation,
+            dest,
+            before,
+            source_after,
+            dest_before,
+            dest_after,
+        } = observed;
+        let frame = match self.evidence {
+            FrameEvidence::Text(f) | FrameEvidence::TextAppend(f) => f,
+            _ => return Err(err("not text profile")),
+        };
+        let conversion = frame
+            .conversion(at)
+            .ok_or_else(|| err("not exact source conversion site"))?;
+        if at.function as usize != self.id
+            || bytes.len() as u64 > CAP
+            || before != dest_after
+            || source_after != 0
+            || dest_before != 0
+        {
+            return Err(err("text retag token, address-free role or extent differs"));
+        }
+        token(before)?;
+        let valid = std::str::from_utf8(bytes).is_ok();
+        let (source, expected_dest, from, to) = match conversion {
+            rable_logic::TextMachineConversion::TryFromUtf8 {
+                source,
+                ok_dest,
+                err_dest,
+                ..
+            } => {
+                if validation != Some(u64::from(valid)) {
+                    return Err(err("UTF-8 validation reply differs from observed prefix"));
+                }
+                (
+                    source,
+                    if valid { ok_dest } else { err_dest },
+                    ir::OwnerFlavor::Vector,
+                    if valid {
+                        ir::OwnerFlavor::Utf8Text
+                    } else {
+                        ir::OwnerFlavor::Vector
+                    },
+                )
+            }
+            rable_logic::TextMachineConversion::IntoBytes { source, dest } => {
+                if validation.is_some() || !valid {
+                    return Err(err(
+                        "IntoBytes cannot invoke validation or erase invalid text",
+                    ));
+                }
+                (
+                    source,
+                    dest,
+                    ir::OwnerFlavor::Utf8Text,
+                    ir::OwnerFlavor::Vector,
+                )
+            }
+        };
+        let a = self.role(source as usize)?.owner_type()?;
+        let b = self.role(dest)?.owner_type()?;
+        if dest != expected_dest as usize
+            || a.shape != b.shape
+            || a.flavor != from
+            || b.flavor != to
+        {
+            return Err(err("exact conversion nominal/flavor destination differs"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct TypedResourceAbi<'a> {
+    profile: TypedProfile<'a>,
+    shapes: Vec<Shape<'a>>,
+    frames: Vec<TypedFrame<'a>>,
+}
+impl<'a> TypedResourceAbi<'a> {
+    pub(super) fn new(profile: TypedProfile<'a>) -> Result<Self, String> {
+        let source = profile.verified().module();
+        if source.entry != profile.entry() as usize
+            || source.functions.len() != profile.byte_frames().len()
+            || source.functions.is_empty()
+            || source.functions.len() > 32
+            || source.shapes.len() > 64
+            || profile.max_growth() > 3
+            || profile.events() > 4096
+            || profile.depth() > 8
+            || profile.activations() == 0
+        {
+            return Err(err("original selected machine profile bounds differ"));
+        }
+        let shapes = source
+            .shapes
+            .iter()
+            .enumerate()
+            .map(|(id, ty)| {
+                Shape::new(
+                    id,
+                    profile
+                        .layout(id)
+                        .ok_or_else(|| err("source shape has no exact sealed layout"))?,
+                    ty,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let frames = (0..source.functions.len())
+            .map(|id| TypedFrame::new(profile, id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tags = BTreeSet::new();
+        for f in &frames {
+            for m in f.markers() {
+                if !tags.insert(m.value) {
+                    return Err(err("duplicate marker value across selected source profile"));
+                }
+            }
+        }
+        // Physical local frames plus all private stage words remain within
+        // a conservative independent stack limit. Observer still checks
+        // every actual activation boundary.
+        let sum = frames
+            .iter()
+            .try_fold(0usize, |sum, f| {
+                sum.checked_add(f.layout().frame_bytes() as usize + 16)
+            })
+            .ok_or_else(|| err("physical stack sum overflow"))?;
+        if sum > 32 * 1024 {
+            return Err(err("physical typed O0 stack budget exceeded"));
+        }
+        Ok(Self {
+            profile,
+            shapes,
+            frames,
+        })
+    }
+    pub(super) fn profile(&self) -> TypedProfile<'a> {
+        self.profile
+    }
+    pub(super) fn verified_module(&self) -> &'a VerifiedSequenceModule {
+        self.profile.verified()
+    }
+    pub(super) fn byte_frames(&self) -> &'a [ComposedByteFrame] {
+        self.profile.byte_frames()
+    }
+    pub(super) fn layout(&self, id: usize) -> Option<&'a NativeSequenceLayout<'a>> {
+        self.profile.layout(id)
+    }
+    pub(super) fn shape(&self, id: usize) -> Option<&Shape<'a>> {
+        self.shapes.get(id)
+    }
+    pub(super) fn frames(&self) -> &[TypedFrame<'a>] {
+        &self.frames
+    }
+    pub(super) fn frame(&self, id: usize) -> Option<&TypedFrame<'a>> {
+        self.frames.get(id)
+    }
+    pub(super) fn entry(&self) -> usize {
+        self.profile.entry() as usize
+    }
+    /// Exact TextAppend source roles and token arguments, not actual runtime
+    /// evaluation. None means bounded concatenation refused before runtime.
+    pub(super) fn append_packet(
+        &self,
+        site: rable_logic::TextMachineSite,
+        dst: u64,
+        src: u64,
+        dst_bytes: &[u8],
+        src_bytes: &[u8],
+    ) -> Result<Option<[u64; 4]>, String> {
+        let TypedProfile::TextAppend(profile) = self.profile else {
+            return Err(err("append not selected original profile"));
+        };
+        let m = profile
+            .append()
+            .site(site)
+            .ok_or_else(|| err("missing original append site"))?;
+        let frame = self
+            .frame(site.function as usize)
+            .ok_or_else(|| err("append frame absent"))?;
+        let a = frame.role(m.destination.local as usize)?;
+        let b = frame.role(m.source.local as usize)?;
+        let success = frame.role(m.success.local as usize)?;
+        if a.owner_type()? != ir::OwnerType::text(m.byte_shape as usize)
+            || b.owner_type()? != a.owner_type()?
+            || a.local == b.local
+            || a.offset != m.destination.offset
+            || b.offset != m.source.offset
+            || success.offset != m.success.offset
+            || success.width != m.success.width
+            || !matches!(success.source.kind,ir::LocalKind::Value(shape) if self.layout(shape).is_some_and(|l|l.ty()==&Ty::Bool))
+            || m.max_initialized_bytes != CAP
+            || m.success_reply != 0
+            || m.allocation_denial_reply != -7
+        {
+            return Err(err("append exact nominal role differs"));
+        }
+        token(dst)?;
+        token(src)?;
+        if dst == src
+            || std::str::from_utf8(dst_bytes).is_err()
+            || std::str::from_utf8(src_bytes).is_err()
+            || dst_bytes.len() as u64 > CAP
+            || src_bytes.len() as u64 > CAP
+        {
+            return Err(err("append malformed live text prefix/token"));
+        }
+        let count = src_bytes.len() as u64;
+        if (dst_bytes.len() as u64) + count > m.max_initialized_bytes {
+            return Ok(None);
+        }
+        let packet = [dst, src, 0, count];
+        self.profile
+            .primitive(TypedPrimitive::Append)?
+            .args(&packet)?;
+        Ok(Some(packet))
+    }
+}
