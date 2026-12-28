@@ -109,8 +109,17 @@ impl FunctionFrame {
             .map_err(|why| format!("O0 assembler staging: {why:?}"))
     }
 
+    pub(super) fn local_words(&self) -> usize {
+        self.locals
+    }
+    pub(super) fn scratch_words(&self) -> usize {
+        self.scratch
+    }
+    pub(super) fn staging_words(&self) -> usize {
+        self.staging
+    }
     // One return address and one saved RBP are outside the reserved bank.
-    fn activation_bytes(&self) -> usize {
+    pub(super) fn activation_bytes(&self) -> usize {
         self.layout.frame_bytes() as usize + 16
     }
 }
@@ -125,6 +134,16 @@ pub(super) struct ArgumentPlan<'p> {
     pub(super) formal: usize,
     pub(super) word: ScalarWord,
     pub(super) staged_in: StackSlot,
+    pub(super) received_in: StackSlot,
+}
+
+/// Exact slot that the callee must write at its own entry before body
+/// evaluation. This does not claim that a machine store already exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ParameterPlan {
+    pub(super) position: usize,
+    pub(super) local: usize,
+    pub(super) word: ScalarWord,
     pub(super) received_in: StackSlot,
 }
 
@@ -375,6 +394,38 @@ impl<'p> DirectAbiPlan<'p> {
     pub(super) fn entry(&self) -> FunctionId {
         self.catalog.entry
     }
+    pub(super) fn function_count(&self) -> usize {
+        self.catalog.signatures.len()
+    }
+    pub(super) fn id_at(&self, index: usize) -> Option<FunctionId> {
+        (index < self.catalog.signatures.len()).then_some(FunctionId(index))
+    }
+    pub(super) fn parameters(&self, id: FunctionId) -> Result<Vec<ParameterPlan>, String> {
+        let signature = self
+            .catalog
+            .signatures
+            .get(id.index())
+            .ok_or_else(|| err("function ABI metadata absent"))?;
+        let frame = self
+            .catalog
+            .frames
+            .get(id.index())
+            .ok_or_else(|| err("function ABI frame absent"))?;
+        signature
+            .metadata
+            .parameters()
+            .iter()
+            .enumerate()
+            .map(|(position, p)| {
+                Ok(ParameterPlan {
+                    position,
+                    local: p.local(),
+                    word: p.word(),
+                    received_in: frame.local(p.local())?,
+                })
+            })
+            .collect()
+    }
     pub(super) fn function(&self, id: FunctionId) -> Option<&'p Function> {
         self.catalog.signatures.get(id.index()).map(|f| f.source)
     }
@@ -558,5 +609,28 @@ mod tests {
                 .is_multiple_of(16)
         );
         assert_eq!(c.sites().len(), 1);
+        assert_eq!(c.function_count(), 2);
+        let s = &c.sites()[0];
+        let helper = c.id_at(s.callee.index()).unwrap();
+        let params = c.parameters(helper).unwrap();
+        let [formal] = params.as_slice() else {
+            panic!("one exact formal expected")
+        };
+        assert_eq!(formal.position, 0);
+        assert_eq!(formal.local, s.arguments[0].formal);
+        assert_eq!(formal.word, s.arguments[0].word);
+        assert_eq!(formal.received_in, s.arguments[0].received_in);
+        let frame = c.frame(helper).unwrap();
+        assert_eq!(
+            frame.local_words(),
+            c.function(helper).unwrap().locals.len()
+        );
+        assert_eq!(frame.scratch_words(), 1);
+        assert_eq!(frame.staging_words(), 0);
+        assert_eq!(
+            frame.activation_bytes(),
+            frame.layout().frame_bytes() as usize + 16
+        );
+        assert!(c.id_at(2).is_none());
     }
 }
