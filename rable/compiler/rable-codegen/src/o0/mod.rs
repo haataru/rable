@@ -9,6 +9,7 @@ mod byte_stdio_model;
 mod call_lower;
 mod copy_abi;
 mod copy_artifact;
+mod copy_call_abi;
 mod copy_emit;
 mod copy_fixed_smoke;
 mod copy_lower;
