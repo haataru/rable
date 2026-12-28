@@ -6,7 +6,7 @@ use rable_logic::{
     ProofFileOpenOutcome as OpenResult, ProofFileReadObservation as Read,
     ProofFileReadOutcome as ReadResult, ProofValue, VerifiedFileBuffer,
 };
-use rable_mir::ownership::byte_buffer::{self as ir, Op};
+use rable_mir::ownership::byte_buffer::Op;
 use rable_semantics::{
     DescriptorEvent, DescriptorRole, ElfFileObservation, FileClosePolicy, FileOpenObservation,
     FileOpenOutcome, FileOpenPolicy, FilePolicy, FileReadObservation, FileReadPolicy, OpenFailure,
@@ -84,7 +84,7 @@ impl Case {
         rable_logic::verify_byte_buffer_file(&f, &allowed)
             .map_err(|why| format!("fixed File proof: {why:?}"))
     }
-    fn path(self) -> &'static [u8] {
+    pub(super) fn path(self) -> &'static [u8] {
         if matches!(self, Self::StrictNonUtf8 | Self::RawNonUtf8) {
             &[255]
         } else {

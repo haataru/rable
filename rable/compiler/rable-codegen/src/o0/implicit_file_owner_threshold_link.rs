@@ -206,3 +206,6 @@ fn actual_own_file_buffer_fixed_original_threshold_rows_no_launch() {
     assert_eq!(total, 1128);
     assert!(read_negative && descriptor_negative);
 }
+
+#[path = "implicit_file_owner_full_effects.rs"]
+mod full_effects;

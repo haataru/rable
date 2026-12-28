@@ -243,3 +243,5 @@ pub use rable_x86_model::{
 
 #[doc(hidden)]
 pub use rable_x86_model::implicit_byte_owner as implicit_machine;
+#[doc(hidden)]
+pub use rable_x86_model::implicit_file_owner as implicit_file_machine;
