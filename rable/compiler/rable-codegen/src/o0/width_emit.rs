@@ -6,6 +6,7 @@ use super::asm::{
     Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
     RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
 };
+use super::copy_abi::CopyFrame;
 use super::copy_lower::CopyPlan;
 use super::loop_flow::plan_loop_width;
 use super::width_lower::{
@@ -143,7 +144,11 @@ enum ScalarSlots<'a, 'p> {
         locals: &'a [WordKind],
         scratch_words: usize,
     },
-    Copy(&'a CopyPlan<'p>),
+    Copy {
+        frame: &'a CopyFrame<'p>,
+        stage_words: usize,
+        scalar_words: usize,
+    },
 }
 
 pub(super) struct Emitter<'a, 'p> {
@@ -208,11 +213,20 @@ impl<'a, 'p> Emitter<'a, 'p> {
     }
 
     pub(super) fn for_copy(plan: &'a CopyPlan<'p>) -> Result<Self, String> {
-        let [source] = plan.proof.program().functions.as_slice() else {
+        Self::for_copy_frame(plan.proof, &plan.frame, plan.stage_words, plan.scalar_words)
+    }
+
+    pub(super) fn for_copy_frame(
+        proof: &'p VerifiedProgram,
+        frame: &'a CopyFrame<'p>,
+        stage_words: usize,
+        scalar_words: usize,
+    ) -> Result<Self, String> {
+        let [source] = proof.program().functions.as_slice() else {
             return Err(error("Copy frame requires one source function"));
         };
-        if !std::ptr::eq(plan.frame.source(), source)
-            || plan.stage_words.checked_add(plan.scalar_words) != Some(plan.frame.scratch_words())
+        if !std::ptr::eq(frame.source(), source)
+            || stage_words.checked_add(scalar_words) != Some(frame.scratch_words())
         {
             return Err(error(
                 "Copy frame no longer matches exact scalar source plan",
@@ -220,10 +234,14 @@ impl<'a, 'p> Emitter<'a, 'p> {
         }
         Ok(Self {
             a: Assembler::new(),
-            frame: plan.frame.layout(),
-            proof: plan.proof,
+            frame: frame.layout(),
+            proof,
             function: &source.name,
-            slots: ScalarSlots::Copy(plan),
+            slots: ScalarSlots::Copy {
+                frame,
+                stage_words,
+                scalar_words,
+            },
             trap: None,
             check_sites: Vec::new(),
             guards: Vec::new(),
@@ -246,8 +264,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 }
                 self.frame.slot(i).map_err(asm_error)
             }
-            ScalarSlots::Copy(plan) => {
-                let local = plan.frame.local(i)?;
+            ScalarSlots::Copy { frame, .. } => {
+                let local = frame.local(i)?;
                 if local.shape().lanes() != [kind].as_slice()
                     || WordKind::from_ty(local.shape().ty()).ok() != Some(kind)
                 {
@@ -273,15 +291,18 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     .ok_or_else(|| error("scratch slot index overflow"))?;
                 self.frame.slot(offset).map_err(asm_error)
             }
-            ScalarSlots::Copy(plan) => {
-                if i >= plan.scalar_words {
+            ScalarSlots::Copy {
+                frame,
+                stage_words,
+                scalar_words,
+            } => {
+                if i >= scalar_words {
                     return Err(error("scalar scratch outside separate Copy bank"));
                 }
-                let offset = plan
-                    .stage_words
+                let offset = stage_words
                     .checked_add(i)
                     .ok_or_else(|| error("Copy scalar scratch index overflow"))?;
-                plan.frame.scratch(offset)
+                frame.scratch(offset)
             }
         }
     }
@@ -303,14 +324,18 @@ impl<'a, 'p> Emitter<'a, 'p> {
         self.a.load(Rax, slot).map_err(asm_error)
     }
 
-    fn trap_if(&mut self, cc: Condition) -> Result<(), String> {
-        let label = if let Some(label) = self.trap {
-            label
+    pub(super) fn guard_trap_label(&mut self) -> Result<Label, String> {
+        if let Some(label) = self.trap {
+            Ok(label)
         } else {
             let label = self.a.new_label().map_err(asm_error)?;
             self.trap = Some(label);
-            label
-        };
+            Ok(label)
+        }
+    }
+
+    fn trap_if(&mut self, cc: Condition) -> Result<(), String> {
+        let label = self.guard_trap_label()?;
         self.a.jcc(cc, label).map_err(asm_error)
     }
 

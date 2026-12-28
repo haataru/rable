@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 mod bulk_stdio;
 mod o0_copy;
 #[doc(hidden)]
+pub use o0_copy::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
+#[doc(hidden)]
 pub use o0_copy::{
     CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
     CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,

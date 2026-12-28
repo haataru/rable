@@ -10,6 +10,8 @@ use rable_mir::{
 };
 use std::collections::{BTreeSet, VecDeque};
 
+pub(super) mod dynamic;
+
 const MAX_BLOCKS: usize = 256;
 const MAX_NODES: usize = 16384;
 const MAX_DEPTH: usize = 64;
@@ -413,8 +415,10 @@ fn rebind_region(frame: &CopyFrame<'_>, region: &Region<'_>) -> Result<(), Strin
 // and every scalar local read. Each leaf is initialized exactly once before
 // commit; no prezero can fabricate a missing initializer. Scalar actions
 // came from the exact existing width planner with retained guard sites.
-fn validate_stage(
-    plan: &CopyPlan<'_>,
+fn validate_stage_banks(
+    frame: &CopyFrame<'_>,
+    stage_words: usize,
+    scalar_words: usize,
     stage: &Stage<'_>,
     initialized: &BTreeSet<usize>,
 ) -> Result<(), String> {
@@ -433,7 +437,7 @@ fn validate_stage(
         let (to, kinds) = match fill {
             Fill::Copy { to, from } => {
                 read(from.local)?;
-                rebind_region(&plan.frame, from)?;
+                rebind_region(frame, from)?;
                 (*to, from.shape.lanes().to_vec())
             }
             Fill::Immediate { to, kind, bits } => {
@@ -447,8 +451,8 @@ fn validate_stage(
                     match op {
                         Action::Local { local, kind } => {
                             read(*local)?;
-                            if plan.frame.local(*local)?.shape().lanes() != [*kind].as_slice()
-                                || WordKind::from_ty(plan.frame.local(*local)?.shape().ty()).ok()
+                            if frame.local(*local)?.shape().lanes() != [*kind].as_slice()
+                                || WordKind::from_ty(frame.local(*local)?.shape().ty()).ok()
                                     != Some(*kind)
                             {
                                 return Err(error("scalar action read not exact scalar local"));
@@ -458,7 +462,7 @@ fn validate_stage(
                         | Action::Arithmetic { lhs: scratch, .. }
                         | Action::Finite { lhs: scratch, .. }
                         | Action::Compare { lhs: scratch, .. }
-                            if *scratch >= plan.scalar_words =>
+                            if *scratch >= scalar_words =>
                         {
                             return Err(error("scalar scratch outside separate bank"));
                         }
@@ -487,12 +491,25 @@ fn validate_stage(
             *lane = true;
         }
     }
-    if filled.iter().any(|b| !b) || filled.len() > plan.stage_words {
+    if filled.iter().any(|b| !b) || filled.len() > stage_words {
         return Err(error("incomplete stage initialization"));
     }
     Ok(())
 }
 
+fn validate_stage(
+    plan: &CopyPlan<'_>,
+    stage: &Stage<'_>,
+    initialized: &BTreeSet<usize>,
+) -> Result<(), String> {
+    validate_stage_banks(
+        &plan.frame,
+        plan.stage_words,
+        plan.scalar_words,
+        stage,
+        initialized,
+    )
+}
 fn guard_sites(stage: &Stage<'_>) -> Vec<GuardSite> {
     let mut guards = stage.bounds.clone();
     for fill in &stage.fills {

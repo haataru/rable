@@ -8,7 +8,9 @@ use std::fmt;
 
 #[path = "asm/copy_stack.rs"]
 mod copy_stack;
-pub(super) use copy_stack::{CellWidth, FrameRegion, RawCell};
+pub(super) use copy_stack::{
+    CellWidth, DispatchArm, DispatchSite, FrameRegion, IndexSign, IndexedProjection, RawCell,
+};
 
 #[path = "asm/widths.rs"]
 mod widths;
@@ -267,6 +269,9 @@ pub(super) enum AsmError {
     RegionFrameMismatch,
     RegionLengthMismatch,
     OverlappingRegions,
+    InvalidIndexedProjection,
+    InvalidIndexSlot,
+    IndexAliasesRegion,
     UnsupportedScratchRegister(Register),
     InvalidArgumentRegister(usize),
     TextTooLarge,
@@ -336,6 +341,15 @@ impl fmt::Display for AsmError {
                 f.write_str("O0 fixed copy regions have different word lengths")
             }
             Self::OverlappingRegions => f.write_str("O0 fixed copy regions overlap"),
+            Self::InvalidIndexedProjection => {
+                f.write_str("O0 dynamic fixed-array projection geometry differs")
+            }
+            Self::InvalidIndexSlot => {
+                f.write_str("O0 dynamic index is not an exact scalar frame slot")
+            }
+            Self::IndexAliasesRegion => {
+                f.write_str("O0 dynamic index aliases an array or staging region")
+            }
             Self::UnsupportedScratchRegister(register) => {
                 write!(f, "O0 scratch instruction cannot use {register:?}")
             }

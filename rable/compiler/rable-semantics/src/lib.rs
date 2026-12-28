@@ -305,3 +305,6 @@ pub use rable_x86_model::{
     CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail,
     model_closed_o0_copy_elf,
 };
+
+#[doc(hidden)]
+pub use rable_x86_model::{CopyDynamicArm, CopyDynamicStage, model_closed_o0_dynamic_copy_elf};
