@@ -5,6 +5,7 @@ mod asm;
 mod elf;
 mod lower;
 mod validate;
+mod width_lower;
 mod word_width;
 
 use rable_logic::VerifiedProgram;
