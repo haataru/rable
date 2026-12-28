@@ -1,4 +1,4 @@
-//! Private instruction emission for selected composed typed vector/mutation plans.
+//! Private instruction emission for selected composed typed resource plans.
 //! Outputs a source-tagged relocatable fragment only; no native gate, linking,
 //! new runtime, public route, or observer changes.
 use super::super::{
@@ -14,7 +14,7 @@ use super::super::{
 use super::{AsmError, Assembler, CellWidth, Condition, Label, RawCell, Register, StackSlot};
 use rable_mir::{
     Ty,
-    owned_sequence::{LocalKind, OwnerOrigin},
+    owned_sequence::{LoanMode, LocalKind, OwnerFlavor, OwnerOrigin},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,7 +29,23 @@ fn asm<T>(r: Result<T, AsmError>) -> R<T> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) struct LoanBindingCapture {
+    pub(in super::super) lender: usize,
+    pub(in super::super) holder: usize,
+    pub(in super::super) shape: usize,
+    pub(in super::super) mode: LoanMode,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in super::super) enum Target {
+    Append {
+        dest: usize,
+        source: usize,
+        success: usize,
+    },
+    LoanCall {
+        callee: usize,
+        bindings: [Option<LoanBindingCapture>; 2],
+    },
     Runtime {
         primitive: P,
         owner: usize,
@@ -205,23 +221,29 @@ impl Emit<'_, '_> {
         self.upper(1)?;
         self.store_byte(dest.machine.byte(0)?)
     }
-    fn owner(&mut self, role: Role) -> R<()> {
-        if !matches!(role.source.kind, LocalKind::Owner(_)) {
-            return Err(err("not owning role"));
+    fn handle(&mut self, role: Role) -> R<()> {
+        if role.source.kind.storage_type().is_none() {
+            return Err(err("not owning or scoped holder role"));
         }
         asm(self.body.load(A, self.slot(role)?))?;
         self.positive()
     }
-    fn vacant(&mut self, role: Role) -> R<()> {
+    fn owner(&mut self, role: Role) -> R<()> {
         if !matches!(role.source.kind, LocalKind::Owner(_)) {
-            return Err(err("not owning vacancy"));
+            return Err(err("not owning role"));
+        }
+        self.handle(role)
+    }
+    fn vacant(&mut self, role: Role) -> R<()> {
+        if role.source.kind.storage_type().is_none() {
+            return Err(err("not resource vacancy"));
         }
         asm(self.body.load(A, self.slot(role)?))?;
         self.exact(0)
     }
     fn clear(&mut self, role: Role) -> R<()> {
-        if !matches!(role.source.kind, LocalKind::Owner(_)) {
-            return Err(err("not owning clear"));
+        if role.source.kind.storage_type().is_none() {
+            return Err(err("not resource clear"));
         }
         self.imm(0)?;
         asm(self.body.store(self.slot(role)?, A))
@@ -321,7 +343,7 @@ impl Emit<'_, '_> {
         asm(self.body.bind(end))
     }
     fn cap_len(&mut self, owner: Role) -> R<()> {
-        self.owner(owner)?;
+        self.handle(owner)?;
         self.stage_arg(0)?;
         self.primitive(P::Cap, owner, None)?;
         self.extent(owner.shape, false)?;
@@ -391,7 +413,7 @@ impl Emit<'_, '_> {
                 ..
             } => {
                 let role = owner.role;
-                self.owner(role)?;
+                self.handle(role)?;
                 self.stage_arg(0)?;
                 self.primitive(P::Cap, role, None)?;
                 self.extent(role.shape, false)?;
@@ -450,7 +472,7 @@ impl Emit<'_, '_> {
                 if bytes.end - bytes.start != role.shape.stride || dest.shape != role.shape {
                     return Err(err("read shape differs"));
                 }
-                self.owner(role)?;
+                self.handle(role)?;
                 self.stage_arg(0)?;
                 self.primitive(P::Len, role, None)?;
                 self.extent(role.shape, false)?;
@@ -468,7 +490,7 @@ impl Emit<'_, '_> {
                 {
                     return Err(err("length result not u64"));
                 }
-                self.owner(role)?;
+                self.handle(role)?;
                 self.stage_arg(0)?;
                 self.primitive(P::Len, role, None)?;
                 self.extent(role.shape, true)?;
@@ -496,6 +518,32 @@ impl Emit<'_, '_> {
                 asm(self.body.load(A, self.frame.stage(0)?))?;
                 asm(self.body.store(self.slot(*dest)?, A))?;
             }
+            Operation::TextAppend { dst, src, success } => {
+                self.append(dst.role, src.role, *success)?
+            }
+            Operation::Move {
+                source,
+                dest,
+                reclassify: true,
+            } => {
+                let a = source.machine.owner_type()?;
+                let b = dest.machine.owner_type()?;
+                if a.flavor != OwnerFlavor::Utf8Text
+                    || b.flavor != OwnerFlavor::Vector
+                    || a.shape != b.shape
+                    || source.shape != dest.shape
+                    || source.local == dest.local
+                    || self.abi.layout(a.shape).is_none_or(|s| s.ty() != &Ty::U8)
+                {
+                    return Err(err("IntoBytes exact flavor/shape differs"));
+                }
+                self.vacant(*dest)?;
+                self.owner(*source)?;
+                self.stage_arg(0)?;
+                self.move_token(*source, *dest)?;
+                self.marker(&i.markers, Phase::IntoBytes)?;
+                return Ok(());
+            }
             Operation::Drop { owner } => {
                 self.owner(*owner)?;
                 self.stage_arg(0)?;
@@ -507,11 +555,294 @@ impl Emit<'_, '_> {
                 self.user_call(call, &i.markers)?;
                 return Ok(());
             }
-            _ => return Err(err("operation outside selected vector profile")),
         }
         self.marker(&i.markers, Phase::Local)
     }
+    /// A staged positive token is moved between two original bound roles.
+    /// No copying of resource bytes, reallocating or runtime call.
+    fn move_token(&mut self, source: Role, dest: Role) -> R<()> {
+        self.clear(source)?;
+        asm(self.body.load(A, self.frame.stage(0)?))?;
+        asm(self.body.store(self.slot(dest)?, A))
+    }
+    fn append(&mut self, dst: Role, src: Role, success: Role) -> R<()> {
+        let TypedProfile::TextAppend(profile) = self.abi.profile() else {
+            return Err(err("append outside selected original profile"));
+        };
+        let site = rable_logic::TextMachineSite {
+            function: self.frame.id() as u16,
+            block: self.block as u16,
+            op: self.op.map(|v| v as u16),
+        };
+        let meta = profile
+            .append()
+            .site(site)
+            .ok_or_else(|| err("append source site absent"))?;
+        let owner = dst.machine.owner_type()?;
+        if owner.flavor != OwnerFlavor::Utf8Text
+            || src.machine.owner_type()? != owner
+            || dst.local == src.local
+            || !dst.source.mutable
+            || meta.destination.local as usize != dst.local
+            || meta.source.local as usize != src.local
+            || meta.success.local as usize != success.local
+            || meta.byte_shape as usize != owner.shape
+            || meta.max_initialized_bytes != 64
+            || meta.success_reply != 0
+            || meta.allocation_denial_reply != -7
+        {
+            return Err(err("append source bound roles differ"));
+        }
+        self.owner(dst)?;
+        self.stage_arg(0)?;
+        self.owner(src)?;
+        self.stage_arg(1)?;
+        asm(self.body.load(C, self.frame.stage(0)?))?;
+        asm(self.body.cmp(A, C))?;
+        self.require(Condition::Ne)?;
+        // Both actual tokens retained separately while Len clobbers registers.
+        self.primitive(P::Len, dst, None)?;
+        self.upper(64)?;
+        asm(self.body.store(self.frame.scratch(0)?, A))?;
+        asm(self.body.load(A, self.frame.stage(1)?))?;
+        self.stage_arg(0)?;
+        self.primitive(P::Len, src, None)?;
+        self.upper(64)?;
+        self.stage_arg(3)?;
+        asm(self.body.load(C, self.frame.scratch(0)?))?;
+        asm(self.body.add(A, C))?;
+        self.compare(64)?;
+        let no = asm(self.body.new_label())?;
+        let end = asm(self.body.new_label())?;
+        asm(self.body.jcc(Condition::Above, no))?;
+        self.owner(dst)?;
+        self.stage_arg(0)?;
+        self.arg_imm(2, 0)?;
+        let spec = self.abi.profile().primitive(P::Append)?;
+        self.capture(
+            Target::Append {
+                dest: dst.local,
+                source: src.local,
+                success: success.local,
+            },
+            spec.signature().1,
+        )?;
+        self.bool_status()?;
+        asm(self.body.jmp(end))?;
+        asm(self.body.bind(no))?;
+        self.imm(0)?;
+        asm(self.body.bind(end))?;
+        // The existing append observer snapshots this exact reserved word,
+        // unlike ordinary packed Copy role stores. Write the canonical Bool
+        // word including zeros in padding ONLY for this sealed operation.
+        self.role(success)?;
+        if success.machine.width != 1
+            || success.machine.reserved != 8
+            || self
+                .abi
+                .layout(success.shape.id)
+                .is_none_or(|l| l.ty() != &Ty::Bool)
+        {
+            return Err(err("append success role differs"));
+        }
+        self.upper(1)?;
+        asm(self.body.store(self.slot(success)?, A))
+    }
+    fn utf8(&mut self, b: &plan::Block<'_>) -> R<()> {
+        let Terminator::FromUtf8 {
+            source,
+            ok_dest,
+            err_dest,
+            ok,
+            err: bad,
+        } = &b.exit
+        else {
+            return Err(err("not UTF8 terminator"));
+        };
+        let raw = source.machine.owner_type()?;
+        let text = ok_dest.machine.owner_type()?;
+        if raw.flavor != OwnerFlavor::Vector
+            || text.flavor != OwnerFlavor::Utf8Text
+            || raw.shape != text.shape
+            || err_dest.machine.owner_type()? != raw
+            || self.abi.layout(raw.shape).is_none_or(|s| s.ty() != &Ty::U8)
+            || source.local == ok_dest.local
+            || source.local == err_dest.local
+            || ok_dest.local == err_dest.local
+            || ok == bad
+        {
+            return Err(err("UTF8 exact source/branch roles differ"));
+        }
+        self.vacant(*ok_dest)?;
+        self.vacant(*err_dest)?;
+        self.owner(*source)?;
+        self.stage_arg(0)?;
+        self.marker(&b.exit_markers, Phase::Utf8Validate)?;
+        self.primitive(P::Utf8Valid, *source, None)?;
+        self.upper(1)?;
+        let invalid = asm(self.body.new_label())?;
+        self.compare(0)?;
+        asm(self.body.jcc(Condition::Eq, invalid))?;
+        self.move_token(*source, *ok_dest)?;
+        self.marker(&b.exit_markers, Phase::Utf8Ok)?;
+        self.jump(*ok)?;
+        asm(self.body.bind(invalid))?;
+        self.move_token(*source, *err_dest)?;
+        self.marker(&b.exit_markers, Phase::Utf8Err)?;
+        self.jump(*bad)
+    }
+    fn loan_call(
+        &mut self,
+        call: &plan::Call<'_>,
+        loans: &[plan::LoanTransfer],
+        markers: &[Marker],
+    ) -> R<()> {
+        let callee = self
+            .abi
+            .frame(call.callee)
+            .ok_or_else(|| err("loan callee absent"))?;
+        let TypedAbi::LoanTokens(formals) = callee.abi() else {
+            return Err(err("not loan-return ABI"));
+        };
+        let count = formals.len();
+        if count == 0 || count > 2 || loans.len() != count || call.bindings.len() != count {
+            return Err(err("loan arity differs"));
+        }
+        let mut captures = [None; 2];
+        for (i, ((loan, binding), formal)) in
+            loans.iter().zip(&call.bindings).zip(formals).enumerate()
+        {
+            let (position, actual, holder, mode) = match binding {
+                Binding::Share {
+                    position,
+                    actual,
+                    formal,
+                } => (*position, *actual, *formal, LoanMode::Shared),
+                Binding::Mut {
+                    position,
+                    actual,
+                    formal,
+                } => (*position, *actual, *formal, LoanMode::Exclusive),
+                _ => return Err(err("not original scoped binding")),
+            };
+            if position != i
+                || loan.position != i
+                || loan.lender != actual
+                || loan.holder != holder
+                || loan.mode != mode
+                || formal.local != holder.local
+                || formal.mode != mode
+                || formal.shape != holder.shape.id
+                || actual.shape.id != formal.shape
+                || callee.role(formal.local)? != holder.machine
+                || holder.source.kind.loan() != Some((mode, formal.shape))
+                || actual.machine.owner_type()?.flavor != OwnerFlavor::Vector
+                || mode == LoanMode::Exclusive && !actual.source.mutable
+            {
+                return Err(err("loan binding exact role/mode differs"));
+            }
+            self.owner(actual)?;
+            self.stage_arg(i)?;
+            captures[i] = Some(LoanBindingCapture {
+                lender: actual.local,
+                holder: holder.local,
+                shape: formal.shape,
+                mode,
+            });
+        }
+        if count == 2 {
+            if loans[0].lender.local == loans[1].lender.local {
+                return Err(err("loan pair aliases source roles"));
+            }
+            asm(self.body.load(A, self.frame.stage(0)?))?;
+            asm(self.body.load(C, self.frame.stage(1)?))?;
+            asm(self.body.cmp(A, C))?;
+            self.require(Condition::Ne)?;
+        }
+        self.marker(markers, Phase::Call)?;
+        for loan in loans {
+            self.clear(loan.lender)?;
+        }
+        self.capture(
+            Target::LoanCall {
+                callee: call.callee,
+                bindings: captures,
+            },
+            count,
+        )?;
+        // Both actual hidden return registers captured before validation
+        // clobbers either scratch register. Original tokens stage0/1 retained.
+        asm(self.body.store(self.frame.stage(2)?, A))?;
+        if count == 2 {
+            asm(self.body.store(self.frame.stage(3)?, Register::Rdx))?;
+        }
+        for i in 0..count {
+            asm(self.body.load(A, self.frame.stage(2 + i)?))?;
+            self.positive()?;
+            asm(self.body.load(C, self.frame.stage(i)?))?;
+            asm(self.body.cmp(A, C))?;
+            self.require(Condition::Eq)?;
+        }
+        for loan in loans {
+            self.vacant(loan.lender)?;
+        }
+        for (i, loan) in loans.iter().enumerate() {
+            asm(self.body.load(A, self.frame.stage(2 + i)?))?;
+            asm(self.body.store(self.slot(loan.lender)?, A))?;
+        }
+        self.marker(markers, Phase::LoanEnd)?;
+        self.marker(markers, Phase::Resume)
+    }
+    fn loan_close(&mut self, close: &plan::Close<'_>, markers: &[Marker]) -> R<()> {
+        let TypedAbi::LoanTokens(formals) = self.frame.abi() else {
+            return Err(err("source Unit without exact loan ABI"));
+        };
+        let count = formals.len();
+        if count == 0 || count > 2 || close.end_loans.len() != count || close.clear_return.is_some()
+        {
+            return Err(err("loan return arity differs"));
+        }
+        for (i, (role, formal)) in close.end_loans.iter().zip(formals).enumerate() {
+            if role.local != formal.local
+                || role.source.kind.loan() != Some((formal.mode, formal.shape))
+            {
+                return Err(err("loan close original holder differs"));
+            }
+            self.handle(*role)?;
+            self.stage_arg(i)?;
+            asm(self.body.load(C, self.frame.incoming_snapshot(i)?))?;
+            asm(self.body.cmp(A, C))?;
+            self.require(Condition::Eq)?;
+        }
+        if count == 2 {
+            asm(self.body.load(A, self.frame.stage(0)?))?;
+            asm(self.body.load(C, self.frame.stage(1)?))?;
+            asm(self.body.cmp(A, C))?;
+            self.require(Condition::Ne)?;
+        }
+        for &role in &close.require_vacant {
+            self.vacant(role)?;
+        }
+        self.marker(markers, Phase::Return)?;
+        for &role in &close.end_loans {
+            self.clear(role)?;
+        }
+        asm(self.body.load(A, self.frame.stage(0)?))?;
+        if count == 2 {
+            asm(self.body.load(Register::Rdx, self.frame.stage(1)?))?;
+        }
+        self.resource_epilogue()
+    }
+    fn resource_epilogue(&mut self) -> R<()> {
+        let mut add = vec![0x48, 0x81, 0xc4];
+        add.extend(self.frame.layout().frame_bytes().to_le_bytes());
+        asm(self.body.emit(&add))?;
+        asm(self.body.epilogue())
+    }
     fn user_call(&mut self, call: &plan::Call<'_>, markers: &[Marker]) -> R<()> {
+        if let CallReturn::UnitLoans(loans) = &call.returned {
+            return self.loan_call(call, loans, markers);
+        }
         let CallReturn::Owner {
             destination,
             origin,
@@ -741,7 +1072,11 @@ impl Emit<'_, '_> {
                 self.jump(*no)
             }
             Terminator::Pop { .. } | Terminator::Replace { .. } => self.mutation(b),
+            Terminator::FromUtf8 { .. } => self.utf8(b),
             Terminator::Close(close) => {
+                if matches!(close.value, ReturnValue::Unit) {
+                    return self.loan_close(close, &b.exit_markers);
+                }
                 if !close.end_loans.is_empty() {
                     return Err(err("loan close outside vector"));
                 }
@@ -773,12 +1108,8 @@ impl Emit<'_, '_> {
                     self.clear(role)?;
                 }
                 asm(self.body.load(A, self.frame.stage(0)?))?;
-                let mut add = vec![0x48, 0x81, 0xc4];
-                add.extend(self.frame.layout().frame_bytes().to_le_bytes());
-                asm(self.body.emit(&add))?;
-                asm(self.body.epilogue())
+                self.resource_epilogue()
             }
-            _ => Err(err("terminator outside vector profile")),
         }
     }
 }
@@ -795,6 +1126,30 @@ pub(in super::super) fn emit_typed_vector_frame<'a, 'g>(
     ) {
         return Err(err("only selected composed vector or mutation implemented"));
     }
+    emit_selected_frame(abi, id)
+}
+
+/// Separate exact text / scoped-loan route. Existing vector entry retains
+/// its original scope (no implicit widening or profile fallback).
+pub(in super::super) fn emit_typed_text_loan_frame<'a, 'g>(
+    abi: &'a TypedResourceAbi<'g>,
+    id: usize,
+) -> R<TypedRelocatable<'a, 'g>> {
+    if !matches!(
+        abi.profile(),
+        TypedProfile::Text(_)
+            | TypedProfile::TextAppend(_)
+            | TypedProfile::Loan(_)
+            | TypedProfile::Pair(_)
+    ) {
+        return Err(err("not selected text/loan profile"));
+    }
+    emit_selected_frame(abi, id)
+}
+fn emit_selected_frame<'a, 'g>(
+    abi: &'a TypedResourceAbi<'g>,
+    id: usize,
+) -> R<TypedRelocatable<'a, 'g>> {
     let source = plan::plan_typed_resource(abi)?;
     let f = source
         .frames
@@ -829,6 +1184,22 @@ pub(in super::super) fn emit_typed_vector_frame<'a, 'g>(
         e.positive()?;
         asm(e.body.store(role.word(0)?, A))?;
         asm(e.body.store(frame.incoming_snapshot(0)?, A))?;
+    }
+    if let TypedAbi::LoanTokens(formals) = frame.abi() {
+        for (i, formal) in formals.iter().enumerate() {
+            let role = frame.role(formal.local)?;
+            asm(e.body.mov_reg(A, asm(Register::sysv_argument(i))?))?;
+            e.positive()?;
+            asm(e.body.store(role.word(0)?, A))?;
+            asm(e.body.store(frame.incoming_snapshot(i)?, A))?;
+        }
+        if formals.len() == 2 {
+            asm(e.body.load(A, frame.incoming_snapshot(0)?))?;
+            asm(e.body.load(C, frame.incoming_snapshot(1)?))?;
+            asm(e.body.cmp(A, C))?;
+            e.require(Condition::Ne)?;
+        }
+        e.marker(&f.entry_markers, Phase::LoanStart)?;
     }
     e.marker(&f.entry_markers, Phase::Enter)?;
     for &id in &f.emission_order {
@@ -874,7 +1245,10 @@ mod tests {
     use super::*;
     use rable_logic::{
         prepare_composed_byte_graph, prepare_composed_mutation_graph,
-        prepare_composed_mutation_machine_layout, prepare_composed_typed_machine_layout,
+        prepare_composed_mutation_machine_layout, prepare_composed_text_append_layout,
+        prepare_composed_text_graph, prepare_composed_text_machine_layout,
+        prepare_composed_typed_machine_layout, prepare_scoped_loan_byte_graph,
+        prepare_scoped_loan_machine_layout, prepare_scoped_pair_machine_layout,
         verify_sequence_module,
     };
     use rable_mir::owned_sequence as ir;
@@ -883,7 +1257,16 @@ mod tests {
             .unwrap()
     }
     fn check<'a, 'g>(abi: &'a TypedResourceAbi<'g>, id: usize) -> TypedRelocatable<'a, 'g> {
-        let out = emit_typed_vector_frame(abi, id).unwrap();
+        let out = if matches!(
+            abi.profile(),
+            TypedProfile::Vector(_) | TypedProfile::Mutation(_)
+        ) {
+            assert!(emit_typed_text_loan_frame(abi, id).is_err());
+            emit_typed_vector_frame(abi, id).unwrap()
+        } else {
+            assert!(emit_typed_vector_frame(abi, id).is_err());
+            emit_typed_text_loan_frame(abi, id).unwrap()
+        };
         assert!(std::ptr::eq(out.frame, abi.frame(id).unwrap()));
         let mut offsets = BTreeSet::new();
         for c in &out.calls {
@@ -967,5 +1350,156 @@ mod tests {
             assert_ne!(old, new);
         }
         assert!(writes > 0 && tails > 0);
+    }
+    #[test]
+    fn text_retag_and_append_exact_markers_and_calls() {
+        let p = proof(include_str!(
+            "../../../../../examples/closed-typed-sequence/text-status.rb"
+        ));
+        let graph = prepare_composed_text_graph(&p).unwrap();
+        let machine = prepare_composed_text_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Text(&machine)).unwrap();
+        let mut utf8 = 0;
+        for f in abi.frames() {
+            let out = check(&abi, f.id());
+            for c in &out.calls {
+                if matches!(
+                    c.target,
+                    Target::Runtime {
+                        primitive: P::Utf8Valid,
+                        ..
+                    }
+                ) {
+                    let m = out
+                        .markers
+                        .iter()
+                        .find(|m| {
+                            m.site.block as usize == c.block && m.site.phase == Phase::Utf8Validate
+                        })
+                        .unwrap();
+                    assert!(m.end <= c.offset);
+                    for phase in [Phase::Utf8Ok, Phase::Utf8Err] {
+                        let m = out
+                            .markers
+                            .iter()
+                            .find(|m| m.site.block as usize == c.block && m.site.phase == phase)
+                            .unwrap();
+                        assert!(m.start >= c.next);
+                    }
+                    utf8 += 1;
+                }
+            }
+        }
+        assert!(utf8 > 0);
+        let p = proof(include_str!("../../../tests/fixtures/o0_typed_append.rb"));
+        let graph = prepare_composed_text_graph(&p).unwrap();
+        let machine = prepare_composed_text_append_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::TextAppend(&machine)).unwrap();
+        let mut count = 0;
+        for f in abi.frames() {
+            let out = check(&abi, f.id());
+            for (n, c) in out.calls.iter().enumerate() {
+                if let Target::Append {
+                    dest,
+                    source,
+                    success,
+                } = c.target
+                {
+                    assert!(n >= 2);
+                    assert_ne!(dest, source);
+                    assert!(
+                        matches!(out.calls[n-2].target,Target::Runtime{primitive:P::Len,owner,ordinal:0,..} if owner==dest)
+                    );
+                    assert!(
+                        matches!(out.calls[n-1].target,Target::Runtime{primitive:P::Len,owner,ordinal:1,..} if owner==source)
+                    );
+                    let marker = out
+                        .markers
+                        .iter()
+                        .find(|m| {
+                            m.site.block as usize == c.block
+                                && m.site.op.map(usize::from) == c.op
+                                && m.site.phase == Phase::Local
+                        })
+                        .unwrap();
+                    let slot = f.role(success).unwrap().word(0).unwrap();
+                    let mut store = vec![0x48, 0x89, 0x85];
+                    store.extend(slot.displacement().to_le_bytes());
+                    assert!(
+                        out.bytes[c.next..marker.start]
+                            .windows(store.len())
+                            .any(|w| w == store)
+                    );
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 0);
+    }
+    fn check_loan(abi: &TypedResourceAbi<'_>, count: usize) {
+        let mut calls = 0;
+        let mut closes = 0;
+        for f in abi.frames() {
+            let out = check(abi, f.id());
+            for c in &out.calls {
+                if let Target::LoanCall { bindings, .. } = c.target {
+                    assert_eq!(bindings.iter().flatten().count(), count);
+                    if count == 2 {
+                        assert_ne!(bindings[0].unwrap().lender, bindings[1].unwrap().lender);
+                    }
+                    let marker = |phase| {
+                        out.markers
+                            .iter()
+                            .find(|m| {
+                                m.site.block as usize == c.block
+                                    && m.site.op.map(usize::from) == c.op
+                                    && m.site.phase == phase
+                            })
+                            .unwrap()
+                    };
+                    assert!(marker(Phase::Call).end < c.offset);
+                    assert!(c.next < marker(Phase::LoanEnd).start);
+                    assert!(marker(Phase::LoanEnd).end < marker(Phase::Resume).start);
+                    calls += 1;
+                }
+            }
+            if matches!(f.abi(), TypedAbi::LoanTokens(_)) {
+                let start = out
+                    .markers
+                    .iter()
+                    .find(|m| m.site.phase == Phase::LoanStart)
+                    .unwrap();
+                let enter = out
+                    .markers
+                    .iter()
+                    .find(|m| m.site.phase == Phase::Enter)
+                    .unwrap();
+                assert!(start.end < enter.start);
+                for m in out.markers.iter().filter(|m| m.site.phase == Phase::Return) {
+                    if count == 2 {
+                        let mut load = vec![0x48, 0x8b, 0x95];
+                        load.extend(f.stage(1).unwrap().displacement().to_le_bytes());
+                        assert!(out.bytes[m.end..].windows(load.len()).any(|w| w == load));
+                    }
+                    closes += 1;
+                }
+            }
+        }
+        assert!(calls > 0 && closes > 0);
+    }
+    #[test]
+    fn scoped_single_and_pair_exact_hidden_token_frame_fragments() {
+        let p = proof(include_str!(
+            "../../../../../examples/closed-typed-sequence/scoped-loan-status.rb"
+        ));
+        let graph = prepare_scoped_loan_byte_graph(&p).unwrap();
+        let machine = prepare_scoped_loan_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Loan(&machine)).unwrap();
+        check_loan(&abi, 1);
+        let p = proof(include_str!("../../../tests/fixtures/o0_typed_pair.rb"));
+        let graph = prepare_scoped_loan_byte_graph(&p).unwrap();
+        let machine = prepare_scoped_pair_machine_layout(&graph).unwrap();
+        let abi = TypedResourceAbi::new(TypedProfile::Pair(&machine)).unwrap();
+        check_loan(&abi, 2);
     }
 }
