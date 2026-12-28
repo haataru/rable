@@ -91,6 +91,8 @@ mod scalar_wide_object;
 #[cfg(test)]
 mod selected_companion;
 #[cfg(test)]
+mod sum_copy;
+#[cfg(test)]
 mod typed_mutation_emit;
 #[cfg(test)]
 mod typed_mutation_reloc;

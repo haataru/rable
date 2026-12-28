@@ -1,0 +1,1019 @@
+//! Private one-function acyclic scalar-payload nominal sums. No changes to
+//! existing Copy, scalar, external/aggregate ABI or public route admission.
+use super::{
+    asm::{Assembler, Condition, FrameLayout, Label, Register},
+    word_width::{MathValue, WordKind},
+};
+use rable_logic::VerifiedProgram;
+use rable_mir::{BinOp, Expr, ExprKind, Function, Place, Statement, Terminator, Ty};
+use rable_semantics::{
+    CopyMachineBlock, CopyMachineEvent, CopyMachineFill, CopyMachineFillKind,
+    CopyMachineObservation, CopyMachinePlan, CopyMachineStage, CopyMachineTail, CopySourceEvent,
+    CopySourceSite, CopySumGuard, Outcome, Value, WidthGuardPlan, compare_model_return, execute,
+    execute_closed_o0_copy, model_closed_o0_sum_copy_elf,
+};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+const FUEL: u64 = 100_000;
+const LIMIT: usize = 256;
+fn err(s: &str) -> String {
+    format!("private fixed sum O0: {s}")
+}
+fn ae(e: super::asm::AsmError) -> String {
+    err(&e.to_string())
+}
+fn word(t: &Ty) -> Result<WordKind, String> {
+    WordKind::from_ty(t).map_err(|why| err(&format!("{why:?}")))
+}
+
+#[derive(Clone, Debug)]
+struct Shape<'p> {
+    ty: &'p Ty,
+    words: usize,
+    // Every declared variant has its own disjoint field range, including
+    // inactive variant slots, never an overlapping tagged union.
+    variants: Vec<Vec<(usize, WordKind)>>,
+}
+impl<'p> Shape<'p> {
+    fn new(ty: &'p Ty) -> Result<Self, String> {
+        let Ty::Sum { variants, .. } = ty else {
+            word(ty)?;
+            return Ok(Self {
+                ty,
+                words: 1,
+                variants: vec![],
+            });
+        };
+        let layout = ty
+            .sum_layout()
+            .ok_or_else(|| err("original nominal sum layout"))?;
+        if !layout.scalar_only || layout.variants.len() != variants.len() {
+            return Err(err("first sum route only scalar payloads"));
+        }
+        let mut at = 1;
+        let mut regions = vec![];
+        for ((_, fields), v) in variants.iter().zip(&layout.variants) {
+            if fields.len() != v.fields.len() {
+                return Err(err("original variant extent"));
+            }
+            let mut cells = vec![];
+            for (field, stored) in fields.iter().zip(&v.fields) {
+                if stored.offset != at || stored.words != 1 {
+                    return Err(err("original sum lane offset"));
+                }
+                cells.push((at, word(field)?));
+                at += 1;
+            }
+            regions.push(cells);
+        }
+        if at != layout.words || at > 32 {
+            return Err(err("original sum total extent"));
+        }
+        Ok(Self {
+            ty,
+            words: at,
+            variants: regions,
+        })
+    }
+    fn is_sum(&self) -> bool {
+        !self.variants.is_empty()
+    }
+}
+#[derive(Clone, Debug)]
+struct Local<'p> {
+    first: usize,
+    shape: Shape<'p>,
+}
+#[derive(Debug)]
+enum Scalar {
+    Imm(u64),
+    Load {
+        root: usize,
+        slot: usize,
+    },
+    Field {
+        root: usize,
+        tag: usize,
+        variant: usize,
+        payload: usize,
+    },
+    Equal {
+        equal: bool,
+        left: Box<Scalar>,
+        right: Box<Scalar>,
+    },
+}
+impl Scalar {
+    fn roots(&self, out: &mut BTreeSet<usize>) {
+        match self {
+            Self::Imm(_) => {}
+            Self::Load { root, .. } | Self::Field { root, .. } => {
+                out.insert(*root);
+            }
+            Self::Equal { left, right, .. } => {
+                left.roots(out);
+                right.roots(out);
+            }
+        }
+    }
+    fn scratch(&self) -> usize {
+        match self {
+            Self::Equal { left, right, .. } => left.scratch().max(1 + right.scratch()),
+            _ => 0,
+        }
+    }
+}
+#[derive(Debug)]
+enum Fill {
+    Word(Scalar),
+    Whole {
+        root: usize,
+        from: usize,
+        words: usize,
+    },
+}
+#[derive(Debug)]
+struct Stage<'p> {
+    site: CopySourceSite,
+    ty: &'p Ty,
+    dest: Option<usize>,
+    fills: Vec<Fill>,
+    words: usize,
+}
+impl Stage<'_> {
+    fn roots(&self) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for f in &self.fills {
+            match f {
+                Fill::Word(s) => s.roots(&mut out),
+                Fill::Whole { root, .. } => {
+                    out.insert(*root);
+                }
+            }
+        }
+        out
+    }
+}
+#[derive(Debug)]
+struct Block<'p> {
+    stages: Vec<Stage<'p>>,
+    tail: CopyMachineTail,
+}
+#[derive(Debug)]
+struct Plan<'p> {
+    f: &'p Function,
+    locals: Vec<Local<'p>>,
+    blocks: Vec<Block<'p>>,
+    local_words: usize,
+    stage_words: usize,
+    scratch_words: usize,
+    frame: FrameLayout,
+}
+
+struct Planner<'p> {
+    locals: Vec<Local<'p>>,
+    nodes: usize,
+}
+impl<'p> Planner<'p> {
+    fn budget(&mut self, depth: usize) -> Result<(), String> {
+        self.nodes = self
+            .nodes
+            .checked_add(1)
+            .ok_or_else(|| err("node overflow"))?;
+        if self.nodes > 16384 || depth > 64 {
+            return Err(err("node/depth budget"));
+        }
+        Ok(())
+    }
+    fn local(&self, id: usize, ty: &Ty) -> Result<&Local<'p>, String> {
+        let l = self
+            .locals
+            .get(id)
+            .ok_or_else(|| err("source local absent"))?;
+        if l.shape.ty != ty {
+            return Err(err("exact original local type differs"));
+        }
+        Ok(l)
+    }
+    fn scalar(&mut self, e: &Expr, depth: usize) -> Result<Scalar, String> {
+        self.budget(depth)?;
+        let kind = word(&e.ty)?;
+        match &e.kind {
+            ExprKind::Int(n) => Ok(Scalar::Imm(
+                kind.encode(MathValue::Integer(*n))
+                    .map_err(|why| err(&format!("literal {why:?}")))?,
+            )),
+            ExprKind::Bool(b) => Ok(Scalar::Imm(
+                kind.encode(MathValue::Bool(*b))
+                    .map_err(|why| err(&format!("bool {why:?}")))?,
+            )),
+            ExprKind::Local(id) => {
+                let l = self.local(*id, &e.ty)?;
+                Ok(Scalar::Load {
+                    root: *id,
+                    slot: l.first,
+                })
+            }
+            ExprKind::SumTag(base) if e.ty == Ty::U64 => {
+                let ExprKind::Local(id) = base.kind else {
+                    return Err(err("tag requires original local"));
+                };
+                let l = self.local(id, &base.ty)?;
+                if !l.shape.is_sum() {
+                    return Err(err("tag of non-sum"));
+                }
+                Ok(Scalar::Load {
+                    root: id,
+                    slot: l.first,
+                })
+            }
+            ExprKind::SumField {
+                base,
+                variant,
+                field,
+            } => {
+                let ExprKind::Local(id) = base.kind else {
+                    return Err(err("payload requires original local"));
+                };
+                let l = self.local(id, &base.ty)?;
+                let Ty::Sum { variants, .. } = l.shape.ty else {
+                    return Err(err("payload of non-sum"));
+                };
+                let original = variants
+                    .get(*variant)
+                    .and_then(|v| v.1.get(*field))
+                    .ok_or_else(|| err("original payload absent"))?;
+                let (offset, lane) = *l
+                    .shape
+                    .variants
+                    .get(*variant)
+                    .and_then(|v| v.get(*field))
+                    .ok_or_else(|| err("payload lane absent"))?;
+                if original != &e.ty || lane != kind {
+                    return Err(err("exact payload type differs"));
+                }
+                Ok(Scalar::Field {
+                    root: id,
+                    tag: l.first,
+                    variant: *variant,
+                    payload: l.first + offset,
+                })
+            }
+            ExprKind::Binary(op, a, b)
+                if matches!(op, BinOp::Eq | BinOp::Ne) && e.ty == Ty::Bool && a.ty == b.ty =>
+            {
+                word(&a.ty)?;
+                Ok(Scalar::Equal {
+                    equal: *op == BinOp::Eq,
+                    left: Box::new(self.scalar(a, depth + 1)?),
+                    right: Box::new(self.scalar(b, depth + 1)?),
+                })
+            }
+            _ => Err(err("unsupported stored scalar operation")),
+        }
+    }
+    fn stage(
+        &mut self,
+        e: &'p Expr,
+        site: CopySourceSite,
+        dest: Option<usize>,
+    ) -> Result<Stage<'p>, String> {
+        self.budget(0)?;
+        let shape = Shape::new(&e.ty)?;
+        let fills = if shape.is_sum() {
+            match &e.kind {
+                ExprKind::Local(id) => {
+                    let l = self.local(*id, &e.ty)?;
+                    vec![Fill::Whole {
+                        root: *id,
+                        from: l.first,
+                        words: shape.words,
+                    }]
+                }
+                ExprKind::SumVariant { variant, fields } => {
+                    let Ty::Sum { variants, .. } = shape.ty else {
+                        unreachable!()
+                    };
+                    let active = &variants
+                        .get(*variant)
+                        .ok_or_else(|| err("constructor tag outside declaration"))?
+                        .1;
+                    if active.len() != fields.len()
+                        || active.iter().zip(fields).any(|(t, e)| t != &e.ty)
+                    {
+                        return Err(err("constructor payload source type differs"));
+                    }
+                    let mut fills = vec![Fill::Word(Scalar::Imm(*variant as u64))];
+                    for (i, cells) in shape.variants.iter().enumerate() {
+                        for (j, &(offset, _)) in cells.iter().enumerate() {
+                            if offset != fills.len() {
+                                return Err(err("constructor disjoint lane order"));
+                            }
+                            let x = if i == *variant {
+                                self.scalar(&fields[j], 1)?
+                            } else {
+                                Scalar::Imm(0)
+                            };
+                            fills.push(Fill::Word(x));
+                        }
+                    }
+                    fills
+                }
+                _ => return Err(err("unsupported sum value")),
+            }
+        } else {
+            vec![Fill::Word(self.scalar(e, 0)?)]
+        };
+        let count = fills
+            .iter()
+            .map(|f| match f {
+                Fill::Word(_) => 1,
+                Fill::Whole { words, .. } => *words,
+            })
+            .sum::<usize>();
+        if count != shape.words {
+            return Err(err("incomplete exact stage"));
+        }
+        Ok(Stage {
+            site,
+            ty: &e.ty,
+            dest,
+            fills,
+            words: shape.words,
+        })
+    }
+}
+fn edges(t: &CopyMachineTail) -> Vec<usize> {
+    match *t {
+        CopyMachineTail::Jump(to) => vec![to],
+        CopyMachineTail::Branch(y, n) => vec![y, n],
+        _ => vec![],
+    }
+}
+fn plan(proof: &VerifiedProgram) -> Result<Plan<'_>, String> {
+    let [f] = proof.program().functions.as_slice() else {
+        return Err(err("one original main only"));
+    };
+    if f.name != "main"
+        || !f.total
+        || !f.verified
+        || !f.params.is_empty()
+        || f.blocks.is_empty()
+        || f.blocks.len() > LIMIT
+        || f.entry >= f.blocks.len()
+        || f.locals.len() > LIMIT
+        || f.requires
+            .iter()
+            .any(|e| e.ty != Ty::Bool || e.kind != ExprKind::Bool(true))
+    {
+        return Err(err("original closed source shape"));
+    }
+    word(&f.ret)?;
+    let mut locals = vec![];
+    let mut names = BTreeMap::new();
+    let mut local_words = 0usize;
+    for l in &f.locals {
+        let shape = Shape::new(&l.ty)?;
+        if let Ty::Sum { name, .. } = shape.ty
+            && names
+                .insert(name, shape.ty)
+                .is_some_and(|old| old != shape.ty)
+        {
+            return Err(err("conflicting nominal source declaration"));
+        }
+        locals.push(Local {
+            first: local_words,
+            shape,
+        });
+        local_words = local_words
+            .checked_add(locals.last().unwrap().shape.words)
+            .filter(|&n| n <= LIMIT)
+            .ok_or_else(|| err("local bank bound"))?;
+    }
+    if !locals.iter().any(|l| l.shape.is_sum()) {
+        return Err(err("no nominal sum source"));
+    }
+    let mut p = Planner { locals, nodes: 0 };
+    let mut blocks = vec![];
+    let mut ids = BTreeSet::new();
+    let mut statement_count = 0usize;
+    for (block, b) in f.blocks.iter().enumerate() {
+        statement_count = statement_count
+            .checked_add(b.statements.len())
+            .filter(|&n| n <= 4096)
+            .ok_or_else(|| err("stored statement budget"))?;
+        let dead = proof.block_unreachable(&f.name, block);
+        let mut stages = vec![];
+        for (statement, s) in b.statements.iter().enumerate() {
+            match s {
+                Statement::Check { id, .. }
+                    if ids.insert(*id) && (dead || proof.check_proved(&f.name, *id)) => {}
+                Statement::Assign {
+                    place: Place::Local(id),
+                    value,
+                } => {
+                    p.local(*id, &value.ty)?;
+                    stages.push(p.stage(
+                        value,
+                        CopySourceSite::Assign { block, statement },
+                        Some(*id),
+                    )?);
+                }
+                _ => return Err(err("unsupported original stored check/place/call")),
+            }
+        }
+        let tail = match &b.terminator {
+            Terminator::Goto(to) if *to < f.blocks.len() => CopyMachineTail::Jump(*to),
+            Terminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } if condition.ty == Ty::Bool
+                && *then_block < f.blocks.len()
+                && *else_block < f.blocks.len() =>
+            {
+                stages.push(p.stage(condition, CopySourceSite::Branch { block }, None)?);
+                CopyMachineTail::Branch(*then_block, *else_block)
+            }
+            Terminator::Return(e) if e.ty == f.ret => {
+                stages.push(p.stage(e, CopySourceSite::Return { block }, None)?);
+                CopyMachineTail::Return
+            }
+            Terminator::Unreachable if dead => CopyMachineTail::Dead,
+            _ => return Err(err("unsupported original terminator")),
+        };
+        blocks.push(if dead {
+            Block {
+                stages: vec![],
+                tail: CopyMachineTail::Dead,
+            }
+        } else {
+            Block { stages, tail }
+        });
+    }
+    if matches!(blocks[f.entry].tail, CopyMachineTail::Dead) {
+        return Err(err("dead root"));
+    }
+    let mut indegree = vec![0usize; blocks.len()];
+    for b in &blocks {
+        for to in edges(&b.tail) {
+            if !matches!(blocks[to].tail, CopyMachineTail::Dead) {
+                indegree[to] += 1;
+            }
+        }
+    }
+    if indegree[f.entry] != 0 {
+        return Err(err("cyclic entry"));
+    }
+    let mut queue = VecDeque::from([f.entry]);
+    let mut state = vec![None; blocks.len()];
+    state[f.entry] = Some(BTreeSet::new());
+    let mut visited = 0;
+    while let Some(i) = queue.pop_front() {
+        let mut init = state[i]
+            .take()
+            .ok_or_else(|| err("original incoming root state absent"))?;
+        visited += 1;
+        for st in &blocks[i].stages {
+            if !st.roots().is_subset(&init) {
+                return Err(err("uninitialized source root"));
+            }
+            if let Some(id) = st.dest {
+                init.insert(id);
+            }
+        }
+        for to in edges(&blocks[i].tail) {
+            if matches!(blocks[to].tail, CopyMachineTail::Dead) {
+                continue;
+            }
+            if let Some(incoming) = state[to].as_mut() {
+                incoming.retain(|v| init.contains(v));
+            } else {
+                state[to] = Some(init.clone());
+            }
+            indegree[to] -= 1;
+            if indegree[to] == 0 {
+                queue.push_back(to);
+            }
+        }
+    }
+    if visited
+        != blocks
+            .iter()
+            .filter(|b| !matches!(b.tail, CopyMachineTail::Dead))
+            .count()
+    {
+        return Err(err("cyclic or disconnected live blocks"));
+    }
+    let stage_words = blocks
+        .iter()
+        .flat_map(|b| &b.stages)
+        .map(|s| s.words)
+        .max()
+        .unwrap_or(0);
+    let scratch_words = blocks
+        .iter()
+        .flat_map(|b| &b.stages)
+        .flat_map(|s| &s.fills)
+        .filter_map(|f| match f {
+            Fill::Word(s) => Some(s.scratch()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let total = local_words
+        .checked_add(stage_words)
+        .and_then(|n| n.checked_add(scratch_words))
+        .filter(|&n| n <= LIMIT)
+        .ok_or_else(|| err("frame bank bound"))?;
+    let frame = FrameLayout::new(total).map_err(ae)?;
+    Ok(Plan {
+        f,
+        locals: p.locals,
+        blocks,
+        local_words,
+        stage_words,
+        scratch_words,
+        frame,
+    })
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Emission {
+    original: Function,
+    text: Vec<u8>,
+    machine: CopyMachinePlan,
+    guards: Vec<CopySumGuard>,
+    sites: Vec<(CopySourceSite, Ty)>,
+}
+struct Emit<'p> {
+    a: Assembler,
+    p: &'p Plan<'p>,
+    trap: Option<Label>,
+    guards: Vec<CopySumGuard>,
+}
+impl Emit<'_> {
+    fn load(&mut self, r: Register, slot: usize) -> Result<(), String> {
+        self.a
+            .load(r, self.p.frame.slot(slot).map_err(ae)?)
+            .map_err(ae)
+    }
+    fn store(&mut self, slot: usize, r: Register) -> Result<(), String> {
+        self.a
+            .store(self.p.frame.slot(slot).map_err(ae)?, r)
+            .map_err(ae)
+    }
+    fn scalar(
+        &mut self,
+        s: &Scalar,
+        stage: usize,
+        depth: usize,
+        reads: &mut Vec<usize>,
+    ) -> Result<(), String> {
+        use Register::{Rax, Rcx};
+        match s {
+            Scalar::Imm(v) => self.a.mov_imm(Rax, *v).map_err(ae),
+            Scalar::Load { slot, .. } => {
+                reads.push(*slot);
+                self.load(Rax, *slot)
+            }
+            Scalar::Field {
+                tag,
+                variant,
+                payload,
+                ..
+            } => {
+                let start = self.a.position();
+                self.load(Rax, *tag)?;
+                self.a.mov_imm(Rcx, *variant as u64).map_err(ae)?;
+                self.a.cmp(Rax, Rcx).map_err(ae)?;
+                let trap = if let Some(label) = self.trap {
+                    label
+                } else {
+                    let label = self.a.new_label().map_err(ae)?;
+                    self.trap = Some(label);
+                    label
+                };
+                self.a.jcc(Condition::Ne, trap).map_err(ae)?;
+                self.load(Rax, *payload)?;
+                reads.extend([*tag, *payload]);
+                self.guards.push(CopySumGuard {
+                    stage,
+                    start,
+                    tag_slot: *tag,
+                    variant: *variant as u64,
+                    payload_slot: *payload,
+                });
+                Ok(())
+            }
+            Scalar::Equal { equal, left, right } => {
+                if depth >= self.p.scratch_words {
+                    return Err(err("scalar scratch outside bank"));
+                }
+                let at = self.p.local_words + self.p.stage_words + depth;
+                self.scalar(left, stage, depth, reads)?;
+                self.store(at, Rax)?;
+                self.scalar(right, stage, depth + 1, reads)?;
+                self.load(Rcx, at)?;
+                self.a.cmp(Rcx, Rax).map_err(ae)?;
+                self.a
+                    .setcc(Rax, if *equal { Condition::Eq } else { Condition::Ne })
+                    .map_err(ae)
+            }
+        }
+    }
+    fn stage(&mut self, s: &Stage<'_>, id: usize) -> Result<CopyMachineStage, String> {
+        use Register::Rax;
+        let start = self.a.position();
+        let base = self.p.local_words;
+        let mut fills = vec![];
+        let mut to = 0;
+        for fill in &s.fills {
+            let lo = self.a.position();
+            let (words, kind) = match fill {
+                Fill::Whole { from, words, .. } => {
+                    for i in 0..*words {
+                        self.load(Rax, from + i)?;
+                        self.store(base + to + i, Rax)?;
+                    }
+                    (*words, CopyMachineFillKind::Copy { from: *from })
+                }
+                Fill::Word(Scalar::Imm(v)) => {
+                    self.a.mov_imm(Rax, *v).map_err(ae)?;
+                    self.store(base + to, Rax)?;
+                    (1, CopyMachineFillKind::Immediate(*v))
+                }
+                Fill::Word(Scalar::Load { slot, .. }) => {
+                    self.load(Rax, *slot)?;
+                    self.store(base + to, Rax)?;
+                    (1, CopyMachineFillKind::Copy { from: *slot })
+                }
+                Fill::Word(s) => {
+                    let mut reads = vec![];
+                    self.scalar(s, id, 0, &mut reads)?;
+                    self.store(base + to, Rax)?;
+                    (1, CopyMachineFillKind::Scalar { reads })
+                }
+            };
+            fills.push(CopyMachineFill {
+                to,
+                words,
+                start: lo,
+                end: self.a.position(),
+                kind,
+            });
+            to += words;
+        }
+        if to != s.words {
+            return Err(err("stage extent differs"));
+        }
+        let end = self.a.position();
+        let dest = s.dest.map(|i| self.p.locals[i].first);
+        if let Some(at) = dest {
+            for i in 0..s.words {
+                self.load(Rax, base + i)?;
+                self.store(at + i, Rax)?;
+            }
+        } else {
+            if s.words != 1 {
+                return Err(err("non-scalar root tail"));
+            }
+            self.load(Rax, base)?;
+        }
+        Ok(CopyMachineStage {
+            id,
+            start,
+            end,
+            commit_end: self.a.position(),
+            words: s.words,
+            dest,
+            fills,
+        })
+    }
+}
+fn emit(p: &Plan<'_>) -> Result<Emission, String> {
+    let mut a = Assembler::new();
+    let labels = (0..p.blocks.len())
+        .map(|_| a.new_label().map_err(ae))
+        .collect::<Result<Vec<_>, _>>()?;
+    a.prologue(p.frame).map_err(ae)?;
+    a.jmp(labels[p.f.entry]).map_err(ae)?;
+    let mut e = Emit {
+        a,
+        p,
+        trap: None,
+        guards: vec![],
+    };
+    let mut offsets = vec![];
+    let mut sites = vec![];
+    let mut blocks = vec![];
+    for (i, b) in p.blocks.iter().enumerate() {
+        e.a.bind(labels[i]).map_err(ae)?;
+        offsets.push(e.a.position());
+        let mut stages = vec![];
+        for st in &b.stages {
+            let id = sites.len();
+            sites.push((st.site, st.ty.clone()));
+            stages.push(e.stage(st, id)?);
+        }
+        match b.tail {
+            CopyMachineTail::Jump(to) => e.a.jmp(labels[to]).map_err(ae)?,
+            CopyMachineTail::Branch(y, n) => {
+                e.a.test(Register::Rax, Register::Rax).map_err(ae)?;
+                e.a.jcc(Condition::Ne, labels[y]).map_err(ae)?;
+                e.a.jmp(labels[n]).map_err(ae)?;
+            }
+            CopyMachineTail::Return => e.a.epilogue().map_err(ae)?,
+            CopyMachineTail::Dead => e.a.trap().map_err(ae)?,
+        }
+        blocks.push(CopyMachineBlock {
+            stages,
+            tail: b.tail.clone(),
+        });
+    }
+    let trap_offset = if let Some(trap) = e.trap {
+        let at = e.a.position();
+        e.a.bind(trap).map_err(ae)?;
+        e.a.trap().map_err(ae)?;
+        Some(at)
+    } else {
+        None
+    };
+    Ok(Emission {
+        original: p.f.clone(),
+        text: e.a.finish().map_err(ae)?,
+        machine: CopyMachinePlan {
+            width: WidthGuardPlan {
+                frame_bytes: p.frame.frame_bytes() as usize,
+                block_offsets: offsets,
+                trap_offset,
+                guards: vec![],
+            },
+            entry: p.f.entry,
+            local_words: p.local_words,
+            stage_words: p.stage_words,
+            scalar_words: p.scratch_words,
+            blocks,
+        },
+        guards: e.guards,
+        sites,
+    })
+}
+
+// Independent source Value -> observed lane encoding. Does not use Shape,
+// stage fills, emitter, or physical-offset metadata.
+fn flatten(v: &Value, t: &Ty) -> Result<Vec<u64>, String> {
+    let bits = match (v, t) {
+        (
+            Value::Sum {
+                name,
+                variant,
+                fields,
+            },
+            Ty::Sum { name: n, variants },
+        ) if name == n => {
+            let active = variants
+                .iter()
+                .position(|(tag, _)| tag == variant)
+                .ok_or_else(|| err("source active tag"))?;
+            let ty = &variants[active].1;
+            if fields.len() != ty.len() {
+                return Err(err("source payload extent"));
+            }
+            let mut out = vec![active as u64];
+            for (i, (_, fs)) in variants.iter().enumerate() {
+                for (j, t) in fs.iter().enumerate() {
+                    if i == active {
+                        out.extend(flatten(&fields[j], t)?);
+                    } else {
+                        word(t)?;
+                        out.push(0);
+                    }
+                }
+            }
+            if t.sum_layout()
+                .is_none_or(|x| x.words != out.len() || !x.scalar_only)
+            {
+                return Err(err("source original sum wire extent"));
+            }
+            return Ok(out);
+        }
+        (Value::I8(v), Ty::I8) => *v as u64,
+        (Value::I16(v), Ty::I16) => *v as u64,
+        (Value::I32(v), Ty::I32) => *v as u64,
+        (Value::I64(v), Ty::I64) => *v as u64,
+        (Value::U8(v), Ty::U8) => u64::from(*v),
+        (Value::U16(v), Ty::U16) => u64::from(*v),
+        (Value::U32(v), Ty::U32) => u64::from(*v),
+        (Value::U64(v), Ty::U64) => *v,
+        (Value::Bool(v), Ty::Bool) => u64::from(*v),
+        _ => return Err(err("independent source value type differs")),
+    };
+    Ok(vec![bits])
+}
+fn frame(f: &Function, values: &[Option<Value>]) -> Result<Vec<Option<u64>>, String> {
+    if f.locals.len() != values.len() {
+        return Err(err("source frame extent"));
+    }
+    let mut out = vec![];
+    for (l, v) in f.locals.iter().zip(values) {
+        if let Some(v) = v {
+            out.extend(flatten(v, &l.ty)?.into_iter().map(Some));
+        } else {
+            let count = if let Ty::Sum { variants, .. } = &l.ty {
+                1 + variants.iter().map(|(_, f)| f.len()).sum::<usize>()
+            } else {
+                word(&l.ty)?;
+                1
+            };
+            out.extend(std::iter::repeat_n(None, count));
+        }
+    }
+    Ok(out)
+}
+fn observe(
+    proof: &VerifiedProgram,
+    e: &Emission,
+    image: &[u8],
+) -> Result<CopyMachineObservation, String> {
+    let p = plan(proof)?;
+    if emit(&p)? != *e || image.get(193..) != Some(e.text.as_slice()) {
+        return Err(err("original emission binding differs"));
+    }
+    let actual = model_closed_o0_sum_copy_elf(image, FUEL, &e.machine, &e.guards)?;
+    let (result, source) = execute_closed_o0_copy(proof.program(), FUEL)?;
+    let independent = execute(proof.program(), "main", &[], FUEL);
+    if independent != Outcome::Returned(result) || source.len() != actual.events.len() {
+        return Err(err("independent source outcome/trace extent"));
+    }
+    for (s, a) in source.into_iter().zip(&actual.events) {
+        match (s, a) {
+            (CopySourceEvent::Enter(s), CopyMachineEvent::Enter(a)) if s == *a => {}
+            (
+                CopySourceEvent::Stage {
+                    site,
+                    before,
+                    rhs,
+                    after,
+                },
+                CopyMachineEvent::Stage {
+                    id,
+                    before: pre,
+                    rhs: words,
+                    after: post,
+                },
+            ) => {
+                let (want, ty) = e
+                    .sites
+                    .get(*id)
+                    .ok_or_else(|| err("actual unknown stage"))?;
+                if &site != want
+                    || frame(p.f, &before)? != *pre
+                    || flatten(&rhs, ty)? != *words
+                    || frame(p.f, &after)? != *post
+                {
+                    return Err(err(
+                        "independent source complete stage/commit lane trace differs",
+                    ));
+                }
+            }
+            _ => return Err(err("source stage chronology differs")),
+        }
+    }
+    compare_model_return(&independent, &actual.elf)?;
+    Ok(actual)
+}
+fn candidate(proof: &VerifiedProgram) -> Result<(Emission, Vec<u8>), String> {
+    let e = emit(&plan(proof)?)?;
+    let image = super::image(&super::Text::new(e.text.clone(), 0)?)?;
+    Ok((e, image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn proof(src: &str) -> VerifiedProgram {
+        let m = rable_mir::lower(&rable_syntax::parse(src).unwrap()).unwrap();
+        let report = rable_logic::verify(&m);
+        report
+            .verified
+            .unwrap_or_else(|| panic!("{:?}", report.findings))
+    }
+    #[test]
+    fn exact_scalar_payload_sum_copy_retag_match_and_full_stage_model() {
+        let p = proof(
+            "enum Reply { Empty, Fail(u8), Ok(i16,bool) }
+            #[verified] #[total] fn main()->i16 ensures{result==301}{
+              let mut r:Reply=Reply::Ok(301,true);
+              let b:Reply=r; r=Reply::Fail(7);
+              match b { Reply::Empty => {return 0;}, Reply::Fail(code) => {return 1;},
+                Reply::Ok(value,ready) => {if ready {return value;} return 2;} }
+            }",
+        );
+        let (e, b) = candidate(&p).unwrap();
+        assert_eq!(candidate(&p).unwrap().1, b);
+        let actual = observe(&p, &e, &b).unwrap();
+        assert_eq!(actual.elf.exit_arg, 301);
+        assert!(
+            actual
+                .events
+                .iter()
+                .any(|x| matches!(x,CopyMachineEvent::Stage{rhs,..} if rhs==&[2,0,301,1]))
+        );
+        assert!(
+            actual
+                .events
+                .iter()
+                .any(|x| matches!(x,CopyMachineEvent::Stage{rhs,..} if rhs==&[1,7,0,0]))
+        );
+        assert!(!e.guards.is_empty());
+        // Direct independent machine guard mutation: do not rely on emitter
+        // equality to reject wrong active discrimination.
+        let mut raw = b.clone();
+        let mut wrong = e.guards.clone();
+        wrong[0].variant ^= 1;
+        assert!(model_closed_o0_sum_copy_elf(&raw, FUEL, &e.machine, &wrong).is_err());
+        let at = 193 + e.guards[0].start + 7 + 2;
+        raw[at] ^= 1;
+        assert!(model_closed_o0_sum_copy_elf(&raw, FUEL, &e.machine, &e.guards).is_err());
+        assert!(rable_semantics::model_closed_o0_copy_elf(&b, FUEL, &e.machine).is_err());
+    }
+    #[test]
+    fn exact_all_inactive_lanes_and_distinct_equal_extent_nominals() {
+        let p = proof(
+            "enum M { Empty, Some(u64), Other(bool) }
+          enum N { Empty, Some(u64), Other(bool) }
+          #[verified] #[total] fn main()->u64 ensures{result==18446744073709551615}{
+            let mut x:M=M::Some(18446744073709551615); let y:M=x; x=M::Empty;
+            let n:N=N::Other(true);
+            if is_variant(n,N::Other) { return payload(y,M::Some,0); } return 0;
+          }",
+        );
+        let (e, b) = candidate(&p).unwrap();
+        let actual = observe(&p, &e, &b).unwrap();
+        assert_eq!(actual.elf.exit_arg, u64::MAX);
+        assert!(
+            actual
+                .events
+                .iter()
+                .any(|x| matches!(x,CopyMachineEvent::Stage{rhs,..} if rhs==&[0,0,0]))
+        );
+        let other=proof("enum M { Empty, Some(u64), Other(bool) }
+            #[verified] #[total] fn main()->u64 ensures{result==42}{let x:M=M::Some(42);return payload(x,M::Some,0);}");
+        assert!(observe(&other, &e, &b).is_err());
+    }
+    #[test]
+    fn exact_original_layout_distinct_variant_regions_and_unsupported_shapes() {
+        let ty = Ty::Sum {
+            name: "R".into(),
+            variants: vec![
+                ("A".into(), vec![Ty::U8]),
+                ("B".into(), vec![Ty::I16, Ty::Bool]),
+                ("C".into(), vec![]),
+            ],
+        };
+        let shape = Shape::new(&ty).unwrap();
+        assert_eq!(shape.words, 4);
+        assert_eq!(
+            shape
+                .variants
+                .iter()
+                .map(|v| v.iter().map(|(i, _)| *i).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            [vec![1], vec![2, 3], vec![]]
+        );
+        let nested = Ty::Sum {
+            name: "N".into(),
+            variants: vec![("A".into(), vec![ty]), ("B".into(), vec![])],
+        };
+        assert!(nested.sum_layout().is_some());
+        assert!(Shape::new(&nested).is_err());
+        assert!(
+            Shape::new(&Ty::Enum {
+                name: "E".into(),
+                variants: vec!["A".into(), "B".into()]
+            })
+            .is_err()
+        );
+        let p = proof(
+            "enum M { Empty, Some(u64) } #[verified] #[total] fn main()->u64 ensures{result==42}{let x:M=M::Some(42);return payload(x,M::Some,0);}",
+        );
+        assert!(super::super::copy_lower::plan_copy(&p).is_err());
+        let (e, b) = candidate(&p).unwrap();
+        let same_result_different_contract = proof(
+            "enum M { Empty, Some(u64) } #[verified] #[total] fn main()->u64 ensures{result<=42}{let x:M=M::Some(42);return payload(x,M::Some,0);}",
+        );
+        assert!(observe(&same_result_different_contract, &e, &b).is_err());
+        let mut bad = b.clone();
+        let init = e
+            .machine
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stages)
+            .flat_map(|s| &s.fills)
+            .find(|f| matches!(f.kind, CopyMachineFillKind::Immediate(1)))
+            .unwrap();
+        bad[193 + init.start + 2] ^= 1;
+        assert!(model_closed_o0_sum_copy_elf(&bad, FUEL, &e.machine, &e.guards).is_err());
+    }
+}
