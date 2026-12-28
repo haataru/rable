@@ -136,6 +136,8 @@ pub(super) struct Block {
 #[derive(Debug)]
 pub(super) struct WidthPlan<'p> {
     pub(super) proof: &'p VerifiedProgram,
+    pub(super) function: usize,
+    pub(super) parameters: Vec<usize>,
     pub(super) locals: Vec<WordKind>,
     pub(super) scratch_words: usize,
     pub(super) entry: BlockId,
@@ -475,9 +477,15 @@ fn actions(
 // evidence, and a checked action cannot borrow an earlier unrelated check
 // through a later source assignment.
 fn validate_guard_bindings(plan: &WidthPlan<'_>) -> Result<(), String> {
-    let [f] = plan.proof.program().functions.as_slice() else {
-        return Err(error("retained width source graph differs"));
-    };
+    let f = plan
+        .proof
+        .program()
+        .functions
+        .get(plan.function)
+        .ok_or_else(|| error("retained width source identity absent"))?;
+    if f.params != plan.parameters {
+        return Err(error("retained width formal identities differ"));
+    }
     if f.blocks.len() != plan.blocks.len()
         || f.entry != plan.entry
         || word(&f.ret)? != plan.result
@@ -601,7 +609,7 @@ fn validate_flow(plan: &WidthPlan<'_>) -> Result<(), String> {
     }
     let mut queue = VecDeque::from([plan.entry]);
     let mut states: Vec<Option<BTreeSet<usize>>> = vec![None; n];
-    states[plan.entry] = Some(BTreeSet::new());
+    states[plan.entry] = Some(plan.parameters.iter().copied().collect());
     let mut visited = 0;
     while let Some(id) = queue.pop_front() {
         let mut initialized = states[id]
@@ -655,8 +663,7 @@ fn validate_flow(plan: &WidthPlan<'_>) -> Result<(), String> {
 }
 
 fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan<'p>, String> {
-    if f.name != "main"
-        || !f.params.is_empty()
+    if f.params.len() > 8
         || !f.total
         || !f.verified
         || f.locals.len() > MAX_LOCALS_AND_SCRATCH
@@ -668,6 +675,19 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
             .any(|p| p.ty != Ty::Bool || p.kind != ExprKind::Bool(true))
     {
         return Err(error("entry outside closed scalar width subset"));
+    }
+    let function = proof
+        .program()
+        .functions
+        .iter()
+        .position(|g| std::ptr::eq(f, g))
+        .ok_or_else(|| error("selected width source not in proof"))?;
+    let mut formal = BTreeSet::new();
+    if f.params
+        .iter()
+        .any(|&p| f.locals.get(p).is_none_or(|l| l.mutable) || !formal.insert(p))
+    {
+        return Err(error("invalid selected width formal"));
     }
     let locals = f
         .locals
@@ -781,6 +801,8 @@ fn source_body<'p>(proof: &'p VerifiedProgram, f: &Function) -> Result<WidthPlan
     }
     let plan = WidthPlan {
         proof,
+        function,
+        parameters: f.params.clone(),
         locals,
         scratch_words,
         entry: f.entry,
@@ -799,6 +821,17 @@ pub(super) fn plan_width(proof: &VerifiedProgram) -> Result<WidthPlan<'_>, Strin
     let [f] = proof.program().functions.as_slice() else {
         return Err(error("exact one function width pilot"));
     };
+    if f.name != "main" || !f.params.is_empty() {
+        return Err(error("ordinary width pilot requires parameterless main"));
+    }
+    source_body(proof, f)
+}
+/// Separate original selected checked scalar body (not the ordinary main gate).
+pub(super) fn plan_selected_width<'p>(
+    proof: &'p VerifiedProgram,
+    entry: &str,
+) -> Result<WidthPlan<'p>, String> {
+    let f = rable_mir::freestanding_scalar_entry(proof.program(), entry)?;
     source_body(proof, f)
 }
 

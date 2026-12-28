@@ -3,10 +3,12 @@
 //! evidence. Returned text is not an admitted executable or public route.
 
 use super::asm::{
-    Assembler, Condition, DivisionResult, FrameLayout, IntegerWidth, Label, Register,
-    ShiftDirection, Signedness as MachineSign, StackSlot,
+    Assembler, Condition, DivisionResult, FrameLayout, FunctionId, IntegerWidth, Label, Register,
+    RelocatableFunction, ShiftDirection, Signedness as MachineSign, StackSlot,
 };
-use super::width_lower::{Action, GuardSite, Step, Tail, WidthPlan, plan_width};
+use super::width_lower::{
+    Action, GuardSite, Step, Tail, WidthPlan, plan_selected_width, plan_width,
+};
 use super::word_width::{MathValue, Signedness, Width, WordKind};
 use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind};
@@ -151,7 +153,10 @@ impl Emitter<'_, '_> {
     ) -> Result<usize, String> {
         if adjacent.take() != Some(site)
             || site.kind != expected
-            || !self.plan.proof.check_proved("main", site.id)
+            || !self.plan.proof.check_proved(
+                &self.plan.proof.program().functions[self.plan.function].name,
+                site.id,
+            )
         {
             return Err(error("guarded opcode lost original adjacent proof binding"));
         }
@@ -396,9 +401,37 @@ impl Emitter<'_, '_> {
 /// retain source/check offsets for an independent machine observer. No
 /// execution, ELF packaging, public admission or fallback is done here.
 pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, String> {
-    let plan = plan_width(proof)?;
+    let (emission, body) = emit_planned(proof, plan_width(proof)?, false)?;
+    if body.is_some() {
+        return Err(error("ordinary width unexpectedly relocatable"));
+    }
+    Ok(emission)
+}
+pub(super) fn emit_selected_width(
+    proof: &VerifiedProgram,
+    entry: &str,
+) -> Result<(WidthEmission, RelocatableFunction), String> {
+    let (emission, body) = emit_planned(proof, plan_selected_width(proof, entry)?, true)?;
+    Ok((
+        emission,
+        body.ok_or_else(|| error("selected width body absent"))?,
+    ))
+}
+fn emit_planned(
+    proof: &VerifiedProgram,
+    plan: WidthPlan<'_>,
+    selected: bool,
+) -> Result<(WidthEmission, Option<RelocatableFunction>), String> {
     if !std::ptr::eq(proof, plan.proof) {
         return Err(error("plan no longer retains exact verification token"));
+    }
+    let source = proof
+        .program()
+        .functions
+        .get(plan.function)
+        .ok_or_else(|| error("width retained source absent"))?;
+    if source.params != plan.parameters {
+        return Err(error("width retained formals differ"));
     }
     let slots = plan
         .locals
@@ -425,6 +458,21 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
             .ok_or_else(|| error("source block target outside retained plan"))
     };
     emitter.a.prologue(frame).map_err(asm_error)?;
+    for (position, &local) in plan.parameters.iter().enumerate() {
+        let slot = frame.slot(local).map_err(asm_error)?;
+        if position < 6 {
+            emitter
+                .a
+                .store(slot, Register::sysv_argument(position).map_err(asm_error)?)
+                .map_err(asm_error)?;
+        } else {
+            emitter
+                .a
+                .load_external_stack_word(position)
+                .map_err(asm_error)?;
+            emitter.a.store(slot, Rax).map_err(asm_error)?;
+        }
+    }
     emitter.a.jmp(label(plan.entry)?).map_err(asm_error)?;
     let mut block_offsets = Vec::new();
     for (block_id, block) in plan.blocks.iter().enumerate() {
@@ -436,7 +484,7 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
                 Step::Checked(site) => {
                     if site.block != block_id
                         || site.statement != index
-                        || !proof.check_proved("main", site.id)
+                        || !proof.check_proved(&source.name, site.id)
                     {
                         return Err(error(
                             "proved source statement no longer matches width check",
@@ -467,7 +515,7 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
                 emitter.a.jmp(label(*no)?).map_err(asm_error)?;
             }
             Tail::Trap => {
-                if !proof.block_unreachable("main", block_id) {
+                if !proof.block_unreachable(&source.name, block_id) {
                     return Err(error("source trap not independently proved dead"));
                 }
                 emitter.a.trap().map_err(asm_error)?;
@@ -482,15 +530,27 @@ pub(super) fn emit_width(proof: &VerifiedProgram) -> Result<WidthEmission, Strin
     } else {
         None
     };
-    Ok(WidthEmission {
-        bytes: emitter.a.finish().map_err(asm_error)?,
-        frame_bytes: frame.frame_bytes(),
-        block_offsets,
-        check_sites: emitter.check_sites,
-        guards: emitter.guards,
-        trap_offset,
-        result: plan.result,
-    })
+    let (bytes, body) = if selected {
+        let body = emitter
+            .a
+            .finish_relocatable(FunctionId::new(plan.function))
+            .map_err(asm_error)?;
+        (body.raw_text().to_vec(), Some(body))
+    } else {
+        (emitter.a.finish().map_err(asm_error)?, None)
+    };
+    Ok((
+        WidthEmission {
+            bytes,
+            frame_bytes: frame.frame_bytes(),
+            block_offsets,
+            check_sites: emitter.check_sites,
+            guards: emitter.guards,
+            trap_offset,
+            result: plan.result,
+        },
+        body,
+    ))
 }
 
 #[cfg(test)]

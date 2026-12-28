@@ -251,4 +251,5 @@ pub fn execute_selected_o0_calls(
 #[doc(hidden)]
 pub use rable_x86_model::{
     WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
+    check_selected_o0_width_guards,
 };

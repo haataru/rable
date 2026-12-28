@@ -262,6 +262,24 @@ fn guard(region: &[Instruction], kind: WidthGuardKind, trap: Option<u64>) -> Res
 /// observation is static only; no emitted image is ever launched here.
 #[doc(hidden)]
 pub fn check_closed_o0_width_guards(bytes: &[u8], plan: &WidthGuardPlan) -> Result<(), String> {
+    check_width_guards_with_ingress(bytes, plan, &[])
+}
+/// Opt-in actual checked-scalar body inspection. Only the exact ordered
+/// caller ingress stores are granted additional register/positive stack
+/// operands; the existing width body restrictions remain unchanged.
+#[doc(hidden)]
+pub fn check_selected_o0_width_guards(
+    bytes: &[u8],
+    plan: &WidthGuardPlan,
+    parameters: &[usize],
+) -> Result<(), String> {
+    check_width_guards_with_ingress(bytes, plan, parameters)
+}
+fn check_width_guards_with_ingress(
+    bytes: &[u8],
+    plan: &WidthGuardPlan,
+    parameters: &[usize],
+) -> Result<(), String> {
     envelope(bytes)?;
     let total = bytes.len() - HEADER - START;
     if plan.frame_bytes > 2048
@@ -277,6 +295,38 @@ pub fn check_closed_o0_width_guards(bytes: &[u8], plan: &WidthGuardPlan) -> Resu
     if plan.frame_bytes != 0 {
         prefix.extend([0x48, 0x81, 0xec]);
         prefix.extend((plan.frame_bytes as u32).to_le_bytes());
+    }
+    if parameters.len() > 8 {
+        return err("width selected ingress arity bound");
+    }
+    let mut formal = BTreeSet::new();
+    for (position, &local) in parameters.iter().enumerate() {
+        if !formal.insert(local) || local >= plan.frame_bytes / 8 {
+            return err("width selected ingress formal extent/duplicate");
+        }
+        let disp =
+            -i32::try_from((local + 1) * 8).map_err(|_| "width selected ingress displacement")?;
+        let register = match position {
+            0 => 7,
+            1 => 6,
+            2 => 2,
+            3 => 1,
+            4 => 8,
+            5 => 9,
+            6 | 7 => {
+                // Exactly read the external seventh/eighth word, never saved
+                // RBP, return PC or any other positive frame address.
+                prefix.extend([0x48, 0x8b, 0x85, 16 + ((position - 6) * 8) as u8, 0, 0, 0]);
+                0
+            }
+            _ => return err("width selected ingress ordinal"),
+        };
+        prefix.extend([
+            0x48 | ((register >> 3) << 2),
+            0x89,
+            0x85 | ((register & 7) << 3),
+        ]);
+        prefix.extend(disp.to_le_bytes());
     }
     if !payload.starts_with(&prefix) {
         return err("width exact frame prologue differs");

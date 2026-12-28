@@ -8,7 +8,8 @@ use rable_logic::VerifiedProgram;
 use rable_mir::{BinOp, CheckKind, Expr, ExprKind, Statement, Terminator, Ty, UnOp};
 use rable_semantics::{
     ElfObservation, Outcome, Value, WidthGuardKind, WidthGuardPlan, WidthGuardRegion,
-    check_closed_o0_width_guards, compare_model_return, execute, model_linux_elf,
+    check_closed_o0_width_guards, check_selected_o0_width_guards, compare_model_return, execute,
+    model_linux_elf,
 };
 use std::collections::BTreeMap;
 const TEXT: usize = 193;
@@ -72,9 +73,17 @@ fn guard_witness(
     let [f] = proof.program().functions.as_slice() else {
         return Err("width original root is not closed single function".into());
     };
-    if f.name != "main"
-        || !f.params.is_empty()
-        || !f.verified
+    if f.name != "main" || !f.params.is_empty() {
+        return Err("width ordinary entry differs".into());
+    }
+    guard_witness_for(proof, emission, f)
+}
+fn guard_witness_for(
+    proof: &VerifiedProgram,
+    emission: &WidthEmission,
+    f: &rable_mir::Function,
+) -> Result<WidthGuardPlan, String> {
+    if !f.verified
         || !f.total
         || f.entry >= f.blocks.len()
         || f.requires
@@ -244,6 +253,24 @@ pub(super) fn validate_emission(
     }
     let plan = guard_witness(proof, emission)?;
     compare_image(proof, bytes, &plan)
+}
+
+/// Verify the actual extracted selected width body using independent source
+/// checks and exact static ingress witness. This canonical ELF is only a
+/// data envelope for decoder inspection: no function/host invocation.
+pub(super) fn validate_selected_body(
+    proof: &VerifiedProgram,
+    entry: &str,
+    emission: &WidthEmission,
+    actual: &[u8],
+) -> Result<(), String> {
+    let f = rable_mir::freestanding_scalar_entry(proof.program(), entry)?;
+    if actual != emission.bytes {
+        return Err("selected width actual object body differs".into());
+    }
+    let plan = guard_witness_for(proof, emission, f)?;
+    let image = super::image(&super::Text::new(actual.to_vec(), 0)?)?;
+    check_selected_o0_width_guards(&image, &plan, &f.params)
 }
 
 #[cfg(test)]

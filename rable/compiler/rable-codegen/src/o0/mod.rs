@@ -13,6 +13,7 @@ mod freestanding_object;
 mod lower;
 mod object;
 mod scalar_object;
+mod scalar_wide_object;
 mod validate;
 mod width;
 mod width_emit;

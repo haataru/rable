@@ -110,7 +110,7 @@ fn lower(proof: &VerifiedProgram, entry: &str) -> Result<Body, String> {
         call: *call,
     })
 }
-fn check_call(
+pub(super) fn check_call(
     text: &[u8],
     ranges: &[object::FunctionRange],
     call: LinkedCallSite,
@@ -203,11 +203,28 @@ impl Candidate {
 /// word before projecting the full RDX value into the model's exit argument.
 /// The test envelope uses a local fixed instruction grammar, not the emitter.
 /// Nothing here writes a file or launches a generated executable.
-fn model_image(text: &[u8], words: &[u64], status: u64) -> Result<Vec<u8>, String> {
-    if words.len() > 6 || status > 1 {
+pub(super) fn model_image(text: &[u8], words: &[u64], status: u64) -> Result<Vec<u8>, String> {
+    if words.len() > 8 || status > 1 {
         return Err("checked scalar object model caller bounds".into());
     }
     let mut caller = vec![];
+    // Exact two-word aligned stack window for 7th/8th raw words. This
+    // independent test caller's padding word is zero, not a hidden argument.
+    if words.len() > 6 {
+        caller.extend([0x48, 0x83, 0xec, 0x10]);
+        for (i, word) in [words[6], words.get(7).copied().unwrap_or(0)]
+            .into_iter()
+            .enumerate()
+        {
+            caller.extend([0x48, 0xb8]);
+            caller.extend(word.to_le_bytes());
+            if i == 0 {
+                caller.extend([0x48, 0x89, 0x04, 0x24]);
+            } else {
+                caller.extend([0x48, 0x89, 0x44, 0x24, 0x08]);
+            }
+        }
+    }
     // independent exact MOVABS opcodes for RDI RSI RDX RCX R8 R9
     for (&word, lo) in words.iter().zip([
         [0x48, 0xbf],
@@ -222,6 +239,9 @@ fn model_image(text: &[u8], words: &[u64], status: u64) -> Result<Vec<u8>, Strin
     }
     let call = caller.len();
     caller.extend([0xe8, 0, 0, 0, 0]);
+    if words.len() > 6 {
+        caller.extend([0x48, 0x83, 0xc4, 0x10]);
+    }
     caller.extend([0x48, 0xb9]);
     caller.extend(status.to_le_bytes()); // RCX expected status
     caller.extend([0x48, 0x39, 0xc8]); // CMP RAX,RCX
