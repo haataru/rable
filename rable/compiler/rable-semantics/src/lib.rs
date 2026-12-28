@@ -219,3 +219,8 @@ pub fn execute_metered(
 
 #[doc(hidden)]
 pub use rable_x86_model::capture_canonical_mixed_result_store;
+
+#[doc(hidden)]
+pub use rable_x86_model::{
+    WidthCompare, WidthGuardKind, WidthGuardPlan, WidthGuardRegion, check_closed_o0_width_guards,
+};
