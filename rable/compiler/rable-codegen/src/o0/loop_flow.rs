@@ -5,7 +5,7 @@
 use super::width_lower::{Action, Step, Tail, WidthPlan, actions, draft_width_plan};
 use super::word_width::WordKind;
 use rable_logic::VerifiedProgram;
-use rable_mir::{BlockId, Expr, Ty};
+use rable_mir::{BlockId, Expr, Terminator, Ty};
 use std::collections::{BTreeSet, VecDeque};
 
 type Set = BTreeSet<usize>;
@@ -75,6 +75,23 @@ fn graph(width: &WidthPlan<'_>) -> Result<Graph, String> {
             return Err(error("trap not exactly proof-dead source block"));
         }
         if !dead {
+            match (&source.blocks[id].terminator, &b.tail) {
+                (Terminator::Goto(to), Tail::Jump(actual)) if to == actual => {}
+                (
+                    Terminator::Branch {
+                        condition,
+                        then_block,
+                        else_block,
+                    },
+                    Tail::Branch { yes, no, .. },
+                ) if condition.ty == Ty::Bool && then_block == yes && else_block == no => {}
+                (Terminator::Return(value), Tail::Return(_)) if value.ty == source.ret => {}
+                _ => {
+                    return Err(error(
+                        "planned live CFG edge/terminator differs from original source",
+                    ));
+                }
+            }
             live.insert(id);
         }
     }
@@ -543,5 +560,20 @@ mod tests {
         assert_eq!(loop_plan.headers.len(), 1);
         assert!(!loop_plan.headers[0].dead);
         assert!(loop_plan.headers[0].backedges.is_empty());
+    }
+    #[test]
+    fn changed_planned_branch_target_cannot_rebind_to_original_proof() {
+        let proof=verify("#[verified] #[total] fn main()->u64 ensures{result==3}{let mut x:u64=0;while x<3 invariant{x<=3} decreases{3-x}{x=x+1;}return x;}").unwrap();
+        let mut width = draft_width_plan(&proof).unwrap();
+        let tail = width
+            .blocks
+            .iter_mut()
+            .find_map(|b| match &mut b.tail {
+                Tail::Branch { yes, no, .. } if yes != no => Some((yes, no)),
+                _ => None,
+            })
+            .unwrap();
+        std::mem::swap(tail.0, tail.1);
+        assert!(graph(&width).is_err());
     }
 }
