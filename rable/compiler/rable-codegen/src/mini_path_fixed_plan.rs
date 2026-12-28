@@ -786,10 +786,21 @@ impl FixedModelPreflight {
     // Not run by normal test/CI. A separate explicit opt-in permits only the
     // original compiler; generated targets remain non-executable data.
     fn run_fixed_physical(&self) -> Result<(), String> {
-        self.check_retained()?;
         let batch = FixedBatch::stage()?;
+        self.run_fixed_physical_in(&batch)?;
+        Ok(())
+    }
+
+    // Retain original successful output descriptors for the distinct target
+    // acceptance; this can return only after all six physical cases pass.
+    fn run_fixed_physical_in<'a>(
+        &self,
+        batch: &'a FixedBatch,
+    ) -> Result<Vec<FixedTarget<'a>>, String> {
+        self.check_retained()?;
+        batch.check_initial()?;
         let mut completed = Vec::new();
-        let mut targets: Vec<FixedTarget<'_>> = Vec::new();
+        let mut targets: Vec<FixedTarget<'a>> = Vec::new();
         for evidence in &self.cases {
             let case = evidence.case;
             batch.check_inventory(&completed)?;
@@ -798,7 +809,7 @@ impl FixedModelPreflight {
             }
             let request = FixedCompilerLaunch {
                 preflight: self,
-                batch: &batch,
+                batch,
                 prior: &completed,
                 case,
             };
@@ -816,9 +827,12 @@ impl FixedModelPreflight {
         if completed != FixedPathCase::ALL || targets.len() != 4 {
             return Err("fixed physical acceptance did not complete exact catalog".into());
         }
-        Ok(())
+        Ok(targets)
     }
 }
+
+#[path = "mini_path_target_smoke.rs"]
+mod target_smoke;
 
 /// A sealed, single-case authorization borrowed only from the complete
 /// preflight and its private directory. No caller-supplied path, data,

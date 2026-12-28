@@ -112,6 +112,30 @@ rather than a fresh executable pathname, and child cwd uses the held directory
 fd. The child has null IO, empty environment, private umask, CPU/address
 space/file size/core limits and a five-second wait deadline. On failure it is
 not retried with weaker limits; its original mode is restored to 0400. No
-output is executable, and target process acceptance is not implemented here.
+output is executable during this compiler-only acceptance.
 The canonical model schedule and exact physical output/status postconditions
 must not be described as a measurement of the actual kernel transfer schedule.
+
+A separate source-only target smoke is prepared but has not been run. The
+private tiny-target decoder validates the exact original ELF layout and fixed
+instruction-cell grammar, including initialized local slots and bounded
+operand stack; it observes actual decoded instructions and full exit word.
+The generic scalar model remains unchanged. The ordinary data-only target
+postcondition still requires exact compiler-produced bytes, the independent
+source-specific oracle and the decoded full and low-byte statuses.
+
+The target smoke test is separately ignored and requires distinct explicit
+opt-ins for both the six compiler processes and the four target processes.
+It must complete all six compiler cases in the same held directory before
+any target launch, retaining the original four successful output inodes. The
+malformed and existing-output cases cannot become executable. The four
+successful data tokens are rechecked against the retained compiler model,
+independent oracle, exact full/low-byte observations and directory inventory
+before and after each bounded smoke. Each temporarily enables only mode 0500
+on the retained read-only descriptor, launches the same inode with no user
+arguments and held cwd, enforces CPU/address-space/file/core limits and a
+five-second deadline, requires empty stdout/stderr and the expected physical
+normal exit byte, then restores mode 0400. No new target image, fallback or
+retry is admitted. Fixed expected physical statuses are 42, 42, 42, 255; the
+last still has full modeled exit word u64::MAX. This does not claim that
+Linux exposes that full word, general source admission or self-hosting.
