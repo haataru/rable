@@ -166,7 +166,51 @@ fn actual_reply(row: &Reply) -> BulkStdin<'_> {
         Reply::Error => BulkStdin::Error,
     }
 }
-fn compare(row: &Row, actual: &Result<ElfBulkStreamObservation, String>) -> R<()> {
+fn read_errors(image: &[u8]) -> R<(String, String)> {
+    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+    let file = ElfFile64::<cranelift_object::object::Endianness>::parse(image)
+        .map_err(|why| err(&why.to_string()))?;
+    let mut syms = file
+        .symbols()
+        .filter(|s| s.name() == Ok(crate::buffer_link::STREAM_READ_FUNCTION.0));
+    let s = syms
+        .next()
+        .ok_or_else(|| err("fixed bulk-read symbol absent"))?;
+    if syms.next().is_some() || !s.is_definition() || !s.is_global() {
+        return Err(err("fixed bulk-read symbol identity differs"));
+    }
+    let sec = file
+        .section_by_index(
+            s.section_index()
+                .ok_or_else(|| err("fixed bulk-read section absent"))?,
+        )
+        .map_err(|why| err(&why.to_string()))?;
+    let raw = sec
+        .data_range(s.address(), s.size())
+        .map_err(|why| err(&why.to_string()))?
+        .ok_or_else(|| err("fixed bulk-read bytes absent"))?;
+    let sites: Vec<_> = raw
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0x0f, 0x05]).then_some(i))
+        .collect();
+    let [offset] = sites.as_slice() else {
+        return Err(err("fixed bulk-read syscall inventory differs"));
+    };
+    let pc = s
+        .address()
+        .checked_add(*offset as u64)
+        .ok_or_else(|| err("fixed bulk-read syscall extent"))?;
+    Ok((
+        format!("bulk stream read schedule exhausted (inconclusive) at {pc:#x} (Syscall)"),
+        format!("malformed bulk data response (inconclusive) at {pc:#x} (Syscall)"),
+    ))
+}
+fn compare(
+    row: &Row,
+    actual: &Result<ElfBulkStreamObservation, String>,
+    errors: &(String, String),
+) -> R<()> {
     match (&row.report.completion, actual) {
         (Completion::Returned(_), Ok(observed)) => {
             let expected = row
@@ -209,10 +253,9 @@ fn compare(row: &Row, actual: &Result<ElfBulkStreamObservation, String>) -> R<()
             // and transfer before recording a completed request. It does not
             // expose a separate retained initialized-owner snapshot.
         }
-        (Completion::Incomplete(Incomplete::MissingReadResponse), Err(why))
-            if why == "bulk stream read schedule exhausted (inconclusive)" => {}
-        (Completion::Fault(Fault::MalformedData { .. }), Err(why))
-            if why == "malformed bulk data response (inconclusive)" => {}
+        (Completion::Incomplete(Incomplete::MissingReadResponse), Err(why)) if why == &errors.0 => {
+        }
+        (Completion::Fault(Fault::MalformedData { .. }), Err(why)) if why == &errors.1 => {}
         _ => {
             return Err(err(
                 "bulk source completed/missing/malformed kind differs from actual decoder",
@@ -234,6 +277,7 @@ fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
         let c = Candidate::build(&proof).unwrap();
         assert_eq!(c.emission().rank.limit, n);
         let retained = Retained::link(&c, &runtime).unwrap();
+        let errors = read_errors(&retained.bytes).unwrap();
         let mut counts = (0, 0, 0);
         for row in reference_rows(&proof).unwrap() {
             retained.check().unwrap();
@@ -251,24 +295,29 @@ fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
                     },
                 },
             );
-            compare(&row, &actual).unwrap();
+            compare(&row, &actual, &errors).unwrap_or_else(|why| {
+                panic!(
+                    "{why}; bound={n}, reserve={:?}, expected={:?}, actual={actual:?}",
+                    row.reserve, row.report.completion
+                )
+            });
             match actual {
                 Ok(observed) => {
                     counts.0 += 1;
                     let mut wrong = observed.clone();
                     wrong.elf.exit_arg ^= 1 << 32;
-                    assert!(compare(&row, &Ok(wrong)).is_err());
+                    assert!(compare(&row, &Ok(wrong), &errors).is_err());
                     let mut wrong = observed.clone();
                     wrong.total ^= 1;
-                    assert!(compare(&row, &Ok(wrong)).is_err());
+                    assert!(compare(&row, &Ok(wrong), &errors).is_err());
                     if let Some(first) = observed.reads.first() {
                         let mut wrong = observed.clone();
                         wrong.reads[0].requested ^= 1;
-                        assert!(compare(&row, &Ok(wrong)).is_err());
+                        assert!(compare(&row, &Ok(wrong), &errors).is_err());
                         if !first.bytes.is_empty() {
                             let mut wrong = observed;
                             wrong.reads[0].bytes[0] ^= 1;
-                            assert!(compare(&row, &Ok(wrong)).is_err());
+                            assert!(compare(&row, &Ok(wrong), &errors).is_err());
                         }
                     }
                 }
@@ -279,23 +328,11 @@ fn actual_own_o0_original_bulk_stream_fixed_rows_no_launch() {
                     ) =>
                 {
                     counts.1 += 1;
-                    assert!(
-                        compare(
-                            &row,
-                            &Err("malformed bulk data response (inconclusive)".into())
-                        )
-                        .is_err()
-                    );
+                    assert!(compare(&row, &Err(errors.1.clone()), &errors).is_err());
                 }
                 Err(_) => {
                     counts.2 += 1;
-                    assert!(
-                        compare(
-                            &row,
-                            &Err("bulk stream read schedule exhausted (inconclusive)".into())
-                        )
-                        .is_err()
-                    );
+                    assert!(compare(&row, &Err(errors.0.clone()), &errors).is_err());
                 }
             }
             retained.check().unwrap();
