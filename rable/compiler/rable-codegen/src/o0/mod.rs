@@ -25,6 +25,7 @@ mod implicit_file_owner_reloc;
 mod implicit_file_owner_threshold;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod implicit_file_owner_threshold_link;
+mod implicit_stream_loop;
 mod lower;
 mod object;
 mod reloc_object;
